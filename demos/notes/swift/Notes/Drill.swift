@@ -76,7 +76,7 @@ final class Drill {
     } else if step == "online" {
       await until { app.connection.link == .online }
     } else if step == "idle" {
-      await until { app.connection.link == .online && !app.connection.pending }
+      await until { app.connection.link == .online && app.connection.stance.unsent == 0 }
     } else if step.hasPrefix("exchange:") {
       await exchange(String(step.dropFirst("exchange:".count)), workspace)
     } else if step == "request" {

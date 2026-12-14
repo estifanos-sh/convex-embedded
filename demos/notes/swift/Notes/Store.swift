@@ -412,68 +412,111 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
   }
 }
 
-/// Where the replication socket stands, never yet open, open, or closed after it was, and whether
-/// a write is in flight, as the Expo demo reads Convex's `ConnectionState`. A client with no
-/// deployment never connects, and no fact of that state says so: it is offline from the start.
+/// Where this device's writes stand, as `demos/notes/lib/stance.ts` says it for the TypeScript
+/// apps: each case holds only what it says, the writes the deployment has not settled (`unsent`)
+/// wherever they can still wait, and the failure sync stopped by only while it is stopped.
+enum Stance: Equatable {
+  case synced
+  case dialed(unsent: Int)
+  case paused(unsent: Int)
+  case unsettled(unsent: Int)
+  case offline(unsent: Int)
+  case outdated(unsent: Int)
+  case stopped(unsent: Int, failure: ClientError)
+
+  var phase: Phase {
+    switch self {
+    case .synced: .synced
+    case .dialed: .dialed
+    case .paused: .paused
+    case .unsettled: .unsettled
+    case .offline: .offline
+    case .outdated: .outdated
+    case .stopped: .stopped
+    }
+  }
+
+  var unsent: Int {
+    switch self {
+    case .synced: 0
+    case .dialed(let unsent), .paused(let unsent), .unsettled(let unsent), .offline(let unsent),
+      .outdated(let unsent), .stopped(let unsent, _):
+      unsent
+    }
+  }
+}
+
+/// The device's `Stance`, written only when what it says changes, built over the client's
+/// four reports: the link, its wire contract, the sign-in wait and the failure sync stopped by.
+/// `link` is the socket alone, for what shows only offline. A client with no deployment never
+/// connects, and no fact of that state says so: it is offline from the start.
 @MainActor @Observable
 final class Connection {
   enum Link { case unopened, online, offline }
 
+  private(set) var stance: Stance
   private(set) var link: Link
-  /// The writes the deployment has not settled, sent or not.
-  private(set) var unsent = 0
-  /// A write the deployment has not settled, sent or not.
-  var pending: Bool { unsent > 0 }
-  /// The deployment is of another wire contract, so syncing waits for an update of this app.
-  private(set) var outdated = false
-  private(set) var paused: Paused?
-  /// What sync stopped by, until the network returns or the app starts again (`watchFailure`).
-  private(set) var failure: ClientError?
   /// Told each time the socket opens.
   @ObservationIgnored var opened: (() -> Void)?
-  @ObservationIgnored private var subscription: AnyCancellable?
-  @ObservationIgnored private var protocolSubscription: AnyCancellable?
-  @ObservationIgnored private var pausedSubscription: AnyCancellable?
-  @ObservationIgnored private var failureSubscription: AnyCancellable?
+  /// The client's latest reports, which the stance is read from.
+  @ObservationIgnored private var reported: Reported
+  @ObservationIgnored private var subscriptions: [AnyCancellable] = []
+
+  private struct Reported {
+    var link: Link
+    var unsent = 0
+    var outdated = false
+    var paused: Paused?
+    var failure: ClientError?
+
+    var stance: Stance {
+      if outdated { return .outdated(unsent: unsent) }
+      if let failure { return .stopped(unsent: unsent, failure: failure) }
+      if paused != nil { return .paused(unsent: unsent) }
+      switch link {
+      case .online: return unsent == 0 ? .synced : .unsettled(unsent: unsent)
+      case .offline: return .offline(unsent: unsent)
+      case .unopened: return .dialed(unsent: unsent)
+      }
+    }
+  }
 
   init(_ client: ConvexClient, deployed: Bool) {
-    link = deployed ? .unopened : .offline
-    subscription = client.watchConnectionState()
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] state in
+    let first = Reported(link: deployed ? .unopened : .offline)
+    reported = first
+    link = first.link
+    stance = first.stance
+    subscriptions = [
+      client.watchConnectionState().receive(on: DispatchQueue.main).sink { [weak self] state in
         MainActor.assumeIsolated {
-          guard let self else { return }
-          let next: Link =
-            state.isWebSocketConnected
-            ? .online
-            : !deployed || state.hasEverConnected || state.connectionRetries > 0 ? .offline : .unopened
-          let opening = next == .online && self.link != .online
-          if next != self.link { self.link = next }
-          if state.inflightMutations != self.unsent { self.unsent = state.inflightMutations }
-          if opening { self.opened?() }
+          self?.report { reported in
+            reported.link =
+              state.isWebSocketConnected
+              ? .online
+              : !deployed || state.hasEverConnected || state.connectionRetries > 0 ? .offline : .unopened
+            reported.unsent = state.inflightMutations
+          }
         }
-      }
-    protocolSubscription = client.watchProtocol()
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] state in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          if (state == .mismatched) != self.outdated { self.outdated = state == .mismatched }
-        }
-      }
-    pausedSubscription = client.watchPaused()
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] paused in
-        MainActor.assumeIsolated { self?.paused = paused }
-      }
-    failureSubscription = client.watchFailure()
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] failure in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          if failure != self.failure { self.failure = failure }
-        }
-      }
+      },
+      client.watchProtocol().receive(on: DispatchQueue.main).sink { [weak self] state in
+        MainActor.assumeIsolated { self?.report { $0.outdated = state == .mismatched } }
+      },
+      client.watchPaused().receive(on: DispatchQueue.main).sink { [weak self] paused in
+        MainActor.assumeIsolated { self?.report { $0.paused = paused } }
+      },
+      client.watchFailure().receive(on: DispatchQueue.main).sink { [weak self] failure in
+        MainActor.assumeIsolated { self?.report { $0.failure = failure } }
+      },
+    ]
+  }
+
+  private func report(_ change: (inout Reported) -> Void) {
+    change(&reported)
+    let opening = reported.link == .online && link != .online
+    if reported.link != link { link = reported.link }
+    let next = reported.stance
+    if next != stance { stance = next }
+    if opening { opened?() }
   }
 }
 

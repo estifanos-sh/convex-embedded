@@ -34,9 +34,9 @@ struct SettingsScreen: View {
       }
       Section {
         LabeledContent("Sync") {
-          Text(connection.status.short)
+          Text(connection.stance.phase.short)
         }
-        if case .EmbeddedError(_, let code, _)? = connection.failure {
+        if case .stopped(_, .EmbeddedError(_, let code, _)) = connection.stance {
           LabeledContent("Stopped by") { Text(code.rawValue).textSelection(.enabled) }
         }
       } footer: {
@@ -213,9 +213,9 @@ private struct DeviceList: View {
 
   /// What this device is doing now, in words.
   private var status: String {
-    let unsent = app.connection.unsent
+    let unsent = app.connection.stance.unsent
     if unsent > 0 { return unsent == 1 ? "1 edit waiting to send" : "\(unsent) edits waiting to send" }
-    return app.connection.status == .synced ? "Up to date" : "Your edits are saved here"
+    return app.connection.stance == .synced ? "Up to date" : "Your edits are saved here"
   }
 
   /// This device first, then by name.

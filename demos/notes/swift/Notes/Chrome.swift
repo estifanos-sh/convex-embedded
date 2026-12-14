@@ -12,34 +12,20 @@ extension Image {
   }
 }
 
-extension Connection {
-  /// Where the link and the unsent writes stand.
-  var status: Phase {
-    if outdated { return .outdated }
-    if failure != nil { return .stopped }
-    if paused != nil { return .paused }
-    switch link {
-    case .online: return pending ? .unsettled : .synced
-    case .offline: return .offline
-    case .unopened: return .dialed
-    }
-  }
-}
-
 /// Where the device's link to the deployment and its unsent writes stand.
 enum Phase: CaseIterable {
   case dialed, paused, synced, unsettled, offline, outdated, stopped
 
   /// The phase and the session's links as one or two sentences, nil while all is well.
   @MainActor static func words(_ connection: Connection, linked: Int) -> String? {
-    let unsent = connection.unsent
+    let unsent = connection.stance.unsent
     let here =
       unsent == 0
       ? "Your edits are saved on this \(Device.model)."
       : unsent == 1 ? "1 edit is waiting to send." : "\(unsent) edits are waiting to send."
     let link = linked == 0 ? nil : linked == 1 ? "Linked to 1 of your devices." : "Linked to \(linked) of your devices."
     let said: String? =
-      switch connection.status {
+      switch connection.stance.phase {
       case .synced: nil
       case .dialed: "Connecting."
       case .paused: "Waiting to sign in. \(here)"
@@ -98,12 +84,12 @@ struct SyncBadge: View {
       // phase alone, never a count, which rises and falls with every keystroke (Settings says it).
       ZStack(alignment: .leading) {
         ForEach(Self.phrases, id: \.self) { Text($0).hidden().accessibilityHidden(true) }
-        Text(Self.phrase(connection.status, linked: linked > 0))
+        Text(Self.phrase(connection.stance.phase, linked: linked > 0))
       }
     }
     .font(.subheadline.weight(.medium))
     .padding(.horizontal, Theme.spaceSm)
-    .foregroundStyle(connection.status == .synced && linked == 0 ? Theme.contentSecondary : Theme.contentPrimary)
+    .foregroundStyle(connection.stance.phase == .synced && linked == 0 ? Theme.contentSecondary : Theme.contentPrimary)
     .lineLimit(1)
     .fixedSize()
   }
@@ -119,7 +105,7 @@ struct SyncBadge: View {
 
   private var icon: Icon {
     if linked > 0 { return .nearby }
-    switch connection.status {
+    switch connection.stance.phase {
     case .synced: return .synced
     case .unsettled, .dialed, .paused: return .unsettled
     case .offline, .outdated: return .offline

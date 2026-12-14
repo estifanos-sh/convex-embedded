@@ -110,7 +110,7 @@ struct HomeScreen: View {
         } else {
           FailureRow(failure: failed) { workspace.spaces.reopen() }
         }
-      } else if app.connection.outdated {
+      } else if case .outdated = app.connection.stance {
         // A deployment of another wire contract answers no first page until the two match
         // (docs/spec/sync/replication.yaml, Mismatch), so the wait shows why, with its code.
         VStack(alignment: .leading, spacing: Theme.spaceSm) {
