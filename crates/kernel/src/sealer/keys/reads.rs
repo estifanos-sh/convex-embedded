@@ -55,8 +55,7 @@ impl Keys {
                 ),
             );
         }
-        for (named, audience) in &self.audiences {
-            let (table, row) = named;
+        for ((table, row), audience) in &self.audiences {
             if audience.root().is_none() {
                 let mut name = Object::with_capacity(2);
                 name.insert("table", text(table));
@@ -65,10 +64,6 @@ impl Keys {
                     format!("find:{table}:{row}"),
                     read(FIND, args(&[("name", Value::Object(name))])),
                 );
-                continue;
-            }
-            // docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Hosted
-            if self.rooting(named) {
                 continue;
             }
             self.read_audience(audience, true, &mut reads);
@@ -205,6 +200,10 @@ impl Keys {
         let Some(root) = audience.root() else {
             return;
         };
+        // docs/spec/sync/sealer.yaml, Asked
+        if self.rootings.values().any(|rooting| rooting.root == root) {
+            return;
+        }
         let hex = Hex::encode(&root);
         if whole {
             self.read_log(audience, &hex, reads);
@@ -287,6 +286,7 @@ impl Keys {
                 remote::KeyringAnswer::Appended { id, result } => {
                     moved |= self.append_answered(id, result.as_ref());
                 }
+                remote::KeyringAnswer::Unanswered { id } => moved |= self.unanswered(id),
                 remote::KeyringAnswer::Read {
                     key,
                     result: Err(refusal),

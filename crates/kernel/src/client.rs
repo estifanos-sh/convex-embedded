@@ -304,7 +304,7 @@ impl Client {
 
     /// docs/spec/runtime/kernel.yaml, Driven
     pub(crate) fn owed(&self) -> bool {
-        self.driver.interrupted() || !self.waiting.is_empty()
+        self.driver.interrupted() || !self.waiting.is_empty() || self.driver.keyrings_owed()
     }
 
     pub(crate) fn unread(&mut self) -> Option<storage::StorageError> {

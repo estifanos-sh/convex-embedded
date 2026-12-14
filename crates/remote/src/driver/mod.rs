@@ -631,6 +631,12 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings
+    /// docs/spec/sync/remote.yaml, Ended
+    #[must_use]
+    pub const fn keyrings_owed(&self) -> bool {
+        self.keyrings.owed()
+    }
+
     pub fn keyring_answers(&mut self) -> Vec<KeyringAnswer> {
         self.keyrings.answers()
     }
@@ -1579,6 +1585,8 @@ impl RemoteDriver {
         let ends = self.abandon_actions(&closed);
         self.session.effects.extend(ends);
         self.hosted.ended(&mut self.session);
+        let sent = self.session.ops.keyrings();
+        self.keyrings.ended(sent);
         let mismatched = matches!(&ended, Err(exit) if exit.ending == crate::Halt::Mismatch);
         self.session.ops.mismatched |= mismatched;
         if ended.is_err() && !mismatched {

@@ -538,6 +538,10 @@ impl Keys {
                 || signer != Some(device)
                 || audience.ring.proposed.is_some()
                 || !audience.ring.settled(log.length())
+                || self
+                    .rootings
+                    .values()
+                    .any(|rooting| Some(rooting.root) == audience.ring.root())
             {
                 continue;
             }

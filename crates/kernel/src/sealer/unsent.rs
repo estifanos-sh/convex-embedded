@@ -108,10 +108,13 @@ impl Unsent {
     ) -> Result<bool, StorageError> {
         let held = self.holds();
         for answer in answers {
-            if let KeyringAnswer::Appended { id, result } = answer
-                && let Some((record, bytes)) = self.sending.remove(id)
-            {
-                if result.is_ok() {
+            let (id, kept) = match answer {
+                KeyringAnswer::Appended { id, result } => (id, result.is_ok()),
+                KeyringAnswer::Unanswered { id } => (id, false),
+                KeyringAnswer::Read { .. } => continue,
+            };
+            if let Some((record, bytes)) = self.sending.remove(id) {
+                if kept {
                     self.unkept.push(record);
                 } else {
                     self.again.push((record, bytes));

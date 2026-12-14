@@ -415,6 +415,26 @@ impl Operations {
         hosted
     }
 
+    /// docs/spec/sync/remote.yaml, Ended
+    pub(crate) fn keyrings(&mut self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        self.mutations.retain(|_, waiter| match waiter {
+            Waiter::Keyring { id } => {
+                ids.push(*id);
+                false
+            }
+            _ => true,
+        });
+        self.held.retain(|(waiter, _, _)| match waiter {
+            Waiter::Keyring { id } => {
+                ids.push(*id);
+                false
+            }
+            _ => true,
+        });
+        ids
+    }
+
     /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn answered(&mut self, request: SessionRequestSeqNumber) -> Option<Waiter> {
         let waiter = self.mutations.remove(&request);

@@ -35,6 +35,8 @@ pub enum KeyringAnswer {
         id: u64,
         result: Result<Value, KeyringRefusal>,
     },
+    /// docs/spec/sync/remote.yaml, Ended
+    Unanswered { id: u64 },
 }
 
 /// docs/spec/sync/keys.yaml, Unlocked, Appended
@@ -187,6 +189,19 @@ impl Keyrings {
             session.need()?;
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/remote.yaml, Ended
+    pub(crate) fn ended(&mut self, sent: Vec<u64>) {
+        let unsent = self.appends.drain(..).map(|append| append.id);
+        for id in sent.into_iter().chain(unsent) {
+            self.answers.push(KeyringAnswer::Unanswered { id });
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Ended
+    pub(crate) const fn owed(&self) -> bool {
+        !self.answers.is_empty()
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings

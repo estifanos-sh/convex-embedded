@@ -2,12 +2,44 @@
 
 use super::{
     Audience, Digest, Entropy, Found, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient, KeyringWrap,
-    Keys, Name, Ordered, PAGE, Proposed, StorageError, Value, Wrapped, Wraps, agrees, apart,
-    bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused, sender_of,
+    Keys, Name, Ordered, PAGE, Proposed, Rooted, StorageError, Value, Wrapped, Wraps, agrees,
+    apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused, sender_of,
     unordered, unrootable, walk,
 };
 
 impl Keys {
+    /// docs/spec/sync/remote.yaml, Ended
+    pub(super) fn unanswered(&mut self, id: u64) -> bool {
+        let Some(rooting) = self.rootings.remove(&id) else {
+            return false;
+        };
+        self.unroot(rooting, false);
+        true
+    }
+
+    /// docs/spec/sync/keys.yaml, Hosted
+    fn unroot(&mut self, rooting: Rooted, refused: bool) {
+        if let Some(name) = &rooting.name {
+            if let Some(audience) = self.audiences.get_mut(name) {
+                if audience.root() == Some(rooting.root) {
+                    *audience = Audience::new();
+                } else if audience
+                    .next
+                    .as_ref()
+                    .is_some_and(|next| next.root() == Some(rooting.root))
+                {
+                    audience.next = None;
+                }
+                audience.refused |= refused;
+            }
+            if self.roots.get(&rooting.root) == Some(name) {
+                self.roots.remove(&rooting.root);
+            }
+            self.unkept.logs.retain(|(root, _)| *root != rooting.root);
+        }
+        self.reowe(rooting.owed);
+    }
+
     /// docs/spec/sync/keys.yaml, Ordered
     #[expect(
         clippy::too_many_lines,
@@ -50,12 +82,7 @@ impl Keys {
                 None => {
                     self.unrooted = Some(result.map_or_else(refused, |_| unordered()));
                 }
-                Some(name) => {
-                    if let Some(audience) = self.audiences.get_mut(name) {
-                        audience.refused = true;
-                    }
-                    self.reowe(rooting.owed);
-                }
+                Some(_) => self.unroot(rooting, true),
             }
             return true;
         }
