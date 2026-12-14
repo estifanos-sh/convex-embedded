@@ -31,6 +31,7 @@ import {
   type Pushed,
   type PushedField,
   type Rerun,
+  type HostedRow,
   type Step,
   type Stepped,
   transportedValidator,
@@ -620,7 +621,8 @@ export class Replays {
     const same = Same.encode(digests.places);
     if (rendering) {
       await this.#rendered(capture, verdicts, merged);
-      await this.#folds(ctx, capture, unheld, [...step.left, ...carried]);
+      const hosted = await this.#folds(ctx, capture, unheld, [...step.left, ...carried]);
+      if (held !== undefined && hosted.length > 0) held = { ...held, hosted };
     }
     await run.owe();
     return {
@@ -682,16 +684,19 @@ export class Replays {
     await capture.render(renders);
   }
 
-  /** `carried`: the held fields `Carry.enter` writes back over their seats ({@link Versioned}). */
+  /** `carried`: the held fields `Carry.enter` writes back over their seats ({@link Versioned}).
+   * Answers the rows the hosted writes logged (docs/spec/fields/merge.yaml, Cut). */
   async #folds(
     ctx: Ctx,
     capture: Capture,
     unheld: readonly Entry[] = [],
     carried: readonly { table: string; rowId: string; name: string }[] = [],
-  ): Promise<void> {
-    await capture.render(await this.mutation.hold(ctx, capture, unheld));
+  ): Promise<HostedRow[]> {
+    const { renders, hosted } = await this.mutation.hold(ctx, capture, unheld);
+    await capture.render(renders);
     capture.leave(carried);
     await capture.unseat();
+    return hosted;
   }
 
   /** {@link Carried}, {@link Respelled}: what the handler left of a held field it names, as

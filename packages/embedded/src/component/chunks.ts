@@ -1,30 +1,35 @@
-import { ConvexError, type Infer, type ObjectType, v } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
-import { EmbeddedInvariantError, hostedError, inadmissible } from "../lib/error";
-import { DocumentSize } from "../lib/size";
+import { EmbeddedInvariantError, hostedError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { internalQuery, mutation, query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
-import { type Answer, Folder, type Roomed, type Taken } from "./chunked/fold";
+import { type Answer, Folder } from "./chunked/fold";
 import { Host, type Viewed } from "./chunked/hosted";
 import { Tabled } from "./chunked/pass";
 import { Log } from "./chunked/log";
 import { type Snap, snapValidator } from "./chunked/snapshot";
 import { ConvexReads } from "./chunked/reads";
-import { ConvexStore, type Store, stored } from "./chunked/store";
+import { ConvexStore, stored } from "./chunked/store";
 import { Draft } from "./chunked/draft";
 import { Frames } from "./frames";
-import { Records } from "./chunked/records";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { Folds } from "./chunked/folds";
 import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
-import { Patched } from "./chunked/patched";
+import {
+  askedValidator,
+  type Folded as HeldFolds,
+  type Held,
+  heldFieldValidator,
+  heldValidator,
+  Holder,
+} from "./chunked/holder";
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
@@ -85,30 +90,6 @@ const rowValidator = () =>
     /** docs/spec/sync/auth/partitions.yaml, Partition */
     principal: v.optional(v.string()),
   });
-
-/** {@link Hold} */
-const ownedValidator = () =>
-  v.object({
-    writer: v.string(),
-    records: v.bytes(),
-    seed: v.optional(v.string()),
-    pair: v.optional(pairValidator()),
-    principal: v.optional(v.string()),
-  });
-
-const askedValidator = () => ({
-  field: v.string(),
-  table: v.string(),
-  rowId: v.string(),
-  name: v.string(),
-  kind: kindValidator(),
-  value: v.optional(v.any()),
-  rest: v.number(),
-  entry: v.optional(versionValidator()),
-  own: v.optional(v.array(ownedValidator())),
-  /** docs/spec/sync/peers.yaml, Ranked */
-  room: v.optional(v.string()),
-});
 
 /** {@link Moved} */
 const succeeded = async (
@@ -359,24 +340,6 @@ const foldedValidator = () =>
     v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
   );
 
-/** {@link Hold} */
-const heldValidator = () =>
-  v.union(
-    v.object({ kind: v.literal("idle") }),
-    v.object({
-      kind: v.literal("folded"),
-      value: v.optional(v.any()),
-      version: versionValidator(),
-      shown: v.boolean(),
-      entered: v.boolean(),
-      records: v.number(),
-      flipped: v.number(),
-      more: v.boolean(),
-    }),
-    v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
-  );
-type Held = Infer<ReturnType<typeof heldValidator>>;
-
 /** {@link Slice}, {@link Settled}, {@link Isolated}, {@link Folded} */
 export const fold = mutation({
   get args() {
@@ -410,50 +373,6 @@ export const fold = mutation({
   },
 });
 
-const holdArgs = () => ({
-  fields: pagedValidator(
-    v.object({
-      ...askedValidator(),
-      unstarted: v.optional(v.literal(true)),
-      named: v.optional(
-        v.object({ writer: v.string(), index: v.number(), version: versionValidator() }),
-      ),
-      read: v.optional(v.any()),
-      digest: v.optional(v.string()),
-      viewed: v.optional(v.number()),
-      moved: v.optional(v.literal(true)),
-      left: v.optional(v.string()),
-      framed: v.optional(
-        v.object({
-          row: v.string(),
-          base: v.number(),
-          stored: v.number(),
-          absent: v.optional(v.literal(true)),
-        }),
-      ),
-      logged: v.number(),
-      cuts: v.optional(v.array(v.number())),
-    }),
-  ),
-  keep: v.object({ bytes: v.number(), documents: v.number() }),
-  marks: v.object({
-    writer: v.string(),
-    rows: pagedValidator(
-      v.object({
-        field: v.string(),
-        rowId: v.string(),
-        last: v.number(),
-      }),
-    ),
-    forget: pagedValidator(v.id("chunkMarkers")),
-    deployed: v.optional(v.number()),
-    held: v.optional(v.number()),
-    trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
-    verdicts: verdictsValidator(),
-  }),
-});
-type HoldArgs = ObjectType<ReturnType<typeof holdArgs>>;
-
 const draftedValidator = () =>
   v.union(
     v.object({ kind: v.literal("insert"), table: v.string(), id: v.string(), doc: v.any() }),
@@ -471,7 +390,7 @@ const draftedValidator = () =>
 export const drafted = internalQuery({
   get args() {
     return {
-      fields: holdArgs().fields,
+      fields: pagedValidator(heldFieldValidator()),
       room: v.object({ bytesWritten: v.number(), documentsWritten: v.number() }),
     };
   },
@@ -500,8 +419,8 @@ export const drafted = internalQuery({
     const fields = Paged.decode(pages);
     const frames = new Frames(ctx.db);
     const meter = new Meter(ctx);
-    const answers: Awaited<ReturnType<typeof folds>>["answers"] = [];
-    const taken: Awaited<ReturnType<typeof folds>>["taken"] = [];
+    const answers: HeldFolds["answers"][number][] = [];
+    const taken: HeldFolds["taken"][number][] = [];
     const writes: Draft["writes"] = [];
     const flips: Draft["flips"][number][] = [];
     const reserve = { bytesWritten: 0, documentsWritten: 0 };
@@ -518,7 +437,7 @@ export const drafted = internalQuery({
         ctx,
         new Map(fields.slice(at, end).map(({ field, rowId }) => [field, rowId])),
       );
-      const row = await folds(draft, frames, Paged.encode(fields.slice(at, end)), undefined);
+      const row = await new Holder(draft, frames).run(Paged.encode(fields.slice(at, end)));
       if (
         written.documents + draft.written.documents + row.reserve.documentsWritten >
           room.documentsWritten ||
@@ -549,80 +468,6 @@ export const drafted = internalQuery({
     };
   },
 });
-
-/** {@link Hold}; docs/spec/fields/merge.yaml, Cut */
-const folds = async (
-  store: Store,
-  order: Roomed,
-  pages: HoldArgs["fields"],
-  through: number | undefined,
-  rendered?: Room,
-) => {
-  const fields = Paged.decode(pages);
-  const answers = [];
-  const patched = new Patched();
-  const left = { bytes: 0, documents: 0 };
-  const holds = new Map<string, { held: boolean; left: boolean }>();
-  const taken: Taken[][] = [];
-  for (const { unstarted, left: seated, framed, logged, cuts, room, ...field } of fields) {
-    const cut = through === undefined ? undefined : cuts?.[through - 1];
-    const asked =
-      cut === undefined
-        ? field
-        : {
-            ...field,
-            own: field.own?.map((own) => ({
-              ...own,
-              records: stored(
-                new Records(Records.decode(own.records, own.writer).records.slice(0, cut)).encode(
-                  own.writer,
-                ),
-              ),
-            })),
-          };
-    const kind = ensureKind(asked.kind);
-    const folding = new Folder(store, room === undefined ? undefined : { order, room });
-    const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
-    if (room !== undefined) await rendered?.folded(asked, folding.taken, room);
-    taken.push([...folding.taken]);
-    const held = folding.held;
-    const row = holds.get(asked.rowId) ?? { held: false, left: false };
-    holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });
-    const told: Held =
-      folded.kind === "folded" && folded.shown && folding.unmoved(seated)
-        ? Folder.kept(folded)
-        : folded;
-    if (framed !== undefined)
-      patched.add(
-        {
-          name: asked.name,
-          kind,
-          value: asked.value,
-          entry: asked.entry,
-          restored: seated !== undefined,
-          framed,
-        },
-        told,
-      );
-    if (!held) {
-      left.bytes += logged;
-      left.documents += 1;
-    }
-    answers.push({ folded: told, held });
-  }
-  if ([...holds.values()].some((row) => row.held && row.left))
-    throw new ConvexError({ embeddedUnheld: true });
-  const crossed = DocumentSize.refusal(patched.largest);
-  if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
-  return {
-    answers,
-    taken,
-    reserve: {
-      bytesWritten: patched.bytes + left.bytes,
-      documentsWritten: patched.documents + left.documents,
-    },
-  };
-};
 
 /** {@link Hold}, {@link Slice} */
 export const backlog = query({
@@ -692,14 +537,22 @@ export const hosted = mutation({
     return v.union(
       v.literal("unchanged"),
       v.literal("reset"),
-      v.object({ folded: heldValidator() }),
+      v.object({
+        folded: heldValidator(),
+        row: v.object({ writer: v.string(), index: v.number(), records: v.bytes() }),
+      }),
       v.object({ reminting: v.number() }),
     );
   },
   handler: async (
     ctx,
     { rest, handles, ...args },
-  ): Promise<"unchanged" | "reset" | { folded: Held } | { reminting: number }> => {
+  ): Promise<
+    | "unchanged"
+    | "reset"
+    | { folded: Held; row: { writer: string; index: number; records: ArrayBuffer } }
+    | { reminting: number }
+  > => {
     if (!(await Stamp.stands(ctx, handles))) {
       const reminting = await Stamp.reminting(ctx.db);
       return reminting === undefined ? "reset" : { reminting: reminting.index ?? 0 };
@@ -726,13 +579,15 @@ export const hosted = mutation({
       ...(entry === undefined ? {} : { entry }),
       own: [written],
     });
-    if (!folding.held)
+    const index = folding.named(written.writer);
+    if (!folding.held || index === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a hosted run's row its field's fold did not take");
     return {
       folded:
         folded.kind === "folded" && folded.shown && folding.unmoved()
           ? Folder.kept(folded)
           : folded,
+      row: { writer: written.writer, index, records: written.records },
     };
   },
 });

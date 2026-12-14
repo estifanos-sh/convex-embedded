@@ -396,14 +396,7 @@ const hosting = async (
 
 type Ran = Stepped;
 type Answer = CrossAnswer["answers"][number];
-/**
- * {@link Admitted}, {@link Resend}, {@link Born}: the writer's admission row is read once a call,
- * before any record steps, so a record at or below its `readyThrough` is answered from its
- * receipt and never run again. Asked records read it first (`asked`), and the held fields' born
- * rows are then exactly the rows the records that run insert; a call without asked records reads
- * it with its held fields' one view (`viewed`), over heads built as if every record ran, so one
- * that proves resent is answered and the call ends there.
- */
+/** {@link Admitted} {@link Resend} {@link Born} */
 type Admitted =
   | { readonly kind: "unread" }
   | { readonly kind: "asked"; readonly admissions: Admissions }
@@ -563,7 +556,7 @@ export class Cross {
     return this.#admitted.admissions;
   }
 
-  /** {@link Admitted}: the counter the writer's row settled through, none before its first record */
+  /** {@link Admitted} */
   get #through(): number | undefined {
     return this.#admitted.kind === "unread"
       ? undefined
@@ -641,6 +634,8 @@ export class Cross {
       heads === undefined || ran.held === undefined || (pushed.held ?? []).length === 0
         ? []
         : await heads.judge(pushed, prepared, ran.held.held, ran.held.wrote, this.#hosted);
+    if (heads !== undefined && ran.held?.hosted !== undefined)
+      await heads.hosted(ran.held.hosted, pushed.counter);
     if (heads !== undefined && ran.held !== undefined)
       for (const { field, table, rowId, name, left } of ran.held.held) {
         const row = key({ table, rowId });

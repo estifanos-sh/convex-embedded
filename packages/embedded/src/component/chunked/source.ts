@@ -10,7 +10,7 @@ import type { Owned } from "./fold";
 import type { Version } from "./version";
 import type { Kind } from "../../sequence/schema";
 import type { Behind, Born, Hold, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
-import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 
 export interface Place {
@@ -54,11 +54,17 @@ export interface Checked {
   readonly stamp: string;
 }
 
+/** {@link Cut} */
+export type Start =
+  | { readonly kind: "unstarted" }
+  | { readonly kind: "snapshot" }
+  | { readonly kind: "step"; readonly record: number };
+
 export interface Holds {
   readonly place: Place;
   readonly kind: Kind;
   readonly own: Owned;
-  readonly unstarted?: true;
+  readonly start: Start;
   readonly named?: { writer: string; index: number; version: Version };
   readonly read: Value;
   /** {@link Hold} */

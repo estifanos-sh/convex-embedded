@@ -30,7 +30,14 @@ import { LIMITS } from "../../lib/limits";
 import type { Usage } from "../../lib/limit";
 import type { Bare, HeldVerdicts, Refused } from "../sequenced/answers";
 import { compare } from "../../lib/compare";
-import type { HeldAnswer, HeldCall, HeldField, Pushed as Sent, Wrote } from "../../server/batch";
+import type {
+  HeldAnswer,
+  HeldCall,
+  HeldField,
+  HostedRow,
+  Pushed as Sent,
+  Wrote,
+} from "../../server/batch";
 import type { Landed } from "../../server/batch";
 import type { Wake } from "../../server/settles";
 import { HeldKind } from "../../server/held";
@@ -39,7 +46,7 @@ import { record as recordOf } from "../../lib/record";
 import { Unminted } from "../../server/unminted";
 import { Respelled as Names } from "../../server/respelled";
 import { Paged } from "../../server/paged";
-import type { Checked, Entered, Holds as Holding, Place, Source } from "./source";
+import type { Checked, Entered, Holds as Holding, Place, Source, Start } from "./source";
 import { Unpushed } from "./unpushed";
 import type {
   Adopted,
@@ -55,7 +62,12 @@ import type {
   Unlanded,
   Woken,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Holds, Turn, Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
+import type {
+  Cut as CutLaw,
+  Holds,
+  Turn,
+  Verdicts,
+} from "../../../../../docs/spec/fields/merge.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -107,7 +119,7 @@ interface Held {
   readonly stored?: true;
   head: Head;
   shown?: Value;
-  readonly started: boolean;
+  start: Start;
   /** {@link Born} */
   row: string;
   /** {@link SeatedLaw} */
@@ -170,6 +182,8 @@ export class Push {
   readonly #dirty = new Set<Held>();
   readonly #tables = new Map<string, number>();
   readonly #furthered = new Map<string, readonly Doc<"chunkBodies">[]>();
+  /** {@link CutLaw} */
+  readonly #hosted = new Map<string, (HostedRow & { readonly record: number })[]>();
 
   constructor(
     private readonly source: Source,
@@ -316,6 +330,7 @@ export class Push {
       ...(this.#born(place) ? { born: true } : {}),
     };
     const head = await Head.open(checked.snap, asked, kind, checked.value, this.#further);
+    await Push.#folded(head, this.#hosted.get(held.field) ?? []);
     return {
       place,
       kind,
@@ -328,7 +343,7 @@ export class Push {
       stored: true,
       physical: checked.digest,
       head,
-      started: checked.snap.heads.length > 0,
+      start: this.#start(held.field, checked.snap),
       row: checked.digest,
       digested: { value: checked.value, digest: checked.digest },
       logged: [],
@@ -374,6 +389,38 @@ export class Push {
     );
   }
 
+  #start(field: string, snap: Snap): Start {
+    const rows = this.#hosted.get(field);
+    const last = rows?.[rows.length - 1];
+    if (last !== undefined) return { kind: "step", record: last.record };
+    return snap.heads.length > 0 ? { kind: "snapshot" } : { kind: "unstarted" };
+  }
+
+  /** {@link CutLaw} */
+  async hosted(rows: readonly HostedRow[], record: number): Promise<void> {
+    for (const row of rows) {
+      const kept = this.#hosted.get(row.field) ?? [];
+      kept.push({ ...row, record });
+      this.#hosted.set(row.field, kept);
+      const holding = this.#fields.get(row.field);
+      if (holding === undefined) continue;
+      holding.start = { kind: "step", record };
+      await this.#restore(holding);
+      await Push.#folded(holding.head, [row]);
+      holding.shown = undefined;
+      this.#move(holding);
+    }
+  }
+
+  static async #folded(this: void, head: Head, rows: readonly HostedRow[]): Promise<void> {
+    for (const { writer, index, records } of rows)
+      for (const record of Records.decode(records, writer).records) {
+        const refused = await Push.#applied(head, Records.folded(record), index);
+        if (refused !== undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "a hosted row its field's fold took refused");
+      }
+  }
+
   async #reopened(holding: Held, corrected = true): Promise<Head> {
     const { checked, place, kind, base } = holding;
     const head = await Head.open(
@@ -394,6 +441,7 @@ export class Push {
     head.carry(holding.head.counter);
     for (const logged of corrected ? holding.logged.slice(base?.logged ?? 0) : holding.logged)
       await Push.#applied(head, corrected ? Records.folded(logged) : logged.ops);
+    await Push.#folded(head, this.#hosted.get(place.field) ?? []);
     return head;
   }
 
@@ -587,7 +635,7 @@ export class Push {
       const read = await Push.#render(holding);
       const named = new Unminted(kind, holding.checked.value).written(read);
       if (
-        holding.started &&
+        holding.start.kind === "snapshot" &&
         holding.logged.length === 0 &&
         holding.pending.length === 0 &&
         !this.#born(holding.place) &&
@@ -1046,13 +1094,20 @@ export class Push {
       seq: (logged[0]?.record ?? 0) + 1,
       ...(identity === undefined ? {} : { principal: identity }),
       ...(holding.pair === undefined ? {} : { pair: holding.pair }),
-      ...(holding.started ? {} : { seed: Push.#digest(holding, holding.checked.value) }),
+      ...(holding.start.kind === "unstarted"
+        ? { seed: Push.#digest(holding, holding.checked.value) }
+        : {}),
     };
   }
 
+  /** {@link CutLaw} */
   #holds(holding: Held, row: Omit<Line, "wake">): Holding {
     const { place, kind } = holding;
     const { records, seed, pair, principal } = row;
+    const reference =
+      holding.start.kind === "step"
+        ? this.source.stored(place.field)
+        : { value: holding.checked.value, digest: Push.#digest(holding, holding.checked.value) };
     return {
       place,
       kind,
@@ -1063,13 +1118,15 @@ export class Push {
         ...(pair === undefined ? {} : { pair }),
         ...(principal === undefined ? {} : { principal }),
       },
-      ...(holding.started ? {} : { unstarted: true as const }),
-      ...(holding.started && holding.head.indexed !== undefined
+      start: holding.start,
+      ...(holding.start.kind === "snapshot" && holding.head.indexed !== undefined
         ? { named: { writer: this.call.writer, ...holding.head.indexed } }
         : {}),
-      read: holding.checked.value,
-      digest: Push.#digest(holding, holding.checked.value),
-      ...(holding.started ? { viewed: holding.head.field.control.version.counter } : {}),
+      read: reference.value,
+      digest: reference.digest,
+      ...(holding.start.kind === "snapshot"
+        ? { viewed: holding.head.field.control.version.counter }
+        : {}),
       ...(holding.wrote ? {} : { leaves: holding.physical ?? holding.row }),
       logged: Log.bytes(this.call.writer, row),
     };

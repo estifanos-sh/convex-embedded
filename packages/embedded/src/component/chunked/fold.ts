@@ -170,6 +170,11 @@ export class Folder {
     return this.#held;
   }
 
+  /** {@link Cut} */
+  named(writer: string): number | undefined {
+    return this.#named.get(writer);
+  }
+
   /** {@link Holding} */
   unmoved(seated?: string): boolean {
     return (

@@ -701,11 +701,25 @@ export const steppedValidator = () =>
         spelled: v.array(v.object({ id: v.string(), lineage: v.string() })),
         gone: v.array(rowValidator()),
         born: v.array(rowValidator()),
+        /** docs/spec/fields/merge.yaml, Cut */
+        hosted: v.optional(
+          v.array(
+            v.object({
+              field: v.string(),
+              value: v.any(),
+              writer: v.string(),
+              index: v.number(),
+              records: v.bytes(),
+            }),
+          ),
+        ),
       }),
     ),
     owed: v.array(owedValidator()),
   });
 export type Stepped = Infer<ReturnType<typeof steppedValidator>>;
+/** docs/spec/fields/merge.yaml, Cut */
+export type HostedRow = NonNullable<NonNullable<Stepped["held"]>["hosted"]>[number];
 
 /** {@link Hold} */
 export const crossingValidator = () =>

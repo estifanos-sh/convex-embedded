@@ -15,6 +15,7 @@ import {
   type HeldField,
   heldFieldValidator,
   landedValidator,
+  type HostedRow,
   type Pushed,
   type Step,
   type Wrote,
@@ -28,7 +29,7 @@ import type {
   Hold,
   Woken,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 
 const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
@@ -147,6 +148,18 @@ export class Heads {
 
   reject(record: Held): ReturnType<Push["reject"]> {
     return this.#push.reject(record);
+  }
+
+  /** {@link Cut} */
+  async hosted(rows: readonly HostedRow[], record: number): Promise<void> {
+    for (const { field, value } of rows) {
+      const row = this.#rows.get(field);
+      if (row === undefined) continue;
+      row.value = value;
+      row.digest = digest(value);
+      row.present = true;
+    }
+    await this.#push.hosted(rows, record);
   }
 
   /** {@link Carried} */

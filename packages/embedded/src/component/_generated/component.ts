@@ -243,6 +243,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   version: { counter: number; nonce: string };
                 }
               | { flipped: number; kind: "collected"; more: boolean };
+            row: { index: number; records: ArrayBuffer; writer: string };
           }
         | { reminting: number },
         Name

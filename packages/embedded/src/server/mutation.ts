@@ -17,6 +17,7 @@ import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
 import type { Handles } from "../component/handles";
+import type { HostedRow } from "./batch";
 import type { Capture, Render } from "./capture";
 import type { Installation } from "./installation";
 import type { MutationCtx } from "./replicated";
@@ -134,7 +135,7 @@ export class Mutation {
         const room = this.installation.room(table, rowId, run.capture.left(table, rowId));
         return [{ table, rowId, ...(typeof room === "string" ? { room } : {}), cells: [...cells] }];
       });
-      const renders = await this.hold(ctx, run.capture, writes, handles);
+      const { renders } = await this.hold(ctx, run.capture, writes, handles);
       if (logged.length > 0 || bump.length > 0)
         Meter.held(
           await ctx.meta.getTransactionMetrics(),
@@ -191,9 +192,10 @@ export class Mutation {
     capture: Capture,
     writes: readonly Entry[],
     handles?: Handles,
-  ): Promise<Render[]> {
+  ): Promise<{ renders: Render[]; hosted: HostedRow[] }> {
     const { component } = this.installation;
     const renders: Render[] = [];
+    const rows: HostedRow[] = [];
     const entries = new Map<string, { table: string; rowId: string; value: object }>();
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
       const kind = HeldKind.decode(declared);
@@ -226,6 +228,13 @@ export class Mutation {
         });
       else if (typeof hosted === "object") {
         const { folded } = hosted;
+        rows.push({
+          field: ref,
+          value: folded.kind === "folded" && folded.value !== undefined ? folded.value : written,
+          writer: hosted.row.writer,
+          index: hosted.row.index,
+          records: hosted.row.records,
+        });
         if (folded.kind !== "folded" || !folded.entered) continue;
         if (
           folded.shown &&
@@ -246,7 +255,7 @@ export class Mutation {
     }
     for (const { table, rowId, value } of entries.values())
       renders.push({ table, rowId, field: EMBEDDED, value });
-    return renders;
+    return { renders, hosted: rows };
   }
 
   refusal(value: unknown, ids: HostedIds): string | undefined {
