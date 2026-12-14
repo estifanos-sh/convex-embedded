@@ -14,7 +14,8 @@ import {
 
 import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
-import { shortcuts, solid } from "../../lib/kinds.ts";
+import { numbered, shortcuts, solid } from "../../lib/kinds.ts";
+import { Outline } from "../../lib/outline.ts";
 import type { Title } from "../../lib/title.ts";
 import { body, title as titled, unsealed, type Space } from "../../lib/workspace.ts";
 import { client } from "./lib/client.ts";
@@ -348,11 +349,7 @@ function useDraft(line: Title): string {
 /** The page's blocks in outline order, each with its depth and its number in a numbered list. */
 function laid(outline: readonly OrderRow[], rows: readonly BlockRow[]): Line[] {
   const byId = new Map(rows.map((row) => [row._id, row]));
-  const children = new Map<string, readonly Id<"blocks">[]>();
-  let top: readonly Id<"blocks">[] = [];
-  for (const order of outline)
-    if (order.parent === undefined) top = order.blocks;
-    else children.set(order.parent, order.blocks);
+  const tree = new Outline(outline);
   const out: Line[] = [];
   const seen = new Set<string>();
   const walk = (ids: readonly Id<"blocks">[], depth: number): void => {
@@ -361,12 +358,12 @@ function laid(outline: readonly OrderRow[], rows: readonly BlockRow[]): Line[] {
       const row = byId.get(id);
       if (row === undefined || seen.has(id)) continue;
       seen.add(id);
-      number = row.type === "numberedListItem" ? number + 1 : 0;
+      number = numbered(number, row.type, body(row).props.start);
       out.push({ row, depth, number });
-      walk(children.get(id) ?? [], depth + 1);
+      walk(tree.children(id), depth + 1);
     }
   };
-  walk(top, 0);
+  walk(tree.order, 0);
   return out;
 }
 

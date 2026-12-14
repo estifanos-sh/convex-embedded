@@ -7,17 +7,21 @@ import type { Id } from "~convex/_generated/dataModel";
 import type { Blocks } from "./blocks";
 
 import { Pages } from "../../../lib/pages";
-import { utf16, type Mark, type MarkValue } from "../../../lib/rich";
+import { covered, type Mark, type MarkValue } from "../../../lib/rich";
 import {
+  continued,
   lists,
   matching,
+  numbered,
   paragraph,
   shortcuts,
+  slashed,
   solid,
   turned,
   type Kind,
   type Props,
 } from "../../../lib/kinds";
+import { chosen, dropped, Outline } from "../../../lib/outline";
 import { caretOf, edge, move, moves, replace, textOf, type Caret } from "../editor/text";
 import { Block, opened, type BlockRow, type Holder } from "./block";
 import { Signal } from "../../../lib/signal";
@@ -155,10 +159,7 @@ export class Body implements Holder {
   /** The picked images this device stored, by the address their blocks name. */
   readonly #previews = new Map<string, string>();
   readonly #stops: (() => void)[] = [];
-  #outline: FunctionReturnType<typeof api.pages.outline> | undefined;
-  #order: readonly BlockId[] | undefined;
-  /** The children each block with an order row lists, as the outline last answered. */
-  #children = new Map<BlockId, readonly BlockId[]>();
+  #outline: Outline | undefined;
   /** The pages the rows were last read from, each the same array while none of its rows moved. */
   #pages: readonly (readonly BlockRow[])[] | undefined;
   #index = new Map<BlockId, number>();
@@ -219,19 +220,8 @@ export class Body implements Holder {
         this.failed(error);
         return;
       }
-      const outlineMoved = rows !== this.#outline;
-      if (outlineMoved) {
-        this.#outline = rows;
-        this.#children = new Map();
-        if (rows === undefined) {
-          this.#order = undefined;
-        } else {
-          this.#order = [];
-          for (const row of rows)
-            if (row.parent === undefined) this.#order = row.blocks;
-            else this.#children.set(row.parent, row.blocks);
-        }
-      }
+      const outlineMoved = rows !== this.#outline?.rows;
+      if (outlineMoved) this.#outline = rows === undefined ? undefined : new Outline(rows);
       const snapshot = pages.snapshot;
       if (snapshot.status === "Failed") return this.failed(snapshot.error);
       if (rows === undefined || snapshot.status === "LoadingFirstPage") return this.#unload();
@@ -586,7 +576,7 @@ export class Body implements Holder {
     if (
       outlineMoved ||
       before === undefined ||
-      this.#order === undefined ||
+      this.#outline === undefined ||
       pages.length !== before.length
     )
       return this.#read();
@@ -619,9 +609,8 @@ export class Body implements Holder {
    * answer, never a copy kept from an earlier one, which the writes since would have outdated.
    */
   #read(): void {
-    const order = this.#order;
     const pages = this.#pages;
-    if (order === undefined || pages === undefined) return;
+    if (this.#outline === undefined || pages === undefined) return;
     const held = new Set<BlockId>();
     for (const page of pages)
       for (const row of page) {
@@ -641,7 +630,8 @@ export class Body implements Holder {
 
   /** The entries in the list's order, a collapsed toggle hiding what is under it. */
   #layout(): void {
-    const order = this.#order ?? [];
+    const outline = this.#outline;
+    if (outline === undefined) return;
     const walked: Entry[] = [];
     const seen = new Set<BlockId>();
     const hidden = new Set<BlockId>();
@@ -652,29 +642,20 @@ export class Body implements Holder {
         const block = this.#blocks.get(id);
         if (block === undefined || seen.has(id)) continue;
         seen.add(id);
-        const { row } = block;
-        const start = block.props.start;
-        number =
-          row.type !== "numberedListItem"
-            ? 0
-            : number !== 0
-              ? number + 1
-              : typeof start === "number"
-                ? start
-                : 1;
+        number = numbered(number, block.row.type, block.props.start);
         const collapsed = this.#collapsed.has(id);
         walked.push({ id, parent, depth, number, collapsed });
-        const children = this.#children.get(id) ?? [];
+        const children = outline.children(id);
         if (collapsed) folded.push(...children);
         else walk(children, id, depth + 1);
       }
     };
-    walk(order, null, 0);
+    walk(outline.order, null, 0);
     for (const id of folded) {
       const block = this.#blocks.get(id);
       if (block === undefined || seen.has(id) || hidden.has(id)) continue;
       hidden.add(id);
-      folded.push(...(this.#children.get(id) ?? []));
+      folded.push(...outline.children(id));
     }
     if (this.#focus !== undefined && hidden.has(this.#focus.id)) this.#focus = undefined;
     const current = this.entries.get();
@@ -737,12 +718,6 @@ export class Body implements Holder {
     return run;
   }
 
-  /** The order `parent` holds (the body's when null). */
-  #siblings(parent: BlockId | null): readonly BlockId[] {
-    if (parent === null) return this.#order ?? [];
-    return this.#children.get(parent) ?? [];
-  }
-
   /** The block that shows text before `id` in the list. */
   previous(id: BlockId): Block | undefined {
     const entries = this.entries.get();
@@ -774,19 +749,13 @@ export class Body implements Holder {
 
   /** A slash at a block's start or after a space opens the menu; anything else closes it. */
   #slashed(block: Block, text: string, caret: Caret): void {
-    const before = text.slice(0, caret.start);
-    const start = before.lastIndexOf("/");
-    const query = start < 0 ? undefined : before.slice(start + 1);
-    const open =
-      query !== undefined &&
-      caret.start === caret.end &&
-      (start === 0 || /\s/.test(before[start - 1] ?? "")) &&
-      !/\s/.test(query);
+    const open = caret.start === caret.end ? slashed(text, caret.start) : undefined;
     const current = this.slash.get();
-    if (!open) {
+    if (open === undefined) {
       if (current !== undefined) this.slash.write(undefined);
       return;
     }
+    const { start, query } = open;
     if (current?.id === block.id && current.start === start && current.query === query) return;
     this.slash.write({ id: block.id, start, query, index: 0 });
   }
@@ -883,12 +852,7 @@ export class Body implements Holder {
     }
     const at = caret.start;
     const clicks = this.#clicks;
-    const next = lists.has(row.type)
-      ? {
-          type: row.type,
-          props: row.type === "checkListItem" ? { ...props, checked: false } : props,
-        }
-      : { type: "paragraph", props: paragraph };
+    const next = continued(row.type, props);
     this.#moving(
       async () => {
         const now = block.text;
@@ -938,7 +902,7 @@ export class Body implements Holder {
 
   indent(block: Block, caret: Caret): void {
     const { parent } = block.row;
-    if (this.#siblings(parent ?? null)[0] === block.id) return;
+    if (this.#outline?.siblings(parent ?? null)[0] === block.id) return;
     this.#caret = { id: block.id, caret };
     this.#carried = { id: block.id, caret };
     this.#moving(
@@ -960,16 +924,8 @@ export class Body implements Holder {
 
   /** Whether `key` covers every character from `start` to `end` of the block's row. */
   marked(block: Block, key: string, caret: Caret): boolean {
-    const { text, marks } = block.content;
-    if (caret.end <= caret.start || text !== block.text) return false;
-    const covered = new Uint8Array(caret.end - caret.start);
-    for (const mark of marks) {
-      if (mark.key !== key || mark.value === null || mark.value === false) continue;
-      const from = Math.max(utf16(text, mark.from), caret.start);
-      const to = Math.min(utf16(text, mark.to), caret.end);
-      for (let at = from; at < to; at++) covered[at - caret.start] = 1;
-    }
-    return covered.every((value) => value === 1);
+    const { content } = block;
+    return content.text === block.text && covered(content, key, caret.start, caret.end);
   }
 
   /** Sets `key` to `value` over the selection, or clears it there when it is already set throughout. */
@@ -1010,7 +966,7 @@ export class Body implements Holder {
    * writes: the keys pressed until it lands play into it.
    */
   append(): void {
-    const last = this.#order?.at(-1);
+    const last = this.#outline?.order.at(-1);
     const tail = last === undefined ? undefined : this.#blocks.get(last);
     if (tail !== undefined && tail.row.type === "paragraph" && tail.text === "") {
       this.focus(tail.id, { start: 0, end: 0 });
@@ -1051,12 +1007,8 @@ export class Body implements Holder {
     const rest = this.entries.get().filter((entry) => entry.id !== id);
     const at = rest.findIndex((entry) => entry.id === target);
     if (id === target || at < 0) return;
-    const gap = at + (side === "after" ? 1 : 0);
-    const above = rest[gap - 1];
-    const first = above !== undefined && rest[gap]?.parent === above.id;
-    const parent = first ? above.id : (above?.parent ?? null);
+    const { parent, after } = dropped(rest, at + (side === "after" ? 1 : 0));
     if (this.#within(id, parent)) return;
-    const after = first ? null : (above?.id ?? null);
     void this.#run(() => this.blocks.move(id, parent, after));
   }
 
@@ -1094,16 +1046,7 @@ export class Body implements Holder {
 
   /** The selected blocks in the list's order, each without those under a selected parent. */
   get chosen(): BlockId[] {
-    const selected = this.selected.get();
-    return this.entries
-      .get()
-      .filter((entry) => {
-        if (!selected.has(entry.id)) return false;
-        for (let at = entry.parent; at !== null; at = this.entry(at)?.parent ?? null)
-          if (selected.has(at)) return false;
-        return true;
-      })
-      .map((entry) => entry.id);
+    return chosen(this.entries.get(), this.selected.get());
   }
 
   /** The selected blocks as the clipboard holds them: their text, and the blocks themselves. */
@@ -1152,7 +1095,7 @@ export class Body implements Holder {
         .map((line) => ({ type: "paragraph", props: paragraph, text: line, marks: [] }));
     const parent = after === null ? null : (this.entry(after)?.parent ?? null);
     void this.#run(async () => {
-      let previous = after ?? this.#order?.at(-1) ?? null;
+      let previous = after ?? this.#outline?.order.at(-1) ?? null;
       for (const row of rows) {
         const created = await this.blocks.insert({ parent, after: previous }, row.type, row.props, {
           text: row.text,
@@ -1167,7 +1110,7 @@ export class Body implements Holder {
 
   /** Stores each file and places it as a block after `after` (the end of the body when null). */
   async upload(files: readonly File[], after: BlockId | null): Promise<void> {
-    const last = after ?? this.#order?.at(-1) ?? null;
+    const last = after ?? this.#outline?.order.at(-1) ?? null;
     const parent = last === null ? null : (this.entry(last)?.parent ?? null);
     let previous: BlockId | null = last;
     for (const file of files) {

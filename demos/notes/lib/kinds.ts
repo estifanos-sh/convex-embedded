@@ -55,6 +55,22 @@ export const lists = new Set([
   "toggleListItem",
 ]);
 
+/** The block Enter makes after one of `type` with `props`: the list continued, else a paragraph. */
+export function continued(type: string, props: Props): { type: string; props: Props } {
+  if (!lists.has(type)) return { type: "paragraph", props: paragraph };
+  return { type, props: type === "checkListItem" ? { ...props, checked: false } : props };
+}
+
+/**
+ * The number a block of `type` shows after a sibling numbered `previous` (0 for none): the list's
+ * next, else its own `start`, else 1; 0 for a block that is no numbered item.
+ */
+export function numbered(previous: number, type: string, start: Value | undefined): number {
+  if (type !== "numberedListItem") return 0;
+  if (previous !== 0) return previous + 1;
+  return typeof start === "number" ? start : 1;
+}
+
 /** The blocks that hold no text of their own. */
 export const solid = new Set(["divider", "image", "file", "audio", "video", "table"]);
 
@@ -174,6 +190,22 @@ export function matching(query: string): readonly Kind[] {
       (word) => word.startsWith(wanted) || word.split(" ").some((part) => part.startsWith(wanted)),
     ),
   );
+}
+
+/**
+ * The slash command typed before `cursor` of `text`: where its `/` stands and what follows it, when
+ * the `/` opens the line or follows a space and nothing after it is a space.
+ */
+export function slashed(
+  text: string,
+  cursor: number,
+): { start: number; query: string } | undefined {
+  const before = text.slice(0, cursor);
+  const start = before.lastIndexOf("/");
+  if (start < 0) return undefined;
+  const query = before.slice(start + 1);
+  if (start > 0 && !/\s/.test(before[start - 1] ?? "")) return undefined;
+  return /\s/.test(query) ? undefined : { start, query };
 }
 
 /** The markdown a paragraph's start turns into a kind of block, BlockNote's own shortcuts. */

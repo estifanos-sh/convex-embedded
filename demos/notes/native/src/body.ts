@@ -18,9 +18,29 @@ type Save =
 
 const saved: Save = { kind: "saved" };
 
-import { lists, paragraph, shortcuts, solid, turned, type Kind, type Props } from "../../lib/kinds";
+import {
+  continued,
+  lists,
+  numbered,
+  paragraph,
+  shortcuts,
+  slashed,
+  solid,
+  turned,
+  type Kind,
+  type Props,
+} from "../../lib/kinds";
+import { chosen, dropped, Outline } from "../../lib/outline";
 import { Pages } from "../../lib/pages";
-import { clipped, mapped, scalarAt, typed, utf16, type MarkValue, type Rich } from "../../lib/rich";
+import {
+  clipped,
+  covered,
+  mapped,
+  scalarAt,
+  typed,
+  type MarkValue,
+  type Rich,
+} from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
 import { body, unsealed } from "../../lib/workspace";
@@ -334,10 +354,7 @@ export class Body {
 
   readonly #blocks = new Map<BlockId, Block>();
   readonly #disclosed = new Map<BlockId, () => void>();
-  #order: readonly BlockId[] | undefined;
-  /** The children each block with an order row lists, as the outline last answered. */
-  #children = new Map<BlockId, readonly BlockId[]>();
-  #outline: readonly OrderRow[] | undefined;
+  #outline: Outline | undefined;
   #read: readonly (readonly Row[])[] | undefined;
   #laid: Laid | undefined;
   #index = new Map<string, number>();
@@ -407,19 +424,8 @@ export class Body {
       this.refused.write(error);
       return;
     }
-    const outlineMoved = rows !== this.#outline;
-    if (outlineMoved) {
-      this.#outline = rows;
-      this.#children = new Map();
-      if (rows === undefined) {
-        this.#order = undefined;
-      } else {
-        this.#order = [];
-        for (const row of rows)
-          if (row.parent === undefined) this.#order = row.blocks;
-          else this.#children.set(row.parent, row.blocks);
-      }
-    }
+    const outlineMoved = rows !== this.#outline?.rows;
+    if (outlineMoved) this.#outline = rows === undefined ? undefined : new Outline(rows);
     const snapshot = this.#pages.snapshot;
     if (snapshot.status === "Failed") return this.refused.write(snapshot.error);
     if (this.refused.get() !== undefined) this.refused.write(undefined);
@@ -436,7 +442,7 @@ export class Body {
     if (
       outlineMoved ||
       before === undefined ||
-      this.#order === undefined ||
+      this.#outline === undefined ||
       pages.length < before.length
     )
       return this.#whole();
@@ -494,7 +500,7 @@ export class Body {
 
   #whole(): void {
     const pages = this.#read;
-    if (this.#order === undefined || pages === undefined) return;
+    if (this.#outline === undefined || pages === undefined) return;
     const held = new Set<BlockId>();
     for (const page of pages)
       for (const row of page) {
@@ -529,7 +535,7 @@ export class Body {
   }
 
   #walk(): void {
-    const order = this.#order;
+    const order = this.#outline?.order;
     if (order === undefined) return;
     const was = this.entries.get();
     let last: string | undefined;
@@ -556,7 +562,7 @@ export class Body {
   }
 
   #headed(): void {
-    const first = this.#order?.[0];
+    const first = this.#outline?.order[0];
     const block = first === undefined ? undefined : this.#blocks.get(first);
     // An order whose first block has not loaded is not a page without a head: dropping the line
     // under the title would collapse the caret on it.
@@ -612,15 +618,7 @@ export class Body {
       seen.add(id);
       const { row } = block;
       if (id === last) passed = true;
-      const start = row.props.start;
-      frame.number =
-        row.type !== "numberedListItem"
-          ? 0
-          : frame.number !== 0
-            ? frame.number + 1
-            : typeof start === "number"
-              ? start
-              : 1;
+      frame.number = numbered(frame.number, row.type, row.props.start);
       const { parent, depth, number } = frame;
       const kept = previous?.get(id);
       laid.walked.push(
@@ -633,7 +631,7 @@ export class Body {
           : { kind: "block", id, key: id, parent, depth, number },
       );
       this.#pending(laid, id, depth, previous);
-      const children = this.#children.get(id) ?? [];
+      const children = this.#outline?.children(id) ?? [];
       if (row.type !== "toggleListItem" || !folded.has(id))
         frames.push({ ids: children, at: 0, parent: id, depth: depth + 1, number: 0 });
     }
@@ -861,18 +859,13 @@ export class Body {
   }
 
   #slashed(block: Block, next: string, cursor: number): void {
-    const before = next.slice(0, cursor);
-    const start = before.lastIndexOf("/");
-    const query = start >= 0 ? before.slice(start + 1) : undefined;
-    const open =
-      query !== undefined &&
-      (start === 0 || /\s/.test(before[start - 1] ?? "")) &&
-      !/\s/.test(query);
+    const open = slashed(next, cursor);
     const menu = this.menu.get();
-    if (!open) {
+    if (open === undefined) {
       if (menu?.mode === "slash") this.menu.write(null);
       return;
     }
+    const { start, query } = open;
     if (
       menu?.mode === "slash" &&
       menu.id === block.id &&
@@ -972,14 +965,6 @@ export class Body {
     );
   }
 
-  #next(row: Row): { type: string; props: Props } {
-    if (!lists.has(row.type)) return { type: "paragraph", props: paragraph };
-    return {
-      type: row.type,
-      props: row.type === "checkListItem" ? { ...row.props, checked: false } : row.props,
-    };
-  }
-
   enter(block: Block): void {
     const { row, text } = block;
     this.menu.write(null);
@@ -996,7 +981,7 @@ export class Body {
         space: this.space,
         id: block.id,
         at,
-        ...this.#next(row),
+        ...continued(row.type, row.props),
         base: text,
       });
       this.focus(created, 0);
@@ -1035,16 +1020,7 @@ export class Body {
 
   marked(block: Block, key: string): boolean {
     const { start, end } = block.selection;
-    if (start >= end) return false;
-    const { text, marks } = block.rich;
-    const covered = new Uint8Array(end - start);
-    for (const mark of marks) {
-      if (mark.key !== key || mark.value === null || mark.value === false) continue;
-      const from = Math.max(utf16(text, mark.from), start);
-      const to = Math.min(utf16(text, mark.to), end);
-      for (let at = from; at < to; at++) covered[at - start] = 1;
-    }
-    return covered.every((value) => value === 1);
+    return covered(block.rich, key, start, end);
   }
 
   mark(key: string, value: MarkValue, block = this.focusedBlock()): void {
@@ -1110,7 +1086,7 @@ export class Body {
    * first so they keep their order, and it is deleted. Answers `true` once both are written.
    */
   join(block: Block): Promise<true | undefined> {
-    const children = [...(this.#children.get(block.id) ?? [])].reverse();
+    const children = [...(this.#outline?.children(block.id) ?? [])].reverse();
     return this.#intent(async () => {
       for (const id of children) await client.mutation(api.blocks.outdent, { id });
       await client.mutation(api.blocks.remove, { ids: [block.id] });
@@ -1119,7 +1095,7 @@ export class Body {
   }
 
   append(): void {
-    const last = this.#order?.at(-1);
+    const last = this.#outline?.order.at(-1);
     const tail = last === undefined ? undefined : this.#blocks.get(last);
     if (tail !== undefined && tail.row.type === "paragraph" && tail.text === "") {
       this.focus(tail.id, 0);
@@ -1189,11 +1165,8 @@ export class Body {
       );
     const gap = drag.after === null ? 0 : rest.findIndex((entry) => entry.id === drag.after) + 1;
     if (gap < 0) return;
-    const above = rest[gap - 1];
-    const first = above !== undefined && rest[gap]?.parent === above.id;
-    const parent = first ? above.id : (above?.parent ?? null);
+    const { parent, after } = dropped(rest, gap);
     if (parent !== null && this.#within(parent, drag.id)) return;
-    const after = first ? null : (above?.id ?? null);
     void this.#intent(() => client.mutation(api.blocks.move, { id: drag.id, parent, after }));
   }
 
@@ -1214,16 +1187,10 @@ export class Body {
   }
 
   #chosen(): BlockId[] {
-    const selected = this.selected.get();
-    const ids: BlockId[] = [];
-    for (const entry of this.entries.get()) {
-      if (entry.kind !== "block" || !selected.has(entry.id)) continue;
-      let under = false;
-      for (let parent = entry.parent; parent !== null; parent = this.#entry(parent)?.parent ?? null)
-        if (selected.has(parent)) under = true;
-      if (!under) ids.push(entry.id);
-    }
-    return ids;
+    const blocks = this.entries
+      .get()
+      .filter((entry): entry is Extract<Entry, { kind: "block" }> => entry.kind === "block");
+    return chosen(blocks, this.selected.get());
   }
 
   copy(): void {
@@ -1245,7 +1212,7 @@ export class Body {
     if (picked === null) return;
     const focused = this.focused.get();
     const entry = focused === null ? undefined : this.#entry(focused);
-    const after = entry?.id ?? this.#order?.at(-1) ?? null;
+    const after = entry?.id ?? this.#outline?.order.at(-1) ?? null;
     const parent = entry?.parent ?? null;
     const upload = new Upload(this, picked, after, parent);
     this.previews.set(picked.token, picked.uri);

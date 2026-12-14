@@ -85,6 +85,20 @@ export function clipped(marks: readonly Mark[], from: number, to: number): Mark[
   });
 }
 
+/** Whether `key` is set over every UTF-16 unit from `start` to `end` of `content`. */
+export function covered(content: Rich, key: string, start: number, end: number): boolean {
+  if (end <= start) return false;
+  const { text, marks } = content;
+  const units = new Uint8Array(end - start);
+  for (const mark of marks) {
+    if (mark.key !== key || mark.value === null || mark.value === false) continue;
+    const from = Math.max(utf16(text, mark.from), start);
+    const to = Math.min(utf16(text, mark.to), end);
+    for (let at = from; at < to; at++) units[at - start] = 1;
+  }
+  return units.every((value) => value === 1);
+}
+
 /** `marks` with `key` set to `value` over the scalars `from` to `to`, or cleared there on `null`. */
 export function marked(
   marks: readonly Mark[],
