@@ -61,7 +61,6 @@ import { cn } from "@/lib/utils";
 
 import { ancestors, spaceName, title as named, unsealed, type Space } from "../../lib/workspace";
 import type { Title } from "../../lib/title";
-import { Signal } from "../../lib/signal";
 import { Comments } from "./comments";
 // Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
 // parent in the same flush as its own update drops that update.
@@ -69,7 +68,7 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel } from "./history";
 import { refusal, why } from "../../lib/refused";
 import { AddNotice, AddSheet, useLock } from "./keys";
-import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
+import type { Stroke, UploadNotice } from "./lib/body";
 import { clock, router, titles } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { Line } from "./line";
@@ -292,7 +291,6 @@ const Opened = memo(function Opened(props: {
   const sealed = space.space.kind === "private";
   const [viewing, setViewing] = useState<EmbeddedRevision | null>(null);
   const [reopen, setReopen] = useState(0);
-  const [status] = useState(() => new Signal<EditorStatus | null>(null));
   const editor = useRef<EditorPaneHandle | null>(null);
   const record = useMutation(visit);
   useEffect(() => {
@@ -356,7 +354,6 @@ const Opened = memo(function Opened(props: {
               editable={space.member.role !== "viewer"}
             />
             <Together space={home} />
-            <Saving status={status} />
             <EditorPane
               ref={editor}
               key={`${id}:${reopen}`}
@@ -365,7 +362,6 @@ const Opened = memo(function Opened(props: {
               empty={loading}
               report={shell.report}
               onReopen={reopened}
-              status={status}
               onUpload={onUpload}
             />
           </article>
@@ -398,16 +394,6 @@ const Opened = memo(function Opened(props: {
     </div>
   );
 });
-
-/** The write state under the title: a failed save, said once, never a spinner per keystroke. */
-function Saving(props: { status: Signal<EditorStatus | null> }): ReactElement | null {
-  const error = useSyncExternalStore(props.status.subscribe, () => {
-    const status = props.status.get();
-    return status?.kind === "failed" ? status.error : null;
-  });
-  if (error === null) return null;
-  return <Banner failure={error} />;
-}
 
 /**
  * The page's write the deployment refused, while it needs you ({@link refusal}), with History one

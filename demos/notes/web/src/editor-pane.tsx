@@ -21,13 +21,12 @@ import styles from "./editor/editor.module.css";
 import type { Kind } from "../../lib/kinds";
 import { UploadView } from "./editor/media";
 import { caretOf } from "./editor/text";
-import { Body, blocksType, type EditorStatus, type Stroke, type UploadNotice } from "./lib/body";
+import { Body, blocksType, type Stroke, type UploadNotice } from "./lib/body";
 import { client, failures } from "./lib/client";
 import { SpaceBlocks } from "./lib/writes";
-import type { Signal } from "../../lib/signal";
 import { useSignal } from "./lib/signal";
 import type { Upload } from "./lib/upload";
-import { Details } from "./ui";
+import { Banner, Details } from "./ui";
 
 export interface EditorPaneHandle {
   close: () => Promise<void>;
@@ -42,8 +41,6 @@ interface EditorPaneProps {
   space: Id<"spaces">;
   documentId: Id<"pages">;
   empty: ReactElement;
-  /** Where the open body's save state is shown, outside the editor. */
-  status: Signal<EditorStatus | null>;
   onUpload: (notice: UploadNotice) => void;
   report: (error: unknown) => void;
   /** Opens the body afresh: the parent keys the pane anew, so this pane's body closes. */
@@ -88,7 +85,7 @@ function Placed(props: {
  */
 const EditorPane = memo(
   forwardRef<EditorPaneHandle, EditorPaneProps>(function EditorPane(props, ref): ReactElement {
-    const { report, status } = props;
+    const { report } = props;
     const [body] = useState(
       () =>
         new Body(
@@ -111,16 +108,6 @@ const EditorPane = memo(
         void body.close().catch(report);
       };
     }, [body, report]);
-
-    useEffect(() => {
-      const push = (): void => status.write(body.status.get());
-      push();
-      const stop = body.status.subscribe(push);
-      return () => {
-        stop();
-        status.write(null);
-      };
-    }, [body, status]);
 
     useEffect(() => {
       const flush = (): void => void body.flush().catch(() => undefined);
@@ -262,6 +249,7 @@ const EditorPane = memo(
 
     return (
       <EditorContext.Provider value={editor}>
+        {failure === null ? null : <Banner failure={failure} />}
         <input
           ref={fileRef}
           className="sr-only"
