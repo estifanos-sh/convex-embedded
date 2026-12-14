@@ -4,8 +4,8 @@ import type { MutationCtx } from "../_embedded/rev";
 
 /**
  * A savepoint's blocks and block orders, by value, under `revId`, the revision of their page it
- * was taken with. A private block's envelope is copied as it is, never opened
- * (docs/spec/fields/sealed.yaml, Blind).
+ * was taken with. A private block's envelopes are copied as they are, never opened
+ * (docs/spec/fields/sealed.yaml, Blind), and restored to the block they were sealed for (Bound).
  */
 export async function save(ctx: MutationCtx, page: GenericId<"pages">, revId: string) {
   // Who wrote a block last stays the live block's: a savepoint keeps its value alone.

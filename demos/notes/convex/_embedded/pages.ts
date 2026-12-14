@@ -34,7 +34,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
       outline: "query",
       purge: "mutation",
       restore: "mutation",
-      sealTitle: "mutation",
       search: "query",
       sweep: "internal mutation",
       tag: "mutation",

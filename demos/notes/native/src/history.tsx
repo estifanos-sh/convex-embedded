@@ -16,7 +16,7 @@ import { Kept } from "./blocks";
 import { Banner, Button, Empty, Loading } from "./ui";
 import { ago, dayOf, opening } from "./when";
 
-import { readable } from "../../lib/workspace";
+import { body, LOCKED } from "../../lib/workspace";
 
 type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; failure: Failure };
 
@@ -24,14 +24,9 @@ type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; failure: Fai
 function titled(revision: Revision): string | undefined {
   const value: unknown = revision.value;
   if (typeof value !== "object" || value === null) return undefined;
-  const sealed = "sealed" in value ? value.sealed : undefined;
-  const title = "title" in value && typeof value.title === "string" ? value.title : "";
-  return (
-    readable(
-      title,
-      typeof sealed === "string" || sealed instanceof ArrayBuffer ? sealed : undefined,
-    ) || undefined
-  );
+  const title = "title" in value ? value.title : undefined;
+  if (title instanceof ArrayBuffer) return LOCKED;
+  return typeof title === "string" && title !== "" ? title : undefined;
 }
 
 /**
@@ -140,7 +135,7 @@ function Preview({ page, revId }: { page: Id<"pages">; revId: string }) {
   return (
     <View style={styles.preview}>
       {kept.map((block, at) => (
-        <Kept block={block} key={block.block} number={numbers[at] ?? 1} />
+        <Kept block={{ ...block, ...body(block) }} key={block.block} number={numbers[at] ?? 1} />
       ))}
     </View>
   );

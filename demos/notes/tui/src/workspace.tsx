@@ -5,8 +5,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode 
 
 import { api } from "../../convex/_generated/api.ts";
 import type { Doc, Id } from "../../convex/_generated/dataModel.ts";
-import { sealName } from "../../lib/name.ts";
-import { named, spaceName, type Space } from "../../lib/workspace.ts";
+import { spaceName, type Space } from "../../lib/workspace.ts";
 import { client, peers } from "./lib/client.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
 import { SpaceView, type Focus } from "./space.tsx";
@@ -110,14 +109,10 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
       setOverlay(NONE);
       const sealed = overlay.sealed;
       client
-        .mutation(api.spaces.create, {
-          kind: sealed ? "private" : "shared",
-          name: sealed ? "" : name,
-        })
-        .then(async (id) => {
+        .mutation(api.spaces.create, { kind: sealed ? "private" : "shared", name })
+        .then((id) => {
           setSpaceId(id);
           setFocus("pages");
-          if (sealed) await sealName(client, id, name);
         })
         .catch(report);
       return;
@@ -202,43 +197,17 @@ function Pane(props: { width: number; focused: boolean; children: ReactNode }): 
   );
 }
 
-/**
- * A space's line: a shared space's name from its row, a private one's opened with `spaces.name`,
- * which a device not yet added refuses (`EMBEDDED_UNHELD`): that line alone reads "Sealed".
- */
+/** A space's line: its name, which reads locked on a device not yet added to a private space. */
 function SpaceLine(props: { space: Space; current: boolean; focused: boolean }): ReactNode {
   const { space, current, focused } = props;
-  if (space.space.kind !== "private") {
-    const name = spaceName(space) ?? "";
-    return (
-      <Row
-        text={name || "Untitled"}
-        muted={name === ""}
-        glyph="◇"
-        current={current}
-        focused={focused}
-      />
-    );
-  }
-  return (
-    <Boundary
-      fallback={() => <Row text="Sealed" muted glyph="◆" current={current} focused={focused} />}
-    >
-      <SealedName id={space.space._id} current={current} focused={focused} />
-    </Boundary>
-  );
-}
-
-function SealedName(props: { id: Id<"spaces">; current: boolean; focused: boolean }): ReactNode {
-  const opened = useQuery(api.spaces.name, { id: props.id });
-  const name = opened === undefined || opened === null ? "" : named(opened);
+  const name = spaceName(space) ?? "";
   return (
     <Row
-      text={name || "Sealed"}
+      text={name || "Untitled"}
       muted={name === ""}
-      glyph="◆"
-      current={props.current}
-      focused={props.focused}
+      glyph={space.space.kind === "private" ? "◆" : "◇"}
+      current={current}
+      focused={focused}
     />
   );
 }

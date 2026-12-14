@@ -6,13 +6,12 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import { client, menus, navigator } from "./client";
-import { createPage, named } from "./commands";
+import { createPage, named, spaceTitle } from "./commands";
 import { decodeFailure, type Failure } from "./failure";
 import { Icon } from "./icon";
 import { Pushed } from "./screens";
-import { SpaceBoundary, useSpaceName } from "./space-name";
 import { icon, layout, space as spacing, usePalette, useWide } from "./theme";
-import { Banner, Empty, Footnote, Group, IconButton, Loading, Row } from "./ui";
+import { Banner, Empty, Group, IconButton, Loading, Row } from "./ui";
 
 import { Tree, type Row as TreeRow, type Space } from "../../lib/workspace";
 
@@ -24,13 +23,7 @@ export function SpaceScreen({ screen, space }: { screen: string; space: Id<"spac
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
   const held = spaces.results.find((each) => each.space._id === space);
   return (
-    <SpaceBoundary
-      sealed={
-        <Pushed screen={screen} title="Sealed space">
-          <Footnote>This space opens once one of your devices adds this one.</Footnote>
-        </Pushed>
-      }
-    >
+    <>
       {held === undefined ? (
         <Pushed screen={screen} title="">
           <Loading />
@@ -38,13 +31,13 @@ export function SpaceScreen({ screen, space }: { screen: string; space: Id<"spac
       ) : (
         <Opened screen={screen} space={held} />
       )}
-    </SpaceBoundary>
+    </>
   );
 }
 
 function Opened({ screen, space }: { screen: string; space: Space }) {
   const wide = useWide();
-  const name = useSpaceName(space);
+  const name = spaceTitle(space);
   const editor = space.member.role !== "viewer";
   const [failure, setFailure] = useState<Failure | null>(null);
   return (

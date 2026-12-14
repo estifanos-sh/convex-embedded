@@ -1,7 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { image as storeImage } from "$local/attachments";
-import { cut, joined, stripped } from "$convex/lib/blocks";
 import type { FunctionReturnType, PaginationOptions, PaginationResult } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
 import type { ComponentRef } from "react";
@@ -22,13 +21,14 @@ const saved: Save = { kind: "saved" };
 
 import { lists, paragraph, shortcuts, solid, turned, type Kind, type Props } from "../../lib/kinds";
 import { Pages } from "../../lib/pages";
-import { clipped, mapped, marked, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
+import { clipped, mapped, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
 import { body, readable } from "../../lib/workspace";
-import { shown, Written, type Sealed } from "../../lib/written";
 
-export type Row = FunctionReturnType<typeof api.pages.blocks>["page"][number];
+type Read = FunctionReturnType<typeof api.pages.blocks>["page"][number];
+/** A block row as the editor reads it, its text and props opened (`body`). */
+export type Row = Omit<Read, "content" | "props"> & { content: Rich; props: Props };
 type OrderRow = FunctionReturnType<typeof api.pages.outline>[number];
 export type BlockId = Id<"blocks">;
 type Input = ComponentRef<typeof TextInput>;
@@ -71,22 +71,19 @@ type Laid = {
 const PAGE = 64;
 const FILES = "/__convex_embedded/file/";
 
-/**
- * A private block as the editor reads it: its opened `sealed` value in the place of the shared
- * `content` and `props`, which a private space keeps empty. A shared block is the row itself.
- */
-function opened(row: Row): Row {
-  return row.sealed === undefined ? row : { ...row, ...body(row) };
+/** A block as the editor reads it: its text and props, or locked where this device cannot open them. */
+function opened(row: Read): Row {
+  return { ...row, ...body(row) };
 }
 
 /**
- * A page of blocks as `Pages` reads it, each private block opened: an answer whose page is the one
- * read before keeps its opened rows, so an unchanged page stays the same array.
+ * A page of blocks as `Pages` reads it, each block opened: an answer whose page is the one read
+ * before keeps its opened rows, so an unchanged page stays the same array.
  */
 class Opener {
   #cached:
     | {
-        readonly read: PaginationResult<Row>;
+        readonly read: PaginationResult<Read>;
         readonly opened: PaginationResult<Row>;
       }
     | undefined;
@@ -94,7 +91,7 @@ class Opener {
   constructor(
     private readonly watch: {
       onUpdate(callback: () => void): () => void;
-      localQueryResult(): PaginationResult<Row> | undefined;
+      localQueryResult(): PaginationResult<Read> | undefined;
     },
   ) {}
 
@@ -109,9 +106,7 @@ class Opener {
       return undefined;
     }
     if (this.#cached?.read === read) return this.#cached.opened;
-    const openedPage = read.page.some((row) => row.sealed !== undefined)
-      ? { ...read, page: read.page.map(opened) }
-      : read;
+    const openedPage = { ...read, page: read.page.map(opened) };
     this.#cached = { read, opened: openedPage };
     return openedPage;
   }
@@ -182,9 +177,6 @@ function refusal(error: unknown): Failure {
     : failure;
 }
 
-/** A private space, whose blocks the editor writes whole ({@link Written}). */
-export type Private = { readonly space: Id<"spaces">; readonly written: Written };
-
 export class Block {
   row: Row;
   input: Input | null = null;
@@ -193,29 +185,20 @@ export class Block {
   readonly writer: Title;
   readonly view: Signal<View>;
 
-  /**
-   * @param sealed The private space the block's page is in, whose blocks the editor writes whole;
-   * `null` in a shared space, whose text merges per character.
-   */
-  constructor(
-    row: Row,
-    private readonly sealed: Private | null,
-  ) {
+  /** @param space The space the block's page is in, which a keystroke's text is sealed to. */
+  constructor(row: Row, space: Id<"spaces">) {
     this.row = row;
     this.view = new Signal<View>({ row, rich: row.content, epoch: 0 });
-    this.writer = new Title(({ base, next }) => {
-      const id = this.id;
-      const sealed = this.sealed;
-      if (sealed === null)
-        return client.mutation(api.blocks.type, {
-          id,
+    this.writer = new Title(
+      ({ base, next }) =>
+        client.mutation(api.blocks.type, {
+          space,
+          id: this.id,
           text: next,
           ...(base === undefined ? {} : { base }),
-        });
-      const { type, value } = this.value(base ?? next);
-      const content = typed(value.content, base, next);
-      return written(sealed, this, { type, value: { ...value, content } });
-    }, row.content.text);
+        }),
+      row.content.text,
+    );
   }
 
   get id(): BlockId {
@@ -228,14 +211,6 @@ export class Block {
 
   get rich(): Rich {
     return this.view.get().rich;
-  }
-
-  /** A private block's type and value, the latest this device wrote, its marks laid onto `text`. */
-  value(text: string): Sealed {
-    const { row } = this;
-    const read = { type: row.type, value: { content: row.content, props: row.props } };
-    const held = this.sealed === null ? read : this.sealed.written.value(this.id, read);
-    return { type: held.type, value: { ...held.value, content: shown(held.value.content, text) } };
   }
 
   type(next: string): Promise<void> {
@@ -283,16 +258,6 @@ export class Block {
   }
 }
 
-/** Writes `sealed` to the private `block` whole, held as its value until the write returns. */
-function written(at: Private, block: Block, sealed: Sealed): Promise<null> {
-  const { type, value } = sealed;
-  return at.written.write(
-    block.id,
-    sealed,
-    client.mutation(api.blocks.sealedWrite, { space: at.space, id: block.id, type, sealed: value }),
-  );
-}
-
 export class Upload {
   readonly state = new Signal<{ phase: "unstored" } | { phase: "failed"; failure: Failure }>({
     phase: "unstored",
@@ -310,6 +275,26 @@ export class Upload {
     const { picked } = this;
     try {
       const bytes = device.bytes(picked.path);
+      const place = {
+        space: this.body.space,
+        page: this.body.page,
+        parent: this.parent,
+        after: this.after,
+        token: picked.token,
+      };
+      const props = {
+        backgroundColor: "default",
+        caption: "",
+        height: picked.height,
+        name: picked.name,
+        previewWidth: picked.width,
+        showPreview: true,
+        textAlignment: "left",
+        url: `${FILES}${encodeURIComponent(picked.token)}`,
+        width: picked.width,
+      };
+      // docs/spec/fields/sealed.yaml, File: a file stored here stays plain, so a private
+      // space's is posted to an upload URL and sealed by the call naming it.
       if (this.body.sealed) {
         const url = await client.mutation(api.files.generateUploadUrl, {});
         const answer = await upload(url, {
@@ -321,41 +306,13 @@ export class Upload {
         if (storage === undefined) {
           throw new ConvexError({ code: "NOT_UPLOADED", name: picked.name });
         }
-        await client.mutation(api.blocks.sealedImage, {
-          space: this.body.space,
-          page: this.body.page,
-          parent: this.parent,
-          after: this.after,
-          token: picked.token,
-          file: storage,
-          type: "image",
-          sealed: {
-            content: { text: "", marks: [] },
-            props: {
-              backgroundColor: "default",
-              caption: "",
-              height: picked.height,
-              name: picked.name,
-              previewWidth: picked.width,
-              showPreview: true,
-              textAlignment: "left",
-              url: `${FILES}${encodeURIComponent(picked.token)}`,
-              width: picked.width,
-            },
-          },
-        });
+        await client.mutation(api.blocks.image, { ...place, file: storage, type: "image", props });
       } else {
         await client.action(storeImage, {
+          ...place,
           bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
           contentType: picked.contentType,
-          space: this.body.space,
-          page: this.body.page,
-          name: picked.name,
-          token: picked.token,
-          parent: this.parent,
-          after: this.after,
-          width: picked.width,
-          height: picked.height,
+          props,
         });
       }
     } catch (error) {
@@ -388,7 +345,6 @@ export class Body {
 
   readonly #blocks = new Map<BlockId, Block>();
   readonly #disclosed = new Map<BlockId, () => void>();
-  readonly #awaited = new Map<string, (id: BlockId) => void>();
   #order: readonly BlockId[] | undefined;
   /** The children each block with an order row lists, as the outline last answered. */
   #children = new Map<BlockId, readonly BlockId[]>();
@@ -407,16 +363,13 @@ export class Body {
   readonly #pages: Pages<Row>;
   readonly #stops: (() => void)[] = [];
 
-  /** The private space this page is in, `null` when shared: see {@link Block}. */
-  readonly #sealed: Private | null;
-
+  /** @param sealed Whether the page's space is private, whose files upload sealed. */
   private constructor(
     readonly space: Id<"spaces">,
     readonly page: Id<"pages">,
-    sealed: boolean,
+    readonly sealed: boolean,
   ) {
-    this.#sealed = sealed ? { space, written: new Written() } : null;
-    this.lead = new Lead(this, this.#sealed);
+    this.lead = new Lead(this);
     this.#outlineWatch = client.watchQuery(api.pages.outline, { id: page });
     this.#pages = new Pages(
       (paginationOpts: PaginationOptions) =>
@@ -431,7 +384,7 @@ export class Body {
     const readTitle = (): void => {
       try {
         const read = row.localQueryResult();
-        if (read) body.lead.read(readable(read.page.title, read.page.sealed));
+        if (read) body.lead.read(readable(read.page.title));
       } catch {
         return;
       }
@@ -445,10 +398,6 @@ export class Body {
     body.#sync();
     readTitle();
     return body;
-  }
-
-  get sealed(): boolean {
-    return this.#sealed !== null;
   }
 
   close(): void {
@@ -545,8 +494,7 @@ export class Body {
           existing.read(row);
           continue;
         }
-        this.#blocks.set(row._id, new Block(row, this.#sealed));
-        this.#arrived(row._id);
+        this.#blocks.set(row._id, new Block(row, this.space));
         landed ||= this.#laid?.skipped.has(row._id) === true;
         const resolve = this.#disclosed.get(row._id);
         if (resolve === undefined) continue;
@@ -565,8 +513,7 @@ export class Body {
         held.add(row._id);
         const block = this.#blocks.get(row._id);
         if (block === undefined) {
-          this.#blocks.set(row._id, new Block(row, this.#sealed));
-          this.#arrived(row._id);
+          this.#blocks.set(row._id, new Block(row, this.space));
         } else {
           block.read(row);
         }
@@ -886,7 +833,7 @@ export class Body {
       let previous = after;
       for (const row of rows) {
         previous = await this.#insert(parent, previous, row);
-        if (this.#sealed !== null || row.content.marks.length === 0) continue;
+        if (row.content.marks.length === 0) continue;
         await this.#held(previous);
         await client.mutation(api.blocks.edit, { id: previous, content: row.content });
       }
@@ -894,38 +841,21 @@ export class Body {
     });
   }
 
-  /**
-   * A new block after `after` under `parent`: a shared one's text plain (its marks are a later
-   * edit, since an insert seeds characters alone), a private one's whole value sealed.
-   */
+  /** A new block after `after` under `parent`: its marks are a later edit, since an insert seeds characters alone. */
   #insert(
     parent: BlockId | null,
     after: BlockId | null,
     row: { type: string; props: Props; content: Rich },
   ): Promise<BlockId> {
-    const at = { space: this.space, page: this.page, parent, after, type: row.type };
-    return this.#sealed === null
-      ? client.mutation(api.blocks.insert, { ...at, props: row.props, text: row.content.text })
-      : client.mutation(api.blocks.insert, {
-          ...at,
-          props: {},
-          text: "",
-          sealed: { content: row.content, props: row.props },
-        });
-  }
-
-  /** The block a private split answered by its id's text, once its row has landed in the body. */
-  #landed(text: string): Promise<BlockId> {
-    const held = [...this.#blocks.keys()].find((id) => id === text);
-    if (held !== undefined) return Promise.resolve(held);
-    return new Promise((resolve) => this.#awaited.set(text, resolve));
-  }
-
-  #arrived(id: BlockId): void {
-    const resolve = this.#awaited.get(id);
-    if (resolve === undefined) return;
-    this.#awaited.delete(id);
-    resolve(id);
+    return client.mutation(api.blocks.insert, {
+      space: this.space,
+      page: this.page,
+      parent,
+      after,
+      type: row.type,
+      props: row.props,
+      text: row.content.text,
+    });
   }
 
   #shortcut(block: Block, next: string, cursor: number): boolean {
@@ -1019,16 +949,15 @@ export class Body {
 
   #convert(block: Block, type: string, props: Props, strip: string): void {
     const full = this.#props(block.id, type, props);
-    const sealed = this.#sealed;
-    void this.#intent(() => {
-      if (sealed === null)
-        return client.mutation(api.blocks.convert, { id: block.id, type, props: full, strip });
-      const { content } = block.value(block.text).value;
-      return written(sealed, block, {
+    void this.#intent(() =>
+      client.mutation(api.blocks.convert, {
+        space: this.space,
+        id: block.id,
         type,
-        value: { content: stripped(content, strip) ?? content, props: full },
-      });
-    });
+        props: full,
+        strip,
+      }),
+    );
   }
 
   #setNow(id: BlockId, type: string, props: Props): Promise<null> {
@@ -1036,12 +965,7 @@ export class Body {
   }
 
   #write(id: BlockId, type: string, props: Props): Promise<null> {
-    const sealed = this.#sealed;
-    const block = this.#blocks.get(id);
-    if (sealed === null || block === undefined)
-      return client.mutation(api.blocks.set, { id, type, props });
-    const { value } = block.value(block.text);
-    return written(sealed, block, { type, value: { ...value, props } });
+    return client.mutation(api.blocks.set, { id, type, props });
   }
 
   set(id: BlockId, type: string, props: Props): void {
@@ -1075,43 +999,22 @@ export class Body {
     const at = Math.min(block.selection.start, text.length);
     const rest = clipped(block.rich.marks, scalarAt(text, at), Number.MAX_SAFE_INTEGER);
     const tail = text.slice(at);
-    const sealed = this.#sealed;
     void this.#intent(async () => {
-      const split = { id: block.id, at, next: this.#next(row), base: text };
-      const created =
-        sealed === null
-          ? await client.mutation(api.blocks.split, split)
-          : await this.#landed(await this.#split(sealed, block, split));
+      const created = await client.mutation(api.blocks.split, {
+        space: this.space,
+        id: block.id,
+        at,
+        ...this.#next(row),
+        base: text,
+      });
       this.focus(created, 0);
-      if (rest.length === 0 || sealed !== null) return;
+      if (rest.length === 0) return;
       await this.#held(created);
       await client.mutation(api.blocks.edit, {
         id: created,
         content: { text: tail, marks: rest },
       });
     });
-  }
-
-  /** Enter in a private block: it keeps the text before `at` of `base`, a new block the rest. */
-  #split(
-    sealed: Private,
-    block: Block,
-    { at, next, base }: { at: number; next: { type: string; props: Props }; base: string },
-  ): Promise<BlockId> {
-    const { type, value } = block.value(base);
-    const { head, tail } = cut(value.content, at, base);
-    const kept = { type, value: { ...value, content: head } };
-    return sealed.written.write(
-      block.id,
-      kept,
-      client.mutation(api.blocks.sealedSplit, {
-        space: sealed.space,
-        id: block.id,
-        type: next.type,
-        head: kept.value,
-        tail: { content: tail, props: next.props },
-      }),
-    );
   }
 
   backspace(block: Block): void {
@@ -1123,27 +1026,8 @@ export class Body {
     const into = this.#previous(block.id);
     if (into === undefined) return;
     const at = into.text.length;
-    const sealed = this.#sealed;
     void this.#intent(async () => {
-      if (sealed === null) await client.mutation(api.blocks.merge, { id: block.id, into: into.id });
-      else {
-        const { content } = block.value(block.text).value;
-        const target = into.value(into.text);
-        const joins = {
-          type: target.type,
-          value: { ...target.value, content: joined(target.value.content, content) },
-        };
-        await sealed.written.write(
-          into.id,
-          joins,
-          client.mutation(api.blocks.sealedMerge, {
-            space: sealed.space,
-            id: block.id,
-            into: into.id,
-            sealed: joins.value,
-          }),
-        );
-      }
+      await client.mutation(api.blocks.merge, { id: block.id, into: into.id });
       this.focus(into.id, at);
     });
   }
@@ -1175,30 +1059,17 @@ export class Body {
     const { start, end } = block.selection;
     if (start >= end) return;
     const clear = value === true && this.marked(block, key);
-    const sealed = this.#sealed;
     void this.#intent(() =>
-      sealed === null
-        ? client.mutation(api.blocks.mark, {
-            id: block.id,
-            base: block.text,
-            from: start,
-            to: end,
-            key,
-            value: clear ? null : value,
-          })
-        : this.#mark(sealed, block, start, end, key, clear ? null : value),
+      client.mutation(api.blocks.mark, {
+        space: this.space,
+        id: block.id,
+        base: block.text,
+        from: start,
+        to: end,
+        key,
+        value: clear ? null : value,
+      }),
     );
-  }
-
-  /** A mark over the UTF-16 offsets `from` to `to` of a private block's text, or cleared on `null`. */
-  #mark(sealed: Private, block: Block, from: number, to: number, key: string, mark: Value) {
-    const { type, value } = block.value(block.text);
-    const { text, marks } = value.content;
-    const [start = 0, end = 0] = [from, to].map((at) => scalarAt(text, at));
-    return written(sealed, block, {
-      type,
-      value: { ...value, content: { text, marks: marked(marks, start, end, key, mark) } },
-    });
   }
 
   /**

@@ -51,20 +51,6 @@ export async function membership(
 }
 
 /**
- * The kind of `space`, which decides whether a write's value is plain or sealed. Every write of a
- * value checks it here, never trusting the device's own guess: a plain value written into a
- * private space would reach the deployment as plaintext (docs/spec/fields/sealed.yaml, Blind).
- */
-export async function kind(
-  ctx: Pick<QueryCtx, "db">,
-  space: GenericId<"spaces">,
-): Promise<"shared" | "private"> {
-  const row = await ctx.db.get(space);
-  if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: space });
-  return row.kind;
-}
-
-/**
  * The caller's membership of `space` holding at least `role`. A space the caller is no member of
  * answers `NOT_FOUND`, as Convex's own examples do, so a query discloses nothing of it
  * (principles.Authorization).

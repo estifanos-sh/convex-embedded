@@ -180,16 +180,12 @@ final class Drill {
       if let journal = workspace.ordered.first(where: { $0.kind == .private }) {
         let entry: PageID = try await client.mutation(
           "pages:create",
-          with: ["space": journal.id, "parent": nil, "after": nil, "title": "", "icon": "🌱", "sealed": "Morning pages"])
+          with: ["space": journal.id, "parent": nil, "after": nil, "title": "Morning pages", "icon": "🌱"])
         _ = try await client.mutation(
           "blocks:insert",
           with: [
             "space": journal.id, "page": entry, "parent": nil, "after": nil, "type": "paragraph",
-            "props": JSON.object([:]), "text": "",
-            "sealed": JSON.object([
-              "content": .object(["text": .string("Only my devices can read this."), "marks": .array([])]),
-              "props": .object(Typeset.base),
-            ]),
+            "props": JSON.object(Typeset.base), "text": "Only my devices can read this.",
           ]) as String
       }
       for title in ["Launch plan", "Roadmap"] {
@@ -241,7 +237,7 @@ final class Drill {
       var shown = ""
       for character in parts[1] {
         let next = shown + String(character)
-        try await client.mutation("blocks:type", with: ["id": block, "text": next, "base": shown])
+        try await client.mutation("blocks:type", with: ["space": space.id, "id": block, "text": next, "base": shown])
         shown = next
       }
     } catch {
@@ -291,9 +287,9 @@ final class Drill {
   }
 
   /// Writes a page in the space named `name` as Write does and types `text` into its first line, a
-  /// key a turn, while that line's insert settles; then another device's
-  /// write sets the block's text color, and one more key is typed. The key builds on the block's row
-  /// once every write before it returned, so the color stays (logged as `drill refile color`).
+  /// key a turn, while that line's insert settles; then another write sets the block's text color,
+  /// and one more key is typed. The key's run computes over the block as it then stands, so the
+  /// color stays (logged as `drill refile color`).
   private func refile(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
     guard parts.count == 2 else { return }
@@ -316,14 +312,11 @@ final class Drill {
     let client = workspace.client
     let all: [String: ConvexEncodable?] = ["numItems": 8.0, "cursor": nil]
     guard case .array(let rows)? = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"],
-      case .string(let block)? = rows.first?["_id"], let value = rows.first?["sealed"],
-      case .object(var props)? = value["props"]
-    else { return log.notice("drill refile refused: the page holds no private block") }
+      case .string(let block)? = rows.first?["_id"], case .object(var props)? = rows.first?["props"]
+    else { return log.notice("drill refile refused: the page holds no block") }
     props["textColor"] = .string("red")
-    let sealed = JSON.object(["content": value["content"] ?? .null, "props": .object(props)])
     do {
-      try await client.mutation(
-        "blocks:sealedWrite", with: ["space": space.id, "id": block, "type": "paragraph", "sealed": sealed])
+      try await client.mutation("blocks:set", with: ["id": block, "type": "paragraph", "props": JSON.object(props)])
     } catch {
       return log.error("drill refile write failed: \(describe(error), privacy: .public)")
     }
@@ -331,7 +324,7 @@ final class Drill {
     page.body.lead?("!", nil)
     await page.settle()
     let after = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"]
-    guard case .array(let read)? = after, let row = read.first?["sealed"] else { return }
+    guard case .array(let read)? = after, let row = read.first else { return }
     log.notice(
       """
       drill refile color \(row["props"]?["textColor"]?.shown ?? "none", privacy: .public) \
@@ -397,22 +390,16 @@ final class Drill {
     }
     let sealed = space.kind == .private
     do {
-      var args: [String: ConvexEncodable?] = ["space": space.id, "parent": nil, "after": nil, "title": sealed ? "" : parts[1]]
-      if sealed { args["sealed"] = parts[1] }
-      let page: PageID = try await client.mutation("pages:create", with: args)
+      let page: PageID = try await client.mutation(
+        "pages:create", with: ["space": space.id, "parent": nil, "after": nil, "title": parts[1]])
       // The page's `meta` row, which `blocks:insert` reads, stays on the device only while
       // `pages:get` lists it (docs/spec/sync/pages.yaml, Release).
       hold(client, page)
       _ = await answer(client, "pages:get", ["id": page])
-      var block: [String: ConvexEncodable?] = [
+      let block: [String: ConvexEncodable?] = [
         "space": space.id, "page": page, "parent": nil, "after": nil, "type": "paragraph",
-        "props": JSON.object([:]), "text": sealed ? "" : parts[2],
+        "props": JSON.object(sealed ? Typeset.base : [:]), "text": parts[2],
       ]
-      if sealed {
-        block["sealed"] = JSON.object([
-          "content": .object(["text": .string(parts[2]), "marks": .array([])]), "props": .object(Typeset.base),
-        ])
-      }
       let _: String = try await client.mutation("blocks:insert", with: block)
     } catch {
       log.error("page failed: \(describe(error), privacy: .public)")
@@ -556,7 +543,7 @@ final class Drill {
   private func exchange(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|").map(String.init)
     guard parts.count == 4, let n = Int(parts[2]), let gap = Int(parts[3]),
-      let (_, mine) = await find(parts[0], workspace), let (space, theirs) = await find(parts[1], workspace)
+      let (own, mine) = await find(parts[0], workspace), let (space, theirs) = await find(parts[1], workspace)
     else { return }
     let client = workspace.client
     // The page's blocks as its editor holds them (`Body`), so both reads answer from the store offline.
@@ -597,7 +584,7 @@ final class Drill {
     for at in 0..<n {
       let next = shown + String(letters[at % letters.count])
       do {
-        try await client.mutation("blocks:type", with: ["id": block, "text": next, "base": shown])
+        try await client.mutation("blocks:type", with: ["space": own.id, "id": block, "text": next, "base": shown])
         shown = next
         log.notice("drill wrote \(at + 1, privacy: .public)")
       } catch {

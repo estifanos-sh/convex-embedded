@@ -12,7 +12,7 @@ import { DeviceMark, Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Pushed, Sheet } from "./screens";
-import { SpaceBoundary, useSpaceName } from "./space-name";
+import { spaceTitle } from "./commands";
 import { edits, explain, sentence, useStanding, type Stance } from "./stance";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Gap, Group, Loading, Prose, Row } from "./ui";
@@ -123,9 +123,7 @@ export function DevicesScreen({ screen }: { screen: string }) {
     <Pushed
       screen={screen}
       subtitle={
-        lock.kind === "locked"
-          ? "This device isn’t added yet. One of your other devices adds it."
-          : (sentence(state) ?? undefined)
+        lock.kind === "locked" ? "This device isn’t added yet." : (sentence(state) ?? undefined)
       }
       title="Devices"
     >
@@ -173,6 +171,18 @@ export function DevicesScreen({ screen }: { screen: string }) {
           ))}
         </Group>
       )}
+      {lock.kind === "locked" ? (
+        <>
+          <View style={{ height: space.xxl }} />
+          <Group>
+            <Row
+              chevron
+              onPress={() => navigator.push({ kind: "unlock" })}
+              title={`Add this ${thisDevice}`}
+            />
+          </Group>
+        </>
+      ) : null}
       {lock.kind === "unlocked" ? (
         <>
           <View style={{ height: space.xxl }} />
@@ -314,9 +324,7 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
                 {spaces.results.map((each, at) => (
                   <Fragment key={each.space._id}>
                     {at === 0 ? "" : at === count - 1 ? " and " : ", "}
-                    <SpaceBoundary sealed="a sealed space">
-                      <Named space={each} />
-                    </SpaceBoundary>
+                    <Named space={each} />
                   </Fragment>
                 ))}
               </>
@@ -342,7 +350,7 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
 }
 
 function Named({ space }: { space: Space }) {
-  return <>{useSpaceName(space) ?? ""}</>;
+  return <>{spaceTitle(space) ?? ""}</>;
 }
 
 /**

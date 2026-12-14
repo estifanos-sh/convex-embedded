@@ -29,12 +29,11 @@ import { Shelf } from "./bodies";
 import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator } from "./client";
-import { named } from "./commands";
+import { named, spaceTitle } from "./commands";
 import { decodeFailure, decodeForged, decodeUnheld, detail, saying, type Failure } from "./failure";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
 import { TRASHED } from "./space";
-import { useSpaceName } from "./space-name";
 import {
   caret,
   corner,
@@ -298,9 +297,9 @@ function Crumb({ space }: { space: Id<"spaces"> }) {
   return entry === undefined ? <View style={styles.flex} /> : <CrumbName space={entry} />;
 }
 
-function CrumbName({ space }: { space: Parameters<typeof useSpaceName>[0] }) {
+function CrumbName({ space }: { space: Parameters<typeof spaceTitle>[0] }) {
   const styles = sheets[useScheme()];
-  const name = useSpaceName(space);
+  const name = spaceTitle(space);
   return (
     <Text numberOfLines={1} style={[text.subhead, styles.crumb]}>
       {name ?? ""}

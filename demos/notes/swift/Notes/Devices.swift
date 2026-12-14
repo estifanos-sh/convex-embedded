@@ -132,9 +132,18 @@ private struct LockedPanel: View {
       .frame(maxWidth: .infinity)
     }
     .safeAreaInset(edge: .bottom) {
-      Button("Use a recovery code") { workspace.sheet = .scan(.unlock) }
-        .buttonStyle(Quiet())
-        .padding(.bottom, Theme.spaceSm)
+      VStack(spacing: Theme.spaceXs) {
+        // The code this device's synced slot holds for its account (docs/spec/sync/keys.yaml, Recovery).
+        if let saved = keys.recovery {
+          Button("Use saved recovery code") {
+            Task { if let failed = await workspace.unlocking(saved) { workspace.failure = failed } }
+          }
+          .buttonStyle(Quiet())
+        }
+        Button("Use a recovery code") { workspace.sheet = .scan(.unlock) }
+          .buttonStyle(Quiet())
+      }
+      .padding(.bottom, Theme.spaceSm)
     }
     .navigationTitle("Add this \(Device.model)")
   }

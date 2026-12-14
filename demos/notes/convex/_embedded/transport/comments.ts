@@ -13,9 +13,8 @@ const $transports = new Transports($app, "comments").register([
   "list",
   "react",
   "remove",
-  "seal",
 ]);
 
-export const { create, edit, list, react, remove, seal } = $transports;
+export const { create, edit, list, react, remove } = $transports;
 
 export const embeddedRun = new Transports($app, "comments").runs();

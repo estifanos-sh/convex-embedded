@@ -5,7 +5,7 @@ import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 import { replicated, revisions, type QueryCtx } from "./_embedded/rev";
 import { member } from "./lib/access";
 import { discard, restore as restored, save } from "./lib/saved";
-import { richValidator } from "./schema";
+import { savedProps, savedRich } from "./schema";
 
 const history = revisions("pages");
 
@@ -43,15 +43,15 @@ const savedBlock = v.object({
   block: v.id("blocks"),
   depth: v.number(),
   type: v.string(),
-  content: richValidator,
-  props: v.record(v.string(), v.any()),
+  content: savedRich,
+  props: savedProps,
   table: v.optional(v.any()),
 });
 type Saved = Infer<typeof savedBlock>;
 
 /**
  * The body a savepoint kept, its blocks in reading order. A private block's text and props are
- * absent: its envelope was sealed for `blocks` and copied whole, so it opens there alone
+ * its envelope, sealed for `blocks` and copied whole, so it opens there alone
  * (docs/spec/fields/sealed.yaml, Bound).
  */
 export const blocks = replicated.query({

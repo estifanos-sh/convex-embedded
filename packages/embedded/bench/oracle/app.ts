@@ -26,7 +26,7 @@
  * where that parent is not found, as an application refuses a parent its lookup cannot find (the
  * `child` shape), and `mirror`: text typed into the row's text at a position, as it reads it, and
  * the rich text written as the text it leaves, as an editor keeps a search copy beside its content
- * (`demos/notes/convex/lib/blocks.ts`, `written`; the `torn` shape), and `twin`: a row's rich texts, its
+ * (`demos/notes/convex/lib/blocks.ts`, `copied`; the `torn` shape), and `twin`: a row's rich texts, its
  * rich text and the optional `gloss` and {@link GLOSSES}, patched by its id unread, each the value
  * its argument names, fields the field log holds, a write that defers its fold (the `cut` shape and
  * the `seeks` probe), and `jot`: the row's held texts, `body`, {@link NOTE} and {@link TEXTS},

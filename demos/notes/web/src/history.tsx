@@ -8,6 +8,8 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { Button } from "@/components/ui/button";
 
+import { body } from "../../lib/workspace";
+
 import { Banner, decodeFailure, Loading, when, type Attempt } from "./ui";
 
 /** Why the deployment refused a write, as one line. */
@@ -29,7 +31,7 @@ export function reason(revision: EmbeddedRevision): string {
 
 /**
  * What a savepoint kept of the page's body, to read before restoring it. A sealed page's kept
- * blocks open only in the page itself (docs/spec/fields/sealed.yaml, Bound), so it has none.
+ * blocks open only in the page itself (docs/spec/fields/sealed.yaml, Bound), so they read locked.
  */
 function Kept(props: { page: Id<"pages">; revId: string }): ReactElement {
   const kept = useQuery(api.rev.blocks, { id: props.page, revId: props.revId });
@@ -37,7 +39,8 @@ function Kept(props: { page: Id<"pages">; revId: string }): ReactElement {
   const counts: number[] = [];
   return (
     <div className="kept" aria-label="What this version holds">
-      {kept.map(({ block, depth, type, content, props: shape }) => {
+      {kept.map(({ block, depth, type, ...held }) => {
+        const { content, props: shape } = body(held);
         counts.length = depth + 1;
         const number = type === "numberedListItem" ? (counts[depth] ?? 0) + 1 : 0;
         counts[depth] = number;

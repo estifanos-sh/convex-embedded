@@ -178,10 +178,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     picking.act = { [weak self] act in self?.pick(act) }
     content.answered = { [weak self] changed in self?.answer(changed) }
     content.keyboard = { [weak self] text in self?.keyboard(text) }
-    content.shown = { [weak self] id in
-      guard let self, let input = self.field(id) else { return nil }
-      return self.shown(input)
-    }
     content.enterHead = { [weak self] at, rich in self?.enter(head: at, rich) }
     content.slashHead = { [weak self] id, kind, at, command, text in
       self?.chose(head: id, kind, at: at, command: command, text: text)
@@ -542,7 +538,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     if input.markedTextRange == nil || base != text {
       content.type(input.id, base: base, text: text)
     }
-    if let typed, !armed.isEmpty, typed.length > 0, !content.sealed {
+    if let typed, !armed.isEmpty, typed.length > 0 {
       for (key, value) in armed.sorted(by: { $0.key < $1.key }) {
         content.mark(
           input.id, from: typed.location, to: typed.location + typed.length, key: key, value: value,
@@ -697,11 +693,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       guard
         let made = await content.send("blocks:split", [
           "id": .string(id), "at": .number(Double(at)),
-          "next": .object(["type": .string(next.type), "props": .object(next.props)]),
+          "type": .string(next.type), "props": .object(next.props),
           "base": .string(base),
         ])
       else { return nil }
-      if !tail.marks.isEmpty, !content.sealed { content.post("blocks:edit", ["id": .string(made), "content": tail.json]) }
+      if !tail.marks.isEmpty { content.post("blocks:edit", ["id": .string(made), "content": tail.json]) }
       return (made, 0)
     }
   }
@@ -716,20 +712,13 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       guard
         let made = await content.send("blocks:split", [
           "id": .string(id), "at": .number(Double(at)),
-          "next": .object(["type": .string("paragraph"), "props": .object(props)]),
+          "type": .string("paragraph"), "props": .object(props),
           "base": .string(rich.text),
         ])
       else { return (id, at) }
-      if !tail.marks.isEmpty, !content.sealed { content.post("blocks:edit", ["id": .string(made), "content": tail.json]) }
+      if !tail.marks.isEmpty { content.post("blocks:edit", ["id": .string(made), "content": tail.json]) }
       return (made, 0)
     }
-  }
-
-  /// The input showing `id`: the one being edited, or a visible cell's.
-  private func field(_ id: String) -> BlockTextView? {
-    if let active, active.id == id { return active }
-    for case let cell as TextCell in collection.visibleCells where cell.input.id == id { return cell.input }
-    return nil
   }
 
   /// The rich text an input shows, its marks read from what it draws.
@@ -1204,16 +1193,15 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         let slot = parent ?? ""
         let after = last[slot] ?? (depth == 0 ? id : nil)
         let text = item["content"]?["text"]?.string ?? ""
-        var insert: [String: JSON] = [
+        let insert: [String: JSON] = [
           "space": .string(content.space), "page": .string(content.page), "parent": parent.map(JSON.string) ?? .null,
           "after": after.map(JSON.string) ?? .null, "type": .string(type),
           "props": item["props"] ?? .object([:]), "text": .string(text),
         ]
         let marks: [JSON]
         if case .array(let held)? = item["content"]?["marks"] { marks = held } else { marks = [] }
-        if content.sealed { insert["marks"] = .array(marks) }
         guard let made = await content.send("blocks:insert", insert) else { continue }
-        if !content.sealed, !marks.isEmpty {
+        if !marks.isEmpty {
           content.post("blocks:edit", ["id": .string(made), "content": .object(["text": .string(text), "marks": .array(marks)])])
         }
         last[slot] = made

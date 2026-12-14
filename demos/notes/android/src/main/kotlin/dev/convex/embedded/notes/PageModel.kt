@@ -61,14 +61,13 @@ class PageModel(
     private var titleInitialized = false
 
     val title = Title(scope) { base, next ->
-        if (isPrivate) {
-            client.mutation("pages:sealTitle", mapOf("space" to space.raw, "id" to id.raw, "sealed" to next))
-        } else {
-            client.mutation("pages:editTitle", mapOf("id" to id.raw, "title" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
-        }
+        client.mutation(
+            "pages:editTitle",
+            mapOf("space" to space.raw, "id" to id.raw, "title" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()),
+        )
     }
 
-    val body = Body(scope, client, id, space, isPrivate) { tail ->
+    val body = Body(scope, client, id, space) { tail ->
         mergeIntoTitle(tail)
     }
 
@@ -265,11 +264,7 @@ class PageModel(
         val text = current.draft.trim()
         if (text.isEmpty()) return
         _overlay.value = current.copy(draft = "")
-        val args = mapOf("space" to space.raw, "page" to id.raw)
-        workspace.run(
-            "comments:create",
-            if (isPrivate) args + mapOf("body" to "", "sealed" to text) else args + ("body" to text),
-        )
+        workspace.run("comments:create", mapOf("space" to space.raw, "page" to id.raw, "body" to text))
     }
 
     suspend fun submitTag() {

@@ -3,7 +3,7 @@ import { ConvexAuthProvider, useAuthActions } from "@convex-dev/auth/react";
 import { useConvexAuth, usePaginatedQuery, useQuery } from "convex/react";
 import * as SecureStore from "expo-secure-store";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { BackHandler, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -22,7 +22,6 @@ import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
 import { Toolbar, HomeHead, HomeList, AccountButton, SyncBadge, Sidebar } from "./home";
 import { MenuHost } from "./host";
-import { decodeRequest, state as keysState } from "./keys";
 import { Links } from "./links";
 import { LockedScreen } from "./locked";
 import type { Screen } from "./navigator";
@@ -75,7 +74,7 @@ const secure = {
   removeItem: SecureStore.deleteItemAsync,
 };
 
-/** Signed out, the sign-in; signed in, the workspace of the user `people.me` names, behind its lock. */
+/** Signed out, the sign-in; signed in, the workspace of the user `people.me` names. */
 function Root() {
   const { isLoading, isAuthenticated } = useConvexAuth();
   const { signOut } = useAuthActions();
@@ -102,7 +101,7 @@ function Named({ signOut }: { signOut: () => Promise<void> }) {
     return () => account.state.write({ kind: "unread" });
   }, [me?.user, me?.name, signOut]);
   if (me === undefined || me === null) return <Unnamed />;
-  return <Signed key={me.user} />;
+  return <Shell key={me.user} />;
 }
 
 /**
@@ -122,14 +121,6 @@ function Unnamed() {
       />
     </View>
   );
-}
-
-function Signed() {
-  const keys = useQuery(keysState, {});
-  const [later, setLater] = useState(false);
-  if (keys?.kind === "locked" && !later)
-    return <LockedScreen onLater={() => setLater(true)} request={decodeRequest(keys)} />;
-  return <Shell />;
 }
 
 /**
@@ -254,6 +245,8 @@ function Routed({ screen }: { screen: Screen }) {
       return <ApproveSheet request={route.request} screen={key} />;
     case "recovery":
       return <RecoveryScreen screen={key} />;
+    case "unlock":
+      return <LockedScreen screen={key} />;
     case "share":
       return <ShareSheet screen={key} space={route.space} />;
     case "join":

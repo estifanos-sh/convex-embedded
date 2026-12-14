@@ -62,12 +62,8 @@ function Page(props: {
   report: (error: unknown) => void;
 }): ReactNode {
   const { space, page, active, onLeave, report } = props;
-  const sealed = space.space.kind === "private";
   const editable = space.member.role !== "viewer";
-  const editor = useMemo(
-    () => new Editor(client, space.space._id, page, sealed),
-    [space.space._id, page, sealed],
-  );
+  const editor = useMemo(() => new Editor(client, space.space._id, page), [space.space._id, page]);
   const got = useQuery(api.pages.get, { id: page });
   const outline = useQuery(api.pages.outline, { id: page });
   const blocks = usePaginatedQuery(api.pages.blocks, { id: page }, { initialNumItems: PAGE });
@@ -249,7 +245,7 @@ function BlockLine(props: {
   const { row, depth, number } = line;
   const text = body(row).content.text;
   const writer = useMemo(() => editor.block(row), [editor, row._id]);
-  useEffect(() => editor.read(row._id, text, row), [editor, row, text]);
+  useEffect(() => editor.read(row._id, text), [editor, text]);
   const draft = useDraft(writer);
   const props_ = body(row).props;
   const look = shape(row.type, props_, number);

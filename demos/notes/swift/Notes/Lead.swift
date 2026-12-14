@@ -43,7 +43,7 @@ final class LeadTextView: UITextView {
 }
 
 /// The lead field's text as the page holds it. Its first line is the title, written as
-/// `pages:editTitle` (or `pages:sealTitle`) with the title the field showed as its base; its second,
+/// `pages:editTitle` with the title the field showed as its base; its second,
 /// when the page's first top-level block is a paragraph (`Body.head`), is that block, each
 /// keystroke a `blocks:type` of it. A newline typed in the title makes each new line a paragraph
 /// at the top of the body, the first of them the second line; Enter in the second line splits that

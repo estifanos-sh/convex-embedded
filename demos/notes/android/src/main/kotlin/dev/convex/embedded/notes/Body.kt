@@ -23,7 +23,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -44,16 +46,15 @@ sealed interface FocusTarget {
 
 /**
  * A page's body as its rows of blocks, each shown by its own text field and written by the block
- * functions (`demos/notes/convex/blocks.ts`). A private space's block is sealed, and a handler
- * sees only its envelope (`docs/spec/fields/sealed.yaml, Blind`), so this device computes each of
- * its intents' values over the plaintext ([Content]) and writes them whole through `blocks:sealed*`.
+ * functions (`demos/notes/convex/blocks.ts`). A private space's block is the same call, its text
+ * sealed to the space by the client and its value computed on the device that opens it
+ * (`docs/spec/fields/sealed.yaml, Call`).
  */
 class Body(
     private val scope: CoroutineScope,
     private val client: ConvexClient,
     private val page: PageId,
     private val space: SpaceId,
-    val isPrivate: Boolean,
     private val onMergeIntoTitle: (String) -> Int,
 ) {
     data class Entry(val id: BlockId, val parent: BlockId?, val depth: Int, val number: Int)
@@ -219,7 +220,6 @@ class Body(
 
         val field = TextFieldState()
         val title = Title(scope) { base, next -> keystroke(this@Block.id, base, next) }
-        val written = ArrayList<Held>()
         private var initialized = false
 
         val type: String
@@ -313,58 +313,10 @@ class Body(
     }
 
     private suspend fun keystroke(id: BlockId, base: String?, next: String) {
-        if (isPrivate) {
-            val (args, release) = change(id) { it.copy(content = it.content.typed(base, next)) } ?: return
-            var applied = false
-            try {
-                call<Unit?>("blocks:sealedWrite", args)
-                applied = true
-            } finally {
-                release(applied)
-            }
-        } else {
-            call<Unit?>("blocks:type", mapOf("id" to id.raw, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
-        }
-    }
-
-    class Held(val value: Plain, var running: Boolean)
-
-    private fun value(id: BlockId): Plain? {
-        val block = blocks[id] ?: return null
-        return block.written.lastOrNull()?.value ?: block.row?.let { row ->
-            Plain(row.type, Content(row.content.text, marks(row.content)), row.props.mapValues { it.value.plain() })
-        }
-    }
-
-    private fun hold(id: BlockId, value: Plain): (Boolean) -> Unit {
-        val values = blocks[id]?.written ?: return {}
-        val held = Held(value, true)
-        values.add(held)
-        return { applied ->
-            val at = values.indexOf(held)
-            if (at >= 0) {
-                if (applied) {
-                    held.running = false
-                    values.subList(0, at).clear()
-                } else {
-                    values.removeAt(at)
-                }
-            }
-        }
-    }
-
-    private fun seed(created: BlockId, value: Plain) {
-        if (isPrivate) blocks.getOrPut(created) { Block(created) }.written.add(Held(value, false))
-    }
-
-    private fun change(id: BlockId, edit: (Plain) -> Plain): Pair<Map<String, Any?>, (Boolean) -> Unit>? {
-        val value = edit(value(id) ?: return null)
-        return mapOf("space" to space.raw, "id" to id.raw, "type" to value.type, "sealed" to value.sealed()) to hold(id, value)
-    }
-
-    private suspend fun seal(id: BlockId, edit: (Plain) -> Plain) {
-        val (args, release) = change(id, edit) ?: return
-        intent<Unit?>("blocks:sealedWrite", args, release)
+        call<Unit?>(
+            "blocks:type",
+            mapOf("space" to space.raw, "id" to id.raw, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()),
+        )
     }
 
     private var taken: List<BlockRow> = emptyList()
@@ -428,9 +380,6 @@ class Body(
         while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
         var reshaped = orders !== top
         var grown = false
-        for (block in blocks.values) {
-            if (block.row != null && block.written.none { it.running }) block.written.clear()
-        }
         val arrived = HashSet<BlockId>()
         for (at in start until results.size - end) arrived.add(results[at].id)
         for (at in start until taken.size - end) {
@@ -555,7 +504,6 @@ class Body(
         }
         scope.launch {
             val created = intent<BlockId>("blocks:insert", inserted(null, null, "paragraph", PARAGRAPH, tail)) ?: return@launch
-            seed(created, Plain("paragraph", Content(tail, emptyList()), PARAGRAPH))
             _focusTarget.value = FocusTarget.BlockAt(created, TextRange(0))
         }
     }
@@ -566,23 +514,16 @@ class Body(
             return setNow(id, "paragraph", emptyMap())
         }
         val (type, props) = nextKind(row)
-        if (isPrivate) {
-            val value = value(id) ?: return
-            val (head, tail) = value.content.cut(at, text)
-            val kept = value.copy(content = head)
-            val made = Plain(type, tail, props)
-            val created = intent<BlockId>(
-                "blocks:sealedSplit",
-                mapOf("space" to space.raw, "id" to id.raw, "type" to type, "head" to kept.sealed(), "tail" to made.sealed()),
-                hold(id, kept),
-            ) ?: return
-            seed(created, made)
-            _focusTarget.value = FocusTarget.BlockAt(created, TextRange(0))
-            return
-        }
         val cut = text.codePointCount(0, minOf(at, text.length))
         val rest = marks(row.content).filter { it.to > cut }.map { it.copy(from = maxOf(it.from, cut) - cut, to = it.to - cut) }
-        val args = mapOf("id" to id.raw, "at" to at.toDouble(), "next" to mapOf("type" to type, "props" to props), "base" to text)
+        val args = mapOf(
+            "space" to space.raw,
+            "id" to id.raw,
+            "at" to at.toDouble(),
+            "type" to type,
+            "props" to props,
+            "base" to text,
+        )
         val created = intent<BlockId>("blocks:split", args) ?: return
         _focusTarget.value = FocusTarget.BlockAt(created, TextRange(0))
         if (rest.isNotEmpty()) edit(created, text.substring(minOf(at, text.length)), rest)
@@ -613,18 +554,7 @@ class Body(
                 return@launch
             }
             val at = into.field.text.length
-            if (isPrivate) {
-                val target = value(into.id) ?: return@launch
-                val current = value(block.id) ?: return@launch
-                val joined = target.copy(content = target.content.joined(current.content))
-                intent<Unit?>(
-                    "blocks:sealedMerge",
-                    mapOf("space" to space.raw, "id" to block.id.raw, "into" to into.id.raw, "sealed" to joined.sealed()),
-                    hold(into.id, joined),
-                )
-            } else {
-                intent<Unit?>("blocks:merge", mapOf("id" to block.id.raw, "into" to into.id.raw))
-            }
+            intent<Unit?>("blocks:merge", mapOf("id" to block.id.raw, "into" to into.id.raw))
             _focusTarget.value = FocusTarget.BlockAt(into.id, TextRange(at))
         }
     }
@@ -652,12 +582,8 @@ class Body(
             else -> return
         }
         val base = block.field.text.toString()
-        if (isPrivate) {
-            val (args, release) = change(block.id) { it.copy(content = it.content.marked(base, selection.min, selection.max, key, set)) } ?: return
-            scope.launch { intent<Unit?>("blocks:sealedWrite", args, release) }
-            return
-        }
         val args = mapOf(
+            "space" to space.raw,
             "id" to block.id.raw,
             "base" to base,
             "from" to selection.min.toDouble(),
@@ -693,11 +619,7 @@ class Body(
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
         if (_focusedBlock.value == id) _heldFocus.value = id
         val next = defaults(type) + kept + props
-        if (isPrivate) {
-            seal(id) { Plain(type, it.content, next) }
-        } else {
-            intent<Unit?>("blocks:set", mapOf("id" to id.raw, "type" to type, "props" to next))
-        }
+        intent<Unit?>("blocks:set", mapOf("id" to id.raw, "type" to type, "props" to next))
     }
 
     fun check(id: BlockId) {
@@ -722,11 +644,10 @@ class Body(
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
         if (_focusedBlock.value == id) _heldFocus.value = id
         val next = defaults(type) + kept + props
-        if (isPrivate) {
-            seal(id) { Plain(type, it.content.stripped(strip), next) }
-        } else {
-            intent<Unit?>("blocks:convert", mapOf("id" to id.raw, "type" to type, "props" to next, "strip" to strip))
-        }
+        intent<Unit?>(
+            "blocks:convert",
+            mapOf("space" to space.raw, "id" to id.raw, "type" to type, "props" to next, "strip" to strip),
+        )
     }
 
     fun choose(type: String, props: Map<String, Any?>) {
@@ -770,25 +691,16 @@ class Body(
         type: String,
         props: Map<String, Any?>,
         text: String,
-        marked: List<Mark> = emptyList(),
-    ): Map<String, Any?> {
-        val base = mapOf(
+    ): Map<String, Any?> =
+        mapOf(
             "space" to space.raw,
             "page" to page.raw,
             "parent" to parent?.raw,
             "after" to after?.raw,
             "type" to type,
+            "props" to props,
+            "text" to text,
         )
-        return if (isPrivate) {
-            base + mapOf(
-                "props" to emptyMap<String, Any?>(),
-                "text" to "",
-                "sealed" to Plain(type, Content(text, marked), props).sealed(),
-            )
-        } else {
-            base + mapOf("props" to props, "text" to text)
-        }
-    }
 
     fun append(type: String = "paragraph") {
         val currentEntries = _entries.value
@@ -801,7 +713,6 @@ class Body(
         val props = defaults(type)
         scope.launch {
             val created = intent<BlockId>("blocks:insert", inserted(null, last?.id, type, props, "")) ?: return@launch
-            seed(created, Plain(type, Content("", emptyList()), props))
             _focusTarget.value = FocusTarget.BlockAt(created, TextRange(0))
         }
     }
@@ -849,7 +760,12 @@ class Body(
 
     fun paste(after: BlockId?, plain: String?) {
         val rows = copied.takeIf { it.isNotEmpty() && it.joinToString("\n") { row -> row.content.text } == plain }
-            ?: plain?.split("\n")?.map { line -> BlockRow(BlockId(""), "paragraph", plainContent = BlockRow.Rich(line, emptyList())) }
+            ?: plain?.split("\n")?.map { line -> BlockRow(
+                    BlockId(""),
+                    "paragraph",
+                    sealedProps = JsonObject(emptyMap()),
+                    sealedContent = JsonObject(mapOf("text" to JsonPrimitive(line), "marks" to JsonArray(emptyList()))),
+                ) }
             ?: return
         scope.launch {
             var previous = after ?: _entries.value.lastOrNull { it.parent == null }?.id
@@ -858,9 +774,9 @@ class Body(
                 val marked = marks(row.content)
                 val created = intent<BlockId>(
                     "blocks:insert",
-                    inserted(parent, previous, row.type, row.props.mapValues { it.value.plain() }, row.content.text, marked),
+                    inserted(parent, previous, row.type, row.props.mapValues { it.value.plain() }, row.content.text),
                 ) ?: return@launch
-                if (marked.isNotEmpty() && !isPrivate) edit(created, row.content.text, marked)
+                if (marked.isNotEmpty()) edit(created, row.content.text, marked)
                 previous = created
             }
         }
@@ -908,12 +824,20 @@ class Body(
                             "contentType" to contentType,
                             "space" to space.raw,
                             "page" to page.raw,
-                            "name" to name,
                             "token" to token,
                             "parent" to parent?.raw,
                             "after" to after?.raw,
-                            "width" to preview.width.toDouble(),
-                            "height" to preview.height.toDouble(),
+                            "props" to mapOf(
+                                "backgroundColor" to "default",
+                                "caption" to "",
+                                "height" to preview.height.toDouble(),
+                                "name" to name,
+                                "previewWidth" to preview.width.toDouble(),
+                                "showPreview" to true,
+                                "textAlignment" to "left",
+                                "url" to FILES + Uri.encode(token),
+                                "width" to preview.width.toDouble(),
+                            ),
                         ),
                     )
                 } catch (error: CancellationException) {
@@ -939,29 +863,22 @@ class Body(
     private suspend inline fun <reified T> intent(
         name: String,
         args: Map<String, Any?>,
-        noinline release: ((Boolean) -> Unit)? = null,
     ): T? {
-        var applied = false
-        try {
-            for (block in blocks.values) block.title.settle()
-            running++
-            return try {
-                serial.withLock { call<T>(name, args) }.also {
-                    applied = true
-                    _refused.value = null
-                    refreshFailure()
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                _refused.value = explain(error)
+        for (block in blocks.values) block.title.settle()
+        running++
+        return try {
+            serial.withLock { call<T>(name, args) }.also {
+                _refused.value = null
                 refreshFailure()
-                null
-            } finally {
-                running--
             }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            _refused.value = explain(error)
+            refreshFailure()
+            null
         } finally {
-            release?.invoke(applied)
+            running--
         }
     }
 

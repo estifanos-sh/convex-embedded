@@ -5,14 +5,13 @@ import { memo, useEffect, type ReactElement } from "react";
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
-import { title, type Page } from "../../lib/workspace";
+import { spaceName, title, type Page } from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { client, router } from "./lib/client";
 import { Line } from "./line";
 import { useShell } from "./shell";
-import { SpaceName } from "./space-name";
 import { Loading, Region } from "./ui";
 
 /** How many of a space's pages one page of `pages:list` loads. */
@@ -54,7 +53,7 @@ export const SpaceList = memo(function SpaceList(props: {
       : []),
   ].join(" · ");
   const add = (): void => {
-    write(props.space, sealed).catch(shell.report);
+    write(props.space).catch(shell.report);
   };
   const now = Date.now();
   const Glyph = sealed ? ShieldCheck : Users;
@@ -72,7 +71,7 @@ export const SpaceList = memo(function SpaceList(props: {
           <Glyph className="text-muted-foreground" />
           <span className="grid min-w-0 text-left">
             <span className="truncate text-[0.8125rem] font-semibold">
-              <SpaceName space={answer} />
+              {spaceName(answer) || "Untitled space"}
             </span>
             <span className="truncate text-xs font-normal text-muted-foreground">{detail}</span>
           </span>
@@ -114,13 +113,12 @@ export const SpaceList = memo(function SpaceList(props: {
  * Write: a new Untitled page at the top of `space`, opened. A sealed space's title is sealed, so
  * it starts as an empty sealed one.
  */
-export async function write(space: Id<"spaces">, sealed: boolean): Promise<void> {
+export async function write(space: Id<"spaces">): Promise<void> {
   const page = await client.mutation(api.pages.create, {
     space,
     parent: null,
     after: null,
     title: "",
-    ...(sealed ? { sealed: "" } : {}),
   });
   router.go({ kind: "page", id: page });
 }

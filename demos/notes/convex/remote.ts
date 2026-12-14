@@ -24,8 +24,13 @@ export const serve = internalQuery({
   ),
   handler: async (ctx, args) => {
     const attachment = await attachmentByToken(ctx.db, args.token);
-    return attachment === null || !("file" in attachment)
+    if (attachment === null || (await ctx.db.get(attachment.space))?.kind !== "shared") return null;
+    const stored = await ctx.db.system.get(attachment.file);
+    return stored === null
       ? null
-      : { contentType: attachment.contentType, storageId: attachment.file };
+      : {
+          contentType: stored.contentType ?? "application/octet-stream",
+          storageId: attachment.file,
+        };
   },
 });

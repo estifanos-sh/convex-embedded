@@ -71,17 +71,19 @@ replicate, each with its tags and lock beside it:
 ```ts
   pages: replicatedTable({
     space: e.audience(v.id("spaces")),
-    // A shared space's title; `""` in a private one, whose title is `sealed`.
-    title: e.text(),
-    sealed: v.optional(sealedTitle),
+    title: sealedTitle,
+    // The copy of `title` the page search reads, written with it by `pages.ts`, since a search
+    // index reads no sealed field: a collaborative text, so it merges as `title` does; `""` in a
+    // private space.
+    text: e.text(),
     icon: v.optional(v.string()),
     trashedAt: v.optional(v.number()),
     updatedAt: v.number(),
-    // Who wrote the title, seal or icon at `updatedAt`, as `lib/access.ts` `edited` stamps it.
+    // Who wrote the title or icon at `updatedAt`, as `lib/access.ts` `edited` stamps it.
     editedBy: v.optional(v.string()),
   })
     .index("by_space_and_trashedAt_and_updatedAt", ["space", "trashedAt", "updatedAt"])
-    .searchIndex("search_title", { searchField: "title", filterFields: ["space"] }),
+    .searchIndex("search_title", { searchField: "text", filterFields: ["space"] }),
   // A page's tags and lock, beside it so a block's write checks the lock without reading the page's
   // row, which a title's keystrokes write.
   meta: replicatedTable({

@@ -1,6 +1,6 @@
 import { ConvexError, type GenericId } from "convex/values";
 
-import { kind, member } from "./access";
+import { member } from "./access";
 import type { MutationCtx, QueryCtx } from "../_embedded/blocks";
 
 export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token: string) {
@@ -17,18 +17,15 @@ export async function attachmentUrl(
 ) {
   const attachment = await attachmentByToken(db, token);
   if (attachment === null) return null;
-  return await storage.getUrl("file" in attachment ? attachment.file : attachment.sealed);
+  return await storage.getUrl(attachment.file);
 }
 
-/** A stored file attached to a shared page under a client's token. */
+/** A stored file attached to a page under a client's token. */
 export type Attachment = {
-  contentType: string;
   space: GenericId<"spaces">;
   page: GenericId<"pages">;
-  name: string;
-  size: number;
-  storageId: GenericId<"_storage">;
   token: string;
+  file: GenericId<"_storage">;
 };
 
 /** Where a page reads an attachment: the embedded file route, by its token. */
@@ -37,44 +34,22 @@ export function attachmentPath(token: string): string {
 }
 
 /**
- * Attaches the stored file to its page under `token`, once its size and type are the ones
- * uploaded; attaching the same file under the same token again is the one attachment.
+ * Attaches the stored file to its page under `token`, once it is 8 MB or smaller: plain in a
+ * shared space, ciphertext in a private one (docs/spec/fields/sealed.yaml, File). Attaching the
+ * same file under the same token again is the one attachment.
  */
 export async function attach(ctx: MutationCtx, args: Attachment): Promise<string> {
   await member(ctx, args.space, "editor");
-  if ((await kind(ctx, args.space)) === "private")
-    throw new ConvexError({ code: "SEALED", field: "file" });
   const page = await ctx.db.get(args.page);
   if (page === null || page.space !== args.space) throw new Error("Page not found.");
-  if (!Number.isSafeInteger(args.size) || args.size < 0 || args.size > 8 * 1024 * 1024) {
-    throw new Error("Attachments must be 8 MB or smaller.");
-  }
-  const file = await ctx.db.system.get(args.storageId);
+  const file = await ctx.db.system.get(args.file);
   if (!file) throw new Error("The uploaded file is unavailable.");
-  if (file.size !== args.size) throw new Error("The uploaded file size does not match.");
-  if (file.contentType !== undefined && file.contentType !== args.contentType) {
-    throw new Error("The uploaded file type does not match.");
-  }
+  if (file.size > 8 * 1024 * 1024) throw new Error("Attachments must be 8 MB or smaller.");
   const existing = await attachmentByToken(ctx.db, args.token);
   if (existing) {
-    if (
-      "file" in existing &&
-      existing.page === args.page &&
-      existing.file === args.storageId &&
-      existing.name === args.name &&
-      existing.size === args.size &&
-      existing.contentType === args.contentType
-    ) {
-      return existing.token;
-    }
-    throw new Error("Attachment token is already in use.");
+    if (existing.page === args.page && existing.file === args.file) return existing.token;
+    throw new ConvexError({ code: "TOKEN_TAKEN", token: args.token });
   }
-  const storageAttachment = await ctx.db
-    .query("files")
-    .withIndex("by_file", (q) => q.eq("file", args.storageId))
-    .unique();
-  if (storageAttachment) throw new Error("The file is already attached.");
-  const { storageId, ...rest } = args;
-  await ctx.db.insert("files", { ...rest, file: storageId });
+  await ctx.db.insert("files", args);
   return args.token;
 }

@@ -9,24 +9,46 @@ typealias PageID = DocumentID<PageRow>
 typealias SpaceID = DocumentID<SpaceRow>
 
 // The rows the workspace's functions answer (`demos/notes/convex/lib/rows.ts`), a private space's
-// sealed fields already opened by the client: a sealed field this device cannot open yet fails the
-// whole answer `EMBEDDED_UNHELD`, so a decoded row always holds plaintext.
+// sealed fields opened by the client, or `Sealed.locked` where this device cannot open one.
+
+/// A sealed field as an answer carries it: its value, or its envelope's bytes where this device
+/// holds no key that opens it (docs/spec/fields/sealed.yaml, Delivered).
+enum Sealed<Value: Decodable & Equatable>: Decodable, Equatable {
+  case open(Value)
+  case locked
+
+  private enum Envelope: String, CodingKey { case bytes = "$bytes" }
+
+  init(from decoder: Decoder) throws {
+    if let envelope = try? decoder.container(keyedBy: Envelope.self), envelope.contains(.bytes) {
+      self = .locked
+    } else {
+      self = .open(try decoder.singleValueContainer().decode(Value.self))
+    }
+  }
+
+  /// The value, or `locked` where this device cannot open it.
+  func or(_ locked: Value) -> Value {
+    if case .open(let value) = self { value } else { locked }
+  }
+}
+
+/// What a sealed text this device cannot open reads as.
+let lockedText = "🔒 Locked"
 
 /// A page as `pages:list`, `pages:search`, `pages:get` and `local/pins:pinned` answer it.
 struct PageRow: Decodable, Equatable, Identifiable, Hashable {
   let _id: PageID
   let space: SpaceID
-  let title: String
-  /// A private page's title, opened; a shared page's is `title`.
-  let sealed: String?
+  let title: Sealed<String>
   let icon: String?
   @ConvexFloat var updatedAt: Double
   @OptionalConvexFloat var trashedAt: Double?
 
   var id: PageID { _id }
 
-  /// The page's name: a shared page's merged title, a private one's opened `sealed`.
-  var name: String { sealed ?? title }
+  /// The page's name, or `lockedText` where this device cannot open it.
+  var name: String { title.or(lockedText) }
 
   /// The name as a list shows it, "Untitled" while it is empty.
   var shown: String { name.isEmpty ? "Untitled" : name }
@@ -114,19 +136,18 @@ struct SpaceRow: Decodable, Equatable {
   let pages: [TreeNode]
 }
 
-/// A space's name row: a shared space's `name`, a private one's `sealed`, opened.
+/// A space's name row.
 struct NameRow: Decodable, Equatable {
-  let name: String
-  let sealed: String?
+  let name: Sealed<String>
 
-  var shown: String { sealed ?? name }
+  var shown: String { name.or(lockedText) }
 }
 
 /// One of the caller's spaces as `spaces:list` answers it.
 struct SpaceEntry: Decodable, Equatable, Identifiable {
   let member: MemberRow
   let space: SpaceRow
-  /// A shared space's name; null for a private one's, which is sealed and read alone.
+  /// The space's name; null until its name row lands.
   let name: NameRow?
 
   var id: SpaceID { space._id }
@@ -156,18 +177,17 @@ struct Hit: Decodable, Equatable, Identifiable {
   var id: DocumentID<BlockRow> { _id }
 }
 
-/// A comment, its private text opened.
+/// A comment.
 struct CommentRow: Decodable, Equatable, Identifiable {
   let _id: DocumentID<CommentRow>
   @ConvexFloat var _creationTime: Double
   let author: String
   let name: String
-  let body: String
-  let sealed: String?
+  let body: Sealed<String>
   @ConvexFloat var reactions: Double
 
   var id: DocumentID<CommentRow> { _id }
-  var text: String { sealed ?? body }
+  var text: String { body.or(lockedText) }
 }
 
 /// A block a savepoint kept, at its depth in the page, as `rev:blocks` answers it.
@@ -175,10 +195,18 @@ struct SavedBlock: Decodable, Equatable, Identifiable {
   let block: String
   @ConvexFloat var depth: Double
   let type: String
-  let content: Rich
-  let props: [String: JSON]
+  private let kept: Sealed<Rich>
+  private let keptProps: Sealed<[String: JSON]>
+
+  private enum CodingKeys: String, CodingKey {
+    case block, depth, type
+    case kept = "content"
+    case keptProps = "props"
+  }
 
   var id: String { block }
+  var content: Rich { kept.or(Rich(text: lockedText, marks: [])) }
+  var props: [String: JSON] { keptProps.or([:]) }
 }
 
 /// A page's revision as `rev:list` answers it: a savepoint, or a write the deployment refused.

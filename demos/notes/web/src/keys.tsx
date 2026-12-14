@@ -224,6 +224,7 @@ function AddBrowser(props: { size: number }): ReactElement {
   const [entering, setEntering] = useState<"recovery" | "code" | null>(null);
   if (keys === undefined) return <Loading />;
   const request = decodeRequest(keys);
+  const saved = keys.kind === "locked" ? keys.recovery : null;
   const current = listed?.find((device) => device.current);
   if (entering !== null)
     return (
@@ -272,6 +273,32 @@ function AddBrowser(props: { size: number }): ReactElement {
           Use a recovery code
         </Button>
       </div>
+      {saved === null ? null : <SavedRecovery code={saved} />}
+    </>
+  );
+}
+
+/**
+ * The recovery code this device's synced slot holds for its account, used with one press
+ * (docs/spec/sync/keys.yaml, Recovery).
+ */
+function SavedRecovery(props: { code: string }): ReactElement {
+  const run = useMutation(unlock);
+  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
+  const use = (): void => {
+    setAttempt({ kind: "running" });
+    run({ value: props.code }).then(
+      () => setAttempt({ kind: "idle" }),
+      (error: unknown) => setAttempt({ kind: "failed", failure: unlocking(error) }),
+    );
+  };
+  return (
+    <>
+      <Button variant="outline" disabled={attempt.kind === "running"} onClick={use}>
+        {attempt.kind === "running" ? <Spinner /> : null}
+        Use saved recovery code
+      </Button>
+      {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
     </>
   );
 }
@@ -304,7 +331,7 @@ function NotAdded(): ReactElement {
 }
 
 /** The way in for this browser, as a sheet over the screen that asked for it. */
-function AddSheet(props: { open: boolean; onClose: () => void }): ReactElement {
+export function AddSheet(props: { open: boolean; onClose: () => void }): ReactElement {
   return (
     <Dialog open={props.open} onOpenChange={(open) => (open ? undefined : props.onClose())}>
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">

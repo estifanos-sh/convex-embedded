@@ -3,6 +3,7 @@ import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/invites";
 import { caller, member, membership } from "./lib/access";
+import { plainText } from "./lib/blocks";
 import { inviteRow } from "./lib/rows";
 import { inviteRoleValidator } from "./schema";
 
@@ -86,7 +87,7 @@ export const get = replicated.query({
       .unique();
     return {
       invite,
-      title: space.kind === "private" || name === null ? null : name.name,
+      title: name === null ? null : (plainText(name.name) ?? null),
       member: (await membership(ctx, invite.space)) !== null,
     };
   },

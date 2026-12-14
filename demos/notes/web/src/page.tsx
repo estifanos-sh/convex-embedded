@@ -59,7 +59,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-import { ancestors, title as named, type Page, type Space } from "../../lib/workspace";
+import { ancestors, spaceName, title as named, type Page, type Space } from "../../lib/workspace";
 import type { Title } from "../../lib/title";
 import { Signal } from "../../lib/signal";
 import { Comments } from "./comments";
@@ -67,13 +67,12 @@ import { Comments } from "./comments";
 // parent in the same flush as its own update drops that update.
 import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel, reason } from "./history";
-import { AddNotice, useLock } from "./keys";
+import { AddNotice, AddSheet, useLock } from "./keys";
 import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
 import { held, router, titles } from "./lib/client";
 import { Line } from "./line";
 import { FirstSpace } from "./new-space";
 import { PageLine, SpaceList, write } from "./space-list";
-import { SpaceName } from "./space-name";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
@@ -190,12 +189,12 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
     );
   const editable = answer.member.role !== "viewer";
   const add = (): void => {
-    write(props.id, answer.space.kind === "private").catch(shell.report);
+    write(props.id).catch(shell.report);
   };
   const now = Date.now();
   return (
     <div className={canvas}>
-      <TopBar crumbs={[]} title={<SpaceName space={answer} />}>
+      <TopBar crumbs={[]} title={spaceName(answer) || "Untitled space"}>
         <>
           <Button variant="ghost" size="sm" onClick={() => shell.share(props.id)}>
             Share
@@ -316,7 +315,7 @@ function Opened(props: { page: Page; meta: Meta; space: Space }): ReactElement {
             <PageIcon page={page} />
             <TitleField
               id={id}
-              title={titles.get(id, page.space, sealed, named(page))}
+              title={titles.get(id, page.space, named(page))}
               onEnter={enter}
               onKey={key}
             />
@@ -465,7 +464,7 @@ function TopBar(props: {
                 render={<button type="button" />}
                 onClick={() => router.go({ kind: "space", id: space.space._id })}
               >
-                <SpaceName space={space} />
+                {spaceName(space) || "Untitled space"}
               </BreadcrumbLink>
             </BreadcrumbItem>
           )}
@@ -551,7 +550,7 @@ function PageActions(props: {
         <Tooltip>
           <TooltipTrigger
             render={<Button variant="ghost" size="icon-sm" aria-label="New page" />}
-            onClick={() => void write(props.space, props.sealed).catch(shell.report)}
+            onClick={() => void write(props.space).catch(shell.report)}
           >
             <Plus />
           </TooltipTrigger>
@@ -788,16 +787,12 @@ function Properties(props: {
 }
 
 /**
- * Home, as Linear's lists: a locked browser's way in as one line, what needs you, the pages this
- * device opened last, and the spaces, each a dense line.
+ * Home, as Linear's lists: what needs you, the pages this device opened last, and the spaces, each
+ * a dense line, a sealed one this browser cannot open yet marked locked.
  */
 export function Home(): ReactElement {
-  const lock = useLock();
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-3 pt-2 pb-24">
-      {lock.kind === "locked" ? (
-        <AddNotice text="Sealed spaces open once a device that opens your sealed spaces adds this browser." />
-      ) : null}
       <Region>
         <Start />
       </Region>
@@ -871,13 +866,7 @@ function Start(): ReactElement {
                     </Region>
                   </>
                 }
-                sub={
-                  space === undefined ? undefined : (
-                    <Region fallback={() => <>Sealed space</>}>
-                      <SpaceName space={space} />
-                    </Region>
-                  )
-                }
+                sub={space === undefined ? undefined : spaceName(space) || "Untitled space"}
                 at={{ at: page.updatedAt, now }}
                 onOpen={() => router.go({ kind: "page", id: page._id })}
               />
@@ -900,22 +889,7 @@ function Start(): ReactElement {
         }
       >
         {results.map((space) => (
-          <Region
-            key={space.space._id}
-            fallback={(failure) =>
-              unheld(failure) ? (
-                <Line
-                  glyph={ShieldCheck}
-                  title="Sealed space"
-                  sub="Opens once this browser is added"
-                />
-              ) : (
-                <Banner failure={failure} />
-              )
-            }
-          >
-            <SpaceLine space={space} />
-          </Region>
+          <SpaceLine key={space.space._id} space={space} />
         ))}
       </Section>
     </>
@@ -929,22 +903,29 @@ function Start(): ReactElement {
 function SpaceLine(props: { space: Space }): ReactElement {
   const { space, member } = props.space;
   const sealed = space.kind === "private";
+  const lock = useLock();
+  const locked = sealed && lock.kind === "locked";
+  const [adding, setAdding] = useState(false);
   const pages = usePaginatedQuery(api.pages.list, { space: space._id }, { initialNumItems: 64 });
   const count = pages.results.length;
   const detail = [
     sealed ? "Sealed" : "Shared",
+    ...(locked ? ["Locked"] : []),
     ...(member.role === "viewer" ? ["View only"] : []),
     ...(pages.status === "Exhausted" && count > 0
       ? [count === 1 ? "1 page" : `${count} pages`]
       : []),
   ].join(" · ");
   return (
-    <Line
-      glyph={sealed ? ShieldCheck : Users}
-      title={<SpaceName space={props.space} />}
-      sub={detail}
-      onOpen={() => router.go({ kind: "space", id: space._id })}
-    />
+    <>
+      <Line
+        glyph={sealed ? ShieldCheck : Users}
+        title={spaceName(props.space) || "Untitled space"}
+        sub={detail}
+        onOpen={() => (locked ? setAdding(true) : router.go({ kind: "space", id: space._id }))}
+      />
+      <AddSheet open={adding} onClose={() => setAdding(false)} />
+    </>
   );
 }
 

@@ -8,9 +8,9 @@ import { title as named } from "../../../lib/workspace";
 
 /**
  * One title binding per page opened this session, kept across switches so a page switched back
- * to while its writes resolve is still shown through the binding that knows them. A shared page's
- * title is `e.text`, each keystroke rebased by `pages:editTitle` onto the title its run reads and
- * merged; a private page's is sealed, written whole, the head run deciding between two.
+ * to while its writes resolve is still shown through the binding that knows them. Each keystroke
+ * is rebased by `pages:editTitle` onto the title its run reads: a shared page's merged, a private
+ * page's sealed, the head run deciding between two.
  */
 export class Titles {
   readonly #held = new Map<Id<"pages">, Title>();
@@ -18,18 +18,17 @@ export class Titles {
   constructor(private readonly client: ConvexEmbeddedClient) {}
 
   /** The binding of `id`; `seed` is read only when the binding is made. */
-  get(id: Id<"pages">, space: Id<"spaces">, sealed: boolean, seed: string): Title {
+  get(id: Id<"pages">, space: Id<"spaces">, seed: string): Title {
     const held = this.#held.get(id);
     if (held !== undefined) return held;
     const created = new Title(
       (edit) =>
-        sealed
-          ? this.client.mutation(api.pages.sealTitle, { space, id, sealed: edit.next })
-          : this.client.mutation(api.pages.editTitle, {
-              id,
-              title: edit.next,
-              ...(edit.base === undefined ? {} : { base: edit.base }),
-            }),
+        this.client.mutation(api.pages.editTitle, {
+          space,
+          id,
+          title: edit.next,
+          ...(edit.base === undefined ? {} : { base: edit.base }),
+        }),
       seed,
     );
     this.#held.set(id, created);

@@ -2,17 +2,18 @@ import { v } from "convex/values";
 
 import {
   inviteRoleValidator,
-  richValidator,
   roleValidator,
-  sealedBlock,
   sealedComment,
   sealedFile,
   sealedName,
+  sealedProps,
+  sealedRich,
   sealedTitle,
 } from "../schema";
 
 // Each table's document as a query answers it, collaborative fields as their plain values, sealed
-// ones as the validators that seal them, which the client opens for the application. The `returns`
+// ones as the validators that seal them, which the client opens for the application, or answers as
+// their envelope where this device cannot open them (docs/spec/fields/sealed.yaml, Delivered). The `returns`
 // of a replicated query is what types its answer: the generated builders import the API, so a
 // handler's inferred type would be circular.
 
@@ -33,8 +34,7 @@ export const nameRow = v.object({
   _id: v.id("names"),
   _creationTime: v.number(),
   space: v.id("spaces"),
-  name: v.string(),
-  sealed: v.optional(sealedName),
+  name: sealedName,
 });
 
 export const personRow = v.object({
@@ -67,8 +67,8 @@ export const pageRow = v.object({
   _id: v.id("pages"),
   _creationTime: v.number(),
   space: v.id("spaces"),
-  title: v.string(),
-  sealed: v.optional(sealedTitle),
+  title: sealedTitle,
+  text: v.string(),
   icon: v.optional(v.string()),
   trashedAt: v.optional(v.number()),
   updatedAt: v.number(),
@@ -91,10 +91,9 @@ export const blockRow = v.object({
   page: v.id("pages"),
   parent: v.optional(v.id("blocks")),
   type: v.string(),
-  content: richValidator,
-  props: v.record(v.string(), v.any()),
+  content: sealedRich,
+  props: sealedProps,
   text: v.string(),
-  sealed: v.optional(sealedBlock),
   seen: v.object({ stamp: v.optional(v.number()) }),
   stamp: v.optional(v.number()),
   table: v.optional(v.any()),
@@ -120,16 +119,7 @@ const fileFields = {
   token: v.string(),
 };
 
-export const fileRow = v.union(
-  v.object({
-    ...fileFields,
-    file: v.id("_storage"),
-    name: v.string(),
-    contentType: v.string(),
-    size: v.number(),
-  }),
-  v.object({ ...fileFields, sealed: sealedFile }),
-);
+export const fileRow = v.object({ ...fileFields, file: sealedFile });
 
 export const commentRow = v.object({
   _id: v.id("comments"),
@@ -139,7 +129,6 @@ export const commentRow = v.object({
   block: v.optional(v.id("blocks")),
   author: v.string(),
   name: v.string(),
-  body: v.string(),
-  sealed: v.optional(sealedComment),
+  body: sealedComment,
   reactions: v.number(),
 });

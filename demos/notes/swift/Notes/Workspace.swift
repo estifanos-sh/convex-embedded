@@ -153,45 +153,20 @@ final class Workspace {
   }
 
   /// A new space named `title`, the caller its owner, holding no page, nil when refused. A
-  /// private space's name is sealed by a second call, since a call seals only to an audience that
-  /// stands when it is made, and only once this device holds the rows `spaces:seal` reads, the
-  /// space with its membership and its name row: a call with a sealed argument is never handed to
-  /// the deployment to decide (docs/spec/fields/sealed.yaml, Unkeyed), so on rows not held it
-  /// refuses and the name stays unsealed.
+  /// private space's name is sealed to the space the call makes (docs/spec/fields/sealed.yaml,
+  /// Call).
   func create(_ kind: SpaceKind, title: String) async -> SpaceID? {
-    let made: SpaceID
     do {
-      made = try await client.mutation(
-        "spaces:create", with: ["kind": kind.rawValue, "name": kind == .shared ? title : ""])
+      return try await client.mutation("spaces:create", with: ["kind": kind.rawValue, "name": title])
     } catch {
       failure = Failure(error)
       return nil
     }
-    guard kind == .private else { return made }
-    await until { [weak self] in
-      guard let self else { return true }
-      guard let space = self.models[made] else { return self.spaces.failed != nil }
-      if space.row.failed != nil || space.sealedName?.failed != nil { return true }
-      return space.row.value != nil && space.sealedName?.value.flatMap { $0 } != nil
-    }
-    if let failed = spaces.failed ?? models[made]?.row.failed ?? models[made]?.sealedName?.failed {
-      failure = failed
-      return made
-    }
-    do {
-      try await client.mutation("spaces:seal", with: ["space": made, "sealed": title])
-    } catch {
-      failure = Failure(error)
-    }
-    return made
   }
 
   /// A new page in `space` under `parent`, opened.
   func create(in space: SpaceModel, under parent: PageID?) async {
-    var args: [String: ConvexEncodable?] = [
-      "space": space.id, "parent": parent, "after": nil, "title": "",
-    ]
-    if space.kind == .private { args["sealed"] = "" }
+    let args: [String: ConvexEncodable?] = ["space": space.id, "parent": parent, "after": nil, "title": ""]
     do {
       let made: PageID = try await client.mutation("pages:create", with: args)
       if let parent { space.collapsed.remove(parent) }
@@ -326,8 +301,6 @@ final class SpaceModel: Identifiable {
   private(set) var entry: SpaceEntry
   let row: Live<SpaceRead>
   let pages: Pages<PageRow>
-  /// A private space's sealed name, which `spaces:list` leaves out; nil for a shared space.
-  let sealedName: Live<NameRow?>?
   var collapsed: Set<PageID> = [] {
     didSet { if collapsed != oldValue { build() } }
   }
@@ -340,7 +313,6 @@ final class SpaceModel: Identifiable {
     self.workspace = workspace
     row = Live(workspace.client, "spaces:get", ["id": entry.id])
     pages = Pages(workspace.client, "pages:list", ["space": entry.id], numItems: 64)
-    sealedName = entry.space.kind == .private ? Live(workspace.client, "spaces:name", ["id": entry.id]) : nil
     row.changed = { [weak self] in self?.build() }
     pages.changed = { [weak self] in
       self?.pages.loadAll()
@@ -356,10 +328,9 @@ final class SpaceModel: Identifiable {
   /// This account's membership of the space.
   var membership: MemberRow { row.value?.member ?? entry.member }
   var role: Role { membership.role }
-  /// A shared space's name comes with `spaces:list`; a private one's sealed name, which that list
-  /// leaves out, with `spaces:name`, waiting for this space alone.
+  /// The space's name as `spaces:list` carries it.
   var name: String {
-    let shown = (entry.name ?? sealedName?.value.flatMap { $0 })?.shown ?? ""
+    let shown = entry.name?.shown ?? ""
     return shown.isEmpty ? "Untitled space" : shown
   }
   var editable: Bool { role.rank >= Role.editor.rank }
@@ -391,13 +362,11 @@ final class SpaceModel: Identifiable {
   func reopen() {
     row.reopen()
     pages.reopen()
-    sealedName?.reopen()
   }
 
   func close() {
     row.close()
     pages.close()
-    sealedName?.close()
   }
 }
 

@@ -200,7 +200,7 @@ class Workspace(
     fun space(id: SpaceId): SpaceModel = models.getOrPut(id) { SpaceModel(this, id) }
 
     fun name(entry: SpaceEntry): String =
-        entry.name?.shown ?: space(entry.space.id).sealedName().orEmpty()
+        entry.name?.shown.orEmpty()
 
     fun page(id: PageId, space: SpaceId): PageModel? =
         opened[id] ?: entry(space)?.let { found ->
@@ -321,25 +321,14 @@ class Workspace(
         go(Route.Page(id, space), replace)
     }
 
-    suspend fun createSpace(isPrivate: Boolean, title: String): SpaceId? {
-        val space = call<SpaceId>(
+    suspend fun createSpace(isPrivate: Boolean, title: String): SpaceId? =
+        call<SpaceId>(
             "spaces:create",
             mapOf(
                 "kind" to if (isPrivate) "private" else "shared",
-                "name" to if (isPrivate) "" else title,
+                "name" to title,
             ),
-        ) ?: return null
-        if (isPrivate && title.isNotEmpty()) {
-            try {
-                client.mutation("spaces:seal", mapOf("space" to space.raw, "sealed" to title))
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showNotice(Notice("This space’s name wasn’t sealed. ${explain(error).told}", lasting = true))
-            }
-        }
-        return space
-    }
+        )
 
     suspend fun deleteSpace(space: SpaceId) {
         _overlay.value = WorkspaceOverlay.None
@@ -485,7 +474,6 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
         loadAll = true,
     ) { it.id.raw }
 
-    private var named: Live<NameRow?>? = null
     private var got: Live<SpaceEntry>? = null
 
     private val _collapsed = MutableStateFlow<Set<PageId>>(emptySet())
@@ -502,17 +490,6 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
         _collapsed.update { it - page }
     }
 
-    fun sealedNameFlow(): StateFlow<QueryState<NameRow?>> {
-        val live = named ?: workspace.client.live<NameRow?>(
-            workspace.scope,
-            "spaces:name",
-            mapOf("id" to id.raw),
-        ).also { named = it }
-        return live.state
-    }
-
-    fun sealedName(): String? = sealedNameFlow().value.valueOrNull?.shown
-
     fun heldFlow(): StateFlow<QueryState<SpaceEntry>> {
         val live = got ?: workspace.client.live<SpaceEntry>(
             workspace.scope,
@@ -526,13 +503,11 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
 
     fun reopen() {
         pages.reopen()
-        named?.reopen()
         got?.reopen()
     }
 
     fun close() {
         pages.close()
-        named?.close()
         got?.close()
     }
 }

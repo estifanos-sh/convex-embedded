@@ -27,40 +27,34 @@ function unsealed<T>(value: T | Sealed<T>): T | undefined {
   return value instanceof ArrayBuffer ? undefined : value;
 }
 
-/** A text a private row seals: the plain one where it holds none, {@link LOCKED} where it is unopened. */
-export function readable(plain: string, sealed: string | ArrayBuffer | undefined): string {
-  return sealed === undefined ? plain : sealed instanceof ArrayBuffer ? LOCKED : sealed;
+/** A text a private row seals, or {@link LOCKED} where this device cannot open it. */
+export function readable(value: string | Sealed<string>): string {
+  return unsealed(value) ?? LOCKED;
 }
 
 /** A block's text and props. */
 type Body = { readonly content: Rich; readonly props: Props };
 
-/** A block's text and props: a shared block's own, a private one's opened `sealed`, or
- * {@link LOCKED} where this device cannot open it. */
-export function body(row: Body & { readonly sealed?: Body | Sealed<Body> }): Body {
-  if (row.sealed === undefined) return row;
-  return unsealed(row.sealed) ?? { content: { text: LOCKED, marks: [] }, props: {} };
+/** A block's text and props, or {@link LOCKED} where this device cannot open them. */
+export function body(row: {
+  readonly content: Rich | Sealed<Rich>;
+  readonly props: Props | Sealed<Props>;
+}): Body {
+  const content = unsealed(row.content);
+  const props = unsealed(row.props);
+  return content === undefined || props === undefined
+    ? { content: { text: LOCKED, marks: [] }, props: {} }
+    : { content, props };
 }
 
-/** A page's name: a shared page's merged title, a private one's opened `sealed`. */
-export function title(page: Pick<Page, "title" | "sealed">): string {
-  return readable(page.title, page.sealed);
+/** A page's name. */
+export function title(page: Pick<Page, "title">): string {
+  return readable(page.title);
 }
 
-/**
- * A space's name where `spaces:list` carries it; `undefined` for a private space, whose sealed
- * name is read with `spaces:name`.
- */
+/** A space's name, `undefined` until its name row lands. */
 export function spaceName(space: Space): string | undefined {
-  return space.name === null ? undefined : named(space.name);
-}
-
-/** A space's name row's name: a shared space's plain one, a private one's opened `sealed`. */
-export function named(row: {
-  readonly name: string;
-  readonly sealed?: string | Sealed<string>;
-}): string {
-  return readable(row.name, row.sealed);
+  return space.name === null ? undefined : readable(space.name.name);
 }
 
 /** One visible row of a space's page tree, as the sidebar draws it. */

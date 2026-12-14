@@ -1,9 +1,8 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
-import { e } from "@estifanos-sh/convex-embedded/values";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/comments";
-import { caller, kind, member } from "./lib/access";
+import { caller, member } from "./lib/access";
 import { commentRow } from "./lib/rows";
 import { sealedComment } from "./schema";
 
@@ -24,25 +23,21 @@ export const list = replicated.query({
 
 /**
  * A comment on a page, or on one of its blocks, by the caller, which any member may write, a
- * viewer included. A shared space's comment is `body`, a private one's `sealed`.
+ * viewer included, its body sealed in a private space.
  */
 export const create = replicated.mutation({
   args: {
     space: v.id("spaces"),
     page: v.id("pages"),
     block: v.optional(v.id("blocks")),
-    body: v.string(),
-    sealed: v.optional(sealedComment),
+    body: sealedComment,
   },
   returns: v.id("comments"),
-  handler: async (ctx, { space, page, block, body, sealed }) => {
+  handler: async (ctx, { space, page, block, body }) => {
     await member(ctx, space, "viewer");
     const { user, name } = await caller(ctx);
     const row = await ctx.db.get(page);
     if (row === null || row.space !== space) throw new ConvexError({ code: "NOT_FOUND", id: page });
-    const kind = (await ctx.db.get(space))?.kind;
-    if (kind === "private" ? body !== "" : sealed !== undefined)
-      throw new ConvexError({ code: "SEALED", field: "body" });
     return await ctx.db.insert("comments", {
       space,
       page,
@@ -50,39 +45,24 @@ export const create = replicated.mutation({
       author: user,
       name,
       body,
-      ...(sealed === undefined ? {} : { sealed }),
       reactions: 0,
     });
   },
 });
 
-/** A shared comment's text as its author's editor shows it, merged with concurrent edits. */
+/**
+ * A comment's text as its author's editor shows it: merged with concurrent edits in a shared space,
+ * sealed and decided by the head run in a private one.
+ */
 export const edit = replicated.mutation({
-  args: { id: v.id("comments"), body: e.text() },
+  args: { id: v.id("comments"), body: sealedComment },
   returns: v.null(),
   handler: async (ctx, { id, body }) => {
     const comment = await ctx.db.get(id);
     if (comment === null) throw new ConvexError({ code: "NOT_FOUND", id });
     const { user } = await caller(ctx);
     if (comment.author !== user) throw new ConvexError({ code: "FORBIDDEN", id });
-    if ((await kind(ctx, comment.space)) === "private")
-      throw new ConvexError({ code: "SEALED", field: "body" });
     await ctx.db.patch(id, { body });
-    return null;
-  },
-});
-
-/** A private comment's text, sealed, which only its author rewrites. */
-export const seal = replicated.mutation({
-  args: { space: v.id("spaces"), id: v.id("comments"), sealed: sealedComment },
-  returns: v.null(),
-  handler: async (ctx, { space, id, sealed }) => {
-    const comment = await ctx.db.get(id);
-    if (comment === null || comment.space !== space)
-      throw new ConvexError({ code: "NOT_FOUND", id });
-    const { user } = await caller(ctx);
-    if (comment.author !== user) throw new ConvexError({ code: "FORBIDDEN", id });
-    await ctx.db.patch(id, { sealed });
     return null;
   },
 });

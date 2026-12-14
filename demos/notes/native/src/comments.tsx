@@ -44,9 +44,7 @@ export function CommentsSheet({
     const body = draft.trim();
     if (body === "" || kind === undefined) return;
     setDraft("");
-    create(
-      kind === "private" ? { space, page, body: "", sealed: body } : { space, page, body },
-    ).catch(fail);
+    create({ space, page, body }).catch(fail);
   };
   const now = Date.now();
   const you = held?.member.user;
@@ -100,7 +98,7 @@ export function CommentsSheet({
                 <Text style={[text.footnote, styles.muted]}>{ago(comment._creationTime, now)}</Text>
               </View>
               <Text selectable style={[text.prose, styles.body]}>
-                {readable(comment.body, comment.sealed)}
+                {readable(comment.body)}
               </Text>
               <Pressable
                 accessibilityLabel={

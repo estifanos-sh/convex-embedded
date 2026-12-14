@@ -353,6 +353,7 @@ fun LockedScreen(workspace: Workspace) {
     var typing by remember { mutableStateOf(false) }
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
     val request = keysState.valueOrNull?.request
+    val saved = keysState.valueOrNull?.takeIf { it.kind == LockKind.Locked }?.recovery
 
     Column(
         Modifier
@@ -387,6 +388,15 @@ fun LockedScreen(workspace: Workspace) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+        // The code this phone's synced slot holds for its account (docs/spec/sync/keys.yaml, Recovery).
+        if (saved != null) {
+            TextButton(
+                onClick = { scope.launch { workspace.unlock(saved) } },
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            ) {
+                Text("Use saved recovery code", style = MaterialTheme.typography.labelLarge)
+            }
         }
         TextButton(
             onClick = { typing = true },

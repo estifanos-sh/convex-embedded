@@ -6,8 +6,7 @@ import { useState } from "react";
 import { menus } from "./client";
 import { decodeFailure, type Failure } from "./failure";
 import { Pushed } from "./screens";
-import { SpaceBoundary, useSpaceName } from "./space-name";
-import { named } from "./commands";
+import { named, spaceTitle } from "./commands";
 import { Report, useTally, type Answer } from "./tally";
 import { Banner, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
 import { ago } from "./when";
@@ -37,22 +36,16 @@ export function TrashScreen({ screen }: { screen: string }) {
         />
       ) : null}
       {spaces.results.map((space) => (
-        <SpaceBoundary
+        <Trashed
           key={space.space._id}
-          sealed={<Report answer={SEALED} report={report} space={space.space._id} />}
-        >
-          <Trashed
-            onFailed={(error) => setFailure(decodeFailure(error))}
-            report={report}
-            space={space}
-          />
-        </SpaceBoundary>
+          onFailed={(error) => setFailure(decodeFailure(error))}
+          report={report}
+          space={space}
+        />
       ))}
     </Pushed>
   );
 }
-
-const SEALED: Answer = { kind: "sealed" };
 
 function Trashed({
   space,
@@ -67,7 +60,7 @@ function Trashed({
   const pages = usePaginatedQuery(api.pages.trashed, { space: id }, { initialNumItems: 32 });
   const restore = useMutation(api.pages.restore);
   const purge = useMutation(api.pages.purge);
-  const name = useSpaceName(space);
+  const name = spaceTitle(space);
   if (pages.status === "LoadingFirstPage") return null;
   const answer = (
     <Report answer={{ kind: "counted", count: pages.results.length }} report={report} space={id} />

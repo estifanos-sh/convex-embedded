@@ -23,9 +23,14 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     pages: { expire: "internal mutation" },
     samples: {
+      commented: "internal mutation",
       finish: "internal mutation",
       lock: "internal mutation",
+      named: "internal mutation",
+      paged: "internal mutation",
+      placed: "internal mutation",
       workspace: "internal mutation",
+      written: "internal mutation",
     },
   },
 });

@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { replicated } from "./_embedded/files";
 import { member } from "./lib/access";
 import { fileRow } from "./lib/rows";
+import { sealedFile } from "./schema";
 import { attach as attachFile, attachmentByToken, attachmentUrl } from "./lib/attachments";
 
 export const generateUploadUrl = replicated.mutation({
@@ -11,17 +12,9 @@ export const generateUploadUrl = replicated.mutation({
   handler: async (ctx) => await ctx.storage.generateUploadUrl(),
 });
 
-/** Attaches an uploaded file to a shared page under `token`, which its block's `url` names. */
+/** Attaches an uploaded file to a page under `token`, which its block's `url` names. */
 export const attach = replicated.mutation({
-  args: {
-    contentType: v.string(),
-    space: v.id("spaces"),
-    page: v.id("pages"),
-    name: v.string(),
-    size: v.number(),
-    storageId: v.id("_storage"),
-    token: v.string(),
-  },
+  args: { space: v.id("spaces"), page: v.id("pages"), token: v.string(), file: sealedFile },
   returns: v.string(),
   handler: async (ctx, args) => await attachFile(ctx, args),
 });
@@ -68,11 +61,10 @@ export const list = replicated.query({
     for await (const file of ctx.db
       .query("files")
       .withIndex("by_page", (q) => q.eq("page", page))) {
-      const stored = "file" in file ? file.file : file.sealed;
       files.push({
         file,
-        stored: await ctx.db.system.get("_storage", stored),
-        url: await ctx.storage.getUrl(stored),
+        stored: await ctx.db.system.get("_storage", file.file),
+        url: await ctx.storage.getUrl(file.file),
       });
     }
     return files;
@@ -87,7 +79,7 @@ export const remove = replicated.mutation({
     const file = await ctx.db.get(id);
     if (file === null) return null;
     await member(ctx, file.space, "editor");
-    await ctx.storage.delete("file" in file ? file.file : file.sealed);
+    await ctx.storage.delete(file.file);
     await ctx.db.delete(id);
     return null;
   },

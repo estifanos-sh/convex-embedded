@@ -13,6 +13,7 @@ export type Route =
   | { readonly kind: "add" }
   | { readonly kind: "approve"; readonly request: string }
   | { readonly kind: "recovery" }
+  | { readonly kind: "unlock" }
   | { readonly kind: "share"; readonly space: Id<"spaces"> }
   | { readonly kind: "join"; readonly text: string }
   | { readonly kind: "scan" }

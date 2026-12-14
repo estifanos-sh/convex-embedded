@@ -1,27 +1,28 @@
-import type { DocumentByName } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
-import { replicated, revisions, type DataModel, type MutationCtx } from "./_embedded/samples";
+import { replicated, revisions, type MutationCtx } from "./_embedded/samples";
 import type { Role } from "./lib/access";
 import { attachmentPath } from "./lib/attachments";
-import { written } from "./lib/blocks";
+import { copied, plainRich, plainText } from "./lib/blocks";
 import { save } from "./lib/saved";
 import { read as readTime } from "./time";
 import { defaults } from "../lib/kinds";
+import { sealedComment, sealedName, sealedProps, sealedRich, sealedTitle } from "./schema";
 
 // The workspace a person would have made, which the harnesses that drive the apps and take their
 // screenshots start from: two shared spaces with members, a tree three deep, a page with every
 // block kind, comments, a savepoint and a trashed page. It is written from the command line,
 // `convex run seed:run '{"name":"robel"}'` once `robel` signed up, never from a screen. Ada and
-// Grace are members no one signs in as. A private space's titles and
-// blocks are sealed by its members' devices, which the deployment cannot do: a device's harness
-// makes that space, and the refused edit History shows is a device's own (`lock`).
+// Grace are members no one signs in as. Each sealed field is written through a mutation whose
+// argument takes it plain, which a shared space holds plain (docs/spec/fields/sealed.yaml, Call). A
+// private space's titles and blocks are sealed by its members' devices, which the deployment cannot
+// do: a device's harness makes that space, and the refused edit History shows is a device's own
+// (`lock`).
 
 type PageId = GenericId<"pages">;
 type SpaceId = GenericId<"spaces">;
 type BlockId = GenericId<"blocks">;
-type Block = DocumentByName<DataModel, "blocks">;
 type Mark = { from: number; to: number; key: string; value: string | boolean };
 
 const history = revisions("pages");
@@ -251,7 +252,7 @@ class Writer {
         name: person.name,
         role: person.role,
       });
-    await ctx.db.insert("names", { space, name: seed.name });
+    await ctx.runMutation(internal.samples.named, { space, name: seed.name });
     const nodes: { page: PageId; parent?: number }[] = [];
     await this.pages(space, undefined, seed.pages, at, nodes);
     await ctx.db.patch(space, { pages: nodes });
@@ -285,7 +286,7 @@ class Writer {
     at: number,
     drafts: Draft[],
   ): Promise<PageId> {
-    const page = await this.ctx.db.insert("pages", {
+    const page = await this.ctx.runMutation(internal.samples.paged, {
       space,
       title: outline.title,
       icon: outline.icon,
@@ -309,7 +310,7 @@ class Writer {
     const ids: BlockId[] = [];
     for (const draft of drafts) {
       const text = draft.text ?? "";
-      const id = await this.ctx.db.insert("blocks", {
+      const id = await this.ctx.runMutation(internal.samples.placed, {
         space,
         page,
         ...(parent === undefined ? {} : { parent }),
@@ -320,7 +321,6 @@ class Writer {
             : { ...defaults(draft.type), ...draft.props },
         content: { text, marks: [] },
         text,
-        seen: {},
         ...(draft.table === undefined ? {} : { table: draft.table }),
       });
       if (draft.marks !== undefined)
@@ -348,9 +348,6 @@ class Writer {
       page,
       token,
       file: this.image.storageId,
-      name: IMAGE.name,
-      contentType: "image/png",
-      size: this.image.size,
     });
     return {
       backgroundColor: "default",
@@ -404,7 +401,7 @@ export const workspace = replicated.internalMutation({
     for (const [index, comment] of COMMENTS.entries()) {
       const page = await ctx.db.get(writer.showcase);
       if (page === null) return null;
-      await ctx.db.insert("comments", {
+      await ctx.runMutation(internal.samples.commented, {
         space: page.space,
         page: page._id,
         ...(index === 0 && first !== undefined ? { block: first } : {}),
@@ -427,8 +424,7 @@ export const finish = replicated.internalMutation({
   returns: v.null(),
   handler: async (ctx, { page, marked }) => {
     for (const { id, content } of marked) {
-      const block: Block | null = await ctx.db.get(id);
-      if (block !== null) await ctx.db.patch(id, written(block, content));
+      await ctx.runMutation(internal.samples.written, { id, content });
     }
     const created = await history.create(ctx, page);
     await save(ctx, page, created.revId);
@@ -439,10 +435,81 @@ export const finish = replicated.internalMutation({
     if (meta !== null) await ctx.db.patch(meta._id, { tags: ["launch", "q1"] });
     const first = (await top(ctx, page))?.blocks[0];
     const block = first === undefined ? null : await ctx.db.get(first);
-    if (block !== null) {
-      const text = `${block.content.text} Invites go out the week before.`;
-      await ctx.db.patch(block._id, written(block, { text, marks: block.content.marks }));
-    }
+    const content = block === null ? undefined : plainRich(block.content);
+    if (block !== null && content !== undefined)
+      await ctx.runMutation(internal.samples.written, {
+        id: block._id,
+        content: { text: `${content.text} Invites go out the week before.`, marks: content.marks },
+      });
+    return null;
+  },
+});
+
+/** A space's name row. */
+export const named = replicated.internalMutation({
+  args: { space: v.id("spaces"), name: sealedName },
+  returns: v.null(),
+  handler: async (ctx, { space, name }) => {
+    await ctx.db.insert("names", { space, name });
+    return null;
+  },
+});
+
+/** A page's row, its search copy beside its title. */
+export const paged = replicated.internalMutation({
+  args: { space: v.id("spaces"), title: sealedTitle, icon: v.string(), updatedAt: v.number() },
+  returns: v.id("pages"),
+  handler: async (ctx, { space, title, icon, updatedAt }) =>
+    await ctx.db.insert("pages", {
+      space,
+      title,
+      text: plainText(title) ?? "",
+      icon,
+      updatedAt,
+    }),
+});
+
+/** A block's row, its search copy beside its text. */
+export const placed = replicated.internalMutation({
+  args: {
+    space: v.id("spaces"),
+    page: v.id("pages"),
+    parent: v.optional(v.id("blocks")),
+    type: v.string(),
+    props: sealedProps,
+    content: sealedRich,
+    text: v.string(),
+    table: v.optional(v.any()),
+  },
+  returns: v.id("blocks"),
+  handler: async (ctx, block) => await ctx.db.insert("blocks", { ...block, seen: {} }),
+});
+
+/** A comment's row. */
+export const commented = replicated.internalMutation({
+  args: {
+    space: v.id("spaces"),
+    page: v.id("pages"),
+    block: v.optional(v.id("blocks")),
+    author: v.string(),
+    name: v.string(),
+    body: sealedComment,
+    reactions: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, comment) => {
+    await ctx.db.insert("comments", comment);
+    return null;
+  },
+});
+
+/** A block's text and marks written whole, its stamp and search copy with them. */
+export const written = replicated.internalMutation({
+  args: { id: v.id("blocks"), content: sealedRich },
+  returns: v.null(),
+  handler: async (ctx, { id, content }) => {
+    const block = await ctx.db.get(id);
+    if (block !== null) await ctx.db.patch(id, { content, ...copied(block, plainRich(content)) });
     return null;
   },
 });

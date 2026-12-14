@@ -1,12 +1,12 @@
-import { useMutation } from "convex/react";
-import { useContext, useEffect, useState } from "react";
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useMutation, useQuery } from "convex/react";
+import { useState } from "react";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ScreenStackItem } from "react-native-screens";
 
-import { Shelf } from "./bodies";
-import { drill, menus } from "./client";
+import { menus, navigator } from "./client";
 import { unlocking, type Failure } from "./failure";
-import { unlock } from "./keys";
+import { decodeRequest, state, unlock } from "./keys";
 import { DeviceMark } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
@@ -24,33 +24,25 @@ type Step =
 
 /**
  * A signed-in device whose account already has devices, before one of them adds it (§8.2 Locked
- * device). It holds no notes yet and asks for one scan: its request as a QR code with its own mark
- * at the centre, which the approving device shows too, so matching marks name this device. It can
- * read another device's code instead, or take the recovery code. Every text goes to `keys.unlock`
- * once.
+ * device), opened from a sealed space it cannot open or from Devices. It asks for one scan: its
+ * request as a QR code with its own mark at the centre, which the approving device shows too, so
+ * matching marks name this device. It can read another device's code instead, or take the recovery
+ * code: the one its synced slot holds for its account, or one typed (docs/spec/sync/keys.yaml,
+ * Recovery). Every text goes to `keys.unlock` once, and the screen closes once it unlocks.
  */
-export function LockedScreen({
-  request,
-  onLater,
-}: {
-  request: string | null;
-  onLater: () => void;
-}) {
+export function LockedScreen({ screen }: { screen: string }) {
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
+  const keys = useQuery(state, {});
   const run = useMutation(unlock);
   const [step, setStep] = useState<Step>({ kind: "idle" });
-  const bodies = useContext(Shelf);
-  useEffect(() => {
-    drill.launch(bodies);
-    const subscription = Linking.addEventListener("url", ({ url }) => drill.follow(url, bodies));
-    return () => subscription.remove();
-  }, [bodies]);
+  const close = () => navigator.dismissed(screen);
+  const request = decodeRequest(keys);
+  const saved = keys?.kind === "locked" ? keys.recovery : null;
   const tried = (value: string) => {
     setStep({ kind: "busy" });
-    run({ value }).then(
-      () => setStep({ kind: "idle" }),
-      (error: unknown) => setStep({ kind: "failed", failure: unlocking(error) }),
+    run({ value }).then(close, (error: unknown) =>
+      setStep({ kind: "failed", failure: unlocking(error) }),
     );
   };
   const recover = () =>
@@ -62,9 +54,15 @@ export function LockedScreen({
       answer: tried,
     });
   return (
-    <View style={styles.screen}>
+    <ScreenStackItem
+      contentStyle={styles.screen}
+      headerConfig={{ hidden: true }}
+      onDismissed={close}
+      screenId={screen}
+      stackPresentation="fullScreenModal"
+    >
       <View style={[styles.later, { paddingTop: insets.top }]}>
-        <Pressable accessibilityRole="button" hitSlop={12} onPress={onLater}>
+        <Pressable accessibilityRole="button" hitSlop={12} onPress={close}>
           <Text style={[ios ? text.body : text.button, styles.ink]}>
             {ios ? "Not Now" : "Not now"}
           </Text>
@@ -114,6 +112,14 @@ export function LockedScreen({
               onPress={() => setStep({ kind: "scanning" })}
             />
           )}
+          {saved === null ? null : (
+            <Button
+              busy={step.kind === "busy"}
+              kind="plain"
+              label="Use saved recovery code"
+              onPress={() => tried(saved)}
+            />
+          )}
           <Button kind="plain" label="Use a recovery code" onPress={recover} />
         </View>
       </ScrollView>
@@ -125,7 +131,7 @@ export function LockedScreen({
           title="Scan its code"
         />
       ) : null}
-    </View>
+    </ScreenStackItem>
   );
 }
 

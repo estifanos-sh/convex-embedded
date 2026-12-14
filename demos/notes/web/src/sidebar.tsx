@@ -77,13 +77,12 @@ import {
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-import { title, Tree, type Drop, type Page, type Space } from "../../lib/workspace";
+import { spaceName, title, Tree, type Drop, type Page, type Space } from "../../lib/workspace";
 import { router } from "./lib/client";
 import type { Route } from "./lib/route";
-import { SpaceName } from "./space-name";
 import { Badge } from "./status";
 import { useShell } from "./shell";
-import { Banner, Region, SealedRow, unheld, type Failure } from "./ui";
+import { Banner, Region, unheld, type Failure } from "./ui";
 
 /** How many pages of a space's tree one page of `pages:list` loads. */
 const PAGE = 64;
@@ -264,30 +263,11 @@ function Spaces(props: Routed): ReactElement {
           </SidebarMenuItem>
         ) : (
           results.map((space) => (
-            <Region
-              key={space.space._id}
-              fallback={(failure) =>
-                unheld(failure) ? <LockedSpace /> : <SealedRow failure={failure} locked={false} />
-              }
-            >
-              <SpaceSection space={space} route={props.route} />
-            </Region>
+            <SpaceSection key={space.space._id} space={space} route={props.route} />
           ))
         )}
       </SidebarMenu>
     </SidebarGroup>
-  );
-}
-
-/** A sealed space this browser cannot open yet: its name is sealed with its pages. */
-function LockedSpace(): ReactElement {
-  return (
-    <SidebarMenuItem>
-      <SidebarMenuButton aria-disabled className="text-muted-foreground">
-        <ShieldCheck />
-        <span>Sealed space</span>
-      </SidebarMenuButton>
-    </SidebarMenuItem>
   );
 }
 
@@ -353,9 +333,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     <Collapsible open={open} onOpenChange={setOpen} render={<SidebarMenuItem />}>
       <SidebarMenuButton isActive={here} onClick={() => router.go({ kind: "space", id })}>
         <Glyph aria-label={sealed ? "Sealed" : "Shared"} />
-        <span>
-          <SpaceName space={space} />
-        </span>
+        <span>{spaceName(space) || "Untitled space"}</span>
       </SidebarMenuButton>
       {pages.status === "Exhausted" && count > 0 ? (
         <SidebarMenuBadge className="group-focus-within/menu-item:hidden group-hover/menu-item:hidden max-md:hidden">
@@ -444,7 +422,7 @@ function SpaceMenu(props: { space: Space; onAdd: () => void; onEnd: () => void }
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {owner ? "Delete" : "Leave"} “<SpaceName space={props.space} />
+              {owner ? "Delete" : "Leave"} “{spaceName(props.space) || "Untitled space"}
               ”?
             </AlertDialogTitle>
             <AlertDialogDescription>

@@ -23,40 +23,11 @@ async function store(
 }
 
 /**
- * Stores a file on this device and attaches it to a shared page, online or offline: the device
- * uploads the file before the attachment's replay reaches the deployment. A private page's file is
- * posted to `files:generateUploadUrl`'s URL and named by `blocks:sealedImage`, which seals it: a
- * file stored here stays plain (docs/spec/fields/sealed.yaml, File).
- */
-export const attach = local.action({
-  args: {
-    bytes: v.bytes(),
-    contentType: v.string(),
-    space: v.id("spaces"),
-    page: v.id("pages"),
-    name: v.string(),
-    token: v.string(),
-  },
-  returns: v.string(),
-  handler: async (ctx, { bytes, contentType, space, page, name, token }) => {
-    const { storageId, size } = await store(ctx, bytes, contentType);
-    await ctx.runMutation(api.files.attach, {
-      contentType,
-      space,
-      page,
-      name,
-      size,
-      storageId,
-      token,
-    });
-    return token;
-  },
-});
-
-/**
  * Stores an image (or any file) on this device and places it as a block of a shared page
  * (`blocks:image`), online or offline: the device uploads the file before the block's replay
- * reaches the deployment.
+ * reaches the deployment. A private page's file is posted to `files:generateUploadUrl`'s URL and
+ * named by `blocks:image`, which seals it: a file stored here stays plain
+ * (docs/spec/fields/sealed.yaml, File).
  */
 export const image = local.action({
   args: {
@@ -64,17 +35,16 @@ export const image = local.action({
     contentType: v.string(),
     space: v.id("spaces"),
     page: v.id("pages"),
-    name: v.string(),
     token: v.string(),
     parent: v.union(v.id("blocks"), v.null()),
     after: v.union(v.id("blocks"), v.null()),
-    width: v.number(),
-    height: v.number(),
+    props: v.record(v.string(), v.any()),
   },
   returns: v.string(),
-  handler: async (ctx, { bytes, ...block }) => {
-    const { storageId, size } = await store(ctx, bytes, block.contentType);
-    const id = await ctx.runMutation(api.blocks.image, { ...block, size, storageId });
+  handler: async (ctx, { bytes, contentType, props, ...block }) => {
+    const { storageId } = await store(ctx, bytes, contentType);
+    const type = contentType.startsWith("image/") ? "image" : "file";
+    const id = await ctx.runMutation(api.blocks.image, { ...block, file: storageId, type, props });
     if (typeof id !== "string") throw new Error("The image block was not placed.");
     return id;
   },

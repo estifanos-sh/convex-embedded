@@ -4,7 +4,7 @@ import { useDeferredValue, useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 
-import { opened, results, title, type Result, type Space } from "../../lib/workspace";
+import { opened, results, spaceName, title, type Result, type Space } from "../../lib/workspace";
 import {
   Command,
   CommandDialog,
@@ -14,7 +14,6 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Named } from "./page";
-import { SpaceName } from "./space-name";
 import { router } from "./lib/client";
 import { Banner, Empty, Loading, Region, unheld } from "./ui";
 
@@ -182,7 +181,7 @@ function Group(props: {
     props.close();
   };
   return (
-    <CommandGroup heading={<SpaceName space={props.space} />}>
+    <CommandGroup heading={spaceName(props.space) || "Untitled space"}>
       {props.results.map((result) =>
         result.kind === "page" ? (
           <CommandItem

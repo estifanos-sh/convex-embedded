@@ -23,8 +23,7 @@ import { UploadView } from "./editor/media";
 import { caretOf } from "./editor/text";
 import { Body, blocksType, type EditorStatus, type Stroke, type UploadNotice } from "./lib/body";
 import { client } from "./lib/client";
-import { PlainBlocks } from "./lib/plain";
-import { SealedBlocks } from "./lib/sealed";
+import { SpaceBlocks } from "./lib/writes";
 import type { Signal } from "../../lib/signal";
 import { useSignal } from "./lib/signal";
 import type { Upload } from "./lib/upload";
@@ -41,7 +40,7 @@ export interface EditorPaneHandle {
 
 interface EditorPaneProps {
   space: Id<"spaces">;
-  /** A private space's blocks are sealed: the editor writes each value whole ({@link SealedBlocks}). */
+  /** A private space's files are uploaded sealed ({@link SpaceBlocks}). */
   sealed: boolean;
   documentId: Id<"pages">;
   empty: ReactElement;
@@ -95,14 +94,7 @@ const EditorPane = memo(
     // A restored revision and a retry each open the body afresh.
     const body = useMemo(
       () =>
-        new Body(
-          client,
-          sealed
-            ? new SealedBlocks(client, space, documentId)
-            : new PlainBlocks(client, space, documentId),
-          documentId,
-          onUpload,
-        ),
+        new Body(client, new SpaceBlocks(client, space, documentId, sealed), documentId, onUpload),
       [space, sealed, documentId, onUpload, reopenNonce, retry],
     );
     const listRef = useRef<HTMLDivElement | null>(null);

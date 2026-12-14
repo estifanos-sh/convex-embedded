@@ -96,7 +96,7 @@ export const scenario: Step[] = [
   {
     name: "pages:editTitle",
     kind: "mutation",
-    args: (answers) => ({ id: answers[1], title: "Alpha prime" }),
+    args: (answers) => ({ space: at(answers, 0, "space"), id: answers[1], title: "Alpha prime" }),
   },
   {
     name: "pages:list",

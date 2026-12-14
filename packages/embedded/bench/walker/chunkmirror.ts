@@ -1,5 +1,5 @@
 /**
- * The notes demo's block text and its search copy (`demos/notes/convex/lib/blocks.ts`, `written`):
+ * The notes demo's block text and its search copy (`demos/notes/convex/lib/blocks.ts`, `copied`):
  * a rich text and a text, each a field of its own, written by one call that lays its change onto
  * the rich text as it reads it and onto the text through `rebase`. Writers each type one character
  * a round at one position, every write authored over the fields as its writer read them, then the
@@ -15,7 +15,7 @@
  * characters (gated); lagged, the rich text one record past the text, as a reader holding each
  * field through its own bound reads it, the reads whose fields differ are counted, not gated.
  */
-import { written } from "../../../../demos/notes/convex/lib/blocks";
+import { copied } from "../../../../demos/notes/convex/lib/blocks";
 import { typed } from "../../../../demos/notes/lib/rich";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Chunk } from "../../src/sequence/chunk/codec";
@@ -210,14 +210,13 @@ const typing = (config: Config, seed: number, cuts: Cuts): { rich: string; text:
       const letter = String.fromCharCode(97 + ((at * 7 + round) % 26));
       const chars = Array.from(content.text);
       chars.splice(Math.min(AT, chars.length), 0, letter);
-      const wrote = written(
-        { seen: {}, content, text: read.text },
-        typed(content, content.text, chars.join("")),
-      );
+      const next = typed(content, content.text, chars.join(""));
+      const copy = copied({ seen: {}, content, text: read.text }, next).text;
+      if (copy === undefined) throw new EmbeddedInvariantError("mirror: a shared block's copy");
       records.push({
         writer,
-        rich: rich.diff({ text: wrote.content.text, marks: [] }, writer, counter.rich),
-        text: read.diff(wrote.text, writer, counter.text),
+        rich: rich.diff({ text: next.text, marks: [] }, writer, counter.rich),
+        text: read.diff(copy, writer, counter.text),
       });
     }
     for (let at = records.length - 1; at > 0; at--) {

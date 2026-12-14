@@ -44,10 +44,6 @@ const entries = {
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     outdent: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    sealedImage: { kind: "mutation", placement: "replicated", visibility: "public" },
-    sealedMerge: { kind: "mutation", placement: "replicated", visibility: "public" },
-    sealedSplit: { kind: "mutation", placement: "replicated", visibility: "public" },
-    sealedWrite: { kind: "mutation", placement: "replicated", visibility: "public" },
     search: { kind: "query", placement: "replicated", visibility: "public" },
     set: { kind: "mutation", placement: "replicated", visibility: "public" },
     split: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -59,7 +55,6 @@ const entries = {
     list: { kind: "query", placement: "replicated", visibility: "public" },
     react: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    seal: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   files: {
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -94,7 +89,6 @@ const entries = {
     outline: { kind: "query", placement: "replicated", visibility: "public" },
     purge: { kind: "mutation", placement: "replicated", visibility: "public" },
     restore: { kind: "mutation", placement: "replicated", visibility: "public" },
-    sealTitle: { kind: "mutation", placement: "replicated", visibility: "public" },
     search: { kind: "query", placement: "replicated", visibility: "public" },
     sweep: { kind: "mutation", placement: "replicated", visibility: "internal" },
     tag: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -119,9 +113,14 @@ const entries = {
     restore: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   samples: {
+    commented: { kind: "mutation", placement: "replicated", visibility: "internal" },
     finish: { kind: "mutation", placement: "replicated", visibility: "internal" },
     lock: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    named: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    paged: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    placed: { kind: "mutation", placement: "replicated", visibility: "internal" },
     workspace: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    written: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   seed: {
     run: { kind: "action", placement: "remote", visibility: "internal" },
@@ -131,9 +130,7 @@ const entries = {
     get: { kind: "query", placement: "replicated", visibility: "public" },
     join: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
-    name: { kind: "query", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    seal: { kind: "mutation", placement: "replicated", visibility: "public" },
     sweep: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   telemetry: {
@@ -146,9 +143,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "a9879d5005818abb72af6b5dac144eac669b03cafdd619c8b00c6280e3bf95d1";
+export const moduleGraphHash = "68eac0d180282f5707b3402ab2fa7cdab5e7978bed43c50cdacdda34351f55b1";
 
-export const schemaHash = "b6e1355837df68bfac24d1836bf9205ef462be78874a64773d77f308bdcfb3ee";
+export const schemaHash = "45efe75c07ee165a1057b1f0303536ca680d751244b5ce54fa76ecda6c411772";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

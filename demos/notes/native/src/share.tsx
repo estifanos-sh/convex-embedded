@@ -13,7 +13,7 @@ import { Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Sheet } from "./screens";
-import { useSpaceName } from "./space-name";
+import { spaceTitle } from "./commands";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Group, Loading, Row, Section } from "./ui";
 import { ago } from "./when";
@@ -73,7 +73,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const held = useQuery(api.spaces.get, { id: space });
   const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
   const entry = listed.results.find((each) => each.space._id === space);
-  const name = useSpaceName(entry);
+  const name = spaceTitle(entry);
   const members = usePaginatedQuery(api.members.list, { space }, { initialNumItems: 64 });
   const keys = useQuery(keysState, {});
   const update = useMutation(api.members.update);
@@ -174,7 +174,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
  */
 function Ending({ space: entry, onFailed }: { space: Space; onFailed: (error: unknown) => void }) {
   const styles = sheets[useScheme()];
-  const name = useSpaceName(entry) ?? "this space";
+  const name = spaceTitle(entry) ?? "this space";
   const remove = useMutation(api.spaces.remove);
   const leave = useMutation(api.members.remove);
   const owner = entry.member.role === "owner";

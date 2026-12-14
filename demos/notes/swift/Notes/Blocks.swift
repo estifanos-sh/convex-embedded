@@ -128,15 +128,10 @@ struct OrderRow: Decodable, Equatable {
 }
 
 /// A block row as `pages:blocks` returns it: a class, so the page that read it, the pages'
-/// results and the body's rows share one copy of it. A private block's text and props are its
-/// opened `sealed` value, its plain `content` and `props` left empty.
+/// results and the body's rows share one copy of it. A private block this device cannot open reads
+/// as `lockedText` (docs/spec/fields/sealed.yaml, Delivered).
 final class BlockRow: Decodable, Equatable, Identifiable {
-  private struct Sealed: Decodable {
-    let content: Rich
-    let props: [String: JSON]
-  }
-
-  private enum CodingKeys: String, CodingKey { case _id, type, props, content, sealed, table }
+  private enum CodingKeys: String, CodingKey { case _id, type, props, content, table }
 
   let _id: String
   let type: String
@@ -151,12 +146,14 @@ final class BlockRow: Decodable, Equatable, Identifiable {
     _id = try container.decode(String.self, forKey: ._id)
     type = try container.decode(String.self, forKey: .type)
     table = try container.decodeIfPresent(JSON.self, forKey: .table)
-    if let sealed = try container.decodeIfPresent(Sealed.self, forKey: .sealed) {
-      content = sealed.content
-      props = sealed.props
+    let content = try container.decode(Sealed<Rich>.self, forKey: .content)
+    let props = try container.decode(Sealed<[String: JSON]>.self, forKey: .props)
+    if case .open(let rich) = content, case .open(let fields) = props {
+      self.content = rich
+      self.props = fields
     } else {
-      content = try container.decode(Rich.self, forKey: .content)
-      props = try container.decode([String: JSON].self, forKey: .props)
+      self.content = Rich(text: lockedText, marks: [])
+      self.props = [:]
     }
   }
 
@@ -186,13 +183,9 @@ struct Line: Equatable {
 /// client as it is typed, never held behind a write still running: the client runs a device's
 /// writes in the order they were made and keeps each from its call (docs/spec/principles.yaml,
 /// NoLoss); one typed while another intent is still to be sent waits behind it, joined with the
-/// keystrokes after it into one write, the latest text with the base the first of them saw.
-///
-/// A private space's text is sealed, and a handler sees only its envelope
-/// (docs/spec/fields/sealed.yaml, Blind), so an intent that reads text computes the block's value
-/// here, from what the block shows as the intent is made, and the `blocks:sealed*` mutation stores
-/// it: the head run decides between two concurrent writes of one block. Its keystrokes are handed
-/// to the client as shared ones are, each the block's whole value.
+/// keystrokes after it into one write, the latest text with the base the first of them saw. A
+/// private block's intent is the same call, its text sealed to the space by the client and the
+/// value computed on the device that opens it (docs/spec/fields/sealed.yaml, Call).
 @MainActor @Observable
 final class Body {
   private enum Coverage { case asked, prefix, whole }
@@ -252,11 +245,8 @@ final class Body {
   @ObservationIgnored private var keyed: [String: Int] = [:]
   @ObservationIgnored let space: String
   @ObservationIgnored let page: String
-  /// Whether the page is in a private space, its blocks' text sealed.
+  /// Whether the page is in a private space, whose files this device does not store yet.
   @ObservationIgnored let sealed: Bool
-  /// The rich text the editor's input for a block shows, if it has one: a private block's intent
-  /// reads it over the block's row, which can predate a write still landing.
-  @ObservationIgnored var shown: ((String) -> Rich?)?
   @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private let outline: Live<[OrderRow]>
   @ObservationIgnored private let blocks: Pages<BlockRow>
@@ -266,21 +256,6 @@ final class Body {
   /// Inputs held back while typing reconcile with the read after their last write
   /// (docs/spec/mutations/settlement.yaml, Answered).
   @ObservationIgnored private var settling = Set<String>()
-
-  /// A private block's value as this device wrote it, and whether its write is still to return.
-  private struct Written {
-    var type: String
-    var content: Rich
-    var props: [String: JSON]
-    var running: Bool
-  }
-
-  /// Each private block's values as this device wrote them, oldest first: its writes still to
-  /// return after the last that returned, held while one is still to return or its row is not yet
-  /// read: once both, the row answers at or after every write
-  /// (`docs/spec/mutations/settlement.yaml, Answered`). A refused write leaves the list, so the next
-  /// write builds on the last value not refused (`demos/notes/lib/written.ts`).
-  @ObservationIgnored private var written: [String: [Written]] = [:]
 
   private struct Intent {
     let name: String
@@ -322,21 +297,15 @@ final class Body {
 
   /// A keystroke: the block's input changed from `base` to `text`.
   func type(_ id: String, base: String, text: String) {
-    let args: [String: JSON] = ["id": .string(id), "text": .string(text), "base": .string(base)]
-    guard let call = routed("blocks:type", args) else { return }
+    let args = spaced("blocks:type", ["id": .string(id), "text": .string(text), "base": .string(base)])
     guard case .drain = pipeline else {
-      key(id, call.0, call.1)
+      key(id, "blocks:type", args)
       return
     }
     if let last = queue.indices.last, queue[last].typed == id {
-      if sealed {
-        replace(id)
-        queue[last].args = call.1
-      } else {
-        queue[last].args["text"] = .string(text)
-      }
+      queue[last].args["text"] = .string(text)
     } else {
-      enqueue(Intent(name: call.0, args: call.1, typed: id, since: .now, done: nil))
+      enqueue(Intent(name: "blocks:type", args: args, typed: id, since: .now, done: nil))
     }
   }
 
@@ -369,15 +338,13 @@ final class Body {
   @discardableResult
   func send(_ name: String, _ args: [String: JSON]) async -> String? {
     await withCheckedContinuation { (resume: CheckedContinuation<String?, Never>) in
-      guard let call = routed(name, args) else { return resume.resume(returning: nil) }
-      enqueue(Intent(name: call.0, args: call.1, typed: nil, since: .now, done: { resume.resume(returning: $0) }))
+      enqueue(Intent(name: name, args: spaced(name, args), typed: nil, since: .now, done: { resume.resume(returning: $0) }))
     }
   }
 
   /// Sends `name` after the intents before it, without waiting for it.
   func post(_ name: String, _ args: [String: JSON]) {
-    guard let call = routed(name, args) else { return }
-    enqueue(Intent(name: call.0, args: call.1, typed: nil, since: .now, done: nil))
+    enqueue(Intent(name: name, args: spaced(name, args), typed: nil, since: .now, done: nil))
   }
 
   /// Shows or hides a toggle's children.
@@ -415,11 +382,9 @@ final class Body {
       }
       switch outcome {
       case .success:
-        release(name, args, applied: true)
         if failures[id] != nil { failures[id] = nil }
         committed?(since)
       case .failure(let error):
-        release(name, args, applied: false)
         let failed = Failure(error)
         if failed.code == .rejected { refused?(failed.message) } else { failures[id] = failed }
       }
@@ -462,7 +427,7 @@ final class Body {
       do {
         if name.hasPrefix("local/") {
           made = try await client.action(name, with: send)
-        } else if name == "blocks:insert" || name == "blocks:split" || name == "blocks:sealedSplit" {
+        } else if name == "blocks:insert" || name == "blocks:split" {
           made = try await client.mutation(name, with: send)
         } else if name == "blocks:indent" || name == "blocks:outdent" {
           let _: Bool = try await client.mutation(name, with: send)
@@ -480,164 +445,20 @@ final class Body {
         if failures[intent.typed] != nil { failures[intent.typed] = nil }
         if intent.typed != nil { committed?(intent.since) }
       }
-      release(name, send, applied: applied)
-      if sealed, let made { adopt(made, name, send) }
       intent.done?(made)
     }
     pipeline = .idle
     answer()
   }
 
-  /// The function and arguments an intent is sent as: a private block's as `seal` makes them.
-  private func routed(_ name: String, _ args: [String: JSON]) -> (String, [String: JSON])? {
-    sealed ? seal(name, args) : (name, args)
-  }
-
-  /// A shared block's intent as a private block's `blocks:sealed*` mutation, its value computed from
-  /// what the block shows now (`shown`, else its row); nil when the block is not held. A new block's
-  /// text, marks and props are sealed, its plain ones left empty: its whole value is the insert's,
-  /// as a shared block's marks are a later `blocks:edit`.
-  private func seal(_ name: String, _ args: [String: JSON]) -> (String, [String: JSON])? {
-    func value(_ content: Rich, _ props: [String: JSON]) -> JSON {
-      .object(["content": content.json, "props": .object(props)])
-    }
-    func number(_ key: String) -> Int { Int(args[key]?.number ?? 0) }
+  /// An intent's arguments with the space its sealed arguments are sealed to, for the functions
+  /// that name it (docs/spec/fields/sealed.yaml, Call).
+  private func spaced(_ name: String, _ args: [String: JSON]) -> [String: JSON] {
+    let named = ["blocks:type", "blocks:mark", "blocks:convert", "blocks:split", "blocks:insert"]
+    guard named.contains(name) else { return args }
     var send = args
     send["space"] = .string(space)
-    if name == "blocks:insert" {
-      let text = args["text"] ?? .string("")
-      let props = args["props"] ?? .object([:])
-      let marks = args["marks"] ?? .array([])
-      send["text"] = .string("")
-      send["props"] = .object([:])
-      send["marks"] = nil
-      send["sealed"] = .object(["content": .object(["text": text, "marks": marks]), "props": props])
-      return (name, send)
-    }
-    let reads = ["blocks:type", "blocks:mark", "blocks:set", "blocks:convert", "blocks:split", "blocks:merge"]
-    guard reads.contains(name) else { return (name, args) }
-    guard case .string(let id)? = args["id"], let row = held(id) else { return nil }
-    let content = shown?(id) ?? leadShown?(id) ?? row.content
-    let base = args["base"]?.string ?? content.text
-    var next = row
-    next.content = content
-    switch name {
-    case "blocks:mark":
-      let from = content.scalar(number("from"), of: base)
-      let to = content.scalar(number("to"), of: base)
-      next.content = content.marked(from, to, key: args["key"]?.string ?? "", value: args["value"] ?? .null)
-    case "blocks:set":
-      next.type = args["type"]?.string ?? row.type
-      next.props = args["props"].flatMap(Self.fields) ?? row.props
-    case "blocks:convert":
-      next.type = args["type"]?.string ?? row.type
-      next.props = args["props"].flatMap(Self.fields) ?? row.props
-      next.content = content.stripped(args["strip"]?.string ?? "")
-    case "blocks:split":
-      let at = content.scalar(number("at"), of: base)
-      next.content = content.clipped(0, at)
-      hold(id, next)
-      return (
-        "blocks:sealedSplit",
-        [
-          "space": .string(space), "id": .string(id), "type": args["next"]?["type"] ?? .string("paragraph"),
-          "head": value(next.content, row.props),
-          "tail": value(
-            content.clipped(at, content.text.unicodeScalars.count),
-            args["next"]?["props"].flatMap(Self.fields) ?? [:]),
-        ]
-      )
-    case "blocks:merge":
-      guard case .string(let into)? = args["into"], var target = held(into) else { return nil }
-      target.content = (shown?(into) ?? leadShown?(into) ?? target.content).joined(content)
-      hold(into, target)
-      return (
-        "blocks:sealedMerge",
-        [
-          "space": .string(space), "id": .string(id), "into": .string(into),
-          "sealed": value(target.content, target.props),
-        ]
-      )
-    default:
-      break
-    }
-    hold(id, next)
-    return (
-      "blocks:sealedWrite",
-      [
-        "space": .string(space), "id": .string(id), "type": .string(next.type),
-        "sealed": value(next.content, next.props),
-      ]
-    )
-  }
-
-  /// A private block's value: the latest this device wrote while it is held, else its row's.
-  private func held(_ id: String) -> Written? {
-    if let held = written[id]?.last { return held }
-    guard let row = rows[id] else { return nil }
-    return Written(type: row.type, content: row.content, props: row.props, running: false)
-  }
-
-  /// Holds `value` as `id`'s until its write, about to be made, returns.
-  private func hold(_ id: String, _ value: Written) {
-    var held = value
-    held.running = true
-    written[id, default: []].append(held)
-  }
-
-  /// Drops the write of `id` held before the last: its intent's arguments were replaced by the
-  /// last's before it was sent, so it never returns.
-  private func replace(_ id: String) {
-    guard var values = written[id], values.count >= 2, values[values.count - 2].running else { return }
-    values.remove(at: values.count - 2)
-    written[id] = values
-  }
-
-  /// The block a private write `name` writes the value of.
-  private static func target(_ name: String, _ args: [String: JSON]) -> String? {
-    switch name {
-    case "blocks:sealedWrite", "blocks:sealedSplit": args["id"]?.string
-    case "blocks:sealedMerge": args["into"]?.string
-    default: nil
-    }
-  }
-
-  /// A private write `name` returned, `applied` or refused. The client returns a block's writes in
-  /// the order they were made, so the first still running is this one: an applied write drops
-  /// every value before it, a refused one only its own.
-  private func release(_ name: String, _ args: [String: JSON], applied: Bool) {
-    guard let id = Self.target(name, args), var values = written[id],
-      let at = values.firstIndex(where: \.running)
-    else { return }
-    if applied {
-      values[at].running = false
-      values.removeFirst(at)
-    } else {
-      values.remove(at: at)
-    }
-    written[id] = values.isEmpty ? nil : values
-    if name == "blocks:sealedMerge", let gone = args["id"]?.string { written[gone] = nil }
-  }
-
-  /// A private block this device made, `id`, held as its write named it until its row is read.
-  private func adopt(_ id: String, _ name: String, _ args: [String: JSON]) {
-    let sealed = name == "blocks:sealedSplit" ? args["tail"] : name == "blocks:insert" ? args["sealed"] : nil
-    guard let sealed, let type = args["type"]?.string, let text = sealed["content"]?["text"]?.string,
-      case .array(let marks)? = sealed["content"]?["marks"]
-    else { return }
-    let rich = Rich(
-      text: text,
-      marks: marks.compactMap { mark -> Mark? in
-        guard let from = mark["from"]?.number, let to = mark["to"]?.number, let key = mark["key"]?.string else {
-          return nil
-        }
-        return Mark(from: Int(from), to: Int(to), key: key, value: mark["value"] ?? .null)
-      })
-    written[id] = [Written(type: type, content: rich, props: sealed["props"].flatMap(Self.fields) ?? [:], running: false)]
-  }
-
-  private static func fields(_ json: JSON) -> [String: JSON]? {
-    if case .object(let fields) = json { fields } else { nil }
+    return send
   }
 
   /// Reads the rows once the main queue has handed out every answer of the change that reached
@@ -675,7 +496,6 @@ final class Body {
       nested = lists
     }
     if blocks.status == .canLoadMore { blocks.loadMore() }
-    written = written.filter { entry in entry.value.contains(where: \.running) || rows[entry.key] == nil }
     let grew = blocks.status == .exhausted && !whole
     let results = blocks.results
     var start = min(blocks.take(), held.count)

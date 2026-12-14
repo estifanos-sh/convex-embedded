@@ -40,11 +40,7 @@ export function Comments(props: {
     if (text === "") return;
     setFailure(null);
     setDraft("");
-    create(
-      props.sealed
-        ? { space: props.space, page: props.page, body: "", sealed: text }
-        : { space: props.space, page: props.page, body: text },
-    ).catch((error: unknown) => {
+    create({ space: props.space, page: props.page, body: text }).catch((error: unknown) => {
       setDraft(text);
       report(error);
     });
@@ -88,7 +84,7 @@ export function Comments(props: {
                         {ago(comment._creationTime, props.now)}
                       </time>
                     </p>
-                    <p className="commentText">{readable(comment.body, comment.sealed)}</p>
+                    <p className="commentText">{readable(comment.body)}</p>
                     <div className="commentActions">
                       <button
                         className="chip"

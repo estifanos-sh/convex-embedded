@@ -11,8 +11,7 @@ import {
 
 import { navigator } from "./client";
 import { Pushed } from "./screens";
-import { SpaceBoundary, useSpaceName } from "./space-name";
-import { named } from "./commands";
+import { named, spaceTitle } from "./commands";
 import { Report, useTally, type Answer } from "./tally";
 import {
   caret,
@@ -110,18 +109,11 @@ export function SearchResults({ query }: { query: string }) {
       {tally.kind === "loading" ? <Loading /> : null}
       {tally.kind === "empty" ? <Empty title="No results" /> : null}
       {spaces.results.map((space) => (
-        <SpaceBoundary
-          key={space.space._id}
-          sealed={<Report answer={SEALED} report={report} space={space.space._id} />}
-        >
-          <SpaceResults query={asked} report={report} space={space} />
-        </SpaceBoundary>
+        <SpaceResults key={space.space._id} query={asked} report={report} space={space} />
       ))}
     </>
   );
 }
-
-const SEALED: Answer = { kind: "sealed" };
 
 type Region = {
   space: Space;
@@ -175,7 +167,7 @@ function Found({
   report: (space: Id<"spaces">, answer: Answer) => void;
 }) {
   const wide = useWide();
-  const name = useSpaceName(space);
+  const name = spaceTitle(space);
   const answer = (
     <Report
       answer={{ kind: "counted", count: found.length }}

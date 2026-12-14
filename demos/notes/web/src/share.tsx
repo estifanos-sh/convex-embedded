@@ -25,9 +25,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
+import { spaceName } from "../../lib/workspace";
+
 import { Group } from "./group";
 import { Verify } from "./keys";
-import { SpaceName } from "./space-name";
 import { Person } from "./mark";
 import { QrCode } from "./qr-code";
 import { Banner, decodeFailure, Loading, Region, when, type Failure } from "./ui";
@@ -143,9 +144,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>
-          <SpaceName space={space} />
-        </DialogTitle>
+        <DialogTitle>{spaceName(space) || "Untitled space"}</DialogTitle>
         <DialogDescription>
           {sealed
             ? "Sealed: its pages open only on members' own devices."

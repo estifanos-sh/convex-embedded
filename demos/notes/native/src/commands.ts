@@ -4,12 +4,16 @@ import { account, client, menus, navigator } from "./client";
 import { decodeFailure, detail } from "./failure";
 import { explain, spoken, type Stance } from "./stance";
 
-import { sealName } from "../../lib/name";
-import { title, type Page, type Space } from "../../lib/workspace";
+import { spaceName, title, type Page, type Space } from "../../lib/workspace";
 
 /** A page's name as every list shows it: {@link title}, locked where this device cannot open it. */
-export function named(page: Pick<Page, "title" | "sealed">): string {
+export function named(page: Pick<Page, "title">): string {
   return title(page) || "Untitled";
+}
+
+/** A space's name as every list shows it, locked where this device cannot open it; `undefined` while the space loads. */
+export function spaceTitle(space: Space | undefined): string | undefined {
+  return space === undefined ? undefined : spaceName(space) || "Untitled space";
 }
 
 /** Opens a new page in `space` under `parent`, a private space's name sealed by the call. */
@@ -48,11 +52,7 @@ function askName(kind: "shared" | "private"): void {
     answer: (name) => {
       const shown = name.trim() || "Untitled space";
       void (async () => {
-        const space = await client.mutation(api.spaces.create, {
-          kind,
-          name: kind === "private" ? "" : shown,
-        });
-        if (kind === "private") await sealName(client, space, shown);
+        const space = await client.mutation(api.spaces.create, { kind, name: shown });
         navigator.push({ kind: "space", space });
       })().catch((error: unknown) =>
         menus.confirm(

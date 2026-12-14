@@ -1,8 +1,12 @@
 package dev.convex.embedded.notes
 
 import dev.convex.android.Float64
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -114,24 +118,38 @@ data class SpaceRow(
         get() = kind == SpaceKind.Private
 }
 
+/** What a sealed text this device cannot open reads as. */
+const val LOCKED = "🔒 Locked"
+
+/**
+ * A sealed field as an answer carries it: its value, or null where this device holds no key that
+ * opens it and the answer carries its envelope's bytes in place, `{"$bytes": …}`
+ * (docs/spec/fields/sealed.yaml, Delivered).
+ */
+fun <T> opened(field: JsonElement, serializer: KSerializer<T>): T? =
+    if (field is JsonObject && "\$bytes" in field) null else Json.decodeFromJsonElement(serializer, field)
+
+/** A block's props, sealed in a private space. */
+val PROPS: KSerializer<Map<String, JsonElement>> = MapSerializer(String.serializer(), JsonElement.serializer())
+
 @Serializable
 data class PageRow(
     @SerialName("_id") val id: PageId,
     val space: SpaceId,
-    val title: String,
-    val sealed: String? = null,
+    val title: JsonElement,
     val icon: String? = null,
     val trashedAt: Float64? = null,
     val updatedAt: Float64,
 ) {
+    /** The page's title, or [LOCKED] where this device cannot open it. */
     val name: String
-        get() = sealed ?: title
+        get() = opened(title, String.serializer()) ?: LOCKED
 }
 
 @Serializable
-data class NameRow(val name: String, val sealed: String? = null) {
+data class NameRow(val name: JsonElement) {
     val shown: String
-        get() = sealed ?: name
+        get() = opened(name, String.serializer()) ?: LOCKED
 }
 
 @Serializable
@@ -163,12 +181,11 @@ data class CommentRow(
     @SerialName("_creationTime") val created: Float64,
     val author: UserId,
     val name: String,
-    val body: String,
-    val sealed: String? = null,
+    val body: JsonElement,
     val reactions: Float64,
 ) {
     val text: String
-        get() = sealed ?: body
+        get() = opened(body, String.serializer()) ?: LOCKED
 }
 
 @Serializable
@@ -234,12 +251,12 @@ data class SavedBlock(
     val block: BlockId,
     val depth: Float64,
     val type: String,
-    val props: Map<String, JsonElement> = emptyMap(),
-    val content: BlockRow.Rich = BlockRow.Rich("", emptyList()),
+    val props: JsonElement,
+    val content: JsonElement,
     val table: JsonElement? = null,
 ) {
     val row: BlockRow
-        get() = BlockRow(id = block, type = type, plainProps = props, plainContent = content, table = table)
+        get() = BlockRow(id = block, type = type, sealedProps = props, sealedContent = content, table = table)
 }
 
 data class TreeRow(

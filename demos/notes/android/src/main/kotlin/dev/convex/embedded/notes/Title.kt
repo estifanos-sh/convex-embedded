@@ -124,26 +124,29 @@ class Title(
         }
 }
 
+/** A block row; a private block this device cannot open reads as [LOCKED] (docs/spec/fields/sealed.yaml, Delivered). */
 @Serializable
 data class BlockRow(
     @SerialName("_id") val id: BlockId,
     val type: String,
-    @SerialName("props") val plainProps: Map<String, JsonElement> = emptyMap(),
-    @SerialName("content") val plainContent: Rich = Rich("", emptyList()),
-    val sealed: Sealed? = null,
+    @SerialName("props") private val sealedProps: JsonElement,
+    @SerialName("content") private val sealedContent: JsonElement,
     val table: JsonElement? = null,
 ) {
     @Serializable
     data class Rich(val text: String, val marks: List<JsonElement>)
 
-    @Serializable
-    data class Sealed(val content: Rich, val props: Map<String, JsonElement> = emptyMap())
+    private val held: Pair<Rich, Map<String, JsonElement>> by lazy {
+        val content = opened(sealedContent, Rich.serializer())
+        val props = opened(sealedProps, PROPS)
+        if (content == null || props == null) Rich(LOCKED, emptyList()) to emptyMap() else content to props
+    }
 
     val content: Rich
-        get() = sealed?.content ?: plainContent
+        get() = held.first
 
     val props: Map<String, JsonElement>
-        get() = sealed?.props ?: plainProps
+        get() = held.second
 
     val line: Boolean
         get() = table == null && type !in setOf("image", "video", "audio", "file", "divider")

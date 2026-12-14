@@ -13,8 +13,8 @@ collaborative `e.text()`; a rich text (`e.rich()`) is no search field, and the s
 ```ts
 /**
  * A space's pages whose title matches `query`, most relevant first, a page at a time. A private
- * space's titles are sealed, so its pages match nothing here: the device searches what it opened
- * (`lib/workspace.ts`).
+ * space's titles are sealed and its pages' `text` empty, so they match nothing here: the device
+ * searches what it opened (`lib/workspace.ts`).
  */
 export const search = replicated.query({
   args: { space: v.id("spaces"), query: v.string(), paginationOpts: paginationOptsValidator },
@@ -23,7 +23,7 @@ export const search = replicated.query({
     await member(ctx, space, "viewer");
     return await ctx.db
       .query("pages")
-      .withSearchIndex("search_title", (q) => q.search("title", query).eq("space", space))
+      .withSearchIndex("search_title", (q) => q.search("text", query).eq("space", space))
       .paginate(paginationOpts);
   },
 });

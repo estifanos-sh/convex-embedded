@@ -4,7 +4,8 @@ import Observation
 
 /// One opened page: its row and meta, its title and body, its revisions and comments. A private
 /// page's title and blocks are sealed to its space's members: the client seals each write and
-/// opens each read, so the model writes and reads plaintext.
+/// opens each read, so the model writes and reads plaintext, a value it cannot open reading as
+/// `lockedText`.
 @MainActor @Observable
 final class PageModel {
   let id: PageID
@@ -78,16 +79,11 @@ final class PageModel {
     read = Live(client, "pages:get", ["id": id])
     edited = Live(client, "pages:edited", ["id": id])
     let spaceId = space.id
-    title =
-      space.kind == .private
-      ? Title { _, next in
-        try await client.mutation("pages:sealTitle", with: ["space": spaceId, "id": id, "sealed": next])
-      }
-      : Title { base, next in
-        var args: [String: ConvexEncodable?] = ["id": id, "title": next]
-        if let base { args["base"] = base }
-        try await client.mutation("pages:editTitle", with: args)
-      }
+    title = Title { base, next in
+      var args: [String: ConvexEncodable?] = ["space": spaceId, "id": id, "title": next]
+      if let base { args["base"] = base }
+      try await client.mutation("pages:editTitle", with: args)
+    }
     body = Body(client: client, space: space.id.rawValue, page: id.rawValue, sealed: space.kind == .private)
     let perf = workspace.app?.perf
     title.committed = { perf?.record(.keystroke, since: $0) }
@@ -143,12 +139,7 @@ final class PageModel {
   }
 
   func comment(_ text: String) async {
-    var args: [String: ConvexEncodable?] = ["space": space.id, "page": id, "body": text]
-    if space.kind == .private {
-      args["body"] = ""
-      args["sealed"] = text
-    }
-    let _: CommentRow.ID? = await call("comments:create", args)
+    let _: CommentRow.ID? = await call("comments:create", ["space": space.id, "page": id, "body": text])
   }
 
   func react(_ comment: CommentRow.ID) async { await run("comments:react", ["id": comment, "delta": 1.0]) }

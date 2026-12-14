@@ -20,9 +20,8 @@ import type { Navigator } from "./navigator";
 import { wideWidth } from "./theme";
 
 import { solid } from "../../lib/kinds";
-import { sealName } from "../../lib/name";
 import { Signal } from "../../lib/signal";
-import { named, spaceName, title, type Space } from "../../lib/workspace";
+import { body, readable, spaceName, title, type Space } from "../../lib/workspace";
 
 /**
  * What a `convex-embedded-demo://drill/<steps>` link asks the app to do by itself, through the
@@ -192,11 +191,10 @@ export class Drill {
       // a relaunch with the same steps makes no second space of the name, as Swift's skips it.
       if ((await this.#named(title)) !== undefined) return;
       const sealed = kind === "private";
-      const space = await this.client.mutation(api.spaces.create, {
+      await this.client.mutation(api.spaces.create, {
         kind: sealed ? "private" : "shared",
-        name: sealed ? "" : title,
+        name: title,
       });
-      if (sealed) await sealName(this.client, space, title);
       return;
     }
     if (verb === "page") {
@@ -204,16 +202,12 @@ export class Drill {
       const held = await this.#named(name);
       if (held === undefined) return;
       const space = held.space._id;
-      const sealed = held.space.kind === "private";
       const page = await this.client.mutation(api.pages.create, {
         space,
         parent: null,
         after: null,
-        title: sealed ? "" : title,
-        ...(sealed ? { sealed: "" } : {}),
+        title,
       });
-      if (sealed && title !== "")
-        await this.client.mutation(api.pages.sealTitle, { space, id: page, sealed: title });
       await this.client.mutation(api.blocks.insert, {
         space,
         page,
@@ -221,8 +215,7 @@ export class Drill {
         after: null,
         type: "paragraph",
         props: {},
-        text: sealed ? "" : text,
-        ...(sealed ? { sealed: { content: { text, marks: [] }, props: {} } } : {}),
+        text,
       });
       return;
     }
@@ -258,7 +251,7 @@ export class Drill {
             id: page._id,
             paginationOpts: all,
           });
-          shown.push(`${page.title} => ${blocks.page.map((row) => row.content.text).join(" / ")}`);
+          shown.push(`${readable(page.title)} => ${blocks.page.map(textOf).join(" / ")}`);
         }
         device.log(`dump ${spaceName(held) ?? held.space._id}: ${shown.sort().join(" || ")}`);
       }
@@ -285,7 +278,12 @@ export class Drill {
       });
       let shown = "";
       for (const key of Array.from(text)) {
-        await this.client.mutation(api.blocks.type, { id: block, text: shown + key, base: shown });
+        await this.client.mutation(api.blocks.type, {
+          space,
+          id: block,
+          text: shown + key,
+          base: shown,
+        });
         shown += key;
       }
       return;
@@ -323,16 +321,14 @@ export class Drill {
     await this.#first(other.page);
     const args = { id: other.page, paginationOpts: HELD };
     const counted = (blocks: FunctionReturnType<typeof api.pages.blocks> | undefined) =>
-      blocks === undefined
-        ? "none"
-        : String((blocks.page[0]?.content.text.match(/[a-z]/g) ?? []).length);
+      blocks === undefined ? "none" : String((textOf(blocks.page[0]).match(/[a-z]/g) ?? []).length);
     let watched: {
       getCurrentValue: () => FunctionReturnType<typeof api.pages.blocks> | undefined;
     } = { getCurrentValue: () => undefined };
     const seen = new Promise<void>((resolve) => {
       const shown = { letters: -1, done: false };
       watched = this.#hold(api.pages.blocks, args, (blocks) => {
-        const letters = (blocks.page[0]?.content.text.match(/[a-z]/g) ?? []).length;
+        const letters = (textOf(blocks.page[0]).match(/[a-z]/g) ?? []).length;
         if (shown.done) {
           if (letters !== shown.letters) device.log(`drill shows ${letters}`);
           shown.letters = letters;
@@ -362,10 +358,15 @@ export class Drill {
         () => undefined,
       );
     });
-    let text = block.content.text;
+    let text = textOf(block);
     for (let at = 0; at < count; at++) {
       const next = text + LETTERS.charAt(at % LETTERS.length);
-      await this.client.mutation(api.blocks.type, { id: block._id, text: next, base: text });
+      await this.client.mutation(api.blocks.type, {
+        space: block.space,
+        id: block._id,
+        text: next,
+        base: text,
+      });
       text = next;
       device.log(`drill wrote ${at + 1}`);
       if (at + 1 < count) await new Promise((resolve) => setTimeout(resolve, gap));
@@ -376,7 +377,7 @@ export class Drill {
 
   /**
    * Uploads a 1x1 PNG into `pageTitle` in `spaceName` through the app's sealed upload path
-   * (`files:generateUploadUrl`, `UploadFetch`, `blocks:sealedImage`), then verifies `_storage`
+   * (`files:generateUploadUrl`, `UploadFetch`, `blocks:image`), then verifies `_storage`
    * holds a sealed envelope (`application/octet-stream`) and `files:resolve` opens the exact PNG
    * bytes back as a local `file:` URL.
    */
@@ -398,7 +399,7 @@ export class Drill {
     if (storage === undefined) {
       return device.log(`drill image failed: upload status ${String(answer.status)}`);
     }
-    const blockId = await this.client.mutation(api.blocks.sealedImage, {
+    const blockId = await this.client.mutation(api.blocks.image, {
       space,
       page,
       parent: null,
@@ -406,19 +407,16 @@ export class Drill {
       token,
       file: storage,
       type: "image",
-      sealed: {
-        content: { text: "", marks: [] },
-        props: {
-          backgroundColor: "default",
-          caption: "",
-          height: 1,
-          name: "pixel.png",
-          previewWidth: 1,
-          showPreview: true,
-          textAlignment: "left",
-          url: `/__convex_embedded/file/${encodeURIComponent(token)}`,
-          width: 1,
-        },
+      props: {
+        backgroundColor: "default",
+        caption: "",
+        height: 1,
+        name: "pixel.png",
+        previewWidth: 1,
+        showPreview: true,
+        textAlignment: "left",
+        url: `/__convex_embedded/file/${encodeURIComponent(token)}`,
+        width: 1,
       },
     });
     const resolved = await this.client.query(api.files.resolve, { token });
@@ -435,20 +433,10 @@ export class Drill {
     );
   }
 
-  /**
-   * The held space of `name`, a private one's sealed name read with `spaces:name`, as the app
-   * reads it: `spaces:list` carries no private name.
-   */
+  /** The held space of `name`, as `spaces:list` carries it. */
   async #named(name: string): Promise<Space | undefined> {
     const held = await this.#answer(api.spaces.list, { paginationOpts: ALL }, (spaces) => spaces);
-    for (const each of held.page) {
-      const listed = spaceName(each);
-      if (listed === name) return each;
-      if (listed !== undefined) continue;
-      const row = await this.client.query(api.spaces.name, { id: each.space._id });
-      if (row !== null && named(row) === name) return each;
-    }
-    return undefined;
+    return held.page.find((each) => spaceName(each) === name);
   }
 
   /** The page titled `name` in one of the shared spaces, once one of them holds it. */
@@ -548,6 +536,11 @@ export class Drill {
 
 /** The letters `exchange` appends, the `i`th write the `i`th of them, wrapping. */
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+
+/** A block's text as the drill reads it, locked where this device cannot open it. */
+function textOf(row: Parameters<typeof body>[0] | undefined): string {
+  return row === undefined ? "" : body(row).content.text;
+}
 /** A valid 1x1 RGB PNG uploaded by the `image:` drill step. */
 const PIXEL_PNG = new Uint8Array([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0,

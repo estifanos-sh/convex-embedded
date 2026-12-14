@@ -7,10 +7,11 @@ import { ConvexError, type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { replicated, type DataModel, type MutationCtx, type QueryCtx } from "./_embedded/pages";
-import { kind, member } from "./lib/access";
+import { member } from "./lib/access";
+import { plainText } from "./lib/blocks";
 import { blockRow, metaRow, orderRow, pageRow } from "./lib/rows";
 import { added, beneath, dropped, moved } from "./lib/tree";
-import { sealedTitle } from "./schema";
+import { sealedText, sealedTitle } from "./schema";
 import { read as readTime } from "./time";
 import { rebase } from "../lib/title";
 
@@ -127,8 +128,8 @@ export const trashed = replicated.query({
 
 /**
  * A space's pages whose title matches `query`, most relevant first, a page at a time. A private
- * space's titles are sealed, so its pages match nothing here: the device searches what it opened
- * (`lib/workspace.ts`).
+ * space's titles are sealed and its pages' `text` empty, so they match nothing here: the device
+ * searches what it opened (`lib/workspace.ts`).
  */
 export const search = replicated.query({
   args: { space: v.id("spaces"), query: v.string(), paginationOpts: paginationOptsValidator },
@@ -137,35 +138,32 @@ export const search = replicated.query({
     await member(ctx, space, "viewer");
     return await ctx.db
       .query("pages")
-      .withSearchIndex("search_title", (q) => q.search("title", query).eq("space", space))
+      .withSearchIndex("search_title", (q) => q.search("text", query).eq("space", space))
       .paginate(paginationOpts);
   },
 });
 
 /**
  * A new page in `space` under `parent` (a top-level page when null) after its sibling `after`
- * (first when null). A shared space's page takes `title`, a private one's `sealed`.
+ * (first when null), its title sealed in a private space.
  */
 export const create = replicated.mutation({
   args: {
     space: v.id("spaces"),
     parent: v.union(v.id("pages"), v.null()),
     after: v.union(v.id("pages"), v.null()),
-    title: v.string(),
-    sealed: v.optional(sealedTitle),
+    title: sealedTitle,
     icon: v.optional(v.string()),
   },
   returns: v.id("pages"),
-  handler: async (ctx, { space, parent, after, title, sealed, icon }) => {
+  handler: async (ctx, { space, parent, after, title, icon }) => {
     const writer = await member(ctx, space, "editor");
     const row = await ctx.db.get(space);
     if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: space });
-    if (row.kind === "private" ? title !== "" : sealed !== undefined)
-      throw new ConvexError({ code: "SEALED", field: "title" });
     const id = await ctx.db.insert("pages", {
       space,
       title,
-      ...(sealed === undefined ? {} : { sealed }),
+      text: plainText(title) ?? "",
       ...(icon === undefined ? {} : { icon }),
       updatedAt: readTime(),
       editedBy: writer.user,
@@ -178,34 +176,34 @@ export const create = replicated.mutation({
 });
 
 /**
- * A keystroke in a shared page's title: the title changed from `base`, the text the editor showed,
- * to `title`, laid onto the title as this run reads it (`lib/title.ts`, `rebase`). The engine
- * writes what changed, and merges it with every concurrent edit.
+ * A keystroke in a page's title: the title changed from `base`, the text the editor showed, to
+ * `title`, laid onto the title as this run reads it (`lib/title.ts`, `rebase`), on the device over a
+ * private space's sealed title. In a shared space the engine writes what changed and merges it with
+ * every concurrent edit; in a private one the head run decides.
  */
 export const editTitle = replicated.mutation({
-  args: { id: v.id("pages"), title: v.string(), base: v.optional(v.string()) },
+  args: {
+    space: v.id("spaces"),
+    id: v.id("pages"),
+    title: sealedText,
+    base: v.optional(sealedText),
+  },
   returns: v.null(),
-  handler: async (ctx, { id, title, base }) => {
+  handler: async (ctx, { space, id, title, base }) => {
     const { page, writer } = await reached(ctx, id, "editor");
-    if ((await kind(ctx, page.space)) === "private")
-      throw new ConvexError({ code: "SEALED", field: "title" });
+    if (page.space !== space) throw new ConvexError({ code: "NOT_FOUND", id });
+    const plain = plainText(page.title);
+    const next = plainText(title);
     await ctx.db.patch(id, {
-      title: rebase(page.title, base, title),
+      title: await ctx.open([page.title, base, title], ([current, shown, typed]) =>
+        rebase(current, shown, typed),
+      ),
+      ...(plain === undefined || next === undefined
+        ? {}
+        : { text: rebase(page.text, plain, rebase(plain, plainText(base), next)) }),
       updatedAt: readTime(),
       editedBy: writer.user,
     });
-    return null;
-  },
-});
-
-/** A private page's title, sealed: the head run decides between two concurrent ones. */
-export const sealTitle = replicated.mutation({
-  args: { space: v.id("spaces"), id: v.id("pages"), sealed: sealedTitle },
-  returns: v.null(),
-  handler: async (ctx, { space, id, sealed }) => {
-    const { page, writer } = await reached(ctx, id, "editor");
-    if (page.space !== space) throw new ConvexError({ code: "NOT_FOUND", id });
-    await ctx.db.patch(id, { sealed, updatedAt: readTime(), editedBy: writer.user });
     return null;
   },
 });
@@ -382,7 +380,7 @@ export const sweep = replicated.internalMutation({
       .withIndex("by_page_and_parent", (q) => q.eq("page", page)))
       await ctx.db.delete(row._id);
     for await (const row of ctx.db.query("files").withIndex("by_page", (q) => q.eq("page", page))) {
-      await ctx.storage.delete("file" in row ? row.file : row.sealed);
+      await ctx.storage.delete(row.file);
       await ctx.db.delete(row._id);
     }
     for await (const row of ctx.db

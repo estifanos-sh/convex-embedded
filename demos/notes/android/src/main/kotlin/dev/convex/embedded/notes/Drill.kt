@@ -289,7 +289,7 @@ object Drill {
         val count = parts[2].toInt()
         val gap = parts[3].toLong()
         val client = workspace.client
-        val own = titled(workspace, parts[0]).second
+        val (ownSpace, own) = titled(workspace, parts[0])
         val other = titled(workspace, parts[1]).second
         val block = firstBlock(workspace, own)
         firstBlock(workspace, other)
@@ -326,7 +326,10 @@ object Drill {
         var text = block.content.text
         for (at in 0 until count) {
             val next = text + LETTERS[at % LETTERS.length]
-            client.mutation<Unit?>("blocks:type", mapOf("id" to block.id.raw, "text" to next, "base" to text))
+            client.mutation<Unit?>(
+                "blocks:type",
+                mapOf("space" to ownSpace.raw, "id" to block.id.raw, "text" to next, "base" to text),
+            )
             text = next
             Log.i(TAG, "drill wrote ${at + 1}")
             if (at + 1 < count) delay(gap)
@@ -350,16 +353,14 @@ object Drill {
             }
         }
         if (workspace.spaces.results.any { it.space.isPrivate }) return
-        val journal = client.mutation<SpaceId>("spaces:create", mapOf("kind" to "private", "name" to ""))
-        client.mutation<Unit?>("spaces:seal", mapOf("space" to journal.raw, "sealed" to "Journal"))
+        val journal = client.mutation<SpaceId>("spaces:create", mapOf("kind" to "private", "name" to "Journal"))
         val entry = client.mutation<PageId>(
             "pages:create",
             mapOf(
                 "space" to journal.raw,
                 "parent" to null,
                 "after" to null,
-                "title" to "",
-                "sealed" to "Morning pages",
+                "title" to "Morning pages",
                 "icon" to "🌱",
             ),
         )
@@ -371,12 +372,8 @@ object Drill {
                 "parent" to null,
                 "after" to null,
                 "type" to "paragraph",
-                "props" to emptyMap<String, Any?>(),
-                "text" to "",
-                "sealed" to mapOf(
-                    "content" to mapOf("text" to "Only my devices can read this.", "marks" to emptyList<Any?>()),
-                    "props" to Body.defaults("paragraph"),
-                ),
+                "props" to Body.defaults("paragraph"),
+                "text" to "Only my devices can read this.",
             ),
         )
     }

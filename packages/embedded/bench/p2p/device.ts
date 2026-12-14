@@ -360,7 +360,12 @@ class Device {
     for (let at = 0; at < n; at++) {
       const next: string = block.text + LETTERS[at % LETTERS.length];
       try {
-        await this.mutation("blocks:type", { id: block.id, text: next, base: block.text });
+        await this.mutation("blocks:type", {
+          space: own.space,
+          id: block.id,
+          text: next,
+          base: block.text,
+        });
         block = { id: block.id, text: next };
         this.print(`wrote ${at + 1}`);
       } catch (error) {

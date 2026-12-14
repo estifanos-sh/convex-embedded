@@ -805,7 +805,7 @@ private fun Kept(workspace: Workspace, page: PageId, revId: RevisionId) {
 }
 
 private fun titled(revision: Revision): String? {
-    val title = revision.value.stringField("sealed") ?: revision.value.stringField("title")
+    val title = revision.value.stringField("title")
     return title?.ifEmpty { "Untitled" }
 }
 

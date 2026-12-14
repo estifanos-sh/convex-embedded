@@ -9,10 +9,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { account, navigator } from "./client";
 import { Icon } from "./icon";
+import { state as keysState } from "./keys";
 import { Person } from "./mark";
 import { why } from "./refusal";
-import { createSpace, named, openMenu } from "./commands";
-import { SpaceBoundary, useSpaceName } from "./space-name";
+import { createSpace, named, openMenu, spaceTitle } from "./commands";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
   corner,
@@ -74,9 +74,7 @@ export function HomeList() {
       ) : (
         <Group>
           {spaces.results.map((each) => (
-            <SpaceBoundary key={each.space._id} sealed={<SealedSpace />}>
-              <SpaceRow space={each} />
-            </SpaceBoundary>
+            <SpaceRow key={each.space._id} space={each} />
           ))}
         </Group>
       )}
@@ -107,11 +105,7 @@ function StandingLine() {
 }
 
 /** A page as Home lists it: its name, and when it was last written. */
-function PageRow({
-  page,
-}: {
-  page: Pick<Page, "_id" | "space" | "title" | "sealed" | "icon" | "updatedAt">;
-}) {
+function PageRow({ page }: { page: Pick<Page, "_id" | "space" | "title" | "icon" | "updatedAt"> }) {
   const wide = useWide();
   return (
     <Row
@@ -144,11 +138,14 @@ function Recent() {
 function SpaceRow({ space }: { space: Space }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
-  const name = useSpaceName(space);
+  const name = spaceTitle(space);
   const sealed = space.space.kind === "private";
+  const keys = useQuery(keysState, {});
+  const locked = sealed && keys?.kind === "locked";
   const count = usePageCount(space);
   const detail = [
     sealed ? "Sealed" : "Shared",
+    locked ? "Locked" : null,
     space.member.role === "viewer" ? "View only" : null,
     count === undefined || count === 0 ? null : count === 1 ? "1 page" : `${count} pages`,
   ]
@@ -168,7 +165,9 @@ function SpaceRow({ space }: { space: Space }) {
           />
         </View>
       }
-      onPress={() => navigator.push({ kind: "space", space: space.space._id })}
+      onPress={() =>
+        navigator.push(locked ? { kind: "unlock" } : { kind: "space", space: space.space._id })
+      }
       title={name ?? ""}
     />
   );
@@ -190,23 +189,6 @@ function usePageCount(space: Space): number | undefined {
   }, [status, loadMore]);
   if (status !== "Exhausted") return undefined;
   return pages.results.length;
-}
-
-/** A private space this device cannot open yet: its name is sealed with its pages. */
-function SealedSpace() {
-  const colors = usePalette();
-  const styles = sheets[useScheme()];
-  return (
-    <Row
-      detail="It opens once one of your devices adds this one."
-      leading={
-        <View style={styles.tile}>
-          <Icon color={colors.content.primary} medium name="sealed" size={icon.md} />
-        </View>
-      }
-      title="Sealed space"
-    />
-  );
 }
 
 function Favorites() {

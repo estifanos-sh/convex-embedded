@@ -2,10 +2,9 @@ import { api } from "$convex/_generated/api";
 import type { ComponentRef } from "react";
 import type { TextInput } from "react-native";
 
-import type { Block, BlockId, Body, Private } from "./body";
+import type { Block, BlockId, Body } from "./body";
 import { client } from "./client";
 
-import { paragraph } from "../../lib/kinds";
 import { mapped, type Mark, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
@@ -95,18 +94,14 @@ export class Lead {
   #state: LeadState = { kind: "head" };
   readonly #stops: (() => void)[] = [];
 
-  constructor(
-    private readonly body: Body,
-    private readonly sealed: Private | null,
-  ) {
+  constructor(private readonly body: Body) {
     this.title = new Title(({ base, next }) =>
-      sealed === null
-        ? client.mutation(api.pages.editTitle, {
-            id: body.page,
-            title: next,
-            ...(base === undefined ? {} : { base }),
-          })
-        : client.mutation(api.pages.sealTitle, { space: body.space, id: body.page, sealed: next }),
+      client.mutation(api.pages.editTitle, {
+        space: body.space,
+        id: body.page,
+        title: next,
+        ...(base === undefined ? {} : { base }),
+      }),
     );
     this.lines = new Signal<Lines>({ title: "", line: undefined });
     this.#stops.push(
@@ -257,30 +252,19 @@ export class Lead {
   #open(texts: readonly string[]): void {
     const [first = "", ...rest] = texts;
     const [id] = this.body.place(null, first, rest);
-    const sealed = this.sealed;
     const inserted: Inserted = {
       id,
       minted: undefined,
-      writer: new Title(async ({ base, next }) => {
-        const minted = await id;
-        if (sealed === null)
-          return client.mutation(api.blocks.type, {
-            id: minted,
+      writer: new Title(
+        async ({ base, next }) =>
+          client.mutation(api.blocks.type, {
+            space: this.body.space,
+            id: await id,
             text: next,
             ...(base === undefined ? {} : { base }),
-          });
-        const value = { content: { text: next, marks: UNMARKED }, props: paragraph };
-        return sealed.written.write(
-          minted,
-          { type: "paragraph", value },
-          client.mutation(api.blocks.sealedWrite, {
-            space: sealed.space,
-            id: minted,
-            type: "paragraph",
-            sealed: value,
           }),
-        );
-      }, first),
+        first,
+      ),
     };
     this.#state = { kind: "inserted", inserted };
     inserted.writer.subscribe(() => this.#update());

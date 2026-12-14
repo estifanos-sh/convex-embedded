@@ -35,8 +35,6 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 
-import { sealName } from "../../lib/name";
-
 import { useLock } from "./keys";
 import { client, router } from "./lib/client";
 import { Banner, decodeFailure, type Attempt } from "./ui";
@@ -44,16 +42,11 @@ import { Banner, decodeFailure, type Attempt } from "./ui";
 type Kind = "shared" | "private";
 
 /**
- * Creates a space and opens its empty page list. A sealed space's name is sealed, so it is
- * created unnamed and its name sealed after: the deployment never holds it.
+ * Creates a space and opens its empty page list. A sealed space's name is sealed by the call that
+ * creates it: the deployment never holds it.
  */
 async function create(kind: Kind, name: string): Promise<void> {
-  const named = name.trim();
-  const space = await client.mutation(api.spaces.create, {
-    kind,
-    name: kind === "private" ? "" : named,
-  });
-  if (kind === "private" && named !== "") await sealName(client, space, named);
+  const space = await client.mutation(api.spaces.create, { kind, name: name.trim() });
   router.go({ kind: "space", id: space });
 }
 

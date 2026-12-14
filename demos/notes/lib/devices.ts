@@ -49,7 +49,15 @@ function grouped(bare: string, sizes: readonly number[], separator: string): str
 /** What the Devices screen shows of this device's keys, without the codes themselves. */
 export type Lock =
   | { readonly kind: "unloaded" }
-  | { readonly kind: "locked"; readonly fingerprint: string }
+  | {
+      readonly kind: "locked";
+      readonly fingerprint: string;
+      /**
+       * The recovery code this device's synced slot holds for its account, which unlocks it
+       * (docs/spec/sync/keys.yaml, Recovery).
+       */
+      readonly recovery: string | null;
+    }
   | {
       readonly kind: "unlocked";
       readonly fingerprint: string;
@@ -61,7 +69,8 @@ export type Lock =
 /** The lock state a screen renders from `keys.state`'s answer, `undefined` while it loads. */
 export function decodeLock(keys: Keys | undefined): Lock {
   if (keys === undefined) return { kind: "unloaded" };
-  if (keys.kind === "locked") return { kind: "locked", fingerprint: keys.fingerprint };
+  if (keys.kind === "locked")
+    return { kind: "locked", fingerprint: keys.fingerprint, recovery: keys.recovery };
   return {
     kind: "unlocked",
     fingerprint: keys.fingerprint,

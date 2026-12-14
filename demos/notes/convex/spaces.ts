@@ -8,10 +8,9 @@ import { memberRow, nameRow, spaceRow } from "./lib/rows";
 import { sealedName } from "./schema";
 
 /**
- * The caller's spaces, a page at a time, each its membership, its row and a shared space's name
- * row, whole so a device holds them and runs every handler that checks them offline. A private
- * space's name is left out: its sealed name would make a device that cannot open it yet refuse the
- * whole list (docs/spec/fields/sealed.yaml, Delivered), where `name` waits for that space alone.
+ * The caller's spaces, a page at a time, each its membership, its row and its name row, whole so a
+ * device holds them and runs every handler that checks them offline. A private space's name this
+ * device cannot open yet reads as its envelope, in place (docs/spec/fields/sealed.yaml, Delivered).
  */
 export const list = replicated.query({
   args: { paginationOpts: paginationOptsValidator },
@@ -28,20 +27,10 @@ export const list = replicated.query({
     for (const membership of memberships.page) {
       const space = await ctx.db.get(membership.space);
       if (space === null) continue;
-      const name = space.kind === "private" ? null : await nameOf(ctx, space._id);
+      const name = await nameOf(ctx, space._id);
       page.push({ member: membership, space, name });
     }
     return { ...memberships, page };
-  },
-});
-
-/** A space's name row, `null` once the space is gone; a private space's sealed name opened. */
-export const name = replicated.query({
-  args: { id: v.id("spaces") },
-  returns: v.union(nameRow, v.null()),
-  handler: async (ctx, { id }) => {
-    await member(ctx, id, "viewer");
-    return await nameOf(ctx, id);
   },
 });
 
@@ -60,46 +49,29 @@ export const get = replicated.query({
     const membership = await member(ctx, id, "viewer");
     const space = await ctx.db.get(id);
     if (space === null) throw new ConvexError({ code: "NOT_FOUND", id });
-    const name = space.kind === "private" ? null : await nameOf(ctx, id);
+    const name = await nameOf(ctx, id);
     return { member: membership, space, name };
   },
 });
 
 /**
  * A new space named `name`, the caller its owner and the first of its `readers`, rooting its
- * keyring; it holds no page. A private space's name is `""` here and sealed by the next call
- * (`seal`), since a call seals only to an audience that stands when it is made.
+ * keyring; it holds no page. A private space's name is sealed at this call's commit to the space it
+ * creates (docs/spec/fields/sealed.yaml, Call).
  */
 export const create = replicated.mutation({
   args: {
     kind: v.union(v.literal("shared"), v.literal("private")),
-    name: v.string(),
+    name: sealedName,
   },
   returns: v.id("spaces"),
   handler: async (ctx, { kind, name }) => {
     const owner = await caller(ctx);
-    if (kind === "private" && name !== "") throw new ConvexError({ code: "SEALED", field: "name" });
     const space = await ctx.db.insert("spaces", { kind, pages: [] });
     await ctx.db.insert("members", { space, ...owner, role: "owner" });
     await ctx.db.insert("readers", { space, user: owner.user });
     await ctx.db.insert("names", { space, name });
     return space;
-  },
-});
-
-/** A private space's name, sealed: the head run decides between two concurrent ones. */
-export const seal = replicated.mutation({
-  args: { space: v.id("spaces"), sealed: sealedName },
-  returns: v.null(),
-  handler: async (ctx, { space, sealed }) => {
-    await member(ctx, space, "editor");
-    const row = await ctx.db
-      .query("names")
-      .withIndex("by_space", (q) => q.eq("space", space))
-      .unique();
-    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: space });
-    await ctx.db.patch(row._id, { sealed });
-    return null;
   },
 });
 

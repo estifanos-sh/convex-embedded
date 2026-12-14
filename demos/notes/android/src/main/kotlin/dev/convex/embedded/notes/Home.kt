@@ -243,15 +243,6 @@ fun HomeScreen(workspace: Workspace) {
                     }
                 }
             }
-            if (locked) {
-                item(key = "locked") {
-                    NoticeCard(
-                        title = "Add this phone to open sealed spaces",
-                        line = "Shared spaces work already. Add this phone from one you already use.",
-                        action = "Add this phone" to { workspace.go(Route.Locked) },
-                    )
-                }
-            }
             refusal?.let { current ->
                 item(key = "refusal") {
                     NoticeCard(
@@ -371,12 +362,7 @@ private fun LazyListScope.homeSpacesSection(
 private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) {
     val space = remember(entry.space.id) { workspace.space(entry.space.id) }
     val pagesState by space.pages.state.collectAsStateWithLifecycle()
-    val sealedNameState = if (entry.space.isPrivate) {
-        space.sealedNameFlow().collectAsStateWithLifecycle().value
-    } else {
-        null
-    }
-    val shownName = entry.name?.shown ?: sealedNameState?.valueOrNull?.shown.orEmpty()
+    val shownName = entry.name?.shown.orEmpty()
     val count = if (pagesState.isExhausted) pagesState.items.count { it.trashedAt == null } else null
     val sealedAway = entry.space.isPrivate && locked
     val failure = pagesState.failureOrNull
@@ -393,7 +379,7 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) 
         supportingContent = {
             Text(
                 when {
-                    sealedAway -> "Sealed · add this phone to open"
+                    sealedAway -> "Sealed · Locked"
                     failure != null -> "Didn’t load · tap to retry"
                     else -> listOfNotNull(
                         if (entry.space.isPrivate) "Sealed" else "Shared",
@@ -435,20 +421,14 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) 
             }
         },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        modifier = Modifier.clickable { workspace.go(Route.Space(entry.space.id)) },
+        modifier = Modifier.clickable { workspace.go(if (sealedAway) Route.Locked else Route.Space(entry.space.id)) },
     )
 }
 
 @Composable
 private fun PageItem(workspace: Workspace, page: PageRow) {
     val spaceEntry = workspace.entry(page.space)
-    val spaceModel = remember(page.space) { workspace.space(page.space) }
-    val sealedName = if (spaceEntry?.space?.isPrivate == true) {
-        spaceModel.sealedNameFlow().collectAsStateWithLifecycle().value.valueOrNull?.shown
-    } else {
-        null
-    }
-    val spaceName = spaceEntry?.name?.shown ?: sealedName
+    val spaceName = spaceEntry?.name?.shown
 
     ListItem(
         content = {
@@ -538,12 +518,7 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
     val entry = remember(spacesState, heldState, id) {
         spacesState.items.firstOrNull { it.space.id == id } ?: heldState.valueOrNull
     }
-    val sealedName = if (entry?.space?.isPrivate == true) {
-        space.sealedNameFlow().collectAsStateWithLifecycle().value.valueOrNull?.shown
-    } else {
-        null
-    }
-    val spaceTitle = (entry?.name?.shown ?: sealedName)?.takeIf { it.isNotEmpty() }
+    val spaceTitle = entry?.name?.shown?.takeIf { it.isNotEmpty() }
         ?: if (entry?.space?.isPrivate == true) "Sealed space" else "Space"
     val editor = entry?.member?.role?.canEdit != false
     val owner = entry?.member?.role?.isOwner == true

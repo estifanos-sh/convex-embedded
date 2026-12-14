@@ -92,8 +92,7 @@ struct HomeScreen: View {
   @ViewBuilder private var notices: some View {
     let refused = workspace.refused
     let failure = workspace.failure
-    let locked = workspace.lock == .locked
-    if refused != nil || failure != nil || locked {
+    if refused != nil || failure != nil {
       Section {
         if let refused {
           Notice(
@@ -107,12 +106,6 @@ struct HomeScreen: View {
           .swipeActions {
             Button("Dismiss", systemImage: Icon.close.symbol) { workspace.refused = nil }.labelStyle(.iconOnly).tint(.gray)
           }
-        }
-        if locked {
-          Notice(
-            title: "This \(Device.model) can't open sealed spaces yet",
-            detail: "Add it from a device that already opens your sealed spaces."
-          ) { workspace.show(.devices) }
         }
         if let failure {
           FailureRow(failure: failure) { workspace.failure = nil }
@@ -184,7 +177,7 @@ private struct SpaceLine: View {
   var body: some View {
     let large = type.isAccessibilitySize
     Button {
-      workspace.show(.space(space.id))
+      workspace.show(locked ? .devices : .space(space.id))
     } label: {
       HStack(spacing: Theme.spaceMd) {
         let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.spaceXs)) : AnyLayout(HStackLayout(spacing: Theme.spaceMd))
@@ -213,10 +206,11 @@ private struct SpaceLine: View {
     }
   }
 
+  /// A sealed space this device cannot open until it is added.
+  private var locked: Bool { space.kind == .private && workspace.lock == .locked }
+
   private var detail: String {
-    if let failed = space.pages.failed, SealedState.of(failed, lock: workspace.lock) == .locked {
-      return "Sealed · locked on this \(Device.model)"
-    }
+    if locked { return "Sealed · Locked" }
     var parts = [space.kind == .private ? "Sealed" : "Shared"]
     if !space.editable { parts.append("View only") }
     if space.pages.status == .exhausted {
