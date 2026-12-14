@@ -2246,6 +2246,70 @@ fn restarted_root(seed: Digest, dir: &Path, landed: bool) -> Result<Lapsed, Stri
     })
 }
 
+/// A device that owes its membership of a delivered vault, restarted from its store while the first
+/// root it signed for the vault is in flight, every root of the vault then refused while each
+/// `find` of it answers unrooted (docs/spec/sync/keys.yaml, Ordered, Hosted): the roots it appended
+/// after the restart.
+fn restarted_refusal(seed: Digest, dir: &Path) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let vault = super::store::numbered_id(200, 4);
+    let row = super::store::numbered_id(201, 4);
+    let store = queued_write(dir, &vault, &row, "owner", Wrote::Patched("owner"))
+        .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
+    let mut filed = Filed::default();
+    let audience = format!("{TABLE}:{vault}");
+    let mut rooted = false;
+    for round in 0..16 {
+        if round == 1 {
+            device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
+        }
+        device.turn(&store)?;
+        let mut answers = Vec::new();
+        for append in device.appends() {
+            if rooted_by(&append.args, &audience)?.is_some() {
+                rooted = true;
+                continue;
+            }
+            answers.push(filed_answer(&mut filed, &append));
+        }
+        if rooted {
+            break;
+        }
+        for (key, read) in device.reads() {
+            if let Some(result) = filed.answer(&key, &read, "owner") {
+                answers.push(remote::KeyringAnswer::Read { key, result });
+            }
+        }
+        device.answer(answers);
+    }
+    if !rooted {
+        return Err("a device that appended no root of the vault".to_owned());
+    }
+    let mut device = restart(device, &owner.seed, "owner", &store, [seed[0] ^ 1; 32])?;
+    let mut roots = 0;
+    for _ in 0..16 {
+        answered_round(
+            &mut device,
+            &store,
+            &mut filed,
+            &audience,
+            &mut |filed, root, append| match root {
+                Some(_) => {
+                    roots += 1;
+                    remote::KeyringAnswer::Appended {
+                        id: append.id,
+                        result: Err(remote::KeyringRefusal::plain("refused".to_owned())),
+                    }
+                }
+                None => filed_answer(filed, &append),
+            },
+        )?;
+    }
+    Ok(roots)
+}
+
 /// A creator's device whose turn signs the first root of the vault its own push inserted and keeps
 /// nothing else, its owed membership kept the turn before, restarted from its store before the
 /// root's append is answered (docs/spec/sync/keys.yaml, Ordered, Held): whether the reopened device
@@ -3509,6 +3573,19 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
 
 fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
+    let again = restarted_refusal([25; 32], &dir)?;
+    lines.push(super::gate(
+        "sealer: a delivered vault's first root in flight across a restart, then refused",
+        "roots",
+        "appends",
+        (1, 1),
+        (again, again),
+        "= 1 after the restart, the one it held sent again",
+        again == 1,
+    ));
+    lines.push(format!(
+        "sealer: a delivered vault's first root restarted in flight then refused: roots appended after the restart {again}"
+    ));
     let alone = signed_alone([24; 32], &dir)?;
     lines.push(super::gate(
         "sealer: a turn that signs a root and keeps nothing else, restarted",
@@ -3567,7 +3644,7 @@ fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a first root refused, minted then hosted: roots appended {} and {}; an online seal then answered {:?} and {:?}",
         minted.0, hosted.0, minted.1, hosted.1
     ));
-    Ok(alone && paged && withheld.is_none() && refuses)
+    Ok(again == 1 && alone && paged && withheld.is_none() && refuses)
 }
 
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {

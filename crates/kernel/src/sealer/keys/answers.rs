@@ -75,19 +75,21 @@ impl Keys {
     fn unroot(&mut self, rooting: Rooted) {
         if let Some(name) = &rooting.name {
             self.answered_proposal(rooting.root);
-            if let Some(audience) = self.audiences.get_mut(name) {
-                if audience.root() == Some(rooting.root) {
-                    *audience = Audience::new();
-                    audience.found = Found::Refused;
-                } else if audience.root().is_none() {
-                    audience.found = Found::Refused;
-                } else if audience
-                    .next
-                    .held()
-                    .is_none_or(|next| next.root() == Some(rooting.root))
-                {
-                    audience.next = Successor::Refused;
-                }
+            let audience = self
+                .audiences
+                .entry(name.clone())
+                .or_insert_with(Audience::new);
+            if audience.root() == Some(rooting.root) {
+                *audience = Audience::new();
+                audience.found = Found::Refused;
+            } else if audience.root().is_none() {
+                audience.found = Found::Refused;
+            } else if audience
+                .next
+                .held()
+                .is_none_or(|next| next.root() == Some(rooting.root))
+            {
+                audience.next = Successor::Refused;
             }
             if self.roots.get(&rooting.root) == Some(name) {
                 self.roots.remove(&rooting.root);
