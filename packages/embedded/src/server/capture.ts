@@ -57,7 +57,7 @@ import type {
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
-import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
@@ -81,6 +81,8 @@ export function memberKey(table: string, rowId: string): string {
 /** {@link Rendered} */
 export class Capture implements HostedWriter {
   private readonly real: HostedReader;
+  /** {@link Stated} */
+  readonly #ask: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
   private readonly tables: ReadonlySet<string>;
   /** {@link Deployment} */
   readonly #hosted: ReadonlySet<string>;
@@ -219,6 +221,7 @@ export class Capture implements HostedWriter {
     this.room = asked.room;
     this.tails = asked.tails;
     this.real = ctx.db;
+    this.#ask = ctx;
     this.meter = new Meter(ctx);
     this.bounds = new Bounds(ctx, installation.component.rows.span, keys);
     this.lineages = new Lineages(ctx, installation);
@@ -304,7 +307,7 @@ export class Capture implements HostedWriter {
     return id;
   }
 
-  /** {@link Audience} */
+  /** {@link Audience}, {@link Stated} */
   async #plain(
     table: string,
     value: Record<string, unknown>,
@@ -317,12 +320,38 @@ export class Capture implements HostedWriter {
       const keyed = this.installation.placements.keyed[sealed.table];
       const id = typeof row === "string" ? this.real.normalizeId(sealed.table, row) : null;
       const audience = id === null ? null : await this.real.get(sealed.table, id);
-      if (keyed === undefined || audience === null || audience[keyed.field] === keyed.keyed)
+      const keyless =
+        keyed !== undefined && audience !== null && audience[keyed.field] !== keyed.keyed;
+      const enveloped =
+        Capture.#filed(sealed.validator) && typeof held === "string"
+          ? (
+              await this.#ask.runQuery(this.installation.component.protocol.sealed, {
+                storageIds: [held],
+              })
+            ).length > 0
+          : false;
+      if (keyless && enveloped)
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `${table}.${sealed.field} names a sealed file in a keyless audience: only a plain file is named there.`,
+        );
+      if (!keyless && !enveloped)
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
           `${table}.${sealed.field} holds a plain value in a keyed audience: only a keyless audience's sealed field is plain.`,
         );
     }
+  }
+
+  /** {@link Stated} */
+  static #filed(this: void, validator: string): boolean {
+    const decoded: unknown = JSON.parse(validator);
+    return (
+      typeof decoded === "object" &&
+      decoded !== null &&
+      Reflect.get(decoded, "type") === "id" &&
+      Reflect.get(decoded, "tableName") === "_storage"
+    );
   }
 
   /** {@link Assigned} */

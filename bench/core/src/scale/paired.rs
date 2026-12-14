@@ -1664,6 +1664,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     rolled(&mut world, at, "unframed", dir, judged)?;
     unbound(&mut world, at, judged)?;
     affixed(&mut world, judged)?;
+    disclosed(&mut world, judged)?;
     world.socket.close();
     Ok(())
 }
@@ -3228,6 +3229,72 @@ fn orphaned(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice wrote a plain pay into the sealed vault her run inserts: {}; rejected {rejected:?}; the deployment holds {vaults} such vault(s) and {before} keyring(s) before, {after} after",
             found.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `disclosed`: Alice, offline, stores a file and names it from a plain argument in her second
+/// vault's sealed file field (`vaults:attachPlain`). The vault is keyed and the file's record
+/// states it plain, so it would hold its bytes plain in a sealed audience: her device's run is
+/// refused, committing nothing, so her store holds no row of it and the call is the deployment's
+/// to decide (mutations/online.yaml, Deployment), which refuses it as well; once she is online
+/// the deployment holds no row of it (docs/spec/fields/sealed.yaml, Audience, Attached, Stated).
+fn disclosed(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let (second, _) = vaulted(world, &format!("{RUN}-second"))?;
+    world.network(0, false)?;
+    let peer = world.peers.get_mut(0).ok_or("no such device")?;
+    let file = stored(
+        &mut peer.driven,
+        0x4E,
+        b"the plain file's plaintext",
+        "text/plain",
+    )?;
+    world.socket.heard = Some(Vec::new());
+    let named = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:attachPlain",
+        &object(&[
+            ("vault", second.clone()),
+            ("n", Value::Float64(50.0)),
+            ("file", Value::String(file)),
+        ]),
+    );
+    let local = world
+        .call(
+            0,
+            CallKind::Query,
+            "vaults:files",
+            &object(&[("vault", second.clone())]),
+        )
+        .map(|rows| match rows {
+            Value::Array(rows) => rows
+                .iter()
+                .filter(|row| matches!(row.get("n"), Some(Value::Float64(n)) if (*n - 50.0).abs() < 0.5))
+                .count(),
+            _ => 0,
+        });
+    let settled = world.network(0, true);
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let held: Vec<serde_json::Value> = world
+        .socket
+        .rows("sealedFiles")?
+        .into_iter()
+        .filter(|row| row["vault"].as_str() == second.as_str() && row["n"].as_f64() == Some(50.0))
+        .collect();
+    judged.check(
+        "disclosed",
+        named.is_err()
+            && local == Ok(0)
+            && settled.is_ok()
+            && rejected.is_empty()
+            && held.is_empty(),
+        format!(
+            "alice named a plain file in her keyed vault's sealed file field: {}; her store's rows of it {local:?}; rejected {rejected:?}; the deployment holds {held:?}",
+            named.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
     Ok(())

@@ -1512,9 +1512,9 @@ impl Handlers {
             let n = match after.get(field) {
                 Some(Value::Bytes(held)) => crate::sealer::marked(held),
                 // docs/spec/fields/sealed.yaml, Audience, Image
-                Some(_) => {
+                Some(plain) => {
                     cx.sealer
-                        .plain_written(cx.store, cx.sealing, (table, field), &after)?;
+                        .plain_written(cx.store, cx.sealing, (table, field), &after, plain)?;
                     None
                 }
                 None => None,
@@ -1601,9 +1601,7 @@ impl Handlers {
                 })
             {
                 cx.sealer
-                    .plain_written(cx.store, cx.sealing, (table, field), &after)?;
-                cx.sealer
-                    .seal_written(cx.store, cx.sealing, (table, field), &after, plain)?;
+                    .plain_written(cx.store, cx.sealing, (table, field), &after, plain)?;
                 patch(cx, (table, id, true), field, plain.clone())?;
                 continue;
             }

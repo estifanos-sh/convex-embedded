@@ -530,6 +530,16 @@ export const attachTwo = replicated.mutation({
   },
 });
 
+/**
+ * Row `n` of `vault`, naming `file` in its sealed file field from a plain argument: a keyed vault
+ * refuses a plain file there (docs/spec/fields/sealed.yaml, Audience, Attached).
+ */
+export const attachPlain = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), file: v.id("_storage") },
+  handler: async (ctx, { vault, n, file }) =>
+    await ctx.db.insert("sealedFiles", { vault, n, file }),
+});
+
 /** Every file row of `vault`, with its URL and what `_storage` holds of it. */
 export const files = replicated.query({
   args: { vault: v.id("vaults") },

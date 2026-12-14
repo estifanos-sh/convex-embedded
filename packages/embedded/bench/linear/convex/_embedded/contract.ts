@@ -535,6 +535,7 @@ const entries = {
     addAfterRead: { kind: "mutation", placement: "replicated", visibility: "public" },
     annotate: { kind: "mutation", placement: "replicated", visibility: "public" },
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
+    attachPlain: { kind: "mutation", placement: "replicated", visibility: "public" },
     attachTwo: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     drop: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -606,7 +607,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "1109aec17156147ab28ecb7b7b93ee005a2ec6c9103dc94633ad409ba088cad9";
+export const moduleGraphHash = "0f7381c7bae1748176c4500cad0be768c2dacaa9bb4ad33665a75c6a21f4bf03";
 
 export const schemaHash = "13baa588ecedef119239b7cf31d7b967cabeb6c91f9fb7c86b742c1fa7b99c36";
 

@@ -1472,7 +1472,7 @@ impl Sealer {
     pub(crate) fn sealed_field(&self, table: &str, field: &str) -> bool {
         self.fields
             .get(table)
-            .is_some_and(|fields| fields.iter().any(|held| held.name == field && !held.file))
+            .is_some_and(|fields| fields.iter().any(|held| held.name == field))
     }
 
     /// docs/spec/fields/sealed.yaml, Opened, Unkeyed
@@ -1694,21 +1694,47 @@ impl Sealer {
         )
     }
 
-    /// docs/spec/fields/sealed.yaml, Audience, Image
+    /// docs/spec/fields/sealed.yaml, Audience, Image, Attached, Stated
     pub(crate) fn plain_written(
         &mut self,
         store: &storage::Step<'_>,
         entropy: &mut Entropy,
         (table, field): (&str, &str),
         row: &Value,
+        plain: &Value,
     ) -> Result<(), Unsealed> {
         let Some(declared) = self
             .fields
             .get(table)
-            .and_then(|fields| fields.iter().find(|held| held.name == field && !held.file))
+            .and_then(|fields| fields.iter().find(|held| held.name == field))
         else {
             return Ok(());
         };
+        if declared
+            .validator
+            .refusal(plain, field, &|table| store.id().hosted().number(table))
+            .map_err(Failure::from)?
+            .is_some()
+        {
+            return Err(refused(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("the value written to {table}.{field} is not what its validator declares"),
+            )
+            .into());
+        }
+        if declared.file {
+            let audience = declared.table.clone();
+            let id = row
+                .get(&declared.audience)
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let keyless = self.inserted_keyed(store, &audience, id.as_deref())? != Some(true) && {
+                let row =
+                    self.audience_row(store, entropy, (table, field), (&audience, id.as_deref()))?;
+                self.keyless_row(store, (&audience, &row))?
+            };
+            return Self::file_written(store, (table, field), plain, keyless);
+        }
         let audience = declared.table.clone();
         let id = row
             .get(&declared.audience)
@@ -1728,6 +1754,46 @@ impl Sealer {
             ),
         )
         .into())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Attached, Stated
+    fn file_written(
+        store: &storage::Step<'_>,
+        (table, field): (&str, &str),
+        plain: &Value,
+        keyless: bool,
+    ) -> Result<(), Unsealed> {
+        let Some(id) = plain.as_str() else {
+            return Ok(());
+        };
+        let local = RowId::decode(id)
+            .map(|row| store.id().resolve("_storage", row))
+            .transpose()
+            .map_err(Failure::from)?
+            .map_or_else(|| id.to_owned(), storage::Locus::into_id);
+        let sealed = match store.file().read(&local).map_err(Failure::from)? {
+            Some(metadata) => Some(metadata.sealed),
+            None => store
+                .download()
+                .read(&local)
+                .map_err(Failure::from)?
+                .map(|download| download.file.sealed),
+        };
+        match sealed {
+            Some(true) if keyless => Err(refused(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("file {id} is sealed, so {table}.{field} of a keyless audience cannot name it"),
+            )
+            .into()),
+            Some(false) if !keyless => Err(refused(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!(
+                    "file {id} is plain, so {table}.{field} of a keyed audience cannot name it: seal it in a sealed argument"
+                ),
+            )
+            .into()),
+            _ => Ok(()),
+        }
     }
 
     /// docs/spec/fields/sealed.yaml, Call; docs/spec/sync/keys.yaml, Hosted

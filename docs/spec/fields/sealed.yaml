@@ -107,7 +107,11 @@ Stated:
     (files/upload.yaml, Reserve), and a page that discloses the file states it from that upload
     (files/hosted.yaml, Rows). A file no reservation states sealed, one the deployment or a plain
     upload stored, is plain whatever its content type and bytes, served as stored and never read
-    as an envelope; one stated sealed is opened as Served states. The frozen outbox spells a
+    as an envelope; one stated sealed is opened as Served states. A sealed file field decides by
+    that record against its audience row's keyedness (Audience), on the device at the commit and
+    at the deployment's write alike: a file stated plain named in a keyed audience's field, or one
+    stated sealed in a keyless audience's, is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing,
+    so neither side alone stands between a plain file and a sealed audience. The frozen outbox spells a
     sealed file's record by its source, `sealed` (storage/outbox.md, Items).
   from: [File, Attached, files/upload.Reserve, files/hosted.Rows, principles.Explicit]
 
