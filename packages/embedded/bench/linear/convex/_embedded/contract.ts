@@ -557,6 +557,7 @@ const entries = {
     reward: { kind: "mutation", placement: "replicated", visibility: "public" },
     rewrite: { kind: "mutation", placement: "replicated", visibility: "public" },
     share: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sprout: { kind: "mutation", placement: "replicated", visibility: "public" },
     sweep: { kind: "mutation", placement: "replicated", visibility: "internal" },
     topUp: { kind: "mutation", placement: "replicated", visibility: "public" },
     touch: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -594,7 +595,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "c3af867c897b169584c00f40258fa7375168bcafb513479d26a9618a6edaaa39";
+export const moduleGraphHash = "7995366077f46c9ac3d3b025913efc1e62d8528cd095506bc42e06ef3bb08ac2";
 
 export const schemaHash = "f7bc2a6a37727d10538de1d780692d785a6a18ed4d3dbe3099ac37ff36a3b059";
 

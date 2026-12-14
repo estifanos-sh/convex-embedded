@@ -58,7 +58,7 @@ import { Same } from "./same";
 import { digest } from "../component/chunked/version";
 import { Respelled as Names } from "./respelled";
 import { HeldKind } from "./held";
-import { Inserts } from "./inserts";
+import { Inserts, type Matched } from "./inserts";
 import { Paged } from "./paged";
 import { Taken } from "../component/sequenced/taken";
 import { Run } from "./run";
@@ -422,6 +422,7 @@ export class Replays {
     );
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
     run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
+    let inserts: Matched = { taken: [] };
     await new Tagged(pushed.randomSeed).run(async () => {
       const began = marks?.now() ?? 0;
       try {
@@ -431,6 +432,8 @@ export class Replays {
         throw error;
       }
       Replays.#unmissed(run.capture, opened);
+      inserts = Inserts.match(new Inserts(pushed.inserts).entries(), run.capture.ledger.inserts());
+      run.capture.lineages.took(inserts.taken);
       await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
       marks?.add("handler", began);
       const settling = marks?.now() ?? 0;
@@ -441,7 +444,6 @@ export class Replays {
     run.uploads.finish();
     const capture = run.capture;
     const admits = await this.#admits(ctx, capture);
-    const inserts = Inserts.match(new Inserts(pushed.inserts).entries(), capture.ledger.inserts());
     // The rows the device's inserts took, by hosted id, go by `effects.inserts` alone (Inserts.taken).
     const took = new Set<string>();
     const minted = new Map<string, string>();
@@ -452,7 +454,6 @@ export class Replays {
       minted.set(id, localId);
       placed.set(id, ordinal);
     }
-    capture.lineages.took(inserts.taken);
     let hosted: ReadonlyMap<string, string> | undefined;
     const author = new Writes(capture, this.mutation.installation);
     const names = (table: string, rowId: string): string => {

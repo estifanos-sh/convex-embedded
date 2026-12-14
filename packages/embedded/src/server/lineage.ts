@@ -500,11 +500,14 @@ export class Lineages {
     fields: readonly Field[],
   ): Promise<Field[]> {
     const mints = this.#mints(fields.map(({ rowId }) => rowId));
+    const local = this.#minted;
+    for (const id of mints.keys()) if (local.has(id)) mints.delete(id);
     const found = await this.#look([...mints.values()]);
     return fields.map((field) => {
       const minted = mints.get(field.rowId);
       const hosted =
-        minted === undefined ? undefined : found.get(`${minted.table}\u0000${minted.lineage}`);
+        local.get(field.rowId) ??
+        (minted === undefined ? undefined : found.get(`${minted.table}\u0000${minted.lineage}`));
       return typeof hosted === "string" ? { ...field, rowId: hosted } : field;
     });
   }

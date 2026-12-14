@@ -1613,6 +1613,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     unopened(&mut world, &vault, judged);
     let raised = computed(&mut world, judged)?;
     superseded(&mut world, &raised, judged)?;
+    sprouted(&mut world, judged)?;
     argued(&mut world, judged)?;
     unplaced(&mut world, judged)?;
     rooted(&mut world, judged)?;
@@ -2752,6 +2753,70 @@ fn reached(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice's vault minted {minted:?}, hosted {vault:?}; her add by the hosted id: {}",
             added.map_or_else(|error| error, |_| "added".to_owned())
+        ),
+    );
+    Ok(())
+}
+
+/// `sprouted`: Alice, online, inserts a new secret 7 into the second vault whose pay her handler
+/// computes over secret 1's with `ctx.open` (`vaults:sprout`): its after-image names the row by
+/// the id her device minted, which the deployment's replay binds to the row its insert takes, so
+/// the record lands, the deployment holds an envelope and her list opens the raised salary
+/// (docs/spec/fields/sealed.yaml, Image; docs/spec/storage/ids.md, Minted).
+fn sprouted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let (vault, secret, _) = second(world)?;
+    world.socket.heard = Some(Vec::new());
+    let sprouted = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:sprout",
+        &object(&[
+            ("secret", secret),
+            ("n", Value::Float64(7.0)),
+            ("by", Value::Float64(2.0)),
+        ]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let images = after_images(&heard);
+    let held = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .find(|row| row["n"].as_f64() == Some(7.0) && row["vault"].as_str() == vault.as_str())
+        .map(|row| row["pay"].clone());
+    let envelope = held
+        .as_ref()
+        .is_some_and(|pay| pay["$bytes"].as_str().is_some_and(|bytes| bytes.len() > 64));
+    let listed = world.call(
+        0,
+        CallKind::Query,
+        "vaults:list",
+        &object(&[("vault", vault)]),
+    )?;
+    let opened = match &listed {
+        Value::Array(rows) => rows
+            .iter()
+            .find(|row| row.get("n") == Some(&Value::Float64(7.0)))
+            .and_then(|row| row.get("pay"))
+            .and_then(|pay| pay.get("salary"))
+            .cloned(),
+        _ => None,
+    };
+    judged.check(
+        "sprouted",
+        sprouted.is_ok()
+            && settled.is_ok()
+            && images == 1
+            && rejected.is_empty()
+            && envelope
+            && opened.is_some(),
+        format!(
+            "alice inserted secret 7 computed over secret 1's sealed pay: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; the deployment's pay {}; her list's salary {opened:?}",
+            sprouted.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            if envelope { "an envelope" } else { "no envelope" },
         ),
     );
     Ok(())

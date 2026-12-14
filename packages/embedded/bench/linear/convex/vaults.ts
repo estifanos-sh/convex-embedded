@@ -303,6 +303,21 @@ export const reward = replicated.mutation({
   },
 });
 
+/**
+ * A new row `n` of `secret`'s vault, its pay `secret`'s raised by `by`, computed over the sealed
+ * pay on the device: one call whose after-image names the row it inserts
+ * (docs/spec/fields/sealed.yaml, Image), as the notes demo's `blocks:split` inserts its tail.
+ */
+export const sprout = replicated.mutation({
+  args: { secret: v.id("secrets"), n: v.number(), by: v.number() },
+  handler: async (ctx, { secret, n, by }) => {
+    const row = await ctx.db.get("secrets", secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: secret });
+    const pay = await ctx.open([row.pay], ([held]) => ({ ...held, salary: held.salary + by }));
+    return await ctx.db.insert("secrets", { vault: row.vault, n, pay });
+  },
+});
+
 /** The control of `write`: the same pay, plain. */
 export const ledger = replicated.mutation({
   args: {
