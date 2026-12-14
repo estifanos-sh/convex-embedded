@@ -89,3 +89,4 @@ packages/embedded/.hegel/
 *.pack
 /demos/notes/native/ios/
 /demos/notes/native/android/
+**/_embedded/*.key

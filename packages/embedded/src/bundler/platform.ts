@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -35,7 +35,6 @@ switch (command) {
     // docs/spec/runtime/bundler.yaml, Compiled
     await bundle.generated.write();
     await bundle.compile();
-    await bundle.generated.write();
     break;
   }
   case "pack": {
@@ -48,11 +47,8 @@ switch (command) {
     await mkdir(out, { recursive: true });
     const signingFile = process.env.CONVEX_EMBEDDED_SIGNING_KEY_FILE || undefined;
     const signingKey = signingFile === undefined ? undefined : await readFile(signingFile, "utf8");
-    const keyFile = path.join(out, `${name}.key`);
-    await rm(keyFile, { force: true });
     const { pack } = await bundle.compile(signingKey, placed);
     if (pack === undefined) throw new EmbeddedDefinitionError("The bundle compiled no device pack");
-    if (pack.key !== undefined) await writeFile(keyFile, pack.key);
     // docs/spec/runtime/bundler.yaml, Compiled
     await copyFile(pack.icu.file, path.join(placed, pack.icu.name));
     break;

@@ -4,13 +4,14 @@ import { record, text } from "../lib/record";
 import { stampLocal } from "../local/internal";
 import { Carried } from "./carried";
 import { Functions } from "../client/described";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import type { StoreSchema } from "../storage/types";
 import { BundleIdentity } from "../worker/identity";
 import type { ThreadBundle } from "./host";
 import type { Named } from "../../../../docs/spec/runtime/node.yaml";
+import type { Trusted } from "../../../../docs/spec/runtime/pack/signature.yaml";
 
 type LocalModuleMap = Record<string, () => Promise<unknown>>;
 
@@ -51,7 +52,9 @@ export class Application {
     );
   }
 
-  private static async installed(url: string): Promise<{ root: string; icu: string }> {
+  private static async installed(
+    url: string,
+  ): Promise<{ root: string; icu: string; key?: string }> {
     const root = fileURLToPath(new URL(url.replace(/\.[^./]+$/, ".pack/manifest")));
     try {
       await access(root);
@@ -66,7 +69,17 @@ export class Application {
       throw new EmbeddedDefinitionError(
         "The ICU data (dist/icu/icu.dat) is not part of this installation of the package.",
       );
-    return { root, icu };
+    return { root, icu, ...(await Application.key(url)) };
+  }
+
+  /** {@link Trusted} */
+  private static async key(url: string): Promise<{ key?: string }> {
+    try {
+      return { key: await readFile(new URL(url.replace(/\.[^./]+$/, ".key")), "utf8") };
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return {};
+      throw error;
+    }
   }
 
   private static decode(
@@ -82,7 +95,6 @@ export class Application {
     const exports = record(input);
     const moduleGraphHash = text(exports?.moduleGraphHash);
     const schemaHash = text(exports?.schemaHash);
-    const key = text(exports?.packKey);
     const functions = Functions.decode(exports?.embeddedManifest);
     const localModules = decodeLocalModules(exports?.localModules, url);
     if (
@@ -93,7 +105,7 @@ export class Application {
     )
       return undefined;
     return {
-      bundle: { moduleGraphHash, schemaHash, ...(key === undefined ? {} : { key }) },
+      bundle: { moduleGraphHash, schemaHash },
       functions,
       localModules,
     };

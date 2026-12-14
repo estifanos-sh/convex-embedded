@@ -195,7 +195,6 @@ const applications = async (check: boolean): Promise<string[]> =>
         await bundle.generated.write();
         if (process.env.CONVEX_EMBEDDED_PACKER) {
           await bundle.compile();
-          await bundle.generated.write();
         }
       }
     },

@@ -89,7 +89,7 @@ import type { Carried } from "../../../../docs/spec/runtime/bundler.yaml";
 export const embeddedExecutable = {
   digest: ${JSON.stringify(pack.digest)},
   root: ${JSON.stringify(pack.root)},
-  icu: carriedIcu,
+  icu: carriedIcu,${pack.key === undefined ? "" : `\n  key: ${JSON.stringify(pack.key)},`}
   files: { ${names.join(", ")} },
 };
 `;

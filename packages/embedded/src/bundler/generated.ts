@@ -46,8 +46,6 @@ export interface GeneratedGraph {
   readonly moduleGraphHash: string;
   /** {@link Spelled} */
   readonly reach: Readonly<Record<string, ReadonlyArray<readonly string[]>>>;
-  /** {@link Compiled} {@link Trusted} */
-  readonly pack?: { readonly key?: string };
 }
 
 /** {@link Written} {@link Entry} */
@@ -82,6 +80,11 @@ export class Generated {
     return this.path.replace(/\.[^./\\]+$/, ".pack");
   }
 
+  /** {@link Compiled} {@link Trusted} */
+  get key(): string {
+    return this.path.replace(/\.[^./\\]+$/, ".key");
+  }
+
   /** {@link Written} */
   render(): string {
     const { graph } = this;
@@ -114,14 +117,7 @@ export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis,
 export const moduleGraphHash = ${JSON.stringify(graph.moduleGraphHash)};
 
 export const schemaHash = ${JSON.stringify(this.schemaHash)};
-${
-  graph.pack?.key === undefined
-    ? ""
-    : `
-// The public key the device pack is signed with, which a Node or Bun worker installs it under.
-export const packKey = ${JSON.stringify(graph.pack.key)};
-`
-}
+
 // Device-only modules by their specifiers from this module, never as \`import()\`: a bundler
 // follows a literal \`import()\` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.
@@ -442,7 +438,11 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
       ...(mount === undefined ? [] : this.builders(mount)),
     ]);
     for (const file of await Generated.#files(this.project.buildersDir))
-      if (!named.has(file) && path.relative(this.pack, file).split(path.sep)[0] === "..")
+      if (
+        !named.has(file) &&
+        file !== this.key &&
+        path.relative(this.pack, file).split(path.sep)[0] === ".."
+      )
         await rm(file, { force: true });
     // docs/spec/runtime/bundler.yaml, Counted
     const counted = this.project.buildersPath(ANALYSIS);

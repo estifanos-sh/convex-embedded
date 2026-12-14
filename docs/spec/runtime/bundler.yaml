@@ -76,7 +76,7 @@ Written:
   rule: >-
     The bundler writes checked-in modules under the functions directory's `_embedded/` (a directory
     Convex deploys as modules registering no function): the contract (manifest, schema, device-only
-    modules, module graph hash and, once compiled, the pack's public key), `local.ts`, each
+    modules, module graph hash), `local.ts`, each
     replicated module's transports and builders, and `schema.ts`, whose module id only a
     `schema.tsx`, `.mjs`, `.cjs` or `.jsx` takes, since the CLI deploys no `schema.ts`. A write
     leaves the directory holding the pack and exactly the files the bundle names, each replaced
@@ -134,8 +134,9 @@ Compiled:
     schema), the `shim` section and the manifest naming them and the `icu` section, the package's
     own ICU data, which no pack directory or application tree ever holds. The manifest is named by
     its digest, so a placed one is never stale; a signing key's seed is read from PKCS #8 PEM and
-    its public half written into the application's code (runtime/pack/signature.yaml, Signed).
-    The contract is written before compiling, since the device build imports it, and again after.
+    its public half written beside the pack as `<name>.key` (runtime/pack/signature.yaml, Signed),
+    removed by a compile without a key. The contract is written before compiling, since the device
+    build imports it, and holds nothing the compile decides: a build never rewrites it.
   from: [Bundled, runtime/pack/manifest.Pack, runtime/pack/signature.Signed]
 
 Rendered:

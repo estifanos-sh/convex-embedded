@@ -71,8 +71,17 @@ android {
     }
 }
 
+// The schema seals a private space's content, so its device pack is signed: the key is a PEM file,
+// `-PsigningKeyFile=...`, else the repository's `.env.local`'s `CONVEX_EMBEDDED_SIGNING_KEY_FILE`
+// (an absolute path), which the web, Swift and React Native demos read too.
+val signing = providers.gradleProperty("signingKeyFile").orElse(
+    providers.fileContents(rootProject.layout.projectDirectory.file("../../../.env.local")).asText.map { text ->
+        Properties().apply { load(text.reader()) }.getProperty("CONVEX_EMBEDDED_SIGNING_KEY_FILE").orEmpty().trim('"')
+    },
+).orNull
+
 convexEmbedded {
-    providers.gradleProperty("signingKeyFile").orNull?.let { signingKeyFile.set(file(it)) }
+    signing?.takeIf { it.isNotEmpty() }?.let { signingKeyFile.set(file(it)) }
 }
 
 dependencies {

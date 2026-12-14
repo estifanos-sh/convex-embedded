@@ -519,7 +519,7 @@ const iosApp = async (): Promise<string> => {
   return app;
 };
 
-/** The demo's generated module with its pack's key and its device-only modules by absolute URL. */
+/** The demo's generated module with its device-only modules by absolute URL. */
 const nodeApplication = async (): Promise<string> => {
   const out = join(scratch, "app");
   await exec(
@@ -540,7 +540,6 @@ const nodeApplication = async (): Promise<string> => {
     module,
     [
       `export * from ${JSON.stringify(contract)};`,
-      `export const packKey = ${JSON.stringify(readFileSync(join(out, "contract.key"), "utf8"))};`,
       `export const localModules = ${JSON.stringify(Object.fromEntries(["attachments", "pins", "recent"].map((n) => [`local/${n}`, local(n)])))};`,
     ].join("\n"),
   );

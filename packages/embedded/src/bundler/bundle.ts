@@ -19,7 +19,7 @@ import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
 import { parse } from "cjs-module-lexer";
-import { stat } from "node:fs/promises";
+import { rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { Evaluator, type Registration } from "./evaluate";
@@ -249,7 +249,12 @@ export class Bundle {
 
   /** {@link Compiled} {@link Signed} */
   async compile(signingKey?: string, dir: string = this.generated.pack): Promise<this> {
-    this.#pack ??= await new Packer().pack(this, this.#node, dir, signingKey);
+    if (this.#pack === undefined) {
+      this.#pack = await new Packer().pack(this, this.#node, dir, signingKey);
+      const key = path.join(path.dirname(dir), `${path.basename(dir, ".pack")}.key`);
+      if (this.#pack.key === undefined) await rm(key, { force: true });
+      else await writeFile(key, this.#pack.key);
+    }
     return this;
   }
 

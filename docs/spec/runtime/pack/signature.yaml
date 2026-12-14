@@ -14,9 +14,9 @@ Signed:
 
 Trusted:
   rule: >-
-    The trusted key is the public half the build writes into the application's code, never one read
-    from or fetched with a pack, handed to the core as `CoreInput::Install`'s `key`; changing it
-    takes a new build.
+    The trusted key is the public half the build writes beside the pack (`<name>.key`, never in the
+    checked-in contract) or into a browser or React Native registry, never one read from or fetched
+    with a pack, handed to the core as `CoreInput::Install`'s `key`; changing it takes a new build.
   from: [Signed]
 
 Verify:

@@ -183,8 +183,6 @@ export class Plugin implements Bundler {
       if (!current()) return undefined;
       await opened.compile(this.signingKey);
       if (!current()) return undefined;
-      await opened.generated.write();
-      if (!current()) return undefined;
       this.state = { bundle: opened, kind: "ready" };
       return opened;
     } catch (error) {

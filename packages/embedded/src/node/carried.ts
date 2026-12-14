@@ -11,6 +11,7 @@ export class Carried {
     readonly icu: string,
     readonly files: Readonly<Record<string, string>>,
     private readonly manifest: string,
+    private readonly key: string | undefined,
   ) {}
 
   static decode(input: unknown): Carried | undefined {
@@ -28,10 +29,12 @@ export class Carried {
       files[name] = placed;
     }
     const manifest = files[root];
-    return manifest === undefined ? undefined : new Carried(digest, root, icu, files, manifest);
+    return manifest === undefined
+      ? undefined
+      : new Carried(digest, root, icu, files, manifest, text(carried?.key));
   }
 
-  async place(): Promise<{ root: string; icu: string }> {
+  async place(): Promise<{ root: string; icu: string; key?: string }> {
     const dir = path.join(tmpdir(), "convex-embedded", this.digest);
     await mkdir(dir, { recursive: true });
     const icu = path.join(dir, "icu.dat");
@@ -40,7 +43,7 @@ export class Carried {
       if (name !== this.root) await Carried.copy(file, path.join(dir, name));
     const root = path.join(dir, this.root);
     await Carried.copy(this.manifest, root);
-    return { root, icu };
+    return { root, icu, ...(this.key === undefined ? {} : { key: this.key }) };
   }
 
   private static async copy(from: string, to: string): Promise<void> {
