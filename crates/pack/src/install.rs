@@ -151,7 +151,12 @@ impl Install {
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Incomplete(MANIFEST.to_owned()))?;
         let manifest = Manifest::decode(&bytes, engine)?;
-        let held = std::fs::read(self.root()).ok();
+        let root = self.root();
+        let held = match std::fs::read(&root) {
+            Ok(held) => Some(held),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(unwritten(&root, &error)),
+        };
         let previous = held
             .as_deref()
             .filter(|held| *held != bytes.as_slice())
@@ -181,18 +186,29 @@ impl Install {
         previous: Option<&str>,
         engine: &Digest,
     ) -> Result<Kept, Error> {
-        let held = |file: &str| {
+        let read = |file: &str| {
             let path = self.dir.join(file);
             match std::fs::read(&path) {
-                Ok(bytes) => Ok(Manifest::decode(&bytes, engine).ok()),
+                Ok(bytes) => Ok(Some(bytes)),
                 Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(unwritten(&path, &error)),
             }
         };
-        let bundled = held(MANIFEST)?;
-        let placed = held(current)?.ok_or_else(|| Error::Incomplete(current.to_owned()))?;
+        let other = |file: &str| match read(file)? {
+            Some(bytes) => match Manifest::decode(&bytes, engine) {
+                Ok(manifest) => Ok(Some(manifest)),
+                Err(Error::Engine) => Ok(None),
+                Err(error) => Err(error),
+            },
+            None => Ok(None),
+        };
+        let bundled = other(MANIFEST)?;
+        let placed = match read(current)? {
+            Some(bytes) => Manifest::decode(&bytes, engine)?,
+            None => return Err(Error::Incomplete(current.to_owned())),
+        };
         let previous = match previous {
-            Some(file) => held(file)?,
+            Some(file) => other(file)?,
             None => None,
         };
         Ok(Kept::new(bundled.as_ref(), &placed, previous.as_ref()))

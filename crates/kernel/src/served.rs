@@ -170,8 +170,7 @@ impl Core {
         let before = before
             .map(std::path::Path::new)
             .filter(|before| before.parent() == Some(dir))
-            .and_then(|before| before.file_name()?.to_str())
-            .filter(|before| *before != current);
+            .and_then(|before| before.file_name()?.to_str());
         let previous = match (before, recorded) {
             (Some(before), _) => Some(before.to_owned()),
             (None, None) => None,

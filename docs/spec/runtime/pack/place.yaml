@@ -62,9 +62,12 @@ Pruned:
     refused install deletes nothing, the directory deletes every file no kept pack names, each kept
     pack's sections and its manifest (the bundled one's under `manifest`, every other's under
     `<digest>.manifest`): a section of an earlier build, or a part a process ended before it was
-    sealed. A kept manifest the directory fails to read for any reason but its absence, or a
-    store's record that names no digest, deletes nothing and is traced `pack.prune`. A file that
-    will not go stays until the next placing, since nothing reads a file no manifest names.
+    sealed. A bundled or previous manifest of another engine names no kept pack, since this engine
+    never runs it. A kept manifest the directory fails to read for any reason but its absence, one
+    that is not a manifest, or a store's record that names no digest deletes nothing: a served
+    placing traces it `pack.prune`, and a bundled placing over a `manifest` it cannot read is
+    refused `Unwritten` before it writes. A file that will not go stays until the next placing,
+    since nothing reads a file no manifest names.
   from: [Kept, Copied]
 
 Served:
