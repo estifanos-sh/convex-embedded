@@ -118,6 +118,10 @@ impl Journal for Spool {
         self.file.order()
     }
 
+    fn draining(&self) -> bool {
+        false
+    }
+
     fn replay(
         &self,
         store: &[u8; 16],

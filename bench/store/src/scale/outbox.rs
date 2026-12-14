@@ -41,6 +41,9 @@
 //! - F57: `n` and `10n` live calls beside one settled 64 MiB call, the rows not held: the bytes
 //!   appended while the region a reread begins runs stay within the live bytes it found or a
 //!   reserve (`Compact`). Alone as `paced`.
+//! - F58: `n` and `10n` commits of twice the log's backlog while a handed fence is out: no order
+//!   of the log until it returns, and the freeze after it (`storage/maintenance.md`, Fenced).
+//!   Runs with F3.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -158,6 +161,33 @@ fn paced(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/storage/maintenance.md, Fenced: F58, commits that put the log past its backlog while a
+/// handed fence is out take no order of the log, and the freeze runs once it returned.
+fn drained(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::drained(n).map_err(fail)?,
+        storage::drained(10 * n).map_err(fail)?,
+    );
+    let pass = small.0 == 0 && large.0 == 0 && small.1 > 0 && large.1 > 0;
+    println!(
+        "{}",
+        super::gate(
+            "F58",
+            &format!(
+                "outbox orders of the log while a handed fence is out ({} and {} once it returned)",
+                small.1, large.1
+            ),
+            "orders",
+            (n as u64, 10 * n as u64),
+            (small.0, large.0),
+            "= 0, and > 0 once it returned",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 fn fenced() -> Result<bool, String> {
     let mut pass = true;
     for (ordered, name) in [(false, "fence"), (true, "fence after an arena's order")] {
@@ -177,7 +207,7 @@ fn fenced() -> Result<bool, String> {
         );
         pass &= held;
     }
-    Ok(pass)
+    Ok(drained(8)? && pass)
 }
 
 /// F52: `n` and `10n` commits on a store in files, each a row and a call with a host's step

@@ -202,7 +202,7 @@ pub(crate) struct Driver {
     /// docs/spec/storage/durability.md, Asked
     fences: AtomicU64,
     /// docs/spec/storage/durability.md, Asked
-    fencing: Guarded<Handoff>,
+    fencing: Arc<Guarded<Handoff>>,
 }
 
 /// docs/spec/storage/durability.md, Asked
@@ -214,6 +214,13 @@ enum Handoff {
         epoch: u64,
         done: Arc<OnceLock<Result<(), lsm::Error>>>,
     },
+}
+
+impl Handoff {
+    /// docs/spec/storage/maintenance.md, Fenced
+    fn out(&self) -> bool {
+        matches!(self, Self::Handed { done, .. } if done.get().is_none())
+    }
 }
 
 /// docs/spec/storage/durability.md, Asked
@@ -234,7 +241,7 @@ impl Fence {
 }
 
 /// docs/spec/storage/outbox.md, Batch
-struct Journal(Arc<Guarded<Outbox>>);
+struct Journal(Arc<Guarded<Outbox>>, Arc<Guarded<Handoff>>);
 
 #[cold]
 #[optimize(size)]
@@ -274,6 +281,10 @@ impl lsm::Journal for Journal {
             .order()
             .map(|_| ())
             .map_err(|_| lsm::Error::Indeterminate)
+    }
+
+    fn draining(&self) -> bool {
+        self.1.lock().out()
     }
 
     fn replay(
@@ -527,7 +538,9 @@ impl Driver {
         key: &lsm::Key,
     ) -> Result<Self, StorageError> {
         let outbox = Arc::new(Guarded::new(outbox));
-        let journal: Arc<dyn lsm::Journal> = Arc::new(Journal(Arc::clone(&outbox)));
+        let fencing = Arc::new(Guarded::new(Handoff::Idle));
+        let journal: Arc<dyn lsm::Journal> =
+            Arc::new(Journal(Arc::clone(&outbox), Arc::clone(&fencing)));
         let opened = lsm::Engine::open_with(Arc::clone(io), name, Self::options(), key, &journal)
             .map_err(|error| match error {
             lsm::Error::Corrupt { .. } => StorageError::IncompatibleStore(error.to_string()),
@@ -551,7 +564,7 @@ impl Driver {
             unsynced: AtomicBool::new(false),
             begun: AtomicU64::new(0),
             fences: AtomicU64::new(0),
-            fencing: Guarded::new(Handoff::Idle),
+            fencing,
         })
     }
 
@@ -753,7 +766,7 @@ impl Driver {
 
     /// docs/spec/storage/maintenance.md, Fenced
     pub(crate) fn fence_out(&self) -> bool {
-        matches!(&*self.fencing.lock(), Handoff::Handed { done, .. } if done.get().is_none())
+        self.fencing.lock().out()
     }
 
     /// docs/spec/storage/durability.md, Asked
@@ -1467,6 +1480,41 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
             let done = after.since(*before);
             (syncs + done.syncs, orders + done.orders)
         }))
+}
+
+/// docs/spec/storage/maintenance.md, Fenced
+#[cfg(feature = "counters")]
+pub fn drained(n: usize) -> Result<(u64, u64), StorageError> {
+    let path = ":memory:drained";
+    let driver = Driver::open(path, &lsm::bench_key())?;
+    let at = lsm::counted::Class::ALL
+        .iter()
+        .position(|class| *class == lsm::counted::Class::Outbox)
+        .unwrap_or(0);
+    let orders = || crate::FILES.read()[at].orders;
+    let commit = |key: usize, size: usize| -> Result<(), StorageError> {
+        driver.begin_setup()?;
+        if let Some(txn) = driver.open.lock().txn() {
+            txn.write(format!("drained{key:08}").as_bytes(), vec![7; size]);
+        }
+        driver.commit()
+    };
+    commit(0, 1)?;
+    driver.fence_ask()?;
+    let fence = driver
+        .fence_hand()
+        .ok_or_else(|| StorageError::Invariant("the probe's fence was not handed".to_owned()))?;
+    let size = usize::try_from(2 * BACKLOG).unwrap_or(usize::MAX) / n;
+    let before = orders();
+    for key in 1..=n {
+        commit(key, size)?;
+    }
+    let out = orders() - before;
+    fence.sync();
+    driver.fence_take()?;
+    let before = orders();
+    while driver.step(u64::MAX)?.1 > 0 {}
+    Ok((out, orders() - before))
 }
 
 #[cfg(feature = "counters")]

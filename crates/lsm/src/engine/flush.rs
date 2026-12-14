@@ -85,6 +85,10 @@ impl Engine {
             let clearing = self.clear_begin(&mut state);
             if state.frozen.is_none() && (self.folds(&state) || clearing) {
                 if state.stage == Stage::Open {
+                    // docs/spec/storage/maintenance.md, Fenced
+                    if state.log.draining() {
+                        return Ok((0, Progress::Unfolded));
+                    }
                     // docs/spec/storage/maintenance.md, Bounded
                     let segments = state.manifest.segments.clone();
                     self.freeze(&mut state, segments)?;
@@ -218,7 +222,8 @@ impl Engine {
         let segments = std::iter::once(segment.id)
             .chain(state.manifest.segments[taken..].iter().copied())
             .collect();
-        let published = if state.stage == Stage::Open && self.folds(state) {
+        let published = if state.stage == Stage::Open && self.folds(state) && !state.log.draining()
+        {
             self.freeze(state, segments)
         } else {
             let next = Manifest {

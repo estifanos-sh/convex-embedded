@@ -20,6 +20,8 @@ pub trait Journal: Send + Sync {
     fn sync(&self) -> Result<(), Error>;
     /// docs/spec/storage/lsm.yaml, Journaled
     fn order(&self) -> Result<(), Error>;
+    /// docs/spec/storage/maintenance.md, Fenced
+    fn draining(&self) -> bool;
     /// docs/spec/storage/lsm.yaml, Journaled
     fn replay(
         &self,
@@ -106,6 +108,11 @@ impl Log {
     /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) fn order(&self) -> Result<(), Error> {
         self.journal.order().map_err(|_| Error::Indeterminate)
+    }
+
+    /// docs/spec/storage/maintenance.md, Fenced
+    pub(crate) fn draining(&self) -> bool {
+        self.journal.draining()
     }
 
     /// docs/spec/storage/close.md, Steps

@@ -114,6 +114,10 @@ While a fence handed to the sync thread (storage/durability.md, Asked) has not r
 runs: a step's order would wait behind that sync (Apple's `F_BARRIERFSYNC` behind `F_FULLFSYNC`
 held 4.2 to 5.8 ms against 1.2 to 1.7 ms without one), so the debt stays owed and the step runs
 at the turn the fence's return wakes (runtime/host.yaml, Synced; runtime/addon.yaml, Synced).
+Nor does a freeze, whose order of the log waits behind the same sync: a commit's payment
+(Backpressure) that would freeze leaves it owed while the fence is out, and the step the fence's
+return wakes freezes. Measured on an M5 Max, the freeze a payment took during that sync held its
+turn 3.2 to 5.9 ms, its order ending 0.4 to 0.7 ms after the sync.
 
 ## Close
 
