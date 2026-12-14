@@ -31,7 +31,7 @@ import SwiftUI
 /// `-drill unlocked` waits until this device's keys are unlocked, `-drill linked` until the session links another device and the logs seat this one in a room, `-drill roomed` until a room seats another user, `-drill offline` until the socket
 /// to the deployment is lost, `-drill idle` until it is open with no write unsettled; `-drill exchange:<mine>|<theirs>|<n>|<ms>`
 /// shows the page `theirs`, appends `n` letters to the first block of the page `mine`, one write each
-/// `ms` apart, logging `drill wrote <i>`, logs `drill saw <length>` each time the first block of
+/// `ms` apart, logging `drill wrote <i>` as each is called, logs `drill saw <length>` each time the first block of
 /// `theirs` grows, and ends once it has seen `n` (`packages/embedded/bench/p2p.ts` reads both).
 /// Several steps are joined by `,`.
 @MainActor
@@ -583,10 +583,10 @@ final class Drill {
     let letters = Array("abcdefghijklmnopqrstuvwxyz")
     for at in 0..<n {
       let next = shown + String(letters[at % letters.count])
+      log.notice("drill wrote \(at + 1, privacy: .public)")
       do {
         try await client.mutation("blocks:type", with: ["space": own.id, "id": block, "text": next, "base": shown])
         shown = next
-        log.notice("drill wrote \(at + 1, privacy: .public)")
       } catch {
         log.error("drill write failed: \(describe(error), privacy: .public)")
       }

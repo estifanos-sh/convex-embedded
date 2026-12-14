@@ -324,7 +324,7 @@ export class Drill {
 
   /**
    * Appends `count` letters to the first block of the page titled `mine`, one every `gap` ms, each
-   * logged `drill wrote <i>` once it landed here, while the first block of `theirs` is watched and
+   * logged `drill wrote <i>` as it is called, so the latency the bench reads starts there, while the first block of `theirs` is watched and
    * its count of letters logged `drill saw <n>` each time it grows; ends once that count is
    * `count`, after which each change of it is logged `drill shows <n>`. Both pages' reads are the
    * ones `open` held, so they answer from the store while the deployment is cut.
@@ -375,6 +375,7 @@ export class Drill {
     let text = textOf(block);
     for (let at = 0; at < count; at++) {
       const next = text + LETTERS.charAt(at % LETTERS.length);
+      device.log(`drill wrote ${at + 1}`);
       await this.client.mutation(api.blocks.type, {
         space: block.space,
         id: block._id,
@@ -382,7 +383,6 @@ export class Drill {
         base: text,
       });
       text = next;
-      device.log(`drill wrote ${at + 1}`);
       if (at + 1 < count) await new Promise((resolve) => setTimeout(resolve, gap));
     }
     await seen;

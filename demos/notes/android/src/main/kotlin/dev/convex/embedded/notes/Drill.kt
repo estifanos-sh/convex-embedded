@@ -327,12 +327,12 @@ object Drill {
         var text = block.content.text
         for (at in 0 until count) {
             val next = text + LETTERS[at % LETTERS.length]
+            Log.i(TAG, "drill wrote ${at + 1}")
             client.mutation<Unit?>(
                 "blocks:type",
                 mapOf("space" to ownSpace.raw, "id" to block.id.raw, "text" to next, "base" to text),
             )
             text = next
-            Log.i(TAG, "drill wrote ${at + 1}")
             if (at + 1 < count) delay(gap)
         }
         seen.await()

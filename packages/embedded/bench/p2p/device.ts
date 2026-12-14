@@ -393,6 +393,7 @@ class Device {
     );
     for (let at = 0; at < n; at++) {
       const next: string = block.text + LETTERS[at % LETTERS.length];
+      this.print(`wrote ${at + 1}`);
       try {
         await this.mutation("blocks:type", {
           space: own.space,
@@ -401,7 +402,6 @@ class Device {
           base: block.text,
         });
         block = { id: block.id, text: next };
-        this.print(`wrote ${at + 1}`);
       } catch (error) {
         this.print(`write failed ${error instanceof Error ? error.message : String(error)}`);
       }
