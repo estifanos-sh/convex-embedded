@@ -168,13 +168,31 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    pub(super) fn resend(&mut self, unsent: Vec<(KeyringUnsent, Option<Vec<u8>>)>) {
+    pub(super) fn resent(&mut self) -> bool {
+        let resending = std::mem::take(&mut self.resending)
+            .into_iter()
+            .map(|unsent| {
+                let bytes = self.held_record(&unsent);
+                (unsent, bytes)
+            })
+            .collect();
+        self.resend(resending)
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(super) fn resend(&mut self, unsent: Vec<(KeyringUnsent, Option<Vec<u8>>)>) -> bool {
+        let moved = !unsent.is_empty();
         for (unsent, bytes) in unsent {
             match bytes {
                 Some(bytes) => self.send(&unsent, bytes),
                 None => self.unkept.sent.push(unsent),
             }
         }
+        if self.unsent.is_empty() && self.resending.is_empty() {
+            self.sealing = None;
+            self.unbound = false;
+        }
+        moved
     }
 
     /// docs/spec/sync/peers.yaml, Room

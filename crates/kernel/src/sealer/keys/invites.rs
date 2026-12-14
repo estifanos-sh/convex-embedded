@@ -848,12 +848,15 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Join; docs/spec/sync/remote.yaml, Ended
-    pub(super) fn refile(&mut self) {
+    pub(super) fn refile(&mut self) -> bool {
+        let mut moved = false;
         for entering in self.entering.values_mut() {
             if matches!(entering.stage, Stage::Lapsed) {
                 entering.stage = Stage::Unfiled;
+                moved = true;
             }
         }
+        moved
     }
 
     /// docs/spec/sync/keys.yaml, Join

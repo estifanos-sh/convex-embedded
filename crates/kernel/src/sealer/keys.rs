@@ -1538,7 +1538,7 @@ impl Keys {
         if !held.unsent.is_empty() {
             keys.sealing = Some(0);
         }
-        keys.resend(
+        let _ = keys.resend(
             held.unsent
                 .into_iter()
                 .map(|record| {

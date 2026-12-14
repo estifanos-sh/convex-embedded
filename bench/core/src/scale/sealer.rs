@@ -2231,6 +2231,64 @@ fn restarted_root(seed: Digest, dir: &Path, landed: bool) -> Result<Lapsed, Stri
     })
 }
 
+/// The push a creator's device withholds once the deployment refused the first root of the vault
+/// its own push inserted, after the device sealed a value under it and bound that seal to its
+/// first push, its sender record then refused with the root (docs/spec/sync/keys.yaml, Ordered).
+fn refused_record(seed: Digest, dir: &Path) -> Result<Option<u64>, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let vault = crate::fixture::minted(TABLE, 0);
+    let row = crate::fixture::minted(MEMBERS, 0);
+    let hosted = (
+        super::store::numbered_id(200, 1),
+        super::store::numbered_id(201, 1),
+    );
+    let store = created_store(dir, &vault, &row, "owner", (&hosted.0, &hosted.1))
+        .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
+    let mut filed = Filed::default();
+    let audience = format!("{TABLE}:{vault}");
+    let mut sealed = 0;
+    for round in 0..24 {
+        if round == 1 {
+            device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
+        }
+        device.turn(&store)?;
+        let mut answers = Vec::new();
+        for append in device.appends() {
+            if sealed == 0 && rooted_by(&append.args, &audience)?.is_some() {
+                device.seal((TABLE, &vault), FIELD, b"refused")?;
+                device.bind(1);
+                sealed = 1;
+                answers.push(remote::KeyringAnswer::Appended {
+                    id: append.id,
+                    result: Err(remote::KeyringRefusal::plain("refused".to_owned())),
+                });
+                continue;
+            }
+            if sealed == 1 && sends(&append.args) > 0 {
+                answers.push(remote::KeyringAnswer::Appended {
+                    id: append.id,
+                    result: Err(remote::KeyringRefusal::plain("no keyring".to_owned())),
+                });
+                sealed += 1;
+                continue;
+            }
+            answers.push(filed_answer(&mut filed, &append));
+        }
+        for (key, read) in device.reads() {
+            if let Some(result) = filed.answer(&key, &read, "owner") {
+                answers.push(remote::KeyringAnswer::Read { key, result });
+            }
+        }
+        device.answer(answers);
+    }
+    if sealed < 2 {
+        return Err("a creator that sent no sender record under its refused root".to_owned());
+    }
+    Ok(device.withheld())
+}
+
 /// What a creator's device does once a session ended before the deployment answered its `Named`
 /// entry and its first sender record (docs/spec/sync/keys.yaml, Ordered, Hosted).
 struct Unwaited {
@@ -3161,6 +3219,19 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a creator's root its session ended on, unfiled then filed: roots filed {} and {}; appends refused after {} and {}; the value sealed before opened {} and {}; sealed again {} and {}",
         lost.roots, landed.roots, lost.refused, landed.refused, lost.opened, landed.opened, lost.sealed, landed.sealed
     ));
+    let withheld = refused_record([20; 32], &dir)?;
+    lines.push(super::gate(
+        "sealer: a sender record of a creator's refused root",
+        "withheld",
+        "pushes",
+        (1, 1),
+        (u64::from(withheld.is_some()), u64::from(withheld.is_some())),
+        "= 0 once the record is dropped with its root",
+        withheld.is_none(),
+    ));
+    lines.push(format!(
+        "sealer: a value sealed under a creator's root the deployment then refused, its sender record refused with it: push withheld at the end {withheld:?}"
+    ));
     let unwaited = unwaited([18; 32], &dir)?;
     let waits = unwaited.named == 1 && unwaited.senders == 1 && unwaited.withheld.is_none();
     lines.push(super::gate(
@@ -3194,7 +3265,7 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a creator's root in flight across a restart, unfiled then filed: roots filed {} and {}; appends refused after {} and {}; the value sealed before opened {} and {}; sealed again {} and {}",
         lost.roots, landed.roots, lost.refused, landed.refused, lost.opened, landed.opened, lost.sealed, landed.sealed
     ));
-    Ok(reroots && lapsed && waits && kept)
+    Ok(reroots && lapsed && withheld.is_none() && waits && kept)
 }
 
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {

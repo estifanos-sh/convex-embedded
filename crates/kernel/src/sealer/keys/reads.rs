@@ -336,14 +336,8 @@ impl Keys {
         }
         // docs/spec/sync/keys.yaml, Ordered
         if answering {
-            self.refile();
-            for unsent in std::mem::take(&mut self.resending) {
-                let bytes = self.held_record(&unsent);
-                match bytes {
-                    Some(bytes) => self.send(&unsent, bytes),
-                    None => self.unkept.sent.push(unsent),
-                }
-            }
+            moved |= self.refile();
+            moved |= self.resent();
         }
         if moved {
             let touched: Vec<Digest> = self.touched.iter().copied().collect();
