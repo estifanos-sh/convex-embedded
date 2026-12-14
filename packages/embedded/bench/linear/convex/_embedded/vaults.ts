@@ -26,6 +26,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       addAfterRead: "mutation",
       annotate: "mutation",
       attach: "mutation",
+      attachTwo: "mutation",
       create: "mutation",
       drop: "mutation",
       entryOf: "query",

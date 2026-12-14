@@ -501,6 +501,19 @@ export const attach = replicated.mutation({
     await ctx.db.insert("sealedFiles", { vault, n, file }),
 });
 
+/**
+ * Rows `n` and `n + 1` of `vault`, naming `first` and `second`: two sealed files of one call, each
+ * checked before either is sealed (docs/spec/fields/sealed.yaml, Attached).
+ */
+export const attachTwo = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), first: attachment, second: attachment },
+  handler: async (ctx, { vault, n, first, second }) => {
+    await ctx.db.insert("sealedFiles", { vault, n, file: first });
+    await ctx.db.insert("sealedFiles", { vault, n: n + 1, file: second });
+    return null;
+  },
+});
+
 /** Every file row of `vault`, with its URL and what `_storage` holds of it. */
 export const files = replicated.query({
   args: { vault: v.id("vaults") },

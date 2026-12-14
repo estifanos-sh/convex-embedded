@@ -170,6 +170,23 @@ fn header(bytes: &[u8], metadata: &FileMetadata) -> Result<Option<(u32, [u8; HAN
     }
 }
 
+/// docs/spec/fields/sealed.yaml, Attached
+pub(super) enum Attach {
+    Held,
+    Name(String),
+    Seal(Box<Sealable>),
+}
+
+/// docs/spec/fields/sealed.yaml, Attached, File
+pub(super) struct Sealable {
+    metadata: FileMetadata,
+    body: storage::FileBody,
+    chunks: u32,
+    bound: Bound,
+    generation: u32,
+    key: Key,
+}
+
 impl Sealer {
     /// docs/spec/fields/sealed.yaml, Attached
     pub(super) fn attach(
@@ -179,7 +196,7 @@ impl Sealer {
         id: &str,
         audience: (&str, &str),
         place: (&str, &str),
-    ) -> Result<(), Unsealed> {
+    ) -> Result<Attach, Unsealed> {
         let local = RowId::decode(id)
             .map(|row| store.id().resolve("_storage", row))
             .transpose()
@@ -206,11 +223,10 @@ impl Sealer {
         let unnamed = store.file().unnamed(&local).map_err(Failure::from)?;
         if self.keyless_row(store, audience)? {
             if unnamed {
-                store.file().name(&local).map_err(Failure::from)?;
-                return Ok(());
+                return Ok(Attach::Name(local));
             }
             return match self.opening(store, &metadata) {
-                Ok(None) => Ok(()),
+                Ok(None) => Ok(Attach::Held),
                 Err(Unread::Refused(failure)) => Err(failure.into()),
                 Ok(Some(_)) => Err(refused(
                     "EMBEDDED_INVALID_ARGUMENT",
@@ -229,10 +245,12 @@ impl Sealer {
             };
         }
         if unnamed {
-            return self.seal_file(store, entropy, &metadata, audience, place);
+            return self
+                .sealable(store, entropy, metadata, audience, place)
+                .map(|sealable| Attach::Seal(Box::new(sealable)));
         }
         match self.opened_under(store, &metadata, (audience, place)) {
-            Ok(Some(_)) => Ok(()),
+            Ok(Some(_)) => Ok(Attach::Held),
             Err(Unread::Refused(failure)) => Err(failure.into()),
             Ok(None) => Err(refused(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -251,15 +269,51 @@ impl Sealer {
         }
     }
 
+    /// docs/spec/fields/sealed.yaml, Attached; docs/spec/storage/lifecycle.yaml, Stepped
+    pub(super) fn affix(
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+        attach: Attach,
+    ) -> Result<(), Failure> {
+        let sealable = match attach {
+            Attach::Held => return Ok(()),
+            Attach::Name(local) => {
+                return store.file().name(&local).map(drop).map_err(Failure::from);
+            }
+            Attach::Seal(sealable) => sealable,
+        };
+        let stream = Stream::seal(&sealable.bound, entropy, sealable.generation, &sealable.key)
+            .map_err(|_| oversized())?;
+        let stage = store.stage().open().map_err(Failure::from)?;
+        let written = Self::stream_file(
+            store,
+            &stream,
+            &sealable.body,
+            sealable.chunks,
+            &sealable.metadata,
+            stage.stage,
+        )
+        .and_then(|()| {
+            store
+                .file()
+                .seal(&sealable.metadata.storage_id, stage.stage)
+        });
+        if let Err(error) = written {
+            store.stage().discard(stage.stage);
+            return Err(Failure::from(error));
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/sealer.yaml, Streamed
-    fn seal_file(
+    fn sealable(
         &mut self,
         store: &storage::Step<'_>,
         entropy: &mut Entropy,
-        metadata: &FileMetadata,
+        metadata: FileMetadata,
         audience: (&str, &str),
         place: (&str, &str),
-    ) -> Result<(), Unsealed> {
+    ) -> Result<Sealable, Unsealed> {
         let asking = self.online;
         let keying = self.keying;
         let keys = self.held.keys_mut().ok_or_else(|| Unsealed {
@@ -280,7 +334,6 @@ impl Sealer {
             .map_err(|unsealed| unsealed_of(&unsealed, audience.0, audience.1))?;
         let size = u64::try_from(metadata.size).map_err(|_| oversized())?;
         let chunks = Stream::chunks(size).map_err(|_| oversized())?;
-        let stream = Stream::seal(&bound, entropy, generation, &key).map_err(|_| oversized())?;
         let body = store
             .file()
             .body(&metadata.sha256)
@@ -291,14 +344,14 @@ impl Sealer {
                     &format!("File {} not found", metadata.storage_id),
                 )
             })?;
-        let stage = store.stage().open().map_err(Failure::from)?;
-        let written = Self::stream_file(store, &stream, &body, chunks, metadata, stage.stage)
-            .and_then(|()| store.file().seal(&metadata.storage_id, stage.stage));
-        if let Err(error) = written {
-            store.stage().discard(stage.stage);
-            return Err(Failure::from(error).into());
-        }
-        Ok(())
+        Ok(Sealable {
+            metadata,
+            body,
+            chunks,
+            bound,
+            generation,
+            key,
+        })
     }
 
     fn stream_file(

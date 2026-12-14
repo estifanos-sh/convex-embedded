@@ -681,14 +681,32 @@ impl Sealer {
         entropy: &mut Entropy,
         attaching: &[Attachment],
     ) -> Result<(), Unsealed> {
+        let mut planned: Vec<(&Attachment, files::Attach)> = Vec::with_capacity(attaching.len());
         for each in attaching {
-            self.attach(
+            if let Some((first, _)) = planned.iter().find(|(first, _)| first.id == each.id) {
+                if first.audience == each.audience && first.place == each.place {
+                    continue;
+                }
+                return Err(refused(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    &format!(
+                        "file {} is named in two sealed arguments of other audiences or fields",
+                        each.id
+                    ),
+                )
+                .into());
+            }
+            let attach = self.attach(
                 store,
                 entropy,
                 &each.id,
                 (&each.audience.0, &each.audience.1),
                 (&each.place.0, &each.place.1),
             )?;
+            planned.push((each, attach));
+        }
+        for (_, attach) in planned {
+            Self::affix(store, entropy, attach)?;
         }
         Ok(())
     }

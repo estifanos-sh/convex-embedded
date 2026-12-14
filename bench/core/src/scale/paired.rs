@@ -1662,6 +1662,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     world.settle()?;
     rolled(&mut world, at, "unframed", dir, judged)?;
     unbound(&mut world, at, judged)?;
+    affixed(&mut world, judged)?;
     world.socket.close();
     Ok(())
 }
@@ -3015,41 +3016,13 @@ fn unplaced(world: &mut World, judged: &mut Judged) -> Result<(), String> {
 fn plainfile(pack: &str, dir: &Path, judged: &mut Judged) -> Result<(), String> {
     let mut driven = Driven::apart(pack, &dir.join("plainfile"))?;
     driven.drive(vec![CoreInput::Network { online: false }])?;
-    let call = driven.next_call();
-    driven.drive(vec![CoreInput::Stage { call, url: None }])?;
-    let Some(CoreAnswer::Transfer {
-        transfer: Some(transfer),
-    }) = driven.settled(call)
-    else {
-        return Err("the core lent no stage".to_owned());
-    };
     let png = [
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R',
     ];
     let bytes: Vec<u8> = png.iter().copied().cycle().take(4096).collect();
-    let _appended = driven.core.call(
-        super::device::now(driven.step),
-        &binding::store_transfer_append(transfer.op, &bytes),
-    );
-    let storage_id = value::Minted {
-        table: "_storage",
-        bits: [0x5A; 16],
-    }
-    .text();
-    let call = driven.next_call();
-    driven.drive(vec![CoreInput::Write {
-        call,
-        op: transfer.op,
-        input: binding::FileStoreInput {
-            storage_id: storage_id.clone(),
-            content_type: Some("application/octet-stream".to_owned()),
-            source: Some("generateUploadUrl".to_owned()),
-            sha256: None,
-            created_time: 1,
-            updated_time: 1,
-        },
-    }])?;
-    let written = matches!(driven.settled(call), Some(CoreAnswer::Written { .. }));
+    let stored = stored(&mut driven, 0x5A, &bytes, "application/octet-stream");
+    let written = stored.is_ok();
+    let storage_id = stored.unwrap_or_default();
     let run = Value::String(format!("{RUN}-plainfile"));
     let attached = driven.call(
         CallKind::Mutation,
@@ -3090,6 +3063,119 @@ fn plainfile(pack: &str, dir: &Path, judged: &mut Judged) -> Result<(), String> 
                 Ok(None) => "never settled".to_owned(),
                 Err(error) => error.clone(),
             },
+        ),
+    );
+    Ok(())
+}
+
+/// A file of `bytes` stored on `driven` as an upload URL stores it, under the id `bits` mints.
+fn stored(
+    driven: &mut Driven,
+    bits: u8,
+    bytes: &[u8],
+    content_type: &str,
+) -> Result<String, String> {
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Stage { call, url: None }])?;
+    let Some(CoreAnswer::Transfer {
+        transfer: Some(transfer),
+    }) = driven.settled(call)
+    else {
+        return Err("the core lent no stage".to_owned());
+    };
+    let _appended = driven.core.call(
+        super::device::now(driven.step),
+        &binding::store_transfer_append(transfer.op, bytes),
+    );
+    let storage_id = value::Minted {
+        table: "_storage",
+        bits: [bits; 16],
+    }
+    .text();
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Write {
+        call,
+        op: transfer.op,
+        input: binding::FileStoreInput {
+            storage_id: storage_id.clone(),
+            content_type: Some(content_type.to_owned()),
+            source: Some("generateUploadUrl".to_owned()),
+            sha256: None,
+            created_time: 1,
+            updated_time: 1,
+        },
+    }])?;
+    match driven.settled(call) {
+        Some(CoreAnswer::Written { .. }) => Ok(storage_id),
+        _ => Err(format!("file {storage_id} was not stored")),
+    }
+}
+
+/// `affixed`: Alice, offline, seals file X to her second vault, then calls `vaults:attachTwo`
+/// naming a fresh file Y and X under her first vault. X opens under no key of the first vault her
+/// device holds, so it refuses the call `EMBEDDED_UNHELD` before either file's seal commits, and Y
+/// stays unsealed: she then seals it to her second vault (docs/spec/fields/sealed.yaml, Attached;
+/// docs/spec/storage/lifecycle.yaml, Stepped).
+fn affixed(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, false)?;
+    let (first, _) = vaulted(world, RUN)?;
+    let (second, _) = vaulted(world, &format!("{RUN}-second"))?;
+    let peer = world.peers.get_mut(0).ok_or("no such device")?;
+    let x = stored(
+        &mut peer.driven,
+        0x3C,
+        b"the x file's plaintext",
+        "text/plain",
+    )?;
+    let y = stored(
+        &mut peer.driven,
+        0x3D,
+        b"the y file's plaintext",
+        "text/plain",
+    )?;
+    let attach = |vault: &Value, n: f64, file: &str| {
+        object(&[
+            ("vault", vault.clone()),
+            ("n", Value::Float64(n)),
+            ("file", Value::String(file.to_owned())),
+        ])
+    };
+    let sealed_x = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:attach",
+        &attach(&second, 40.0, &x),
+    );
+    let both = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:attachTwo",
+        &object(&[
+            ("vault", first),
+            ("n", Value::Float64(41.0)),
+            ("first", Value::String(y.clone())),
+            ("second", Value::String(x)),
+        ]),
+    );
+    let sealed_y = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:attach",
+        &attach(&second, 43.0, &y),
+    );
+    judged.check(
+        "affixed",
+        sealed_x.is_ok()
+            && both
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.contains("EMBEDDED_UNHELD"))
+            && sealed_y.is_ok(),
+        format!(
+            "alice sealed x to her second vault: {}; named a fresh y and x under her first: {}; then sealed y to her second vault: {}",
+            sealed_x.as_ref().map_or_else(Clone::clone, |_| "sealed".to_owned()),
+            both.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            sealed_y.as_ref().map_or_else(Clone::clone, |_| "sealed".to_owned()),
         ),
     );
     Ok(())
