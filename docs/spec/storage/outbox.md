@@ -439,7 +439,10 @@ the store or the outbox, answered the outbox's error; a cut that fails answers
 
 With a call or a batch live, a compaction runs only after a sync made the current file durable,
 since it overwrites the file a power cut falls back to; the file it leaves keeps everything until
-the next.
+the next. An append that finds one due before then begins none, and none asks a fence for it: it
+waits for the next fence that syncs the current file (a fence asked, storage/durability.md, Asked;
+a flush; a close), after which the next append begins it, so the file grows by no more than the
+appends since the last fence. An open's replay, which runs one whole, syncs first.
 
 ## Order
 

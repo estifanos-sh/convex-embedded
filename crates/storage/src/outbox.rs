@@ -2762,10 +2762,9 @@ pub(crate) struct Outbox {
     /// docs/spec/storage/outbox.md, Compact
     compaction: Compaction,
     /// docs/spec/storage/outbox.md, Synced
-    written: bool,
+    durability: Durability,
     /// docs/spec/storage/maintenance.md, Ordered
     started: u64,
-    durable: bool,
     /// docs/spec/storage/outbox.md, Compact
     pinned: [bool; 2],
     /// docs/spec/storage/outbox.md, Restored
@@ -2895,6 +2894,61 @@ impl Other {
 
     const fn earlier(&self) -> bool {
         matches!(self, Self::Earlier)
+    }
+}
+
+/// docs/spec/storage/outbox.md, Synced
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Durability {
+    /// docs/spec/storage/outbox.md, Order
+    Unwritten,
+    /// docs/spec/storage/outbox.md, Synced; docs/spec/storage/durability.md, Asked
+    Unsynced { epoch: u64 },
+    /// docs/spec/storage/durability.md, Barrier
+    Ordered { epoch: u64 },
+    /// docs/spec/storage/outbox.md, Synced
+    Synced,
+    /// docs/spec/storage/outbox.md, Order
+    Appended,
+}
+
+impl Durability {
+    /// docs/spec/storage/outbox.md, Append
+    const fn laid(self, epoch: u64) -> Self {
+        match self {
+            Self::Unwritten | Self::Unsynced { .. } | Self::Ordered { .. } => {
+                Self::Unsynced { epoch }
+            }
+            Self::Synced | Self::Appended => Self::Appended,
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Barrier
+    const fn ordered(self) -> Self {
+        match self {
+            Self::Unsynced { epoch } => Self::Ordered { epoch },
+            Self::Appended => Self::Synced,
+            unchanged @ (Self::Unwritten | Self::Ordered { .. } | Self::Synced) => unchanged,
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Asked
+    const fn fenced(self, synced: u64) -> Self {
+        match self {
+            Self::Unsynced { epoch } if epoch == synced => Self::Appended,
+            Self::Ordered { epoch } if epoch == synced => Self::Synced,
+            unchanged => unchanged,
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Order
+    const fn owes(self) -> bool {
+        matches!(self, Self::Unsynced { .. } | Self::Appended)
+    }
+
+    /// docs/spec/storage/outbox.md, Synced
+    const fn kept(self) -> bool {
+        matches!(self, Self::Synced | Self::Appended)
     }
 }
 
@@ -3080,7 +3134,9 @@ impl Outbox {
                 }
             }
             // docs/spec/storage/outbox.md, Order
-            outbox.written = true;
+            outbox.durability = Durability::Unsynced {
+                epoch: outbox.epoch,
+            };
             for (file, shelf) in outbox.retire.iter_mut().enumerate() {
                 if !outbox.index.kept.names(file) {
                     *shelf = Shelf::Retired;
@@ -3167,9 +3223,8 @@ impl Outbox {
             named: 0,
             retire: [Shelf::Live; 2],
             compaction: Compaction::Idle,
-            written: false,
+            durability: Durability::Unwritten,
             started: 0,
-            durable: false,
             pinned: [true; 2],
             still: Weak::new(),
             carry: Carry::Idle,
@@ -3316,7 +3371,7 @@ impl Outbox {
         }
         self.end = writer.end();
         self.held = self.held.max(self.end);
-        self.written = true;
+        self.durability = self.durability.laid(self.epoch);
         self.sync()?;
         let left = self.files[rejoin.file].as_ref();
         left.truncate(0).and_then(|()| left.sync()).map_err(io)?;
@@ -3639,7 +3694,7 @@ impl Outbox {
 
     /// docs/spec/storage/durability.md, Fence
     pub(crate) fn synced(&mut self) -> Result<(), StorageError> {
-        self.written = true;
+        self.durability = self.durability.laid(self.epoch);
         self.sync()
     }
 
@@ -3722,7 +3777,7 @@ impl Outbox {
         let end = writer.end();
         self.piece = std::mem::take(&mut writer.pieces.buffer);
         lsm::keep(&mut self.piece);
-        self.written = true;
+        self.durability = self.durability.laid(self.epoch);
         if let (Some(kept), Some(spot)) = (&naming, named) {
             self.index.take_kept(kept.clone(), spot.weight);
         }
@@ -3783,7 +3838,11 @@ impl Outbox {
             return Ok(());
         }
         match std::mem::take(&mut self.compaction) {
-            Compaction::Idle if self.naming.is_some() || !self.index.due(self.end) => Ok(()),
+            Compaction::Idle
+                if self.naming.is_some() || !self.index.due(self.end) || self.unkept() =>
+            {
+                Ok(())
+            }
             Compaction::Idle => {
                 let reread = self.again();
                 self.reread_share(reread, 0)
@@ -3811,11 +3870,7 @@ impl Outbox {
         {
             return Ok(());
         }
-        let synced = if self.index.live() > 0 && !self.durable {
-            self.sync()
-        } else {
-            Ok(())
-        };
+        let synced = if self.unkept() { self.sync() } else { Ok(()) };
         match synced.and_then(|()| self.compact(true)) {
             Err(error @ StorageError::CommitIndeterminate(_)) => Err(error),
             Ok(()) | Err(_) => Ok(()),
@@ -3864,8 +3919,8 @@ impl Outbox {
                 return Ok(());
             }
         }
-        if self.index.live() > 0 && !self.durable {
-            self.sync()?;
+        if self.unkept() {
+            return Ok(());
         }
         self.region_begin(true)
     }
@@ -3915,9 +3970,8 @@ impl Outbox {
             .and_then(|()| file.sync());
         match cut {
             Ok(()) => {
-                self.written = false;
+                self.durability = Durability::Synced;
                 self.started = self.end;
-                self.durable = true;
                 error
             }
             Err(_) => indeterminate(),
@@ -4025,7 +4079,7 @@ impl Outbox {
         self.end = FRAMES as u64;
         self.started = FRAMES as u64;
         self.held = bytes.len() as u64;
-        self.written = true;
+        self.durability = self.durability.laid(self.epoch);
         Ok(())
     }
 
@@ -4436,8 +4490,7 @@ impl Outbox {
             self.retire[1 - kept.file] = self.retire[1 - kept.file].unnamed();
         }
         self.named();
-        self.written = true;
-        self.durable = false;
+        self.durability = Durability::Unsynced { epoch: self.epoch };
     }
 
     /// docs/spec/storage/outbox.md, Compact
@@ -5127,11 +5180,10 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Order, Compact
     pub(crate) fn sync(&mut self) -> Result<(), StorageError> {
-        if self.written {
+        if self.durability.owes() {
             self.files[self.current]
                 .sync()
                 .map_err(|_| indeterminate())?;
-            self.written = false;
             self.started = self.end;
         }
         self.fenced();
@@ -5173,15 +5225,15 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Order; docs/spec/storage/durability.md, Barrier
     pub(crate) fn order(&mut self) -> Result<bool, StorageError> {
-        let mut written = self.written;
+        let mut written = self.durability.owes();
         if written {
             self.files[self.current]
                 .order()
                 .map_err(|_| indeterminate())?;
-            self.written = false;
             self.started = self.end;
         }
-        self.fenced();
+        self.durability = self.durability.ordered();
+        self.pinned = [self.index.kept.names(0), self.index.kept.names(1)];
         if self.other.earlier() || self.retire.contains(&Shelf::Retired) {
             written |= self.other.earlier();
             self.empty(|file| file.order());
@@ -5190,8 +5242,18 @@ impl Outbox {
     }
 
     /// docs/spec/storage/durability.md, Asked
-    pub(crate) fn log(&self) -> Arc<dyn lsm::File> {
-        Arc::clone(&self.files[self.current])
+    pub(crate) fn log(&self) -> (Arc<dyn lsm::File>, u64) {
+        (Arc::clone(&self.files[self.current]), self.epoch)
+    }
+
+    /// docs/spec/storage/durability.md, Asked; docs/spec/storage/outbox.md, Synced
+    pub(crate) fn fence_kept(&mut self, epoch: u64) {
+        self.durability = self.durability.fenced(epoch);
+    }
+
+    /// docs/spec/storage/outbox.md, Synced
+    fn unkept(&self) -> bool {
+        self.index.live() > 0 && !self.durability.kept()
     }
 
     /// docs/spec/storage/maintenance.md, Ordered
@@ -5215,11 +5277,11 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Order
     pub(crate) fn owes(&self) -> bool {
-        self.written || self.other.earlier() || self.retire.contains(&Shelf::Retired)
+        self.durability.owes() || self.other.earlier() || self.retire.contains(&Shelf::Retired)
     }
 
     fn fenced(&mut self) {
-        self.durable = true;
+        self.durability = Durability::Synced;
         self.pinned = [self.index.kept.names(0), self.index.kept.names(1)];
     }
 

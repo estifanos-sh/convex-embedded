@@ -211,6 +211,7 @@ enum Handoff {
     Asked,
     Handed {
         number: u64,
+        epoch: u64,
         done: Arc<OnceLock<Result<(), lsm::Error>>>,
     },
 }
@@ -737,12 +738,14 @@ impl Driver {
         if !matches!(*fencing, Handoff::Asked) {
             return None;
         }
+        let (file, epoch) = self.outbox.lock().log();
         let fence = Fence {
-            file: self.outbox.lock().log(),
+            file,
             done: Arc::new(OnceLock::new()),
         };
         *fencing = Handoff::Handed {
             number: self.begun.fetch_add(1, Ordering::AcqRel) + 1,
+            epoch,
             done: Arc::clone(&fence.done),
         };
         Some(fence)
@@ -756,16 +759,22 @@ impl Driver {
     /// docs/spec/storage/durability.md, Asked
     pub(crate) fn fence_take(&self) -> Result<(), StorageError> {
         let mut fencing = self.fencing.lock();
-        let Handoff::Handed { number, done } = &*fencing else {
+        let Handoff::Handed {
+            number,
+            epoch,
+            done,
+        } = &*fencing
+        else {
             return Ok(());
         };
         let Some(synced) = done.get() else {
             return Ok(());
         };
-        let (number, synced) = (*number, synced.clone());
+        let (number, epoch, synced) = (*number, *epoch, synced.clone());
         *fencing = Handoff::Idle;
         drop(fencing);
         synced.map_err(|error| self.failed(error))?;
+        self.outbox.lock().fence_kept(epoch);
         self.fences.fetch_max(number, Ordering::AcqRel);
         Ok(())
     }
