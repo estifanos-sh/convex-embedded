@@ -3671,6 +3671,82 @@ fn rotation(seed: Digest, k: usize) -> Result<Rotation, String> {
 }
 
 /// The device removal row's gate and counted lines, and whether it holds.
+/// A device that revoked another device of its account, the session carrying that append ended
+/// before the deployment answered it, then run against a deployment whose log the append never
+/// reached (docs/spec/sync/keys.yaml, Ordered, Succeeded): the distinct runs of entries it signed
+/// on the log's tip, and whether the log ends holding the first.
+fn lapsed_proposal(seed: Digest) -> Result<(u64, bool), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::with(&mut entropy, "owner", 2).map_err(fail)?;
+    let [_, (_, d)] = owner.others.as_slice() else {
+        return Err("an account of three devices".to_owned());
+    };
+    let own = owner.root().map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let entries = held
+        .logs
+        .iter()
+        .find(|(root, _)| *root == own)
+        .map(|(_, entries)| entries.clone())
+        .ok_or("the account's log")?;
+    let tip = decoded(&entries.last().ok_or("an empty account log")?.bytes)?
+        .digest()
+        .map_err(fail)?;
+    let mut log = Deployment::new(own, entries);
+    let mut a = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    a.revoke(&d.key())?;
+    let mut signed: Vec<Vec<Value>> = Vec::new();
+    let mut first = None;
+    for round in 0..8 {
+        let mut answers = Vec::new();
+        for append in a.appends() {
+            if let Some(Value::Array(run)) = append.args.get("entries")
+                && let Some(Value::Bytes(bytes)) = run.first()
+                && decoded(bytes)?.body.prev == tip
+            {
+                if !signed.contains(run) {
+                    signed.push(run.clone());
+                }
+                first.get_or_insert_with(|| run.clone());
+            }
+            answers.push(if round == 0 {
+                remote::KeyringAnswer::Unanswered { id: append.id }
+            } else {
+                remote::KeyringAnswer::Appended {
+                    id: append.id,
+                    result: log
+                        .append(&append.args)
+                        .map_err(remote::KeyringRefusal::plain),
+                }
+            });
+        }
+        for (key, _) in a.reads() {
+            if key == format!("entries:{}", Hex::encode(&own)) {
+                let mut answer = value::Object::with_capacity(2);
+                answer.insert("length", number(log.entries.len()));
+                answer.insert(
+                    "entries",
+                    Value::Array(
+                        log.entries
+                            .iter()
+                            .enumerate()
+                            .map(|(at, held)| entry_answer(at, held))
+                            .collect(),
+                    ),
+                );
+                answers.push(answered(key, Value::Object(answer)));
+            }
+        }
+        a.answer(answers);
+    }
+    let first = first.ok_or("a revocation that appended nothing on the log's tip")?;
+    let landed = first
+        .iter()
+        .all(|bytes| matches!(bytes, Value::Bytes(bytes) if log.entries.iter().any(|held| held.bytes == *bytes)));
+    Ok((u64::try_from(signed.len()).unwrap_or(u64::MAX), landed))
+}
+
 fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
     let (n, m) = (3, 30);
     let small = rotation([14; 32], n)?;
@@ -3684,6 +3760,19 @@ fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
             && counted.removed == 0
     };
     let held = holds(&small, n) && holds(&large, m);
+    let (runs, landed) = lapsed_proposal([22; 32])?;
+    lines.push(super::gate(
+        "sealer: a revocation whose session ended before its append was answered",
+        "runs",
+        "signed",
+        (1, 1),
+        (runs, runs),
+        "= 1 on the log's tip, sent again as it was and filed",
+        runs == 1 && landed,
+    ));
+    lines.push(format!(
+        "sealer: a revocation its session ended on, the log unmoved: runs signed on the tip {runs}; the first filed {landed}"
+    ));
     lines.push(super::gate(
         "sealer: a device removed from an account reading k audiences",
         "re-keyed",

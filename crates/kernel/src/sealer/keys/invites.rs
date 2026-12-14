@@ -543,9 +543,11 @@ impl Keys {
         extra(&mut call);
         let appended = self.sent(call);
         self.proposals.insert(appended, root);
+        let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: appended,
+                id: Some(appended),
+                calls,
                 prev,
                 tip,
                 length,

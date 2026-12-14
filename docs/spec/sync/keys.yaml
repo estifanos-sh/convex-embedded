@@ -1325,7 +1325,9 @@ Ordered:
     deployment orders or refuses the root, and an open finds the root as a session's end leaves it,
     so a value sealed under a root this device minted opens across a restart; any other
     append a session ended unanswered is answered as one the log may hold: an entry's log is read
-    before the device signs on it again, and a sender record or a join filing is sent again with
+    before the device signs on it again, its entries ordered if the log holds them, sent again as
+    they were while the log's tip is the one they were signed on, and owed again only once the tip
+    moved past it without them, and a sender record or a join filing is sent again with
     the deployment's next answer, a staging page staged again. A root
     the deployment refuses, minted or hosted, is not signed again until a `find` answer names a
     root of its name or the store opens again, an unrooted answer keeping the refusal, and a seal

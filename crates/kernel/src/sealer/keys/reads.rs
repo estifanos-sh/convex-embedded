@@ -621,7 +621,10 @@ impl Keys {
                 }
                 moved
             }
-            "entries" => fixed::<32>(rest).is_some_and(|root| self.entries_answered(root, value)),
+            "entries" => fixed::<32>(rest).is_some_and(|root| {
+                let moved = self.entries_answered(root, value);
+                self.reproposed(root, value) || moved
+            }),
             "escrow" => self.escrowed(rest, value),
             "recipients" => {
                 let mut parts = rest.split(':');

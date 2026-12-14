@@ -323,9 +323,11 @@ impl Keys {
         let appended = self.append(Some(&root), bytes, wraps, Vec::new());
         self.proposals.insert(appended, root);
         self.counted.reappended += count;
+        let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: appended,
+                id: Some(appended),
+                calls,
                 prev,
                 tip,
                 length,

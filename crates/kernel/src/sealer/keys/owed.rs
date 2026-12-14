@@ -261,7 +261,11 @@ impl Keys {
         let (Some(root), Some(proposed)) = (audience.ring.root(), &audience.ring.proposed) else {
             return;
         };
-        let Some(append) = self.appends.iter().find(|append| append.id == proposed.id) else {
+        let Some(append) = self
+            .appends
+            .iter()
+            .find(|append| Some(append.id) == proposed.id)
+        else {
             return;
         };
         let staged = self
@@ -534,15 +538,18 @@ impl Keys {
             .iter()
             .filter_map(|each| self.lift(&owing(each)))
             .collect();
+        let first = self.appended + 1;
         // docs/spec/sync/keys.yaml, Paged
         for page in staged {
             self.sent(page);
         }
         let id = self.sent(args);
         self.proposals.insert(id, root);
+        let calls = self.calls_since(first);
         if let Some(audience) = self.audience(&root) {
             audience.ring.proposed = Some(Proposed {
-                id,
+                id: Some(id),
+                calls,
                 prev,
                 tip,
                 length,

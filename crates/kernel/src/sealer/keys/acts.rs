@@ -822,9 +822,11 @@ impl Keys {
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let appended = self.append(Some(root), bytes, wraps, Vec::new());
         self.proposals.insert(appended, *root);
+        let calls = self.calls_since(appended);
         if let Some(ring) = self.rings.get_mut(root) {
             ring.proposed = Some(Proposed {
-                id: appended,
+                id: Some(appended),
+                calls,
                 prev,
                 tip,
                 length,

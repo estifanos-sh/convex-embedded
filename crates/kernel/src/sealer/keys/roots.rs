@@ -600,9 +600,11 @@ impl Keys {
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let appended = self.append(Some(&root), bytes, Vec::new(), Vec::new());
         self.proposals.insert(appended, root);
+        let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: appended,
+                id: Some(appended),
+                calls,
                 prev,
                 tip,
                 length,

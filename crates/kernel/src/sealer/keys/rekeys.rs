@@ -96,9 +96,11 @@ impl Keys {
         if let Some(each) = &owed {
             self.lift(&owing(each));
         }
+        let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: appended,
+                id: Some(appended),
+                calls,
                 prev,
                 tip,
                 length,
@@ -273,9 +275,11 @@ impl Keys {
         let appended = self.append(Some(&root), bytes, Vec::new(), Vec::new());
         self.proposals.insert(appended, root);
         self.lift(&owing(&owed));
+        let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: appended,
+                id: Some(appended),
+                calls,
                 prev,
                 tip,
                 length,
@@ -547,6 +551,7 @@ impl Keys {
             append.args.insert("escrows", Value::Array(escrows));
         }
         self.proposals.insert(appended, root);
+        let first = pages.iter().map(|(page, _)| *page).fold(appended, u64::min);
         for (page, members) in pages {
             self.pages.insert(page, root);
             staging.pages.insert(page, members);
@@ -554,9 +559,11 @@ impl Keys {
         for each in &owed {
             self.lift(&owing(each));
         }
+        let calls = self.calls_since(first);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: appended,
+                id: Some(appended),
+                calls,
                 prev,
                 tip,
                 length,
@@ -817,9 +824,11 @@ impl Keys {
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let appended = self.append(Some(&root), bytes, wraps, Vec::new());
         self.proposals.insert(appended, root);
+        let calls = self.calls_since(appended);
         if let Some(ring) = self.rings.get_mut(&root) {
             ring.proposed = Some(Proposed {
-                id: appended,
+                id: Some(appended),
+                calls,
                 prev,
                 tip,
                 length,

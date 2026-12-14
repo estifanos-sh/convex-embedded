@@ -166,7 +166,10 @@ enum Condition {
 
 /// docs/spec/sync/sealer.yaml, Holdings
 struct Proposed {
-    id: u64,
+    /// docs/spec/sync/keys.yaml, Ordered
+    id: Option<u64>,
+    /// docs/spec/sync/keys.yaml, Ordered, Paged
+    calls: Vec<Object>,
     prev: Digest,
     tip: Digest,
     /// docs/spec/sync/sealer.yaml, Holdings

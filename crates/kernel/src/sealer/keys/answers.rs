@@ -2,9 +2,9 @@
 
 use super::{
     Audience, Digest, Entropy, Found, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient, KeyringWrap,
-    Keys, Name, Ordered, PAGE, Proposed, Rooted, Signed, StorageError, Successor, Value, Wrapped,
-    Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed,
-    refused, sender_of, unordered, unrootable, walk,
+    Keys, Name, Ordered, PAGE, Proposed, Ring, Rooted, Signed, StorageError, Successor, Value,
+    Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number,
+    placed, refused, sender_of, unordered, unrootable, walk,
 };
 
 impl Keys {
@@ -25,7 +25,7 @@ impl Keys {
         if self.unfiled(id) {
             return true;
         }
-        self.proposal_answered(id, None)
+        self.proposal_lapsed(id)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Succeeded
@@ -156,6 +156,18 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
+    fn proposing(&mut self, root: &Digest) -> Option<&mut Ring> {
+        match self.roots.get(root) {
+            Some(name) => self
+                .audiences
+                .get_mut(name)
+                .and_then(|audience| audience.chained(root))
+                .map(|audience| &mut audience.ring),
+            None => self.rings.get_mut(root),
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
     fn proposal_answered(&mut self, id: u64, answered: Option<(Digest, u64)>) -> bool {
         let Some(root) = self.proposals.remove(&id) else {
             return false;
@@ -163,21 +175,73 @@ impl Keys {
         if self.roots.contains_key(&root) {
             self.answered_proposal(root);
         }
-        let ring = match self.roots.get(&root) {
-            Some(name) => match self
-                .audiences
-                .get_mut(name)
-                .and_then(|audience| audience.chained(&root))
-            {
-                Some(audience) => &mut audience.ring,
-                None => return false,
-            },
-            None => match self.rings.get_mut(&root) {
-                Some(ring) => ring,
-                None => return false,
-            },
+        let Some(proposed) = self
+            .proposing(&root)
+            .and_then(|ring| ring.proposed.take_if(|proposed| proposed.id == Some(id)))
+        else {
+            return false;
         };
-        let Some(proposed) = ring.proposed.take_if(|proposed| proposed.id == id) else {
+        self.decided(root, proposed, answered)
+    }
+
+    /// docs/spec/sync/remote.yaml, Ended; docs/spec/sync/keys.yaml, Ordered
+    fn proposal_lapsed(&mut self, id: u64) -> bool {
+        let Some(root) = self.proposals.remove(&id) else {
+            return false;
+        };
+        let Some(proposed) = self
+            .proposing(&root)
+            .and_then(|ring| ring.proposed.as_mut())
+            .filter(|proposed| proposed.id == Some(id))
+        else {
+            return false;
+        };
+        proposed.id = None;
+        true
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered, Succeeded
+    pub(super) fn reproposed(&mut self, root: Digest, value: &Value) -> bool {
+        let read = number(value.get("length"));
+        let Some(ring) = self.proposing(&root) else {
+            return false;
+        };
+        let (length, tip) = (ring.length(), ring.tip());
+        let Some(mut proposed) = ring
+            .proposed
+            .take_if(|proposed| proposed.id.is_none() && read == Some(length))
+        else {
+            return false;
+        };
+        if tip != Some(proposed.prev) {
+            if self.roots.contains_key(&root) {
+                self.answered_proposal(root);
+            }
+            return self.decided(root, proposed, tip.map(|tip| (tip, length)));
+        }
+        if let Some(staging) = proposed.staging.take() {
+            proposed.rekeyed = proposed.rekeyed.take().or_else(|| staging.opened());
+        }
+        for call in proposed.calls.clone() {
+            proposed.id = Some(self.sent(call));
+        }
+        if let Some(id) = proposed.id {
+            self.proposals.insert(id, root);
+        }
+        if let Some(ring) = self.proposing(&root) {
+            ring.proposed = Some(proposed);
+        }
+        true
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn decided(
+        &mut self,
+        root: Digest,
+        proposed: Proposed,
+        answered: Option<(Digest, u64)>,
+    ) -> bool {
+        let Some(ring) = self.proposing(&root) else {
             return false;
         };
         let Proposed {
