@@ -3650,7 +3650,7 @@ impl Outbox {
         }
         if self.end == 0 {
             self.start()?;
-        } else {
+        } else if self.naming.is_none() {
             self.tidy()?;
         }
         if empty && self.naming.is_none() {

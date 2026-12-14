@@ -407,7 +407,8 @@ was written and the bytes laid are those a whole compaction lays; a share is the
 no append pays for the others' dead bytes, and the file grows by at most the live bytes again
 while one runs. A change of the kept index while one runs (a keep, a restore's shelving, a move of
 a left partition) drops what it laid, which no header names, and the next due append begins it
-again. A close drops one under way, which no header names either; the open's replay, which has
+again. An append that lays a kept index takes no share, so the index lies in the current
+file before any region that names the current file's frames ends. A close drops one under way, which no header names either; the open's replay, which has
 read every frame and retired the batches below the store's floor, runs a due compaction whole,
 since its cost lies within the bytes the open read, so a device reopened more often than a
 compaction's shares take still compacts, and the appends after it pay none. Without the rows (Index) a
