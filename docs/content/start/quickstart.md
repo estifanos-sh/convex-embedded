@@ -272,6 +272,7 @@ import { Status } from "../../../lib/stance";
 import { options } from "./exporter";
 import { Router } from "./route";
 import { Titles } from "./titles";
+import { Viewport } from "./viewport";
 
 export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL, options);
 

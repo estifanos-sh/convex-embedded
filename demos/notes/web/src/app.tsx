@@ -18,7 +18,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 
 import { router, titles, failures } from "./lib/client";
 import type { Route } from "./lib/route";
-import { Viewport } from "./lib/viewport";
+import { useIsMobile } from "./hooks/use-mobile";
 import { NewSpace } from "./new-space";
 import { Join, ScanJoin } from "./join";
 import { Home, PageView, SpaceView, TopBar } from "./page";
@@ -33,18 +33,18 @@ import { said } from "../../lib/failure";
 import { Loading, Region } from "./ui";
 
 /** The signed-out screen, or the workspace once a passkey signed someone in. */
-export function App(props: { viewport: Viewport }): ReactElement {
+export function App(): ReactElement {
   const { isLoading, isAuthenticated } = useConvexAuth();
   if (isLoading) return <Loading />;
   if (!isAuthenticated) return <SignIn />;
-  return <Named viewport={props.viewport} />;
+  return <Named />;
 }
 
 /** The workspace of the signed-in person, once their name is on this device (`people.me`). */
-function Named(props: { viewport: Viewport }): ReactElement {
+function Named(): ReactElement {
   const me = useQuery(api.people.me, {});
   if (me === undefined || me === null) return <Loading />;
-  return <Workspace key={me.user} me={me} viewport={props.viewport} />;
+  return <Workspace key={me.user} me={me} />;
 }
 
 /** The one modal over the workspace. */
@@ -65,11 +65,11 @@ const screens = {
   join: "Invitation",
 } satisfies Record<Exclude<Route["kind"], "page" | "space">, string>;
 
-function Workspace(props: { me: Doc<"people">; viewport: Viewport }): ReactElement {
+function Workspace(props: { me: Doc<"people"> }): ReactElement {
   return (
     <TooltipProvider>
       <SidebarProvider className="h-svh">
-        <Frame me={props.me} viewport={props.viewport} />
+        <Frame me={props.me} />
       </SidebarProvider>
       <Toaster position="bottom-right" />
     </TooltipProvider>
@@ -77,9 +77,9 @@ function Workspace(props: { me: Doc<"people">; viewport: Viewport }): ReactEleme
 }
 
 /** The sidebar, the screen the route names beside it, and the one modal over them. */
-function Frame(props: { me: Doc<"people">; viewport: Viewport }): ReactElement {
-  const { me, viewport } = props;
-  const compact = useSyncExternalStore(viewport.subscribe, () => viewport.compact);
+function Frame(props: { me: Doc<"people"> }): ReactElement {
+  const { me } = props;
+  const compact = useIsMobile();
   const route = useSyncExternalStore(router.subscribe, () => router.route);
   const sidebar = useSidebar();
   const [overlay, setOverlay] = useState<Overlay>(none);

@@ -8,6 +8,7 @@ import { Status } from "../../../lib/stance";
 import { options } from "./exporter";
 import { Router } from "./route";
 import { Titles } from "./titles";
+import { Viewport } from "./viewport";
 
 export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL, options);
 
@@ -16,6 +17,8 @@ export const failures = new Failures(EmbeddedError);
 export const titles = new Titles(client);
 
 export const router = new Router();
+
+export const viewport = new Viewport();
 
 export const peers = new Peers(client);
 void peers.open();

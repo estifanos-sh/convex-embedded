@@ -10,7 +10,6 @@ import { App } from "./app";
 import { CliSignIn } from "./cli";
 import { decodeCli } from "./lib/cli";
 import { client } from "./lib/client";
-import { Viewport } from "./lib/viewport";
 import { DemoErrorBoundary } from "./startup-error";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -32,7 +31,7 @@ createRoot(app).render(
         }}
         ambientSignIns={[]}
       >
-        <App viewport={new Viewport()} />
+        <App />
       </ConvexAuthProvider>
     )}
   </DemoErrorBoundary>,
