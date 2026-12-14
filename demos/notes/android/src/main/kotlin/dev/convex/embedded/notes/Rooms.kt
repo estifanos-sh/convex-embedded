@@ -140,7 +140,9 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
 
     var subscreen by remember { mutableStateOf<ShareSubscreen>(ShareSubscreen.Members()) }
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
-    val unverified = remember(keysState) { keysState.valueOrNull?.unverified?.toSet() ?: emptySet() }
+    val unverified = remember(keysState) {
+        keysState.valueOrNull?.unverified?.associate { it.user to it.kind } ?: emptyMap()
+    }
     val itemColors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
 
     Dialog(
@@ -196,7 +198,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                         )
                                     }
                                     val you = member.user == workspace.user
-                                    val notVerified = isPrivate && !you && member.user in unverified
+                                    val notVerified = if (isPrivate && !you) unverified[member.user] else null
                                     ListItem(
                                         content = {
                                             Text(
@@ -207,8 +209,12 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                         },
                                         supportingContent = {
                                             Text(
-                                                if (notVerified) "Not verified · check codes" else member.role.label,
-                                                color = if (notVerified) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                when (notVerified) {
+                                                    UnverifiedKind.Unpinned -> "Not verified yet · check codes"
+                                                    UnverifiedKind.Changed -> "Key changed · check codes again"
+                                                    null -> member.role.label
+                                                },
+                                                color = if (notVerified != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         },
                                         leadingContent = { PersonMark(member.user, member.name, 38.dp) },

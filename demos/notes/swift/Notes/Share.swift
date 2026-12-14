@@ -93,7 +93,7 @@ struct ShareSheet: View {
         MemberLine(
           workspace: workspace, space: space, member: member,
           me: member.user == workspace.user, alone: owners < 2,
-          verified: !(workspace.keys.value?.unverified.contains(member.user) ?? false)
+          unverified: workspace.keys.value?.unverified.first(where: { $0.user == member.user })?.kind
         ) { shown = .verify }
       }
     } else if let failure = members?.failed {
@@ -227,7 +227,8 @@ private struct MemberLine: View {
   let me: Bool
   /// Whether this space has no owner but this account's, so its own role neither changes nor leaves.
   let alone: Bool
-  let verified: Bool
+  /// Why this device has not verified the member, nil once it has.
+  let unverified: KeysState.Unverified.Kind?
   let verify: () -> Void
 
   var body: some View {
@@ -236,11 +237,16 @@ private struct MemberLine: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(me ? "You" : member.name).foregroundStyle(Theme.contentPrimary)
         if space.kind == .private, !me {
-          if verified {
+          switch unverified {
+          case nil:
             Text("Verified").font(.subheadline).foregroundStyle(Theme.contentSecondary)
-          } else {
+          case .unpinned:
             Button("Verify in person", action: verify)
               .font(.subheadline.weight(.medium)).foregroundStyle(Theme.contentPrimary)
+              .buttonStyle(.borderless)
+          case .changed:
+            Button("Key changed · verify again", action: verify)
+              .font(.subheadline.weight(.medium)).foregroundStyle(Theme.contentError)
               .buttonStyle(.borderless)
           }
         }

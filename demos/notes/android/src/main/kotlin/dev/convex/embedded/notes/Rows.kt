@@ -238,11 +238,27 @@ data class KeysState(
     val link: String? = null,
     val recovery: String? = null,
     val fingerprint: String,
-    val unverified: List<UserId> = emptyList(),
+    val unverified: List<Unverified> = emptyList(),
     val request: String? = null,
 ) {
     val locked: Boolean
         get() = kind == LockKind.Locked
+}
+
+/**
+ * A member this device has not verified: [UnverifiedKind.Unpinned], a key it has not pinned yet;
+ * [UnverifiedKind.Changed], a space holding an older key of theirs than the one it now reads.
+ */
+@Serializable
+data class Unverified(val user: UserId, val kind: UnverifiedKind)
+
+@Serializable
+enum class UnverifiedKind {
+    @SerialName("unpinned")
+    Unpinned,
+
+    @SerialName("changed")
+    Changed,
 }
 
 @Serializable

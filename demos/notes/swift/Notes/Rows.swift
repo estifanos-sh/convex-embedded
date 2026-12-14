@@ -235,13 +235,22 @@ struct Revision: Decodable, Equatable, Identifiable, Hashable {
 struct KeysState: Decodable, Equatable {
   enum Kind: String, Decodable { case locked, unlocked }
 
+  struct Unverified: Decodable, Equatable {
+    enum Kind: String, Decodable { case unpinned, changed }
+
+    let user: String
+    let kind: Kind
+  }
+
   let kind: Kind
   let link: String?
   /// The recovery code the device's slot holds for its account: shown until confirmed while
   /// unlocked, and on a locked device whose slot holds one, which unlocks it.
   let recovery: String?
   let fingerprint: String
-  let unverified: [String]
+  /// The members this device has not verified: `unpinned`, a key it has not pinned yet; `changed`,
+  /// a space holding an older key of theirs than the one it now reads.
+  let unverified: [Unverified]
   /// The text a locked device shows for one of its account's devices to scan, null when unlocked;
   /// absent from a core that does not answer it yet.
   let request: String?
