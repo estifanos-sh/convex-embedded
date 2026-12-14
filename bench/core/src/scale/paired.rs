@@ -1621,6 +1621,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     rooted(&mut world, judged)?;
     keyless(&mut world, judged)?;
     stamped(&mut world, judged)?;
+    spread(&mut world, judged)?;
     forged(&mut world, judged)?;
     reached(&mut world, judged)?;
     founded(&mut world, dir, judged)?;
@@ -3323,6 +3324,70 @@ fn stamped(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             "alice stamped a made pay into a sealed vault: {}; into an open one: {}; rejected {rejected:?}; the deployment's sealed vault holds {in_sealed:?}, its open one {in_open:?}",
             keyed.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
             keyless.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `spread`: Alice passes a pay as a sealed argument naming no audience argument, writes it to a
+/// secret of an open vault and a `ctx.open` over it to a secret of a sealed one. Its commit leaves
+/// it plain, the open vault's, so the deployment computes that call over a plain input and could
+/// not store its result sealed: her device refuses the call `EMBEDDED_INVALID_ARGUMENT`, writing
+/// nothing (docs/spec/fields/sealed.yaml, Call, Opened).
+fn spread(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let (_, sealed) = vaulted(world, &format!("{RUN}-second"))?;
+    let (_, open) = vaulted(world, &format!("{RUN}-keyless"))?;
+    let first = |secrets: &[(f64, Value, serde_json::Value)]| {
+        secrets
+            .iter()
+            .find(|(n, _, _)| (*n - 1.0).abs() < 0.5)
+            .map(|(_, id, pay)| (id.clone(), pay.clone()))
+    };
+    let (Some((secret, was)), Some((other, plain))) = (first(&sealed), first(&open)) else {
+        judged.check(
+            "spread",
+            false,
+            "no secret 1 in the sealed and the open vault".to_owned(),
+        );
+        return Ok(());
+    };
+    world.socket.heard = Some(Vec::new());
+    let spread = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:spread",
+        &object(&[
+            ("secret", secret),
+            ("open", other),
+            (
+                "pay",
+                object(&[
+                    ("owner", Value::String("alice".into())),
+                    ("salary", Value::Float64(4.0)),
+                ]),
+            ),
+        ]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let (_, sealed) = vaulted(world, &format!("{RUN}-second"))?;
+    let (_, open) = vaulted(world, &format!("{RUN}-keyless"))?;
+    let kept = first(&sealed).is_some_and(|(_, now)| now == was)
+        && first(&open).is_some_and(|(_, now)| now == plain);
+    judged.check(
+        "spread",
+        spread
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.contains("EMBEDDED_INVALID_ARGUMENT"))
+            && settled.is_ok()
+            && rejected.is_empty()
+            && kept,
+        format!(
+            "alice spread an unaudienced sealed pay over an open and a sealed vault: {}; rejected {rejected:?}; both secrets as they were: {kept}",
+            spread.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
     Ok(())

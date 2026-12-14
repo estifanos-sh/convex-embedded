@@ -380,6 +380,21 @@ export const stamp = replicated.mutation({
   },
 });
 
+/**
+ * `pay`, a sealed argument naming no audience argument, written to `open`'s row and, raised, to
+ * `secret`'s: sealed to the audience of the row its run wrote it to (docs/spec/fields/sealed.yaml,
+ * Call, Opened).
+ */
+export const spread = replicated.mutation({
+  args: { secret: v.id("secrets"), open: v.id("secrets"), pay },
+  handler: async (ctx, { secret, open, pay: given }) => {
+    await ctx.db.patch("secrets", open, { pay: given });
+    const raised = await ctx.open([given], ([held]) => ({ ...held, salary: held.salary + 1 }));
+    await ctx.db.patch("secrets", secret, { pay: raised });
+    return null;
+  },
+});
+
 /** The control of `write`: the same pay, plain. */
 export const ledger = replicated.mutation({
   args: {

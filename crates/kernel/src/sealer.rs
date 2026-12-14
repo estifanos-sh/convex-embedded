@@ -16,7 +16,7 @@ use storage::{
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
 pub(crate) use files::{Plain, Unread};
-pub(crate) use kept::{Kept, Marked, Place, marked};
+pub(crate) use kept::{Inputs, Kept, Marked, Place, marked};
 #[cfg(feature = "counters")]
 pub use keys::Bench;
 pub use keys::Share;

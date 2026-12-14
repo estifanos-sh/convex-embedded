@@ -352,7 +352,10 @@ Opened:
     itself, which it sees as `Sealed<T>` on the device alone. A call with no inputs is such a call,
     so a handler sealing a value it makes hands `ctx.open` a sealed value of the audience it writes
     in. An argument whose audience argument names no row the device holds rooted, or that names
-    none, is sealed until its commit, so a call over it is a call over a sealed input; an argument
+    none, is sealed until its commit, so a call over it is a call over a sealed input; where its
+    commit leaves it plain, a keyless audience's, a call whose sealed inputs are only such
+    arguments is plain on the deployment, so its result is written as the plain value it is, and
+    refused at the commit where it lands in a keyed audience's field (Image); an argument
     whose audience row's keys the device has not answered waits as Unkeyed states.
     Plaintext of a sealed input exists only inside `compute`. Each call keeps the digests of the
     envelopes it was handed, every bytes input in order. An input whose key the device does not hold waits or refuses

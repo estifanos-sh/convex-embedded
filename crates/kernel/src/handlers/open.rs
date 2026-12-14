@@ -4,7 +4,7 @@ use value::{Domain, Value};
 
 use super::session::{Document, Fault, Session, fault, page_fault};
 use super::state::Buffer;
-use crate::sealer::marked;
+use crate::sealer::{Inputs, marked};
 
 impl Session<'_, '_> {
     /// docs/spec/fields/sealed.yaml, Opened
@@ -35,6 +35,7 @@ impl Session<'_, '_> {
             .and_then(Value::as_array)
             .ok_or_else(|| fault("EMBEDDED_INVALID_ARGUMENT", "ctx.open takes an array"))?;
         let mut reads = Vec::new();
+        let (mut argued, mut enveloped) = (Vec::new(), false);
         let mut opened = Vec::with_capacity(inputs.len());
         let mut sealed = false;
         for input in inputs {
@@ -44,10 +45,12 @@ impl Session<'_, '_> {
             };
             // docs/spec/fields/sealed.yaml, Call, Opened
             if let Some(n) = marked(envelope)
-                && let Some((plain, read)) = self.state.kept.plain(n)
+                && let Some((plain, read)) = self.state.kept.computed(n)
             {
                 let plain = plain.clone();
-                reads.extend_from_slice(read);
+                reads.extend_from_slice(&read.reads);
+                argued.extend_from_slice(&read.argued);
+                enveloped |= read.enveloped;
                 let keyless = match self.state.kept.argument(n) {
                     Some(argument) => self.env.sealer.keyless_argument(self.env.store, argument),
                     None => Ok(false),
@@ -63,6 +66,7 @@ impl Session<'_, '_> {
                 continue;
             }
             sealed = true;
+            enveloped = true;
             let digest = Domain::VALUE.hash(envelope);
             if !self.state.kept.unread(&digest) {
                 reads.push(digest);
@@ -84,7 +88,11 @@ impl Session<'_, '_> {
             }
         }
         if sealed {
-            self.state.kept.read(reads);
+            self.state.kept.read(Inputs {
+                reads,
+                argued,
+                enveloped,
+            });
         } else {
             self.state.kept.bare();
         }

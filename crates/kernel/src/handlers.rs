@@ -1587,9 +1587,26 @@ impl Handlers {
                 });
                 continue;
             }
-            let Some((plain, reads)) = kept.plain(n) else {
+            let Some((plain, inputs)) = kept.computed(n) else {
                 continue;
             };
+            let reads = inputs.reads.as_slice();
+            // docs/spec/fields/sealed.yaml, Opened, Call
+            if !inputs.enveloped
+                && !inputs.argued.is_empty()
+                && inputs.argued.iter().all(|at| {
+                    argued
+                        .get(at)
+                        .is_some_and(|(value, _)| !matches!(value, Value::Bytes(_)))
+                })
+            {
+                cx.sealer
+                    .plain_written(cx.store, cx.sealing, (table, field), &after)?;
+                cx.sealer
+                    .seal_written(cx.store, cx.sealing, (table, field), &after, plain)?;
+                patch(cx, (table, id, true), field, plain.clone())?;
+                continue;
+            }
             let sealed =
                 cx.sealer
                     .seal_written(cx.store, cx.sealing, (table, field), &after, plain)?;

@@ -38,13 +38,21 @@ pub(crate) struct Argument {
     pub(crate) placed: (String, String),
 }
 
+/// docs/spec/fields/sealed.yaml, Opened, Call
+pub(crate) struct Inputs {
+    pub(crate) reads: Vec<Digest>,
+    /// docs/spec/fields/sealed.yaml, Call
+    pub(crate) argued: Vec<u32>,
+    pub(crate) enveloped: bool,
+}
+
 /// docs/spec/fields/sealed.yaml, Opened
 #[derive(Default)]
 enum Phase {
     #[default]
     Idle,
     /// docs/spec/fields/sealed.yaml, Opened
-    Open(Vec<Digest>),
+    Open(Inputs),
     /// docs/spec/fields/sealed.yaml, Opened
     Plain,
 }
@@ -55,7 +63,7 @@ pub(crate) type Marked = Vec<(Argument, Value)>;
 /// docs/spec/fields/sealed.yaml, Opened, Image
 #[derive(Default)]
 pub(crate) struct Kept {
-    opened: Vec<(Value, Vec<Digest>)>,
+    opened: Vec<(Value, Inputs)>,
     /// docs/spec/fields/sealed.yaml, Call
     arguments: Vec<(u32, Argument)>,
     /// docs/spec/fields/sealed.yaml, Call
@@ -87,7 +95,14 @@ impl Kept {
         self.args = Some(args.clone());
         for (argument, plain) in marked {
             let n = u32::try_from(self.opened.len()).unwrap_or(u32::MAX);
-            self.opened.push((plain, Vec::new()));
+            self.opened.push((
+                plain,
+                Inputs {
+                    reads: Vec::new(),
+                    argued: vec![n],
+                    enveloped: false,
+                },
+            ));
             self.arguments.push((n, argument));
         }
     }
@@ -124,14 +139,20 @@ impl Kept {
 
     /// docs/spec/fields/sealed.yaml, Opened
     pub(crate) fn plain(&self, n: u32) -> Option<(&Value, &[Digest])> {
+        self.computed(n)
+            .map(|(value, inputs)| (value, inputs.reads.as_slice()))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Opened, Call
+    pub(crate) fn computed(&self, n: u32) -> Option<(&Value, &Inputs)> {
         self.opened
             .get(usize::try_from(n).ok()?)
-            .map(|(value, reads)| (value, reads.as_slice()))
+            .map(|(value, inputs)| (value, inputs))
     }
 
     /// docs/spec/fields/sealed.yaml, Opened
-    pub(crate) fn read(&mut self, reads: Vec<Digest>) {
-        self.phase = Phase::Open(reads);
+    pub(crate) fn read(&mut self, inputs: Inputs) {
+        self.phase = Phase::Open(inputs);
     }
 
     /// docs/spec/fields/sealed.yaml, Opened
@@ -144,9 +165,9 @@ impl Kept {
         match std::mem::take(&mut self.phase) {
             Phase::Idle => None,
             Phase::Plain => Some(value),
-            Phase::Open(reads) => {
+            Phase::Open(inputs) => {
                 let n = u32::try_from(self.opened.len()).ok()?;
-                self.opened.push((value, reads));
+                self.opened.push((value, inputs));
                 Some(Value::Bytes(mark(n)))
             }
         }

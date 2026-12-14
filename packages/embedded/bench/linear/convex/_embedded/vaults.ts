@@ -55,6 +55,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       rewrite: "mutation",
       share: "mutation",
       sprawl: "mutation",
+      spread: "mutation",
       sprout: "mutation",
       stamp: "mutation",
       sweep: "internal mutation",
