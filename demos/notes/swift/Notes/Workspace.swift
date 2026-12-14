@@ -53,8 +53,11 @@ final class Workspace {
   var path: [Route] = []
   var sheet: Sheet?
   var failure: Failure?
-  private(set) var models: [SpaceID: SpaceModel] = [:]
+  /// Each listed space's model, made the first time a read of the list names it.
+  @ObservationIgnored private var models: [SpaceID: SpaceModel] = [:]
   @ObservationIgnored private(set) weak var app: AppModel?
+  /// Follows the favorites into `pinned`.
+  @ObservationIgnored private var watches: [Task<Void, Never>] = []
   private var opened: [PageID: PageModel] = [:]
   /// An opened page whose write the deployment refused, while it needs you (`PageModel.refusal`).
   var refused: PageModel? { opened.values.first { $0.refusal != nil } }
@@ -69,16 +72,18 @@ final class Workspace {
     recent = Pages(client, "local/recent:list", numItems: 8)
     keys = Live(client, "_embedded/keys:state")
     devices = Live(client, "_embedded/keys:devices")
-    spaces.changed = { [weak self] in self?.listed() }
-    pins.changed = { [weak self] in
-      guard let self else { return }
-      let pinned = Set(self.pins.results.map(\.id))
-      if pinned != self.pinned { self.pinned = pinned }
-    }
+    let pins = self.pins
+    watches = [
+      observing({ _ = pins.results }) { [weak self] in
+        guard let self else { return }
+        let pinned = Set(self.pins.results.map(\.id))
+        if pinned != self.pinned { self.pinned = pinned }
+      },
+    ]
   }
 
-  /// The spaces in the order the list answered them.
-  var ordered: [SpaceModel] { (spaces.value ?? []).compactMap { models[$0.id] } }
+  /// The spaces in the order the list answered them, in the same turn it lands.
+  var ordered: [SpaceModel] { (spaces.value ?? []).map(model) }
 
   /// The favorites' ids, assigned only when they change: a title keystroke answers the favorites
   /// anew with the page's new title, which every tree row reading this would otherwise re-run on.
@@ -88,17 +93,16 @@ final class Workspace {
   /// The device's lock as the screens read it, nil while the keys load.
   var lock: KeysState.Kind? { keys.value?.kind }
 
-  private func listed() {
-    for entry in spaces.value ?? [] {
-      if let held = models[entry.id] {
-        held.listed(entry)
-      } else {
-        models[entry.id] = SpaceModel(entry, workspace: self)
-      }
-    }
+  private func model(_ entry: SpaceEntry) -> SpaceModel {
+    if let held = models[entry.id] { return held }
+    let made = SpaceModel(entry, workspace: self)
+    models[entry.id] = made
+    return made
   }
 
-  func space(_ id: SpaceID) -> SpaceModel? { models[id] }
+  func space(_ id: SpaceID) -> SpaceModel? {
+    models[id] ?? spaces.value?.first { $0.id == id }.map(model)
+  }
 
   /// The page `id` names, opened once and held for the rest of the session, so it opens again at
   /// once and offline.
@@ -112,7 +116,7 @@ final class Workspace {
   /// The page already held, or one opened in the space its row names.
   func page(_ id: PageID) -> PageModel? {
     if let held = opened[id] { return held }
-    for model in models.values where model.holds(id) { return page(id, in: model) }
+    for model in ordered where model.holds(id) { return page(id, in: model) }
     return nil
   }
 
@@ -281,6 +285,7 @@ final class Workspace {
   }
 
   func close() async {
+    for watch in watches { watch.cancel() }
     spaces.close()
     pins.close()
     recent.close()
@@ -296,7 +301,8 @@ final class Workspace {
 @MainActor @Observable
 final class SpaceModel: Identifiable {
   let id: SpaceID
-  private(set) var entry: SpaceEntry
+  /// The space's row as `spaces:list` answered it when the model was made, kept for once it leaves.
+  private let first: SpaceEntry
   let row: Live<SpaceRead>
   let pages: Live<[PageRow]>
   var collapsed: Set<PageID> = [] {
@@ -304,20 +310,27 @@ final class SpaceModel: Identifiable {
   }
   private(set) var tree = Tree(nodes: [], pages: [:], collapsed: [])
   @ObservationIgnored private weak var workspace: Workspace?
+  /// Follows the space's row and pages into its tree.
+  @ObservationIgnored private var watch: Task<Void, Never>?
 
   init(_ entry: SpaceEntry, workspace: Workspace) {
     id = entry.id
-    self.entry = entry
+    first = entry
     self.workspace = workspace
     row = Live(workspace.client, "spaces:get", ["id": entry.id])
     pages = Live(workspace.client, "pages:list", ["space": entry.id])
-    row.changed = { [weak self] in self?.build() }
-    pages.changed = { [weak self] in self?.build() }
+    let row = self.row
+    let pages = self.pages
+    let spaces = workspace.spaces
+    watch = observing({
+      _ = row.state
+      _ = pages.state
+      _ = spaces.state
+    }) { [weak self] in self?.build() }
   }
 
-  func listed(_ next: SpaceEntry) {
-    if next != entry { entry = next }
-  }
+  /// The space's row as `spaces:list` answers it now.
+  var entry: SpaceEntry { workspace?.spaces.value?.first { $0.id == id } ?? first }
 
   var kind: SpaceKind { entry.space.kind }
   /// This account's membership of the space.
@@ -360,6 +373,7 @@ final class SpaceModel: Identifiable {
   }
 
   func close() {
+    watch?.cancel()
     row.close()
     pages.close()
   }

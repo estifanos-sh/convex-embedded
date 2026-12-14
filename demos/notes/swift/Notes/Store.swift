@@ -185,21 +185,19 @@ private func handlerMessage(_ message: String) -> String {
 
 /// Returns once `condition` holds, rechecked each time an observed value it read changes.
 @MainActor
-func until(_ condition: @escaping @MainActor () -> Bool) async {
-  final class Once: @unchecked Sendable {
-    var resume: CheckedContinuation<Void, Never>?
-    func fire() {
-      resume?.resume()
-      resume = nil
-    }
-  }
-  while !condition() {
-    let once = Once()
-    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
-      once.resume = resume
-      let held = withObservationTracking(condition) { DispatchQueue.main.async { once.fire() } }
-      if held { once.fire() }
-    }
+func until(_ condition: @escaping @MainActor @Sendable () -> Bool) async {
+  for await held in Observations(condition) where held { return }
+}
+
+/// Runs `react` once now and again after each change to an observed value `read` reads, until the
+/// task it answers is cancelled: how an owner follows another's state.
+@MainActor
+func observing(
+  _ read: @escaping @MainActor @Sendable () -> Void,
+  _ react: @escaping @MainActor () -> Void
+) -> Task<Void, Never> {
+  Task { @MainActor in
+    for await _ in Observations(read) { react() }
   }
 }
 
@@ -216,7 +214,10 @@ final class Live<Value: Decodable & Equatable> {
   private(set) var state: State = .unloaded
   /// How many times `state` moved: an equal answer leaves it as it was.
   @ObservationIgnored private(set) var answers = 0
-  @ObservationIgnored var changed: (() -> Void)?
+  /// Its `Pages`, told as the answer lands: the pages' prefix is laid in the same turn, before the
+  /// transition a body reads on, where an observer would run a turn later
+  /// (docs/spec/runtime/swift.yaml, Handed).
+  @ObservationIgnored fileprivate var changed: (() -> Void)?
   @ObservationIgnored private var subscription: AnyCancellable?
   @ObservationIgnored private let name: String
   @ObservationIgnored private var watched: ContinuousClock.Instant? = .now
@@ -300,7 +301,8 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
 
   private(set) var results: [Item] = []
   private var state: State = .unanswered(first: true)
-  @ObservationIgnored var changed: (() -> Void)?
+  /// How many times the results or the status moved: a reader compares it with the last it read.
+  @ObservationIgnored private(set) var answers = 0
   @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
   @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
   @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []
@@ -408,7 +410,7 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
       rewrote = min(rewrote, kept)
     }
     if next != state { state = next }
-    changed?()
+    answers += 1
   }
 }
 

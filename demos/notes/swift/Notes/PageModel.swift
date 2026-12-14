@@ -100,6 +100,8 @@ final class PageModel {
   }
   @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private weak var workspace: Workspace?
+  /// Follows the page's read into its phase and title.
+  @ObservationIgnored private var watch: Task<Void, Never>?
 
   init(id: PageID, space: SpaceModel, workspace: Workspace) {
     self.id = id
@@ -121,7 +123,8 @@ final class PageModel {
     title.committed = { perf?.record(.keystroke, since: $0) }
     body.committed = { perf?.record(.keystroke, since: $0) }
     body.sent = { perf?.wrote($0, $1) }
-    read.changed = { [weak self] in
+    let read = self.read
+    watch = observing({ _ = read.state }) { [weak self] in
       guard let self else { return }
       let phase = Self.phase(of: self.read.state)
       if phase != self.phase { self.phase = phase }
@@ -219,6 +222,7 @@ final class PageModel {
   func close() async {
     await settle()
     hide()
+    watch?.cancel()
     read.close()
     newest.close()
     body.close()

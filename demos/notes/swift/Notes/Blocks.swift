@@ -170,9 +170,13 @@ final class Body {
   @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private let outline: Live<[OrderRow]>
   @ObservationIgnored private let blocks: Pages<BlockRow>
-  @ObservationIgnored private var files: [String: Live<String?>] = [:]
-  private enum Read { case idle, queued, paged }
-  @ObservationIgnored private var reading = Read.idle
+  @ObservationIgnored private var files: [String: (live: Live<String?>, watch: Task<Void, Never>)] = [:]
+  /// The outline's and the pages' answers the rows were last read at.
+  private struct Seen: Equatable {
+    let outline: Int
+    let blocks: Int
+  }
+  @ObservationIgnored private var readAt: Seen?
   @ObservationIgnored private var transitions: AnyCancellable?
   /// Inputs held back while typing reconcile with the read after their last write
   /// (docs/spec/mutations/settlement.yaml, Answered).
@@ -194,8 +198,6 @@ final class Body {
     self.sealed = sealed
     outline = Live(client, "pages:outline", ["id": page])
     blocks = Pages(client, "pages:blocks", ["id": page], numItems: 64)
-    outline.changed = { [weak self] in self?.moved(.queued) }
-    blocks.changed = { [weak self] in self?.moved(.paged) }
     transitions = client.watchTransitions().sink { [weak self] in
       MainActor.assumeIsolated { self?.transitioned() }
     }
@@ -211,6 +213,7 @@ final class Body {
   func close() {
     outline.close()
     blocks.close()
+    for held in files.values { held.watch.cancel() }
     files.removeAll()
   }
 
@@ -247,14 +250,14 @@ final class Body {
   /// Where the file attached under `token` is read from, once `files:resolve` has answered: a
   /// `file://` URL while its bytes are only on this device.
   func file(_ token: String) -> URL? {
-    if let held = files[token] { return held.value.flatMap { $0 }.flatMap(URL.init(string:)) }
+    if let held = files[token] { return held.live.value.flatMap { $0 }.flatMap(URL.init(string:)) }
     let live = Live<String?>(client, "files:resolve", ["token": token])
-    live.changed = { [weak self] in
+    let watch = observing({ _ = live.state }) { [weak self] in
       guard let self else { return }
       let path = "/" + token
       answered?(Set(rows.values.filter { $0.props["url"]?.string?.hasSuffix(path) == true }.map(\.id)))
     }
-    files[token] = live
+    files[token] = (live, watch)
     return nil
   }
 
@@ -383,18 +386,15 @@ final class Body {
     return send
   }
 
-  private func moved(_ request: Read) {
-    if reading != .paged { reading = request }
-  }
-
   /// Reads the rows once the transition that moved a read reached every subscription, so the read
   /// sees the outline and the pages at the same change (docs/spec/runtime/swift.yaml, Handed).
   private func transitioned() {
-    let request = reading
-    guard request != .idle else { return }
-    reading = .idle
+    let now = Seen(outline: outline.answers, blocks: blocks.answers)
+    guard now != readAt else { return }
+    let paged = now.blocks != readAt?.blocks
+    readAt = now
     read()
-    if request == .paged { timed?(blocks.began) }
+    if paged { timed?(blocks.began) }
   }
 
   /// The rows as they now stand, once both reads and the first page of blocks answered, each later
