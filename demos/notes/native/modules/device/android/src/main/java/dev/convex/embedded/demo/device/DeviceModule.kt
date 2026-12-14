@@ -7,22 +7,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
 import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
 import android.view.Menu
-import android.view.View
-import android.view.ViewTreeObserver
 import android.view.Window
-import android.widget.EditText
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.GetCredentialResponse
-import androidx.credentials.GetPublicKeyCredentialOption
-import androidx.credentials.PendingGetCredentialRequest
-import androidx.credentials.PublicKeyCredential
-import androidx.credentials.pendingGetCredentialRequest
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Queues
@@ -38,7 +28,6 @@ class DeviceModule : Module() {
   private var pending: Promise? = null
 
   /** The sign-in field's passkey request, while one is offered. */
-  private var autofill: Autofill? = null
 
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
@@ -105,18 +94,6 @@ class DeviceModule : Module() {
       }
     }
 
-    Function("autofillAvailable") { Build.VERSION.SDK_INT >= 35 }
-
-    AsyncFunction("autofill") { options: String, promise: Promise ->
-      autofill?.cancel()
-      val activity = appContext.currentActivity ?: throw Exceptions.MissingActivity()
-      val offered = Autofill(activity, options, promise) { ended -> if (autofill === ended) autofill = null }
-      autofill = offered
-      offered.open()
-    }.runOnQueue(Queues.MAIN)
-
-    AsyncFunction("cancelAutofill") { autofill?.cancel() }.runOnQueue(Queues.MAIN)
-
     Function("bytes") { path: String -> File(path).readBytes() }
 
     Function("copy") { text: String ->
@@ -164,56 +141,4 @@ private class Keys(private val activity: Activity, private val inner: Window.Cal
 
   override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>?, menu: Menu?, deviceId: Int) =
     inner.onProvideKeyboardShortcuts(data, menu, deviceId)
-}
-
-/**
- * A passkey request offered in the focused text field's autofill suggestions (Android 15+), as
- * Credential Manager's [PendingGetCredentialRequest] on that field, moving with the focus: the
- * passkey chosen answers the promise with its WebAuthn JSON. [cancel] takes it off the field and
- * rejects with `E_ABORTED`.
- */
-private class Autofill(
-  private val activity: Activity,
-  options: String,
-  private val promise: Promise,
-  private val ended: (Autofill) -> Unit,
-) : ViewTreeObserver.OnGlobalFocusChangeListener {
-  private val request = PendingGetCredentialRequest(
-    GetCredentialRequest(listOf(GetPublicKeyCredentialOption(options))),
-  ) { response -> answered(response) }
-  private var field: EditText? = null
-
-  fun open() {
-    activity.window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener(this)
-    attach(activity.currentFocus)
-  }
-
-  override fun onGlobalFocusChanged(oldFocus: View?, newFocus: View?) = attach(newFocus)
-
-  fun cancel() {
-    close()
-    promise.reject("E_ABORTED", "The passkey request ended.", null)
-  }
-
-  private fun attach(view: View?) {
-    if (view !is EditText || view === field) return
-    field?.pendingGetCredentialRequest = null
-    view.pendingGetCredentialRequest = request
-    field = view
-  }
-
-  private fun answered(response: GetCredentialResponse) {
-    close()
-    when (val credential = response.credential) {
-      is PublicKeyCredential -> promise.resolve(credential.authenticationResponseJson)
-      else -> promise.reject("E_PASSKEY", "The passkey was not used.", null)
-    }
-  }
-
-  private fun close() {
-    activity.window.decorView.viewTreeObserver.removeOnGlobalFocusChangeListener(this)
-    field?.pendingGetCredentialRequest = null
-    field = null
-    ended(this)
-  }
 }

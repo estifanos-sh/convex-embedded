@@ -11,7 +11,7 @@ struct RootScreen: View {
       if let workspace = app.workspace {
         WorkspaceScreen(app: app, workspace: workspace)
           .transition(.opacity)
-      } else if case .restore = app.auth {
+      } else if waiting {
         LoadingState()
       } else {
         SignInScreen(app: app).transition(.opacity)
@@ -19,24 +19,34 @@ struct RootScreen: View {
     }
     .animation(.easeOut(duration: Theme.motionStandard), value: app.workspace == nil)
   }
+
+  /// Restoring this device's session, or signing out: no form to act on yet.
+  private var waiting: Bool {
+    switch app.auth {
+    case .restore, .exit: true
+    case .signedOut, .signingIn, .newAccount, .signedIn: false
+    }
+  }
 }
 
-/// Sign-in with a username and a passkey (`convex/auth.ts`): a free username makes an account with
-/// a new passkey, a taken one asks for its passkey. The field and its button beside the mosaic on a
-/// screen wider than tall, under it on a phone, low within a thumb's reach.
+/// Sign-in with a passkey (`convex/auth.ts`): one button whose system sheet offers every passkey
+/// for the deployment's `RP_ID`, the chosen one naming the account; Create account asks a name for
+/// a new account's passkey. The form beside the mosaic on a screen wider than tall, under it on a
+/// phone, low within a thumb's reach.
 private struct SignInScreen: View {
   let app: AppModel
   @State private var name = ""
+  /// Whether the form shows Create account's name field rather than the passkey sign-in.
+  @State private var creating = false
   /// Whether the screen, keyboard or not, is wide enough to set the form beside the mosaic.
   @State private var beside = false
   @FocusState private var focused: Bool
   @Environment(\.horizontalSizeClass) private var size
-  @Environment(\.scenePhase) private var phase
 
-  private var entered: Bool {
+  private var busy: Bool {
     switch app.auth {
-    case .entry, .picked: true
-    case .restore, .signedOut, .offered, .signedIn, .exit: false
+    case .signingIn, .newAccount: true
+    case .restore, .signedOut, .signedIn, .exit: false
     }
   }
 
@@ -74,35 +84,20 @@ private struct SignInScreen: View {
           proxy.size.width >= Mosaic.beside && proxy.size.width > proxy.size.height
         } action: { beside = $0 }
     }
-    // A failed sign-in raises the keyboard, whose bar offers the passkeys its request reopened on.
-    .onChange(of: app.signInFailure) { _, now in
-      if now != nil { focused = true }
-    }
-    // The passkey sheet makes the app inactive, never backgrounded, so a chosen passkey's
-    // request is never withdrawn under it.
-    .onChange(of: phase) { _, now in
-      switch now {
-      case .active: app.offer()
-      case .background: app.withdraw()
-      case .inactive: break
-      @unknown default: break
-      }
-    }
   }
 
   private var form: some View {
     let blank = name.trimmingCharacters(in: .whitespaces).isEmpty
     let failure = app.signInFailure
     return VStack(spacing: Theme.spaceLg) {
-      VStack(alignment: .leading, spacing: Theme.spaceSm) {
+      if creating {
         TextField("Username", text: $name)
-          .textContentType(.username)
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
           .submitLabel(.go)
           .focused($focused)
-          .onSubmit(submit)
-          .disabled(entered)
+          .onSubmit(create)
+          .disabled(busy)
           .padding(.horizontal, Theme.spaceLg)
           .frame(height: 50)
           .background(Theme.backgroundSecondary, in: .rect(cornerRadius: 12, style: .continuous))
@@ -110,18 +105,21 @@ private struct SignInScreen: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
               .strokeBorder(failure == nil ? Theme.lineStandard : Theme.contentError)
           }
-        if let failure {
+      }
+      if let failure {
+        VStack(alignment: .leading, spacing: Theme.spaceSm) {
           Text(failure)
             .font(.footnote)
             .foregroundStyle(Theme.contentError)
-            .padding(.horizontal, Theme.spaceXs)
-          if let detail = app.signInDetail { Details(code: detail).padding(.horizontal, Theme.spaceXs) }
+          if let detail = app.signInDetail { Details(code: detail) }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.spaceXs)
       }
-      Button(action: submit) {
+      Button(action: creating ? create : signIn) {
         HStack(spacing: Theme.spaceSm) {
-          if entered { ProgressView().tint(Theme.brandContent) }
-          Text(entered ? "Waiting for your passkey…" : "Continue with passkey")
+          if busy { ProgressView().tint(Theme.brandContent) }
+          Text(busy ? "Waiting for your passkey…" : creating ? "Create account" : "Sign in with passkey")
         }
         .frame(maxWidth: .infinity)
       }
@@ -129,14 +127,26 @@ private struct SignInScreen: View {
       .buttonBorderShape(.capsule)
       .controlSize(.large)
       .tint(Theme.brandBase)
-      .disabled(blank)
-      .allowsHitTesting(!entered)
+      .disabled(creating && blank)
+      .allowsHitTesting(!busy)
+      Button(creating ? "I have a passkey" : "Create account") {
+        creating.toggle()
+        focused = creating
+      }
+      .font(.subheadline.weight(.semibold))
+      .tint(Theme.accentBase)
+      .disabled(busy)
     }
   }
 
-  private func submit() {
-    guard !entered, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-    Task { await app.signIn(name) }
+  private func signIn() {
+    guard !busy else { return }
+    Task { await app.signIn() }
+  }
+
+  private func create() {
+    guard !busy, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+    Task { await app.create(name) }
   }
 }
 

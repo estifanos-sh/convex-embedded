@@ -27,7 +27,7 @@ import { body, readable, spaceName, title, type Space } from "../../lib/workspac
  * What a `convex-embedded-demo://drill/<steps>` link asks the app to do by itself, through the
  * owners a person's keys drive, so a simulator or emulator run with no hand on it shows the
  * editor's writes, as the Swift and Android apps' drills do (`demos/notes/swift/Notes/Drill.swift`):
- * `name:<name>` signs in; `space:<kind>` makes a `shared` or `private` space, unnamed and empty;
+ * `name:<name>` creates the account `name` unless signed in as it; `space:<kind>` makes a `shared` or `private` space, unnamed and empty;
  * `join:<text>` opens an invite link's text, as its link would; `request` logs the text a locked
  * device asks one of its account's devices to scan, and `unlock:<text>` gives a text to
  * `keys.unlock`, as a scan does; `invite:<space>` logs `drill invite <text>`, the text of an
@@ -104,7 +104,7 @@ export class Drill {
       // A sign-in starts once the root has read the session this device holds, and the next
       // step runs once it is signed in (or refused), as the Swift app's waits for its workspace.
       await until(this.account.state, (state) => state.kind !== "unread");
-      if (this.account.name !== id) this.account.signIn(id);
+      if (this.account.name !== id) this.account.create(id);
       await until(
         this.account.state,
         (state) =>

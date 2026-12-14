@@ -43,7 +43,7 @@ object Drill {
     private suspend fun step(app: NotesViewModel, activity: Context, step: String) {
         val (verb, rest) = step.split(':', limit = 2).let { it[0] to it.getOrNull(1).orEmpty() }
         if (verb == "signin") {
-            app.signIn(rest, activity)
+            app.create(rest, activity)
             val current = app.auth.value
             if (current is AuthPhase.SignInFailed) {
                 Log.i(TAG, "drill signin ${current.failure.message}")

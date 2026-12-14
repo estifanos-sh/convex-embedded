@@ -1,14 +1,6 @@
 package dev.convex.embedded.notes
 
-import android.credentials.CredentialOption
-import android.credentials.GetCredentialException
-import android.credentials.GetCredentialRequest
-import android.credentials.GetCredentialResponse
-import android.os.Build
-import android.os.Bundle
-import android.os.OutcomeReceiver
 import androidx.activity.compose.BackHandler
-import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -67,28 +59,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.CredentialRequestData
-import androidx.compose.ui.semantics.contentType
-import androidx.compose.ui.semantics.credentialRequest
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.credentials.Credential
-import androidx.credentials.GetPublicKeyCredentialOption
-import androidx.credentials.PublicKeyCredential
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
@@ -221,63 +206,51 @@ fun SignInScreen(viewModel: NotesViewModel, phase: AuthPhase) {
         is AuthPhase.SigningIn -> phase.asked.draft
         else -> ""
     }
-    val offer = when (phase) {
-        is AuthPhase.SignedOut -> phase.offer
-        is AuthPhase.SignInFailed -> phase.offer
-        else -> null
-    }
-    LaunchedEffect(offer == Offer.Idle) {
-        if (offer == Offer.Idle) viewModel.offer()
-    }
-    val entered = phase is AuthPhase.SigningIn || phase is AuthPhase.SigningOut
+    val busy = phase is AuthPhase.SigningIn || phase is AuthPhase.SigningOut
     val failure = when (phase) {
         is AuthPhase.SignInFailed -> phase.failure
         else -> null
     }
+    // Whether the form shows Create account's name field rather than the passkey sign-in.
+    var creating by rememberSaveable { mutableStateOf(false) }
     val nameFocus = remember { FocusRequester() }
-    // A failed sign-in raises the keyboard, whose suggestions hold the passkeys its request reopened on.
-    LaunchedEffect(failure) {
-        if (failure != null) nameFocus.requestFocus()
+    LaunchedEffect(creating) {
+        if (creating) nameFocus.requestFocus()
     }
-    val submit = { viewModel.submitSignIn(activity) }
+    val submit = { if (creating) viewModel.submitCreate(activity) else viewModel.signInWithPasskey(activity) }
     val form = @Composable {
         Column(
             Modifier.widthIn(max = 380.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OutlinedTextField(
-                value = name,
-                onValueChange = viewModel::updateSignInName,
-                placeholder = { Text("Username") },
-                singleLine = true,
-                enabled = !entered,
-                isError = failure != null,
-                shape = MaterialTheme.shapes.medium,
-                supportingText = failure?.let { err ->
-                    {
-                        Column {
-                            Text(err.message)
-                            if (err is Failure.Unsaid) Details(err.code)
-                        }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Ascii,
-                    imeAction = ImeAction.Go,
-                ),
-                keyboardActions = KeyboardActions(onGo = { submit() }),
-                modifier = Modifier.fillMaxWidth().focusRequester(nameFocus).semantics {
-                    contentType = ContentType.Username
-                    if (offer is Offer.Open && Build.VERSION.SDK_INT >= 35) {
-                        credentialRequest = passkeyRequest(offer.options) { viewModel.picked(it, activity) }
-                    }
-                },
-            )
+            if (creating) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = viewModel::updateSignInName,
+                    placeholder = { Text("Username") },
+                    singleLine = true,
+                    enabled = !busy,
+                    isError = failure != null,
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Go,
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { submit() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(nameFocus),
+                )
+            }
+            failure?.let { err ->
+                Column(Modifier.padding(horizontal = 4.dp)) {
+                    Text(err.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (err is Failure.Unsaid) Details(err.code)
+                }
+            }
             Button(
                 onClick = submit,
-                enabled = name.isNotBlank() && !entered,
+                enabled = !busy && (!creating || name.isNotBlank()),
                 shape = MaterialTheme.shapes.medium,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = palette.brandBase,
@@ -287,7 +260,7 @@ fun SignInScreen(viewModel: NotesViewModel, phase: AuthPhase) {
                 ),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             ) {
-                if (entered) {
+                if (busy) {
                     CircularProgressIndicator(
                         Modifier.size(18.dp),
                         color = palette.brandContent,
@@ -296,9 +269,20 @@ fun SignInScreen(viewModel: NotesViewModel, phase: AuthPhase) {
                     Spacer(Modifier.width(10.dp))
                 }
                 Text(
-                    if (entered) "Waiting for your passkey…" else "Continue with passkey",
+                    when {
+                        busy -> "Waiting for your passkey…"
+                        creating -> "Create account"
+                        else -> "Sign in with passkey"
+                    },
                     style = MaterialTheme.typography.titleSmall,
                 )
+            }
+            TextButton(
+                onClick = { creating = !creating },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (creating) "I have a passkey" else "Create account")
             }
         }
     }
@@ -507,31 +491,4 @@ fun Back(workspace: Workspace) {
 @Composable
 fun Close(close: () -> Unit) {
     IconButton(onClick = close) { Glyph(Icon.close, description = "Close") }
-}
-
-/**
- * The username field's Credential Manager request (Android 15+), in the platform's own types that
- * Compose's `credentialRequest` takes: the passkey the person chooses among the field's suggestions
- * answers `picked` with its assertion JSON. A suggestion that fails is the platform's to show; only
- * a final response arrives.
- */
-@RequiresApi(35)
-private fun passkeyRequest(options: String, picked: (String) -> Unit): CredentialRequestData {
-    val option = GetPublicKeyCredentialOption(options)
-    val request = GetCredentialRequest.Builder(Bundle())
-        .addCredentialOption(
-            CredentialOption.Builder(option.type, option.requestData, option.candidateQueryData)
-                .setIsSystemProviderRequired(option.isSystemProviderRequired)
-                .build(),
-        )
-        .build()
-    val answered = object : OutcomeReceiver<GetCredentialResponse, GetCredentialException> {
-        override fun onResult(response: GetCredentialResponse) {
-            val credential = Credential.createFrom(response.credential.type, response.credential.data)
-            if (credential is PublicKeyCredential) picked(credential.authenticationResponseJson)
-        }
-
-        override fun onError(error: GetCredentialException) = Unit
-    }
-    return CredentialRequestData(request, answered)
 }

@@ -6,7 +6,7 @@ import SwiftUI
 
 /// What launch arguments ask the app to do by itself, through the same models a person's taps
 /// drive, so a simulator run shows and measures the app with no hand on it and no UI of its own:
-/// `-name <name>` signs in as `name` when nobody is; `-drill seed` writes this device's part of the
+/// `-name <name>` creates the account `name` when nobody is signed in; `-drill seed` writes this device's part of the
 /// screenshot workspace once `convex run seed:run` wrote the rest: a private space, sealed here, and
 /// the favorites; `-drill open:<title>` opens the page
 /// of that title; `-drill space:<name>` shows that space's pages; `-drill screen:<screen>` then
@@ -41,7 +41,7 @@ final class Drill {
   func run(_ app: AppModel) async {
     let arguments = ProcessInfo.processInfo.arguments
     if let at = arguments.firstIndex(of: "-name"), at + 1 < arguments.count, app.workspace == nil {
-      await app.signIn(arguments[at + 1])
+      await app.create(arguments[at + 1])
       if let failure = app.signInFailure { log.error("drill signin \(failure, privacy: .public)") }
     }
     guard let at = arguments.firstIndex(of: "-drill"), at + 1 < arguments.count, let workspace = app.workspace

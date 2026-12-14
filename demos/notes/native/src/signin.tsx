@@ -1,4 +1,5 @@
-import { api } from "$convex/_generated/api";
+import { useAuthActions } from "@convex-dev/auth/react";
+import { useConvex } from "convex/react";
 import { useContext, useEffect, useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -13,42 +14,53 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Shelf } from "./bodies";
 import { account, drill } from "./client";
 import { Mosaic } from "./mosaic";
-import { useSignInWithUsernamePasskey } from "./passkey";
+import { ceremonies } from "./passkey";
 import { ios, palettes, space, text, useScheme, type Palette } from "./theme";
 import { Button, Details, Field } from "./ui";
 
 import { Mosaic as Tiles } from "../../lib/mosaic";
 import { decodeCode, explain, type Refused } from "../../lib/passkey";
+import { Passkeys, type Signed } from "../../lib/passkeys";
 
 /**
- * The first screen: a username and a passkey (`convex/auth.ts`) beside the mosaic on a screen wider
- * than tall, under it on a phone, low within a thumb's reach. A free username makes an account
- * with a new passkey, a taken one asks for its passkey. The sign-in is published to `account`, so
- * a drill's `name:` step signs in as a tap does.
+ * The first screen: passkey sign-in (`convex/auth.ts`) beside the mosaic on a screen wider than
+ * tall, under it on a phone, low within a thumb's reach. Sign in with passkey opens the system
+ * sheet on every passkey for `RP_ID`, the chosen one naming the account; Create account asks a
+ * name for a new account's passkey. The sign-in is published to `account`, so a drill's `name:`
+ * step creates an account as a tap does.
  */
 export function SignInScreen() {
   const window = useWindowDimensions();
   const wide = window.width >= Tiles.wide && window.width > window.height;
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
+  const convex = useConvex();
+  const { setSession } = useAuthActions();
+  const [passkeys] = useState(() => new Passkeys(convex, ceremonies));
+  const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [failed, setFailed] = useState<Refused | null>(null);
+  const [pending, setPending] = useState(false);
   const refused = failed === null ? null : explain(failed);
-  const { signIn, pending } = useSignInWithUsernamePasskey(api.auth);
   useEffect(() => {
+    const ask = (signed: Promise<Signed>) => {
+      setFailed(null);
+      setPending(true);
+      void signed.then(async (result) => {
+        if (result.status === "complete") return setSession(result.tokens);
+        setFailed(result.userError);
+        setPending(false);
+      });
+    };
     account.state.write({
       kind: "signedOut",
       pending,
       refused,
-      signIn: (username) => {
-        setFailed(null);
-        void signIn({ username }).then((result) => {
-          if (result.status === "error") setFailed(result.userError);
-        });
-      },
+      signIn: () => ask(passkeys.signIn()),
+      create: (username) => ask(passkeys.create(username)),
     });
-  }, [pending, refused, signIn]);
-  const submit = () => account.signIn(name);
+  }, [pending, refused, passkeys, setSession]);
+  const submit = () => (creating ? account.create(name) : account.signIn());
   const bodies = useContext(Shelf);
   useEffect(() => {
     drill.launch(bodies);
@@ -58,19 +70,22 @@ export function SignInScreen() {
   const form = (
     <View style={styles.form}>
       <View style={styles.entry}>
-        <Field
-          accessibilityLabel="Username"
-          autoCapitalize="none"
-          autoComplete="username"
-          autoCorrect={false}
-          onChangeText={setName}
-          onSubmitEditing={submit}
-          placeholder="Username"
-          returnKeyType="go"
-          style={[styles.field, refused === null ? null : styles.invalid]}
-          textContentType="username"
-          value={name}
-        />
+        {creating ? (
+          <Field
+            accessibilityLabel="Username"
+            autoCapitalize="none"
+            autoComplete="username"
+            autoCorrect={false}
+            autoFocus
+            onChangeText={setName}
+            onSubmitEditing={submit}
+            placeholder="Username"
+            returnKeyType="go"
+            style={[styles.field, refused === null ? null : styles.invalid]}
+            textContentType="username"
+            value={name}
+          />
+        ) : null}
         {refused === null ? null : (
           <Text accessibilityRole="alert" style={[text.footnote, styles.refused]}>
             {refused}
@@ -80,10 +95,25 @@ export function SignInScreen() {
       </View>
       <Button
         busy={pending}
-        disabled={name.trim() === ""}
+        disabled={creating && name.trim() === ""}
         kind="brand"
-        label={pending ? "Waiting for your passkey…" : "Continue with passkey"}
+        label={
+          pending
+            ? "Waiting for your passkey…"
+            : creating
+              ? "Create account"
+              : "Sign in with passkey"
+        }
         onPress={submit}
+      />
+      <Button
+        disabled={pending}
+        kind="plain"
+        label={creating ? "I have a passkey" : "Create account"}
+        onPress={() => {
+          setCreating(!creating);
+          setFailed(null);
+        }}
       />
     </View>
   );

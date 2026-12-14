@@ -36,18 +36,18 @@ class SignInRefused(val failure: Failure) : Exception(failure.message) {
     constructor(message: String) : this(Failure.Said(message))
 }
 
-/** What a sign-in asks for: a typed name's passkey, or a new account's; or a passkey chosen in the field's suggestions. */
+/** What a sign-in asks for: a passkey, any account's; or a new account for a name. */
 sealed interface Asked {
     /** What the field shows while it runs. */
     val draft: String
 
-    data class Named(val name: String) : Asked {
+    /** Sign in with passkey, the field keeping what it held. */
+    data class Passkey(override val draft: String) : Asked
+
+    data class Create(val name: String) : Asked {
         override val draft: String
             get() = name
     }
-
-    /** A passkey chosen from the username field's suggestions: its assertion on `options`, whose credential names the account. */
-    data class Picked(val response: String, val options: String, override val draft: String) : Asked
 }
 
 class SignIn(private val preferences: SharedPreferences, private val deployment: String) : AuthProvider<Account> {
@@ -56,50 +56,53 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
     val remembered: Boolean
         get() = preferences.contains(SESSION)
 
+    /**
+     * Sign in with passkey is one request on the deployment's challenge bound to no user, so the
+     * system's sheet offers every passkey for `RP_ID` from every provider and the passkey chosen
+     * names the account. Create account refuses a taken name before any ceremony.
+     */
     override suspend fun login(context: Context, onIdToken: (String?) -> Unit): Result<Account> = attempt {
-        val chosen = when (val now = asked) {
-            is Asked.Picked -> return@attempt finish(finishAssertion(context, now.options, now.response), null)
-            is Asked.Named -> now.name
-            null -> throw SignInRefused("Type a username to sign in.")
-        }
-        val start = call("auth:startSignInWithUsernamePasskey", buildJsonObject { put("username", chosen) }).jsonObject
-        if (start["success"]?.jsonPrimitive?.contentOrNull != "true") throw refusal(start["userError"])
-        val options = start["options"]?.toString() ?: throw SignInRefused("The deployment's passkey options are missing.")
         val manager = CredentialManager.create(context)
-        val finished = if (start["step"]?.jsonPrimitive?.contentOrNull == "register") {
-            val made = try {
-                manager.createCredential(context, CreatePublicKeyCredentialRequest(options))
-            } catch (_: CreateCredentialCancellationException) {
-                throw SignInRefused("The passkey was not made.")
+        when (val now = asked) {
+            is Asked.Passkey -> {
+                val options = call("auth:startAutofillSignInWithUsernamePasskey", JsonObject(emptyMap())).jsonObject["options"]?.toString()
+                    ?: throw SignInRefused("The deployment's passkey options are missing.")
+                val used = try {
+                    manager.getCredential(context, GetCredentialRequest(listOf(GetPublicKeyCredentialOption(options))))
+                } catch (_: GetCredentialCancellationException) {
+                    throw SignInRefused("The passkey was not used.")
+                }
+                val response = when (val credential = used.credential) {
+                    is PublicKeyCredential -> credential.authenticationResponseJson
+                    else -> throw SignInRefused("The passkey was not used.")
+                }
+                finish(finishAssertion(context, options, response), null)
             }
-            val response = when (made) {
-                is CreatePublicKeyCredentialResponse -> made.registrationResponseJson
-                else -> throw SignInRefused("The passkey was not made.")
+            is Asked.Create -> {
+                val start = call("auth:startSignInWithUsernamePasskey", buildJsonObject { put("username", now.name) }).jsonObject
+                if (start["success"]?.jsonPrimitive?.contentOrNull != "true") throw refusal(start["userError"])
+                if (start["step"]?.jsonPrimitive?.contentOrNull != "register") throw refusal(buildJsonObject { put("error", "USERNAME_TAKEN") })
+                val options = start["options"]?.toString() ?: throw SignInRefused("The deployment's passkey options are missing.")
+                val made = try {
+                    manager.createCredential(context, CreatePublicKeyCredentialRequest(options))
+                } catch (_: CreateCredentialCancellationException) {
+                    throw SignInRefused("The passkey was not made.")
+                }
+                val response = when (made) {
+                    is CreatePublicKeyCredentialResponse -> made.registrationResponseJson
+                    else -> throw SignInRefused("The passkey was not made.")
+                }
+                val finished = call(
+                    "auth:finishSignUpWithUsernamePasskey",
+                    buildJsonObject {
+                        put("username", now.name)
+                        put("response", wire(response, REGISTRATION))
+                    },
+                )
+                finish(finished, now.name)
             }
-            call(
-                "auth:finishSignUpWithUsernamePasskey",
-                buildJsonObject {
-                    put("username", chosen)
-                    put("response", wire(response, REGISTRATION))
-                },
-            )
-        } else {
-            // The request iOS makes: no allow list, so every provider's passkey for `RP_ID` is
-            // offered at once. The challenge stays bound to the typed name's user, so the
-            // deployment still refuses another account's passkey.
-            val open = JsonObject(start["options"]?.jsonObject.orEmpty() - "allowCredentials").toString()
-            val used = try {
-                manager.getCredential(context, GetCredentialRequest(listOf(GetPublicKeyCredentialOption(open))))
-            } catch (_: GetCredentialCancellationException) {
-                throw SignInRefused("The passkey was not used.")
-            }
-            val response = when (val credential = used.credential) {
-                is PublicKeyCredential -> credential.authenticationResponseJson
-                else -> throw SignInRefused("The passkey was not used.")
-            }
-            finishAssertion(context, options, response)
+            null -> throw SignInRefused("Nothing asked to sign in.")
         }
-        finish(finished, chosen)
     }
 
     /**
@@ -123,14 +126,6 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
         }
         return finished
     }
-
-    /**
-     * The request the username field offers among its suggestions (Android 15+): an assertion on
-     * the deployment's challenge bound to no user, so the passkey chosen names the account.
-     */
-    suspend fun autofill(): String =
-        call("auth:startAutofillSignInWithUsernamePasskey", JsonObject(emptyMap())).jsonObject["options"]?.toString()
-            ?: throw SignInRefused("The deployment's passkey options are missing.")
 
     /** The session a `finish` mutation answered, kept; a chosen passkey's account is named by the deployment. */
     private fun finish(answer: JsonElement, typed: String?): Account {
@@ -261,7 +256,7 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
                 "USERNAME_TOO_LONG" -> SignInRefused("A username has at most ${count(error, "maximumLength")} characters.")
                 "USERNAME_HAS_SURROUNDING_WHITESPACE" -> SignInRefused("A username can’t start or end with a space.")
                 "USERNAME_HAS_INVALID_CHARACTERS" -> SignInRefused("That username has characters a username can’t have.")
-                "USERNAME_TAKEN" -> SignInRefused("That username was just taken. Try another one.")
+                "USERNAME_TAKEN" -> SignInRefused("That username is taken. Try another one.")
                 "CHALLENGE_EXPIRED" -> SignInRefused("Signing in took too long. Try again.")
                 "PROTOCOL_ERROR" -> SignInRefused("This passkey request couldn’t be verified. Try again.")
                 else -> SignInRefused(Failure.Unsaid(code))

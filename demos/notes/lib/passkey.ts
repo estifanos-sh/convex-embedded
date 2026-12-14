@@ -22,7 +22,7 @@ export function explain(refused: Refused): string | null {
     case "USERNAME_HAS_INVALID_CHARACTERS":
       return "That username has characters a username can't have.";
     case "USERNAME_TAKEN":
-      return "That username was just taken. Try another one.";
+      return "That username is taken. Try another one.";
     case "CHALLENGE_EXPIRED":
       return "Signing in took too long. Try again.";
     case "UNKNOWN_CREDENTIAL":

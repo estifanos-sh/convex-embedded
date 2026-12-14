@@ -6,10 +6,11 @@ the deployment (`VITE_CONVEX_URL`); every platform reads it.
 
 ## Signing in
 
-The web app signs in with a username and a passkey, through Convex Auth (`convex/auth.ts`): a new
-username makes an account with a passkey on the device, a taken one asks for its passkey, and the
-browser offers its stored passkeys in the field. A passkey belongs to one domain for good, its
-relying party, which the deployment's environment names:
+Every app signs in with a passkey alone, through Convex Auth (`convex/auth.ts`): Sign in with
+passkey opens the system sheet on every passkey for the domain, from any provider, and the passkey
+chosen names the account. Create account asks for a username, which names the new passkey and the
+person; a taken one is refused. A passkey belongs to one domain for good, its relying party, which
+the deployment's environment names:
 
 | Variable        | Unset                   | Deployed                                                         |
 | --------------- | ----------------------- | ---------------------------------------------------------------- |
@@ -123,7 +124,7 @@ the handler, arrives through a webhook log stream (Pro plan,
 
 1. Set `CONVEX_EMBEDDED_RELAYS` as above, then push the functions (`npx convex dev`).
 2. Run the web app (`cd demos/notes/web && vp dev`), open it in two browsers (or a browser and a
-   private window), and sign up as two different usernames, each with a passkey.
+   private window), and create two accounts, each with a passkey.
 3. In the first, make a space with New space, open Share, and tap Share link. Open the link in
    the second browser and tap Join.
 4. Open the same page in both and edit: each browser sees the other's edits as they land, before
@@ -142,9 +143,9 @@ user (`--pair ios,node`).
 
 Same user, two iOS devices, passkey sign-in is a check on real phones, on each TestFlight build:
 
-1. On the first iPhone, sign up with a new username and save the passkey to iCloud Keychain.
-2. On a second iPhone signed in to the same Apple Account, type the same username: the sheet
-   offers the synced passkey, and Continue signs in.
+1. On the first iPhone, create an account and save the passkey to iCloud Keychain or 1Password.
+2. On a second iPhone with the same passkey provider, tap Sign in with passkey: the sheet offers
+   the synced passkey, and choosing it signs in.
 3. The second iPhone asks to be unlocked; scan its code with the first. Both show the same spaces,
    and with both offline in the same room, an edit on one appears on the other.
 

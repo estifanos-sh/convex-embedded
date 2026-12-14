@@ -35,7 +35,7 @@ export function CliSignIn(props: { cli: Cli }): ReactElement {
       {minted === null ? (
         <SignIn
           heading="Signing in your terminal"
-          onSignedIn={(result) => setMinted(decodeBundle(result.tokens) ?? null)}
+          onSignedIn={(tokens) => setMinted(decodeBundle(tokens) ?? null)}
         />
       ) : (
         <Handoff cli={props.cli} session={minted} />

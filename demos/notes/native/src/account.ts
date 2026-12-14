@@ -2,8 +2,8 @@ import { Signal } from "../../lib/signal";
 
 /**
  * Where sign-in stands, as the app's root reads Convex Auth (`app.tsx`): unread while the
- * provider reads the session this device holds; signed out with the sign-in a username starts,
- * whether one is waiting for its passkey and why the last was refused; signed in as the user
+ * provider reads the session this device holds; signed out with the passkey sign-in and Create
+ * account, whether one is waiting for its passkey and why the last was refused; signed in as the user
  * `people.me` names, with the sign-out.
  */
 export type AccountState =
@@ -12,7 +12,8 @@ export type AccountState =
       readonly kind: "signedOut";
       readonly pending: boolean;
       readonly refused: string | null;
-      readonly signIn: (username: string) => void;
+      readonly signIn: () => void;
+      readonly create: (username: string) => void;
     }
   | {
       readonly kind: "signedIn";
@@ -28,9 +29,14 @@ export type AccountState =
 export class Account {
   readonly state = new Signal<AccountState>({ kind: "unread" });
 
-  signIn(username: string): void {
+  signIn(): void {
     const now = this.state.get();
-    if (now.kind === "signedOut" && username.trim() !== "") now.signIn(username.trim());
+    if (now.kind === "signedOut") now.signIn();
+  }
+
+  create(username: string): void {
+    const now = this.state.get();
+    if (now.kind === "signedOut" && username.trim() !== "") now.create(username.trim());
   }
 
   signOut(): void {
