@@ -291,8 +291,10 @@ impl Keys {
             return None;
         };
         let root = key.strip_prefix("entries:").and_then(fixed::<32>)?;
-        if !matches!(self.signing.get(&root), Some(Signed::Asked(_))) {
-            return None;
+        match self.signing.get(&root)? {
+            Signed::Asked(_) => {}
+            Signed::Sent { rooted, .. } if rooted.name.is_some() => return Some((false, true)),
+            Signed::Sent { .. } => return None,
         }
         let asked = self.asked(&root, result.as_ref());
         Some((asked, result.is_err() || self.signing.contains_key(&root)))

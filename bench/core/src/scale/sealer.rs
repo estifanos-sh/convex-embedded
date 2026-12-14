@@ -1816,6 +1816,26 @@ struct Filed {
 }
 
 impl Filed {
+    /// The deployment holding every log of `held` and each of `users` named by its account.
+    fn holding(
+        held: &KeyringsHeld,
+        users: &[String],
+        accounts: &[&Account],
+    ) -> Result<Self, String> {
+        let mut filed = Self::default();
+        for (root, entries) in &held.logs {
+            filed.logs.insert(*root, entries.clone());
+        }
+        for (user, account) in users.iter().zip(accounts) {
+            filed
+                .names
+                .entry(user.clone())
+                .or_default()
+                .push(account.root().map_err(fail)?);
+        }
+        Ok(filed)
+    }
+
     fn named(name: &Name) -> String {
         match name {
             Name::Account { user } => user.clone(),
@@ -2490,10 +2510,11 @@ fn refused_first(seed: Digest, dir: &Path, minted: bool) -> Result<(u64, String)
 
 /// A device that roots a delivered vault of `n` members besides its own account, `n` past one page
 /// of entries so its root is paged over more than one append, the session carrying it ending once its first append was filed and before
-/// the rest were answered, then run against a deployment that files its appends
+/// the rest were answered, then run against a deployment that files its appends, the read that
+/// answers the part filed delivered a second time when `twice`
 /// (docs/spec/sync/keys.yaml, Hosted, Paged, Ordered): the appends refused, the logs it keeps under
 /// the vault's root, and whether an online seal to the vault then seals.
-fn paged_root(seed: Digest, dir: &Path, n: usize) -> Result<(u64, u64, bool), String> {
+fn paged_root(seed: Digest, dir: &Path, n: usize, twice: bool) -> Result<(u64, u64, bool), String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let members: Vec<Account> = (0..n)
@@ -2507,20 +2528,11 @@ fn paged_root(seed: Digest, dir: &Path, n: usize) -> Result<(u64, u64, bool), St
     }
     let vouched: Vec<&Account> = members.iter().collect();
     audience(&mut entropy, "vouched", &owner, &vouched, &mut held).map_err(fail)?;
-    let mut filed = Filed::default();
-    for (root, entries) in &held.logs {
-        filed.logs.insert(*root, entries.clone());
-    }
     let users: Vec<String> = std::iter::once("owner".to_owned())
         .chain((0..n).map(|at| format!("member{at}")))
         .collect();
-    for (user, account) in users.iter().zip(std::iter::once(&owner).chain(&members)) {
-        filed
-            .names
-            .entry(user.clone())
-            .or_default()
-            .push(account.root().map_err(fail)?);
-    }
+    let accounts: Vec<&Account> = std::iter::once(&owner).chain(&members).collect();
+    let mut filed = Filed::holding(&held, &users, &accounts)?;
     let vault = super::store::numbered_id(200, 3);
     let rows: Vec<String> = (0..users.len())
         .map(|at| super::store::numbered_id(201, 3 + at))
@@ -2539,8 +2551,14 @@ fn paged_root(seed: Digest, dir: &Path, n: usize) -> Result<(u64, u64, bool), St
     let mut root = None;
     let mut refused = 0;
     let mut kept = 0;
+    let mut again = twice;
     for _ in 0..16 {
         let mut ended = false;
+        let asked = root.and_then(|root: Digest| {
+            let key = format!("entries:{}", Hex::encode(&root));
+            let read = device.reads().get(&key).cloned()?;
+            Some((key, read))
+        });
         answered_round(
             &mut device,
             &store,
@@ -2565,6 +2583,12 @@ fn paged_root(seed: Digest, dir: &Path, n: usize) -> Result<(u64, u64, bool), St
                 answer
             },
         )?;
+        if again && let Some((key, read)) = asked {
+            again = false;
+            if let Some(result) = filed.answer(&key, &read, "owner") {
+                device.answer(vec![remote::KeyringAnswer::Read { key, result }]);
+            }
+        }
         let Some(root) = root else {
             continue;
         };
@@ -3581,7 +3605,41 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
     Ok(reroots && lapsed && waits && kept && flat)
 }
 
+fn paged_roots(lines: &mut Vec<String>) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let (rejected, kept, sealed) = paged_root([23; 32], &dir, 1025, false)?;
+    let twice = paged_root([23; 32], &dir, 1025, true)?;
+    let paged = rejected == 0 && kept == 1 && sealed && twice == (0, 1, true);
+    lines.push(super::gate(
+        "sealer: a paged root's part-filed read answered again once the rest was sent",
+        "kept",
+        "logs",
+        (1, 1),
+        (twice.1, twice.1),
+        "= 1, the second answer left with the root",
+        twice == (0, 1, true),
+    ));
+    lines.push(format!(
+        "sealer: a paged root's part-filed read answered twice: appends refused {}; logs kept under its root {}; an online seal then sealed {}",
+        twice.0, twice.1, twice.2
+    ));
+    lines.push(super::gate(
+        "sealer: a paged root of a delivered vault its session ended on part filed",
+        "kept",
+        "logs",
+        (1, 1),
+        (kept, kept),
+        "= 1, the rest sent and the vault sealed",
+        paged,
+    ));
+    lines.push(format!(
+        "sealer: a paged root of a delivered vault, its first append filed and the rest unanswered: appends refused {rejected}; logs kept under its root {kept}; an online seal then sealed {sealed}"
+    ));
+    Ok(paged)
+}
+
 fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
+    let paged = paged_roots(lines)?;
     let dir = std::env::temp_dir().join("device-harness");
     let again = restarted_refusal([25; 32], &dir)?;
     lines.push(super::gate(
@@ -3608,20 +3666,6 @@ fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     lines.push(format!(
         "sealer: a root signed alone in its turn, restarted before its answer: the reopened device holds it in flight {alone}"
-    ));
-    let (rejected, kept, sealed) = paged_root([23; 32], &dir, 1025)?;
-    let paged = rejected == 0 && kept == 1 && sealed;
-    lines.push(super::gate(
-        "sealer: a paged root of a delivered vault its session ended on part filed",
-        "kept",
-        "logs",
-        (1, 1),
-        (kept, kept),
-        "= 1, the rest sent and the vault sealed",
-        paged,
-    ));
-    lines.push(format!(
-        "sealer: a paged root of a delivered vault, its first append filed and the rest unanswered: appends refused {rejected}; logs kept under its root {kept}; an online seal then sealed {sealed}"
     ));
     let withheld = refused_record([20; 32], &dir, (false, false))?;
     let settled = (
@@ -3674,7 +3718,7 @@ fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a first root refused, minted then hosted: roots appended {} and {}; an online seal then answered {:?} and {:?}",
         minted.0, hosted.0, minted.1, hosted.1
     ));
-    Ok(again == 1 && alone && paged && withheld.is_none() && settled == (None, None) && refuses)
+    Ok(paged && again == 1 && alone && withheld.is_none() && settled == (None, None) && refuses)
 }
 
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
