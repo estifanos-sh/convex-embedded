@@ -1413,12 +1413,14 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Succeeded
-    fn calls_since(&self, first: u64) -> Vec<Object> {
-        self.appends
+    fn calls_since(&mut self, first: u64) -> Vec<Object> {
+        let at = self.appends.partition_point(|append| append.id < first);
+        let calls: Vec<Object> = self.appends[at..]
             .iter()
-            .filter(|append| append.id >= first)
             .map(|append| append.args.clone())
-            .collect()
+            .collect();
+        self.counted.rooting += u64::try_from(calls.len()).unwrap_or(u64::MAX);
+        calls
     }
 
     /// docs/spec/sync/keys.yaml, Labeled
@@ -1532,7 +1534,7 @@ impl Keys {
             .collect();
         keys.pin_held();
         keys.anchor();
-        let proposed = keys.reroot_held(held.proposed);
+        let proposed = keys.reroot_held(held.proposed.into_values().collect());
         let mut unsent: BTreeMap<(Digest, [u8; 16], String), Option<Vec<u8>>> = held
             .unsent
             .iter()

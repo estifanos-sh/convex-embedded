@@ -279,20 +279,23 @@ impl Keys {
             })
             .map(|each| Value::Object(each.args.clone()).encode())
             .collect();
-        self.unkept.answered.retain(|each| *each != root);
-        self.unkept.proposed.push(KeyringProposed {
+        self.unkept.answered.remove(&root);
+        self.unkept.proposed.insert(
             root,
-            append: Value::Object(append.args.clone()).encode(),
-            entries: proposed.entries.clone(),
-            owed: proposed.owed.clone(),
-            staged,
-        });
+            KeyringProposed {
+                root,
+                append: Value::Object(append.args.clone()).encode(),
+                entries: proposed.entries.clone(),
+                owed: proposed.owed.clone(),
+                staged,
+            },
+        );
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn answered_proposal(&mut self, root: Digest) {
-        self.unkept.proposed.retain(|each| each.root != root);
-        self.unkept.answered.push(root);
+        self.unkept.proposed.remove(&root);
+        self.unkept.answered.insert(root);
     }
 
     /// docs/spec/sync/keys.yaml, Paged
@@ -342,18 +345,21 @@ impl Keys {
             return;
         };
         let root = rooted.root;
-        self.unkept.answered.retain(|each| *each != root);
-        self.unkept.proposed.retain(|each| each.root != root);
-        self.unkept.proposed.push(KeyringProposed {
+        self.counted.rooting += 1;
+        self.unkept.answered.remove(&root);
+        self.unkept.proposed.insert(
             root,
-            append: Value::Object(last.clone()).encode(),
-            entries: rooted.entries.clone(),
-            owed: rooted.owed.clone(),
-            staged: staged
-                .iter()
-                .map(|call| Value::Object(call.clone()).encode())
-                .collect(),
-        });
+            KeyringProposed {
+                root,
+                append: Value::Object(last.clone()).encode(),
+                entries: rooted.entries.clone(),
+                owed: rooted.owed.clone(),
+                staged: staged
+                    .iter()
+                    .map(|call| Value::Object(call.clone()).encode())
+                    .collect(),
+            },
+        );
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Hosted

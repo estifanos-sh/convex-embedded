@@ -63,7 +63,7 @@ impl Keyrings<'_> {
                     for root in &kept.answered {
                         keys.keyrings_answered(principal, root);
                     }
-                    for proposed in &kept.proposed {
+                    for proposed in kept.proposed.values() {
                         keys.keyrings_proposed(principal, proposed);
                     }
                     for join in &kept.joins {

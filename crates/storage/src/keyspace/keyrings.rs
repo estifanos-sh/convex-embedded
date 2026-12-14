@@ -1,5 +1,6 @@
 //! docs/spec/storage/layout.md, `KeyringKeys`
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, ControlFlow};
 
 use super::Keys;
@@ -187,8 +188,8 @@ pub struct KeyringsHeld {
     pub undeleted: Vec<KeyringDeleted>,
     pub members: Vec<KeyringMember>,
     pub unmembered: Vec<KeyringMember>,
-    pub proposed: Vec<KeyringProposed>,
-    pub answered: Vec<[u8; 32]>,
+    pub proposed: BTreeMap<[u8; 32], KeyringProposed>,
+    pub answered: BTreeSet<[u8; 32]>,
     pub joins: Vec<KeyringJoin>,
     pub unjoined: Vec<String>,
     pub minted: Vec<KeyringMint>,
@@ -916,13 +917,16 @@ impl Keys<'_> {
             for _ in 0..count {
                 staged.push(values.bytes()?.to_vec());
             }
-            held.proposed.push(KeyringProposed {
+            held.proposed.insert(
                 root,
-                append,
-                entries,
-                owed,
-                staged,
-            });
+                KeyringProposed {
+                    root,
+                    append,
+                    entries,
+                    owed,
+                    staged,
+                },
+            );
             Ok(())
         })
     }
