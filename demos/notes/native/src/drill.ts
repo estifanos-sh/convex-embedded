@@ -3,6 +3,7 @@ import type { Id } from "$convex/_generated/dataModel";
 import type {
   ConvexEmbeddedClient,
   ConvexEmbeddedUploadFetch,
+  PeerRoom,
 } from "@estifanos-sh/convex-embedded/native";
 import type { ConnectionState } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
@@ -39,7 +40,7 @@ import { body, readable, spaceName, title, type Space } from "../../lib/workspac
  * the space of that name, its one block `text`; `open:<title>` opens the shared page of that title;
  * `unlocked` waits for this device's keys unlocked, `idle` for the socket open and no write
  * unsettled, `offline` for the socket lost, `linked` for a link to another device and a room this one is
- * seated in; `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the
+ * seated in, `roomed` for a room that seats another user; `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the
  * first block of `mine` while it watches `theirs`' (`#exchange`), as the Swift app's does;
  * `burst:<page>:<text>` types `text` at the end of the page's last block of
  * text, a key a frame, waiting for no write; `enter:<page>:<text>`
@@ -179,6 +180,18 @@ export class Drill {
       await new Promise<void>((resolve) => {
         const seated = (rooms: readonly unknown[] | undefined) => {
           if ((rooms?.length ?? 0) > 0) resolve();
+        };
+        this.#held.push(this.client.subscribeToPeers(seated));
+        seated(this.client.peers());
+      });
+      return;
+    }
+    if (verb === "roomed") {
+      // docs/spec/sync/peers.yaml, Scope, Homes: a room seats another user.
+      await until(this.linked.state, (state) => state.kind === "open");
+      await new Promise<void>((resolve) => {
+        const seated = (rooms: readonly PeerRoom[] | undefined) => {
+          if (rooms?.some((room) => room.members.length > 0) === true) resolve();
         };
         this.#held.push(this.client.subscribeToPeers(seated));
         seated(this.client.peers());
@@ -467,11 +480,26 @@ export class Drill {
    * is cut loads until the deployment returns).
    */
   async #open(page: Id<"pages">): Promise<void> {
+    const started = Date.now();
+    // A promise settles once, so each read's first answer is logged once.
+    const answered = (name: string, held: Promise<void>) =>
+      held.then(() => device.log(`drill watch ${name} ${String(Date.now() - started)} ms`));
     await Promise.all([
-      new Promise<void>((resolve) => this.#hold(api.pages.get, { id: page }, () => resolve())),
-      new Promise<void>((resolve) => this.#hold(api.pages.outline, { id: page }, () => resolve())),
-      new Promise<void>((resolve) =>
-        this.#hold(api.pages.blocks, { id: page, paginationOpts: HELD }, () => resolve()),
+      answered(
+        "pages:get",
+        new Promise<void>((resolve) => this.#hold(api.pages.get, { id: page }, () => resolve())),
+      ),
+      answered(
+        "pages:outline",
+        new Promise<void>((resolve) =>
+          this.#hold(api.pages.outline, { id: page }, () => resolve()),
+        ),
+      ),
+      answered(
+        "pages:blocks",
+        new Promise<void>((resolve) =>
+          this.#hold(api.pages.blocks, { id: page, paginationOpts: HELD }, () => resolve()),
+        ),
       ),
     ]);
   }
@@ -492,7 +520,9 @@ export class Drill {
     args: FunctionArgs<Query>,
     heard: (result: FunctionReturnType<Query>) => void,
   ): { getCurrentValue: () => FunctionReturnType<Query> | undefined } {
-    const handle = this.client.onUpdate(query, args, heard, () => undefined);
+    const handle = this.client.onUpdate(query, args, heard, (error) =>
+      device.log(`drill read failed ${error.message}`),
+    );
     this.#held.push(handle);
     return handle;
   }
