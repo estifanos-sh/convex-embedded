@@ -603,7 +603,7 @@ async function keys(body: Body, target: () => Block | undefined, text: string): 
   for (const key of Array.from(text)) {
     const block = target();
     if (block === undefined) return;
-    body.typed(block, block.text + key);
+    body.changed(block, block.text + key);
     await new Promise<number>((resolve) => requestAnimationFrame(resolve));
   }
 }

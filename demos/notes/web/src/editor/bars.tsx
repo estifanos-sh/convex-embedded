@@ -38,7 +38,8 @@ function anchor(rect: () => DOMRect) {
 export function SlashMenu(): ReactElement | null {
   const editor = useEditor();
   const { body } = editor;
-  const slash = useSignal(body.slash);
+  const menu = useSignal(body.menu);
+  const slash = menu?.mode === "slash" ? menu : undefined;
   const element = slash === undefined ? null : (body.block(slash.id)?.element ?? null);
   // One anchor while the slash stays put: a new one makes the popover measure and place itself again.
   const at = useMemo(

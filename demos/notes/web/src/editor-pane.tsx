@@ -126,9 +126,9 @@ const EditorPane = memo(
     const entries = useSignal(body.entries);
     const uploads = useSignal(body.uploads);
     // The error alone: every keystroke flips `saving`, and a render of the pane walks every block.
-    const failure = useSyncExternalStore(body.status.subscribe, () => {
-      const status = body.status.get();
-      return status.kind === "failed" ? status.error : null;
+    const failure = useSyncExternalStore(body.save.subscribe, () => {
+      const save = body.save.get();
+      return save.kind === "failed" ? save.failure : null;
     });
 
     const editor = useMemo<Editor>(() => {
@@ -142,7 +142,7 @@ const EditorPane = memo(
         pick,
         choose: (kind: Kind) => {
           if (kind.type !== "image") return body.choose(kind);
-          pick(body.unslash()?.id ?? null);
+          pick(body.unslash()?.block.id ?? null);
         },
       };
     }, [body]);

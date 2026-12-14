@@ -231,7 +231,7 @@ export class Lead {
     }
     if (pending === undefined && head !== undefined && inserted === "\n" && removed === 0) {
       head.selection = { start: at, end: at };
-      this.body.enter(head);
+      this.body.enter(head, head.selection);
       return;
     }
     const [first = "", ...rest] = next.split("\n");
@@ -239,7 +239,7 @@ export class Lead {
       this.#watch(pending.writer.type(first));
       const [head = "", ...more] = rest;
       this.body.place(pending.key, head, more, true);
-    } else if (head !== undefined) this.body.typed(head, next);
+    } else if (head !== undefined) this.body.changed(head, next);
   }
 
   /** New paragraphs of `texts` at the top of the page, the first the head. */
@@ -266,7 +266,7 @@ export class Lead {
     const head = this.#head;
     if (head === undefined) return;
     this.#state = { kind: "joined", gone: head };
-    void this.body.join(head).then((dropped) => {
+    void this.body.dissolve(head).then((dropped) => {
       const now = this.#state;
       if (dropped !== undefined || now.kind !== "joined" || now.gone !== head) return;
       this.#state = { kind: "head" };

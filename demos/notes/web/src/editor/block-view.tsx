@@ -43,12 +43,12 @@ function onKey(
   const caret = caretOf(element) ?? { start: 0, end: 0 };
   const collapsed = caret.start === caret.end;
   const mod = event.metaKey || event.ctrlKey;
-  const slash = body.slash.get();
-  if (slash?.id === block.id) {
+  const slash = body.menu.get();
+  if (slash?.mode === "slash" && slash.id === block.id) {
     const kinds = matching(slash.query);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      body.pick(event.key === "ArrowDown" ? 1 : -1, kinds.length);
+      body.step(event.key === "ArrowDown" ? 1 : -1, kinds.length);
       return;
     }
     if (event.key === "Enter" || event.key === "Tab") {
@@ -95,7 +95,7 @@ function onKey(
       event.preventDefault();
       if (event.shiftKey || (block.row.type === "codeBlock" && !mod)) {
         replace(element, caret, "\n");
-        body.typed(block, caretOf(element) ?? caret);
+        body.input(block, caretOf(element) ?? caret);
         return;
       }
       body.enter(block, caret);
@@ -169,7 +169,7 @@ function TextInput(props: { block: Block; type: string; level: number }): ReactE
       data-placeholder={placeholders[props.type] ?? "Type '/' for commands"}
       spellCheck={props.type !== "codeBlock"}
       onInput={(event) => {
-        body.typed(block, caretOf(event.currentTarget) ?? { start: 0, end: 0 });
+        body.input(block, caretOf(event.currentTarget) ?? { start: 0, end: 0 });
       }}
       onKeyDown={(event) => onKey(event, body, block, editor)}
       onCompositionStart={() => block.compose(true)}
@@ -188,7 +188,7 @@ function TextInput(props: { block: Block; type: string; level: number }): ReactE
           event.preventDefault();
           const element = event.currentTarget;
           replace(element, caretOf(element) ?? { start: 0, end: 0 }, text);
-          body.typed(block, caretOf(element) ?? { start: 0, end: 0 });
+          body.input(block, caretOf(element) ?? { start: 0, end: 0 });
           return;
         }
         event.preventDefault();

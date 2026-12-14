@@ -225,7 +225,7 @@ const Handle = memo(function Handle({ body, id }: { body: Body; id: BlockId }) {
     body.drag.write(null);
     Keyboard.dismiss();
     if (ios) void Haptics.selectionAsync();
-    body.select(id);
+    body.flip(id);
   }, [body, id]);
   const end = useCallback(() => {
     start.current = null;
@@ -404,9 +404,7 @@ function Typed({
     (input: ComponentRef<typeof TextInput> | null) => body.attach(block, input),
     [body, block],
   );
-  useLayoutEffect(() => {
-    if (block.placing !== undefined) block.place(block.placing.start, block.placing.end);
-  }, [block, rich]);
+  useLayoutEffect(() => block.rendered(rich), [block, rich]);
   useEffect(() => {
     if (!focused || ios) return;
     const pressed = device.addListener("backspace", () => {
@@ -422,14 +420,14 @@ function Typed({
       autoCorrect={!code}
       multiline
       onBlur={() => body.focusChanged(block, false)}
-      onChangeText={(text) => body.typed(block, text)}
+      onChangeText={(text) => body.changed(block, text)}
       onFocus={() => body.focusChanged(block, true)}
       onKeyPress={({ nativeEvent }) => {
         if (nativeEvent.key !== "Backspace") return;
         if (block.selection.start === 0 && block.selection.end === 0) body.backspace(block);
       }}
       onSelectionChange={({ nativeEvent }) => body.selectionChanged(block, nativeEvent.selection)}
-      onSubmitEditing={() => body.enter(block)}
+      onSubmitEditing={() => body.enter(block, block.selection)}
       placeholder={placeholder(row, focused)}
       placeholderTextColor={colors.content.secondary}
       ref={attach}
@@ -847,15 +845,15 @@ function MarkTools({ body, block, onLink }: { body: Body; block: Block; onLink: 
     <>
       {MARKS.map((mark) => (
         <Tool
-          active={body.marked(block, mark.key)}
+          active={body.marked(block, mark.key, block.selection)}
           key={mark.key}
           label={mark.label}
-          onPress={() => body.mark(mark.key, true)}
+          onPress={() => body.format(mark.key, true)}
           symbol={mark.symbol}
         />
       ))}
       <Tool
-        active={body.marked(block, "link")}
+        active={body.marked(block, "link", block.selection)}
         label="Link"
         onPress={onLink}
         symbol={{ ios: "link", android: "link" }}
@@ -891,7 +889,7 @@ function Tools({ body, onLink }: { body: Body; onLink: () => void }) {
           <>
             <Tool
               label="Turn into"
-              onPress={() => body.turn()}
+              onPress={() => body.turning()}
               symbol={{ ios: "textformat", android: "text_fields" }}
             />
             <Tool
@@ -906,12 +904,12 @@ function Tools({ body, onLink }: { body: Body; onLink: () => void }) {
             />
             <Tool
               label="Indent"
-              onPress={() => focused !== null && body.indent(focused)}
+              onPress={() => block !== undefined && body.indent(block)}
               symbol={{ ios: "increase.indent", android: "format_indent_increase" }}
             />
             <Tool
               label="Outdent"
-              onPress={() => focused !== null && body.outdent(focused)}
+              onPress={() => block !== undefined && body.outdent(block)}
               symbol={{ ios: "decrease.indent", android: "format_indent_decrease" }}
             />
           </>
@@ -940,7 +938,7 @@ function LinkPrompt({
   const styles = sheets[useScheme()];
   const [url, setUrl] = useState("https://");
   const save = () => {
-    if (target !== undefined && url.trim() !== "") body.mark("link", url.trim(), target);
+    if (target !== undefined && url.trim() !== "") body.format("link", url.trim(), target);
     onClose();
   };
   return (
@@ -1022,7 +1020,7 @@ function SelectionBar({ body }: { body: Body }) {
         <View style={styles.spacer} />
         <Tool
           label="Turn into"
-          onPress={() => body.turn()}
+          onPress={() => body.turning()}
           symbol={{ ios: "textformat", android: "text_fields" }}
         />
         <Tool
@@ -1047,7 +1045,7 @@ function SelectionBar({ body }: { body: Body }) {
           label="Done"
           onPress={() => {
             body.menu.write(null);
-            body.unselect();
+            body.clear();
           }}
           symbol={{ ios: "xmark", android: "close" }}
         />
@@ -1122,7 +1120,7 @@ export const BlockList = memo(function BlockList({
   wide: boolean;
 }) {
   const styles = sheets[useScheme()];
-  const listed = useSignal(body.entries);
+  const listed = useSignal(body.list);
   const hidden = useSignal(body.lead.hides);
   const entries = useMemo(
     () => (hidden === undefined ? listed : listed.filter((entry) => entry.id !== hidden)),

@@ -1,18 +1,13 @@
-import type { FunctionReturnType } from "convex/server";
-
-import type { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
+import type { Blocks } from "../../../lib/blocks";
+import type { Holder, Shown } from "../../../lib/editor";
 import type { Props } from "../../../lib/kinds";
+import type { Row } from "../../../lib/opener";
 import type { Rich } from "../../../lib/rich";
+import { Signal } from "../../../lib/signal";
 import { Title } from "../../../lib/title";
 import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
-import { Signal } from "../../../lib/signal";
-import { body } from "../../../lib/workspace";
-import type { Blocks } from "../../../lib/blocks";
-
-/** A block's row as `pages:blocks` answers it. */
-export type BlockRow = FunctionReturnType<typeof api.pages.blocks>["page"][number];
 
 /** What a block's chrome renders: its type, props and table, one object while they are unchanged. */
 export type Look = {
@@ -20,23 +15,6 @@ export type Look = {
   readonly props: Props;
   readonly table: unknown;
 };
-
-/**
- * A row's text and props as the editor shows them: a shared block's own, a private one's opened
- * `sealed` value, which holds both (`convex/schema.ts`).
- */
-export function opened(row: BlockRow): { readonly content: Rich; readonly props: Props } {
-  return body(row);
-}
-
-/** What a block reports to the body that holds it. */
-export interface Holder {
-  /** The block's input is in the page: a caret waiting for it is placed now. */
-  attached(block: Block): void;
-  /** The block's writer started (`true`) or finished (`false`) writing. */
-  writing(block: Block, writing: boolean): void;
-  failed(error: unknown, block?: Block): void;
-}
 
 /** Where `caret` lands once the text `was` became `now`: past the change it moves with it. */
 function mapped(was: string, now: string, caret: Caret): Caret {
@@ -58,11 +36,11 @@ function mapped(was: string, now: string, caret: Caret): Caret {
   return { start: at(caret.start), end: at(caret.end) };
 }
 
-function looks(left: Look, right: BlockRow): boolean {
+function looks(left: Look, right: Row): boolean {
   return (
     left.type === right.type &&
     JSON.stringify(left.table) === JSON.stringify(right.table) &&
-    JSON.stringify(left.props) === JSON.stringify(opened(right).props)
+    JSON.stringify(left.props) === JSON.stringify(right.props)
   );
 }
 
@@ -72,41 +50,34 @@ function looks(left: Look, right: BlockRow): boolean {
  * a row is laid into the input once no keystroke is still to resolve, the caret kept on its
  * character.
  */
-export class Block {
+export class Block implements Shown {
   readonly look: Signal<Look>;
-  readonly title: Title;
-  #row: BlockRow;
+  readonly writer: Title;
+  #row: Row;
   #element: HTMLElement | null = null;
   /** The content last laid into the input: a row equal to it is not news. */
   #shown: string | undefined;
   #composing = false;
   /** A row a pending write or a composition kept from the input, the latest laid once it ends. */
   #owed = false;
-  /** The body holds back a newer row: the input is not laid over until the next read. */
-  #outdated = false;
 
   constructor(
-    private readonly holder: Holder,
-    row: BlockRow,
+    private readonly holder: Holder<Block>,
+    row: Row,
     blocks: Blocks,
   ) {
-    const shown = opened(row);
     this.#row = row;
-    this.look = new Signal<Look>({ type: row.type, props: shown.props, table: row.table });
-    this.title = new Title(
+    this.look = new Signal<Look>({ type: row.type, props: row.props, table: row.table });
+    this.writer = new Title(
       (edit) => blocks.type(this.key, edit.base, edit.next),
-      shown.content.text,
+      row.content.text,
     );
   }
 
-  /** The text and marks of the row as last read. */
-  get content(): Rich {
-    return opened(this.#row).content;
-  }
-
-  /** The props of the row as last read. */
-  get props(): Props {
-    return opened(this.#row).props;
+  /** The text and marks the input shows: the row's, or the draft alone while a keystroke is ahead of it. */
+  get rich(): Rich {
+    const { content } = this.#row;
+    return content.text === this.writer.draft ? content : { text: this.writer.draft, marks: [] };
   }
 
   get id(): Id<"blocks"> {
@@ -118,7 +89,7 @@ export class Block {
     return this.#row.key;
   }
 
-  get row(): BlockRow {
+  get row(): Row {
     return this.#row;
   }
 
@@ -128,7 +99,7 @@ export class Block {
 
   /** The text the input shows. */
   get text(): string {
-    return this.title.draft;
+    return this.writer.draft;
   }
 
   /** Where the caret stands in the input, when it is there. */
@@ -140,51 +111,41 @@ export class Block {
     if (element === this.#element) return;
     this.#element = element;
     if (element === null) return;
-    const { content } = this;
-    const pending = this.title.pending || this.title.draft !== content.text;
+    const { content } = this.#row;
+    const pending = this.writer.pending || this.writer.draft !== content.text;
     this.#shown = pending ? undefined : JSON.stringify(content);
-    lay(element, pending ? { text: this.title.draft, marks: [] } : content);
+    lay(element, pending ? { text: this.writer.draft, marks: [] } : content);
     this.holder.attached(this);
   };
 
-  read(row: BlockRow): void {
-    if (row === this.#row && !this.#outdated) return;
-    this.#outdated = false;
-    if (row !== this.#row) {
-      this.#row = row;
-      if (!looks(this.look.get(), row))
-        this.look.write({ type: row.type, props: this.props, table: row.table });
-    }
+  read(row: Row): void {
+    if (row === this.#row) return;
+    this.#row = row;
+    if (!looks(this.look.get(), row))
+      this.look.write({ type: row.type, props: row.props, table: row.table });
     this.#relay();
-  }
-
-  outdated(): void {
-    this.#outdated = true;
   }
 
   /** The input changed: its text is written as the block's next edit, and returned. */
   input(): string {
     const element = this.#element;
-    if (element === null) return this.title.draft;
+    if (element === null) return this.writer.draft;
     const text = textOf(element);
     if (text === "" && element.firstChild !== null) element.replaceChildren();
-    if (text === this.title.draft || this.#composing) return text;
+    if (text === this.writer.draft || this.#composing) return text;
     this.type(text);
     return text;
   }
 
   /** Writes `text` as what the input shows. */
   type(text: string): void {
-    if (!this.title.pending) this.holder.writing(this, true);
-    this.title.type(text).then(
+    const write = this.writer.type(text);
+    this.holder.written(this, write);
+    write.then(
       () => {
-        if (this.title.pending) return;
-        this.holder.writing(this, false);
-        if (this.#owed) this.#relay();
+        if (!this.writer.pending && this.#owed) this.#relay();
       },
-      (error: unknown) => {
-        if (!this.title.pending) this.holder.writing(this, false);
-        this.holder.failed(error, this);
+      () => {
         this.#owed = false;
       },
     );
@@ -227,14 +188,14 @@ export class Block {
    */
   #relay(): void {
     const element = this.#element;
-    if (element !== null && textOf(element) !== this.title.draft) return;
-    const { content } = this;
-    if (this.title.pending || this.title.failed || this.#composing || this.#outdated) {
+    if (element !== null && textOf(element) !== this.writer.draft) return;
+    const { content } = this.#row;
+    if (this.writer.pending || this.writer.failed || this.#composing) {
       this.#owed = true;
       return;
     }
     this.#owed = false;
-    this.title.read(content.text);
+    this.writer.read(content.text);
     if (element === null) return;
     const shown = JSON.stringify(content);
     if (shown === this.#shown && textOf(element) === content.text) return;
