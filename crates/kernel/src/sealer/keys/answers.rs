@@ -81,6 +81,8 @@ impl Keys {
                 if audience.root() == Some(rooting.root) {
                     *audience = Audience::new();
                     audience.found = Found::Refused;
+                } else if audience.root().is_none() {
+                    audience.found = Found::Refused;
                 } else if audience
                     .next
                     .held()

@@ -1327,7 +1327,9 @@ Ordered:
     append a session ended unanswered is answered as one the log may hold: an entry's log is read
     before the device signs on it again, and a sender record or a join filing is sent again with
     the deployment's next answer, a staging page staged again. A root
-    the deployment refuses is not signed again until a `find` answer of its name moves, and a
+    the deployment refuses, minted or hosted, is not signed again until a `find` answer names a
+    root of its name or the store opens again, an unrooted answer keeping the refusal, and a seal
+    or open of its audience meanwhile is refused unheld; a
     refused read of the device's own account roots nothing until an answer of it arrives. Each
     membership a device owes and each of its own sender records stays in its store until the
     deployment answers its append successfully, and is owed or sent again at each open, so a

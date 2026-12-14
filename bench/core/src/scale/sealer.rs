@@ -2289,6 +2289,66 @@ fn refused_record(seed: Digest, dir: &Path) -> Result<Option<u64>, String> {
     Ok(device.withheld())
 }
 
+/// A device that owes `owner`'s membership of a vault, its own push's minted one when `minted`
+/// and a delivered one otherwise, every root of whose audience the deployment refuses while it
+/// answers each `find` of it as unrooted: the roots it appended, and what an online seal to the
+/// audience then answers (docs/spec/sync/keys.yaml, Rooted, Ordered).
+fn refused_first(seed: Digest, dir: &Path, minted: bool) -> Result<(u64, String), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let (vault, row) = if minted {
+        (
+            crate::fixture::minted(TABLE, 0),
+            crate::fixture::minted(MEMBERS, 0),
+        )
+    } else {
+        (
+            super::store::numbered_id(200, 2),
+            super::store::numbered_id(201, 2),
+        )
+    };
+    let store = if minted {
+        let hosted = (
+            super::store::numbered_id(200, 1),
+            super::store::numbered_id(201, 1),
+        );
+        created_store(dir, &vault, &row, "owner", (&hosted.0, &hosted.1))
+    } else {
+        queued_write(dir, &vault, &row, "owner", Wrote::Patched("owner"))
+    }
+    .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
+    let mut filed = Filed::default();
+    let audience = format!("{TABLE}:{vault}");
+    let mut roots = 0;
+    for round in 0..16 {
+        if round == 1 {
+            device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
+        }
+        answered_round(
+            &mut device,
+            &store,
+            &mut filed,
+            &audience,
+            &mut |filed, root, append| match root {
+                Some(_) => {
+                    roots += 1;
+                    remote::KeyringAnswer::Appended {
+                        id: append.id,
+                        result: Err(remote::KeyringRefusal::plain("refused".to_owned())),
+                    }
+                }
+                None => filed_answer(filed, &append),
+            },
+        )?;
+    }
+    let unsealed = match device.seal_online((TABLE, &vault), FIELD, b"refused") {
+        Ok(_) => "sealed".to_owned(),
+        Err(error) => error,
+    };
+    Ok((roots, unsealed))
+}
+
 /// What a creator's device does once a session ended before the deployment answered its `Named`
 /// entry and its first sender record (docs/spec/sync/keys.yaml, Ordered, Hosted).
 struct Unwaited {
@@ -3219,19 +3279,6 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a creator's root its session ended on, unfiled then filed: roots filed {} and {}; appends refused after {} and {}; the value sealed before opened {} and {}; sealed again {} and {}",
         lost.roots, landed.roots, lost.refused, landed.refused, lost.opened, landed.opened, lost.sealed, landed.sealed
     ));
-    let withheld = refused_record([20; 32], &dir)?;
-    lines.push(super::gate(
-        "sealer: a sender record of a creator's refused root",
-        "withheld",
-        "pushes",
-        (1, 1),
-        (u64::from(withheld.is_some()), u64::from(withheld.is_some())),
-        "= 0 once the record is dropped with its root",
-        withheld.is_none(),
-    ));
-    lines.push(format!(
-        "sealer: a value sealed under a creator's root the deployment then refused, its sender record refused with it: push withheld at the end {withheld:?}"
-    ));
     let unwaited = unwaited([18; 32], &dir)?;
     let waits = unwaited.named == 1 && unwaited.senders == 1 && unwaited.withheld.is_none();
     lines.push(super::gate(
@@ -3265,7 +3312,43 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a creator's root in flight across a restart, unfiled then filed: roots filed {} and {}; appends refused after {} and {}; the value sealed before opened {} and {}; sealed again {} and {}",
         lost.roots, landed.roots, lost.refused, landed.refused, lost.opened, landed.opened, lost.sealed, landed.sealed
     ));
-    Ok(reroots && lapsed && withheld.is_none() && waits && kept)
+    Ok(reroots && lapsed && waits && kept)
+}
+
+fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let withheld = refused_record([20; 32], &dir)?;
+    lines.push(super::gate(
+        "sealer: a sender record of a creator's refused root",
+        "withheld",
+        "pushes",
+        (1, 1),
+        (u64::from(withheld.is_some()), u64::from(withheld.is_some())),
+        "= 0 once the record is dropped with its root",
+        withheld.is_none(),
+    ));
+    lines.push(format!(
+        "sealer: a value sealed under a creator's root the deployment then refused, its sender record refused with it: push withheld at the end {withheld:?}"
+    ));
+    let minted = refused_first([21; 32], &dir, true)?;
+    let hosted = refused_first([21; 32], &dir, false)?;
+    let refuses = [&minted, &hosted]
+        .iter()
+        .all(|(roots, unsealed)| *roots == 1 && unsealed == "verified keyring");
+    lines.push(super::gate(
+        "sealer: a first root the deployment refused, its find answered unrooted",
+        "roots",
+        "appends",
+        (1, 1),
+        (minted.0, hosted.0),
+        "= 1, then an online seal refused unheld",
+        refuses,
+    ));
+    lines.push(format!(
+        "sealer: a first root refused, minted then hosted: roots appended {} and {}; an online seal then answered {:?} and {:?}",
+        minted.0, hosted.0, minted.1, hosted.1
+    ));
+    Ok(withheld.is_none() && refuses)
 }
 
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
@@ -4088,7 +4171,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= follows(&mut lines)?;
     pass &= ends(&mut lines)? & collisions(&mut lines)? & floods(&mut lines)?;
     pass &= restarts(&mut lines)? & arrivals(&mut lines)? & coverage(&mut lines)?;
-    pass &= pins(&mut lines)? & unordered_roots(&mut lines)?;
+    pass &= pins(&mut lines)? & unordered_roots(&mut lines)? & refused_roots(&mut lines)?;
     pass &= rotations(&mut lines)?;
     pass &= attacks::run(&mut lines)?;
     pass &= succession::run(&mut lines)?;

@@ -599,10 +599,11 @@ impl Keys {
                 else {
                     return false;
                 };
-                let found = roots_of(value)
-                    .first()
-                    .copied()
-                    .map_or(Found::Unrooted, Found::Rooted);
+                let found = match roots_of(value).first() {
+                    Some(root) => Found::Rooted(*root),
+                    None if audience.found == Found::Refused => Found::Refused,
+                    None => Found::Unrooted,
+                };
                 let moved = audience.found != found;
                 audience.found = found;
                 if let Found::Rooted(root) = found {

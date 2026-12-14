@@ -331,7 +331,7 @@ impl Keys {
             return Err(Unopened::Unheld("keyring"));
         }
         if held.ring.log.is_none() {
-            return Err(if held.found == Found::Unrooted {
+            return Err(if matches!(held.found, Found::Unrooted | Found::Refused) {
                 Unopened::Unheld("keyring")
             } else {
                 wait("keyring")
