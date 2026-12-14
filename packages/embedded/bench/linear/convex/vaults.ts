@@ -318,6 +318,56 @@ export const sprout = replicated.mutation({
   },
 });
 
+const entry = makeFunctionReference<
+  "mutation",
+  { vault: string; n: number; pay: { owner: string; salary: number } }
+>("vaults:ledger");
+
+/**
+ * Row `n` of `vault`'s ledger, inserted by a nested `ledger` call the handler leaves un-awaited,
+ * which runs before the run decides its writes (docs/spec/mutations/nested.yaml, Serial).
+ */
+export const float = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number() },
+  handler: async (ctx, { vault, n }) => {
+    void ctx.runMutation(entry, { vault, n, pay: { owner: "code", salary: n } });
+    return null;
+  },
+});
+
+/**
+ * `sprout`'s row `n`, then row `m` of the vault's ledger by a nested call left un-awaited: one
+ * record holding a sealed after-image and an insert its run settles last
+ * (docs/spec/mutations/nested.yaml, Serial; docs/spec/fields/sealed.yaml, Image).
+ */
+export const sprawl = replicated.mutation({
+  args: { secret: v.id("secrets"), n: v.number(), m: v.number() },
+  handler: async (ctx, { secret, n, m }) => {
+    const row = await ctx.db.get("secrets", secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: secret });
+    const pay = await ctx.open([row.pay], ([held]) => ({ ...held, salary: held.salary + 1 }));
+    await ctx.db.insert("secrets", { vault: row.vault, n, pay });
+    void ctx.runMutation(entry, { vault: row.vault, n: m, pay: { owner: "code", salary: m } });
+    return null;
+  },
+});
+
+/** The ledger row `id`. */
+export const entryOf = replicated.query({
+  args: { id: v.id("ledgers") },
+  handler: async (ctx, { id }) => await ctx.db.get("ledgers", id),
+});
+
+/** Every ledger row of `vault` in `n` order. */
+export const ledgers = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) =>
+    await ctx.db
+      .query("ledgers")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .collect(),
+});
+
 /** The control of `write`: the same pay, plain. */
 export const ledger = replicated.mutation({
   args: {

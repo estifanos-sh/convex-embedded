@@ -58,7 +58,7 @@ import { Same } from "./same";
 import { digest } from "../component/chunked/version";
 import { Respelled as Names } from "./respelled";
 import { HeldKind } from "./held";
-import { Inserts, type Matched } from "./inserts";
+import { Inserts } from "./inserts";
 import { Paged } from "./paged";
 import { Taken } from "../component/sequenced/taken";
 import { Run } from "./run";
@@ -422,7 +422,6 @@ export class Replays {
     );
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
     run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
-    let inserts: Matched = { taken: [] };
     await new Tagged(pushed.randomSeed).run(async () => {
       const began = marks?.now() ?? 0;
       try {
@@ -432,14 +431,18 @@ export class Replays {
         throw error;
       }
       Replays.#unmissed(run.capture, opened);
-      inserts = Inserts.match(new Inserts(pushed.inserts).entries(), run.capture.ledger.inserts());
-      run.capture.lineages.took(inserts.taken);
-      await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
       marks?.add("handler", began);
       const settling = marks?.now() ?? 0;
       await run.settle();
       marks?.add("settle", settling);
     });
+    const inserts = Inserts.match(
+      new Inserts(pushed.inserts).entries(),
+      run.capture.ledger.inserts(),
+    );
+    run.capture.lineages.took(inserts.taken);
+    await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
+    await run.settle();
     run.schedules.finish();
     run.uploads.finish();
     const capture = run.capture;

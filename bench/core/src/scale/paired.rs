@@ -1614,6 +1614,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     let raised = computed(&mut world, judged)?;
     superseded(&mut world, &raised, judged)?;
     sprouted(&mut world, judged)?;
+    floated(&mut world, judged)?;
     argued(&mut world, judged)?;
     unplaced(&mut world, judged)?;
     rooted(&mut world, judged)?;
@@ -2816,6 +2817,99 @@ fn sprouted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice inserted secret 7 computed over secret 1's sealed pay: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; the deployment's pay {}; her list's salary {opened:?}",
             sprouted.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            if envelope { "an envelope" } else { "no envelope" },
+        ),
+    );
+    Ok(())
+}
+
+/// `floated`: Alice, online, inserts ledger row 11 of the second vault by a nested call her handler
+/// leaves un-awaited (`vaults:float`), a plain record, and in one sealed record a secret 12 computed
+/// over secret 1's pay with ledger row 13 by such a call (`vaults:sprawl`). The deployment's replay
+/// runs an un-awaited call before it decides the run's writes, so each insert takes the row its
+/// device minted: both records land and, offline, her device finds each ledger row by the
+/// deployment's id
+/// (docs/spec/mutations/nested.yaml, Serial; docs/spec/fields/sealed.yaml, Image).
+fn floated(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let (vault, secret, _) = second(world)?;
+    world.socket.heard = Some(Vec::new());
+    let control = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:ledger",
+        &object(&[
+            ("vault", vault.clone()),
+            ("n", Value::Float64(10.0)),
+            (
+                "pay",
+                object(&[
+                    ("owner", Value::String("code".into())),
+                    ("salary", Value::Float64(10.0)),
+                ]),
+            ),
+        ]),
+    );
+    let floated = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:float",
+        &object(&[("vault", vault.clone()), ("n", Value::Float64(11.0))]),
+    );
+    let sprawled = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:sprawl",
+        &object(&[
+            ("secret", secret),
+            ("n", Value::Float64(12.0)),
+            ("m", Value::Float64(13.0)),
+        ]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let hosted: BTreeSet<String> = world
+        .socket
+        .rows("ledgers")?
+        .into_iter()
+        .filter(|row| row["vault"].as_str() == vault.as_str())
+        .filter_map(|row| row["_id"].as_str().map(ToOwned::to_owned))
+        .collect();
+    let envelope = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .find(|row| row["n"].as_f64() == Some(12.0) && row["vault"].as_str() == vault.as_str())
+        .is_some_and(|row| row["pay"]["$bytes"].is_string());
+    world.network(0, false)?;
+    let mut named = BTreeSet::new();
+    for id in &hosted {
+        if let Ok(Value::Object(row)) = world.call(
+            0,
+            CallKind::Query,
+            "vaults:entryOf",
+            &object(&[("id", Value::String(id.clone()))]),
+        ) && row.get("n").is_some()
+        {
+            named.insert(id.clone());
+        }
+    }
+    world.network(0, true)?;
+    judged.check(
+        "floated",
+        floated.is_ok()
+            && sprawled.is_ok()
+            && settled.is_ok()
+            && rejected.is_empty()
+            && control.is_ok()
+            && hosted.len() == 3
+            && envelope
+            && named == hosted,
+        format!(
+            "control {control:?}; alice floated a ledger row: {}; sprawled a sealed secret and a floated ledger row: {}; rejected {rejected:?}; the deployment's ledger rows {hosted:?}, its secret 12 {}; offline her device finds by the hosted id {named:?}",
+            floated.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            sprawled.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
             if envelope { "an envelope" } else { "no envelope" },
         ),
     );

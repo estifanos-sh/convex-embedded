@@ -534,12 +534,15 @@ const entries = {
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     drop: { kind: "mutation", placement: "replicated", visibility: "public" },
+    entryOf: { kind: "query", placement: "replicated", visibility: "public" },
     files: { kind: "query", placement: "replicated", visibility: "public" },
+    float: { kind: "mutation", placement: "replicated", visibility: "public" },
     forge: { kind: "mutation", placement: "replicated", visibility: "public" },
     found: { kind: "mutation", placement: "replicated", visibility: "public" },
     hand: { kind: "mutation", placement: "replicated", visibility: "public" },
     keep: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
+    ledgers: { kind: "query", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     members: { kind: "query", placement: "replicated", visibility: "public" },
     memos: { kind: "query", placement: "replicated", visibility: "public" },
@@ -557,6 +560,7 @@ const entries = {
     reward: { kind: "mutation", placement: "replicated", visibility: "public" },
     rewrite: { kind: "mutation", placement: "replicated", visibility: "public" },
     share: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sprawl: { kind: "mutation", placement: "replicated", visibility: "public" },
     sprout: { kind: "mutation", placement: "replicated", visibility: "public" },
     sweep: { kind: "mutation", placement: "replicated", visibility: "internal" },
     topUp: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -595,7 +599,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "7995366077f46c9ac3d3b025913efc1e62d8528cd095506bc42e06ef3bb08ac2";
+export const moduleGraphHash = "e57de9f6502f91f0c6b0a2b753934a2d3d3ca32e354b7db53c726ee345e17049";
 
 export const schemaHash = "f7bc2a6a37727d10538de1d780692d785a6a18ed4d3dbe3099ac37ff36a3b059";
 
