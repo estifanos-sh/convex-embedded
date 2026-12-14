@@ -48,7 +48,7 @@ import {
 } from "./theme";
 import { Banner, Button, Empty, Field, Group, IconButton, Loading, Row } from "./ui";
 import { Together } from "./together";
-import { ago } from "./when";
+import { ago, useNow } from "./when";
 
 import { unsealed } from "../../lib/workspace";
 
@@ -465,11 +465,12 @@ function Head({ body, space }: { body: Body; space: Held["space"] }) {
 function Meta({ page: read, space }: { page: NonNullable<Held["read"]>; space: Held["space"] }) {
   const styles = sheets[useScheme()];
   const last = useQuery(api.pages.edited, { id: read.page._id });
+  const now = useNow();
   const { meta } = read;
   const edited =
     last === undefined || last === null
       ? null
-      : `Edited ${ago(last.at, Date.now())}${last.by === null ? "" : ` by ${last.by}`}`;
+      : `Edited ${ago(last.at, now)}${last.by === null ? "" : ` by ${last.by}`}`;
   const states = [
     space.space.kind === "private" ? "Private" : null,
     meta?.locked === true ? "Locked" : null,

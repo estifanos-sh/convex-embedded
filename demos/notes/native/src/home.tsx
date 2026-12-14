@@ -28,7 +28,7 @@ import {
   type Palette,
 } from "./theme";
 import { Button, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
-import { ago } from "./when";
+import { ago, useNow } from "./when";
 
 import { unsealed, type Page, type Space } from "../../lib/workspace";
 
@@ -112,9 +112,10 @@ function StandingLine() {
 /** A page as Home lists it: its name, and when it was last written. */
 function PageRow({ page }: { page: Pick<Page, "_id" | "space" | "title" | "icon" | "updatedAt"> }) {
   const wide = useWide();
+  const now = useNow();
   return (
     <Row
-      detail={`Edited ${ago(page.updatedAt, Date.now())}`}
+      detail={`Edited ${ago(page.updatedAt, now)}`}
       emoji={page.icon}
       onPress={() => navigator.open(page.space, page._id, wide)}
       title={named(page)}

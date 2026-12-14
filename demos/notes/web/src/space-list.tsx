@@ -9,7 +9,8 @@ import { spaceName, title, type Page } from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-import { client, router } from "./lib/client";
+import { client, clock, router } from "./lib/client";
+import { useSignal } from "./lib/signal";
 import { Line } from "./line";
 import { useShell } from "./shell";
 import { Loading, Region } from "./ui";
@@ -116,6 +117,7 @@ export async function write(space: Id<"spaces">): Promise<void> {
 export const PageLine = memo(function PageLine(props: { page: Page; open: boolean }): ReactElement {
   const { page } = props;
   const last = useQuery(api.pages.edited, { id: page._id });
+  const now = useSignal(clock.now);
   return (
     <Line
       title={
@@ -137,7 +139,7 @@ export const PageLine = memo(function PageLine(props: { page: Page; open: boolea
             ? "Edited by you"
             : `Edited by ${last.by}`
       }
-      at={{ at: last?.at ?? page.updatedAt, now: Date.now() }}
+      at={{ at: last?.at ?? page.updatedAt, now }}
       current={props.open}
       onOpen={() => router.go({ kind: "page", id: page._id })}
     />

@@ -11,7 +11,7 @@ import { Sheet } from "./screens";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, type Palette } from "./theme";
 import { Banner, Button, Empty, Field, Footnote, Loading } from "./ui";
-import { ago } from "./when";
+import { ago, useNow } from "./when";
 import { readable } from "../../lib/workspace";
 
 /**
@@ -46,7 +46,7 @@ export function CommentsSheet({
     setDraft("");
     create({ space, page, body }).catch(fail);
   };
-  const now = Date.now();
+  const now = useNow();
   const you = held?.member.user;
   const footer = (
     <View style={[styles.composer, { paddingBottom: insets.bottom }]}>

@@ -14,7 +14,7 @@ import { Sheet } from "./screens";
 import { corner, ios, palettes, space, text, useScheme, type Palette } from "./theme";
 import { Kept } from "./blocks";
 import { Banner, Button, Empty, Loading } from "./ui";
-import { ago, dayOf, opening } from "./when";
+import { ago, dayOf, opening, useNow } from "./when";
 
 import { body, LOCKED } from "../../lib/workspace";
 
@@ -66,7 +66,7 @@ export function HistorySheet({
     );
   };
   const current = read === undefined || read === null ? "" : named(read.page);
-  const now = Date.now();
+  const now = useNow();
   const footer =
     revisions.status === "LoadingFirstPage" || shown === undefined ? null : (
       <Strip

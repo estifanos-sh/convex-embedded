@@ -15,7 +15,7 @@ import { Sheet } from "./screens";
 import { spaceTitle } from "./commands";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Group, Loading, Row, Section } from "./ui";
-import { ago } from "./when";
+import { ago, useNow } from "./when";
 
 import { decodeScanned } from "../../lib/devices";
 import type { Space } from "../../lib/workspace";
@@ -239,7 +239,7 @@ function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (failure: F
         onFailed(refusal(error));
       });
   };
-  const now = Date.now();
+  const now = useNow();
   return (
     <>
       <Section title="Invite with a link" />

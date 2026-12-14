@@ -1,3 +1,7 @@
+import { useSyncExternalStore } from "react";
+
+import { clock as wall } from "./client";
+
 const day = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" });
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -31,4 +35,9 @@ export function dayOf(at: number, now: number): string {
 /** A sentence's first word capitalised. */
 export function opening(phrase: string): string {
   return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+}
+
+/** The time a screen says "12 minutes ago" against, rendering again each minute. */
+export function useNow(): number {
+  return useSyncExternalStore(wall.now.subscribe, wall.now.get);
 }

@@ -5,6 +5,7 @@ import {
 } from "@estifanos-sh/convex-embedded/native";
 import { AppState, Platform } from "react-native";
 
+import { Clock } from "../../lib/clock";
 import { Failures } from "../../lib/failure";
 import { Peers } from "../../lib/peers";
 import { Status } from "../../lib/stance";
@@ -61,6 +62,7 @@ class Composition {
   readonly standing = new Status(this.client, this.peers.state);
   readonly navigator = new Navigator();
   readonly menus = new Menus();
+  readonly clock = new Clock();
   readonly joins = new Joins(this.client, this.failures);
   readonly drill = new Drill(
     this.client,
@@ -75,6 +77,7 @@ class Composition {
     // A failed open is the client's own failure state (`client.subscribeToFailure`, the stopped
     // stance); the catch only keeps the rejection handled.
     void this.client.open().catch(() => undefined);
+    this.clock.open();
     this.peers
       .open()
       .catch((error: unknown) => device.log(`the peer session never opened: ${String(error)}`));
@@ -91,6 +94,16 @@ declare global {
 
 const composed = (globalThis.__convexEmbeddedDemo ??= new Composition());
 
-export const { client, upload, failures, account, standing, navigator, menus, drill, joins } =
-  composed;
+export const {
+  client,
+  upload,
+  failures,
+  account,
+  standing,
+  navigator,
+  menus,
+  clock,
+  drill,
+  joins,
+} = composed;
 export { joinUrl };

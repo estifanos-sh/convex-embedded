@@ -1,5 +1,6 @@
 import { ConvexEmbeddedClient, EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
 
+import { Clock } from "../../../lib/clock";
 import { Failures } from "../../../lib/failure";
 import { Peers } from "../../../lib/peers";
 import { Status } from "../../../lib/stance";
@@ -21,5 +22,12 @@ void peers.open();
 
 export const standing = new Status(client, peers.state);
 
+export const clock = new Clock();
+clock.open();
+
 // A hot reload of this module closes the client it replaces, which owns the storage worker.
-if (import.meta.hot) import.meta.hot.dispose(() => void client.close());
+if (import.meta.hot)
+  import.meta.hot.dispose(() => {
+    clock.close();
+    void client.close();
+  });

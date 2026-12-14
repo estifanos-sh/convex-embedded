@@ -264,6 +264,7 @@ deployment's `/telemetry`):
 ```ts
 import { ConvexEmbeddedClient, EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
 
+import { Clock } from "../../../lib/clock";
 import { Failures } from "../../../lib/failure";
 import { Peers } from "../../../lib/peers";
 import { Status } from "../../../lib/stance";

@@ -69,7 +69,8 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel, reason } from "./history";
 import { AddNotice, AddSheet, useLock } from "./keys";
 import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
-import { router, titles } from "./lib/client";
+import { clock, router, titles } from "./lib/client";
+import { useSignal } from "./lib/signal";
 import { Line } from "./line";
 import { FirstSpace } from "./new-space";
 import { PageLine, SpaceList, write } from "./space-list";
@@ -297,7 +298,7 @@ const Opened = memo(function Opened(props: {
     record({ page: id, at: Date.now() }).catch(() => undefined);
   }, [id, record]);
   useRefusals(id, title);
-  const now = Date.now();
+  const now = useSignal(clock.now);
   const crumbs = useCrumbs(id, space);
   const home = space.space._id;
   const onUpload = useCallback(
@@ -802,10 +803,11 @@ function Properties(props: {
  */
 function Edited(props: { id: Id<"pages"> }): ReactElement | null {
   const last = useQuery(api.pages.edited, { id: props.id });
+  const now = useSignal(clock.now);
   if (last === undefined || last === null) return null;
   return (
     <time title={when(last.at)}>
-      Edited {ago(last.at, Date.now())}
+      Edited {ago(last.at, now)}
       {last.by === null ? null : ` by ${last.by}`}
     </time>
   );
@@ -846,13 +848,13 @@ function Start(): ReactElement {
   const shell = useShell();
   const results = useQuery(api.spaces.list, {});
   const recent = usePaginatedQuery(recentList, {}, { initialNumItems: 8 });
+  const now = useSignal(clock.now);
   const spaces = useMemo(
     () => new Map((results ?? []).map((space) => [space.space._id, space] as const)),
     [results],
   );
   if (results === undefined) return <Loading />;
   if (results.length === 0) return <FirstSpace onMore={shell.newSpace} />;
-  const now = Date.now();
   return (
     <>
       <div className="flex flex-col empty:hidden">

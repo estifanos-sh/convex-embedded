@@ -19,13 +19,15 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/co
 
 import { spaceName, title, type Page, type Space } from "../../lib/workspace";
 import { Group } from "./group";
-import { router } from "./lib/client";
+import { clock, router } from "./lib/client";
+import { useSignal } from "./lib/signal";
 import { useShell } from "./shell";
 import { unheld } from "../../lib/failure";
 import { ago, Banner, Empty, Loading, Region, when } from "./ui";
 
 /** Every space's trashed pages, newest first, each restorable or deleted for good. */
-export function Trash(props: { now: number }): ReactElement {
+export function Trash(): ReactElement {
+  const now = useSignal(clock.now);
   const spaces = useQuery(api.spaces.list, {});
   const [purging, setPurging] = useState<Page | null>(null);
   const shell = useShell();
@@ -38,7 +40,7 @@ export function Trash(props: { now: number }): ReactElement {
       {spaces === undefined ? (
         <Loading />
       ) : (
-        <Groups spaces={spaces} now={props.now} onPurge={setPurging} />
+        <Groups spaces={spaces} now={now} onPurge={setPurging} />
       )}
       <AlertDialog
         open={purging !== null}

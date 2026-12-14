@@ -9,7 +9,7 @@ import { Pushed } from "./screens";
 import { named, spaceTitle } from "./commands";
 import { Report, useTally, type Answer } from "./tally";
 import { Banner, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
-import { ago } from "./when";
+import { ago, useNow } from "./when";
 
 import { type Space } from "../../lib/workspace";
 
@@ -59,13 +59,13 @@ function Trashed({
   const restore = useMutation(api.pages.restore);
   const purge = useMutation(api.pages.purge);
   const name = spaceTitle(space);
+  const now = useNow();
   if (pages === undefined) return null;
   const answer = (
     <Report answer={{ kind: "counted", count: pages.length }} report={report} space={id} />
   );
   if (pages.length === 0) return answer;
   const editor = space.member.role !== "viewer";
-  const now = Date.now();
   return (
     <>
       {answer}

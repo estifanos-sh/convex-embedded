@@ -175,7 +175,7 @@ function Frame(props: { me: Doc<"people">; viewport: Viewport }): ReactElement {
                   <Join text={route.text} />
                 </Region>
               ) : route.kind === "trash" ? (
-                <Trash now={Date.now()} />
+                <Trash />
               ) : route.kind === "settings" ? (
                 <Settings name={me.name} />
               ) : (
