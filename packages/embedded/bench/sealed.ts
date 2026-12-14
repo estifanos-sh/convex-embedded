@@ -137,7 +137,7 @@ class Member {
  * 7. `pending`: the inviter's `add` of B, whom its device pins no root of, runs on its device, which
  *    holds the membership row it inserted with the vault (docs/spec/sync/pages.yaml, Release), and
  *    commits; it owes no `Add` and no wrap of B, and `_embedded/keys:state` lists B in `unverified`
- *    ({@link Added}, {@link Trusted});
+ *    as `unpinned` ({@link Added}, {@link Trusted}, {@link Unlocked});
  * 8. `forged`: the deployment's own insert of a membership row through the replicated builders
  *    refuses `EMBEDDED_UNHELD`, writing nothing; one written around them and delivered to the
  *    inviter wraps nobody, so C, whom it names, stays refused ({@link Added});
@@ -472,7 +472,7 @@ export class SealedCheck {
     // (docs/spec/sync/keys.yaml, Added, Trusted).
     const rosters = new ConvexHttpClient(url);
     rosters.setAuth(await a.rotate());
-    /** Ends once `device`'s keys list `member` as a pending add. */
+    /** Ends once `device`'s keys list `member` as a pending add whose key it has not pinned. */
     const unverifiedOf = (device: Replica, member: Member): Promise<void> =>
       bounded(
         new Promise<void>((resolve) => {
@@ -482,7 +482,10 @@ export class SealedCheck {
               {},
               (state) => {
                 const unverified = record(state)?.unverified;
-                if (!Array.isArray(unverified) || !unverified.includes(member.user)) return;
+                const listed = Array.isArray(unverified)
+                  ? unverified.map(record).find((each) => each?.user === member.user)
+                  : undefined;
+                if (listed?.kind !== "unpinned") return;
                 stop();
                 resolve();
               },
@@ -530,7 +533,7 @@ export class SealedCheck {
       verdict.fail(
         `add: the pin of B appended ${exact.appends} times and the keyring holds ${exact.adds} Adds of B`,
       );
-    if (!Array.isArray(unverified) || unverified.includes(b.user))
+    if (!Array.isArray(unverified) || unverified.some((each) => record(each)?.user === b.user))
       verdict.fail(
         `add: after the pin of B, A's keys list ${JSON.stringify(unverified)} unverified`,
       );

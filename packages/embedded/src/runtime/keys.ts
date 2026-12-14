@@ -18,7 +18,9 @@ const state = v.object({
   link: v.union(v.string(), v.null()),
   recovery: v.union(v.string(), v.null()),
   fingerprint: v.string(),
-  unverified: v.array(v.string()),
+  unverified: v.array(
+    v.object({ user: v.string(), kind: v.union(v.literal("unpinned"), v.literal("changed")) }),
+  ),
   request: v.union(v.string(), v.null()),
 });
 

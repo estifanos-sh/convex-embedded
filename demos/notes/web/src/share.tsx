@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
+import { unverifiedOf, type Unverified } from "../../lib/devices";
 import { spaceName } from "../../lib/workspace";
 
 import { Group } from "./group";
@@ -120,7 +121,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const sealed = space.space.kind === "private";
   const mine = members?.find((member) => member.user === props.me);
   const owner = mine?.role === "owner";
-  const unverified = new Set(keys?.unverified ?? []);
+  const unverified = unverifiedOf(keys);
   if (verifying !== null)
     return (
       <>
@@ -167,7 +168,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
               me={member._id === mine?._id}
               owner={owner}
               sealed={sealed}
-              unverified={unverified.has(member.user)}
+              unverified={unverified.get(member.user)}
               onVerify={() => setVerifying(member.name)}
               onFailure={report}
             />
@@ -269,7 +270,7 @@ function Member(props: {
   me: boolean;
   owner: boolean;
   sealed: boolean;
-  unverified: boolean;
+  unverified: Unverified | undefined;
   onVerify: () => void;
   onFailure: (error: unknown) => void;
 }): ReactElement {
@@ -281,9 +282,11 @@ function Member(props: {
       <Person user={member.user} name={member.name} size={28} />
       <ItemContent>
         <ItemTitle>{props.me ? "You" : member.name}</ItemTitle>
-        {props.sealed && !props.me && props.unverified ? (
+        {props.sealed && !props.me && props.unverified !== undefined ? (
           <ItemDescription className="text-destructive">
-            Not verified. Verify them in person before sharing more.
+            {props.unverified === "changed"
+              ? "Their key changed. Verify them in person again before sharing more."
+              : "Not verified yet. Verify them in person before sharing more."}
           </ItemDescription>
         ) : null}
       </ItemContent>

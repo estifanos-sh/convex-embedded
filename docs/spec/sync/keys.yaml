@@ -881,9 +881,11 @@ Unlocked:
     surface of a device's own keys, called by name from every host and answered by the core: no
     host port and no type of its own. `keys.state` is `unlocked` once this device holds its
     account's newest generation and the verified log names it, with the link code it shows (Linked),
-    the recovery code its slot holds (Recovery), its account's fingerprint (Texts), the users
-    its pending adds name, and those whose audiences hold only a root of theirs older than the
-    directory's newest (Added, Trusted), and no request; `locked`, with the fingerprint of the
+    the recovery code its slot holds (Recovery), its account's fingerprint (Texts), in
+    `unverified` each user its pending adds name, once, with its kind (Added, Trusted): `changed`
+    where the audience of one of those adds roots another root of that user than the one this
+    device reads for them, a member admitted under a key since replaced, and `unpinned` otherwise, a
+    key this device has not pinned, and no request; `locked`, with the fingerprint of the
     account its user's log roots, the request it shows for that root (Texts, Approved) and
     `recovery`, the code its slot holds for that root or `null` (Recovery), once that log is verified and does not admit it; and loading while either is unanswered and the deployment or the slot may still answer it,
     refused `EMBEDDED_UNHELD` once neither can, a device that holds no keys of its account being
@@ -1134,7 +1136,8 @@ Added:
     `Add`, and no entry is refused for its `via`. A one-tap add so needs a first meeting or an
     introducer who is a member of the audience. A user it pins no fitting root of, two of whose
     fitting via pins name different roots, or whose fitting root the directory's answer for that
-    user does not name, is a pending add, owing no `Add`, listed in `keys.state.unverified`
+    user does not name, is a pending add, owing no `Add`, listed in `keys.state.unverified`, as
+    `changed` where its audience roots another root of that user and `unpinned` otherwise
     (Unlocked), for which the application offers an invite's share (Invited): it waits, registered
     under one account of its basis the audience lacks, until the audience's log orders an `Add` or
     `Invited` of that account, checked again then and registered under the next, until the device

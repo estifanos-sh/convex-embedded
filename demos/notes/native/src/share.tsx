@@ -17,7 +17,7 @@ import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette
 import { Banner, Button, Footnote, Group, Loading, Row, Section } from "./ui";
 import { ago, useNow } from "./when";
 
-import { decodeScanned } from "../../lib/devices";
+import { decodeScanned, unverifiedOf } from "../../lib/devices";
 import type { Space } from "../../lib/workspace";
 
 type Role = "owner" | "editor" | "viewer";
@@ -81,7 +81,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const fail = (error: unknown) => setFailure(failures.decode(error));
   const sealed = held?.space.kind === "private";
   const owner = held?.member.role === "owner";
-  const unverified = new Set(keys?.kind === "unlocked" ? keys.unverified : []);
+  const unverified = unverifiedOf(keys);
   const owners = (members ?? []).filter((member) => member.role === "owner").length;
   return (
     <Sheet detents={[1]} done full screen={screen} title={name ?? "Share"}>
@@ -95,7 +95,12 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
         <Group inset={44}>
           {members.map((member) => {
             const you = member.user === held?.member.user;
-            const verified = !unverified.has(member.user);
+            const verification =
+              unverified.get(member.user) === "changed"
+                ? "Key changed"
+                : unverified.has(member.user)
+                  ? "Not verified yet"
+                  : "Verified";
             const change =
               owner && !you
                 ? () =>
@@ -125,11 +130,9 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
                 detail={
                   ios
                     ? sealed && !you
-                      ? verified
-                        ? "Verified"
-                        : "Not verified yet"
+                      ? verification
                       : undefined
-                    : `${roleName(member.role)}${sealed && !you ? (verified ? ". Verified" : ". Not verified yet") : ""}`
+                    : `${roleName(member.role)}${sealed && !you ? `. ${verification}` : ""}`
                 }
                 key={member._id}
                 leading={<Person name={member.name} size={ios ? 32 : 40} user={member.user} />}

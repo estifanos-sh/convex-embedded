@@ -118,7 +118,7 @@ export function Share(props: {
   const rows = members ?? [];
   const chosen = rows[Math.min(at, rows.length - 1)];
   const sealed = space.space.kind === "private";
-  const unverified = new Set(lock.kind === "unlocked" ? lock.unverified : []);
+  const unverified = lock.kind === "unlocked" ? lock.unverified : undefined;
 
   const verify = (name: string, text: string): void => {
     const value = decodeScanned(text);
@@ -204,8 +204,10 @@ export function Share(props: {
                 {"  "}
                 {member.role}
               </span>
-              {sealed && member.user !== props.me && unverified.has(member.user) ? (
-                <span fg={tone.away}> not verified</span>
+              {sealed && member.user !== props.me && unverified?.has(member.user) ? (
+                <span fg={tone.away}>
+                  {unverified.get(member.user) === "changed" ? " key changed" : " not verified yet"}
+                </span>
               ) : null}{" "}
             </text>
           ))

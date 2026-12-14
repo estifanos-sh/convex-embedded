@@ -19,7 +19,7 @@ pub(crate) use kept::{Inputs, Kept, Marked, Place, marked};
 pub use keys::Bench;
 pub use keys::Share;
 use keys::{Keys, Unopened};
-pub(crate) use keys::{Listed, Moved, Read, Seated, Status, Wanted};
+pub(crate) use keys::{Listed, Moved, Read, Seated, Status, Unverified, Wanted};
 #[cfg(feature = "counters")]
 pub use unsent::Resent;
 use unsent::Unsent;

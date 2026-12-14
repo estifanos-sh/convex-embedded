@@ -207,7 +207,10 @@ const remove = useMutation(keys.remove);
   the account exists but has not admitted this device. An unlocked device shows `link`, the code
   that adds another device, and `recovery`, the code that starts the account over. The device that
   minted the recovery code shows it until it is typed back. `fingerprint` names the account.
-  `unverified` lists the users this device owes an add to under no pin that fits their audience.
+  `unverified` lists the users this device owes an add to under no pin that fits their audience,
+  each `{ user, kind }`: `"changed"` when their audience already holds another key of theirs, as
+  after they start their account over, and `"unpinned"` when this device has not pinned their key
+  yet. Show the two differently: a changed key deserves a closer look than a new one.
 - **`keys.devices`** lists the account's devices: `{ device, name, current }`, `device` its key
   in hex and `name` the label the device gave itself.
 - **`keys.unlock({ value })`** takes any of these texts, and the text decides what it does:

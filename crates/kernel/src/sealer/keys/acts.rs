@@ -1,5 +1,7 @@
 //! docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave
 
+use std::collections::BTreeMap;
+
 use binding::Failure;
 use seal::layout::{Entry, Kind, Member, Op, Public, Wrap};
 use seal::{Code, Device, Entropy, Fingerprint, Holder, Invitation, Key, Log, Recipient, Request};
@@ -15,8 +17,15 @@ pub(crate) struct Status {
     pub(crate) link: Option<String>,
     pub(crate) recovery: Option<String>,
     pub(crate) fingerprint: String,
-    pub(crate) unverified: Vec<String>,
+    pub(crate) unverified: Vec<(String, Unverified)>,
     pub(crate) request: Option<String>,
+}
+
+/// docs/spec/sync/keys.yaml, Unlocked
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Unverified {
+    Unpinned,
+    Changed,
 }
 
 /// docs/spec/sync/keys.yaml, Unlocked
@@ -236,29 +245,40 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Added
-    fn unverified(&self) -> Vec<String> {
-        let mut users: Vec<String> = self
-            .owed
-            .values()
-            .filter(|owed| !owed.removed && owed.user != self.user)
-            .filter(|owed| {
-                let Some(audience) = self.audiences.get(&(owed.table.clone(), owed.row.clone()))
-                else {
-                    return false;
-                };
-                let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
-                    return false;
-                };
-                self.pins.get(&owed.user).is_some_and(|root| {
-                    log.rooted(named, root).is_err() && self.fitting(log, named, root).is_none()
-                })
-            })
-            .map(|owed| owed.user.clone())
-            .collect();
-        users.sort();
-        users.dedup();
-        users
+    /// docs/spec/sync/keys.yaml, Added, Unlocked
+    fn unverified(&self) -> Vec<(String, Unverified)> {
+        let mut users: BTreeMap<String, Unverified> = BTreeMap::new();
+        for owed in self.owed.values() {
+            if owed.removed || owed.user == self.user {
+                continue;
+            }
+            let Some(audience) = self.audiences.get(&(owed.table.clone(), owed.row.clone())) else {
+                continue;
+            };
+            let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
+                continue;
+            };
+            let Some(root) = self.pins.get(&owed.user) else {
+                continue;
+            };
+            if log.rooted(named, root).is_ok() || self.fitting(log, named, root).is_some() {
+                continue;
+            }
+            let changed = self
+                .logs
+                .get(&owed.user)
+                .into_iter()
+                .flatten()
+                .any(|other| other != root && log.rooted(named, other).is_ok());
+            let kind = if changed {
+                Unverified::Changed
+            } else {
+                Unverified::Unpinned
+            };
+            let listed = users.entry(owed.user.clone()).or_insert(kind);
+            *listed = (*listed).max(kind);
+        }
+        users.into_iter().collect()
     }
 
     /// docs/spec/sync/keys.yaml, Labeled

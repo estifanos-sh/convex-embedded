@@ -15,7 +15,7 @@ export const state = makeFunctionReference<
     link: string | null;
     recovery: string | null;
     fingerprint: string;
-    unverified: string[];
+    unverified: Array<{ user: string; kind: "unpinned" | "changed" }>;
     request: string | null;
   }
 >("_embedded/keys:state");

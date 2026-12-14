@@ -34,7 +34,7 @@ use storage::{
 };
 use value::{Digest, Hex, Limits, Object, RowId, Value, Writer};
 
-pub(crate) use acts::{Listed, Moved, Read, Status, Wanted};
+pub(crate) use acts::{Listed, Moved, Read, Status, Unverified, Wanted};
 #[cfg(feature = "counters")]
 pub use bench::Bench;
 pub use invites::Share;

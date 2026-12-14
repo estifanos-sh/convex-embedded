@@ -9,6 +9,17 @@ export type Keys = FunctionReturnType<typeof state>;
 export type Device = FunctionReturnType<typeof devices>[number];
 
 /**
+ * Why `keys.state` lists a member unverified: `unpinned`, this device has not pinned their key yet;
+ * `changed`, their space holds an older key of theirs than the one this device now reads.
+ */
+export type Unverified = Keys["unverified"][number]["kind"];
+
+/** The members `keys.state` lists unverified, by user. */
+export function unverifiedOf(keys: Keys | undefined): ReadonlyMap<string, Unverified> {
+  return new Map((keys?.unverified ?? []).map(({ user, kind }) => [user, kind]));
+}
+
+/**
  * What a scanned or typed text is, read as `keys.unlock` reads it (docs/spec/sync/keys.yaml,
  * Texts): a code holds a letter, a fingerprint 40 digits and nothing else. The device decides what
  * the text does; this only tells a screen what to say while it does.
@@ -63,7 +74,7 @@ export type Lock =
       readonly fingerprint: string;
       /** The recovery code still to be written down and typed back, once only. */
       readonly recovery: string | null;
-      readonly unverified: readonly string[];
+      readonly unverified: ReadonlyMap<string, Unverified>;
     };
 
 /** The lock state a screen renders from `keys.state`'s answer, `undefined` while it loads. */
@@ -75,7 +86,7 @@ export function decodeLock(keys: Keys | undefined): Lock {
     kind: "unlocked",
     fingerprint: keys.fingerprint,
     recovery: keys.recovery,
-    unverified: keys.unverified,
+    unverified: unverifiedOf(keys),
   };
 }
 

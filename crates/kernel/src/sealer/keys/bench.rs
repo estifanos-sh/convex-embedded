@@ -803,7 +803,11 @@ impl Bench {
     #[must_use]
     pub fn unverified(&self) -> Vec<String> {
         match self.keys.status(true) {
-            Read::Held(status) => status.unverified,
+            Read::Held(status) => status
+                .unverified
+                .into_iter()
+                .map(|(user, _)| user)
+                .collect(),
             Read::Unloaded | Read::Unheld | Read::Refused(_) => Vec::new(),
         }
     }

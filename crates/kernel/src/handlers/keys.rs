@@ -4,7 +4,7 @@ use value::{Hex, Object, Value};
 
 use super::registry::Placement;
 use super::session::{Fault, Session, authored, fault, text};
-use crate::sealer::{self, Listed, Moved, Status};
+use crate::sealer::{self, Listed, Moved, Status, Unverified};
 
 impl Session<'_, '_> {
     #[inline(never)]
@@ -113,9 +113,25 @@ fn stated(status: Status) -> Value {
     out.insert("fingerprint", Value::String(status.fingerprint));
     out.insert(
         "unverified",
-        Value::Array(status.unverified.into_iter().map(Value::String).collect()),
+        Value::Array(status.unverified.into_iter().map(unverified).collect()),
     );
     out.insert("request", status.request.map_or(Value::Null, Value::String));
+    Value::Object(out)
+}
+
+fn unverified((user, kind): (String, Unverified)) -> Value {
+    let mut out = Object::new();
+    out.insert("user", Value::String(user));
+    out.insert(
+        "kind",
+        Value::String(
+            match kind {
+                Unverified::Unpinned => "unpinned",
+                Unverified::Changed => "changed",
+            }
+            .to_owned(),
+        ),
+    );
     Value::Object(out)
 }
 
