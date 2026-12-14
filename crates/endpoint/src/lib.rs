@@ -1367,7 +1367,12 @@ impl Endpoint {
                 Effect::Open(peer) => {
                     if let State::Opened { side, .. } = state {
                         let dialed = *side == Side::Dialed;
-                        self.opened(link, &mut slot.conn, peer, dialed);
+                        if self.crossed(now, peer, dialed) {
+                            slot.conn.close(now, VarInt::from_u32(0), Bytes::new());
+                            *state = State::Ended;
+                        } else {
+                            self.opened(now, link, &mut slot.conn, peer, dialed);
+                        }
                     }
                 }
                 Effect::Ended(ended) => {
@@ -1380,7 +1385,37 @@ impl Endpoint {
     }
 
     /// docs/spec/sync/peers.yaml, Connection
-    fn opened(&mut self, link: Link, conn: &mut Connection, peer: Key, dialed: bool) {
+    fn crossed(&mut self, now: Instant, peer: Key, dialed: bool) -> bool {
+        if self.key.0 < peer.0 {
+            return false;
+        }
+        let other = if dialed { Side::Accepted } else { Side::Dialed };
+        for at in 0..self.slots.len() {
+            let Some(Some(slot)) = self.slots.get(at) else {
+                continue;
+            };
+            let Role::Peer(State::Opened {
+                side,
+                peer: standing,
+                ..
+            }) = &slot.role
+            else {
+                continue;
+            };
+            if *side != other || *standing != peer {
+                continue;
+            }
+            if dialed {
+                return true;
+            }
+            let at = u32::try_from(at).unwrap_or(u32::MAX);
+            self.end(now, Link(at), Ended::Closed, VarInt::from_u32(0));
+        }
+        false
+    }
+
+    /// docs/spec/sync/peers.yaml, Connection
+    fn opened(&mut self, now: Instant, link: Link, conn: &mut Connection, peer: Key, dialed: bool) {
         self.counts.opened += 1;
         for addr in self.local.iter().chain(self.reflexive.as_ref()) {
             #[expect(
@@ -1393,12 +1428,20 @@ impl Endpoint {
             let Some(Some(other)) = self.slots.get_mut(at) else {
                 continue;
             };
-            if let Role::Peer(State::Opened { peer: standing, .. }) = &other.role
-                && *standing == peer
-            {
-                other.conn.ping();
-                self.touch(u32::try_from(at).unwrap_or(u32::MAX));
+            match &other.role {
+                Role::Peer(State::Opened { peer: standing, .. }) if *standing == peer => {
+                    other.conn.ping();
+                }
+                Role::Peer(State::Handshake {
+                    dialed: Some(dialing),
+                    ..
+                }) if *dialing == peer => {
+                    other.conn.close(now, VarInt::from_u32(0), Bytes::new());
+                    other.role = Role::Peer(State::Ended);
+                }
+                Role::Peer(_) | Role::Qad => continue,
             }
+            self.touch(u32::try_from(at).unwrap_or(u32::MAX));
         }
         self.events.push(Event::Opened { link, peer, dialed });
     }

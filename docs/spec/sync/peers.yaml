@@ -2100,10 +2100,16 @@ Connection:
     lost the connection answers any packet of it with, its reset key derived from the device's
     secret so a restart answers for the connections it lost. A packet goes on a link when this end
     writes to it, when a network change probes its paths, and when another link to the same key
-    opens, which pings every link standing to that key. No idle deadline ends a link and no
+    opens, which pings every link standing to that key. A key keeps one link (principles.OnePath),
+    though two ends that dial each other at once open one each way: a link opening ends this end's
+    dials to its key still in their handshake, whose far end holds that link open already, so one
+    of the two links opens; and of two that both open, the one the higher key dialed closes, closed
+    by that key's end alone, as two ends closing one connection answer each other's close until it
+    drains (RFC 9000 10.2.1). That end tells the core of neither the dial its link ended nor one that
+    closes as it opens: the link standing to the key answered that dial. No idle deadline ends a link and no
     keep-alive keeps one: a silent link stays open, and a far end that vanished leaves it standing
     until one of these events.
-  from: [Gated, Dialed, Room, principles.Events, principles.Explicit]
+  from: [Gated, Dialed, Room, principles.Events, principles.Explicit, principles.OnePath]
   source:
     - name: RFC 9000, 10.1 Idle Timeout and 10.3 Stateless Reset
       what: an absent idle timeout disables it, and a static key keeps a restarted end's resets valid
