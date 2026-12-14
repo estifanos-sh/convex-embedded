@@ -1322,8 +1322,8 @@ Ordered:
     again: the device reads its log, a log holding the whole root orders it, and otherwise the calls
     carrying it are sent again as they were signed, past those the log already holds; any other
     append a session ended unanswered is answered as one the log may hold: an entry's log is read
-    before the device signs on it again, a sender record is sent again with the deployment's next
-    answer, a staging page is staged again and a join is filed again. A root
+    before the device signs on it again, and a sender record or a join filing is sent again with
+    the deployment's next answer, a staging page staged again. A root
     the deployment refuses is not signed again until a `find` answer of its name moves, and a
     refused read of the device's own account roots nothing until an answer of it arrives. Each
     membership a device owes and each of its own sender records stays in its store until the
@@ -1427,21 +1427,32 @@ Join:
   rule: >-
     A join an invite's unlock filed is unfiled until its `join` is sent; sent, holding the call's
     id, until that call answers, filed when the application's join admitted it and refused, holding
-    the code and message, when it did not; refused at once when its unlock is refused before it is
-    sent; and filed, holding the completion proposed once its escrow reads, until this account's own
-    `Invited` lands. A join the store kept filed reopens filed, with no completion.
-  from: [Invited, Unlock, principles.Explicit]
+    the code and message, when it did not; lapsed when its session ends with the call unanswered,
+    until the deployment's next answer leaves it unfiled to be filed again (Ordered); refused at
+    once when its unlock is refused before it is sent; and filed, holding the completion proposed
+    once its escrow reads, until this account's own `Invited` lands. A join the store kept filed
+    reopens filed, with no completion.
+  from: [Invited, Unlock, Ordered, sync/remote.Ended, principles.Explicit]
   machine:
     states:
       Unfiled: {}
-      Sent: { holds: { id: id }, ends: [Answered] }
+      Sent: { holds: { id: id }, ends: [Answered, Ended] }
+      Lapsed: {}
       Filed: { holds: { completion: id? } }
       Refused: { holds: { code: opaque, message: opaque } }
     inputs:
-      { Send: { holds: { id: id } }, Answered: { holds: { id: id } }, Refusal: {}, Proposed: {} }
+      {
+        Send: { holds: { id: id } },
+        Answered: { holds: { id: id } },
+        Ended: { holds: { id: id } },
+        Resumed: {},
+        Refusal: {},
+        Proposed: {},
+      }
     transitions:
       Unfiled: { Send: Sent, Refusal: Refused }
-      Sent: { Answered: [Filed, Refused] }
+      Sent: { Answered: [Filed, Refused], Ended: Lapsed }
+      Lapsed: { Resumed: Unfiled }
       Filed: { Proposed: Filed }
 
 Keyed:

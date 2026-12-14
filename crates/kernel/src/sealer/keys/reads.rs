@@ -332,6 +332,7 @@ impl Keys {
         }
         // docs/spec/sync/keys.yaml, Ordered
         if answering {
+            self.refile();
             for unsent in std::mem::take(&mut self.resending) {
                 let bytes = self.held_record(&unsent);
                 match bytes {

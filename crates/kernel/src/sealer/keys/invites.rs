@@ -43,9 +43,18 @@ struct Escrow {
 /// docs/spec/sync/keys.yaml, Join
 enum Stage {
     Unfiled,
-    Sent { id: u64 },
-    Filed { completion: Option<u64> },
-    Refused { code: String, message: String },
+    Sent {
+        id: u64,
+    },
+    /// docs/spec/sync/remote.yaml, Ended
+    Lapsed,
+    Filed {
+        completion: Option<u64>,
+    },
+    Refused {
+        code: String,
+        message: String,
+    },
 }
 
 impl Join {
@@ -619,7 +628,7 @@ impl Keys {
                 })),
                 _ => Moved::Waits,
             },
-            Stage::Sent { .. } => Moved::Waits,
+            Stage::Sent { .. } | Stage::Lapsed => Moved::Waits,
             Stage::Unfiled => self.file(token),
         }
     }
@@ -833,9 +842,18 @@ impl Keys {
         if let Some(entering) = self.entering.get_mut(&token)
             && matches!(entering.stage, Stage::Sent { id: sent } if sent == id)
         {
-            entering.stage = Stage::Unfiled;
+            entering.stage = Stage::Lapsed;
         }
         true
+    }
+
+    /// docs/spec/sync/keys.yaml, Join; docs/spec/sync/remote.yaml, Ended
+    pub(super) fn refile(&mut self) {
+        for entering in self.entering.values_mut() {
+            if matches!(entering.stage, Stage::Lapsed) {
+                entering.stage = Stage::Unfiled;
+            }
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Join

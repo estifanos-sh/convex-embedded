@@ -5,6 +5,7 @@ namespace Spec.sync.keys.Join
 inductive State where
   | Unfiled
   | Sent (id : Nat)
+  | Lapsed
   | Filed (completion : (Option Nat))
   | Refused
   deriving DecidableEq, Repr
@@ -12,6 +13,8 @@ inductive State where
 inductive Input where
   | Send (id : Nat)
   | Answered (id : Nat)
+  | Ended (id : Nat)
+  | Resumed
   | Refusal
   | Proposed
   deriving DecidableEq, Repr
@@ -25,9 +28,15 @@ inductive Step : State → Input → State → Prop where
       Step (.Sent s_id) (.Answered i_id) (.Filed t_completion)
   | Sent_Answered_Refused {s_id : Nat} {i_id : Nat} (h : s_id = i_id) :
       Step (.Sent s_id) (.Answered i_id) .Refused
+  | Sent_Ended_Lapsed {s_id : Nat} {i_id : Nat} (h : s_id = i_id) :
+      Step (.Sent s_id) (.Ended i_id) .Lapsed
+  | Lapsed_Resumed_Unfiled :
+      Step .Lapsed .Resumed .Unfiled
   | Filed_Proposed_Filed {s_completion : (Option Nat)} {t_completion : (Option Nat)} :
       Step (.Filed s_completion) .Proposed (.Filed t_completion)
   | Sent_Answered_stale {s_id : Nat} {i_id : Nat} (h : s_id ≠ i_id) :
       Step (.Sent s_id) (.Answered i_id) (.Sent s_id)
+  | Sent_Ended_stale {s_id : Nat} {i_id : Nat} (h : s_id ≠ i_id) :
+      Step (.Sent s_id) (.Ended i_id) (.Sent s_id)
 
 end Spec.sync.keys.Join
