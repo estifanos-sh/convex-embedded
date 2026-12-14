@@ -89,12 +89,8 @@ Placed:
     (storage/ids.md, Named) from the deployment's answer to its own resolve alone, never from a
     link's word, so the row's answer lands on the placed row and not beside it, and a forged pair is
     never filed, the placed row staying interim until that answer, its author's rejection or the
-    session's close; where that answer finds the hosted row landed too, the landed row folds into
-    the placed one in the pair's commit (storage/ids.md, First): the placed row keeps the frame's
-    writes over the landed row's fields and takes its `_creationTime`, the landed row's document
-    goes, and both ids reach the placed row, so the row shows once, under the minted id, in either
-    order; an insert's frame carries the `_creationTime` its author's insert gave the row, so the
-    placed row holds it before any page does; and the member keeps the minted id's
+    session's close; where that answer finds the hosted row landed first, the placed row goes and
+    the answer's stands, so the row shows once in either order, and the member keeps the minted id's
     cell as adopted: a later write or delete its author's frames make to the minted id places
     nothing and holds no cell, the deployment's answers to the author's records carrying it. A held
     field's record (a set, count, map, keyed list or tree) goes in the frame with the digest of

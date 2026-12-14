@@ -51,7 +51,6 @@ impl Named {
                     table,
                     row_id,
                     value: Value::Object(set),
-                    creation_time,
                     ..
                 } => {
                     if !ours(
@@ -63,11 +62,8 @@ impl Named {
                     }
                     rows.insert((table, row_id));
                     if inserted.contains(&(table.as_str(), row_id.as_str())) {
-                        // docs/spec/sync/peers.yaml, Placed
-                        let mut image = set.clone();
-                        image.insert("_creationTime", Value::Float64(*creation_time));
                         let mut insert = Self::reset(table, row_id, "", false);
-                        insert.value = Some(Value::Object(image));
+                        insert.value = Some(Value::Object(set.clone()));
                         writes.push(insert);
                     }
                     for (field, held) in set

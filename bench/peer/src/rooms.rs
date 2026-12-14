@@ -4252,6 +4252,7 @@ fn inserted(dir: &Path) -> Result<String, String> {
 /// id this device's own insert of `x` settled to where `own` (the row stays filed under `x`), else
 /// the id a page landed the row under (the control).
 fn refiled_at(dir: &Path, own: bool) -> Result<String, String> {
+    let failed = |error: StorageError| error.to_string();
     let home = dir.join(format!("rooms-refiled-{own}"));
     std::fs::remove_dir_all(&home).ok();
     let store = tabled(&home)?;
@@ -4261,8 +4262,81 @@ fn refiled_at(dir: &Path, own: bool) -> Result<String, String> {
         ("team".to_owned(), value::Value::String(NAME.to_owned())),
         ("title".to_owned(), value::Value::String("orig".to_owned())),
     ]);
-    let under = if own {
-        settled(&store, &x, &h, fields)?;
+    let filed = if own {
+        store
+            .run()
+            .start(storage::RunStart {
+                device: false,
+                args: Some(value::Value::Object(value::Object::new())),
+                call: None,
+                push: Some(storage::RunPush {
+                    mutation_id: "m1".to_owned(),
+                    function: "notes:put".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                    handed: None,
+                    declared: Vec::new(),
+                }),
+            })
+            .map_err(failed)?;
+        store
+            .run()
+            .write(
+                &storage::RunWrite::Insert {
+                    table: "notes".to_owned(),
+                    id: x.clone(),
+                    root: true,
+                },
+                storage::RunRoom {
+                    read: usize::MAX,
+                    written: usize::MAX,
+                },
+                &value::Value::Object(fields.clone()).encode(),
+            )
+            .map_err(failed)?;
+        let finished = store
+            .run()
+            .finish(storage::RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: storage::RunEffects::default(),
+                changes: false,
+            })
+            .map_err(failed)?;
+        let mut landed = fields;
+        landed.insert("_creationTime", value::Value::Float64(1.0));
+        store
+            .remote()
+            .settlement()
+            .write(&storage::RemoteSettlementWrite {
+                rows: None,
+                mutation_id: "m1",
+                expected_commit_seq: finished.commit_seq,
+                now_ms: 1,
+                outcome: storage::RemoteSettlementOutcome::Applied {
+                    ids: vec![storage::RemoteIdMap {
+                        table: "notes".to_owned(),
+                        server_document_id: h.clone(),
+                        local_document_id: x.clone(),
+                    }],
+                    dropped: Vec::new(),
+                    schedules: Vec::new(),
+                    projections: vec![storage::AuthoritativeRow {
+                        table: "notes".to_owned(),
+                        local_document_id: Some(x.clone()),
+                        server_document_id: h.clone(),
+                        plain_hash: format!("{:064x}", 1),
+                        row: Some(value::Shared::from(&value::Value::Object(landed))),
+                        logical_clock: Some(2),
+                        received_time: 1,
+                    }],
+                    revisions: Arc::from(Vec::new()),
+                    committed_at: Some(2),
+                },
+                observed: None,
+            })
+            .map_err(failed)?;
         x
     } else {
         paged(&store, &h, fields, Vec::new())?;
@@ -4289,7 +4363,7 @@ fn refiled_at(dir: &Path, own: bool) -> Result<String, String> {
     let moved = device
         .show(&store, false)
         .map_err(|error| error.to_string())?;
-    let shown = field(&store, &under, "title");
+    let shown = field(&store, &filed, "title");
     Ok(format!(
         "{}: rows moved {}, title {shown}",
         if own {
@@ -4299,86 +4373,6 @@ fn refiled_at(dir: &Path, own: bool) -> Result<String, String> {
         },
         moved.len()
     ))
-}
-
-/// This device inserts row `x` with `fields` and the deployment settles the insert to `h`.
-fn settled(store: &EmbeddedStore, x: &str, h: &str, fields: value::Object) -> Result<(), String> {
-    let failed = |error: StorageError| error.to_string();
-    store
-        .run()
-        .start(storage::RunStart {
-            device: false,
-            args: Some(value::Value::Object(value::Object::new())),
-            call: None,
-            push: Some(storage::RunPush {
-                mutation_id: "m1".to_owned(),
-                function: "notes:put".to_owned(),
-                id_paths: Vec::new(),
-                schema_hash: "0".repeat(64),
-                module_graph_hash: "0".repeat(64),
-                handed: None,
-                declared: Vec::new(),
-            }),
-        })
-        .map_err(failed)?;
-    store
-        .run()
-        .write(
-            &storage::RunWrite::Insert {
-                table: "notes".to_owned(),
-                id: x.to_owned(),
-                root: true,
-            },
-            storage::RunRoom {
-                read: usize::MAX,
-                written: usize::MAX,
-            },
-            &value::Value::Object(fields.clone()).encode(),
-        )
-        .map_err(failed)?;
-    let finished = store
-        .run()
-        .finish(storage::RunFinish::Returned {
-            result: None,
-            commit_ts: false,
-            effects: storage::RunEffects::default(),
-            changes: false,
-        })
-        .map_err(failed)?;
-    let mut landed = fields;
-    landed.insert("_creationTime", value::Value::Float64(1.0));
-    store
-        .remote()
-        .settlement()
-        .write(&storage::RemoteSettlementWrite {
-            rows: None,
-            mutation_id: "m1",
-            expected_commit_seq: finished.commit_seq,
-            now_ms: 1,
-            outcome: storage::RemoteSettlementOutcome::Applied {
-                ids: vec![storage::RemoteIdMap {
-                    table: "notes".to_owned(),
-                    server_document_id: h.to_owned(),
-                    local_document_id: x.to_owned(),
-                }],
-                dropped: Vec::new(),
-                schedules: Vec::new(),
-                projections: vec![storage::AuthoritativeRow {
-                    table: "notes".to_owned(),
-                    local_document_id: Some(x.to_owned()),
-                    server_document_id: h.to_owned(),
-                    plain_hash: format!("{:064x}", 1),
-                    row: Some(value::Shared::from(&value::Value::Object(landed))),
-                    logical_clock: Some(2),
-                    received_time: 1,
-                }],
-                revisions: Arc::from(Vec::new()),
-                committed_at: Some(2),
-            },
-            observed: None,
-        })
-        .map_err(failed)?;
-    Ok(())
 }
 
 /// docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, First, Reached: a co-member's
@@ -4451,23 +4445,19 @@ fn paired(dir: &Path) -> Result<String, String> {
             local_document_id: m.clone(),
         }])
         .map_err(|error| error.to_string())?;
-    device
+    let moved = device
         .show(&store, false)
         .map_err(|error| error.to_string())?;
-    let reached = store
-        .id()
-        .lineage("notes", value::RowId::decode(&h).ok_or("h is no row id")?)
-        .map_err(|error| error.to_string())?;
     let said = format!(
-        "placed under m: {placed}; paired: h row {} reaches {}, m title {} note {} created {}",
+        "placed under m: {placed}; paired: rows moved {}, h title {} note {}, m title {} note {}",
+        moved.len(),
         field(&store, &h, "title"),
-        if reached == m { "m" } else { "nothing" },
+        field(&store, &h, "note"),
         field(&store, &m, "title"),
         field(&store, &m, "note"),
-        field(&store, &m, "_creationTime"),
     );
-    let one = "h row no row reaches m, m title Some(String(\"p\")) note Some(String(\"n\")) \
-               created Some(Float64(1.0))";
+    let one = "h title Some(String(\"p\")) note Some(String(\"n\")), \
+               m title Some(String(\"p\")) note Some(String(\"n\"))";
     if placed == "title Some(String(\"p\")) created Some(Float64(7.0))" && said.ends_with(one) {
         Ok(said)
     } else {
