@@ -323,6 +323,7 @@ impl Txn<'_> {
     pub(super) fn refs_paired(
         &self,
         lineages: &[String],
+        folded: Vec<RowKey>,
     ) -> Result<Option<CommitResult>, StorageError> {
         let mut renamed: FxHashMap<String, String> = FxHashMap::default();
         let mut named = FxHashSet::default();
@@ -336,7 +337,7 @@ impl Txn<'_> {
             named.extend(self.refs_take(minted.table, lineage)?);
             renamed.insert(lineage.clone(), hosted);
         }
-        let mut rows = Vec::new();
+        let mut rows = folded;
         self.refs_renamed(named, &renamed, &mut rows)?;
         if rows.is_empty() {
             return Ok(None);

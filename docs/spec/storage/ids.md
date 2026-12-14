@@ -13,9 +13,15 @@ A store files a row under the first id it met the row by and reads its `_id` as 
 store's life, so no device's `_id` for a row ever changes (`lean/Embedded/First.lean`,
 `run_stable`, `settled_both`; a refile at the insert's settlement changed it, `refiled_changes`).
 For the device that inserted the row that is the id it minted (`inserted_minted`); for every other
-device the hosted id a page brought (`landed_hosted`), or its author's minted id where a room frame
-brought the row first (docs/spec/sync/peers.yaml, Placed; `placed_minted`). Either id reaches the
-row from anywhere (Reached, `paired_reaches`), and the wire names the row by its hosted id: a push
+device its author's minted id where a room frame brought the row (docs/spec/sync/peers.yaml,
+Placed; `placed_minted`), else the hosted id a page brought (`landed_hosted`). A device a page and
+a frame both brought the row to before its pair holds it twice, once under each id, until the pair
+folds the landed copy into the placed row where that copy is the page's alone, no pending edit of
+this device's on it and no projection (`folded_minted`): in the pair's commit the placed row keeps
+the frame's writes over the landed copy's fields and takes its `_creationTime`, the landed copy's
+document goes, and the hosted id reaches the placed row through its mapping; a landed copy this
+device edited keeps the pair as a lineage pair (docs/spec/fields/lineage.yaml, Pair). Either id
+reaches the row from anywhere (Reached, `paired_reaches`), and the wire names the row by its hosted id: a push
 binds its ids at dispatch (Bound), and a landing row is localized once. A held field's chunks name
 each row as the write that placed it did (docs/spec/fields/lineage.yaml, Held), so its view may
 name a row this store files under its minted id by the hosted one; the store spells the view as
