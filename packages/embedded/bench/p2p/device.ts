@@ -175,6 +175,15 @@ class Device {
     return { space: space.id, page };
   }
 
+  /** Each row of a `pages:blocks` answer as its id and `_creationTime`, which a run judges (`bench/p2p.ts`, `doubled`). */
+  static rows(this: void, answer: unknown): Array<{ id: string; creationTime: number }> {
+    const rows = record(answer)?.page;
+    return (Array.isArray(rows) ? rows : []).map((row: unknown) => ({
+      id: text(record(row)?._id) ?? "",
+      creationTime: Number(record(row)?._creationTime),
+    }));
+  }
+
   /** The first block of `page`: its id and text, as the iOS app's `exchange` reads it. */
   static first(this: void, answer: unknown): { key: string; text: string } | undefined {
     const rows = record(answer)?.page;
@@ -359,6 +368,25 @@ class Device {
       case "exchange":
         await this.exchange(parts);
         break;
+      case "split": {
+        const found = await this.find(parts[0] ?? "");
+        const block = await this.until(
+          "pages:blocks",
+          { id: found.page, paginationOpts: HELD },
+          Device.first,
+        );
+        const made = await this.mutation("blocks:split", {
+          space: found.space,
+          block: block.key,
+          at: block.text.length,
+          key: crypto.randomUUID(),
+          type: "paragraph",
+          props: {},
+          base: block.text,
+        });
+        this.print(`split ${text(made) ?? ""}`);
+        break;
+      }
       case "dump":
         await this.dump();
         break;
@@ -381,6 +409,7 @@ class Device {
       "pages:blocks",
       { id: other.page, paginationOpts: HELD },
       (answer) => {
+        this.print(`rows ${JSON.stringify(Device.rows(answer))}`);
         const content = Device.first(answer)?.text ?? "";
         const letters = content.replace(/[^a-z]/g, "").length;
         const expected = `-${LETTERS.repeat(Math.ceil(letters / LETTERS.length)).slice(0, letters)}`;
@@ -416,6 +445,7 @@ class Device {
       makeFunctionReference<"query">("pages:blocks"),
       { id: other.page, paginationOpts: HELD },
       (answer: unknown) => {
+        this.print(`rows ${JSON.stringify(Device.rows(answer))}`);
         const text = Device.first(answer)?.text ?? "";
         if (text === shows) return;
         shows = text;

@@ -16,6 +16,10 @@
 // simulator signs up through the bench's provider (`bench/p2p/provider.ts`), but no simulator
 // runtime can assert a passkey, so the same user on two iPhones is a real-device check
 // (`demos/notes/README.md`). Other pairs are one user.
+// After the exchange, on node,node, `a` presses Enter at the end of its block, and every answer `b`
+// gives of that page must show each row once under its author's `_creationTime`
+// (docs/spec/sync/peers.yaml, Placed). Only the Node drill has the split step and logs each answer's
+// rows, so the other pairs skip it.
 // One JSON line a run goes to stdout and `target/bench/p2p.jsonl`.
 //
 // Across two machines, one mode of the same run: the machine reachable from both (an orb behind
@@ -98,7 +102,7 @@ const judged = (
   let wrong = 0;
   lines.forEach((line, at) => {
     if (at < from) return;
-    const match = /^drill shows (\d+) (\S*)$/.exec(line.message);
+    const match = /^drill shows (\d+) (.*)$/.exec(line.message);
     if (match === null) return;
     const letters = Number(match[1]);
     if (match[2] !== `-${LETTERS.repeat(Math.ceil(letters / LETTERS.length)).slice(0, letters)}`)
@@ -110,6 +114,24 @@ const judged = (
   });
   return { back, wrong };
 };
+
+/**
+ * A host's answers of the other device's page since `from` that show a row other than once under
+ * its author's `_creationTime` (docs/spec/sync/peers.yaml, Placed): a row whose `_creationTime` is 0,
+ * an id twice, or more rows than the page holds blocks, one before line `split` and two from it.
+ */
+const doubled = (lines: readonly Line[], from: number, split: number): number =>
+  lines.filter((line, at) => {
+    if (at < from || !line.message.startsWith("drill rows ")) return false;
+    const rows: Array<{ id: string; creationTime: number }> = JSON.parse(
+      line.message.slice("drill rows ".length),
+    );
+    return (
+      rows.some((row) => row.creationTime === 0) ||
+      new Set(rows.map((row) => row.id)).size < rows.length ||
+      rows.length > (at < split ? 1 : 2)
+    );
+  }).length;
 
 const simctl = (...args: string[]): Promise<string> => exec("xcrun", ["simctl", ...args]);
 
@@ -1013,12 +1035,36 @@ try {
       await Promise.all([a.launch(["dump"]), b.launch(["dump"])]);
       const dumps = await Promise.all([done(a, "dump", settled.a), done(b, "dump", settled.b)]);
       result.restoreMs = Math.max(...dumps.map((line) => line.at)) - connected;
+      // Enter at the end of `a`'s first block where both drills have the step and log their rows:
+      // `b`'s answer holds the new block once its id shows there, and every answer after is judged
+      // by `doubled`.
+      const split = { a: a.lines.all.length, b: b.lines.all.length };
+      if (pair[0] === "node" && pair[1] === "node") {
+        await a.launch([`split:${mine.a}`]);
+        await done(a, `split:${mine.a}`, split.a);
+        const made = await a.lines.next((line) => line.message.startsWith("drill split "), split.a);
+        const id = made.message.slice("drill split ".length);
+        await Promise.all([a.launch(["idle"]), b.launch(["idle"])]);
+        await Promise.all([done(a, "idle", split.a), done(b, "idle", split.b)]);
+        await within(
+          `b: ${mine.a}'s split block`,
+          b.lines.next(
+            (line) => line.message.startsWith("drill rows ") && line.message.includes(`"${id}"`),
+            split.b,
+          ),
+        );
+      }
       const judgedA = judged(a.lines.all, marks.a, returned.a, writes);
       const judgedB = judged(b.lines.all, marks.b, returned.b, writes);
       const wentBack = { a: judgedA.back, b: judgedB.back };
       result.wentBack = wentBack;
       const wrong = { a: judgedA.wrong, b: judgedB.wrong };
       result.wrong = wrong;
+      const twice = {
+        a: doubled(a.lines.all, marks.a, Number.POSITIVE_INFINITY),
+        b: doubled(b.lines.all, marks.b, split.b),
+      };
+      result.doubled = twice;
       const landed = { a: dumped(a, settled.a), b: dumped(b, settled.b) };
       result.landed = landed;
       const held = [landed.a, landed.b].flatMap((pages) => [pages[mine.a], pages[mine.b]]);
@@ -1029,7 +1075,9 @@ try {
         wentBack.a === 0 &&
         wentBack.b === 0 &&
         wrong.a === 0 &&
-        wrong.b === 0;
+        wrong.b === 0 &&
+        twice.a === 0 &&
+        twice.b === 0;
       if (!result.pass) result.tail = tails(a, b);
     } catch (error) {
       result.pass = false;
