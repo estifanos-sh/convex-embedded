@@ -49,6 +49,24 @@ fn handed(dir: &Path, n: usize) -> Result<(usize, usize), String> {
     Ok((first, reloaded))
 }
 
+/// The answers an append handed to a driver that already ended is given
+/// (docs/spec/sync/remote.yaml, Ended).
+fn ended(dir: &Path) -> Result<usize, String> {
+    let mut deployment = watching(dir, "rekeyed-ended", 1, None)?;
+    deployment.end();
+    drop(deployment.keyring_answers());
+    deployment.append(vec![remote::KeyringAppend {
+        id: 1,
+        path: "_embedded/keyrings:append",
+        args: Object::new(),
+    }]);
+    Ok(deployment
+        .keyring_answers()
+        .iter()
+        .filter(|answer| matches!(answer, remote::KeyringAnswer::Unanswered { id: 1 }))
+        .count())
+}
+
 pub fn run(dir: &Path) -> Result<bool, String> {
     let n = 10;
     let (first, reloaded) = handed(dir, n)?;
@@ -71,6 +89,16 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         count(reloaded_m),
         "= reads",
         reloaded == n && reloaded_m == 10 * n,
+    );
+    let unanswered = ended(dir)?;
+    holds &= report(
+        "rekeyed: an append handed to an ended driver answered unanswered",
+        "answers",
+        1,
+        count(unanswered),
+        count(unanswered),
+        "= 1",
+        unanswered == 1,
     );
     Ok(holds)
 }

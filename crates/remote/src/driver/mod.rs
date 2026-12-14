@@ -625,6 +625,12 @@ impl RemoteDriver {
         appends: Vec<KeyringAppend>,
         reloaded: bool,
     ) {
+        // docs/spec/sync/remote.yaml, Ended
+        if self.ended() {
+            self.keyrings
+                .ended(appends.iter().map(|append| append.id).collect());
+            return;
+        }
         if self.keyrings.want(reads, appends, reloaded) {
             self.event(now, Event::Listed);
         }

@@ -1678,6 +1678,18 @@ impl Deployment {
             .keyrings(value::Time::ZERO, reads, Vec::new(), reloaded);
     }
 
+    /// `appends` handed to the driver as the core's keys hand it their appends.
+    pub fn append(&mut self, appends: Vec<remote::KeyringAppend>) {
+        self.driver
+            .keyrings(value::Time::ZERO, BTreeMap::new(), appends, false);
+    }
+
+    /// The driver ended as its host ends one that panicked (docs/spec/sync/remote.yaml, Ended).
+    pub fn end(&mut self) {
+        self.driver
+            .panicked(remote::RemoteExit::panic(&"ended", None));
+    }
+
     /// Every keyring answer the driver gave since the core last took them.
     pub fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {
         self.driver.keyring_answers()
