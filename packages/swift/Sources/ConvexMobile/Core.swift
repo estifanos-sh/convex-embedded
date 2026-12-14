@@ -246,8 +246,13 @@ final class Taken: @unchecked Sendable {
   private let hold = cem_hold_open()
   /// docs/spec/runtime/swift.yaml, Handed
   let transitions = PassthroughSubject<Void, Never>()
-  /// Read and written on the main thread alone, inside the hold's release of a landing.
-  private var handing = false
+  private var state = State.idle
+
+  /// docs/spec/runtime/swift.yaml, Handed
+  private enum State {
+    case idle
+    case handed
+  }
 
   deinit {
     cem_hold_close(hold)
@@ -258,6 +263,7 @@ final class Taken: @unchecked Sendable {
     return cem_hold_make(hold, &landed) ? landed : nil
   }
 
+  /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/swift.yaml, Handed
   func unmake() {
     guard cem_hold_unmake(hold) else { return }
     DispatchQueue.main.async {
@@ -284,15 +290,15 @@ final class Taken: @unchecked Sendable {
 
   /// docs/spec/runtime/swift.yaml, Handed
   private func transitioned() {
-    guard handing else { return }
-    handing = false
+    guard case .handed = state else { return }
+    state = .idle
     transitions.send()
   }
 
   private static let handed: CemHand = { context in
     guard let context else { return }
     let hand = Unmanaged<Hand>.fromOpaque(context).takeUnretainedValue()
-    hand.taken?.handing = true
+    hand.taken?.state = .handed
     hand.hand()
   }
 
