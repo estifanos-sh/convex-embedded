@@ -817,6 +817,7 @@ export class Body implements Holder {
       const typed = block.text;
       const end = Math.min(block.caret?.end ?? typed.length, typed.length);
       const strip = typed.slice(0, end);
+      block.show(typed.slice(end), { start: 0, end: 0 });
       this.#moving(
         () =>
           this.blocks.convert(block, kind.type, turned(block.props, kind.type, kind.props), strip),
