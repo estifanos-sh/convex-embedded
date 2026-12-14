@@ -167,13 +167,12 @@ final class SignIn: AuthProvider {
     return value
   }
 
-  /// A `userError` as the form takes it: a passkey the deployment has no account for asks for a
-  /// new account's name, and every other refusal is said in the web app's words
-  /// (demos/notes/lib/passkey.ts), a code it has none for only under Details.
+  /// A `userError` as the form takes it, said in the web app's words (demos/notes/lib/passkey.ts),
+  /// a code it has none for only under Details.
   private static func refusal(_ error: JSON?) -> Error {
     guard case .string(let code)? = error?["error"] else { return Failure.unsaid(code: nil) }
     switch code {
-    case "UNKNOWN_CREDENTIAL": return UnknownPasskey()
+    case "UNKNOWN_CREDENTIAL": return Failure(message: "This passkey isn't registered here.")
     case "USERNAME_TOO_SHORT": return Failure(message: "A username has at least \(count(error?["minimumLength"])) characters.")
     case "USERNAME_TOO_LONG": return Failure(message: "A username has at most \(count(error?["maximumLength"])) characters.")
     case "USERNAME_HAS_SURROUNDING_WHITESPACE": return Failure(message: "A username can't start or end with a space.")
@@ -208,10 +207,6 @@ struct Assertion {
     }
   }
 }
-
-/// A passkey chosen in the keyboard bar that the deployment holds no account for: one made against
-/// another deployment of the same `RP_ID`, or since deleted from this one.
-struct UnknownPasskey: Error {}
 
 /// The session Convex Auth minted, as the Keychain holds it.
 private struct Minted: Codable {
@@ -313,14 +308,13 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
     guard case .string(let rp)? = options["rpId"], let challenge = bytes(options["challenge"]) else {
       throw Failure(message: "The deployment's passkey options are malformed.")
     }
+    // `allowCredentials` is never passed: with an allow list the system sheet looks only in the
+    // iCloud Keychain, says no passkey is saved, and reaches the default provider (1Password)
+    // only behind a second sheet. A typed name's challenge stays bound to its user, so the
+    // deployment still refuses another account's passkey.
     let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rp)
     let request = provider.createCredentialAssertionRequest(challenge: challenge)
     request.userVerificationPreference = .required
-    if case .array(let allowed)? = options["allowCredentials"] {
-      request.allowedCredentials = allowed.compactMap { bytes($0["id"]) }.map {
-        ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0)
-      }
-    }
     guard let used = try await shown().perform(request, autofill: autofill).credential
       as? ASAuthorizationPlatformPublicKeyCredentialAssertion
     else { throw Failure(message: "The passkey was not used.") }
@@ -396,8 +390,8 @@ final class AppModel {
   /// Where sign-in stands. `restore`, `entry` and `picked` wait on a sign-in and end on its answer
   /// only while still the current state; `exit` waits on a sign-out, which a sign-in awaits before
   /// it starts, so it never signs out the user who signed in meanwhile. The sign-in form shows in
-  /// `signedOut`, `offered` and `unregistered`, the first two with the last sign-in's failure;
-  /// every move out of `offered` cancels its request.
+  /// `signedOut` and `offered`, with the last sign-in's failure; every move into the form opens
+  /// its request (`offer`), and every move out of `offered` cancels it.
   enum Auth {
     /// Signing in again as the name this device signed in with last.
     case restore
@@ -410,9 +404,6 @@ final class AppModel {
     case entry(String)
     /// A passkey chosen in the keyboard bar, its assertion being verified.
     case picked(Assertion)
-    /// The form after a chosen passkey the deployment has no account for: it asks for a new
-    /// account's name, with no passkey request open to offer that passkey again.
-    case unregistered
     case signedIn(Workspace)
     /// Signing out: the task ends once the workspace closed and the client logged out.
     case exit(Task<Void, Never>)
@@ -439,7 +430,7 @@ final class AppModel {
   private var failure: Failure? {
     switch auth {
     case .signedOut(let failure), .offered(_, let failure): failure
-    case .restore, .entry, .picked, .unregistered, .signedIn, .exit: nil
+    case .restore, .entry, .picked, .signedIn, .exit: nil
     }
   }
   private let provider: SignIn
@@ -482,17 +473,21 @@ final class AppModel {
     guard case .restore = auth else { return }
     guard SignIn.remembered else {
       auth = .signedOut(nil)
+      offer()
       return
     }
     let result = await client.loginFromCache()
     guard case .restore = auth else { return }
     switch result {
     case .success(let account): auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
-    case .failure: auth = .signedOut(nil)
+    case .failure:
+      auth = .signedOut(nil)
+      offer()
     }
   }
 
-  /// Opens the form's AutoFill-assisted passkey request, while the form shows with none open.
+  /// Opens the form's AutoFill-assisted passkey request, while the form shows with none open: on
+  /// every move into the form, and as the app comes back to the screen.
   func offer() {
     guard case .signedOut(let failure) = auth else { return }
     auth = .offered(Task { await self.autofill() }, failure)
@@ -536,7 +531,7 @@ final class AppModel {
     let open: Task<Void, Never>?
     switch auth {
     case .entry, .picked, .exit, .signedIn: return
-    case .restore, .signedOut, .unregistered: open = nil
+    case .restore, .signedOut: open = nil
     case .offered(let request, _): open = request
     }
     auth = .entry(shown)
@@ -549,14 +544,12 @@ final class AppModel {
   }
 
   /// Ends a sign-in `auth` still waits on with its answer; a failed one shows on the form, which
-  /// opens its AutoFill-assisted request again, and an unknown passkey asks for a new account.
+  /// opens its AutoFill-assisted request again. After an unknown passkey that request comes after
+  /// its provider was told (`finish`), so the bar offers the passkeys that remain.
   private func settle(_ result: Result<Account, Error>) {
     switch result {
     case .success(let account):
       auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
-      return
-    case .failure(let error) where error is UnknownPasskey:
-      auth = .unregistered
       return
     // `loginFromCache` keeps the held session on a `URLError`, so `call` throws it unsaid and only a
     // new sign-in says it.
@@ -576,10 +569,11 @@ final class AppModel {
         await workspace.close()
         await self.client.logout()
         self.auth = .signedOut(nil)
+        self.offer()
       }
       auth = .exit(done)
       await done.value
-    case .restore, .signedOut, .offered, .entry, .picked, .unregistered: break
+    case .restore, .signedOut, .offered, .entry, .picked: break
     }
   }
 }

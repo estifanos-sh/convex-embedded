@@ -103,7 +103,6 @@ fun NotesScreen(viewModel: NotesViewModel) {
                 is AuthPhase.Remembered -> Waiting()
                 is AuthPhase.SignedOut,
                 is AuthPhase.SignInFailed,
-                is AuthPhase.Unregistered,
                 is AuthPhase.SigningIn,
                 is AuthPhase.SigningOut,
                 -> SignInScreen(viewModel, phase)
@@ -219,7 +218,6 @@ fun SignInScreen(viewModel: NotesViewModel, phase: AuthPhase) {
     val name = when (phase) {
         is AuthPhase.SignedOut -> phase.draftName
         is AuthPhase.SignInFailed -> phase.draftName
-        is AuthPhase.Unregistered -> phase.draftName
         is AuthPhase.SigningIn -> phase.asked.draft
         else -> ""
     }
@@ -236,10 +234,10 @@ fun SignInScreen(viewModel: NotesViewModel, phase: AuthPhase) {
         is AuthPhase.SignInFailed -> phase.failure
         else -> null
     }
-    val unregistered = phase is AuthPhase.Unregistered
     val nameFocus = remember { FocusRequester() }
-    LaunchedEffect(unregistered) {
-        if (unregistered) nameFocus.requestFocus()
+    // A failed sign-in raises the keyboard, whose suggestions hold the passkeys its request reopened on.
+    LaunchedEffect(failure) {
+        if (failure != null) nameFocus.requestFocus()
     }
     val submit = { viewModel.submitSignIn(activity) }
     val form = @Composable {

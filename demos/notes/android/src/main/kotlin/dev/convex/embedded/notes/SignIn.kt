@@ -36,9 +36,6 @@ class SignInRefused(val failure: Failure) : Exception(failure.message) {
     constructor(message: String) : this(Failure.Said(message))
 }
 
-/** A passkey chosen in the field's suggestions that the deployment holds no account for: one made against another deployment of the same `RP_ID`, or since deleted from this one. */
-class UnknownPasskey : Exception()
-
 /** What a sign-in asks for: a typed name's passkey, or a new account's; or a passkey chosen in the field's suggestions. */
 sealed interface Asked {
     /** What the field shows while it runs. */
@@ -250,13 +247,12 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
         }
 
         /**
-         * A `userError` as the form takes it: a passkey the deployment has no account for asks for a
-         * new account's name, and every other refusal is said in the web app's words
+         * A `userError` as the form takes it, said in the web app's words
          * (demos/notes/lib/passkey.ts), a code it has none for only under Details.
          */
         fun refusal(error: JsonElement?): Exception =
             when (val code = error.stringField("error")) {
-                "UNKNOWN_CREDENTIAL" -> UnknownPasskey()
+                "UNKNOWN_CREDENTIAL" -> SignInRefused("This passkey isn’t registered here.")
                 "USERNAME_TOO_SHORT" -> SignInRefused("A username has at least ${count(error, "minimumLength")} characters.")
                 "USERNAME_TOO_LONG" -> SignInRefused("A username has at most ${count(error, "maximumLength")} characters.")
                 "USERNAME_HAS_SURROUNDING_WHITESPACE" -> SignInRefused("A username can’t start or end with a space.")
