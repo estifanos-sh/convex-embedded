@@ -175,6 +175,21 @@
 //!   is seated; the room seated after takes that frame and shows `x` as landed, for the page's
 //!   commit kept the marks on the row (docs/spec/sync/peers.yaml, Ranked). Without the landing
 //!   (the control) the frame shows.
+//! - `inserted`: account 2's frame inserts a row no answer of the deployment holds: it places
+//!   under account 2's minted id and shows at once, interim while the deployment's resolve of the
+//!   id is outstanding (docs/spec/sync/peers.yaml, Placed).
+//! - `refiled`: account 2's frame names row `x` by the hosted id `h` the deployment settled this
+//!   device's own insert to; the row stays filed under `x` (docs/spec/storage/ids.md, First), and
+//!   the frame shows on it as it does on a row a page landed under `h` (the control).
+//! - `paired`: a page lands row `h`, then account 2's frame inserts the same row under the id `m`
+//!   its author minted, no pair naming them yet; a page's unit landing naming that frame files
+//!   the pair, and the landed row survives: the frame's writes, unset and summed alike, stand
+//!   over the page's base on `h`, `m`'s document goes, either id reaches `h`, a row naming `m`
+//!   names `h`, the switch online shows the page's base and the frame's rejection restores it
+//!   (docs/spec/storage/ids.md, First, Reached; docs/spec/sync/pages.yaml, Echo). `paired_first`
+//!   beside it: the frame places `m` and a resolve's answer files the pair before any page, so
+//!   the page lands onto the placed row and the hosted id reaches `m` (docs/spec/sync/peers.yaml,
+//!   Placed).
 //! - `released`: a page lands row `x` with a unit landing, then a page that no longer lists it
 //!   lets `x` leave the device: no projection record and no count of rows a render stands on stay
 //!   (docs/spec/sync/peers.yaml, Released). `vacated` beside it: the room meets `x` through
@@ -3937,11 +3952,19 @@ fn tabled(dir: &Path) -> Result<Arc<EmbeddedStore>, String> {
     )
     .map_err(|error| error.to_string())?;
     let table = |name: &str| {
+        let counted = (name == "notes").then(|| storage::MergeFieldDef {
+            field: "count".to_owned(),
+            kind: storage::MergeFieldKind::Count,
+            optional: true,
+            validator: None,
+            shape: None,
+            member: None,
+        });
         std::sync::Arc::new(storage::TableDef {
             name: name.to_owned(),
             placement: storage::TablePlacement::Replicated,
             columns: Vec::new(),
-            merge_fields: Vec::new(),
+            merge_fields: counted.into_iter().collect(),
             document: None,
             indexes: Vec::new(),
             search_indexes: Vec::new(),
@@ -4186,6 +4209,482 @@ fn unseated(dir: &Path) -> Result<String, String> {
     let (control, controlled) = unseated_at(dir, false)?;
     let said = format!("{landed}; {control}");
     if held && controlled {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Placed: account 2's frame inserting a row no answer of the
+/// deployment holds places at account 1 under account 2's minted id and shows at once, interim
+/// while the deployment's resolve of the id is outstanding.
+fn inserted(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-inserted");
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let x = bench_trace::fixture::minted("notes", 0);
+    let mut device = opened(&store, members(2))?;
+    device.user(root(2), "user 2");
+    let mut peer = end(2, 2);
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut row = named(&x, "");
+    row.value = Some(value::Value::Object(value::Object::from([
+        ("team".to_owned(), value::Value::String(NAME.to_owned())),
+        ("title".to_owned(), value::Value::String("p".to_owned())),
+    ])));
+    let mut title = named(&x, "title");
+    title.value = Some(value::Value::String("p".to_owned()));
+    peer.frame(
+        &[row, title],
+        Principal {
+            writer: [0xcd; 17],
+            counter: 1,
+        },
+        &mut sign(2),
+    )
+    .map_err(|error| error.to_string())?;
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let moved = device
+        .show(&store, false)
+        .map_err(|error| error.to_string())?;
+    let shown = field(&store, &x, "title");
+    let said = format!(
+        "account 2's insert, unanswered: rows moved {}, title {shown}",
+        moved.len()
+    );
+    if shown == "Some(String(\"p\"))" {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// See the module's `refiled`: the title account 2's frame naming row `h` leaves, `h` the hosted
+/// id this device's own insert of `x` settled to where `own` (the row stays filed under `x`), else
+/// the id a page landed the row under (the control).
+fn refiled_at(dir: &Path, own: bool) -> Result<String, String> {
+    let home = dir.join(format!("rooms-refiled-{own}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let x = bench_trace::fixture::minted("notes", 0);
+    let h = bench_trace::fixture::convex_id(0);
+    let fields = value::Object::from([
+        ("team".to_owned(), value::Value::String(NAME.to_owned())),
+        ("title".to_owned(), value::Value::String("orig".to_owned())),
+    ]);
+    let under = if own {
+        settled(&store, &x, &h, fields)?;
+        x
+    } else {
+        paged(&store, &h, fields, Vec::new())?;
+        h.clone()
+    };
+    let mut device = opened(&store, members(2))?;
+    device.user(root(2), "user 2");
+    let mut peer = end(2, 2);
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut title = named(&h, "title");
+    title.value = Some(value::Value::String("p".to_owned()));
+    peer.frame(
+        &[title],
+        Principal {
+            writer: [0xcd; 17],
+            counter: 1,
+        },
+        &mut sign(2),
+    )
+    .map_err(|error| error.to_string())?;
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let moved = device
+        .show(&store, false)
+        .map_err(|error| error.to_string())?;
+    let shown = field(&store, &under, "title");
+    Ok(format!(
+        "{}: rows moved {}, title {shown}",
+        if own {
+            "this device's insert settled to h"
+        } else {
+            "the row landed under h"
+        },
+        moved.len()
+    ))
+}
+
+/// This device inserts row `x` with `fields` and the deployment settles the insert to `h`.
+fn settled(store: &EmbeddedStore, x: &str, h: &str, fields: value::Object) -> Result<(), String> {
+    let failed = |error: StorageError| error.to_string();
+    store
+        .run()
+        .start(storage::RunStart {
+            device: false,
+            args: Some(value::Value::Object(value::Object::new())),
+            call: None,
+            push: Some(storage::RunPush {
+                mutation_id: "m1".to_owned(),
+                function: "notes:put".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+                handed: None,
+                declared: Vec::new(),
+            }),
+        })
+        .map_err(failed)?;
+    store
+        .run()
+        .write(
+            &storage::RunWrite::Insert {
+                table: "notes".to_owned(),
+                id: x.to_owned(),
+                root: true,
+            },
+            storage::RunRoom {
+                read: usize::MAX,
+                written: usize::MAX,
+            },
+            &value::Value::Object(fields.clone()).encode(),
+        )
+        .map_err(failed)?;
+    let finished = store
+        .run()
+        .finish(storage::RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: storage::RunEffects::default(),
+            changes: false,
+        })
+        .map_err(failed)?;
+    let mut landed = fields;
+    landed.insert("_creationTime", value::Value::Float64(1.0));
+    store
+        .remote()
+        .settlement()
+        .write(&storage::RemoteSettlementWrite {
+            rows: None,
+            mutation_id: "m1",
+            expected_commit_seq: finished.commit_seq,
+            now_ms: 1,
+            outcome: storage::RemoteSettlementOutcome::Applied {
+                ids: vec![storage::RemoteIdMap {
+                    table: "notes".to_owned(),
+                    server_document_id: h.to_owned(),
+                    local_document_id: x.to_owned(),
+                }],
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                projections: vec![storage::AuthoritativeRow {
+                    table: "notes".to_owned(),
+                    local_document_id: Some(x.to_owned()),
+                    server_document_id: h.to_owned(),
+                    plain_hash: format!("{:064x}", 1),
+                    row: Some(value::Shared::from(&value::Value::Object(landed))),
+                    logical_clock: Some(2),
+                    received_time: 1,
+                }],
+                revisions: Arc::from(Vec::new()),
+                committed_at: Some(2),
+            },
+            observed: None,
+        })
+        .map_err(failed)?;
+    Ok(())
+}
+
+/// docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, First, Reached: a co-member's
+/// frame names a row by its hosted id, under which this device never filed it.
+fn refiled(dir: &Path) -> Result<String, String> {
+    let own = refiled_at(dir, true)?;
+    let landed = refiled_at(dir, false)?;
+    let said = format!("{own}; {landed}");
+    let shown = "title Some(String(\"p\"))";
+    if own.ends_with(shown) && landed.ends_with(shown) {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// Account 1's device and account 2's end in one room over a store, with the transmit state
+/// their carry keeps between turns.
+struct Pairing {
+    device: kernel::Rooms,
+    peer: Stream,
+    naming: bool,
+    sent: Vec<u8>,
+}
+
+impl Pairing {
+    fn open(store: &Arc<EmbeddedStore>) -> Result<Self, String> {
+        let mut device = opened(store, members(2))?;
+        device.user(root(2), "user 2");
+        let mut peer = end(2, 2);
+        joined(store, &mut device, &mut peer)?;
+        let mut pairing = Self {
+            device,
+            peer,
+            naming: true,
+            sent: Vec::new(),
+        };
+        pairing.carry(store)?;
+        Ok(pairing)
+    }
+
+    fn carry(&mut self, store: &EmbeddedStore) -> Result<(), String> {
+        carry(
+            store,
+            &mut self.device,
+            &mut self.peer,
+            &mut self.naming,
+            &mut self.sent,
+        )
+    }
+
+    fn show(&mut self, store: &EmbeddedStore, online: bool) -> Result<(), String> {
+        self.device
+            .show(store, online)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Account 2's frame `counter` inserting `m` under `_creationTime` 7 with `title` "p", its
+    /// `note` unset and its `count` summed by 3, and inserting `other`, whose `ref` names `m`;
+    /// carried to the device, which places both rows.
+    fn placing(
+        &mut self,
+        store: &EmbeddedStore,
+        (m, other): (&str, &str),
+        counter: u64,
+    ) -> Result<sequence::room::Reference, String> {
+        let mut row = named(m, "");
+        row.value = Some(value::Value::Object(value::Object::from([
+            ("_creationTime".to_owned(), value::Value::Float64(7.0)),
+            ("team".to_owned(), value::Value::String(NAME.to_owned())),
+            ("title".to_owned(), value::Value::String("p".to_owned())),
+        ])));
+        let mut title = named(m, "title");
+        title.value = Some(value::Value::String("p".to_owned()));
+        let note = named(m, "note");
+        let mut count = named(m, "count");
+        count.effect = Effect::Sum(3);
+        let mut referring = named(other, "");
+        referring.value = Some(value::Value::Object(value::Object::from([
+            ("_creationTime".to_owned(), value::Value::Float64(8.0)),
+            ("team".to_owned(), value::Value::String(NAME.to_owned())),
+            ("ref".to_owned(), value::Value::String(m.to_owned())),
+        ])));
+        let frame = self
+            .peer
+            .frame(
+                &[row, title, note, count, referring],
+                Principal {
+                    writer: [0xcd; 17],
+                    counter,
+                },
+                &mut sign(2),
+            )
+            .map_err(|error| error.to_string())?
+            .ok_or("the peer framed nothing")?;
+        self.carry(store)?;
+        Ok(frame.header.reference())
+    }
+
+    /// Account 2 rejects its frame `counter`; carried to the device.
+    fn rejecting(&mut self, store: &EmbeddedStore, counter: u64) -> Result<(), String> {
+        let signer = seed(2).ok_or("no seed")?;
+        drop(
+            self.peer
+                .rejected(
+                    Principal {
+                        writer: [0xcd; 17],
+                        counter,
+                    },
+                    &mut |statement| signer.said(statement),
+                )
+                .map_err(|error| error.to_string())?,
+        );
+        self.carry(store)
+    }
+}
+
+/// The page's base of row `h`: `title` "orig", `note` "n" and `count` 2.
+fn based() -> value::Object {
+    value::Object::from([
+        ("team".to_owned(), value::Value::String(NAME.to_owned())),
+        ("title".to_owned(), value::Value::String("orig".to_owned())),
+        ("note".to_owned(), value::Value::String("n".to_owned())),
+        ("count".to_owned(), value::Value::Int64(2)),
+    ])
+}
+
+/// The page's unit landing of row `h` naming `source` as its `title` cell's source: as the page
+/// write holds it, and as the wire lands it on the device.
+fn sourced(h: &str, source: sequence::room::Reference) -> (storage::room::LandedUnits, Vec<u8>) {
+    let mut marks = sequence::room::Marks::default();
+    marks.take(&scope(), source.author, source.turn);
+    let landed = vec![(
+        "notes".to_owned(),
+        h.to_owned(),
+        vec![(
+            String::new(),
+            storage::room::UnitLanded {
+                ts: Some(2),
+                marks: marks.clone(),
+                cells: vec![("title".to_owned(), Some((source, 0)))],
+                minted: Vec::new(),
+                epoch: None,
+            },
+        )],
+    )];
+    let mut encoded = value::Writer::new();
+    marks.encode(&mut encoded);
+    let mut sources = value::Writer::new();
+    sources.count(1);
+    source.encode(&mut sources);
+    let mut units = value::Writer::new();
+    units.count(1);
+    units.str("notes");
+    units.str(h);
+    units.count(1);
+    units.str("");
+    units.bytes(&encoded.finish());
+    units.bytes(&sources.finish());
+    units.count(1);
+    units.str("title");
+    units.u32(0);
+    units.bool(false);
+    (landed, units.finish())
+}
+
+/// Row `id`'s fields of `notes` the pair's cases read.
+fn rowed(store: &EmbeddedStore, id: &str) -> String {
+    format!(
+        "title {} note {} count {} created {}",
+        field(store, id, "title"),
+        field(store, id, "note"),
+        field(store, id, "count"),
+        field(store, id, "_creationTime")
+    )
+}
+
+/// The id row `id` of `notes` resolves to, as a read names it.
+fn resolved(store: &EmbeddedStore, id: &str) -> String {
+    let Some(row) = value::RowId::decode(id) else {
+        return "no row id".to_owned();
+    };
+    match store.id().resolve("notes", row) {
+        Ok(locus @ storage::Locus::Hosted { .. }) => format!("hosted {}", locus.id()),
+        Ok(storage::Locus::Minted { id, .. }) => format!("minted {id}"),
+        Ok(_) => "unbound".to_owned(),
+        Err(error) => format!("error {error}"),
+    }
+}
+
+const PLACED: &str = "title Some(String(\"p\")) note None count Some(Float64(3.0)) \
+                      created Some(Float64(7.0))";
+const FOLDED: &str = "title Some(String(\"p\")) note None count Some(Float64(5.0)) \
+                      created Some(Float64(1.0))";
+const LANDED: &str = "title Some(String(\"orig\")) note Some(String(\"n\")) \
+                      count Some(Int64(2)) created Some(Float64(1.0))";
+
+/// docs/spec/storage/ids.md, First, Reached; docs/spec/sync/pages.yaml, Echo: a page lands row
+/// `h`, then account 2's frame inserts the same row under the id `m` its author minted, no pair
+/// naming them yet; a later page naming that held frame as the source of `h`'s cells files the
+/// pair with no resolve answer, and the landed row survives: the frame's writes stand over the
+/// page's base on `h`, unset and summed alike, `m`'s document goes, either id reaches `h`, a row
+/// naming `m` names `h`, the switch online shows the page's base and the frame's rejection
+/// restores it.
+fn paired(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-paired");
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let m = bench_trace::fixture::minted("notes", 0);
+    let other = bench_trace::fixture::minted("notes", 1);
+    let h = bench_trace::fixture::convex_id(0);
+    paged(&store, &h, based(), Vec::new())?;
+    let mut pairing = Pairing::open(&store)?;
+    let source = pairing.placing(&store, (&m, &other), 1)?;
+    pairing.show(&store, false)?;
+    let placed = rowed(&store, &m);
+    let (landed, units) = sourced(&h, source);
+    paged(&store, &h, based(), landed)?;
+    pairing
+        .device
+        .land(&store, &units)
+        .map_err(|error| error.to_string())?;
+    pairing.show(&store, false)?;
+    let reached = store
+        .id()
+        .lineage("notes", value::RowId::decode(&h).ok_or("h is no row id")?)
+        .map_err(|error| error.to_string())?;
+    let folded = format!(
+        "h {}; m {}; h reaches {}; m resolves {}; ref {}",
+        rowed(&store, &h),
+        rowed(&store, &m),
+        if reached == m { "m" } else { "nothing" },
+        resolved(&store, &m),
+        field(&store, &other, "ref"),
+    );
+    pairing.show(&store, true)?;
+    let online = rowed(&store, &h);
+    pairing.show(&store, false)?;
+    pairing.rejecting(&store, 1)?;
+    pairing.show(&store, false)?;
+    let rejected = rowed(&store, &h);
+    let said =
+        format!("placed: m {placed}; paired: {folded}; online: h {online}; rejected: h {rejected}");
+    let gone = "title no row note no row count no row created no row";
+    let expected = format!(
+        "placed: m {PLACED}; paired: h {FOLDED}; m {gone}; h reaches m; m resolves hosted {h}; \
+         ref Some(String(\"{h}\")); online: h {LANDED}; rejected: h {LANDED}"
+    );
+    if said == expected {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed: account 2's frame places
+/// row `m` before any page lands it, and the pair arrives by a resolve's answer before the page:
+/// the page lands onto the placed row, the frame's writes standing over its base, and the hosted
+/// id reaches `m` through its mapping.
+fn paired_first(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-paired-first");
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let m = bench_trace::fixture::minted("notes", 0);
+    let other = bench_trace::fixture::minted("notes", 1);
+    let h = bench_trace::fixture::convex_id(0);
+    let mut pairing = Pairing::open(&store)?;
+    pairing.placing(&store, (&m, &other), 1)?;
+    pairing.show(&store, false)?;
+    let placed = rowed(&store, &m);
+    store
+        .id()
+        .name(&[storage::RemoteIdMap {
+            table: "notes".to_owned(),
+            server_document_id: h.clone(),
+            local_document_id: m.clone(),
+        }])
+        .map_err(|error| error.to_string())?;
+    paged(&store, &h, based(), Vec::new())?;
+    pairing.show(&store, false)?;
+    let said = format!(
+        "placed: m {placed}; landed: m {}; h {}; h resolves {}; ref {}",
+        rowed(&store, &m),
+        rowed(&store, &h),
+        resolved(&store, &h),
+        field(&store, &other, "ref"),
+    );
+    let expected = format!(
+        "placed: m {PLACED}; landed: m {FOLDED}; h title no row note no row count no row created \
+         no row; h resolves minted {m}; ref Some(String(\"{m}\"))"
+    );
+    if said == expected {
         Ok(said)
     } else {
         Err(said)
@@ -5157,7 +5656,7 @@ fn unread() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 53] = [
+const ROWS: [&str; 56] = [
     "exchange",
     "forged",
     "principal",
@@ -5206,6 +5705,9 @@ const ROWS: [&str; 53] = [
     "claim",
     "regreeted",
     "unseated",
+    "inserted",
+    "refiled",
+    "paired",
     "released",
     "vacated",
     "account",
@@ -5263,6 +5765,9 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "claim" => vec![("claim", claim())],
         "regreeted" => vec![("regreeted", regreeted())],
         "unseated" => vec![("unseated", unseated(dir))],
+        "inserted" => vec![("inserted", inserted(dir))],
+        "refiled" => vec![("refiled", refiled(dir))],
+        "paired" => vec![("paired", paired(dir)), ("paired_first", paired_first(dir))],
         "released" => vec![("released", released(dir))],
         "vacated" => vec![("vacated", vacated(dir))],
         "account" => vec![("account", account(dir))],
