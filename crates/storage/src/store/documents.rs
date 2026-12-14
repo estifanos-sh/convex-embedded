@@ -641,6 +641,7 @@ impl Txn<'_> {
                 Some(&crate::held::Mutation {
                     id: push.record.mutation_id.clone(),
                     time: push.record.mutation_time,
+                    push: Some(self.fields_replica()?.next),
                 }),
                 push.handed,
                 &push.record.args,

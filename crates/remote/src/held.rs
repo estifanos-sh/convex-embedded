@@ -1463,9 +1463,7 @@ impl Held {
             held.writer_of(record.counter)
                 .filter(|writer| *writer != self.writer)
                 .and_then(|writer| self.admitted.get(&writer))
-                .is_some_and(|ready| {
-                    u64::try_from(record.counter).is_ok_and(|counter| counter <= *ready)
-                })
+                .is_some_and(|ready| record.mutation.push.is_some_and(|push| push <= *ready))
                 && answered.is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
         })
     }

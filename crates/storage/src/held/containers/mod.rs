@@ -1670,6 +1670,7 @@ impl Draft {
         out.i64(self.counter);
         out.str(&self.mutation.id);
         out.u64(self.mutation.time.to_bits());
+        out.option(self.mutation.push.as_ref(), &mut |out, push| out.u64(*push));
         out.byte(self.emptied.flags(self.stage.retracted()));
         out.option(self.author.as_ref(), &mut |out, author| out.u32(*author));
         if self.author.is_some() {
@@ -1716,6 +1717,7 @@ impl Draft {
         let mutation = Mutation {
             id: reader.str()?,
             time: f64::from_bits(reader.u64()?),
+            push: reader.option(&mut |reader| reader.u64())?,
         };
         let at = reader.at();
         let (emptied, retracted) = Emptied::unflag(reader.byte()?)

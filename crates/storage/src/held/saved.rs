@@ -549,6 +549,7 @@ impl Kept {
         out.i64(self.counter);
         out.str(&self.mutation.id);
         out.u64(self.mutation.time.to_bits());
+        out.option(self.mutation.push.as_ref(), &mut |out, push| out.u64(*push));
         out.byte(
             self.emptied
                 .flags(self.minted.as_ref().is_some_and(|minted| minted.retracted)),
@@ -636,6 +637,7 @@ impl Kept {
         let mutation = Mutation {
             id: reader.str()?,
             time: f64::from_bits(reader.u64()?),
+            push: reader.option(&mut |reader| reader.u64())?,
         };
         let at = reader.at();
         let (emptied, retracted) = Emptied::unflag(reader.byte()?)

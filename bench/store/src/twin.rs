@@ -6,7 +6,8 @@
 //! written after a rename of its writer, `twin/followed.rs`; `twin declared`: the argument a push names
 //! for each field a call declaring one wrote, `twin/declared.rs`; `twin settled`: a held field
 //! refiled with its row when the row's insert settles, `twin/settled.rs`; `twin archived`: a refused
-//! held record's archive, `twin/archived.rs`; `twin restart [from] [count]`: a held field written
+//! held record's archive, `twin/archived.rs`; `twin retired`: a chunk answer beside a retired
+//! writer's record its status did not admit, `twin/retired.rs`; `twin restart [from] [count]`: a held field written
 //! after its store reopens, `twin/restart.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
 //! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs; `twin rooms [from] [count]`, `twin rooms probes [probe]`: two principals' devices sharing one audience over simulated peer links, each end held to plain Convex, `twin/rooms.rs`, whose seeds and probes every run also runs under the device's own room rule). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
@@ -70,6 +71,7 @@ mod raw;
 mod read;
 mod removed;
 mod restart;
+mod retired;
 mod rooms;
 mod scanned;
 mod settled;
@@ -103,6 +105,11 @@ type Out<T> = Result<T, String>;
 type Statuses = Vec<(Writer, remote::held::Admission)>;
 
 const NAME: &str = "body";
+
+/// The mutations every device ran before its first record of the field, none touching it: a
+/// record's push, which a status and a chunk answer admit through and the driver's front names,
+/// is its counter past them, as held counter 1 is mutation 9 (docs/spec/sync/reclaim.yaml, Wait).
+pub(super) const SKEW: i64 = 8;
 
 /// The dictionary index of a device's first fresh writer, past every device's and outside
 /// writer's (`lean/Embedded/Cut.lean`, `fresh`).
@@ -624,7 +631,7 @@ impl Device {
             .get(NAME)
             .and_then(|field| field.writer_of(front))
             .unwrap_or(self.writer);
-        (writer, u64::try_from(front).unwrap_or_default())
+        (writer, u64::try_from(front + SKEW).unwrap_or_default())
     }
 
     /// The index the twin's dictionary gives `writer`, one of this device's.
@@ -1460,12 +1467,20 @@ impl<'a> System<'a> {
         let (next, intent) = self.tokens.write(kind, &view, (pick, at), By::Device);
         let device = self.device(d)?;
         let probe = growth::Probe::now(device.store.as_ref());
+        let push = device.records.last().map_or(1, |kept| kept.counter + 1) + SKEW;
         let wrote: Out<Option<i64>> = (|| {
             let field = device.field()?;
             let version = field.sequence();
+            let mutation = Mutation {
+                push: u64::try_from(push).ok(),
+                ..Mutation::default()
+            };
             let counter = field
-                .write(&next, version, (0, Mutation::default()), &mut || Ok(true))
+                .write(&next, version, (0, mutation), &mut || Ok(true))
                 .map_err(|error| format!("its write: {error}"))?;
+            if counter.is_some_and(|counter| counter + SKEW != push) {
+                return Err(format!("its write took {counter:?}, not push {push}"));
+            }
             device.persist()?;
             Ok(counter)
         })();
@@ -1714,7 +1729,7 @@ impl<'a> System<'a> {
             device
                 .queue
                 .first()
-                .and_then(|counter| u64::try_from(*counter).ok()),
+                .and_then(|counter| u64::try_from(*counter + SKEW).ok()),
             false,
         );
         if !self.guard(keyed.map_err(|error| error.to_string()))? {
@@ -1735,7 +1750,7 @@ impl<'a> System<'a> {
                 device
                     .queue
                     .first()
-                    .and_then(|counter| u64::try_from(*counter).ok()),
+                    .and_then(|counter| u64::try_from(*counter + SKEW).ok()),
                 false,
             );
             if !self.guard(keyed.map_err(|error| error.to_string()))? {
@@ -2785,6 +2800,13 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("archived") {
         return if archived::archived() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if args.first().map(String::as_str) == Some("retired") {
+        return if retired::retired() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE

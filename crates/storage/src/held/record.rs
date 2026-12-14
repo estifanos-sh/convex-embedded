@@ -263,6 +263,8 @@ impl Dot {
 pub struct Mutation {
     pub id: String,
     pub time: f64,
+    /// docs/spec/sync/reclaim.yaml, Wait
+    pub push: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -278,6 +280,7 @@ pub struct Pushed {
 static UNPUSHED: Mutation = Mutation {
     id: String::new(),
     time: 0.0,
+    push: None,
 };
 
 /// docs/spec/fields/log.yaml, Removed
