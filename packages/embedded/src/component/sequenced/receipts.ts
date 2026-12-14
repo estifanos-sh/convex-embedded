@@ -445,6 +445,7 @@ export class Receipts {
     writer: string,
     after: number,
     acked: number,
+    ready: number,
   ): Promise<number | undefined> {
     const meter = new Meter(ctx);
     const line = Meter.plus(Meter.STEP, Meter.LINE);
@@ -458,7 +459,7 @@ export class Receipts {
     }
     const left = await ctx.db
       .query("receipts")
-      .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", acked))
+      .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", acked).lte("through", ready))
       .first();
     if (left === null || left.from > acked || (left.parts ?? 1) > 1) return undefined;
     const entries = left.entries.map((entry) => {

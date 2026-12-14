@@ -246,7 +246,8 @@ export class Replicas {
       const after = row.acked ?? -1;
       const acked = Math.max(after, row.readyThrough);
       await db.patch("admissions", row._id, { sealed: true, acked });
-      if (acked > after) await scheduler.runAfter(0, RETIRE, { writer, after, acked });
+      if (acked > after)
+        await scheduler.runAfter(0, RETIRE, { writer, after, acked, ready: row.readyThrough });
     }
   }
 
@@ -507,7 +508,13 @@ export class Replicas {
       this.owner.settle(held);
       this.#settled = { ...this.row, ...held };
     }
-    if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, after, acked });
+    if (retires)
+      await this.scheduler.runAfter(0, RETIRE, {
+        writer: hex,
+        after,
+        acked,
+        ready: this.row?.readyThrough ?? acked,
+      });
     await this.owner.receipts(hex).file(kept);
     return Replicas.#receipted(kept, counter);
   }

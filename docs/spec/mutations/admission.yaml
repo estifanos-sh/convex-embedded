@@ -207,7 +207,10 @@ Retired:
     too, until none is left, and a step that deleted the last schedules none:
     a replica's backlog drains in a bounded transaction each, one step an acknowledgement at the
     sizes a push writes, each document it retires read twice, by its range and by its delete, and
-    the first past `acked` once, read and patched where it keeps held rows, no push reads a receipt it retires, and a counter at or below `acked`
+    the first past `acked` once, read and patched where it keeps held rows, looked for no further
+    than the counter the row was ready through when its settle scheduled the job, which every
+    receipt filed before that settle lies within and none the writer files after reaches, so the
+    writer's next push lands in no range a step reads, no push reads a receipt it retires, and a counter at or below `acked`
     answers `acked` before and after alike, its document retired or not. A call that files a
     writer's receipts again (a flip's halving, a hold that outgrew its document) files each
     document under the last counter of the one it replaces, which a job's range reaches exactly

@@ -68,7 +68,12 @@ export const ack = mutation({
     if (row === null) return null;
     const after = row.acked ?? -1;
     await ctx.db.patch("admissions", row._id, { acked });
-    await ctx.scheduler.runAfter(0, RETIRE, { writer, after, acked });
+    await ctx.scheduler.runAfter(0, RETIRE, {
+      writer,
+      after,
+      acked,
+      ready: row.readyThrough,
+    });
     return null;
   },
 });
