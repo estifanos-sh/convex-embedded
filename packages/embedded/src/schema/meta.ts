@@ -153,6 +153,22 @@ export function sealedArguments(fields: PropertyValidators): Record<string, Veil
   return sealed;
 }
 
+/** {@link Call} {@link Audience} */
+export function sealedAudiences(fields: PropertyValidators, audienced: ReadonlySet<string>): void {
+  for (const [name, sealing] of Object.entries(sealedArguments(fields))) {
+    const audience = fields[sealing.audience];
+    if (sealing.placed !== undefined || audience === undefined) continue;
+    if (audience.kind !== "id")
+      throw new EmbeddedDefinitionError(
+        `sealed argument ${name} names audience argument ${sealing.audience}, which is no v.id`,
+      );
+    if (!audienced.has(audience.tableName))
+      throw new EmbeddedDefinitionError(
+        `sealed argument ${name} names audience argument ${sealing.audience}, an id of ${audience.tableName}, which no e.readers membership table names its audience`,
+      );
+  }
+}
+
 /** {@link Call} {@link Bound} */
 export function describedSealed(
   fields: PropertyValidators,

@@ -10,7 +10,7 @@ import type {
 } from "convex/server";
 import { asObjectValidator } from "convex/values";
 
-import { declaredKinds, describedSealed, redactedFields } from "../../schema/meta";
+import { declaredKinds, describedSealed, redactedFields, sealedAudiences } from "../../schema/meta";
 import type { Installation } from "../installation";
 import type { MutationDefinition } from "../mutation";
 import type { QueryDefinition } from "../query";
@@ -45,14 +45,16 @@ export class Device implements Registrar {
 
   mutation<Visibility extends FunctionVisibility, Ctx>(
     base: MutationBuilder<GenericDataModel, Visibility>,
-    _installation: Installation,
+    installation: Installation,
     definition: MutationDefinition<Ctx>,
   ): RegisteredMutation<Visibility, never, unknown> {
     const handler = definition.handler as MutationHandler;
     const args = asObjectValidator(definition.args ?? {});
     const registered = base({
       get args() {
-        return args.kind === "object" ? redactedFields(args.fields) : (definition.args ?? {});
+        if (args.kind !== "object") return definition.args ?? {};
+        sealedAudiences(args.fields, installation.audienced);
+        return redactedFields(args.fields);
       },
       ...(definition.returns === undefined ? {} : { returns: definition.returns }),
       handler,

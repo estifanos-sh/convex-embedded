@@ -301,7 +301,9 @@ Call:
     the run's memory alone, and computes over it with `ctx.open` (Opened). A sealed argument's
     validator need not sit at a table field, as a Convex argument's need not: one that sits at none
     is checked against itself, its audience table is the table its audience argument is an id of
-    (one whose audience argument is no id is refused `EMBEDDED_DEFINITION`), and it is bound to its
+    (one whose audience argument is no id, or an id of a table no `e.readers` field names an
+    audience, is refused `EMBEDDED_DEFINITION` at its definition, on the device and on the deployment
+    alike), and it is bound to its
     function's path and its own name (Bound), so one written to a field is sealed again to that
     field at the commit. At the commit each is
     sealed to the audience its declared audience argument names, or, where it declares none, to

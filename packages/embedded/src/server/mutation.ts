@@ -16,6 +16,7 @@ import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
+import { sealedAudiences } from "../schema/meta";
 import type { Handles } from "../component/handles";
 import type { HostedRow } from "./batch";
 import type { Capture, Render } from "./capture";
@@ -63,6 +64,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   const run = new Mutation(installation, handler, declared);
   const registered = base({
     get args() {
+      sealedAudiences(args.fields, installation.audienced);
       return declared.redacted;
     },
     get returns() {
