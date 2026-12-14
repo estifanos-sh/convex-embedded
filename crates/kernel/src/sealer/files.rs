@@ -1,14 +1,12 @@
 //! docs/spec/fields/sealed.yaml, File, Attached, Served
 
-use std::collections::BTreeSet;
-
 use binding::Failure;
 use seal::{Bound, Entropy, HANDLE, Key, Stream};
 use storage::{CHUNK_ROOM, FileMetadata, IdMappingContent, SEALED, StorageError};
 use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
-use super::{Attachment, Sealer, Unsealed, refused, sealed, unheld, unsealed_of};
+use super::{Sealer, Unsealed, refused, sealed, unheld, unsealed_of};
 
 /// docs/spec/sync/sealer.yaml, Streamed
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
@@ -173,41 +171,8 @@ fn header(bytes: &[u8], metadata: &FileMetadata) -> Result<Option<(u32, [u8; HAN
 }
 
 impl Sealer {
-    /// docs/spec/fields/sealed.yaml, File; docs/spec/sync/sealer.yaml, Declared
-    pub(crate) fn filed(&self) -> BTreeSet<String> {
-        self.fields
-            .iter()
-            .filter(|(_, fields)| fields.iter().any(|field| field.file))
-            .map(|(table, _)| table.clone())
-            .collect()
-    }
-
     /// docs/spec/fields/sealed.yaml, Attached
-    pub(crate) fn filing(&self) -> bool {
-        self.fields.values().flatten().any(|field| field.file)
-    }
-
-    /// docs/spec/fields/sealed.yaml, Attached; docs/spec/storage/lifecycle.yaml, Stepped
-    pub(crate) fn attach_all(
-        &mut self,
-        store: &storage::Step<'_>,
-        entropy: &mut Entropy,
-        attaching: &[Attachment],
-    ) -> Result<(), Unsealed> {
-        for each in attaching {
-            self.attach(
-                store,
-                entropy,
-                &each.id,
-                (&each.audience.0, &each.audience.1),
-                (&each.place.0, &each.place.1),
-            )?;
-        }
-        Ok(())
-    }
-
-    /// docs/spec/fields/sealed.yaml, Attached
-    fn attach(
+    pub(super) fn attach(
         &mut self,
         store: &storage::Step<'_>,
         entropy: &mut Entropy,
@@ -379,66 +344,6 @@ impl Sealer {
             )
             .map_err(|_| StorageError::Ended)?;
         store.stage().append(stage, &out)
-    }
-
-    /// docs/spec/fields/sealed.yaml, Attached
-    #[inline(never)]
-    pub(crate) fn name(
-        &mut self,
-        store: &storage::Step<'_>,
-        sealed_args: &[&str],
-        args: &Value,
-    ) -> Result<Vec<String>, Failure> {
-        let Value::Object(object) = args else {
-            return Ok(Vec::new());
-        };
-        let mut named = Vec::new();
-        for (name, value) in object.iter() {
-            if sealed_args.contains(&name) {
-                continue;
-            }
-            value.held_minted(&mut |id| {
-                if matches!(
-                    RowId::decode(id),
-                    Some(RowId::Minted {
-                        table: "_storage",
-                        ..
-                    })
-                ) {
-                    named.push(id.to_owned());
-                }
-            });
-        }
-        let mut naming = Vec::new();
-        for id in named {
-            if store.file().unnamed(&id).map_err(Failure::from)? {
-                naming.push(id);
-                continue;
-            }
-            let Some(metadata) = store.file().read(&id).map_err(Failure::from)? else {
-                continue;
-            };
-            if metadata.content_type.as_deref() != Some(SEALED) {
-                continue;
-            }
-            if let Ok(Some(_)) = self.opening(store, &metadata) {
-                return Err(refused(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &format!(
-                        "file {id} is sealed: name it only in a sealed argument of its audience"
-                    ),
-                ));
-            }
-        }
-        Ok(naming)
-    }
-
-    /// docs/spec/fields/sealed.yaml, Attached; docs/spec/storage/lifecycle.yaml, Stepped
-    pub(crate) fn name_all(store: &storage::Step<'_>, naming: &[String]) -> Result<(), Failure> {
-        for id in naming {
-            store.file().name(id)?;
-        }
-        Ok(())
     }
 
     /// docs/spec/fields/sealed.yaml, Served
