@@ -47,6 +47,9 @@
 //! - F59: `n` and `10n` typing pairs appended while a handed fence of the outbox's file is out:
 //!   no truncate of the outbox's files until it returns, and a region begins after it
 //!   (`storage/maintenance.md`, Fenced). Runs with F3.
+//! - F60: `2n` and `16n` rows deleted, then rows committed while a handed fence is out: no clear
+//!   begins until it returns, whose merge would run without the live tombstones
+//!   (`storage/maintenance.md`, Fenced). Runs with F3.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -219,6 +222,34 @@ fn drained(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/storage/maintenance.md, Fenced: F60, deletions owed a clear while a handed fence is out
+/// begin none, which would be called without the live tombstones frozen and merge segments that
+/// reclaim nothing of them.
+fn uncleared(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::cleared(n).map_err(fail)?,
+        storage::cleared(8 * n).map_err(fail)?,
+    );
+    let pass = small.0 == 0 && large.0 == 0;
+    println!(
+        "{}",
+        super::gate(
+            "F60",
+            &format!(
+                "clears begun while a handed fence is out ({} and {} merges planned)",
+                small.1, large.1
+            ),
+            "clears",
+            (n as u64, 8 * n as u64),
+            (small.0, large.0),
+            "= 0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 fn fenced() -> Result<bool, String> {
     let mut pass = true;
     for (ordered, name) in [(false, "fence"), (true, "fence after an arena's order")] {
@@ -238,7 +269,7 @@ fn fenced() -> Result<bool, String> {
         );
         pass &= held;
     }
-    Ok(emptied(1_000)? && drained(8)? && pass)
+    Ok(emptied(1_000)? && drained(8)? && uncleared(16)? && pass)
 }
 
 /// F52: `n` and `10n` commits on a store in files, each a row and a call with a host's step

@@ -1494,6 +1494,47 @@ pub fn drained(n: usize) -> Result<(u64, u64), StorageError> {
     Ok((out, orders() - before))
 }
 
+/// docs/spec/storage/maintenance.md, Fenced; docs/spec/storage/segments.md, Clear
+#[cfg(feature = "counters")]
+pub fn cleared(n: usize) -> Result<(u64, u64), StorageError> {
+    let driver = Driver::open(":memory:cleared", &lsm::bench_key())?;
+    let size = usize::try_from(BACKLOG).unwrap_or(usize::MAX) / n;
+    let commit = |key: usize, value: Option<usize>| -> Result<(), StorageError> {
+        driver.begin_setup()?;
+        if let Some(txn) = driver.open.lock().txn() {
+            let key = format!("cleared{key:08}");
+            match value {
+                Some(size) => txn.write(key.as_bytes(), vec![7; size]),
+                None => txn.delete(key.as_bytes()),
+            }
+        }
+        driver.commit()
+    };
+    for key in 0..2 * n {
+        commit(key, Some(size))?;
+    }
+    while driver.step(u64::MAX)?.1 > 0 {}
+    for key in 0..2 * n {
+        commit(key, None)?;
+    }
+    driver.fence_ask()?;
+    let fence = driver
+        .fence_hand()
+        .ok_or_else(|| StorageError::Invariant("the probe's fence was not handed".to_owned()))?;
+    for key in 2 * n..4 * n {
+        commit(key, Some(size / 2))?;
+    }
+    let out = driver.counters().clears;
+    fence.sync();
+    driver.fence_take()?;
+    while driver.step(u64::MAX)?.1 > 0 {}
+    for key in 4 * n..6 * n {
+        commit(key, Some(size / 2))?;
+    }
+    while driver.step(u64::MAX)?.1 > 0 {}
+    Ok((out, driver.counters().planned))
+}
+
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Default)]
 pub struct Synced {

@@ -41,6 +41,10 @@ impl Engine {
 
     /// docs/spec/storage/segments.md, Clear
     pub(super) fn clear_begin(&self, state: &mut State) -> bool {
+        // docs/spec/storage/maintenance.md, Fenced
+        if state.stage == Stage::Open && state.log.draining() {
+            return false;
+        }
         if let Some(whole) = Self::clears(state) {
             let marked = std::mem::take(&mut state.marked);
             let work = std::mem::take(&mut state.wasted).saturating_mul(Self::stored(state).mean());

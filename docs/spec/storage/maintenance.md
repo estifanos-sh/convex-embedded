@@ -123,6 +123,10 @@ file is a truncate, a metadata write Apple's file system holds behind that sync 
 names, so the outbox, which holds the fence's handoff, leaves a due compaction unbegun while it is
 out and the first append after its return begins it. Measured on an M5 Max, a region begun during
 that sync held its turn 2.6 to 5.2 ms in its truncate.
+Nor does a clear begin (storage/segments.md, Clear): its call freezes the live memtable first, so
+its merge reaches the live tombstones, and a clear called while the freeze waits would merge
+segments without them and reclaim none of the deletions that called it. The step the fence's return
+wakes begins it. Every turn's unit honours this, the install's setup steps as well as maintenance.
 
 ## Close
 

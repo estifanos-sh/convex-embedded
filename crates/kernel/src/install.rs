@@ -255,7 +255,12 @@ impl Core {
         now: Time,
     ) -> Result<Step, StorageError> {
         let maintenance = step.maintenance();
-        let due = maintenance.due();
+        // docs/spec/storage/maintenance.md, Fenced
+        let due = if maintenance.fenced() {
+            0
+        } else {
+            maintenance.due()
+        };
         if due > 0 {
             maintenance.step(due)?;
             return Ok(Step::Busy);
