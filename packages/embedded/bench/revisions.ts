@@ -622,7 +622,7 @@ async function parent(): Promise<void> {
   target = final.target;
   if (image === undefined)
     failures.push(
-      `refused: device 0 lists ${refused!.rejected} rejected revisions${refused!.revId === "" ? "" : ` and picked ${refused!.revId.slice(0, 8)}`}, none of the ${archived.length} it listed after edit`,
+      `refused: device 0 lists ${refused!.rejected} rejected revisions${refused!.revId === "" ? "" : ` and picked ${refused!.revId}`}, none of the ${archived.length} it listed after edit`,
     );
   else {
     if (target.note?.text !== image.text)

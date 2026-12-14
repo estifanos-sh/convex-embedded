@@ -30,6 +30,8 @@ use super::heavy::Socket;
 
 const RUN: &str = "r:restored";
 const TEXT: &str = "abcdefghij";
+/// The keystroke the other client types at the note's start while the device restores.
+const TYPED: &str = "X";
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -85,6 +87,10 @@ struct Restored {
     saved: Vec<f64>,
     pushed: Vec<f64>,
     landed: Vec<f64>,
+    /// The saved text, and the note's text as the push left it and settled.
+    saved_text: String,
+    pushed_text: String,
+    landed_text: String,
     rejected_before: Vec<String>,
     rejected_after: Vec<String>,
     outcomes: Vec<String>,
@@ -143,6 +149,18 @@ impl Restored {
                 "restore: items {landed:?}, saved {:?} and 101 concurrent",
                 self.saved
             ));
+        }
+        let expected = format!("{TYPED}{}", self.saved_text);
+        for (when, text) in [
+            ("as the push left the row", &self.pushed_text),
+            ("settled", &self.landed_text),
+        ] {
+            if *text != expected {
+                failures.push(format!(
+                    "restore: text {text:?} {when}, not {expected:?}: saved {:?} and {TYPED:?} typed concurrently",
+                    self.saved_text
+                ));
+            }
         }
         if self.rejected_before.is_empty() {
             failures.push("edit: the refused keystroke kept no rejected revision".to_owned());
@@ -245,15 +263,19 @@ fn held(driven: &mut Driven, socket: &mut Socket, first: u32) -> Result<(String,
     Ok((id, saved))
 }
 
-/// The note's items as the device's push left its row, the scheduler held across it so no settle
-/// runs before the read; then every held job run and answered.
-fn pushed(driven: &mut Driven, socket: &mut Socket, id: &str) -> Result<Vec<f64>, String> {
+/// The note's text and items as the device's push left its row, the scheduler held across it so no
+/// settle runs before the read; then every held job run and answered.
+fn pushed(
+    driven: &mut Driven,
+    socket: &mut Socket,
+    id: &str,
+) -> Result<(String, Vec<f64>), String> {
     socket.hold()?;
     driven.drive(vec![CoreInput::Network { online: true }])?;
     socket.answer(driven)?;
-    let items = hosted(socket, id)?.1;
+    let note = hosted(socket, id)?;
     socket.release(driven)?;
-    Ok(items)
+    Ok(note)
 }
 
 /// Each outcome and held verdict the frames heard since `heard` was set answered.
@@ -296,7 +318,7 @@ fn corrected(driven: &mut Driven, socket: &mut Socket) -> Result<Corrected, Stri
     )?;
     socket.write("history:drop", &serde_json::json!({ "id": id, "at": 0 }))?;
     socket.write("notes:append", &serde_json::json!({ "id": id, "n": 101 }))?;
-    corrected.pushed = pushed(driven, socket, &id)?;
+    corrected.pushed = pushed(driven, socket, &id)?.1;
     corrected.outcomes = outcomes(socket);
     corrected.landed = hosted(socket, &id)?.1;
     Ok(corrected)
@@ -310,6 +332,7 @@ fn restored(pack: &str, program: &str, dir: &Path) -> Result<(Restored, Correcte
         let rev_id = text(field(&saved, &["revId"])).ok_or("history:save named no revId")?;
         let mut restored = Restored {
             saved: ns(field(&saved, &["items"])),
+            saved_text: text(field(&saved, &["text"])).unwrap_or_default(),
             ..Restored::default()
         };
         let call = driven.next_call();
@@ -346,9 +369,13 @@ fn restored(pack: &str, program: &str, dir: &Path) -> Result<(Restored, Correcte
             ]),
         )?;
         socket.write("notes:append", &serde_json::json!({ "id": id, "n": 101 }))?;
-        restored.pushed = pushed(&mut driven, &mut socket, &id)?;
+        socket.write(
+            "notes:edit",
+            &serde_json::json!({ "id": id, "pos": 0, "remove": 0, "text": TYPED, "mode": "type" }),
+        )?;
+        (restored.pushed_text, restored.pushed) = pushed(&mut driven, &mut socket, &id)?;
         restored.outcomes = outcomes(&mut socket);
-        restored.landed = hosted(&mut socket, &id)?.1;
+        (restored.landed_text, restored.landed) = hosted(&mut socket, &id)?;
         let after = rejected(&mut driven, &mut socket, &id)?;
         restored.rejected_after = after.iter().map(|each| each.rev_id.clone()).collect();
 
@@ -388,10 +415,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             println!(
                 "gate {}",
                 serde_json::json!({
-                    "gate": "a restore keeps the concurrent append as its push leaves the row, behind a corrected drop too, archives nothing, and a refused write's revision restores",
+                    "gate": "a restore keeps the concurrent append and keystroke as its push leaves the row, behind a corrected drop too, archives nothing, and a refused write's revision restores",
                     "saved": restored.saved,
                     "pushed": restored.pushed,
                     "restored": restored.landed,
+                    "text": { "saved": restored.saved_text, "pushed": restored.pushed_text, "restored": restored.landed_text },
                     "corrected": {
                         "saved": corrected.saved,
                         "pushed": corrected.pushed,

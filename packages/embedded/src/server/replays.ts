@@ -420,6 +420,11 @@ export class Replays {
         continue;
       }
       const found = inserted ? null : await capture.base(table, rowId);
+      // docs/spec/mutations/revisions.yaml, Patch
+      if (found !== null && capture.restored(table, rowId, field)) {
+        capture.ledger.write(table, rowId, field, fieldValue(found, field) ?? null);
+        continue;
+      }
       (found !== null && equalValues(value, fieldValue(found, field)) ? kept : unheld).push(entry);
     }
     if (kept.length > 0) {
