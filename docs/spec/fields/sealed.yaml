@@ -369,7 +369,11 @@ Image:
     audience row's verified root states it keyless (Audience) it writes the checked value itself and carries no
     after-image, the deployment's replay computing it over the same plain values, and the result of
     a `ctx.open` over sealed inputs, the only kind that is a `Sealed<T>` (Opened), is refused there
-    `EMBEDDED_INVALID_ARGUMENT`, writing nothing, since no replay could compute it. A row's move seals its sealed fields again so (Audience),
+    `EMBEDDED_INVALID_ARGUMENT`, writing nothing, since no replay could compute it. A plain value a
+    run writes to a sealed field, a literal or a `ctx.open` over plain inputs alone, is refused so
+    at the commit where the audience the row names then is keyed, writing nothing, as the
+    deployment refuses it; deciding that waits as Unkeyed states while the device has not the
+    row's verified root. A row's move seals its sealed fields again so (Audience),
     and a move between a keyed and a keyless audience row is refused `EMBEDDED_INVALID_ARGUMENT`,
     writing nothing. The record carries those envelopes as its sealed
     after-images (`j`), each naming its row, field and the digests it was computed from, and the

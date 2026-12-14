@@ -1625,6 +1625,62 @@ impl Sealer {
         )
     }
 
+    /// docs/spec/fields/sealed.yaml, Audience, Image
+    pub(crate) fn plain_written(
+        &mut self,
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+        (table, field): (&str, &str),
+        row: &Value,
+    ) -> Result<(), Unsealed> {
+        let Some(declared) = self
+            .fields
+            .get(table)
+            .and_then(|fields| fields.iter().find(|held| held.name == field && !held.file))
+        else {
+            return Ok(());
+        };
+        let audience = declared.table.clone();
+        let id = row
+            .get(&declared.audience)
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let row = self.audience_row(store, entropy, (table, field), (&audience, id.as_deref()))?;
+        if self.keyless_row(store, (&audience, &row))? {
+            return Ok(());
+        }
+        Err(refused(
+            "EMBEDDED_INVALID_ARGUMENT",
+            &format!(
+                "{table}.{field} holds a plain value in a keyed audience: only a keyless audience's sealed field is plain"
+            ),
+        )
+        .into())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call; docs/spec/sync/keys.yaml, Hosted
+    fn audience_row(
+        &mut self,
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+        (table, field): (&str, &str),
+        (audience, row): (&str, Option<&str>),
+    ) -> Result<String, Unsealed> {
+        let row = match row {
+            Some(row) => match named(store, audience, row).map_err(Failure::from)? {
+                Some(named) => Some(named),
+                None => self.root_inserted(store, entropy, audience, row)?,
+            },
+            None => None,
+        };
+        row.ok_or_else(|| Unsealed {
+            failure: Box::new(unheld(&format!(
+                "{table}.{field} names an audience row of {audience} the deployment has not filed"
+            ))),
+            loading: self.online,
+        })
+    }
+
     /// docs/spec/fields/sealed.yaml, Image, Call, Unkeyed
     fn seal_in(
         &mut self,
@@ -1635,21 +1691,7 @@ impl Sealer {
         plain: &Value,
     ) -> Result<Option<Vec<u8>>, Unsealed> {
         let audience = audience.to_owned();
-        let row = match row {
-            Some(row) => match named(store, &audience, row).map_err(Failure::from)? {
-                Some(named) => Some(named),
-                None => self.root_inserted(store, entropy, &audience, row)?,
-            },
-            None => None,
-        };
-        let Some(row) = row else {
-            return Err(Unsealed {
-                failure: Box::new(unheld(&format!(
-                    "{table}.{field} names an audience row of {audience} the deployment has not filed"
-                ))),
-                loading: self.online,
-            });
-        };
+        let row = self.audience_row(store, entropy, (table, field), (&audience, row))?;
         let asking = self.online;
         let Some(keys) = self.held.keys_mut() else {
             return Err(match self.unloaded(store) {

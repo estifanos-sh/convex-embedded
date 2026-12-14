@@ -114,11 +114,9 @@ impl Session<'_, '_> {
             if !self.env.sealer.sealed_field(table, name) {
                 continue;
             }
-            if let Value::Bytes(held) =
-                Value::decode(bytes).map_err(|refusal| page_fault(&refusal))?
-                && marked(&held).is_some()
-            {
-                self.state.kept.wrote(table, id, name);
+            match Value::decode(bytes).map_err(|refusal| page_fault(&refusal))? {
+                Value::Bytes(held) if marked(&held).is_none() => {}
+                _ => self.state.kept.wrote(table, id, name),
             }
         }
         Ok(())

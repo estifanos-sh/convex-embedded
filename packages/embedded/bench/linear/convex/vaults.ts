@@ -368,6 +368,18 @@ export const ledgers = replicated.query({
       .collect(),
 });
 
+/**
+ * Row `n` of `vault`, its pay a value the handler makes: a `ctx.open` with no inputs, plain on
+ * each side, so a keyed vault refuses it (docs/spec/fields/sealed.yaml, Opened, Audience).
+ */
+export const stamp = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number() },
+  handler: async (ctx, { vault, n }) => {
+    const pay = await ctx.open([], () => ({ owner: "code", salary: n }));
+    return await ctx.db.insert("secrets", { vault, n, pay });
+  },
+});
+
 /** The control of `write`: the same pay, plain. */
 export const ledger = replicated.mutation({
   args: {

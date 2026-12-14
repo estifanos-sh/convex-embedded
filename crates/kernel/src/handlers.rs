@@ -1495,6 +1495,42 @@ impl Handlers {
         Ok(())
     }
 
+    /// docs/spec/fields/sealed.yaml, Image, Audience
+    fn written<'k>(
+        cx: &mut Context<'_>,
+        kept: &'k crate::sealer::Kept,
+    ) -> Result<Vec<Written<'k>>, crate::sealer::Unsealed> {
+        let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
+        let mut written: Vec<Written<'k>> = Vec::with_capacity(kept.written.len());
+        for (table, id, field) in &kept.written {
+            let Some(row) = cx.store.run().read(table, id).map_err(staged)? else {
+                continue;
+            };
+            let Ok(after) = Value::decode(&row.row) else {
+                continue;
+            };
+            let n = match after.get(field) {
+                Some(Value::Bytes(held)) => crate::sealer::marked(held),
+                // docs/spec/fields/sealed.yaml, Audience, Image
+                Some(_) => {
+                    cx.sealer
+                        .plain_written(cx.store, cx.sealing, (table, field), &after)?;
+                    None
+                }
+                None => None,
+            };
+            let Some(n) = n else {
+                continue;
+            };
+            let audience = cx
+                .sealer
+                .audience_at(cx.store, (table, field), &after)
+                .map_err(crate::sealer::Unsealed::from)?;
+            written.push((table, id, field, after, n, audience));
+        }
+        Ok(written)
+    }
+
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/sealed.yaml, Image; docs/spec/sync/peers.yaml, Departed
     #[inline(never)]
     fn sealed(
@@ -1506,30 +1542,10 @@ impl Handlers {
         if state.replay.is_none() {
             return Ok((Vec::new(), None));
         }
-        let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
         let mut images = Vec::new();
         let patch = Self::patched;
         let mut args = kept.args();
-        let mut written: Vec<Written<'_>> = Vec::with_capacity(kept.written.len());
-        for (table, id, field) in &kept.written {
-            let Some(row) = cx.store.run().read(table, id).map_err(staged)? else {
-                continue;
-            };
-            let Ok(after) = Value::decode(&row.row) else {
-                continue;
-            };
-            let Some(n) = after.get(field).and_then(|held| match held {
-                Value::Bytes(held) => crate::sealer::marked(held),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let audience = cx
-                .sealer
-                .audience_at(cx.store, (table, field), &after)
-                .map_err(crate::sealer::Unsealed::from)?;
-            written.push((table, id, field, after, n, audience));
-        }
+        let written = Self::written(cx, &kept)?;
         let argued = Self::argued(cx, &kept, &written, &mut args)?;
         for (table, id, field, after, n, audience) in written {
             if let Some((value, at)) = argued.get(&n) {

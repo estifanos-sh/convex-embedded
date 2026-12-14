@@ -1620,6 +1620,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     defaulted(&mut world, judged)?;
     rooted(&mut world, judged)?;
     keyless(&mut world, judged)?;
+    stamped(&mut world, judged)?;
     forged(&mut world, judged)?;
     reached(&mut world, judged)?;
     founded(&mut world, dir, judged)?;
@@ -3247,6 +3248,81 @@ fn keyless(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             rings.len(),
             wrong.as_ref().map_or_else(Clone::clone, |_| "admitted".to_owned()),
             right.as_ref().map_or_else(Clone::clone, |_| "admitted".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// A secret the deployment holds: its `n`, its id and its pay.
+type Secret = (f64, Value, serde_json::Value);
+
+/// The secrets of the vault of `run`: the vault's hosted id and each secret's `n`, id and pay.
+fn vaulted(world: &mut World, run: &str) -> Result<(Value, Vec<Secret>), String> {
+    let vault = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or_else(|| format!("the deployment holds no vault of {run}"))?;
+    let secrets = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .filter(|row| row["vault"].as_str() == vault.as_str())
+        .filter_map(|row| {
+            Some((
+                row["n"].as_f64()?,
+                Value::String(row["_id"].as_str()?.to_owned()),
+                row["pay"].clone(),
+            ))
+        })
+        .collect();
+    Ok((vault, secrets))
+}
+
+/// `stamped`: Alice writes a pay her handler makes, a `ctx.open` with no inputs, into a sealed
+/// vault and into an open one. It is plain on each side, so her device refuses the sealed vault's
+/// `EMBEDDED_INVALID_ARGUMENT`, writing nothing, as the deployment would, and writes the open
+/// vault's plain (docs/spec/fields/sealed.yaml, Opened, Audience, Image).
+fn stamped(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let (sealed, _, _) = second(world)?;
+    let (open, _) = vaulted(world, &format!("{RUN}-keyless"))?;
+    world.socket.heard = Some(Vec::new());
+    let stamp = |vault: &Value| object(&[("vault", vault.clone()), ("n", Value::Float64(9.0))]);
+    let keyed = world.call(0, CallKind::Mutation, "vaults:stamp", &stamp(&sealed));
+    let keyless = world.call(0, CallKind::Mutation, "vaults:stamp", &stamp(&open));
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let held = |world: &mut World, run: &str| {
+        vaulted(world, run).map(|(_, secrets)| {
+            secrets
+                .into_iter()
+                .find(|(n, _, _)| (*n - 9.0).abs() < 0.5)
+                .map(|(_, _, pay)| pay)
+        })
+    };
+    let in_sealed = held(world, &format!("{RUN}-second"))?;
+    let in_open = held(world, &format!("{RUN}-keyless"))?;
+    judged.check(
+        "stamped",
+        keyed
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.contains("EMBEDDED_INVALID_ARGUMENT"))
+            && keyless.is_ok()
+            && settled.is_ok()
+            && rejected.is_empty()
+            && in_sealed.is_none()
+            && in_open
+                .as_ref()
+                .is_some_and(|pay| pay["salary"].as_f64() == Some(9.0)),
+        format!(
+            "alice stamped a made pay into a sealed vault: {}; into an open one: {}; rejected {rejected:?}; the deployment's sealed vault holds {in_sealed:?}, its open one {in_open:?}",
+            keyed.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            keyless.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
     Ok(())

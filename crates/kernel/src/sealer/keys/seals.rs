@@ -23,21 +23,40 @@ impl Keys {
         audience.opened.get(&at)
     }
 
-    /// docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/keys.yaml, Generation
+    /// docs/spec/fields/sealed.yaml, Audience, Unkeyed; docs/spec/sync/keys.yaml, Generation
     pub(crate) fn keyless(
-        &self,
+        &mut self,
         audience: (&str, &str),
         resolve: Resolve<'_>,
         asking: bool,
     ) -> Result<bool, Unopened> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
-        let rooted = self.audiences.get(&name).and_then(|held| held.ring.name());
-        if !matches!(rooted, Some(Name::Row { keyed: false, .. })) {
-            return Ok(false);
-        }
+        let keyless = match self.audiences.get(&name).and_then(|held| held.ring.name()) {
+            Some(Name::Row { keyed: false, .. }) => true,
+            Some(_) => return Ok(false),
+            None => {
+                self.wanted_ring(&name)?;
+                false
+            }
+        };
         let account = self.account.as_ref().map(|account| account.root);
         self.sealable(&name, account, resolve, asking)?;
-        Ok(true)
+        Ok(keyless)
+    }
+
+    /// docs/spec/fields/sealed.yaml, Unkeyed, Suited
+    fn wanted_ring(&mut self, name: &(String, String)) -> Result<(), Unopened> {
+        let held = self
+            .audiences
+            .entry(name.clone())
+            .or_insert_with(Audience::new);
+        if let Some(suite) = held.ring.unsuited() {
+            return Err(Unopened::Unsuited(suite));
+        }
+        if self.behind.contains(name) {
+            self.wanted.insert(name.clone());
+        }
+        Ok(())
     }
 
     /// docs/spec/fields/sealed.yaml, Call
@@ -70,17 +89,7 @@ impl Keys {
     ) -> Result<(Bound, u32, Key), Unopened> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         let account = self.account.as_ref().map(|account| account.root);
-        let held = self
-            .audiences
-            .entry(name.clone())
-            .or_insert_with(Audience::new);
-        // docs/spec/fields/sealed.yaml, Suited
-        if let Some(suite) = held.ring.unsuited() {
-            return Err(Unopened::Unsuited(suite));
-        }
-        if self.behind.contains(&name) {
-            self.wanted.insert(name.clone());
-        }
+        self.wanted_ring(&name)?;
         if let Some(account) = account
             && self
                 .audiences
