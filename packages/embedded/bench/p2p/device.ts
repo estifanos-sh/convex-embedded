@@ -413,16 +413,17 @@ class Device {
       await new Promise((resolve) => setTimeout(resolve, Number(gap)));
     }
     await watched;
-    // From here on, each change of what the held page shows, so a run sees a render go back.
-    let shows = n;
+    // From here on, each change of what the held page shows, its text with it, so a run judges each
+    // render against the versions the deployment can hold (`bench/p2p.ts`, `judged`).
+    let shows = `-${LETTERS.repeat(Math.ceil(n / LETTERS.length)).slice(0, n)}`;
     this.client.onUpdate(
       makeFunctionReference<"query">("pages:blocks"),
       { id: other.page, paginationOpts: HELD },
       (answer: unknown) => {
-        const letters = (Device.first(answer)?.text ?? "").replace(/[^a-z]/g, "").length;
-        if (letters === shows) return;
-        shows = letters;
-        this.print(`shows ${letters}`);
+        const text = Device.first(answer)?.text ?? "";
+        if (text === shows) return;
+        shows = text;
+        this.print(`shows ${text.replace(/[^a-z]/g, "").length} ${text}`);
       },
     );
   }

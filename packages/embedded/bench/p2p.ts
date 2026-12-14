@@ -73,6 +73,42 @@ const RP_ORIGIN = `https://${RP_ID}`;
 /** A hang guard for each phase, deciding no outcome but that the phase never ended. */
 const PHASE_MS = 180_000;
 
+const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+
+/**
+ * A host's renders of the other device's block since `from`, judged against the versions the
+ * deployment can hold of it (docs/spec/sync/peers.yaml, Released; Principle 4): its writer appends
+ * letters in order and its pushes land in order, so each version is `-` and a prefix of them, and
+ * a render that is no such prefix is `wrong`. Offline the render is the room's value and never
+ * goes back. From the deployment's return, at line `returned`, the row's first answer switches it
+ * to the deployment's copy, which may be an earlier version than the room showed; each answer
+ * after is a later version, so a render below the one before it went `back`.
+ */
+const judged = (
+  lines: readonly Line[],
+  from: number,
+  returned: number,
+  writes: number,
+): { back: number; wrong: number } => {
+  let shown = writes;
+  let switched = false;
+  let back = 0;
+  let wrong = 0;
+  lines.forEach((line, at) => {
+    if (at < from) return;
+    const match = /^drill shows (\d+) (\S*)$/.exec(line.message);
+    if (match === null) return;
+    const letters = Number(match[1]);
+    if (match[2] !== `-${LETTERS.repeat(Math.ceil(letters / LETTERS.length)).slice(0, letters)}`)
+      wrong += 1;
+    const switching = at >= returned && !switched;
+    switched ||= at >= returned;
+    if (letters < shown && !switching) back += 1;
+    shown = letters;
+  });
+  return { back, wrong };
+};
+
 const simctl = (...args: string[]): Promise<string> => exec("xcrun", ["simctl", ...args]);
 
 /** The launch arguments that sign an app in as `user` and run `steps`. */
@@ -927,6 +963,7 @@ try {
         result.excessBytes = relayBytes - baseline;
         result.path = relayBytes - baseline > 2 * writes * 64 ? "relay" : "direct";
       }
+      const returned = { a: a.lines.all.length, b: b.lines.all.length };
       await backend.restart();
       await cut(false);
       const restored = Date.now();
@@ -944,14 +981,12 @@ try {
       await Promise.all([a.launch(["dump"]), b.launch(["dump"])]);
       await Promise.all([done(a, "dump", settled.a), done(b, "dump", settled.b)]);
       result.restoreMs = Date.now() - restored;
-      // A render that went back below the writes it showed, while both stood idle (Principle 4).
-      const back = (host: Host) =>
-        host.lines.all.slice(marks[host.name === "a" ? "a" : "b"]).filter((line) => {
-          const match = /^drill shows (\d+)$/.exec(line.message);
-          return match !== null && Number(match[1]) < writes;
-        }).length;
-      const wentBack = { a: back(a), b: back(b) };
+      const judgedA = judged(a.lines.all, marks.a, returned.a, writes);
+      const judgedB = judged(b.lines.all, marks.b, returned.b, writes);
+      const wentBack = { a: judgedA.back, b: judgedB.back };
       result.wentBack = wentBack;
+      const wrong = { a: judgedA.wrong, b: judgedB.wrong };
+      result.wrong = wrong;
       const landed = { a: dumped(a, settled.a), b: dumped(b, settled.b) };
       result.landed = landed;
       const held = [landed.a, landed.b].flatMap((pages) => [pages[mine.a], pages[mine.b]]);
@@ -960,7 +995,9 @@ try {
         ba.length === writes &&
         held.every((n) => n === writes) &&
         wentBack.a === 0 &&
-        wentBack.b === 0;
+        wentBack.b === 0 &&
+        wrong.a === 0 &&
+        wrong.b === 0;
       if (!result.pass) result.tail = tails(a, b);
     } catch (error) {
       result.pass = false;
