@@ -29,9 +29,15 @@ final class PageModel {
     let tags: [String]
     let locked: Bool
   }
-  private(set) var head: Head?
-  /// Why the read shows no page: it failed, or the page is gone. Assigned with `head`.
-  private(set) var missing: Failure?
+  /// The page's read as its views show it: loading, the page's head, or why there is no page.
+  /// Derived from `read` on each of its changes and assigned only when it differs.
+  enum Phase: Equatable {
+    case unloaded
+    case ready(Head)
+    case gone(Failure)
+  }
+  private(set) var phase: Phase = .unloaded
+  var head: Head? { if case .ready(let head) = phase { head } else { nil } }
   /// Who edits this page together while offline, held while the page shows (`show`, `hide`).
   private(set) var together: Together?
   /// The one panel over the page: its history (the inspector on a wide screen, a sheet on a
@@ -109,28 +115,27 @@ final class PageModel {
     body.refused = { [weak self] reason in self?.refuse(reason) }
     read.changed = { [weak self] in
       guard let self else { return }
-      self.heard()
+      let phase = Self.phase(of: self.read.state)
+      if phase != self.phase { self.phase = phase }
       guard let name = self.read.value??.page.title.opened else { return }
       self.title.read(name)
     }
   }
 
-  /// `head` and `missing` from the read as it stands, each assigned only when it differs.
-  private func heard() {
-    let head = read.value?.map { answer in
-      Head(
-        icon: answer.page.icon,
-        trashed: answer.page.trashedAt != nil,
-        sealed: answer.page.title.opened == nil,
-        tags: answer.meta?.tags ?? [],
-        locked: answer.meta?.locked == true)
+  private static func phase(of state: Live<PageRead?>.State) -> Phase {
+    switch state {
+    case .unloaded: .unloaded
+    case .failed(let failure): .gone(failure)
+    case .ready(nil): .gone(Failure(message: "This page is no longer available."))
+    case .ready(let answer?):
+      .ready(
+        Head(
+          icon: answer.page.icon,
+          trashed: answer.page.trashedAt != nil,
+          sealed: answer.page.title.opened == nil,
+          tags: answer.meta?.tags ?? [],
+          locked: answer.meta?.locked == true))
     }
-    if head != self.head { self.head = head }
-    let missing: Failure? =
-      if let failed = read.failed { failed }
-      else if case .ready(nil) = read.state { Failure(message: "This page is no longer available.") }
-      else { nil }
-    if missing != self.missing { self.missing = missing }
   }
 
   var tags: [String] { head?.tags ?? [] }
@@ -141,9 +146,11 @@ final class PageModel {
   var loaded: Bool { head != nil && body.loaded }
 
   /// The failure that keeps the page from showing: its row gone, or a read refused.
-  var unavailable: Failure? { missing ?? body.readFailed }
+  var unavailable: Failure? {
+    if case .gone(let failure) = phase { return failure }
+    return body.readFailed
+  }
 
-  var saving: Bool { title.saving || body.saving }
   var saveFailure: Failure? { title.failure ?? body.failure }
 
   func type(_ next: String) { title.type(next) }
@@ -195,7 +202,6 @@ final class PageModel {
 
   func reopen() {
     read.reopen()
-    heard()
     body.reopen()
     revisions?.reopen()
     comments?.reopen()
@@ -203,6 +209,7 @@ final class PageModel {
 
   func close() async {
     await settle()
+    hide()
     read.close()
     body.close()
     panel = .none

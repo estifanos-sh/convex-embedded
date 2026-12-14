@@ -3,6 +3,7 @@ import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
+import { Signal } from "../../../lib/signal";
 import { Title } from "../../../lib/title";
 import { unsealed } from "../../../lib/workspace";
 
@@ -13,14 +14,14 @@ import { unsealed } from "../../../lib/workspace";
  * page's sealed, the head run deciding between two.
  */
 export class Titles {
-  readonly #held = new Map<Id<"pages">, Title>();
+  /** The bindings opened, a new map each time one opens: a render reads its page's from it. */
+  readonly held = new Signal<ReadonlyMap<Id<"pages">, Title>>(new Map());
 
   constructor(private readonly client: ConvexEmbeddedClient) {}
 
-  /** The binding of `id`; `seed` is read only when the binding is made. */
-  get(id: Id<"pages">, space: Id<"spaces">, seed: string): Title {
-    const held = this.#held.get(id);
-    if (held !== undefined) return held;
+  /** Opens the binding of `id` unless it is held; `seed` is read only when the binding is made. */
+  open(id: Id<"pages">, space: Id<"spaces">, seed: string): void {
+    if (this.held.get().has(id)) return;
     const created = new Title(
       (edit) =>
         this.client.mutation(api.pages.editTitle, {
@@ -31,8 +32,7 @@ export class Titles {
         }),
       seed,
     );
-    this.#held.set(id, created);
-    return created;
+    this.held.write(new Map([...this.held.get(), [id, created]]));
   }
 
   /**
@@ -60,6 +60,6 @@ export class Titles {
 
   /** Every binding dropped, as a move to another identity's partition drops what it held. */
   clear(): void {
-    this.#held.clear();
+    this.held.write(new Map());
   }
 }

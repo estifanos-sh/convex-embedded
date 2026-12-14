@@ -90,9 +90,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// What the page shows above its blocks: the list's section header, so it scrolls with them and a
   /// focused block is scrolled into view below it.
-  var header: PageHeader {
-    didSet { headerView?.contentConfiguration = Self.hosting(header) }
-  }
+  let header: PageHeader
   private weak var headerView: UICollectionViewListCell?
 
   private static func hosting(_ header: PageHeader) -> UIHostingConfiguration<PageHeader, EmptyView> {

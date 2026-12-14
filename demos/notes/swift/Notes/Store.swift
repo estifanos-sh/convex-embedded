@@ -241,6 +241,7 @@ final class Live<Value: Decodable & Equatable> {
     answers += 1
     watched = .now
     subscribe()
+    changed?()
   }
 
   private func subscribe() {

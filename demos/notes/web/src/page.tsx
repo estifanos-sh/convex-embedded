@@ -157,6 +157,12 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
   // A page's editor and title write plain or sealed by its space's kind, so they wait for it: a
   // guess would write a private page in plaintext.
   const space = useQuery(api.spaces.get, answer ? { id: answer.page.space } : "skip");
+  const opened = answer && unsealed(answer.page.title) !== undefined ? answer.page : undefined;
+  // The title's binding is the owner's, opened once its page reads; render only reads it.
+  useEffect(() => {
+    if (opened !== undefined) titles.open(opened._id, opened.space, named(opened));
+  }, [opened]);
+  const title = useSyncExternalStore(titles.held.subscribe, () => titles.held.get().get(props.id));
   if (answer === null)
     return (
       <div className={canvas}>
@@ -171,23 +177,22 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
         </Empty>
       </div>
     );
-  if (answer === undefined || space === undefined)
+  if (answer === undefined || space === undefined || (opened !== undefined && title === undefined))
     return (
       <div className={canvas}>
         <TopBar crumbs={[]} />
         <Loading />
       </div>
     );
-  const { page, meta } = answer;
-  if (unsealed(page.title) === undefined) return <Locked />;
+  if (opened === undefined || title === undefined) return <Locked />;
   return (
     <Opened
-      id={page._id}
-      icon={page.icon}
-      trashed={page.trashedAt !== undefined}
-      meta={meta}
+      id={opened._id}
+      icon={opened.icon}
+      trashed={opened.trashedAt !== undefined}
+      meta={answer.meta}
       space={space}
-      title={titles.get(page._id, page.space, named(page))}
+      title={title}
     />
   );
 }

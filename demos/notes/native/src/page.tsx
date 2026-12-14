@@ -223,7 +223,11 @@ export function PageScreen({
         label="History"
         onPress={() => navigator.push({ kind: "history", space, page })}
       />
-      <More page={page} space={space} />
+      {/* Its own boundary: a page this device can't read renders no menu, and the canvas's
+          boundary says why, never the shell's. */}
+      <QueryBoundary fallback={() => null}>
+        <More page={page} space={space} />
+      </QueryBoundary>
     </>
   );
   const canvas = (

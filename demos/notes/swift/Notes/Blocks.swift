@@ -127,9 +127,6 @@ final class Body {
   private var pipeline: Pipeline = .idle
   /// A nil key names a page-wide intent rather than a block's keystroke.
   private var failures: [String?: Failure] = [:]
-  var saving: Bool {
-    if case .idle = pipeline { false } else { true }
-  }
   var failure: Failure? { failures[nil] ?? failures.keys.compactMap { $0 }.min().flatMap { failures[$0] } }
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
   /// Told when the head, or the head's row, changed: the lead field shows it, and no other block.
