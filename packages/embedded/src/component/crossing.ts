@@ -27,7 +27,6 @@ import { ensureKind } from "./chunked/kind";
 import { ROWS } from "./chunked/fold";
 import { Paged, pagedValidator } from "../server/paged";
 import {
-  type Admission,
   admissionValidator,
   answerValidator,
   type Committed,
@@ -397,6 +396,18 @@ const hosting = async (
 
 type Ran = Stepped;
 type Answer = CrossAnswer["answers"][number];
+/**
+ * {@link Admitted}, {@link Resend}, {@link Born}: the writer's admission row is read once a call,
+ * before any record steps, so a record at or below its `readyThrough` is answered from its
+ * receipt and never run again. Asked records read it first (`asked`), and the held fields' born
+ * rows are then exactly the rows the records that run insert; a call without asked records reads
+ * it with its held fields' one view (`viewed`), over heads built as if every record ran, so one
+ * that proves resent is answered and the call ends there.
+ */
+type Admitted =
+  | { readonly kind: "unread" }
+  | { readonly kind: "asked"; readonly admissions: Admissions }
+  | { readonly kind: "viewed"; readonly admissions: Admissions };
 type Owed = Stepped["owed"][number];
 type Render = Patch["rendered"][number];
 type Left = Step["left"][number];
@@ -419,11 +430,8 @@ export class Cross {
   readonly #room: Rooms;
   readonly #answers: Answer[] = [];
   readonly #result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
-  /** {@link Held} */
-  #admission: Admission | undefined;
-  #admissions: Admissions | undefined;
-  /** {@link Admitted} */
-  #through: number | undefined;
+  /** {@link Admitted}, {@link Resend} */
+  #admitted: Admitted = { kind: "unread" };
   #reclaimed: number | undefined;
   #unbounded = false;
   #cut = false;
@@ -506,6 +514,13 @@ export class Cross {
         this.#inserted,
         this.#room,
       );
+    if (this.#admitted.kind === "unread" && args.records.length > 0) {
+      const viewed =
+        this.#heads === undefined
+          ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
+          : await this.#heads.view();
+      this.#admitted = { kind: "viewed", admissions: new Admissions(this.ctx, undefined, viewed) };
+    }
     for (let at = 0; !this.#cut && at < args.records.length; at += 1) {
       const step = await this.#record(at);
       if (step === "end") break;
@@ -528,8 +543,7 @@ export class Cross {
     });
     this.#spent.add("admit", admitting);
     if (!bound) return false;
-    this.#admission = admission;
-    this.#through = admission?.readyThrough;
+    this.#admitted = { kind: "asked", admissions: new Admissions(this.ctx, admission) };
     for (const told of answers) {
       if (this.#answers.length > 0 && this.#over) {
         this.#cut = true;
@@ -540,6 +554,20 @@ export class Cross {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
     }
     return true;
+  }
+
+  /** {@link Admitted} */
+  get #admissions(): Admissions {
+    if (this.#admitted.kind === "unread")
+      throw hostedError("EMBEDDED_INVARIANT", "a record its call read no admission row for");
+    return this.#admitted.admissions;
+  }
+
+  /** {@link Admitted}: the counter the writer's row settled through, none before its first record */
+  get #through(): number | undefined {
+    return this.#admitted.kind === "unread"
+      ? undefined
+      : this.#admitted.admissions.admission?.readyThrough;
   }
 
   /** {@link Whole} */
@@ -838,16 +866,7 @@ export class Cross {
       snapshot,
       [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
     );
-    const first = pending[0];
-    const admissions = (this.#admissions ??= new Admissions(
-      ctx,
-      this.#admission,
-      this.#admission !== undefined || first === undefined
-        ? undefined
-        : this.#heads === undefined
-          ? await Admissions.view(ctx, new Writer(new Uint8Array(first.ran.push.writer)).hex)
-          : await this.#heads.view(),
-    ));
+    const admissions = this.#admissions;
     const insertions = new Insertions(ctx.db);
     const fences = new Fences(ctx);
     const answers: { pending: Unflushed; logged: Awaited<ReturnType<typeof logged>> }[] = [];
@@ -875,7 +894,6 @@ export class Cross {
     const folded = heads === undefined ? undefined : await heads.log(admissions);
     if (last) await this.#room.close();
     await admissions.close();
-    this.#admission = admissions.admission;
     this.#spent.add("log", logging);
     for (const { pending: each, logged: answered } of answers) await this.#settled(each, answered);
     if (folded !== undefined)
@@ -1002,18 +1020,15 @@ export class Cross {
     };
   }
 
-  /** {@link Resend} */
-  async #resent(at: number): Promise<number> {
+  /** {@link Resend}, {@link Born} */
+  async #resent(at: number): Promise<number | "end"> {
     await this.#flush(false);
     const resent: Sent[] = [];
     for (const { pushed } of this.args.records.slice(at)) {
       if (this.#through === undefined || pushed.counter > this.#through) break;
       resent.push(pushed);
     }
-    const admission = this.#admission;
-    if (admission === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "a resent record its call read no admission row for");
-    const admissions = (this.#admissions ??= new Admissions(this.ctx, admission));
+    const admissions = this.#admissions;
     let answered = 0;
     for (const pushed of resent) {
       const told = (await admissions.next(this.#claimed(pushed))).answer();
@@ -1034,7 +1049,7 @@ export class Cross {
         break;
       }
     }
-    return answered - 1;
+    return this.#admitted.kind === "viewed" ? this.#end() : answered - 1;
   }
 
   /** {@link Admitted}, {@link Collected}, {@link Room} */
@@ -1047,11 +1062,10 @@ export class Cross {
     await this.#flush(false);
     const { ctx } = this;
     await new Collect(ctx).start(new Pass(ctx), [...gone]);
-    const admissions = (this.#admissions ??= new Admissions(ctx, this.#admission));
+    const admissions = this.#admissions;
     const replicas = await admissions.next(this.#claimed(pushed));
     const told = replicas.answer();
     if (told !== undefined) {
-      this.#admission = admissions.admission;
       this.#answer({ ...told, rows: [] });
       return;
     }
@@ -1066,11 +1080,10 @@ export class Cross {
     const writer = new Writer(new Uint8Array(this.#writer)).hex;
     await rooms.release(writer, pushed.counter);
     await rooms.pass(writer, pushed.claims ?? pushed.failed?.claims ?? []);
+    await admissions.file();
     await admissions.close();
-    this.#admission = admissions.admission;
     this.#answer({ ...settled, rows: [] });
     if (settled.outcome === Cross.#unbound().outcome) this.#unbounded = true;
-    this.#through = Math.max(this.#through ?? settled.readyThrough, settled.readyThrough);
     if (Outcome.cuts(settled.outcome, { kind: "pushed" }))
       this.#reclaimed = Math.max(this.#reclaimed ?? settled.readyThrough, settled.readyThrough);
   }

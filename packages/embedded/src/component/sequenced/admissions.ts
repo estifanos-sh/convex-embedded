@@ -87,11 +87,13 @@ export class Admissions implements Admitted<Logged> {
     return this.#from;
   }
 
-  /** {@link Held} */
+  /** {@link Held}, {@link Behind} */
   get admission(): Admission {
-    return this.stored(
-      this.#replicas === undefined ? (this.held ?? null) : this.#replicas.admission,
-    );
+    if (this.#replicas !== undefined) return this.stored(this.#replicas.admission);
+    if (this.held !== undefined) return this.stored(this.held);
+    if (this.viewed === undefined || this.viewed === null) return null;
+    const { _id: _, _creationTime: __, ...row } = this.viewed;
+    return this.stored(row);
   }
 
   /** {@link Held} */
