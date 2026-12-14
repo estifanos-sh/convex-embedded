@@ -89,6 +89,7 @@ import type {
   Runs as RunsLaw,
 } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Departed,
   Ranked,
@@ -421,6 +422,8 @@ export class Cross {
   readonly #meter: Meter;
   readonly #writer: ArrayBuffer;
   readonly #room: Rooms;
+  /** {@link Shared} */
+  readonly #insertions: Insertions;
   readonly #answers: Answer[] = [];
   readonly #result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
   /** {@link Admitted}, {@link Resend} */
@@ -471,6 +474,7 @@ export class Cross {
     this.#snapped = new Map(Paged.decode(args.rows).map((row) => [key(row), row]));
     this.#meter = new Meter(ctx);
     this.#room = new Rooms(ctx);
+    this.#insertions = new Insertions(ctx.db);
     this.#room.defer();
   }
 
@@ -862,7 +866,7 @@ export class Cross {
       [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
     );
     const admissions = this.#admissions;
-    const insertions = new Insertions(ctx.db);
+    const insertions = this.#insertions;
     const fences = new Fences(ctx);
     const answers: { pending: Unflushed; logged: Awaited<ReturnType<typeof logged>> }[] = [];
     for (const each of pending) {
