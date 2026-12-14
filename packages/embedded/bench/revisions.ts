@@ -27,9 +27,15 @@ import type { Listed, Restore } from "../../../docs/spec/mutations/revisions.yam
  *    plus its concurrent one, the dropped item back under a fresh `_id`, and the note as the
  *    restore's run read it at head, as it stood before with those of the keystrokes that landed
  *    ahead of the restore, is kept as a `displaced` revision.
- * 4. `refused`: every refused write's revision holds the row's whole after-image; the first
+ * 4. `again`: the first restores the same savepoint, now the active revision, while the second
+ *    types beside it.
+ * 5. `refused`: every refused write's revision holds the row's whole after-image; the first
  *    restores the newest, the note is that after-image, and the deployment holds no `rejected`
  *    revision.
+ *
+ * Every device watches `history:list`, which reaches the note first, from open to close; any error
+ * it answers fails the step it is reported in, since the note exists throughout
+ * (docs/spec/mutations/revisions.yaml, Restore).
  *
  * After each step every device's note equals the deployment's, `_id`s included, and every device
  * lists the deployment's revisions (`revId`, origin, status and value) through `history:list`,
@@ -67,7 +73,7 @@ const revised = makeFunctionReference<"query">("history:whole");
 const DEVICES = 3;
 /** The first marker; device d's keystroke k of step s types `MARKS + (s * DEVICES + d) * operations + k`. */
 const MARKS = 0x4e00;
-if (2 * DEVICES * operations > 0x9fff - MARKS)
+if (3 * DEVICES * operations > 0x9fff - MARKS)
   throw new Error("the revisions check's markers cover 20,991 keystrokes");
 
 interface Item {
@@ -173,7 +179,13 @@ async function device(index: number): Promise<void> {
   let shown = "";
   replica.watch<Note | null>(get, { id }, (note) => (shown = note?.text ?? ""));
   // The device holds the note's revisions as it holds its rows: through a page that reads them.
-  replica.watch<Entry[]>(revisions, { id }, () => {});
+  const answered: string[] = [];
+  replica.watch<Entry[]>(
+    revisions,
+    { id },
+    () => {},
+    (error) => void answered.push(`history:list answered ${String(error).slice(0, 200)}`),
+  );
   let typed = false;
   // `get` and `list` return parts of the note: its writes run on the device only once a query
   // returns it whole (docs/spec/mutations/online.yaml, Unheld).
@@ -274,7 +286,7 @@ async function device(index: number): Promise<void> {
         const errors = await attempt(async () => {
           note = (await replica.mutation(restore, { id, revId })) as Note | null;
         });
-        send({ done: "restored", revId, note, errors });
+        send({ done: "restored", revId, note, errors: [...errors, ...answered.splice(0)] });
       } else if (order.go === "settle") {
         const idle = await Promise.race([
           replica.idle().then(() => true),
@@ -300,7 +312,13 @@ async function device(index: number): Promise<void> {
               )
             : projected;
         });
-        send({ done: "read", note, revisions: listed, projected, errors });
+        send({
+          done: "read",
+          note,
+          revisions: listed,
+          projected,
+          errors: [...errors, ...answered.splice(0)],
+        });
       } else if (order.go === "close") {
         await replica.destroy();
         send({ done: "closed" }, () => process.exit(0));
@@ -567,6 +585,19 @@ async function parent(): Promise<void> {
   const displaced = target.revisions.find((revision) => revision.origin === "displaced");
   if (displaced === undefined || without(displaced.text) !== before?.text)
     failures.push("restore: the note as it stood before is not kept as a displaced revision");
+
+  step("again");
+  const [again, beside] = await Promise.all([
+    ask({ go: "restore", revId: saved!.revId }, "restored", [0]),
+    ask(
+      { go: "type", step: 2, count: Math.ceil(operations / 4), fail: false, back: false },
+      "typed",
+      [1],
+    ),
+  ]);
+  errors("again", again);
+  errors("again", beside);
+  ({ target } = await agree("again"));
 
   step("refused");
   // A refused write's revision holds the row's whole after-image: every field, those its write

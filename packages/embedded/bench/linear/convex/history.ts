@@ -50,10 +50,15 @@ export const get = replicated.query({
   handler: async (ctx, { id }) => shape(await ctx.db.get(id)),
 });
 
-/** Every revision of the note, newest first, with the text and items each holds. */
+/**
+ * Every revision of the note, newest first, with the text and items each holds. It reaches the
+ * note first and throws when it is absent, as an application's access check does, so a watch
+ * that answers over a state without the note answers an error.
+ */
 export const list = replicated.query({
   args: { id: v.id("notes") },
   handler: async (ctx, { id }) => {
+    if ((await ctx.db.get(id)) === null) throw new Error(`note ${id} not found`);
     const held = [];
     for (let cursor: string | null = null, done = false; !done;) {
       const listed = await history.list(ctx, id, { numItems: 256, cursor });
