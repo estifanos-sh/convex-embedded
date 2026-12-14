@@ -28,20 +28,25 @@ pub(crate) type Taken = (Vec<Settled>, storage::Written);
 /// docs/spec/fields/log.yaml, Settled; docs/spec/mutations/revisions.yaml, Archive
 pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
     for settled in settled {
-        let (field, shown, mutation, rejection) = match settled {
+        let (field, shown, mutation, archived) = match settled {
             Settled::Refused {
                 field,
                 code,
                 shown,
                 mutation,
                 ..
-            } => (field, shown, mutation, Some(code.rejection())),
+            } => (
+                field,
+                shown,
+                mutation,
+                storage::Archived::Refused(code.rejection()),
+            ),
             Settled::Replaced {
                 field,
                 shown,
                 mutation,
                 ..
-            } => (field, shown, mutation, None),
+            } => (field, shown, mutation, storage::Archived::Replaced),
             Settled::Folded { .. } => continue,
         };
         holds.reject(storage::Rejected {
@@ -49,7 +54,7 @@ pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
             shown: shown.clone(),
             mutation_id: mutation.id.clone(),
             time: mutation.time,
-            rejection,
+            archived,
         });
     }
 }

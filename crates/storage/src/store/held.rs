@@ -68,6 +68,13 @@ pub struct Moved {
     pub keyed: Option<bool>,
 }
 
+/// docs/spec/mutations/revisions.yaml, Archive, Sequenced
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Archived {
+    Refused(Rejection),
+    Replaced,
+}
+
 /// docs/spec/fields/log.yaml, Settled; docs/spec/mutations/revisions.yaml, Archive
 #[derive(Clone, Debug)]
 pub struct Rejected {
@@ -75,7 +82,7 @@ pub struct Rejected {
     pub shown: Value,
     pub mutation_id: String,
     pub time: f64,
-    pub rejection: Option<Rejection>,
+    pub archived: Archived,
 }
 
 #[derive(Debug, Default)]
@@ -856,7 +863,9 @@ impl Txn<'_> {
         }
         let rejected = std::mem::take(&mut holds.rejected);
         #[cfg(feature = "counters")]
-        let refused = rejected.iter().any(|rejected| rejected.rejection.is_some());
+        let refused = rejected
+            .iter()
+            .any(|rejected| matches!(rejected.archived, Archived::Refused(_)));
         let places: Vec<Option<HeldPlace>> = rejected
             .iter()
             .map(|rejected| holds.places.get(&rejected.field).cloned())
@@ -875,7 +884,7 @@ impl Txn<'_> {
                 &(table, row, name),
                 super::fields::stays(rejected.shown),
                 &deferred,
-                rejected.rejection,
+                rejected.archived,
                 &mut written.kept,
             )?);
         }
@@ -1142,7 +1151,7 @@ impl Txn<'_> {
                         shown: unkeyed.shown,
                         mutation_id: unkeyed.mutation.id,
                         time: unkeyed.mutation.time,
-                        rejection: Some(rejection),
+                        archived: Archived::Refused(rejection),
                     });
                     refused.push(rejection);
                 }
@@ -1417,7 +1426,7 @@ impl Txn<'_> {
                         shown: unkeyed.shown,
                         mutation_id: unkeyed.mutation.id,
                         time: unkeyed.mutation.time,
-                        rejection: Some(refusing(&unkeyed.refusal)),
+                        archived: Archived::Refused(refusing(&unkeyed.refusal)),
                     });
                 }
             }

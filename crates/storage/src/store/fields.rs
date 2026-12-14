@@ -3570,7 +3570,13 @@ impl Txn<'_> {
         let mut value = self.fields_seen(place, kind, row)?;
         let runtime = self.store().runtime(table)?;
         self.localize_ids(&runtime.def, field, &mut value)?;
-        self.fields_refused_archive(place, stays(value), deferred, Some(rejection), flipped)
+        self.fields_refused_archive(
+            place,
+            stays(value),
+            deferred,
+            super::held::Archived::Refused(rejection),
+            flipped,
+        )
     }
 
     /// docs/spec/mutations/revisions.yaml, Denial
@@ -3582,7 +3588,7 @@ impl Txn<'_> {
         place: &FieldPlace,
         value: Option<Value>,
         deferred: &Deferred,
-        rejection: Option<crate::types::Rejection>,
+        archived: super::held::Archived,
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Option<CommitResult>, StorageError> {
         let (table, id, field) = place;
@@ -3621,7 +3627,12 @@ impl Txn<'_> {
             mutation_id: &deferred.mutation_id,
             time: deferred.time,
             left: &[],
-            refused: rejection.map(|rejection| super::revision::Refused::of(rejection, None)),
+            refused: match archived {
+                super::held::Archived::Refused(rejection) => {
+                    Some(super::revision::Refused::of(rejection, None))
+                }
+                super::held::Archived::Replaced => None,
+            },
         };
         let listed = self.rev_list_archived(
             &archive,
