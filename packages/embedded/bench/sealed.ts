@@ -22,6 +22,7 @@ import type {
   Unkeyed,
   Recorded as Traced,
   Served,
+  Stated,
 } from "../../../docs/spec/fields/sealed.yaml";
 import type { Added, Held, Unlock, Unlocked } from "../../../docs/spec/sync/keys.yaml";
 
@@ -50,6 +51,7 @@ const entriesOf = makeFunctionReference<"query">("_embedded/keyrings:entries");
 const wrapOf = makeFunctionReference<"query">("_embedded/keyrings:wrap");
 const uploadUrl = makeFunctionReference<"mutation">("vaults:uploadUrl");
 const attach = makeFunctionReference<"mutation">("vaults:attach");
+const attachPlain = makeFunctionReference<"mutation">("vaults:attachPlain");
 const files = makeFunctionReference<"query">("vaults:files");
 
 /** The sealed file's size: 16 of its 64 KiB chunks. */
@@ -153,7 +155,10 @@ class Member {
  *     it in `e.sealed(v.id("_storage"), "vault")`; the deployment's object holds none of its
  *     plaintext and spans 16 B more per 64 KiB chunk, a 22-byte header and `last`; B's device
  *     serves its URL opened under its own content type, its `_storage` row the envelope's; C is
- *     refused `EMBEDDED_UNHELD`.
+ *     refused `EMBEDDED_UNHELD`. A then names a second, plain file from a plain argument in the
+ *     same keyed vault's sealed file field (`vaults:attachPlain`): its record states it plain
+ *     ({@link Stated}), so the call is refused `EMBEDDED_INVALID_ARGUMENT` and the deployment
+ *     holds no row of it.
  * 16. `keys` ({@link Unlocked}, {@link Unlock}): A's first device shows its link and recovery
  *     codes through `_embedded/keys:state`; a fresh device of A, signed in anew, reads `locked`
  *     and joins by the link code through `_embedded/keys:unlock`, then one more resets by the
@@ -854,10 +859,32 @@ export class SealedCheck {
       failures.push(
         `file: the non-member's device answered ${withheld.error ?? JSON.stringify(withheld.row)}`,
       );
+    const plainPosted =
+      text(await bounded(a.device.mutation(uploadUrl, {}))) ?? verdict.fail("no upload URL");
+    const plainId = (
+      await a.device.upload(plainPosted, new Blob([filling], { type: "text/plain" }))
+    ).storageId;
+    let plainAnswer = "";
+    try {
+      await bounded(a.device.mutation(attachPlain, { vault, n: 1, file: plainId }));
+      plainAnswer = "written";
+    } catch (error) {
+      plainAnswer = code(error);
+    }
+    await bounded(a.device.idle());
+    holder.setAuth(await a.rotate());
+    const plainRows = ((await holder.query(files, { vault })) as Filed[]).filter(
+      (row) => row.n === 1,
+    ).length;
+    if (plainAnswer !== "EMBEDDED_INVALID_ARGUMENT" || plainRows !== 0)
+      failures.push(
+        `file: a plain file named in the keyed vault answered ${plainAnswer} and the deployment holds ${plainRows} rows of it`,
+      );
     const file = {
       wire,
       member: { bytes: served?.bytes.byteLength, type: served?.type, size: downloaded.row?.size },
       nonMember: withheld.error,
+      plain: { answered: plainAnswer, rows: plainRows },
       trail: { member: downloaded.trail, nonMember: withheld.trail },
       usage: filed,
     };
