@@ -55,7 +55,8 @@ impl Keys {
                 ),
             );
         }
-        for ((table, row), audience) in &self.audiences {
+        for (named, audience) in &self.audiences {
+            let (table, row) = named;
             if audience.root().is_none() {
                 let mut name = Object::with_capacity(2);
                 name.insert("table", text(table));
@@ -64,6 +65,10 @@ impl Keys {
                     format!("find:{table}:{row}"),
                     read(FIND, args(&[("name", Value::Object(name))])),
                 );
+                continue;
+            }
+            // docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Hosted
+            if self.rooting(named) {
                 continue;
             }
             self.read_audience(audience, true, &mut reads);

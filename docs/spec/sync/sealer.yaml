@@ -130,7 +130,9 @@ Asked:
     through the audience naming it, the sender records a value waits on, the recipients of each
     `Key` held without them, from the last member read, the wraps an act reads, each escrow a join
     asks, and each user's directory row a membership waits on; a joiner no member yet reads by its
-    invite's token (sync/keys.yaml, Invited). A read answers at most 256 entries, recipients or
+    invite's token (sync/keys.yaml, Invited). A root this device signed is read once the append
+    carrying it is answered: until then the deployment holds nothing of it to answer, and the device
+    holds the whole log (sync/keys.yaml, Hosted). A read answers at most 256 entries, recipients or
     sender records and the next starts where it ended. Each answer is verified before it moves a
     log or the store keeps it; a refused read ends the wait on it, and the next answer of what it
     read ends the refusal and delivers again what waited (sync/keys.yaml, Held).

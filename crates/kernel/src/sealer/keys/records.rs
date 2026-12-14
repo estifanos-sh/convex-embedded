@@ -101,15 +101,13 @@ impl Keys {
             })
         };
         let Some(log) = held.ring.log.as_ref() else {
-            let rooting = self
-                .rootings
-                .values()
-                .any(|rooting| rooting.name.as_ref() == Some(name));
-            return Err(if held.found == Found::Unrooted && !rooting && !owes() {
-                Unopened::Unheld("verified keyring")
-            } else {
-                wait("verified keyring")
-            });
+            return Err(
+                if held.found == Found::Unrooted && !self.rooting(name) && !owes() {
+                    Unopened::Unheld("verified keyring")
+                } else {
+                    wait("verified keyring")
+                },
+            );
         };
         // docs/spec/sync/keys.yaml, Succeeded
         if held.ring.split() {

@@ -129,11 +129,11 @@ impl Keys {
             let Some(log) = audience.ring.log.as_ref() else {
                 continue;
             };
-            let rooting = self
-                .rootings
-                .values()
-                .any(|rooting| rooting.name.as_ref() == Some(name));
-            if !audience.ring.split() || audience.next.is_some() || audience.refused || rooting {
+            if !audience.ring.split()
+                || audience.next.is_some()
+                || audience.refused
+                || self.rooting(name)
+            {
                 continue;
             }
             let apart: BTreeSet<Digest> = audience
@@ -206,10 +206,7 @@ impl Keys {
         name: &(String, String),
         keyed: bool,
     ) -> Result<(), seal::SealError> {
-        let rooting = self
-            .rootings
-            .values()
-            .any(|rooting| rooting.name.as_ref() == Some(name));
+        let rooting = self.rooting(name);
         let held = self
             .audiences
             .get(name)

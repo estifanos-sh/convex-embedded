@@ -1292,6 +1292,13 @@ impl Keys {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Rooted
+    fn rooting(&self, name: &(String, String)) -> bool {
+        self.rootings
+            .values()
+            .any(|rooting| rooting.name.as_ref() == Some(name))
+    }
+
     /// docs/spec/sync/keys.yaml, Labeled
     pub(crate) fn label(&mut self, label: &str) {
         label.clone_into(&mut self.label);

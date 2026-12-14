@@ -419,10 +419,7 @@ impl Keys {
             let Some(audience) = self.audiences.get(&name) else {
                 continue;
             };
-            let in_flight = self
-                .rootings
-                .values()
-                .any(|rooting| rooting.name.as_ref() == Some(&name));
+            let in_flight = self.rooting(&name);
             match (&audience.found, &audience.ring.log) {
                 (Found::Unrooted, _)
                     if audience.ring.entries.is_empty() && !audience.refused && !in_flight =>
