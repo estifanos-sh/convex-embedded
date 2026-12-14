@@ -120,8 +120,8 @@ object Drill {
             "approve" -> workspace.requestApproval(rest)
             "add" -> workspace.openOverlay(WorkspaceOverlay.AddDevice)
             "members" -> {
-                val current = workspace.route.value
-                if (current is Route.Space) workspace.openOverlay(WorkspaceOverlay.ShareSpace(current.id))
+                val current = workspace.route.first { it is Route.Space } as Route.Space
+                workspace.openOverlay(WorkspaceOverlay.ShareSpace(current.id))
             }
             "locked" -> workspace.go(Route.Locked, replace = true)
             "type" -> type(workspace)
