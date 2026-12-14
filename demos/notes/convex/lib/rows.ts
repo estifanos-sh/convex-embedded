@@ -90,6 +90,7 @@ export const blockRow = v.object({
   space: v.id("spaces"),
   page: v.id("pages"),
   parent: v.optional(v.id("blocks")),
+  key: v.string(),
   type: v.string(),
   content: sealedRich,
   props: sealedProps,

@@ -176,12 +176,12 @@ class Device {
   }
 
   /** The first block of `page`: its id and text, as the iOS app's `exchange` reads it. */
-  static first(this: void, answer: unknown): { id: string; text: string } | undefined {
+  static first(this: void, answer: unknown): { key: string; text: string } | undefined {
     const rows = record(answer)?.page;
     const row = record(Array.isArray(rows) ? rows[0] : undefined);
-    const id = text(row?._id);
+    const key = text(row?.key);
     const content = text(record(row?.content)?.text);
-    return id === undefined || content === undefined ? undefined : { id, text: content };
+    return key === undefined || content === undefined ? undefined : { key, text: content };
   }
 
   async step(step: string): Promise<void> {
@@ -208,6 +208,7 @@ class Device {
           page: text(page) ?? "",
           parent: null,
           after: null,
+          key: crypto.randomUUID(),
           type: "paragraph",
           props: {},
           text: body,
@@ -397,11 +398,11 @@ class Device {
       try {
         await this.mutation("blocks:type", {
           space: own.space,
-          id: block.id,
+          block: block.key,
           text: next,
           base: block.text,
         });
-        block = { id: block.id, text: next };
+        block = { key: block.key, text: next };
       } catch (error) {
         this.print(`write failed ${error instanceof Error ? error.message : String(error)}`);
       }

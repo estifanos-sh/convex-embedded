@@ -128,6 +128,8 @@ class Title(
 @Serializable
 data class BlockRow(
     @SerialName("_id") val id: BlockId,
+    /** The key the block was made under, which every write to it names it by. */
+    val key: String,
     val type: String,
     @SerialName("props") private val sealedProps: Sealed<Map<String, JsonElement>>,
     @SerialName("content") private val sealedContent: Sealed<Rich>,

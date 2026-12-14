@@ -1,7 +1,5 @@
 import { ConvexError } from "convex/values";
 
-import type { Id } from "~convex/_generated/dataModel";
-
 import { decodeUploaded, fileUrl, type Blocks } from "../../../lib/blocks";
 import { Signal } from "../../../lib/signal";
 import { upload } from "./client";
@@ -21,8 +19,10 @@ export class Upload {
   constructor(
     private readonly blocks: Blocks,
     readonly file: File,
-    readonly parent: Id<"blocks"> | null,
-    readonly after: Id<"blocks"> | null,
+    /** The key of the block it goes under, the body when null. */
+    readonly parent: string | null,
+    /** The key of the block it goes after, first when null. */
+    readonly after: string | null,
     /** The picked file's own address while it is shown, for an image. */
     readonly preview: string | undefined,
     readonly width: number,
@@ -50,17 +50,14 @@ export class Upload {
       });
       const storage = decodeUploaded(await answer.json());
       if (storage === undefined) throw new ConvexError({ code: "NOT_UPLOADED", name: file.name });
-      return await this.blocks.image(
-        { parent: this.parent, after: this.after },
-        {
-          storage,
-          token: this.token,
-          name: file.name,
-          contentType,
-          width: this.width,
-          height: this.height,
-        },
-      );
+      return await this.blocks.image({ parent: this.parent, after: this.after }, this.token, {
+        storage,
+        token: this.token,
+        name: file.name,
+        contentType,
+        width: this.width,
+        height: this.height,
+      });
     } catch {
       this.state.write({ kind: "failed" });
       return undefined;

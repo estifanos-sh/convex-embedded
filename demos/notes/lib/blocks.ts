@@ -3,12 +3,16 @@ import type { ConvexReactClient } from "convex/react";
 import { api } from "../convex/_generated/api.ts";
 import type { Id } from "../convex/_generated/dataModel.ts";
 import type { Props } from "./kinds.ts";
+import { converted, inserted, merged, parted } from "./laid.ts";
 import type { MarkValue, Rich } from "./rich.ts";
 
 type BlockId = Id<"blocks">;
 
-/** Where a new block goes: under `parent` (the body when null), after `after` (first when null). */
-export type Place = { readonly parent: BlockId | null; readonly after: BlockId | null };
+/**
+ * Where a new block goes: under the block keyed `parent` (the body when null), after the block
+ * keyed `after` (first when null).
+ */
+export type Place = { readonly parent: string | null; readonly after: string | null };
 
 /** Where the device's file route serves an attachment, by its token. */
 const filePath = "/__convex_embedded/file/";
@@ -63,21 +67,21 @@ export class Blocks {
     readonly page: Id<"pages">,
   ) {}
 
-  /** The input changed from `base`, the text it showed, to `next`. */
-  type(id: BlockId, base: string | undefined, next: string): Promise<null> {
+  /** The input of the block keyed `block` changed from `base`, the text it showed, to `next`. */
+  type(block: string, base: string | undefined, next: string): Promise<null> {
     return this.client.mutation(api.blocks.type, {
       space: this.space,
-      id,
+      block,
       text: next,
       ...(base === undefined ? {} : { base }),
     });
   }
 
   /** `key` set to `value` over the UTF-16 offsets `from` to `to` of `base`, or cleared on `null`. */
-  mark(id: BlockId, base: string, from: number, to: number, key: string, value: MarkValue) {
+  mark(block: string, base: string, from: number, to: number, key: string, value: MarkValue) {
     return this.client.mutation(api.blocks.mark, {
       space: this.space,
-      id,
+      block,
       base,
       from,
       to,
@@ -86,63 +90,82 @@ export class Blocks {
     });
   }
 
-  edit(id: BlockId, content: Rich) {
-    return this.client.mutation(api.blocks.edit, { space: this.space, id, content });
+  edit(block: string, content: Rich) {
+    return this.client.mutation(api.blocks.edit, { space: this.space, block, content });
   }
 
-  set(id: BlockId, type: string, props: Props) {
-    return this.client.mutation(api.blocks.set, { id, type, props });
+  set(block: string, type: string, props: Props) {
+    return this.client.mutation(api.blocks.set, { block, type, props });
   }
 
-  convert(id: BlockId, type: string, props: Props, strip: string) {
-    return this.client.mutation(api.blocks.convert, {
-      space: this.space,
-      id,
-      type,
-      props,
-      strip,
-    });
+  convert(block: string, type: string, props: Props, strip: string) {
+    return this.client.mutation(
+      api.blocks.convert,
+      { space: this.space, block, type, props, strip },
+      { optimisticUpdate: converted(this.page, block, type, props, strip) },
+    );
   }
 
-  insert(place: Place, type: string, props: Props, text: string): Promise<BlockId> {
-    return this.client.mutation(api.blocks.insert, {
-      space: this.space,
-      page: this.page,
-      ...place,
-      type,
-      props,
-      text,
-    });
+  /** A block of `text` at `place`, made under `key`. */
+  insert(place: Place, key: string, type: string, props: Props, text: string): Promise<BlockId> {
+    return this.client.mutation(
+      api.blocks.insert,
+      { space: this.space, page: this.page, ...place, key, type, props, text },
+      {
+        optimisticUpdate: inserted(
+          this.space,
+          this.page,
+          place.parent,
+          place.after,
+          key,
+          type,
+          props,
+          text,
+        ),
+      },
+    );
   }
 
-  /** Enter at `at` of `base`: the new block takes `next`'s kind and the text after `at`. */
+  /**
+   * Enter at `at` of `base` in the block keyed `block`: the new block, made under `key`, takes
+   * `next`'s kind and the text after `at`.
+   */
   split(
-    id: BlockId,
+    block: string,
     at: number,
+    key: string,
     next: { type: string; props: Props },
     base: string,
   ): Promise<BlockId> {
-    return this.client.mutation(api.blocks.split, { space: this.space, id, at, ...next, base });
+    return this.client.mutation(
+      api.blocks.split,
+      { space: this.space, block, at, key, ...next, base },
+      { optimisticUpdate: parted(this.page, block, at, key, next.type, next.props, base) },
+    );
   }
 
-  merge(id: BlockId, into: BlockId) {
-    return this.client.mutation(api.blocks.merge, { id, into });
+  merge(block: string, into: string) {
+    return this.client.mutation(
+      api.blocks.merge,
+      { block, into },
+      { optimisticUpdate: merged(this.page, block, into) },
+    );
   }
 
-  indent(id: BlockId) {
-    return this.client.mutation(api.blocks.indent, { id });
+  indent(block: string) {
+    return this.client.mutation(api.blocks.indent, { block });
   }
 
-  outdent(id: BlockId) {
-    return this.client.mutation(api.blocks.outdent, { id });
+  outdent(block: string) {
+    return this.client.mutation(api.blocks.outdent, { block });
   }
 
-  move(id: BlockId, parent: BlockId | null, after: BlockId | null) {
-    return this.client.mutation(api.blocks.move, { id, parent, after });
+  move(block: string, parent: string | null, after: string | null) {
+    return this.client.mutation(api.blocks.move, { block, parent, after });
   }
 
-  remove(ids: BlockId[]) {
-    return this.client.mutation(api.blocks.remove, { ids });
+  remove(blocks: string[]) {
+    return this.client.mutation(api.blocks.remove, { blocks });
   }
 
   /** An address the device answers a file's bytes at, offline included. */
@@ -154,11 +177,12 @@ export class Blocks {
    * The stored file placed as an image or file block. `blocks:image` seals a private space's file,
    * so its bytes leave the device only as ciphertext (docs/spec/fields/sealed.yaml, File, Attached).
    */
-  image(place: Place, file: Attached): Promise<BlockId> {
+  image(place: Place, key: string, file: Attached): Promise<BlockId> {
     return this.client.mutation(api.blocks.image, {
       space: this.space,
       page: this.page,
       ...place,
+      key,
       token: file.token,
       file: file.storage,
       type: file.contentType.startsWith("image/") ? "image" : "file",

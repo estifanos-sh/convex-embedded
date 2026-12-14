@@ -7,6 +7,7 @@ import android.view.Choreographer
 import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.ui.text.TextRange
 import dev.convex.android.SessionState
+import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -275,6 +276,7 @@ object Drill {
                 "page" to pageId.raw,
                 "parent" to null,
                 "after" to null,
+                "key" to UUID.randomUUID().toString(),
                 "type" to "paragraph",
                 "props" to Body.defaults("paragraph"),
                 "text" to parts[2],
@@ -330,7 +332,7 @@ object Drill {
             Log.i(TAG, "drill wrote ${at + 1}")
             client.mutation<Unit?>(
                 "blocks:type",
-                mapOf("space" to ownSpace.raw, "id" to block.id.raw, "text" to next, "base" to text),
+                mapOf("space" to ownSpace.raw, "block" to block.key, "text" to next, "base" to text),
             )
             text = next
             if (at + 1 < count) delay(gap)
@@ -372,6 +374,7 @@ object Drill {
                 "page" to entry.raw,
                 "parent" to null,
                 "after" to null,
+                "key" to UUID.randomUUID().toString(),
                 "type" to "paragraph",
                 "props" to Body.defaults("paragraph"),
                 "text" to "Only my devices can read this.",
@@ -414,13 +417,15 @@ object Drill {
             "pages:create",
             mapOf("space" to space.raw, "parent" to null, "after" to null, "title" to title),
         )
-        val blockId = client.mutation<BlockId>(
+        val key = UUID.randomUUID().toString()
+        client.mutation<BlockId>(
             "blocks:insert",
             mapOf(
                 "space" to space.raw,
                 "page" to pageId.raw,
                 "parent" to null,
                 "after" to null,
+                "key" to key,
                 "type" to "paragraph",
                 "props" to Body.defaults("paragraph"),
                 "text" to "",
@@ -429,7 +434,7 @@ object Drill {
         var shown = ""
         for (character in text) {
             val next = shown + character
-            client.mutation<Unit?>("blocks:type", mapOf("space" to space.raw, "id" to blockId.raw, "text" to next, "base" to shown))
+            client.mutation<Unit?>("blocks:type", mapOf("space" to space.raw, "block" to key, "text" to next, "base" to shown))
             shown = next
         }
         open(workspace, title)

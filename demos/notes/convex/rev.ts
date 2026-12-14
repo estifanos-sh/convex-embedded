@@ -68,6 +68,7 @@ export const newest = replicated.query({
 const savedBlock = v.object({
   block: v.id("blocks"),
   depth: v.number(),
+  key: v.string(),
   type: v.string(),
   content: savedRich,
   props: savedProps,
@@ -90,6 +91,7 @@ export const blocks = replicated.query({
       .query("savedBlocks")
       .withIndex("by_page_and_revId", (q) => q.eq("page", id).eq("revId", revId)))
       kept.set(row.block, {
+        key: row.key,
         type: row.type,
         content: row.content,
         props: row.props,

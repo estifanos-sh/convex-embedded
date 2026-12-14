@@ -56,9 +56,11 @@ struct OrderRow: Decodable, Equatable {
 /// results and the body's rows share one copy of it. A private block this device cannot open reads
 /// as `lockedText` (docs/spec/fields/sealed.yaml, Delivered).
 final class BlockRow: Decodable, Equatable, Identifiable {
-  private enum CodingKeys: String, CodingKey { case _id, type, props, content, table }
+  private enum CodingKeys: String, CodingKey { case _id, key, type, props, content, table }
 
   let _id: String
+  /// The key the block was made under, which every write to it names it by.
+  let key: String
   let type: String
   let props: [String: JSON]
   let content: Rich
@@ -69,6 +71,7 @@ final class BlockRow: Decodable, Equatable, Identifiable {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     _id = try container.decode(String.self, forKey: ._id)
+    key = try container.decode(String.self, forKey: .key)
     type = try container.decode(String.self, forKey: .type)
     table = try container.decodeIfPresent(JSON.self, forKey: .table)
     let content = try container.decode(Sealed<Rich>.self, forKey: .content)
@@ -84,7 +87,7 @@ final class BlockRow: Decodable, Equatable, Identifiable {
 
   static func == (a: BlockRow, b: BlockRow) -> Bool {
     a === b
-      || (a._id == b._id && a.type == b.type && a.props == b.props && a.content == b.content
+      || (a._id == b._id && a.key == b.key && a.type == b.type && a.props == b.props && a.content == b.content
         && a.table == b.table)
   }
 }
@@ -163,6 +166,8 @@ final class Body {
   @ObservationIgnored private var running: Intent?
   /// Keystrokes still with the client, counted by block.
   @ObservationIgnored private var keyed: [String: Int] = [:]
+  /// The keys of blocks this device made, by the id their write answered, until their rows are read.
+  @ObservationIgnored private var made: [String: String] = [:]
   @ObservationIgnored let space: String
   @ObservationIgnored let page: String
   /// Whether the page is in a private space, whose files this device does not store yet.
@@ -293,6 +298,10 @@ final class Body {
   /// Hands the keystroke `name` of `id` to the client now: its write's result is awaited after the
   /// ones handed over before it.
   private func key(_ id: String, _ name: String, _ args: [String: JSON]) {
+    guard let args = named(name, args) else {
+      failures[id] = Failure(message: "The block is no longer on the page.")
+      return
+    }
     sent?(name, (try? JSON.object(args).convexEncode().utf8.count) ?? 0)
     let since = ContinuousClock.now
     keyed[id, default: 0] += 1
@@ -343,9 +352,13 @@ final class Body {
   private func run() async {
     while !queue.isEmpty {
       let intent = queue.removeFirst()
-      running = intent
-      let send = intent.args
       let name = intent.name
+      guard let send = named(name, intent.args) else {
+        failures[intent.typed] = Failure(message: "The block is no longer on the page.")
+        intent.done?(nil)
+        continue
+      }
+      running = intent
       let args = JSON.object(send)
       sent?(name, (try? args.convexEncode().utf8.count) ?? 0)
       var made: String?
@@ -365,6 +378,7 @@ final class Body {
         failures[intent.typed] = Failure(error)
       }
       running = nil
+      if let made, case .string(let key)? = send["key"], rows[made] == nil { self.made[made] = key }
       if let block = intent.typed { settling.insert(block) }
       if applied {
         if failures[intent.typed] != nil { failures[intent.typed] = nil }
@@ -374,6 +388,37 @@ final class Body {
     }
     pipeline = .idle
     read()
+  }
+
+  /// An intent's arguments as the functions take them: each block the editor names by its id named
+  /// by its key, and a block it makes given a new key (its file's token for an attachment). Nil when
+  /// a block it names is no longer held.
+  private func named(_ name: String, _ args: [String: JSON]) -> [String: JSON]? {
+    var send = args
+    for field in ["id", "into", "parent", "after"] {
+      guard case .string(let id)? = args[field] else { continue }
+      guard let key = rows[id]?.key ?? made[id] else { return nil }
+      send[field == "id" ? "block" : field] = .string(key)
+      if field == "id" { send["id"] = nil }
+    }
+    if case .array(let ids)? = args["ids"] {
+      var keys: [JSON] = []
+      for case .string(let id) in ids {
+        guard let key = rows[id]?.key ?? made[id] else { return nil }
+        keys.append(.string(key))
+      }
+      send["ids"] = nil
+      send["blocks"] = .array(keys)
+    }
+    let making = ["blocks:insert", "blocks:split", "blocks:image", "local/attachments:image"]
+    if making.contains(name), send["key"] == nil {
+      if case .string(let token)? = args["token"] {
+        send["key"] = .string(token)
+      } else {
+        send["key"] = .string(UUID().uuidString.lowercased())
+      }
+    }
+    return send
   }
 
   /// An intent's arguments with the space its sealed arguments are sealed to, for the functions
@@ -432,6 +477,7 @@ final class Body {
     var added: [String] = []
     for row in results[start..<(results.count - end)] {
       arrived.insert(row.id)
+      made[row.id] = nil
       let was = rows.updateValue(row, forKey: row.id)
       if was != row { moved.insert(row.id) }
       if let was {

@@ -298,13 +298,15 @@ data class Revision(
 data class SavedBlock(
     val block: BlockId,
     val depth: Float64,
+    /** The key the block was made under, as its row holds it. */
+    val key: String,
     val type: String,
     val props: Sealed<Map<String, JsonElement>>,
     val content: Sealed<BlockRow.Rich>,
     val table: JsonElement? = null,
 ) {
     val row: BlockRow
-        get() = BlockRow(id = block, type = type, sealedProps = props, sealedContent = content, table = table)
+        get() = BlockRow(id = block, key = key, type = type, sealedProps = props, sealedContent = content, table = table)
 }
 
 data class TreeRow(

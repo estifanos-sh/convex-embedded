@@ -68,8 +68,9 @@ function looks(left: Look, right: BlockRow): boolean {
 
 /**
  * One block: its row as last read, and the native input that shows and edits its text. A
- * keystroke is one {@link Blocks.type}, called as it is typed ({@link Title}); a row is laid into
- * the input once no keystroke is still to resolve, the caret kept on its character.
+ * keystroke is one {@link Blocks.type} of the block's key, called as it is typed ({@link Title});
+ * a row is laid into the input once no keystroke is still to resolve, the caret kept on its
+ * character.
  */
 export class Block {
   readonly look: Signal<Look>;
@@ -93,7 +94,7 @@ export class Block {
     this.#row = row;
     this.look = new Signal<Look>({ type: row.type, props: shown.props, table: row.table });
     this.title = new Title(
-      (edit) => blocks.type(this.id, edit.base, edit.next),
+      (edit) => blocks.type(this.key, edit.base, edit.next),
       shown.content.text,
     );
   }
@@ -110,6 +111,11 @@ export class Block {
 
   get id(): Id<"blocks"> {
     return this.#row._id;
+  }
+
+  /** The key the block is made under, the same from its optimistic row to the row its run lands. */
+  get key(): string {
+    return this.#row.key;
   }
 
   get row(): BlockRow {

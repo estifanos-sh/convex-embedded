@@ -68,7 +68,7 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel } from "./history";
 import { refusal, why } from "../../lib/refused";
 import { AddNotice, AddSheet, useLock } from "./keys";
-import type { Stroke, UploadNotice } from "./lib/body";
+import type { UploadNotice } from "./lib/body";
 import { clock, router, titles } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { Line } from "./line";
@@ -308,7 +308,6 @@ const Opened = memo(function Opened(props: {
   );
   const reopened = useCallback(() => setReopen((at) => at + 1), []);
   const enter = useCallback(() => editor.current?.focus(), []);
-  const key = useCallback((stroke: Stroke) => editor.current?.hold(stroke) === true, []);
   const restore = useMutation(api.pages.restore);
   return (
     <div className="flex h-full min-h-0">
@@ -346,7 +345,7 @@ const Opened = memo(function Opened(props: {
             ) : null}
             <Refusal page={id} />
             <PageIcon id={id} icon={props.icon} />
-            <TitleField id={id} title={title} onEnter={enter} onKey={key} />
+            <TitleField id={id} title={title} onEnter={enter} />
             <Properties
               id={id}
               meta={meta}
@@ -657,8 +656,6 @@ const TitleField = memo(function TitleField(props: {
   id: Id<"pages">;
   title: Title;
   onEnter: () => void;
-  /** A key pressed in the title: whether the body took it, as it does while Enter's block lands. */
-  onKey: (stroke: Stroke) => boolean;
 }): ReactElement {
   const shell = useShell();
   const { id, title } = props;
@@ -676,16 +673,6 @@ const TitleField = memo(function TitleField(props: {
         void title.type(event.currentTarget.value.replace(/\n/g, "")).catch(shell.report)
       }
       onKeyDown={(event) => {
-        if (
-          !event.nativeEvent.isComposing &&
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.altKey &&
-          props.onKey({ key: event.key, shift: event.shiftKey })
-        ) {
-          event.preventDefault();
-          return;
-        }
         if (event.key !== "Enter") return;
         event.preventDefault();
         props.onEnter();

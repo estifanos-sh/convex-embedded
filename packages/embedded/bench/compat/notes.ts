@@ -120,6 +120,7 @@ export const scenario: Step[] = [
       page: answers[1],
       parent: null,
       after: null,
+      key: "first",
       type: "paragraph",
       props: { textAlignment: "left" },
       text: "first block",

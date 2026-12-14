@@ -56,11 +56,11 @@ export class Editor {
 
   /** `row`'s writer. */
   block(row: BlockRow): Title {
-    const id = row._id;
-    return this.#line(id, opened(row).content.text, ({ base, next }) =>
+    const { key } = row;
+    return this.#line(row._id, opened(row).content.text, ({ base, next }) =>
       this.client.mutation(api.blocks.type, {
         space: this.space,
-        id,
+        block: key,
         text: next,
         ...(base === undefined ? {} : { base }),
       }),
@@ -93,8 +93,9 @@ export class Editor {
     const type = lists.has(row.type) ? row.type : "paragraph";
     const created = await this.client.mutation(api.blocks.split, {
       space: this.space,
-      id: row._id,
+      block: row.key,
       at,
+      key: crypto.randomUUID(),
       type,
       props: defaults(type),
       base: draft,
@@ -105,7 +106,7 @@ export class Editor {
   /** Backspace at `row`'s start, after `into`: their texts join in `into`, the caret between them. */
   async merge(row: BlockRow, into: BlockRow): Promise<void> {
     const at = this.#draft(into._id).length;
-    await this.client.mutation(api.blocks.merge, { id: row._id, into: into._id });
+    await this.client.mutation(api.blocks.merge, { block: row.key, into: into.key });
     this.caret.write({ kind: "block", id: into._id, at });
   }
 
@@ -129,24 +130,25 @@ export class Editor {
   }
 
   async indent(row: BlockRow): Promise<void> {
-    await this.client.mutation(api.blocks.indent, { id: row._id });
+    await this.client.mutation(api.blocks.indent, { block: row.key });
   }
 
   async outdent(row: BlockRow): Promise<void> {
-    await this.client.mutation(api.blocks.outdent, { id: row._id });
+    await this.client.mutation(api.blocks.outdent, { block: row.key });
   }
 
   async remove(row: BlockRow): Promise<void> {
-    await this.client.mutation(api.blocks.remove, { ids: [row._id] });
+    await this.client.mutation(api.blocks.remove, { blocks: [row.key] });
   }
 
-  /** A paragraph after `after` (first when `null`), the caret in it. */
-  async insert(after: Id<"blocks"> | null): Promise<void> {
+  /** A paragraph after the block keyed `after` (first when `null`), the caret in it. */
+  async insert(after: string | null): Promise<void> {
     const created = await this.client.mutation(api.blocks.insert, {
       space: this.space,
       page: this.page,
       parent: null,
       after,
+      key: crypto.randomUUID(),
       type: "paragraph",
       props: paragraph,
       text: "",
@@ -156,10 +158,10 @@ export class Editor {
 
   async #set(row: BlockRow, type: string, props: Props, strip: string): Promise<void> {
     await (strip === ""
-      ? this.client.mutation(api.blocks.set, { id: row._id, type, props })
+      ? this.client.mutation(api.blocks.set, { block: row.key, type, props })
       : this.client.mutation(api.blocks.convert, {
           space: this.space,
-          id: row._id,
+          block: row.key,
           type,
           props,
           strip,

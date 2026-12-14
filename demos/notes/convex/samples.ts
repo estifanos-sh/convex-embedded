@@ -230,6 +230,8 @@ type Marked = { id: BlockId; content: { text: string; marks: Mark[] } };
 
 class Writer {
   readonly marked: Marked[] = [];
+  /** How many blocks this writer placed: each one's key, unique in its page. */
+  #placed = 0;
   readonly owner: { user: string; name: string };
   showcase: PageId | undefined;
 
@@ -314,6 +316,7 @@ class Writer {
         space,
         page,
         ...(parent === undefined ? {} : { parent }),
+        key: `${page}-${this.#placed++}`,
         type: draft.type,
         props:
           draft.image === true
@@ -480,6 +483,7 @@ export const placed = replicated.internalMutation({
     space: v.id("spaces"),
     page: v.id("pages"),
     parent: v.optional(v.id("blocks")),
+    key: v.string(),
     type: v.string(),
     props: sealedProps,
     content: sealedRich,

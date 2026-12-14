@@ -11,7 +11,6 @@ import { covered, type Mark, type MarkValue } from "../../../lib/rich";
 import {
   continued,
   lists,
-  matching,
   numbered,
   paragraph,
   shortcuts,
@@ -22,7 +21,7 @@ import {
   type Props,
 } from "../../../lib/kinds";
 import { chosen, dropped, Outline } from "../../../lib/outline";
-import { caretOf, edge, move, moves, replace, textOf, type Caret } from "../editor/text";
+import { edge, textOf, type Caret } from "../editor/text";
 import { Block, opened, type BlockRow, type Holder } from "./block";
 import { Signal } from "../../../lib/signal";
 import { Upload } from "./upload";
@@ -36,28 +35,11 @@ export type EditorStatus =
   | { readonly kind: "unsaved" }
   | { readonly kind: "failed"; readonly error: Failure };
 
-/**
- * The keys an intent from the keyboard holds. `asked` ends on its turn's answer, `answered` on
- * its rows reaching the editor, `held` on the caret landing; `keys` is undefined once a click took
- * the caret back.
- */
-type Hold =
-  | { readonly kind: "free" }
-  | { readonly kind: "held"; readonly keys: Stroke[] }
-  | { readonly kind: "asked"; readonly turn: number; readonly keys: Stroke[] | undefined }
-  | {
-      readonly kind: "answered";
-      readonly turn: number;
-      readonly keys: Stroke[] | undefined;
-      readonly landed: () => boolean;
-    };
-
-/** A key pressed while an intent from the keyboard is landing. */
-export type Stroke = { readonly key: string; readonly shift: boolean };
-
 /** A block where the list shows it: how deep, under which parent, and its number in a list. */
 export type Entry = {
   readonly id: BlockId;
+  /** The block's key, the same while its insert's optimistic row becomes the row it landed. */
+  readonly key: string;
   readonly parent: BlockId | null;
   readonly depth: number;
   readonly number: number;
@@ -153,7 +135,9 @@ export class Body implements Holder {
   readonly uploads = new Signal<readonly Upload[]>([]);
   /** The formatting bar asks for a link's address. */
   readonly linking = new Signal(false);
-  readonly #blocks = new Map<BlockId, Block>();
+  #blocks = new Map<BlockId, Block>();
+  /** Every block by its key, so a block keeps its input while its row's id lands. */
+  readonly #keyed = new Map<string, Block>();
   readonly #collapsed = new Set<BlockId>();
   readonly #writing = new Set<Block>();
   /** The picked images this device stored, by the address their blocks name. */
@@ -163,36 +147,13 @@ export class Body implements Holder {
   /** The pages the rows were last read from, each the same array while none of its rows moved. */
   #pages: readonly (readonly BlockRow[])[] | undefined;
   #index = new Map<BlockId, number>();
-  /** Every intent, run one after another in the order they were made. */
-  #intents: Promise<unknown> = Promise.resolve();
+  /** Every intent still to settle. */
+  readonly #intents = new Set<Promise<unknown>>();
   #running = 0;
   /** The failure shown: a block's, until that block writes again, or an intent's or a read's, until the next intent. */
   #failure: { error: Failure; block: Block | undefined } | undefined;
-  /** Where the caret goes once its block's input is in the page. */
-  #focus: { id: BlockId; caret: Caret } | undefined;
-  /**
-   * The keys pressed since an intent from the keyboard began, played once it lands: into the block
-   * a split or merge moves the caret to, and against the block's new type after a convert, so a
-   * fast typist's next keys follow the Enter instead of landing in the block they left.
-   */
-  #hold: Hold = { kind: "free" };
-  /** Keys held when a click took the caret: played where their intent lands, the caret then given back. */
-  #owed: { keys: Stroke[]; at: { id: BlockId; caret: Caret } | undefined } | undefined;
-  /** The times the caret went back to the person: an intent begun before one does not take it. */
-  #clicks = 0;
-  /** The number of the latest intent that holds keys: only it plays them. */
-  #turns = 0;
-  /**
-   * The block and caret the person last had, or a landing or a replayed key last left: put back
-   * when a move takes the input from them, and read in place of the input's own selection while
-   * keys replay, which an input moved in the page loses to the start.
-   */
-  #caret: { id: BlockId; caret: Caret } | undefined;
-  /**
-   * The caret of a block an indent or outdent is moving, which the move's render puts back once:
-   * the person's own caret move or a failed move cancels it.
-   */
-  #carried: { id: BlockId; caret: Caret } | undefined;
+  /** Where the caret goes once the input of the block keyed `key` is in the page. */
+  #focus: { key: string; caret: Caret } | undefined;
   /** Where a block selection grows from. */
   #anchor: BlockId | undefined;
 
@@ -235,7 +196,7 @@ export class Body implements Holder {
   /** Settles once every keystroke and intent made so far is written. */
   async flush(): Promise<void> {
     await Promise.allSettled([...this.#writing].map((block) => block.title.settled));
-    await this.#intents;
+    await Promise.allSettled(this.#intents);
   }
 
   async close(): Promise<void> {
@@ -266,11 +227,10 @@ export class Body implements Holder {
   }
 
   attached(block: Block): void {
-    if (this.#owed?.at?.id === block.id) this.#play();
     const focus = this.#focus;
-    if (focus?.id !== block.id || block.element?.isConnected !== true) return;
+    if (focus?.key !== block.key || block.element?.isConnected !== true) return;
     this.#focus = undefined;
-    this.#land(block, focus.caret);
+    block.focus(focus.caret);
   }
 
   writing(block: Block, writing: boolean): void {
@@ -285,103 +245,26 @@ export class Body implements Holder {
     this.#status();
   }
 
-  /** The person's caret is at `caret` of `id`, or out of the editor (`undefined`). */
-  caret(at: { id: BlockId; caret: Caret } | undefined): void {
-    this.#carried = undefined;
-    this.#caret = at;
-  }
-
-  release(): void {
-    this.#clicks++;
-    const keys = this.#keys;
-    if (keys !== undefined && keys.length > 0)
-      this.#owed = { keys: [...(this.#owed?.keys ?? []), ...keys], at: this.#focus ?? this.#caret };
-    this.#focus = undefined;
-    this.#keep(undefined);
-  }
-
-  #reach(clicks: number, id: BlockId, caret: Caret): void {
-    if (clicks === this.#clicks) this.focus(id, caret);
-    else if (this.#owed !== undefined) this.#owed.at = { id, caret };
-  }
-
-  #play(): void {
-    const owed = this.#owed;
-    if (owed === undefined || this.#hold.kind === "asked" || this.#hold.kind === "answered") return;
-    const { at } = owed;
-    const block =
-      at === undefined || this.entry(at.id) === undefined ? undefined : this.#blocks.get(at.id);
-    if (block !== undefined && block.element?.isConnected !== true) return;
-    this.#owed = undefined;
-    const person = this.#typing();
-    const back = person?.caret;
-    if (block !== undefined && at !== undefined) {
-      this.#caret = at;
-      block.focus(at.caret);
-    }
-    this.#keep(owed.keys);
-    this.#replay();
-    const rest = this.#keys;
-    if (rest !== undefined) {
-      this.#clicks++;
-      this.#keep(undefined);
-      if (rest.length > 0) this.#owed = { keys: rest, at: this.#caret };
-    }
-    if (block === undefined || person === undefined || back === undefined) return;
-    this.#caret = { id: person.id, caret: back };
-    person.focus(back);
-  }
-
-  /**
-   * The list was rendered: a block whose input a move took out of the page and put back has lost
-   * the caret, which goes back where the person had it.
-   */
-  rendered(): void {
-    const focus = this.#focus;
-    const waiting = focus === undefined ? undefined : this.#blocks.get(focus.id);
-    if (focus !== undefined && waiting?.element?.isConnected === true) {
-      this.#focus = undefined;
-      this.#land(waiting, focus.caret);
-      return;
-    }
-    const moved = this.#carried;
-    if (moved !== undefined) {
-      this.#carried = undefined;
-      this.#blocks.get(moved.id)?.focus(moved.caret);
-      return;
-    }
-    const at = this.#caret;
-    const active = document.activeElement;
-    if (at === undefined || (active !== null && active !== document.body)) return;
-    this.#blocks.get(at.id)?.focus(at.caret);
-  }
-
   /** Puts the caret at `caret` of `id` now, or once its input is in the page. */
   focus(id: BlockId, caret: Caret): void {
     const block = this.#blocks.get(id);
-    if (block?.element?.isConnected === true) {
-      this.#focus = undefined;
-      this.#land(block, caret);
-      return;
-    }
-    this.#focus = { id, caret };
+    if (block !== undefined) this.#aim(block.key, caret);
   }
 
-  /** Takes `stroke` to play once the caret lands, while an intent moving it is in flight. */
-  hold(stroke: Stroke): boolean {
-    const held = this.#keys;
-    const printable =
-      stroke.key.length === 1 ||
-      (stroke.key.length === 2 && (stroke.key.codePointAt(0) ?? 0) > 0xffff);
-    if (
-      held === undefined ||
-      (!printable && !moves.has(stroke.key) && !["Enter", "Backspace", "Tab"].includes(stroke.key))
-    ) {
-      this.#carried = undefined;
-      return false;
+  /** Puts the caret at `caret` of the block keyed `key` now, or once its input is in the page. */
+  #aim(key: string, caret: Caret): void {
+    const block = this.#keyed.get(key);
+    if (block?.element?.isConnected === true) {
+      this.#focus = undefined;
+      block.focus(caret);
+      return;
     }
-    held.push(stroke);
-    return true;
+    this.#focus = { key, caret };
+  }
+
+  /** The key a write names the block shown under `id` by; the body's place for none. */
+  #named(id: BlockId | null): string | null {
+    return id === null ? null : (this.#blocks.get(id)?.key ?? null);
   }
 
   /**
@@ -408,145 +291,10 @@ export class Body implements Holder {
     return true;
   }
 
-  /** Whether `block`'s row left the document. */
-  #gone(block: Block): boolean {
-    return this.#blocks.get(block.id) !== block;
-  }
-
-  /** The block the caret is in, or else the one the person last had it in, focused again. */
-  #typing(): Block | undefined {
-    const id = document.activeElement?.closest("[data-block]")?.getAttribute("data-block");
-    const active = id === null || id === undefined ? undefined : this.decode(id);
-    if (active !== undefined) return active;
-    const at = this.#caret;
-    const last = at === undefined ? undefined : this.#blocks.get(at.id);
-    if (at !== undefined) last?.focus(at.caret);
-    return last;
-  }
-
-  /** The keys held, as an intent in the loop of {@link Body.#replay} may have set them. */
-  get #keys(): Stroke[] | undefined {
-    return this.#hold.kind === "free" ? undefined : this.#hold.keys;
-  }
-
-  /** Holds `keys` in the current turn, or, with none in flight, until the caret lands. */
-  #keep(keys: Stroke[] | undefined): void {
-    const hold = this.#hold;
-    if (hold.kind === "asked" || hold.kind === "answered") this.#hold = { ...hold, keys };
-    else this.#hold = keys === undefined ? { kind: "free" } : { kind: "held", keys };
-  }
-
-  #land(block: Block, caret: Caret): void {
-    this.#caret = { id: block.id, caret };
-    block.focus(caret);
-    if (this.#hold.kind === "free" || this.#hold.kind === "held") this.#replay();
-  }
-
-  /**
-   * Plays the held keys into the block the caret is in. A key that starts another such intent
-   * holds again, and the keys after it wait with it.
-   */
-  #replay(): void {
-    const held = this.#keys;
-    if (held === undefined) return;
-    this.#keep(undefined);
-    for (let at = 0; at < held.length; at++) {
-      const pending = this.#keys;
-      if (pending !== undefined) {
-        pending.push(...held.slice(at));
-        return;
-      }
-      const stroke = held[at];
-      const block = this.#typing();
-      const element = block?.element;
-      if (
-        stroke === undefined ||
-        block === undefined ||
-        element === null ||
-        element === undefined
-      ) {
-        return;
-      }
-      const known = this.#caret?.id === block.id ? this.#caret.caret : undefined;
-      if (known !== undefined) block.focus(known);
-      const caret = known ?? caretOf(element) ?? { start: 0, end: 0 };
-      const slash = this.slash.get();
-      const kind =
-        slash?.id === block.id && (stroke.key === "Enter" || stroke.key === "Tab")
-          ? matching(slash.query)[slash.index]
-          : undefined;
-      if (slash?.id === block.id && (stroke.key === "ArrowUp" || stroke.key === "ArrowDown")) {
-        this.pick(stroke.key === "ArrowDown" ? 1 : -1, matching(slash.query).length);
-      } else if (kind !== undefined) {
-        if (kind.type === "image") this.unslash();
-        else this.choose(kind);
-      } else if (stroke.key === "Tab") {
-        if (stroke.shift) this.outdent(block, caret);
-        else this.indent(block, caret);
-      } else if (stroke.key === "Enter" && !stroke.shift && block.row.type !== "codeBlock") {
-        this.enter(block, caret);
-      } else if (stroke.key === "Backspace" && caret.start === caret.end && caret.start === 0) {
-        this.backspace(block);
-      } else if (moves.has(stroke.key)) {
-        if (this.arrow(block, stroke.key, caret, stroke.shift)) continue;
-        move(stroke.key, stroke.shift);
-        this.#caret = { id: block.id, caret: caretOf(element) ?? caret };
-      } else {
-        const inserted =
-          stroke.key === "Enter" ? "\n" : stroke.key === "Backspace" ? "" : stroke.key;
-        const removed =
-          stroke.key === "Backspace" && caret.start === caret.end
-            ? { start: caret.start - 1, end: caret.end }
-            : caret;
-        replace(element, removed, inserted);
-        const after = caretOf(element) ?? caret;
-        this.#caret = { id: block.id, caret: after };
-        this.typed(block, after);
-      }
-    }
-  }
-
-  /** Holds the keys pressed until `intent` lands, playing them where the caret is if it fails. */
-  #moving(intent: () => Promise<unknown>, landed: () => boolean = () => true): void {
-    const turn = ++this.#turns;
-    this.#hold = { kind: "asked", turn, keys: this.#keys ?? [] };
-    void this.#run(async () => ({ answer: await intent() })).then((done) => {
-      const hold = this.#hold;
-      if (hold.kind !== "asked" || hold.turn !== turn) return;
-      if (done === undefined || done.answer === false) this.#carried = undefined;
-      if (done === undefined || done.answer === false || landed()) this.#settled();
-      else this.#hold = { kind: "answered", turn, keys: hold.keys, landed };
-    });
-  }
-
-  /**
-   * The held keys play once no caret is still to be placed: a caret asked for a block the list
-   * does not show is dropped, as that block's input will not come, and one already in the page lands.
-   */
-  #settled(): void {
-    const keys = this.#keys;
-    this.#hold = keys === undefined ? { kind: "free" } : { kind: "held", keys };
-    this.#play();
-    const focus = this.#focus;
-    if (focus === undefined || this.entry(focus.id) === undefined) {
-      this.#focus = undefined;
-      return this.#replay();
-    }
-    const block = this.#blocks.get(focus.id);
-    if (block?.element?.isConnected !== true) return;
-    this.#focus = undefined;
-    this.#land(block, focus.caret);
-  }
-
-  /** Whether the caret an intent asked for is placed, or its block is in the list to place it in. */
-  get #placed(): boolean {
-    const focus = this.#focus ?? this.#owed?.at;
-    return focus === undefined || this.entry(focus.id) !== undefined;
-  }
-
   #unload(): void {
     this.#pages = undefined;
-    this.#blocks.clear();
+    this.#blocks = new Map();
+    this.#keyed.clear();
     this.#index = new Map();
     if (this.entries.get().length > 0) this.entries.write([]);
     if (this.selected.get().size > 0) this.selected.write(none);
@@ -596,7 +344,6 @@ export class Body implements Holder {
       }
     }
     if (placed) this.#layout();
-    if (this.#hold.kind === "answered" && this.#hold.landed()) this.#settled();
   }
 
   /** Whether two reads of a row stand in the list alike: its type and its number's start. */
@@ -611,17 +358,23 @@ export class Body implements Holder {
   #read(): void {
     const pages = this.#pages;
     if (this.#outline === undefined || pages === undefined) return;
-    const held = new Set<BlockId>();
+    const held = new Map<BlockId, Block>();
     for (const page of pages)
       for (const row of page) {
-        held.add(row._id);
-        const block = this.#blocks.get(row._id);
-        if (block === undefined) this.#blocks.set(row._id, new Block(this, row, this.blocks));
-        else block.read(row);
+        const block = this.#keyed.get(row.key);
+        if (block === undefined) {
+          const made = new Block(this, row, this.blocks);
+          this.#keyed.set(row.key, made);
+          held.set(row._id, made);
+        } else {
+          block.read(row);
+          held.set(row._id, block);
+        }
       }
-    for (const id of this.#blocks.keys()) if (!held.has(id)) this.#blocks.delete(id);
+    const keys = new Set([...held.values()].map((block) => block.key));
+    for (const key of this.#keyed.keys()) if (!keys.has(key)) this.#keyed.delete(key);
+    this.#blocks = held;
     this.#layout();
-    if (this.#hold.kind === "answered" && this.#hold.landed()) this.#settled();
     const selected = this.selected.get();
     if ([...selected].some((id) => !held.has(id)))
       this.selected.write(new Set([...selected].filter((id) => held.has(id))));
@@ -644,7 +397,7 @@ export class Body implements Holder {
         seen.add(id);
         number = numbered(number, block.row.type, block.props.start);
         const collapsed = this.#collapsed.has(id);
-        walked.push({ id, parent, depth, number, collapsed });
+        walked.push({ id, key: block.key, parent, depth, number, collapsed });
         const children = outline.children(id);
         if (collapsed) folded.push(...children);
         else walk(children, id, depth + 1);
@@ -657,7 +410,9 @@ export class Body implements Holder {
       hidden.add(id);
       folded.push(...outline.children(id));
     }
-    if (this.#focus !== undefined && hidden.has(this.#focus.id)) this.#focus = undefined;
+    const focus = this.#focus;
+    const aimed = focus === undefined ? undefined : this.#keyed.get(focus.key);
+    if (aimed !== undefined && hidden.has(aimed.id)) this.#focus = undefined;
     const current = this.entries.get();
     const same =
       current.length === walked.length &&
@@ -666,6 +421,7 @@ export class Body implements Holder {
         return (
           other !== undefined &&
           entry.id === other.id &&
+          entry.key === other.key &&
           entry.parent === other.parent &&
           entry.depth === other.depth &&
           entry.number === other.number &&
@@ -695,15 +451,16 @@ export class Body implements Holder {
   }
 
   /**
-   * Runs `intent` after every intent before it, its failure shown if it fails. A keystroke before
-   * it needs no wait: its write was called as it was typed, and the client runs a device's writes
-   * in the order they were made.
+   * Runs `intent` now, its failure shown if it fails. It calls its writes as it is made, as a
+   * keystroke does: the client runs a device's writes in the order they were called and lays each
+   * one's optimistic update at its call (docs/spec/mutations/optimistic.yaml, Plain), so the next
+   * key lands in the rows the intent left.
    */
   #run<T>(intent: () => Promise<T>): Promise<T | undefined> {
     this.#running++;
     if (this.#failure?.block === undefined) this.#failure = undefined;
     this.#status();
-    const run = this.#intents.then(async () => {
+    const run = (async () => {
       try {
         return await intent();
       } catch (error) {
@@ -713,8 +470,9 @@ export class Body implements Holder {
         this.#running--;
         this.#status();
       }
-    });
-    this.#intents = run;
+    })();
+    this.#intents.add(run);
+    void run.finally(() => this.#intents.delete(run));
     return run;
   }
 
@@ -783,16 +541,8 @@ export class Body implements Holder {
     if (kind === undefined) return false;
     this.dismiss();
     block.show(text.slice(prefix.length), { start: 0, end: 0 });
-    this.#moving(
-      () =>
-        this.blocks.convert(
-          block.id,
-          kind.type,
-          turned(block.props, kind.type, kind.props),
-          prefix,
-        ),
-      () => block.row.type === kind.type || this.#gone(block),
-    );
+    const props = turned(block.props, kind.type, kind.props);
+    void this.#run(async () => this.blocks.convert(block.key, kind.type, props, prefix));
     return true;
   }
 
@@ -823,28 +573,24 @@ export class Body implements Holder {
       const end = Math.min(block.caret?.end ?? typed.length, typed.length);
       const strip = typed.slice(0, end);
       block.show(typed.slice(end), { start: 0, end: 0 });
-      this.#moving(
-        () =>
-          this.blocks.convert(
-            block.id,
-            kind.type,
-            turned(block.props, kind.type, kind.props),
-            strip,
-          ),
-        () => block.row.type === kind.type || this.#gone(block),
-      );
+      const props = turned(block.props, kind.type, kind.props);
+      void this.#run(async () => this.blocks.convert(block.key, kind.type, props, strip));
       return;
     }
     this.unslash();
     if (kind.type !== "divider") return this.set(block.id, kind.type, kind.props);
-    void this.#run(
-      async () =>
-        await this.blocks.insert(
-          { parent: this.entry(block.id)?.parent ?? null, after: block.id },
-          "divider",
-          {},
-          "",
-        ),
+    const parent = this.entry(block.id)?.parent ?? null;
+    void this.#run(async () =>
+      this.blocks.insert(
+        {
+          parent: this.#named(parent),
+          after: block.key,
+        },
+        crypto.randomUUID(),
+        "divider",
+        {},
+        "",
+      ),
     );
   }
 
@@ -857,26 +603,27 @@ export class Body implements Holder {
       block.show(text, { start: caret.start, end: caret.start });
     }
     if (text === "" && lists.has(row.type)) {
-      if ((this.entry(block.id)?.depth ?? 0) > 0) this.outdent(block, caret);
+      if ((this.entry(block.id)?.depth ?? 0) > 0) this.outdent(block);
       else this.set(block.id, "paragraph", {});
       return;
     }
     const at = caret.start;
-    const clicks = this.#clicks;
     const next = continued(row.type, props);
-    this.#moving(
-      async () => {
-        const now = block.text;
-        const split = cut(text, now, at);
-        const content = block.content;
-        const marks = content.text === now ? rest(now, content.marks, split) : [];
-        const created = await this.blocks.split(block.id, split, next, now);
-        if (marks.length > 0)
-          await this.blocks.edit(created, { text: now.slice(split), marks: [...marks] });
-        this.#reach(clicks, created, { start: 0, end: 0 });
-      },
-      () => this.#placed,
-    );
+    const key = crypto.randomUUID();
+    void this.#run(async () => {
+      const now = block.text;
+      const split = cut(text, now, at);
+      const content = block.content;
+      const marks = content.text === now ? rest(now, content.marks, split) : [];
+      const made = this.blocks.split(block.key, split, key, next, now);
+      this.#aim(key, { start: 0, end: 0 });
+      const marked =
+        marks.length > 0
+          ? this.blocks.edit(key, { text: now.slice(split), marks: [...marks] })
+          : null;
+      await made;
+      await marked;
+    });
   }
 
   /** Backspace at a block's start: a block other than a paragraph becomes one, a paragraph joins the one before. */
@@ -888,14 +635,11 @@ export class Body implements Holder {
     const into = this.previous(block.id);
     if (into === undefined) return;
     const at = into.text.length;
-    const clicks = this.#clicks;
-    this.#moving(
-      async () => {
-        await this.blocks.merge(block.id, into.id);
-        this.#reach(clicks, into.id, { start: at, end: at });
-      },
-      () => this.#blocks.get(block.id) !== block,
-    );
+    void this.#run(async () => {
+      const merged = this.blocks.merge(block.key, into.key);
+      this.#aim(into.key, { start: at, end: at });
+      await merged;
+    });
   }
 
   /** Delete at a block's end: the next block that shows text joins it. */
@@ -903,36 +647,22 @@ export class Body implements Holder {
     const next = this.following(block.id);
     if (next === undefined) return;
     const at = block.text.length;
-    const clicks = this.#clicks;
-    this.#moving(
-      async () => {
-        await this.blocks.merge(next.id, block.id);
-        this.#reach(clicks, block.id, { start: at, end: at });
-      },
-      () => this.#blocks.get(next.id) !== next,
-    );
+    void this.#run(async () => {
+      const merged = this.blocks.merge(next.key, block.key);
+      this.#aim(block.key, { start: at, end: at });
+      await merged;
+    });
   }
 
-  indent(block: Block, caret: Caret): void {
+  indent(block: Block): void {
     const { parent } = block.row;
     if (this.#outline?.siblings(parent ?? null)[0] === block.id) return;
-    this.#caret = { id: block.id, caret };
-    this.#carried = { id: block.id, caret };
-    this.#moving(
-      () => this.blocks.indent(block.id),
-      () => block.row.parent !== parent || this.#gone(block),
-    );
+    void this.#run(async () => this.blocks.indent(block.key));
   }
 
-  outdent(block: Block, caret: Caret): void {
-    const { parent } = block.row;
-    if (parent === undefined) return;
-    this.#caret = { id: block.id, caret };
-    this.#carried = { id: block.id, caret };
-    this.#moving(
-      () => this.blocks.outdent(block.id),
-      () => block.row.parent !== parent || this.#gone(block),
-    );
+  outdent(block: Block): void {
+    if (block.row.parent === undefined) return;
+    void this.#run(async () => this.blocks.outdent(block.key));
   }
 
   /** Whether `key` covers every character from `start` to `end` of the block's row. */
@@ -946,26 +676,28 @@ export class Body implements Holder {
     if (caret.start === caret.end) return;
     const clear = value === true && this.marked(block, key, caret);
     const base = block.text;
-    void this.#run(() =>
-      this.blocks.mark(block.id, base, caret.start, caret.end, key, clear ? null : value),
+    void this.#run(async () =>
+      this.blocks.mark(block.key, base, caret.start, caret.end, key, clear ? null : value),
     );
   }
 
   set(id: BlockId, type: string, props: Props): void {
     const block = this.#blocks.get(id);
     if (block === undefined) return;
-    this.#moving(
-      () => this.blocks.set(block.id, type, turned(block.props, type, props)),
-      () => block.row.type === type || this.#gone(block),
-    );
+    const turnedProps = turned(block.props, type, props);
+    void this.#run(async () => this.blocks.set(block.key, type, turnedProps));
   }
 
   check(id: BlockId): void {
     const block = this.#blocks.get(id);
     if (block === undefined) return;
     const { props } = block;
-    void this.#run(() =>
-      this.blocks.set(block.id, block.row.type, { ...props, checked: props.checked !== true }),
+    const type = block.row.type;
+    void this.#run(async () =>
+      this.blocks.set(block.key, type, {
+        ...props,
+        checked: props.checked !== true,
+      }),
     );
   }
 
@@ -976,7 +708,7 @@ export class Body implements Holder {
 
   /**
    * A paragraph at the end of the body, where a click below the last block or Enter in the title
-   * writes: the keys pressed until it lands play into it.
+   * writes, the caret in it as its optimistic row shows.
    */
   append(): void {
     const last = this.#outline?.order.at(-1);
@@ -985,19 +717,13 @@ export class Body implements Holder {
       this.focus(tail.id, { start: 0, end: 0 });
       return;
     }
-    const clicks = this.#clicks;
-    this.#moving(
-      async () => {
-        const created = await this.blocks.insert(
-          { parent: null, after: last ?? null },
-          "paragraph",
-          paragraph,
-          "",
-        );
-        this.#reach(clicks, created, { start: 0, end: 0 });
-      },
-      () => this.#placed,
-    );
+    const key = crypto.randomUUID();
+    void this.#run(async () => {
+      const after = this.#named(last ?? null);
+      const made = this.blocks.insert({ parent: null, after }, key, "paragraph", paragraph, "");
+      this.#aim(key, { start: 0, end: 0 });
+      await made;
+    });
   }
 
   /** Whether `target` is `id` or sits beneath it. */
@@ -1018,8 +744,9 @@ export class Body implements Holder {
     const at = rest.findIndex((entry) => entry.id === target);
     if (id === target || at < 0) return;
     const { parent, after } = dropped(rest, at + (side === "after" ? 1 : 0));
-    if (this.#within(id, parent)) return;
-    void this.#run(() => this.blocks.move(id, parent, after));
+    const key = this.#named(id);
+    if (key === null || this.#within(id, parent)) return;
+    void this.#run(async () => this.blocks.move(key, this.#named(parent), this.#named(after)));
   }
 
   /** Selects `id` alone, or with `extend` every block from where the selection grew to `id`. */
@@ -1078,7 +805,7 @@ export class Body implements Holder {
     this.selected.write(none);
     if (ids.length === 0) return;
     void this.#run(async () => {
-      await this.blocks.remove(ids);
+      await this.blocks.remove(ids.flatMap((id) => this.#named(id) ?? []));
     });
   }
 
@@ -1104,29 +831,37 @@ export class Body implements Holder {
         .split(/\r?\n/)
         .map((line) => ({ type: "paragraph", props: paragraph, text: line, marks: [] }));
     const parent = after === null ? null : (this.entry(after)?.parent ?? null);
+    const start = after ?? this.#outline?.order.at(-1) ?? null;
     void this.#run(async () => {
-      let previous = after ?? this.#outline?.order.at(-1) ?? null;
+      const under = this.#named(parent);
+      let previous = this.#named(start);
       for (const row of rows) {
-        const created = await this.blocks.insert(
-          { parent, after: previous },
+        const key = crypto.randomUUID();
+        const made = this.blocks.insert(
+          { parent: under, after: previous },
+          key,
           row.type,
           row.props,
           row.text,
         );
-        if (row.marks.length > 0)
-          await this.blocks.edit(created, { text: row.text, marks: [...row.marks] });
-        previous = created;
+        const marked =
+          row.marks.length > 0
+            ? this.blocks.edit(key, { text: row.text, marks: [...row.marks] })
+            : null;
+        previous = key;
+        await made;
+        await marked;
       }
       const end = rows.at(-1)?.text.length ?? 0;
-      if (previous !== null) this.focus(previous, { start: end, end });
+      if (previous !== null) this.#aim(previous, { start: end, end });
     });
   }
 
   /** Stores each file and places it as a block after `after` (the end of the body when null). */
   async upload(files: readonly File[], after: BlockId | null): Promise<void> {
     const last = after ?? this.#outline?.order.at(-1) ?? null;
-    const parent = last === null ? null : (this.entry(last)?.parent ?? null);
-    let previous: BlockId | null = last;
+    const parent = this.#named(last === null ? null : (this.entry(last)?.parent ?? null));
+    let previous = this.#named(last);
     for (const file of files) {
       let width = 0;
       let height = 0;
@@ -1145,8 +880,7 @@ export class Body implements Holder {
       const upload = new Upload(this.blocks, file, parent, previous, preview, width, height);
       if (preview !== undefined) this.#previews.set(upload.url, preview);
       this.uploads.write([...this.uploads.get(), upload]);
-      const id = await this.store(upload);
-      if (id !== undefined) previous = this.decode(id)?.id ?? previous;
+      if ((await this.store(upload)) !== undefined) previous = upload.token;
     }
   }
 

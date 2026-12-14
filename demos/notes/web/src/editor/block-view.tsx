@@ -40,15 +40,6 @@ function onKey(
 ): void {
   const element = event.currentTarget;
   if (event.nativeEvent.isComposing) return;
-  if (
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.altKey &&
-    body.hold({ key: event.key, shift: event.shiftKey })
-  ) {
-    event.preventDefault();
-    return;
-  }
   const caret = caretOf(element) ?? { start: 0, end: 0 };
   const collapsed = caret.start === caret.end;
   const mod = event.metaKey || event.ctrlKey;
@@ -124,8 +115,8 @@ function onKey(
       return;
     case "Tab":
       event.preventDefault();
-      if (event.shiftKey) body.outdent(block, caret);
-      else body.indent(block, caret);
+      if (event.shiftKey) body.outdent(block);
+      else body.indent(block);
       return;
     case "Escape":
       event.preventDefault();

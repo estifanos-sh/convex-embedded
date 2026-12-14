@@ -78,20 +78,45 @@ async function live(ctx: MutationCtx, space: SpaceId, page: PageId): Promise<Edi
 }
 
 /**
+ * The block its creating client keyed `key`, as every write names a block: the key it made the
+ * block under, so a write called while the block's insert is still to land names it as it will
+ * stand (`schema.ts`, blocks). Each caller checks the row it finds as it would one named by id.
+ */
+async function keyed(ctx: MutationCtx, key: string): Promise<Block | null> {
+  return await ctx.db
+    .query("blocks")
+    .withIndex("by_key", (q) => q.eq("key", key))
+    .unique();
+}
+
+/**
  * The block, once its page is one the caller may edit, and the stamp a write of it carries; with
  * `space`, the space a call sealed its text to, which must be the block's.
  */
-async function editable(ctx: MutationCtx, id: BlockId, space?: SpaceId): Promise<Editable> {
-  const block = await ctx.db.get(id);
-  if (block === null || (space !== undefined && block.space !== space)) throw missing(id);
+async function editable(ctx: MutationCtx, key: string, space?: SpaceId): Promise<Editable> {
+  const block = await keyed(ctx, key);
+  if (block === null || (space !== undefined && block.space !== space)) throw missing(key);
   return { block, edited: await live(ctx, block.space, block.page) };
 }
 
 /** The block, which must be in `page`. */
-async function sibling(ctx: MutationCtx, id: BlockId, page: PageId) {
-  const block = await ctx.db.get(id);
-  if (block === null || block.page !== page) throw missing(id);
+async function sibling(ctx: MutationCtx, key: string, page: PageId) {
+  const block = await keyed(ctx, key);
+  if (block === null || block.page !== page) throw missing(key);
   return block;
+}
+
+/** The parent `key` names in `page`, the body when null. */
+async function under(ctx: MutationCtx, key: string | null, page: PageId) {
+  return key === null ? undefined : (await sibling(ctx, key, page))._id;
+}
+
+/** The block a new one goes after, first when null: one no longer there has moved. */
+async function following(ctx: MutationCtx, key: string | null): Promise<BlockId | null> {
+  if (key === null) return null;
+  const block = await keyed(ctx, key);
+  if (block === null) throw moved(key);
+  return block._id;
 }
 
 /** The `orders` row of `parent`'s children in `page`, the top level's when `parent` is absent. */
@@ -115,7 +140,8 @@ async function level(ctx: MutationCtx, page: PageId, parent: BlockId | undefined
       write: (ids) => ctx.db.patch(found._id, { blocks: ids }),
     };
   if (parent === undefined) throw missing(page);
-  const block = await sibling(ctx, parent, page);
+  const block = await ctx.db.get(parent);
+  if (block === null || block.page !== page) throw missing(parent);
   return {
     ids: [],
     above: block.parent,
@@ -289,12 +315,12 @@ export const search = replicated.query({
  * (`docs/spec/fields/conflicts.yaml, Marks`).
  */
 export const edit = replicated.mutation({
-  args: { space: v.id("spaces"), id: v.id("blocks"), content: sealedRich },
+  args: { space: v.id("spaces"), block: v.string(), content: sealedRich },
   returns: v.null(),
-  handler: async (ctx, { space, id, content }) => {
-    const { block, edited } = await editable(ctx, id, space);
+  handler: async (ctx, { space, block: named, content }) => {
+    const { block, edited } = await editable(ctx, named, space);
     const next = await ctx.open([content], ([written]) => written);
-    await ctx.db.patch(id, { content: next, ...copied(block, plainRich(next)), ...edited });
+    await ctx.db.patch(block._id, { content: next, ...copied(block, plainRich(next)), ...edited });
     return null;
   },
 });
@@ -308,17 +334,17 @@ export const edit = replicated.mutation({
 export const type = replicated.mutation({
   args: {
     space: v.id("spaces"),
-    id: v.id("blocks"),
+    block: v.string(),
     text: sealedText,
     base: v.optional(sealedText),
   },
   returns: v.null(),
-  handler: async (ctx, { space, id, text, base }) => {
-    const { block, edited } = await editable(ctx, id, space);
+  handler: async (ctx, { space, block: named, text, base }) => {
+    const { block, edited } = await editable(ctx, named, space);
     const content = await ctx.open([block.content, base, text], ([current, shown, next]) =>
       typed(current, shown, next),
     );
-    await ctx.db.patch(id, { content, ...copied(block, plainRich(content)), ...edited });
+    await ctx.db.patch(block._id, { content, ...copied(block, plainRich(content)), ...edited });
     return null;
   },
 });
@@ -330,7 +356,7 @@ export const type = replicated.mutation({
 export const mark = replicated.mutation({
   args: {
     space: v.id("spaces"),
-    id: v.id("blocks"),
+    block: v.string(),
     from: v.number(),
     to: v.number(),
     key: v.string(),
@@ -338,8 +364,8 @@ export const mark = replicated.mutation({
     base: v.optional(sealedText),
   },
   returns: v.null(),
-  handler: async (ctx, { space, id, from, to, key, value, base }) => {
-    const { block, edited } = await editable(ctx, id, space);
+  handler: async (ctx, { space, block: named, from, to, key, value, base }) => {
+    const { block, edited } = await editable(ctx, named, space);
     const apply = (current: Rich, shown: string | undefined, held: Value): Rich => {
       const { text, marks } = current;
       const [start, end] = [from, to].map((at) => scalarAt(text, mapped(text, shown, at)));
@@ -348,18 +374,18 @@ export const mark = replicated.mutation({
     const content = await ctx.open([block.content, base, value], ([current, shown, held]) =>
       apply(current, shown, held),
     );
-    await ctx.db.patch(id, { content, ...copied(block, plainRich(content)), ...edited });
+    await ctx.db.patch(block._id, { content, ...copied(block, plainRich(content)), ...edited });
     return null;
   },
 });
 
 /** A block's type and props: a heading's level, a to-do's `checked`, a code block's language. */
 export const set = replicated.mutation({
-  args: { id: v.id("blocks"), ...kindValidator },
+  args: { block: v.string(), ...kindValidator },
   returns: v.null(),
-  handler: async (ctx, { id, type, props }) => {
-    const { edited } = await editable(ctx, id);
-    await ctx.db.patch(id, { type, props, ...edited });
+  handler: async (ctx, { block: named, type, props }) => {
+    const { block, edited } = await editable(ctx, named);
+    await ctx.db.patch(block._id, { type, props, ...edited });
     return null;
   },
 });
@@ -369,15 +395,15 @@ export const set = replicated.mutation({
  * prefix typed to ask for it (`# `, `- `, `[] `, `/heading`), leaves the start of its text.
  */
 export const convert = replicated.mutation({
-  args: { space: v.id("spaces"), id: v.id("blocks"), ...kindValidator, strip: sealedText },
+  args: { space: v.id("spaces"), block: v.string(), ...kindValidator, strip: sealedText },
   returns: v.null(),
-  handler: async (ctx, { space, id, type, props, strip }) => {
-    const { block, edited } = await editable(ctx, id, space);
+  handler: async (ctx, { space, block: named, type, props, strip }) => {
+    const { block, edited } = await editable(ctx, named, space);
     const content = await ctx.open(
       [block.content, strip],
       ([current, prefix]) => stripped(current, prefix) ?? current,
     );
-    await ctx.db.patch(id, {
+    await ctx.db.patch(block._id, {
       type,
       props,
       content,
@@ -397,20 +423,24 @@ export const insert = replicated.mutation({
   args: {
     space: v.id("spaces"),
     page: v.id("pages"),
-    parent: v.union(v.id("blocks"), v.null()),
-    after: v.union(v.id("blocks"), v.null()),
+    parent: v.union(v.string(), v.null()),
+    after: v.union(v.string(), v.null()),
+    key: v.string(),
     ...kindValidator,
     text: sealedText,
   },
   returns: v.id("blocks"),
-  handler: async (ctx, { space, page, parent, after, type, props, text }) => {
+  handler: async (ctx, { space, page, parent: above, after: before, key, type, props, text }) => {
     const edited = await live(ctx, space, page);
-    const order = await level(ctx, page, parent ?? undefined);
+    const parent = await under(ctx, above, page);
+    const after = await following(ctx, before);
+    const order = await level(ctx, page, parent);
     const content = await ctx.open([text], ([typed]) => ({ text: typed, marks: [] }));
     const id = await ctx.db.insert("blocks", {
       space,
       page,
-      ...(parent === null ? {} : { parent }),
+      ...(parent === undefined ? {} : { parent }),
+      key,
       type,
       props,
       content,
@@ -434,22 +464,29 @@ export const image = replicated.mutation({
   args: {
     space: v.id("spaces"),
     page: v.id("pages"),
-    parent: v.union(v.id("blocks"), v.null()),
-    after: v.union(v.id("blocks"), v.null()),
+    parent: v.union(v.string(), v.null()),
+    after: v.union(v.string(), v.null()),
+    key: v.string(),
     token: v.string(),
     file: sealedFile,
     type: v.union(v.literal("image"), v.literal("file")),
     props: sealedProps,
   },
   returns: v.id("blocks"),
-  handler: async (ctx, { space, page, parent, after, token, file, type, props }) => {
+  handler: async (
+    ctx,
+    { space, page, parent: above, after: before, key, token, file, type, props },
+  ) => {
     const edited = await live(ctx, space, page);
-    const order = await level(ctx, page, parent ?? undefined);
+    const parent = await under(ctx, above, page);
+    const after = await following(ctx, before);
+    const order = await level(ctx, page, parent);
     await attach(ctx, { space, page, token, file });
     const id = await ctx.db.insert("blocks", {
       space,
       page,
-      ...(parent === null ? {} : { parent }),
+      ...(parent === undefined ? {} : { parent }),
+      key,
       type,
       props,
       content: await ctx.open([props], () => ({ text: "", marks: [] })),
@@ -471,14 +508,16 @@ export const image = replicated.mutation({
 export const split = replicated.mutation({
   args: {
     space: v.id("spaces"),
-    id: v.id("blocks"),
+    block: v.string(),
     at: v.number(),
+    key: v.string(),
     ...kindValidator,
     base: v.optional(sealedText),
   },
   returns: v.id("blocks"),
-  handler: async (ctx, { space, id, at, type, props, base }) => {
-    const { block, edited } = await editable(ctx, id, space);
+  handler: async (ctx, { space, block: named, at, key, type, props, base }) => {
+    const { block, edited } = await editable(ctx, named, space);
+    const id = block._id;
     seen(block);
     const order = await home(ctx, block);
     const head = await ctx.open(
@@ -494,6 +533,7 @@ export const split = replicated.mutation({
       space,
       page: block.page,
       ...(block.parent === undefined ? {} : { parent: block.parent }),
+      key,
       type,
       props,
       content: tail,
@@ -511,13 +551,14 @@ export const split = replicated.mutation({
  * `into`'s (in its place when it was one of them), and it leaves its order and the page.
  */
 export const merge = replicated.mutation({
-  args: { id: v.id("blocks"), into: v.id("blocks") },
+  args: { block: v.string(), into: v.string() },
   returns: v.null(),
-  handler: async (ctx, { id, into }) => {
-    const { block, edited } = await editable(ctx, id);
+  handler: async (ctx, { block: named, into: kept }) => {
+    const { block, edited } = await editable(ctx, named);
     seen(block);
-    const target = await sibling(ctx, into, block.page);
-    if (into === id) throw moved(id);
+    const target = await sibling(ctx, kept, block.page);
+    const into = target._id;
+    if (into === block._id) throw moved(block._id);
     const content = await ctx.open([target.content, block.content], ([kept, taken]) =>
       joined(kept, taken),
     );
@@ -530,26 +571,26 @@ export const merge = replicated.mutation({
 /** Drag: the block, with its children, under `parent` (the body when null) after `after` (first when null). */
 export const move = replicated.mutation({
   args: {
-    id: v.id("blocks"),
-    parent: v.union(v.id("blocks"), v.null()),
-    after: v.union(v.id("blocks"), v.null()),
+    block: v.string(),
+    parent: v.union(v.string(), v.null()),
+    after: v.union(v.string(), v.null()),
   },
   returns: v.null(),
-  handler: async (ctx, { id, parent, after }) => {
-    const { block } = await editable(ctx, id);
-    await relocate(ctx, block, parent ?? undefined, after);
+  handler: async (ctx, { block: named, parent, after }) => {
+    const { block } = await editable(ctx, named);
+    await relocate(ctx, block, await under(ctx, parent, block.page), await following(ctx, after));
     return null;
   },
 });
 
 /** Tab: the block becomes the last child of the block before it; the first of its order stays (`false`). */
 export const indent = replicated.mutation({
-  args: { id: v.id("blocks") },
+  args: { block: v.string() },
   returns: v.boolean(),
-  handler: async (ctx, { id }) => {
-    const { block } = await editable(ctx, id);
+  handler: async (ctx, { block: named }) => {
+    const { block } = await editable(ctx, named);
     const order = await home(ctx, block);
-    const before = order.ids[order.ids.indexOf(id) - 1];
+    const before = order.ids[order.ids.indexOf(block._id) - 1];
     if (before === undefined) return false;
     const under = await level(ctx, block.page, before);
     await relocate(ctx, block, before, under.ids.at(-1) ?? null);
@@ -559,10 +600,10 @@ export const indent = replicated.mutation({
 
 /** Shift-Tab: the block follows its parent in its parent's order; a top-level block stays (`false`). */
 export const outdent = replicated.mutation({
-  args: { id: v.id("blocks") },
+  args: { block: v.string() },
   returns: v.boolean(),
-  handler: async (ctx, { id }) => {
-    const { block } = await editable(ctx, id);
+  handler: async (ctx, { block: named }) => {
+    const { block } = await editable(ctx, named);
     if (block.parent === undefined) return false;
     const order = await home(ctx, block);
     await relocate(ctx, block, order.above, block.parent);
@@ -572,15 +613,14 @@ export const outdent = replicated.mutation({
 
 /** Deletes the blocks and everything beneath them, each leaving its order. */
 export const remove = replicated.mutation({
-  args: { ids: v.array(v.id("blocks")) },
+  args: { blocks: v.array(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { ids }) => {
-    for (const id of ids) {
-      const block = await ctx.db.get(id);
-      if (block === null) continue;
-      await editable(ctx, id);
+  handler: async (ctx, { blocks }) => {
+    for (const named of blocks) {
+      if ((await keyed(ctx, named)) === null) continue;
+      const { block } = await editable(ctx, named);
       const order = await home(ctx, block);
-      await order.write(order.ids.filter((child) => child !== id));
+      await order.write(order.ids.filter((child) => child !== block._id));
       await drop(ctx, block);
     }
     return null;

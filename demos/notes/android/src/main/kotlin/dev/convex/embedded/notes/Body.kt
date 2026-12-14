@@ -333,6 +333,8 @@ class Body(
 
     private var taken: List<BlockRow> = emptyList()
     private val rows = HashMap<BlockId, BlockRow>()
+    /** The keys of blocks this device made, by the id their write answered, until their rows are read. */
+    private val made = HashMap<String, String>()
     private var top: List<OrderRow>? = null
     private var order: List<BlockId> = emptyList()
 
@@ -404,6 +406,7 @@ class Body(
         for (at in start until results.size - end) {
             val row = results[at]
             val was = rows.put(row.id, row)
+            made.remove(row.id.raw)
             if (row.id in holes || (row.id in seen && (was == null || was.type != row.type || was.props["start"] != row.props["start"]))) {
                 reshaped = true
             }
@@ -769,9 +772,13 @@ class Body(
     }
 
     fun paste(after: BlockId?, plain: String?) {
+        // Each pasted row is a new block, made under the fresh key its insert sends: a copied row's
+        // own key names the block it was copied from.
         val rows = copied.takeIf { it.isNotEmpty() && it.joinToString("\n") { row -> row.content.text } == plain }
+            ?.map { it.copy(key = UUID.randomUUID().toString()) }
             ?: plain?.split("\n")?.map { line -> BlockRow(
                     BlockId(""),
+                    UUID.randomUUID().toString(),
                     "paragraph",
                     sealedProps = Sealed.Open(emptyMap()),
                     sealedContent = Sealed.Open(BlockRow.Rich(line, emptyList())),
@@ -784,7 +791,8 @@ class Body(
                 val marked = marks(row.content)
                 val created = intent<BlockId>(
                     "blocks:insert",
-                    inserted(parent, previous, row.type, row.props.mapValues { it.value.plain() }, row.content.text),
+                    inserted(parent, previous, row.type, row.props.mapValues { it.value.plain() }, row.content.text) +
+                        ("key" to row.key),
                 ) ?: return@launch
                 if (marked.isNotEmpty()) edit(created, row.content.text, marked)
                 previous = created
@@ -827,7 +835,7 @@ class Body(
             previews[FILES + Uri.encode(token)] = preview
             scope.launch {
                 try {
-                    client.action<String>(
+                    call<String>(
                         "local/attachments:image",
                         mapOf(
                             "bytes" to bytes,
@@ -893,9 +901,41 @@ class Body(
     }
 
     private suspend inline fun <reified T> call(name: String, args: Map<String, Any?>): T {
-        scope.launch(Dispatchers.Default) { Perf.bytes(name, args) }
-        return if (name.startsWith("local/")) client.action<T>(name, args) else client.mutation<T>(name, args)
+        val sent = named(name, args)
+        scope.launch(Dispatchers.Default) { Perf.bytes(name, sent) }
+        val answer = if (name.startsWith("local/")) client.action<T>(name, sent) else client.mutation<T>(name, sent)
+        val key = sent["key"]
+        val id = when (answer) {
+            is BlockId -> answer.raw
+            is String -> answer
+            else -> null
+        }
+        if (name in MAKING && key is String && id != null && BlockId(id) !in rows) made[id] = key
+        return answer
     }
+
+    /**
+     * A write's arguments as the functions take them: each block the editor names by its id named
+     * by its key, and a block it makes given a new key (its file's token for an attachment).
+     */
+    private fun named(name: String, args: Map<String, Any?>): Map<String, Any?> {
+        val sent = args.toMutableMap()
+        for (field in listOf("id", "into", "parent", "after")) {
+            val id = args[field] as? String ?: continue
+            if (field == "id") sent.remove("id")
+            sent[if (field == "id") "block" else field] = keyOf(id)
+        }
+        val ids = args["ids"]
+        if (ids is List<*>) {
+            sent.remove("ids")
+            sent["blocks"] = ids.filterIsInstance<String>().map(::keyOf)
+        }
+        if (name in MAKING && "key" !in sent) sent["key"] = args["token"] as? String ?: UUID.randomUUID().toString()
+        return sent
+    }
+
+    private fun keyOf(id: String): String =
+        rows[BlockId(id)]?.key ?: made[id] ?: throw IllegalStateException("The block is no longer on the page.")
 
     companion object {
         val PARAGRAPH: Map<String, Any?> = mapOf(
@@ -919,6 +959,8 @@ class Body(
             "> " to ("quote" to emptyMap()),
             "```" to ("codeBlock" to emptyMap()),
         )
+
+        private val MAKING = setOf("blocks:insert", "blocks:split", "local/attachments:image")
 
         val LISTS = setOf("bulletListItem", "numberedListItem", "checkListItem", "toggleListItem")
         private val SHARED = setOf("backgroundColor", "textColor")

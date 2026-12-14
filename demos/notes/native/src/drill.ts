@@ -231,6 +231,7 @@ export class Drill {
         page,
         parent: null,
         after: null,
+        key: crypto.randomUUID(),
         type: "paragraph",
         props: {},
         text,
@@ -282,24 +283,26 @@ export class Drill {
         after: null,
         title: id,
       });
-      const block = await this.client.mutation(api.blocks.insert, {
+      const key = crypto.randomUUID();
+      await this.client.mutation(api.blocks.insert, {
         space,
         page,
         parent: null,
         after: null,
+        key,
         type: "paragraph",
         props: {},
         text: "",
       });
       let shown = "";
-      for (const key of Array.from(text)) {
+      for (const letter of Array.from(text)) {
         await this.client.mutation(api.blocks.type, {
           space,
-          id: block,
-          text: shown + key,
+          block: key,
+          text: shown + letter,
           base: shown,
         });
-        shown += key;
+        shown += letter;
       }
       return;
     }
@@ -379,7 +382,7 @@ export class Drill {
       device.log(`drill wrote ${at + 1}`);
       await this.client.mutation(api.blocks.type, {
         space: block.space,
-        id: block._id,
+        block: block.key,
         text: next,
         base: text,
       });
@@ -419,6 +422,7 @@ export class Drill {
       page,
       parent: null,
       after: null,
+      key: token,
       token,
       file: storage,
       type: "image",

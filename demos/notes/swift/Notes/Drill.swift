@@ -188,7 +188,8 @@ final class Drill {
         _ = try await client.mutation(
           "blocks:insert",
           with: [
-            "space": journal.id, "page": entry, "parent": nil, "after": nil, "type": "paragraph",
+            "space": journal.id, "page": entry, "parent": nil, "after": nil,
+            "key": UUID().uuidString.lowercased(), "type": "paragraph",
             "props": JSON.object(Typeset.base), "text": "Only my devices can read this.",
           ]) as String
       }
@@ -232,16 +233,17 @@ final class Drill {
     do {
       let page: PageID = try await client.mutation(
         "pages:create", with: ["space": space.id, "parent": nil, "after": nil, "title": parts[0]])
-      let block: String = try await client.mutation(
+      let block = UUID().uuidString.lowercased()
+      let _: String = try await client.mutation(
         "blocks:insert",
         with: [
-          "space": space.id, "page": page, "parent": nil, "after": nil, "type": "paragraph",
+          "space": space.id, "page": page, "parent": nil, "after": nil, "key": block, "type": "paragraph",
           "props": JSON.object([:]), "text": "",
         ])
       var shown = ""
       for character in parts[1] {
         let next = shown + String(character)
-        try await client.mutation("blocks:type", with: ["space": space.id, "id": block, "text": next, "base": shown])
+        try await client.mutation("blocks:type", with: ["space": space.id, "block": block, "text": next, "base": shown])
         shown = next
       }
     } catch {
@@ -316,11 +318,12 @@ final class Drill {
     let client = workspace.client
     let all: [String: ConvexEncodable?] = ["numItems": 8.0, "cursor": nil]
     guard case .array(let rows)? = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"],
-      case .string(let block)? = rows.first?["_id"], case .object(var props)? = rows.first?["props"]
+      case .string(let block)? = rows.first?["_id"], case .string(let key)? = rows.first?["key"],
+      case .object(var props)? = rows.first?["props"]
     else { return log.notice("drill refile refused: the page holds no block") }
     props["textColor"] = .string("red")
     do {
-      try await client.mutation("blocks:set", with: ["id": block, "type": "paragraph", "props": JSON.object(props)])
+      try await client.mutation("blocks:set", with: ["block": key, "type": "paragraph", "props": JSON.object(props)])
     } catch {
       return log.error("drill refile write failed: \(describe(error), privacy: .public)")
     }
@@ -401,7 +404,8 @@ final class Drill {
       hold(client, page)
       _ = await answer(client, "pages:get", ["id": page])
       let block: [String: ConvexEncodable?] = [
-        "space": space.id, "page": page, "parent": nil, "after": nil, "type": "paragraph",
+        "space": space.id, "page": page, "parent": nil, "after": nil,
+        "key": UUID().uuidString.lowercased(), "type": "paragraph",
         "props": JSON.object(sealed ? Typeset.base : [:]), "text": parts[2],
       ]
       let _: String = try await client.mutation("blocks:insert", with: block)
@@ -551,7 +555,7 @@ final class Drill {
     // The page's blocks as its editor holds them (`Body`), so both reads answer from the store offline.
     let first = JSON.object(["numItems": .number(64), "cursor": .null])
     guard let rows = await answer(client, "pages:blocks", ["id": mine, "paginationOpts": first]),
-      case .array(let blocks)? = rows["page"], case .string(let block)? = blocks.first?["_id"],
+      case .array(let blocks)? = rows["page"], case .string(let block)? = blocks.first?["key"],
       case .string(var shown)? = blocks.first?["content"]?["text"]
     else { return }
     let page = workspace.page(theirs, in: space)
@@ -587,7 +591,7 @@ final class Drill {
       let next = shown + String(letters[at % letters.count])
       log.notice("drill wrote \(at + 1, privacy: .public)")
       do {
-        try await client.mutation("blocks:type", with: ["space": own.id, "id": block, "text": next, "base": shown])
+        try await client.mutation("blocks:type", with: ["space": own.id, "block": block, "text": next, "base": shown])
         shown = next
       } catch {
         log.error("drill write failed: \(describe(error), privacy: .public)")

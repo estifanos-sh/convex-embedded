@@ -26,17 +26,14 @@ as the demo places an image in a page, one path for a shared and a private space
       });
       const storage = decodeUploaded(await answer.json());
       if (storage === undefined) throw new ConvexError({ code: "NOT_UPLOADED", name: file.name });
-      return await this.blocks.image(
-        { parent: this.parent, after: this.after },
-        {
-          storage,
-          token: this.token,
-          name: file.name,
-          contentType,
-          width: this.width,
-          height: this.height,
-        },
-      );
+      return await this.blocks.image({ parent: this.parent, after: this.after }, this.token, {
+        storage,
+        token: this.token,
+        name: file.name,
+        contentType,
+        width: this.width,
+        height: this.height,
+      });
     } catch {
       this.state.write({ kind: "failed" });
       return undefined;

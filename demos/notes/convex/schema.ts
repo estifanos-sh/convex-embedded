@@ -122,6 +122,9 @@ const schema = defineEmbeddedSchema({
     // The block whose `orders` row lists this one; absent at the top level. A replay reads it as
     // the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
     parent: v.optional(v.id("blocks")),
+    // The key the creating client made the block under: every write names the block by it, so a
+    // write called before the block's insert lands names it as the optimistic row does.
+    key: v.string(),
     type: v.string(),
     content: sealedRich,
     props: sealedProps,
@@ -141,6 +144,7 @@ const schema = defineEmbeddedSchema({
     editedAt: v.optional(v.number()),
     editedBy: v.optional(v.string()),
   })
+    .index("by_key", ["key"])
     .index("by_page", ["page"])
     .index("by_page_and_editedAt", ["page", "editedAt"])
     .index("by_parent", ["parent"])
@@ -181,6 +185,7 @@ const schema = defineEmbeddedSchema({
     block: v.id("blocks"),
     revId: v.string(),
     parent: v.optional(v.id("blocks")),
+    key: v.string(),
     type: v.string(),
     content: savedRich,
     props: savedProps,

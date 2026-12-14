@@ -3,7 +3,6 @@ import {
   memo,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,8 +19,7 @@ import { EditorContext, type Editor } from "./editor/context";
 import styles from "./editor/editor.module.css";
 import type { Kind } from "../../lib/kinds";
 import { UploadView } from "./editor/media";
-import { caretOf } from "./editor/text";
-import { Body, blocksType, type Stroke, type UploadNotice } from "./lib/body";
+import { Body, blocksType, type UploadNotice } from "./lib/body";
 import { client, failures } from "./lib/client";
 import { Blocks } from "../../lib/blocks";
 import { useSignal } from "./lib/signal";
@@ -33,7 +31,6 @@ export interface EditorPaneHandle {
   flush: () => Promise<void>;
   focus: () => void;
   /** Takes a key pressed outside the body while the body is placing the caret. */
-  hold: (stroke: Stroke) => boolean;
   selectFile: () => void;
 }
 
@@ -116,32 +113,13 @@ const EditorPane = memo(
     }, [body]);
 
     useEffect(() => {
-      const track = (): void => {
-        const active = document.activeElement;
-        if (!(active instanceof HTMLElement) || !listRef.current?.contains(active)) return;
-        if (!active.isContentEditable) return;
-        const block = body.decode(active.closest("[data-block]")?.getAttribute("data-block") ?? "");
-        const caret = caretOf(active);
-        if (block !== undefined && caret !== undefined) body.caret({ id: block.id, caret });
-      };
       const away = (event: PointerEvent): void => {
-        if (event.target instanceof Node && listRef.current?.contains(event.target)) {
-          if (event.target instanceof Element && event.target.closest("[contenteditable]")) {
-            body.release();
-            body.caret(undefined);
-          }
-          return;
-        }
+        if (event.target instanceof Node && listRef.current?.contains(event.target)) return;
         if (event.target instanceof Element && event.target.closest("[data-editor-popup]")) return;
-        body.caret(undefined);
         body.clear();
       };
-      document.addEventListener("selectionchange", track);
       document.addEventListener("pointerdown", away);
-      return () => {
-        document.removeEventListener("selectionchange", track);
-        document.removeEventListener("pointerdown", away);
-      };
+      return () => document.removeEventListener("pointerdown", away);
     }, [body]);
 
     const loaded = useSignal(body.loaded);
@@ -152,8 +130,6 @@ const EditorPane = memo(
       const status = body.status.get();
       return status.kind === "failed" ? status.error : null;
     });
-
-    useLayoutEffect(() => body.rendered(), [body, entries]);
 
     const editor = useMemo<Editor>(() => {
       const pick = (after: Id<"blocks"> | null): void => {
@@ -182,7 +158,6 @@ const EditorPane = memo(
           if (block === undefined || block.element === null) body.append();
           else body.focus(block.id, { start: 0, end: 0 });
         },
-        hold: (stroke: Stroke) => body.hold(stroke),
         selectFile: () => editor.pick(body.entries.get().at(-1)?.id ?? null),
       }),
       [body, editor],
@@ -206,7 +181,7 @@ const EditorPane = memo(
       const key = upload.after ?? "";
       placed.set(key, [...(placed.get(key) ?? []), upload]);
     }
-    const shown = new Set<string>(entries.map((entry) => entry.id));
+    const shown = new Set<string>(entries.map((entry) => entry.key));
     const loose = uploads.filter((upload) => upload.after !== null && !shown.has(upload.after));
 
     const onDragOver = (event: DragEvent<HTMLDivElement>): void => {
@@ -364,7 +339,7 @@ const EditorPane = memo(
             <UploadView key={upload.token} upload={upload} />
           ))}
           {entries.map((entry) => (
-            <Placed key={entry.id} uploads={placed.get(entry.id)}>
+            <Placed key={entry.key} uploads={placed.get(entry.key)}>
               <BlockView
                 id={entry.id}
                 depth={entry.depth}

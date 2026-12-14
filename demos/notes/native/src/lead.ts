@@ -16,12 +16,11 @@ type Caret = { start: number; end: number };
 export type Lines = { readonly title: string; readonly line: Rich | undefined };
 
 /**
- * A head this field inserted (Enter in the title): the keys typed on its line are written to it,
- * each as its own call once the insert has answered its id, until its row is the head's.
+ * A head this field inserted (Enter in the title) under `key`: the keys typed on its line are
+ * written to it, each as its own call, until its row is the head's.
  */
 type Inserted = {
-  readonly id: Promise<BlockId>;
-  minted: BlockId | undefined;
+  readonly key: string;
   readonly writer: Title;
 };
 
@@ -238,37 +237,21 @@ export class Lead {
     const [first = "", ...rest] = next.split("\n");
     if (pending !== undefined) {
       this.#watch(pending.writer.type(first));
-      void pending.id.then((id) => {
-        const [head = "", ...more] = rest;
-        void this.body
-          .place(id, head, more)
-          .at(-1)
-          ?.then((last) => this.body.focus(last, 0));
-      });
+      const [head = "", ...more] = rest;
+      this.body.place(pending.key, head, more, true);
     } else if (head !== undefined) this.body.typed(head, next);
   }
 
   /** New paragraphs of `texts` at the top of the page, the first the head. */
   #open(texts: readonly string[]): void {
     const [first = "", ...rest] = texts;
-    const [id] = this.body.place(null, first, rest);
+    const key = this.body.place(null, first, rest, rest.length > 0);
     const inserted: Inserted = {
-      id,
-      minted: undefined,
-      writer: new Title(
-        async ({ base, next }) => this.body.blocks.type(await id, base, next),
-        first,
-      ),
+      key,
+      writer: new Title(({ base, next }) => this.body.blocks.type(key, base, next), first),
     };
     this.#state = { kind: "inserted", inserted };
     inserted.writer.subscribe(() => this.#update());
-    void id.then(
-      (minted) => {
-        inserted.minted = minted;
-        this.#update();
-      },
-      () => this.failed.write(true),
-    );
     this.#update();
   }
 
@@ -277,7 +260,7 @@ export class Lead {
     const state = this.#state;
     this.#state = { kind: "head" };
     if (state.kind === "inserted") {
-      void state.inserted.id.then((id) => this.body.discard(id));
+      this.body.discard(state.inserted.key);
       return;
     }
     const head = this.#head;
@@ -315,8 +298,7 @@ export class Lead {
     const state = this.#state;
     if (state.kind === "inserted") {
       const pending = state.inserted;
-      const minted = pending.minted;
-      const block = minted === undefined ? undefined : this.body.block(minted);
+      const block = this.body.keyed(pending.key);
       if (
         block === undefined ||
         pending.writer.pending ||
@@ -336,15 +318,12 @@ export class Lead {
     const line = this.#line2();
     const title = this.title.draft;
     const state = this.#state;
-    const minted = state.kind === "inserted" ? state.inserted.minted : undefined;
     this.hides.write(
       state.kind === "joined"
         ? state.gone.id
         : state.kind === "head"
           ? this.#head?.id
-          : minted === undefined
-            ? undefined
-            : this.body.block(minted)?.id,
+          : this.body.keyed(state.inserted.key)?.id,
     );
     const was = this.lines.get();
     if (was.title === title && same(was.line, line)) return;

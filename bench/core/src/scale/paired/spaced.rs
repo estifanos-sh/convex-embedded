@@ -479,6 +479,7 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
                 ("page", page.clone()),
                 ("parent", Value::Null),
                 ("after", Value::Null),
+                ("key", Value::String(format!("block-{at}"))),
                 ("type", Value::String("paragraph".to_owned())),
                 ("props", object(&[])),
                 ("text", Value::String(String::new())),
@@ -495,7 +496,7 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
     let block = |at: usize| -> Result<Value, String> {
         blocks
             .get(at)
-            .and_then(|row| row["_id"].as_str())
+            .and_then(|row| row["key"].as_str())
             .map(|id| Value::String(id.to_owned()))
             .ok_or_else(|| format!("the deployment holds {} blocks", blocks.len()))
     };
@@ -523,7 +524,7 @@ fn typed(
                 CallKind::Mutation,
                 "blocks:type",
                 &object(&[
-                    ("id", block.clone()),
+                    ("block", block.clone()),
                     ("text", Value::String(typed.clone())),
                     ("base", Value::String(std::mem::take(text))),
                 ]),
@@ -560,12 +561,13 @@ fn splits(
         let peer = world.peers.get_mut(at).ok_or("no such device")?;
         let text = shown.get(at).ok_or("no such block")?;
         let end = u64::try_from(text.encode_utf16().count()).unwrap_or(u64::MAX);
-        for _ in 0..splits {
+        for split in 0..splits {
             peer.driven.call(
                 CallKind::Mutation,
                 "blocks:split",
                 &object(&[
-                    ("id", block.clone()),
+                    ("block", block.clone()),
+                    ("key", Value::String(format!("split-{at}-{split}"))),
                     (
                         "at",
                         Value::Float64(f64::from(u32::try_from(end).unwrap_or(u32::MAX))),
@@ -718,7 +720,7 @@ fn followed(
             CallKind::Mutation,
             "blocks:type",
             &object(&[
-                ("id", block.clone()),
+                ("block", block.clone()),
                 ("text", Value::String(shown.clone())),
                 ("base", Value::String(String::new())),
             ]),
@@ -730,7 +732,7 @@ fn followed(
             CallKind::Mutation,
             "blocks:type",
             &object(&[
-                ("id", block.clone()),
+                ("block", block.clone()),
                 ("text", Value::String(typed.clone())),
                 ("base", Value::String(shown)),
             ]),
@@ -745,7 +747,7 @@ fn followed(
                 CallKind::Mutation,
                 "blocks:type",
                 &object(&[
-                    ("id", block.clone()),
+                    ("block", block.clone()),
                     ("text", Value::String(typed.clone())),
                     ("base", Value::String(shown)),
                 ]),
@@ -992,6 +994,7 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
                 ("page", first.clone()),
                 ("parent", Value::Null),
                 ("after", Value::Null),
+                ("key", Value::String("sealed".to_owned())),
                 ("type", Value::String("paragraph".to_owned())),
                 ("props", object(&[])),
                 ("text", Value::String("Sealed line".to_owned())),

@@ -196,11 +196,19 @@ export class Block {
   constructor(row: Row, blocks: Blocks) {
     this.row = row;
     this.view = new Signal<View>({ row, rich: row.content, epoch: 0 });
-    this.writer = new Title(({ base, next }) => blocks.type(this.id, base, next), row.content.text);
+    this.writer = new Title(
+      ({ base, next }) => blocks.type(this.key, base, next),
+      row.content.text,
+    );
   }
 
   get id(): BlockId {
     return this.row._id;
+  }
+
+  /** The key the block is made under, the same from its optimistic row to the row its run lands. */
+  get key(): string {
+    return this.row.key;
   }
 
   get text(): string {
@@ -283,7 +291,8 @@ export class Upload {
         throw new ConvexError({ code: "NOT_UPLOADED", name: picked.name });
       }
       await this.body.blocks.image(
-        { parent: this.parent, after: this.after },
+        { parent: this.body.named(this.parent), after: this.body.named(this.after) },
+        picked.token,
         {
           storage,
           token: picked.token,
@@ -321,15 +330,16 @@ export class Body {
   readonly heights = new Map<string, number>();
   reveal: ((key: string) => void) | undefined;
 
-  readonly #blocks = new Map<BlockId, Block>();
-  readonly #disclosed = new Map<BlockId, () => void>();
+  #blocks = new Map<BlockId, Block>();
+  /** Every block by its key, so a block keeps its input while its row's id lands. */
+  readonly #keyed = new Map<string, Block>();
   #outline: Outline | undefined;
   #read: readonly (readonly Row[])[] | undefined;
   #laid: Laid | undefined;
   #index = new Map<string, number>();
   #uploads: Upload[] = [];
-  #serial: Promise<unknown> = Promise.resolve();
-  #focusing: { id: BlockId; caret: Caret } | undefined;
+  /** Where the caret goes once the input of the block keyed `key` is in the list. */
+  #focusing: { key: string; caret: Caret } | undefined;
   #copied: Row[] = [];
   readonly #outlineWatch: {
     onUpdate(callback: () => void): () => void;
@@ -381,6 +391,11 @@ export class Body {
     for (const stop of this.#stops.splice(0)) stop();
     this.lead.close();
     this.#pages.close();
+  }
+
+  /** The block made under `key`, from its optimistic row on. */
+  keyed(key: string): Block | undefined {
+    return this.#keyed.get(key);
   }
 
   block(id: BlockId): Block | undefined {
@@ -441,7 +456,8 @@ export class Body {
   #unload(): void {
     this.#read = undefined;
     this.#laid = undefined;
-    this.#blocks.clear();
+    this.#blocks = new Map();
+    this.#keyed.clear();
     this.#index = new Map();
     if (this.entries.get().length > 0) this.entries.write([]);
     if (this.head.get() !== undefined) this.head.write(undefined);
@@ -455,17 +471,9 @@ export class Body {
     let landed = false;
     for (let at = from; at < pages.length; at++)
       for (const row of pages[at] ?? []) {
-        const existing = this.#blocks.get(row._id);
-        if (existing !== undefined) {
-          existing.read(row);
-          continue;
-        }
-        this.#blocks.set(row._id, new Block(row, this.blocks));
-        landed ||= this.#laid?.skipped.has(row._id) === true;
-        const resolve = this.#disclosed.get(row._id);
-        if (resolve === undefined) continue;
-        this.#disclosed.delete(row._id);
-        resolve();
+        if (this.#blocks.get(row._id) === undefined)
+          landed ||= this.#laid?.skipped.has(row._id) === true;
+        this.#blocks.set(row._id, this.#made(row));
       }
     return landed;
   }
@@ -473,27 +481,16 @@ export class Body {
   #whole(): void {
     const pages = this.#read;
     if (this.#outline === undefined || pages === undefined) return;
-    const held = new Set<BlockId>();
-    for (const page of pages)
-      for (const row of page) {
-        held.add(row._id);
-        const block = this.#blocks.get(row._id);
-        if (block === undefined) {
-          this.#blocks.set(row._id, new Block(row, this.blocks));
-        } else {
-          block.read(row);
-        }
-      }
-    for (const id of this.#blocks.keys()) {
-      if (held.has(id)) continue;
-      this.#blocks.delete(id);
-      if (this.focused.get() === id) this.focused.write(null);
+    const next = new Map<BlockId, Block>();
+    for (const page of pages) for (const row of page) next.set(row._id, this.#made(row));
+    const keys = new Set([...next.values()].map((block) => block.key));
+    for (const [key, block] of this.#keyed) {
+      if (keys.has(key)) continue;
+      this.#keyed.delete(key);
+      if (this.focused.get() === block.id) this.focused.write(null);
     }
-    for (const [id, resolve] of this.#disclosed) {
-      if (!held.has(id)) continue;
-      this.#disclosed.delete(id);
-      resolve();
-    }
+    this.#blocks = next;
+    const held = new Set(next.keys());
     this.#walk();
     const selected = this.selected.get();
     if ([...selected].some((id) => !held.has(id)))
@@ -501,9 +498,21 @@ export class Body {
     this.loaded.write(true);
   }
 
-  #held(id: BlockId): Promise<void> {
-    if (this.#blocks.has(id)) return Promise.resolve();
-    return new Promise((resolve) => this.#disclosed.set(id, resolve));
+  /** The block keyed as `row` is, made the first time a row of it is read, reading `row`. */
+  #made(row: Row): Block {
+    const block = this.#keyed.get(row.key);
+    if (block !== undefined) {
+      block.read(row);
+      return block;
+    }
+    const made = new Block(row, this.blocks);
+    this.#keyed.set(row.key, made);
+    return made;
+  }
+
+  /** The key a write names the block shown under `id` by; the body's place for none. */
+  named(id: BlockId | null): string | null {
+    return id === null ? null : (this.#blocks.get(id)?.key ?? null);
   }
 
   #walk(): void {
@@ -541,7 +550,8 @@ export class Body {
     if (first !== undefined && block === undefined) return;
     this.head.write(block?.row.type === "paragraph" ? block : undefined);
     const focusing = this.#focusing;
-    if (focusing === undefined || !this.lead.holds(focusing.id)) return;
+    const aimed = focusing === undefined ? undefined : this.#keyed.get(focusing.key);
+    if (focusing === undefined || aimed === undefined || !this.lead.holds(aimed.id)) return;
     this.#focusing = undefined;
     this.lead.focus(focusing.caret.start, focusing.caret.end);
   }
@@ -600,7 +610,7 @@ export class Body {
           kept.depth === depth &&
           kept.number === number
           ? kept
-          : { kind: "block", id, key: id, parent, depth, number },
+          : { kind: "block", id, key: block.key, parent, depth, number },
       );
       this.#pending(laid, id, depth, previous);
       const children = this.#outline?.children(id) ?? [];
@@ -655,27 +665,33 @@ export class Body {
   attach(block: Block, input: Input | null): void {
     block.input = input;
     const focusing = this.#focusing;
-    if (input === null || focusing?.id !== block.id) return;
+    if (input === null || focusing?.key !== block.key) return;
     this.#focusing = undefined;
     input.focus();
     block.place(focusing.caret.start, focusing.caret.end);
   }
 
   focus(id: BlockId, start: number, end = start): void {
-    if (this.lead.holds(id)) {
+    const block = this.#blocks.get(id);
+    if (block !== undefined) this.#aim(block.key, start, end);
+  }
+
+  /** Puts the caret at `start` to `end` of the block keyed `key` now, or once its input is in the list. */
+  #aim(key: string, start: number, end = start): void {
+    const block = this.#keyed.get(key);
+    if (block !== undefined && this.lead.holds(block.id)) {
       this.#focusing = undefined;
       this.lead.focus(start, end);
       return;
     }
-    const block = this.#blocks.get(id);
     if (block?.input) {
       this.#focusing = undefined;
       block.input.focus();
       block.place(start, end);
       return;
     }
-    this.#focusing = { id, caret: { start, end } };
-    if (this.#index.has(id)) this.reveal?.(id);
+    this.#focusing = { key, caret: { start, end } };
+    if (block !== undefined && this.#index.has(block.id)) this.reveal?.(block.id);
   }
 
   focusedBlock(): Block | undefined {
@@ -728,13 +744,13 @@ export class Body {
     else this.save.write(running === 0 ? saved : { kind: "queued", running });
   }
 
+  /**
+   * Runs `run` now: it calls its writes as it is made, as a keystroke does, and the client runs a
+   * device's writes in the order they were called and lays each one's optimistic update at its call
+   * (docs/spec/mutations/optimistic.yaml, Plain), so the next key lands in the rows it left.
+   */
   #intent<T>(run: () => Promise<T>): Promise<T | undefined> {
-    const typing = [...this.#blocks.values()]
-      .filter((block) => block.writer.pending)
-      .map((block) => block.writer.settled.catch(() => undefined));
-    const next = this.#serial.then(() => Promise.all(typing)).then(run);
-    this.#serial = next.catch(() => undefined);
-    return this.#track(next);
+    return this.#track(run());
   }
 
   retry(): void {
@@ -771,41 +787,47 @@ export class Body {
     const inserted = next.slice(prefix, at);
     if (this.#copied.length > 0 && inserted === copied) {
       block.reset();
-      void this.#insertRows(block.id, this.#copied);
+      void this.#insertRows(block, this.#copied);
       return;
     }
     const [first = "", ...rest] = next.split("\n");
     void this.#track(block.type(first));
     void this.#insertRows(
-      block.id,
+      block,
       rest.map((text) => ({ type: "paragraph", props: paragraph, content: { text, marks: [] } })),
     );
   }
 
   #insertRows(
-    after: BlockId,
+    after: Block,
     rows: readonly { type: string; props: Props; content: Rich }[],
   ): Promise<unknown> {
-    const parent = this.#entry(after)?.parent ?? null;
+    const parent = this.named(this.#entry(after.id)?.parent ?? null);
     return this.#intent(async () => {
-      let previous = after;
+      let previous = after.key;
+      const written: Promise<unknown>[] = [];
       for (const row of rows) {
-        previous = await this.#insert(parent, previous, row);
-        if (row.content.marks.length === 0) continue;
-        await this.#held(previous);
-        await this.blocks.edit(previous, row.content);
+        const key = crypto.randomUUID();
+        written.push(this.#insert(parent, previous, key, row));
+        if (row.content.marks.length > 0) written.push(this.blocks.edit(key, row.content));
+        previous = key;
       }
-      this.focus(previous, this.#blocks.get(previous)?.text.length ?? 0);
+      this.#aim(previous, rows.at(-1)?.content.text.length ?? 0);
+      await Promise.all(written);
     });
   }
 
-  /** A new block after `after` under `parent`: its marks are a later edit, since an insert seeds characters alone. */
+  /**
+   * A new block made under `key` after the block keyed `after` under the one keyed `parent`: its
+   * marks are a later edit, since an insert seeds characters alone.
+   */
   #insert(
-    parent: BlockId | null,
-    after: BlockId | null,
+    parent: string | null,
+    after: string | null,
+    key: string,
     row: { type: string; props: Props; content: Rich },
   ): Promise<BlockId> {
-    return this.blocks.insert({ parent, after }, row.type, row.props, row.content.text);
+    return this.blocks.insert({ parent, after }, key, row.type, row.props, row.content.text);
   }
 
   #shortcut(block: Block, next: string, cursor: number): boolean {
@@ -849,9 +871,9 @@ export class Body {
     if (menu === null) return;
     if (menu.mode === "turn") {
       if (kind.type === "image") return void this.pick();
-      void this.#intent(async () => {
-        for (const id of menu.ids) await this.#setNow(id, kind.type, kind.props);
-      });
+      void this.#intent(() =>
+        Promise.all(menu.ids.map((id) => this.#setNow(id, kind.type, kind.props))),
+      );
       return;
     }
     const block = this.#blocks.get(menu.id);
@@ -865,12 +887,14 @@ export class Body {
       if (strip !== "") void this.#track(block.type(text.slice(0, from) + text.slice(end)));
       if (kind.type === "image") return void this.pick();
       void this.#intent(async () => {
-        await this.#insert(this.#entry(block.id)?.parent ?? null, block.id, {
-          type: "divider",
-          props: {},
-          content: { text: "", marks: [] },
-        });
-        this.focus(block.id, from);
+        const made = this.#insert(
+          this.named(this.#entry(block.id)?.parent ?? null),
+          block.key,
+          crypto.randomUUID(),
+          { type: "divider", props: {}, content: { text: "", marks: [] } },
+        );
+        this.#aim(block.key, from);
+        await made;
       });
       return;
     }
@@ -883,8 +907,9 @@ export class Body {
       return this.set(block.id, kind.type, kind.props);
     // A kind other than a paragraph takes the line under the title into the body: the caret follows.
     void this.#intent(async () => {
-      await this.#setNow(block.id, kind.type, kind.props);
-      this.focus(block.id, from);
+      const set = this.#setNow(block.id, kind.type, kind.props);
+      this.#aim(block.key, from);
+      await set;
     });
   }
 
@@ -894,7 +919,7 @@ export class Body {
 
   #convert(block: Block, type: string, props: Props, strip: string): void {
     const full = this.#props(block.id, type, props);
-    void this.#intent(() => this.blocks.convert(block.id, type, full, strip));
+    void this.#intent(() => this.blocks.convert(block.key, type, full, strip));
   }
 
   #setNow(id: BlockId, type: string, props: Props): Promise<null> {
@@ -902,7 +927,8 @@ export class Body {
   }
 
   #write(id: BlockId, type: string, props: Props): Promise<null> {
-    return this.blocks.set(id, type, props);
+    const key = this.named(id);
+    return key === null ? Promise.resolve(null) : this.blocks.set(key, type, props);
   }
 
   set(id: BlockId, type: string, props: Props): void {
@@ -928,12 +954,13 @@ export class Body {
     const at = Math.min(block.selection.start, text.length);
     const rest = clipped(block.rich.marks, scalarAt(text, at), Number.MAX_SAFE_INTEGER);
     const tail = text.slice(at);
+    const key = crypto.randomUUID();
     void this.#intent(async () => {
-      const created = await this.blocks.split(block.id, at, continued(row.type, row.props), text);
-      this.focus(created, 0);
-      if (rest.length === 0) return;
-      await this.#held(created);
-      await this.blocks.edit(created, { text: tail, marks: rest });
+      const made = this.blocks.split(block.key, at, key, continued(row.type, row.props), text);
+      this.#aim(key, 0);
+      const marked = rest.length === 0 ? null : this.blocks.edit(key, { text: tail, marks: rest });
+      await made;
+      await marked;
     });
   }
 
@@ -947,17 +974,20 @@ export class Body {
     if (into === undefined) return;
     const at = into.text.length;
     void this.#intent(async () => {
-      await this.blocks.merge(block.id, into.id);
-      this.focus(into.id, at);
+      const merged = this.blocks.merge(block.key, into.key);
+      this.#aim(into.key, at);
+      await merged;
     });
   }
 
   indent(id: BlockId): void {
-    void this.#intent(() => this.blocks.indent(id));
+    const key = this.named(id);
+    if (key !== null) void this.#intent(() => this.blocks.indent(key));
   }
 
   outdent(id: BlockId): void {
-    void this.#intent(() => this.blocks.outdent(id));
+    const key = this.named(id);
+    if (key !== null) void this.#intent(() => this.blocks.outdent(key));
   }
 
   marked(block: Block, key: string): boolean {
@@ -971,7 +1001,7 @@ export class Body {
     if (start >= end) return;
     const clear = value === true && this.marked(block, key);
     void this.#intent(() =>
-      this.blocks.mark(block.id, block.text, start, end, key, clear ? null : value),
+      this.blocks.mark(block.key, block.text, start, end, key, clear ? null : value),
     );
   }
 
@@ -986,33 +1016,33 @@ export class Body {
   }
 
   /**
-   * New top-level paragraphs of `first` and then `rest` after `after` (first when null), each
-   * insert made as the one before it answers its id: the ids, in order.
+   * New top-level paragraphs of `first` and then `rest` after the block keyed `after` (first when
+   * null), each shown as its insert is called, the caret at the start of the last when `aim`: the
+   * first's key.
    */
-  place(
-    after: BlockId | null,
-    first: string,
-    rest: readonly string[],
-  ): [Promise<BlockId>, ...Promise<BlockId>[]] {
-    const row = (text: string) => ({
-      type: "paragraph",
-      props: paragraph,
-      content: { text, marks: [] },
-    });
-    const head = this.#insert(null, after, row(first));
-    const ids: [Promise<BlockId>, ...Promise<BlockId>[]] = [head];
-    let previous = head;
-    for (const text of rest) {
-      previous = previous.then((at) => this.#insert(null, at, row(text)));
-      ids.push(previous);
+  place(after: string | null, first: string, rest: readonly string[], aim: boolean): string {
+    const head = crypto.randomUUID();
+    let previous = after;
+    const written: Promise<BlockId>[] = [];
+    for (const [index, text] of [first, ...rest].entries()) {
+      const key = index === 0 ? head : crypto.randomUUID();
+      written.push(
+        this.#insert(null, previous, key, {
+          type: "paragraph",
+          props: paragraph,
+          content: { text, marks: [] },
+        }),
+      );
+      previous = key;
     }
-    void this.#track(previous);
-    return ids;
+    if (aim && previous !== null) this.#aim(previous, 0);
+    void this.#track(Promise.all(written));
+    return head;
   }
 
-  /** Deletes the block `id`, which this device inserted and nothing else holds yet. */
-  discard(id: BlockId): void {
-    void this.#track(this.blocks.remove([id]));
+  /** Deletes the block keyed `key`, which this device inserted and nothing else holds yet. */
+  discard(key: string): void {
+    void this.#track(this.blocks.remove([key]));
   }
 
   /**
@@ -1020,10 +1050,14 @@ export class Body {
    * first so they keep their order, and it is deleted. Answers `true` once both are written.
    */
   join(block: Block): Promise<true | undefined> {
-    const children = [...(this.#outline?.children(block.id) ?? [])].reverse();
+    const children = [...(this.#outline?.children(block.id) ?? [])]
+      .reverse()
+      .flatMap((id) => this.named(id) ?? []);
     return this.#intent(async () => {
-      for (const id of children) await this.blocks.outdent(id);
-      await this.blocks.remove([block.id]);
+      await Promise.all([
+        ...children.map((key) => this.blocks.outdent(key)),
+        this.blocks.remove([block.key]),
+      ]);
       return true as const;
     });
   }
@@ -1035,13 +1069,15 @@ export class Body {
       this.focus(tail.id, 0);
       return;
     }
+    const key = crypto.randomUUID();
     void this.#intent(async () => {
-      const created = await this.#insert(null, last ?? null, {
+      const made = this.#insert(null, this.named(last ?? null), key, {
         type: "paragraph",
         props: paragraph,
         content: { text: "", marks: [] },
       });
-      this.focus(created, 0);
+      this.#aim(key, 0);
+      await made;
     });
   }
 
@@ -1101,7 +1137,9 @@ export class Body {
     if (gap < 0) return;
     const { parent, after } = dropped(rest, gap);
     if (parent !== null && this.#within(parent, drag.id)) return;
-    void this.#intent(() => this.blocks.move(drag.id, parent, after));
+    const key = this.named(drag.id);
+    if (key === null) return;
+    void this.#intent(() => this.blocks.move(key, this.named(parent), this.named(after)));
   }
 
   #within(id: BlockId, ancestor: BlockId): boolean {
@@ -1138,7 +1176,8 @@ export class Body {
   remove(): void {
     const ids = this.#chosen();
     this.unselect();
-    if (ids.length > 0) void this.#intent(() => this.blocks.remove(ids));
+    const keys = ids.flatMap((id) => this.named(id) ?? []);
+    if (keys.length > 0) void this.#intent(() => this.blocks.remove(keys));
   }
 
   async pick(): Promise<void> {
