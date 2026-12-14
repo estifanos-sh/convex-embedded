@@ -2767,6 +2767,7 @@ fn reached(world: &mut World, judged: &mut Judged) -> Result<(), String> {
 fn sprouted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
     world.network(0, true)?;
     let (vault, secret, _) = second(world)?;
+    let was = salary(world, 0, &vault)?;
     world.socket.heard = Some(Vec::new());
     let sprouted = world.call(
         0,
@@ -2803,7 +2804,10 @@ fn sprouted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             .find(|row| row.get("n") == Some(&Value::Float64(7.0)))
             .and_then(|row| row.get("pay"))
             .and_then(|pay| pay.get("salary"))
-            .cloned(),
+            .and_then(|salary| match salary {
+                Value::Float64(salary) => Some(*salary),
+                _ => None,
+            }),
         _ => None,
     };
     judged.check(
@@ -2813,9 +2817,9 @@ fn sprouted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             && images == 1
             && rejected.is_empty()
             && envelope
-            && opened.is_some(),
+            && was.zip(opened).is_some_and(|(was, now)| (now - was - 2.0).abs() < 0.5),
         format!(
-            "alice inserted secret 7 computed over secret 1's sealed pay: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; the deployment's pay {}; her list's salary {opened:?}",
+            "alice inserted secret 7 computed over secret 1's sealed pay: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; the deployment's pay {}; her list's salary of secret 1 {was:?}, of secret 7 {opened:?}",
             sprouted.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
             if envelope { "an envelope" } else { "no envelope" },
         ),
