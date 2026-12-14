@@ -270,9 +270,17 @@ struct LinkCode: View {
 private struct RecoveryScreen: View {
   let workspace: Workspace
   let code: String
-  @State private var confirming = false
+  @State private var step = Step.code
   @State private var typed = ""
-  @State private var failure: Failure?
+
+  /// The code shown, then typed back, then refused with why until the next check.
+  private enum Step {
+    case code, check, refused(Failure)
+  }
+
+  private var confirming: Bool {
+    if case .code = step { false } else { true }
+  }
 
   var body: some View {
     List {
@@ -294,16 +302,18 @@ private struct RecoveryScreen: View {
             ? "Type it as you wrote it. Once it matches, it's no longer shown here."
             : "If you lose every device, this code opens your sealed spaces again. Write it down somewhere safe.")
       }
-      if let failure {
-        Section { FailureRow(failure: failure) { self.failure = nil } }
+      if case .refused(let failure) = step {
+        Section { FailureRow(failure: failure) { step = .check } }
       }
       Section {
         if confirming {
-          Button("Check") { Task { failure = await workspace.unlocking(typed) } }
+          Button("Check") {
+            Task { step = await workspace.unlocking(typed).map(Step.refused) ?? .check }
+          }
             .buttonStyle(Ink())
             .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
         } else {
-          Button("I wrote it down") { confirming = true }.buttonStyle(Ink())
+          Button("I wrote it down") { step = .check }.buttonStyle(Ink())
         }
       }
       .listRowInsets(EdgeInsets())

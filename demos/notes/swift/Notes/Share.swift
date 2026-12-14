@@ -13,8 +13,29 @@ struct ShareSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var members: Live<[MemberRow]>?
   @State private var links: Pages<InviteRow>?
-  @State private var verifying = false
-  @State private var ending: SpaceModel?
+  @State private var shown = Shown.sheet
+
+  /// What the sheet presents over itself: nothing, the in-person verify card, or the ask to end
+  /// the space.
+  private enum Shown {
+    case sheet, verify, end(SpaceModel)
+  }
+
+  private var verifying: Binding<Bool> {
+    Binding(
+      get: { if case .verify = shown { true } else { false } },
+      set: { presented in
+        if presented { shown = .verify } else if case .verify = shown { shown = .sheet }
+      })
+  }
+
+  private var ending: Binding<SpaceModel?> {
+    Binding(
+      get: { if case .end(let space) = shown { space } else { nil } },
+      set: { asked in
+        if let asked { shown = .end(asked) } else if case .end = shown { shown = .sheet }
+      })
+  }
 
   var body: some View {
     NavigationStack {
@@ -35,19 +56,19 @@ struct ShareSheet: View {
           Links(workspace: workspace, space: space, open: links)
         }
         Section {
-          Button(space.ending, role: .destructive) { ending = space }
+          Button(space.ending, role: .destructive) { shown = .end(space) }
             .foregroundStyle(Theme.contentError)
         }
       }
       .grouped()
-      .endingSpace(workspace, asking: $ending)
+      .endingSpace(workspace, asking: ending)
       .background(Theme.backgroundTertiary)
       .navigationTitle(space.name)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
       }
-      .navigationDestination(isPresented: $verifying) { VerifyCard(workspace: workspace) }
+      .navigationDestination(isPresented: verifying) { VerifyCard(workspace: workspace) }
     }
     .presentationDetents([.large])
     .presentationDragIndicator(.visible)
@@ -73,7 +94,7 @@ struct ShareSheet: View {
           workspace: workspace, space: space, member: member,
           me: member.user == workspace.user, alone: owners < 2,
           verified: !(workspace.keys.value?.unverified.contains(member.user) ?? false)
-        ) { verifying = true }
+        ) { shown = .verify }
       }
     } else if let failure = members?.failed {
       FailureRow(failure: failure) { members?.reopen() }
@@ -304,18 +325,21 @@ struct VerifyCard: View {
 /// The camera inline, reading a person's fingerprint into `keys.unlock`.
 private struct ScanPane: View {
   let workspace: Workspace
-  @State private var result: String?
-  @State private var busy = false
+  @State private var scan = Scan.idle
+
+  /// Where the last read code stands: none yet, being checked, or answered in words.
+  private enum Scan {
+    case idle, asked, answered(String)
+  }
 
   var body: some View {
     VStack(spacing: Theme.spaceMd) {
       if Scanner.available {
         Scanner { text in
-          guard !busy else { return }
-          busy = true
+          if case .asked = scan { return }
+          scan = .asked
           Task {
-            result = await workspace.unlock(text) ?? "Verified. Sealed pages now go to them."
-            busy = false
+            scan = .answered(await workspace.unlock(text) ?? "Verified. Sealed pages now go to them.")
           }
         }
         .frame(height: 280)
@@ -323,7 +347,7 @@ private struct ScanPane: View {
       } else {
         Button("Type their code") { workspace.sheet = .scan(.verify) }.buttonStyle(Ink())
       }
-      if let result {
+      if case .answered(let result) = scan {
         Text(result).font(.footnote).foregroundStyle(Theme.contentPrimary)
       }
     }
