@@ -852,12 +852,17 @@ try {
       // docs/spec/sync/peers.yaml, Scope: a session's links count the user's own devices, so two
       // users wait for the shared room to seat the other.
       const link = invited ? "roomed" : "linked";
+      // The exchange rides the launch that opened the pages and waits at `offline` for the cut, so no
+      // host relaunches while a run counts: a relaunch would drop the held reads and count a cold
+      // start in its first edit.
       const tail = (own: string, theirs: string) => [
         `open:${own}`,
         `open:${theirs}`,
         "idle",
         link,
         "offline",
+        exchange(own, theirs),
+        "idle",
       ];
       if (invited) {
         await Promise.all([a.launch(tail(mine.a, mine.b)), b.launch(tail(mine.b, mine.a))]);
@@ -880,7 +885,6 @@ try {
       await Promise.all([done(a, "offline", marks.a), done(b, "offline", marks.b)]);
       const cutAt = Date.now();
       const steps = { a: exchange(mine.a, mine.b), b: exchange(mine.b, mine.a) };
-      await Promise.all([a.launch([steps.a, "idle"]), b.launch([steps.b, "idle"])]);
       // A write still unshown when the guard ends is waited for after the return, so a run tells
       // one delayed until the deployment carries it from one lost (Principle 5).
       const ended = await Promise.allSettled([
