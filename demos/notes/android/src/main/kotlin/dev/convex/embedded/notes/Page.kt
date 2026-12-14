@@ -668,6 +668,14 @@ private fun PageHeader(
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Together(workspace, page.space)
         writeFailure?.let { ErrorText(it, Modifier.padding(bottom = 8.dp)) }
+        val refusal by page.refusal.collectAsStateWithLifecycle()
+        refusal?.let { refused ->
+            NoticeCard(
+                title = "Your edit wasn’t saved",
+                line = "${refused.reason()} It’s kept in the page’s history.",
+                action = "Review" to { page.review(refused) },
+            )
+        }
 
         EditedLine(page, locked = ready.locked)
 

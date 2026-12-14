@@ -3,7 +3,11 @@ package dev.convex.embedded.notes
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
@@ -69,6 +73,7 @@ data class Notice(
     }
 }
 
+/** An opened page's write the deployment refused, while it needs you (`PageModel.refusal`). */
 data class Refusal(
     val page: PageId,
     val space: SpaceId,
@@ -109,11 +114,20 @@ class Workspace(
     private val _notice = MutableStateFlow<Notice?>(null)
     val notice: StateFlow<Notice?> = _notice.asStateFlow()
 
-    private val _refusal = MutableStateFlow<Refusal?>(null)
-    val refusal: StateFlow<Refusal?> = _refusal.asStateFlow()
-
     private val models = HashMap<SpaceId, SpaceModel>()
-    private val opened = HashMap<PageId, PageModel>()
+    private val opened = MutableStateFlow<Map<PageId, PageModel>>(emptyMap())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val refusal: StateFlow<Refusal?> = opened
+        .flatMapLatest { pages ->
+            if (pages.isEmpty()) flowOf(null)
+            else combine(pages.values.map { page ->
+                page.refusal.map { revision ->
+                    revision?.let { Refusal(page.id, page.space, page.title.draft.ifEmpty { "Untitled" }, it) }
+                }
+            }) { refusals -> refusals.firstNotNullOfOrNull { it } }
+        }
+        .stateIn(scope, SharingStarted.Eagerly, null)
     private val joins = HashMap<String, JoinModel>()
     private var wasLocked: Boolean? = null
 
@@ -145,20 +159,6 @@ class Workspace(
 
     fun dismissNotice(id: Long) {
         if (_notice.value?.id == id) _notice.value = null
-    }
-
-    fun reportRefusal(next: Refusal) {
-        _refusal.value = next
-        showNotice(
-            Notice(
-                message = "Your edit to ${next.title} wasn’t saved",
-                action = Notice.Action("Review") { page(next.page, next.space)?.review(next.revision) },
-            ),
-        )
-    }
-
-    fun dismissRefusal() {
-        _refusal.value = null
     }
 
     fun openOverlay(next: WorkspaceOverlay) {
@@ -204,8 +204,8 @@ class Workspace(
         entry.name?.shown.orEmpty()
 
     fun page(id: PageId, space: SpaceId): PageModel? =
-        opened[id] ?: entry(space)?.let { found ->
-            PageModel(this, id, space, found.space.isPrivate).also { opened[id] = it }
+        opened.value[id] ?: entry(space)?.let { found ->
+            PageModel(this, id, space, found.space.isPrivate).also { model -> opened.update { it + (id to model) } }
         }
 
     fun openSearch() {
@@ -341,12 +341,10 @@ class Workspace(
                         (it is Route.History && it.space == space)
                 }
             }
-            opened.entries.removeAll { (_, model) ->
-                if (model.space == space) {
-                    scope.launch { model.close() }
-                    true
-                } else {
-                    false
+            opened.update { pages ->
+                pages.filterValues { model ->
+                    if (model.space == space) scope.launch { model.close() }
+                    model.space != space
                 }
             }
             models.remove(space)?.close()
@@ -402,7 +400,7 @@ class Workspace(
         keys.reopen()
         devices.reopen()
         models.values.forEach { it.reopen() }
-        opened.values.forEach { it.reopen() }
+        opened.value.values.forEach { it.reopen() }
         joins.values.forEach { it.reopen() }
         _stack.value.forEach { route ->
             when (route) {
@@ -415,8 +413,8 @@ class Workspace(
 
     suspend fun close() {
         services.nfcRequest.value = null
-        for (page in opened.values) page.close()
-        opened.clear()
+        for (page in opened.value.values) page.close()
+        opened.value = emptyMap()
         spaces.close()
         pins.close()
         recent.close()

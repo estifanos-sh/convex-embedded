@@ -280,12 +280,16 @@ data class Revision(
     val code: String? = null,
     val data: JsonElement? = null,
 ) {
+    /** Why the deployment refused this write: the handler's own code where it threw one, else the
+     * refusal's (demos/notes/lib/refused.ts). */
     fun reason(): String =
-        when (data.stringField("code")) {
-            "LOCKED" -> "The page was locked before it arrived."
-            "FORBIDDEN" -> "You could only read this space by the time it arrived."
-            "MOVED" -> "Another edit moved it first."
-            "NOT_FOUND" -> "The page was deleted before it arrived."
+        when (data.stringField("code") ?: code) {
+            "LOCKED" -> "Someone locked the page before it arrived."
+            "FORBIDDEN" -> "You could no longer edit this space when it arrived."
+            "MOVED" -> "Someone moved or changed this block first."
+            "NOT_FOUND" -> "What it changed was deleted on another device first."
+            "EMBEDDED_INADMISSIBLE" -> "It was larger than one save can hold."
+            "EMBEDDED_REPLAY_RECLAIMED" -> "It waited offline longer than the server keeps its place."
             else -> "The server didn’t accept it."
         }
 }

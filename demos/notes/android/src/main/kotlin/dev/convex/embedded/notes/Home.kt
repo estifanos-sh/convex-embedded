@@ -282,7 +282,6 @@ fun HomeScreen(workspace: Workspace) {
                         title = "Edit to ${current.title} wasn’t saved",
                         line = "${current.revision.reason()} Kept in page history.",
                         action = "Review" to { workspace.page(current.page, current.space)?.review(current.revision) },
-                        other = "Dismiss" to workspace::dismissRefusal,
                     )
                 }
             }

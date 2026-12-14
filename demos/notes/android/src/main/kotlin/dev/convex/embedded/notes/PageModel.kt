@@ -8,7 +8,10 @@ import dev.convex.android.EmbeddedErrorCode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class SealedKind {
@@ -100,6 +103,16 @@ class PageModel(
         mapOf("id" to id.raw, "paginationOpts" to mapOf("numItems" to 64.0, "cursor" to null)),
     )
 
+    /**
+     * The page's write the deployment refused, while it needs you: its newest revision, while that
+     * is a `rejected` one (demos/notes/lib/refused.ts). A write the device ran is refused only as
+     * that revision, never through its call (docs/spec/runtime/client.yaml); a restore or a save of
+     * the page lands a newer one and so clears it.
+     */
+    val refusal: StateFlow<Revision?> = revisions.state
+        .map { state -> state.valueOrNull?.page?.firstOrNull()?.takeIf { it.origin == "rejected" } }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
     private val _phase = MutableStateFlow<PagePhase>(PagePhase.Asked)
     val phase: StateFlow<PagePhase> = _phase.asStateFlow()
 
@@ -110,11 +123,9 @@ class PageModel(
     val failure: StateFlow<Failure?> = _failure.asStateFlow()
 
     private var commentsQuery: Live<List<CommentRow>>? = null
-    private var seenRefused: Set<RevisionId>? = null
 
     init {
         entry.changed = { syncTitleFromEntry() }
-        revisions.changed = { checkRefusals() }
         scope.launch {
             combine(entry.state, body.phase, workspace.keys.state) { entryState, bodyPhase, keysState ->
                 val deviceLocked = keysState.valueOrNull?.locked == true
@@ -201,18 +212,6 @@ class PageModel(
             }
             title.type(next)
         }
-    }
-
-    private fun checkRefusals() {
-        val page = revisions.value?.page ?: return
-        val rejected = page.filter { it.origin == "rejected" }
-        val ids = rejected.mapTo(HashSet()) { it.revId }
-        val before = seenRefused
-        seenRefused = ids
-        if (before == null) return
-        val fresh = rejected.firstOrNull { it.revId !in before } ?: return
-        val named = title.draft.ifEmpty { "Untitled" }
-        workspace.reportRefusal(Refusal(id, space, named, fresh))
     }
 
     fun review(revision: Revision) {
