@@ -103,14 +103,18 @@ class PageModel(
         mapOf("id" to id.raw, "paginationOpts" to mapOf("numItems" to 64.0, "cursor" to null)),
     )
 
+    /** The page's newest revision across its row and its blocks' rows (`rev:newest`). */
+    private val newest = client.live<Revision?>(scope, "rev:newest", mapOf("id" to id.raw))
+
     /**
      * The page's write the deployment refused, while it needs you: its newest revision, while that
-     * is a `rejected` one (demos/notes/lib/refused.ts). A write the device ran is refused only as
-     * that revision, never through its call (docs/spec/runtime/client.yaml); a restore or a save of
-     * the page lands a newer one and so clears it.
+     * is a `rejected` one (demos/notes/lib/refused.ts). A write the device ran is refused only as a
+     * revision of the row it wrote, never through its call (docs/spec/runtime/client.yaml); a
+     * locked page's block edit is refused on the block's row. A restore or a save of the page lands
+     * a newer revision and so clears it.
      */
-    val refusal: StateFlow<Revision?> = revisions.state
-        .map { state -> state.valueOrNull?.page?.firstOrNull()?.takeIf { it.origin == "rejected" } }
+    val refusal: StateFlow<Revision?> = newest.state
+        .map { state -> state.valueOrNull?.takeIf { it.origin == "rejected" } }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     private val _phase = MutableStateFlow<PagePhase>(PagePhase.Asked)
@@ -300,6 +304,7 @@ class PageModel(
         entry.reopen()
         body.reopen()
         revisions.reopen()
+        newest.reopen()
         commentsQuery?.reopen()
         title.retry()
     }
@@ -309,6 +314,7 @@ class PageModel(
         entry.close()
         body.close()
         revisions.close()
+        newest.close()
         commentsQuery?.close()
     }
 }
