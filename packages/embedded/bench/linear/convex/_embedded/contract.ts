@@ -413,6 +413,9 @@ const entries = {
     released: { kind: "query", placement: "remote", visibility: "public" },
     wait: { kind: "action", placement: "remote", visibility: "public" },
   },
+  secrets: {
+    default: { kind: "mutation", placement: "replicated", visibility: "public" },
+  },
   sequencer: {
     control: { kind: "query", placement: "remote", visibility: "public" },
     kept: { kind: "query", placement: "remote", visibility: "public" },
@@ -599,7 +602,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "e57de9f6502f91f0c6b0a2b753934a2d3d3ca32e354b7db53c726ee345e17049";
+export const moduleGraphHash = "42d1e6c431f13f7196a69a31484282b37a597cbefe8c56600746e11879b6c4e3";
 
 export const schemaHash = "f7bc2a6a37727d10538de1d780692d785a6a18ed4d3dbe3099ac37ff36a3b059";
 

@@ -1617,6 +1617,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     floated(&mut world, judged)?;
     argued(&mut world, judged)?;
     unplaced(&mut world, judged)?;
+    defaulted(&mut world, judged)?;
     rooted(&mut world, judged)?;
     keyless(&mut world, judged)?;
     forged(&mut world, judged)?;
@@ -2999,6 +3000,53 @@ fn unplaced(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice added an argument-only sealed bonus of 7 to secret 1: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; her list's salary {was:?} then {now:?}",
             rewarded.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `defaulted`: Alice calls a default export, `secrets`, whose sealed `pay` argument's validator
+/// sits at no table field and admits a text salary, and writes it to secret 1's sealed pay. The
+/// argument is bound to `secrets:default`, which no table and field spell, so her device seals it
+/// again to `secrets.pay` at the commit, checking that field's validator, and refuses the text
+/// salary `EMBEDDED_INVALID_ARGUMENT`, writing nothing (docs/spec/fields/sealed.yaml, Call, Bound).
+fn defaulted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let (vault, secret, before) = second(world)?;
+    world.socket.heard = Some(Vec::new());
+    let written = world.call(
+        0,
+        CallKind::Mutation,
+        "secrets",
+        &object(&[
+            ("secret", secret),
+            ("vault", vault),
+            (
+                "pay",
+                object(&[
+                    ("owner", Value::String("alice".into())),
+                    ("salary", Value::String("high".into())),
+                ]),
+            ),
+        ]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (pushed, rejected) = pushes(&heard, false);
+    let (_, _, after) = second(world)?;
+    judged.check(
+        "defaulted",
+        written
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.contains("EMBEDDED_INVALID_ARGUMENT"))
+            && settled.is_ok()
+            && rejected.is_empty()
+            && after == before,
+        format!(
+            "alice wrote a text salary through a default export's unplaced sealed argument: {}; {pushed} record(s) pushed, rejected {rejected:?}; the deployment's pay {}",
+            written.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            if after == before { "unchanged" } else { "replaced" },
         ),
     );
     Ok(())

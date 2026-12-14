@@ -96,6 +96,7 @@ import * as reads from "../linear/convex/reads";
 import * as spreads from "../linear/convex/spreads";
 import * as structured from "../linear/convex/structured";
 import * as titles from "../linear/convex/titles";
+import * as secrets from "../linear/convex/secrets";
 import * as vaults from "../linear/convex/vaults";
 import * as watch from "../linear/convex/watch";
 import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
@@ -108,6 +109,7 @@ import * as notesTransport from "../linear/convex/_embedded/transport/notes";
 import * as papersTransport from "../linear/convex/_embedded/transport/papers";
 import * as partsTransport from "../linear/convex/_embedded/transport/parts";
 import * as readsTransport from "../linear/convex/_embedded/transport/reads";
+import * as secretsTransport from "../linear/convex/_embedded/transport/secrets";
 import * as spreadsTransport from "../linear/convex/_embedded/transport/spreads";
 import * as structuredTransport from "../linear/convex/_embedded/transport/structured";
 import * as titlesTransport from "../linear/convex/_embedded/transport/titles";
@@ -207,6 +209,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["nests", nests, nestsTransport],
       ["papers", papers, papersTransport],
       ["parts", parts, partsTransport],
+      ["secrets", secrets, secretsTransport],
       ["settled", parented, settledTransport],
       ["spreads", spreads, spreadsTransport],
       ["structured", structured, structuredTransport],

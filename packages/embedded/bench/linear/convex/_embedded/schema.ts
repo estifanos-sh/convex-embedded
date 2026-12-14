@@ -123,6 +123,7 @@ export const contexts: Readonly<Record<string, number>> = {
   "_embedded/transport/refs": 33,
   "_embedded/transport/refused": 33,
   "_embedded/transport/resets": 33,
+  "_embedded/transport/secrets": 34,
   "_embedded/transport/settled": 33,
   "_embedded/transport/shapes": 33,
   "_embedded/transport/signin": 33,

@@ -1607,7 +1607,7 @@ impl Sealer {
         {
             return Err(refused(
                 "EMBEDDED_INVALID_ARGUMENT",
-                &format!("ctx.open's result written to {table}.{field} is not what its validator declares"),
+                &format!("the value written to {table}.{field} is not what its validator declares"),
             )
             .into());
         }

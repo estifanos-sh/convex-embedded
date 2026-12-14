@@ -260,7 +260,15 @@ impl Registry {
                                 &Value::parse(text("validator")?).ok()?,
                                 &[],
                             ),
-                            place: (name.to_owned(), arg.to_owned()),
+                            // docs/spec/fields/sealed.yaml, Bound
+                            place: (
+                                if name.contains(':') {
+                                    name.to_owned()
+                                } else {
+                                    format!("{name}:default")
+                                },
+                                arg.to_owned(),
+                            ),
                         },
                     };
                     Some(SealedArg {
