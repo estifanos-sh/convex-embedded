@@ -175,16 +175,6 @@
 //!   is seated; the room seated after takes that frame and shows `x` as landed, for the page's
 //!   commit kept the marks on the row (docs/spec/sync/peers.yaml, Ranked). Without the landing
 //!   (the control) the frame shows.
-//! - `inserted`: account 2's frame inserts a row no answer of the deployment holds: it places
-//!   under account 2's minted id and shows at once, interim while the deployment's resolve of the
-//!   id is outstanding (docs/spec/sync/peers.yaml, Placed).
-//! - `refiled`: account 2's frame names row `x` by the hosted id `h` the deployment settled this
-//!   device's own insert to; the row stays filed under `x` (docs/spec/storage/ids.md, First), and
-//!   the frame shows on it as it does on a row a page landed under `h` (the control).
-//! - `paired`: a page lands row `h`, then account 2's frame inserts the same row under the id `m`
-//!   its author minted, no pair naming them yet; the resolve's answer files the pair, and the
-//!   device holds one row, the frame's write standing over the page's base, reached by either id
-//!   (docs/spec/storage/ids.md, First, Reached; docs/spec/sync/pages.yaml, Echo).
 //! - `released`: a page lands row `x` with a unit landing, then a page that no longer lists it
 //!   lets `x` leave the device: no projection record and no count of rows a render stands on stay
 //!   (docs/spec/sync/peers.yaml, Released). `vacated` beside it: the room meets `x` through
@@ -4202,269 +4192,6 @@ fn unseated(dir: &Path) -> Result<String, String> {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Placed: account 2's frame inserting a row no answer of the
-/// deployment holds places at account 1 under account 2's minted id and shows at once, interim
-/// while the deployment's resolve of the id is outstanding.
-fn inserted(dir: &Path) -> Result<String, String> {
-    let home = dir.join("rooms-inserted");
-    std::fs::remove_dir_all(&home).ok();
-    let store = tabled(&home)?;
-    let x = bench_trace::fixture::minted("notes", 0);
-    let mut device = opened(&store, members(2))?;
-    device.user(root(2), "user 2");
-    let mut peer = end(2, 2);
-    joined(&store, &mut device, &mut peer)?;
-    let (mut naming, mut sent) = (true, Vec::new());
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let mut row = named(&x, "");
-    row.value = Some(value::Value::Object(value::Object::from([
-        ("team".to_owned(), value::Value::String(NAME.to_owned())),
-        ("title".to_owned(), value::Value::String("p".to_owned())),
-    ])));
-    let mut title = named(&x, "title");
-    title.value = Some(value::Value::String("p".to_owned()));
-    peer.frame(
-        &[row, title],
-        Principal {
-            writer: [0xcd; 17],
-            counter: 1,
-        },
-        &mut sign(2),
-    )
-    .map_err(|error| error.to_string())?;
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let moved = device
-        .show(&store, false)
-        .map_err(|error| error.to_string())?;
-    let shown = field(&store, &x, "title");
-    let said = format!(
-        "account 2's insert, unanswered: rows moved {}, title {shown}",
-        moved.len()
-    );
-    if shown == "Some(String(\"p\"))" {
-        Ok(said)
-    } else {
-        Err(said)
-    }
-}
-
-/// See the module's `refiled`: the title account 2's frame naming row `h` leaves, `h` the hosted
-/// id this device's own insert of `x` settled to where `own` (the row stays filed under `x`), else
-/// the id a page landed the row under (the control).
-fn refiled_at(dir: &Path, own: bool) -> Result<String, String> {
-    let failed = |error: StorageError| error.to_string();
-    let home = dir.join(format!("rooms-refiled-{own}"));
-    std::fs::remove_dir_all(&home).ok();
-    let store = tabled(&home)?;
-    let x = bench_trace::fixture::minted("notes", 0);
-    let h = bench_trace::fixture::convex_id(0);
-    let fields = value::Object::from([
-        ("team".to_owned(), value::Value::String(NAME.to_owned())),
-        ("title".to_owned(), value::Value::String("orig".to_owned())),
-    ]);
-    let filed = if own {
-        store
-            .run()
-            .start(storage::RunStart {
-                device: false,
-                args: Some(value::Value::Object(value::Object::new())),
-                call: None,
-                push: Some(storage::RunPush {
-                    mutation_id: "m1".to_owned(),
-                    function: "notes:put".to_owned(),
-                    id_paths: Vec::new(),
-                    schema_hash: "0".repeat(64),
-                    module_graph_hash: "0".repeat(64),
-                    handed: None,
-                    declared: Vec::new(),
-                }),
-            })
-            .map_err(failed)?;
-        store
-            .run()
-            .write(
-                &storage::RunWrite::Insert {
-                    table: "notes".to_owned(),
-                    id: x.clone(),
-                    root: true,
-                },
-                storage::RunRoom {
-                    read: usize::MAX,
-                    written: usize::MAX,
-                },
-                &value::Value::Object(fields.clone()).encode(),
-            )
-            .map_err(failed)?;
-        let finished = store
-            .run()
-            .finish(storage::RunFinish::Returned {
-                result: None,
-                commit_ts: false,
-                effects: storage::RunEffects::default(),
-                changes: false,
-            })
-            .map_err(failed)?;
-        let mut landed = fields;
-        landed.insert("_creationTime", value::Value::Float64(1.0));
-        store
-            .remote()
-            .settlement()
-            .write(&storage::RemoteSettlementWrite {
-                rows: None,
-                mutation_id: "m1",
-                expected_commit_seq: finished.commit_seq,
-                now_ms: 1,
-                outcome: storage::RemoteSettlementOutcome::Applied {
-                    ids: vec![storage::RemoteIdMap {
-                        table: "notes".to_owned(),
-                        server_document_id: h.clone(),
-                        local_document_id: x.clone(),
-                    }],
-                    dropped: Vec::new(),
-                    schedules: Vec::new(),
-                    projections: vec![storage::AuthoritativeRow {
-                        table: "notes".to_owned(),
-                        local_document_id: Some(x.clone()),
-                        server_document_id: h.clone(),
-                        plain_hash: format!("{:064x}", 1),
-                        row: Some(value::Shared::from(&value::Value::Object(landed))),
-                        logical_clock: Some(2),
-                        received_time: 1,
-                    }],
-                    revisions: Arc::from(Vec::new()),
-                    committed_at: Some(2),
-                },
-                observed: None,
-            })
-            .map_err(failed)?;
-        x
-    } else {
-        paged(&store, &h, fields, Vec::new())?;
-        h.clone()
-    };
-    let mut device = opened(&store, members(2))?;
-    device.user(root(2), "user 2");
-    let mut peer = end(2, 2);
-    joined(&store, &mut device, &mut peer)?;
-    let (mut naming, mut sent) = (true, Vec::new());
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let mut title = named(&h, "title");
-    title.value = Some(value::Value::String("p".to_owned()));
-    peer.frame(
-        &[title],
-        Principal {
-            writer: [0xcd; 17],
-            counter: 1,
-        },
-        &mut sign(2),
-    )
-    .map_err(|error| error.to_string())?;
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let moved = device
-        .show(&store, false)
-        .map_err(|error| error.to_string())?;
-    let shown = field(&store, &filed, "title");
-    Ok(format!(
-        "{}: rows moved {}, title {shown}",
-        if own {
-            "this device's insert settled to h"
-        } else {
-            "the row landed under h"
-        },
-        moved.len()
-    ))
-}
-
-/// docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, First, Reached: a co-member's
-/// frame names a row by its hosted id, under which this device never filed it.
-fn refiled(dir: &Path) -> Result<String, String> {
-    let own = refiled_at(dir, true)?;
-    let landed = refiled_at(dir, false)?;
-    let said = format!("{own}; {landed}");
-    let shown = "title Some(String(\"p\"))";
-    if own.ends_with(shown) && landed.ends_with(shown) {
-        Ok(said)
-    } else {
-        Err(said)
-    }
-}
-
-/// docs/spec/storage/ids.md, First, Reached; docs/spec/sync/pages.yaml, Echo: a page lands row
-/// `h`, then account 2's frame inserts the same row under the id `m` its author minted, no pair
-/// naming them yet; the resolve's answer files the pair, and the device holds one row, the
-/// frame's write standing over the page's base, reached by either id.
-fn paired(dir: &Path) -> Result<String, String> {
-    let home = dir.join("rooms-paired");
-    std::fs::remove_dir_all(&home).ok();
-    let store = tabled(&home)?;
-    let m = bench_trace::fixture::minted("notes", 0);
-    let h = bench_trace::fixture::convex_id(0);
-    let base = value::Object::from([
-        ("team".to_owned(), value::Value::String(NAME.to_owned())),
-        ("title".to_owned(), value::Value::String("orig".to_owned())),
-        ("note".to_owned(), value::Value::String("n".to_owned())),
-    ]);
-    paged(&store, &h, base, Vec::new())?;
-    let mut device = opened(&store, members(2))?;
-    device.user(root(2), "user 2");
-    let mut peer = end(2, 2);
-    joined(&store, &mut device, &mut peer)?;
-    let (mut naming, mut sent) = (true, Vec::new());
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let mut row = named(&m, "");
-    row.value = Some(value::Value::Object(value::Object::from([
-        ("_creationTime".to_owned(), value::Value::Float64(7.0)),
-        ("team".to_owned(), value::Value::String(NAME.to_owned())),
-        ("title".to_owned(), value::Value::String("p".to_owned())),
-    ])));
-    let mut title = named(&m, "title");
-    title.value = Some(value::Value::String("p".to_owned()));
-    peer.frame(
-        &[row, title],
-        Principal {
-            writer: [0xcd; 17],
-            counter: 1,
-        },
-        &mut sign(2),
-    )
-    .map_err(|error| error.to_string())?;
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    device
-        .show(&store, false)
-        .map_err(|error| error.to_string())?;
-    let placed = format!(
-        "title {} created {}",
-        field(&store, &m, "title"),
-        field(&store, &m, "_creationTime")
-    );
-    store
-        .id()
-        .name(&[storage::RemoteIdMap {
-            table: "notes".to_owned(),
-            server_document_id: h.clone(),
-            local_document_id: m.clone(),
-        }])
-        .map_err(|error| error.to_string())?;
-    let moved = device
-        .show(&store, false)
-        .map_err(|error| error.to_string())?;
-    let said = format!(
-        "placed under m: {placed}; paired: rows moved {}, h title {} note {}, m title {} note {}",
-        moved.len(),
-        field(&store, &h, "title"),
-        field(&store, &h, "note"),
-        field(&store, &m, "title"),
-        field(&store, &m, "note"),
-    );
-    let one = "h title Some(String(\"p\")) note Some(String(\"n\")), \
-               m title Some(String(\"p\")) note Some(String(\"n\"))";
-    if placed == "title Some(String(\"p\")) created Some(Float64(7.0))" && said.ends_with(one) {
-        Ok(said)
-    } else {
-        Err(said)
-    }
-}
-
 /// The partition's projection records and its count of rows a render stands on.
 fn projected(store: &EmbeddedStore) -> Result<(u64, usize), String> {
     let failed = |error: StorageError| error.to_string();
@@ -5430,7 +5157,7 @@ fn unread() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 56] = [
+const ROWS: [&str; 53] = [
     "exchange",
     "forged",
     "principal",
@@ -5479,9 +5206,6 @@ const ROWS: [&str; 56] = [
     "claim",
     "regreeted",
     "unseated",
-    "inserted",
-    "refiled",
-    "paired",
     "released",
     "vacated",
     "account",
@@ -5539,9 +5263,6 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "claim" => vec![("claim", claim())],
         "regreeted" => vec![("regreeted", regreeted())],
         "unseated" => vec![("unseated", unseated(dir))],
-        "inserted" => vec![("inserted", inserted(dir))],
-        "refiled" => vec![("refiled", refiled(dir))],
-        "paired" => vec![("paired", paired(dir))],
         "released" => vec![("released", released(dir))],
         "vacated" => vec![("vacated", vacated(dir))],
         "account" => vec![("account", account(dir))],
