@@ -1383,6 +1383,45 @@ impl Sealer {
         Ok(named.map(|named| (declared.table.clone(), named)))
     }
 
+    /// docs/spec/fields/sealed.yaml, Opened, Call
+    pub(crate) fn keyless_argument(
+        &mut self,
+        store: &storage::Step<'_>,
+        argument: &kept::Argument,
+    ) -> bool {
+        let (table, field) = (&argument.placed.0, &argument.placed.1);
+        let (Some(row), Some(audience)) = (&argument.audience, self.audience_table(table, field))
+        else {
+            return false;
+        };
+        let Ok(named) = named(store, &audience, row) else {
+            return false;
+        };
+        let Some(hosted) = named else {
+            return inserted(store, &audience, row)
+                .ok()
+                .flatten()
+                .is_some_and(|doc| {
+                    self.keyed_tables
+                        .get(&audience)
+                        .is_some_and(|(field, keyed)| doc.get(field) != Some(keyed))
+                });
+        };
+        let asking = self.online;
+        let Some(keys) = self.held.keys_mut() else {
+            return false;
+        };
+        let Ok(resolved) = resolved(store, keys, &audience) else {
+            return false;
+        };
+        keys.keyless(
+            (&audience, &hosted),
+            &|_, row| resolved.get(row).cloned(),
+            asking,
+        )
+        .unwrap_or(false)
+    }
+
     /// docs/spec/fields/sealed.yaml, Call
     pub(crate) fn audience_table(&self, table: &str, field: &str) -> Option<String> {
         self.fields

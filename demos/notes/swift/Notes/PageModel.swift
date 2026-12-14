@@ -4,8 +4,8 @@ import Observation
 
 /// One opened page: its row and meta, its title and body, its revisions and comments. A private
 /// page's title and blocks are sealed to its space's members: the client seals each write and
-/// opens each read, so the model writes and reads plaintext, a value it cannot open reading as
-/// `lockedText`.
+/// opens each read, so the model writes and reads plaintext; a page whose title it cannot open
+/// shows as sealed and loads no title to edit.
 @MainActor @Observable
 final class PageModel {
   let id: PageID
@@ -91,8 +91,8 @@ final class PageModel {
     body.sent = { perf?.wrote($0, $1) }
     body.refused = { [weak self] reason in self?.refuse(reason) }
     read.changed = { [weak self] in
-      guard let self, let row = self.read.value??.page else { return }
-      self.title.read(row.name)
+      guard let self, let name = self.read.value??.page.title.opened else { return }
+      self.title.read(name)
     }
   }
 

@@ -459,14 +459,16 @@ export const named = replicated.internalMutation({
 export const paged = replicated.internalMutation({
   args: { space: v.id("spaces"), title: sealedTitle, icon: v.string(), updatedAt: v.number() },
   returns: v.id("pages"),
-  handler: async (ctx, { space, title, icon, updatedAt }) =>
-    await ctx.db.insert("pages", {
+  handler: async (ctx, { space, title, icon, updatedAt }) => {
+    const named = await ctx.open([title], ([typed]) => typed);
+    return await ctx.db.insert("pages", {
       space,
-      title,
-      text: plainText(title) ?? "",
+      title: named,
+      text: plainText(named) ?? "",
       icon,
       updatedAt,
-    }),
+    });
+  },
 });
 
 /** A block's row, its search copy beside its text. */
@@ -509,7 +511,9 @@ export const written = replicated.internalMutation({
   returns: v.null(),
   handler: async (ctx, { id, content }) => {
     const block = await ctx.db.get(id);
-    if (block !== null) await ctx.db.patch(id, { content, ...copied(block, plainRich(content)) });
+    const next = await ctx.open([content], ([written]) => written);
+    if (block !== null)
+      await ctx.db.patch(id, { content: next, ...copied(block, plainRich(next)) });
     return null;
   },
 });

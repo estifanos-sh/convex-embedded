@@ -177,7 +177,7 @@ private struct SpaceLine: View {
   var body: some View {
     let large = type.isAccessibilitySize
     Button {
-      workspace.show(locked ? .devices : .space(space.id))
+      workspace.show(locked && workspace.lock == .locked ? .devices : .space(space.id))
     } label: {
       HStack(spacing: Theme.spaceMd) {
         let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.spaceXs)) : AnyLayout(HStackLayout(spacing: Theme.spaceMd))
@@ -206,8 +206,8 @@ private struct SpaceLine: View {
     }
   }
 
-  /// A sealed space this device cannot open until it is added.
-  private var locked: Bool { space.kind == .private && workspace.lock == .locked }
+  /// A sealed space whose name reads as its envelope, which this device holds no key to open.
+  private var locked: Bool { space.entry.name?.name.opened == nil && space.entry.name != nil }
 
   private var detail: String {
     if locked { return "Sealed · Locked" }

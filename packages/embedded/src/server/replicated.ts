@@ -89,7 +89,7 @@ export type EmbeddedQueryCtx<DataModel extends GenericDataModel> = Omit<
 
 export type MutationCtx = Omit<GenericMutationCtx<GenericDataModel>, "db"> & {
   db: GenericDatabaseWriter<GenericDataModel>;
-  open: (inputs: unknown, compute?: unknown) => Promise<ArrayBuffer>;
+  open: (inputs: unknown, compute?: unknown) => Promise<unknown>;
 };
 
 type ArgsValidator = PropertyValidators | void | GenericValidator;

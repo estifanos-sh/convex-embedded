@@ -395,7 +395,8 @@ export class Run {
           return turn.after(() => ctx.scheduler.cancel(id));
         },
       },
-      open: (inputs: unknown) => turn.after(() => this.opens.open(inputs)),
+      open: (inputs: unknown, compute?: unknown) =>
+        turn.after(() => this.opens.open(inputs, compute)),
       storage: {
         generateUploadUrl: () =>
           this.uploads.noted(turn.after(() => ctx.storage.generateUploadUrl())),

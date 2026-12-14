@@ -299,7 +299,7 @@ export class Drill {
     const page = space?.space.pages.find((node) => node.page === id)?.page;
     if (space === undefined || page === undefined) return;
     if (verb === "enter") this.navigator.open(space.space._id, page, wide());
-    const body = bodies.open(space.space._id, page, space.space.kind === "private");
+    const body = bodies.open(space.space._id, page);
     await until(body.loaded, (loaded) => loaded);
     if (verb === "burst") {
       const block = last(body);

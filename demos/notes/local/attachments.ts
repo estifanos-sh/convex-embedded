@@ -24,10 +24,10 @@ async function store(
 
 /**
  * Stores an image (or any file) on this device and places it as a block of a shared page
- * (`blocks:image`), online or offline: the device uploads the file before the block's replay
- * reaches the deployment. A private page's file is posted to `files:generateUploadUrl`'s URL and
- * named by `blocks:image`, which seals it: a file stored here stays plain
- * (docs/spec/fields/sealed.yaml, File).
+ * (`blocks:image`), online or offline, for a host whose client posts no bytes to an upload URL:
+ * the device uploads the file before the block's replay reaches the deployment. A file stored
+ * here stays plain, so a private page's file is posted to `files:generateUploadUrl`'s URL and
+ * named by `blocks:image`, which seals it (docs/spec/fields/sealed.yaml, File).
  */
 export const image = local.action({
   args: {

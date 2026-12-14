@@ -1,12 +1,12 @@
 import type { Id } from "$convex/_generated/dataModel";
 import { useCallback, useEffect, useState } from "react";
 
-/** What one space's region answered: the rows it shows, or that its space is sealed to this device. */
-export type Answer = { kind: "counted"; count: number } | { kind: "sealed" };
+/** What one space's region answered: the rows it shows. */
+export type Answer = { kind: "counted"; count: number };
 
 /**
  * A screen of one region per space, as a whole: `loading` until every space answered or one shows
- * rows, `empty` once each answered with none or is sealed, `shown` once one has rows.
+ * rows, `empty` once each answered with none, `shown` once one has rows.
  */
 export type Tally = { kind: "loading" } | { kind: "empty" } | { kind: "shown" };
 
@@ -26,11 +26,7 @@ export function useTally(
       setAnswers((was) => {
         const held = was.key === key ? was.bySpace : new Map<Id<"spaces">, Answer>();
         const before = held.get(space);
-        if (
-          before?.kind === answer.kind &&
-          (before.kind === "sealed" || (answer.kind === "counted" && before.count === answer.count))
-        )
-          return was;
+        if (before?.count === answer.count) return was;
         return { key, bySpace: new Map(held).set(space, answer) };
       }),
     [key],

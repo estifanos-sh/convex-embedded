@@ -428,7 +428,7 @@ object Drill {
         var shown = ""
         for (character in text) {
             val next = shown + character
-            client.mutation<Unit?>("blocks:type", mapOf("id" to blockId.raw, "text" to next, "base" to shown))
+            client.mutation<Unit?>("blocks:type", mapOf("space" to space.raw, "id" to blockId.raw, "text" to next, "base" to shown))
             shown = next
         }
         open(workspace, title)

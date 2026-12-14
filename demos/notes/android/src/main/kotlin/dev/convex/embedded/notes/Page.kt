@@ -123,6 +123,8 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -805,7 +807,11 @@ private fun Kept(workspace: Workspace, page: PageId, revId: RevisionId) {
 }
 
 private fun titled(revision: Revision): String? {
-    val title = revision.value.stringField("title")
+    val title = when (val kept = (revision.value as? JsonObject)?.get("title")) {
+        is JsonPrimitive -> kept.content.takeIf { kept.isString }
+        is JsonObject -> LOCKED
+        else -> null
+    }
     return title?.ifEmpty { "Untitled" }
 }
 

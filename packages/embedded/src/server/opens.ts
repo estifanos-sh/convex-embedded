@@ -26,14 +26,18 @@ export class Opens {
   }
 
   /** {@link Opened} */
-  open(inputs: unknown): Promise<ArrayBuffer> {
-    if (!Array.isArray(inputs))
+  open(inputs: unknown, compute: unknown): Promise<unknown> {
+    if (!Array.isArray(inputs) || typeof compute !== "function")
       return Promise.reject(
         hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
           "ctx.open takes an array of values and a function.",
         ),
       );
+    if (!inputs.some((input) => input instanceof ArrayBuffer)) {
+      const value: unknown = Reflect.apply(compute, undefined, [inputs]);
+      return Promise.resolve(value === undefined ? null : value);
+    }
     const hasher = new Hasher(Domain.VALUE);
     this.#reads.push(
       inputs.flatMap((input) => {

@@ -3,7 +3,6 @@ import { ConvexError, type Value } from "convex/values";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
-import { image } from "~local/attachments";
 
 import type { Props } from "../../../lib/kinds";
 import type { Mark, Rich } from "../../../lib/rich";
@@ -35,7 +34,6 @@ export class SpaceBlocks implements Blocks {
     private readonly client: ConvexEmbeddedClient,
     private readonly space: Id<"spaces">,
     private readonly page: Id<"pages">,
-    private readonly sealed: boolean,
   ) {}
 
   type(block: Block, base: string | undefined, next: string): Promise<unknown> {
@@ -130,11 +128,9 @@ export class SpaceBlocks implements Blocks {
   }
 
   /**
-   * Places the file as a block (`blocks:image`). A shared space's file is stored with
-   * `ctx.storage` in one local action (`local/attachments:image`), so the device uploads it before
-   * the block's replay reaches the deployment; a private one's is posted to an upload URL the
-   * device answers, since a file stored here stays plain, and the call naming it seals it: its
-   * bytes leave the device only as ciphertext (docs/spec/fields/sealed.yaml, File).
+   * Places the file as a block: it is posted to an upload URL the device answers, offline
+   * included, and `blocks:image` names it, which seals a private space's file, so its bytes leave
+   * the device only as ciphertext (docs/spec/fields/sealed.yaml, File, Attached).
    */
   async store(stored: Stored): Promise<string> {
     const { file, token } = stored;
@@ -151,13 +147,6 @@ export class SpaceBlocks implements Blocks {
       width: stored.width,
     };
     const place = { space: this.space, page: this.page, token, ...stored.place };
-    if (!this.sealed)
-      return await this.client.action(image, {
-        ...place,
-        bytes: await file.arrayBuffer(),
-        contentType,
-        props,
-      });
     const url = await this.client.mutation(api.files.generateUploadUrl, {});
     const answer = await fetch(url, {
       method: "POST",

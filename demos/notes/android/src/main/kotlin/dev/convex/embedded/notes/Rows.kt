@@ -134,6 +134,13 @@ sealed class Sealed<out T> {
 
     data class Locked(val envelope: JsonObject) : Sealed<Nothing>()
 
+    /** The value, or `null` where this device cannot open it. */
+    val opened: T?
+        get() = when (this) {
+            is Open -> value
+            is Locked -> null
+        }
+
     /** The value, or [locked] where this device cannot open it. */
     fun or(locked: @UnsafeVariance T): T = when (this) {
         is Open -> value
@@ -151,7 +158,7 @@ class SealedSerializer<T>(private val value: KSerializer<T>) : KSerializer<Seale
     override fun deserialize(decoder: Decoder): Sealed<T> {
         val json = decoder as? JsonDecoder ?: throw SerializationException("A sealed field decodes only from JSON")
         val field = json.decodeJsonElement()
-        return if (field is JsonObject && "\$bytes" in field) {
+        return if (field is JsonObject && field.size == 1 && (field["\$bytes"] as? JsonPrimitive)?.isString == true) {
             Sealed.Locked(field)
         } else {
             Sealed.Open(json.json.decodeFromJsonElement(value, field))

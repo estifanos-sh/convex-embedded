@@ -8,7 +8,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 import { replicated, type DataModel, type MutationCtx } from "./_embedded/blocks";
 import { edited, member } from "./lib/access";
 import { attach } from "./lib/attachments";
-import { copied, cut, joined, plainRich, plainText, plainValue, stripped } from "./lib/blocks";
+import { copied, cut, joined, plainRich, stripped } from "./lib/blocks";
 import { mapped, marked, scalarAt, typed, type Rich } from "../lib/rich";
 import { blockRow } from "./lib/rows";
 import { sealedFile, sealedProps, sealedRich, sealedText, sealedValue } from "./schema";
@@ -293,7 +293,8 @@ export const edit = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { id, content }) => {
     const { block, edited } = await editable(ctx, id);
-    await ctx.db.patch(id, { content, ...copied(block, plainRich(content)), ...edited });
+    const next = await ctx.open([content], ([written]) => written);
+    await ctx.db.patch(id, { content: next, ...copied(block, plainRich(next)), ...edited });
     return null;
   },
 });
@@ -317,17 +318,7 @@ export const type = replicated.mutation({
     const content = await ctx.open([block.content, base, text], ([current, shown, next]) =>
       typed(current, shown, next),
     );
-    const [current, next] = [plainRich(block.content), plainText(text)];
-    await ctx.db.patch(id, {
-      content,
-      ...copied(
-        block,
-        current === undefined || next === undefined
-          ? undefined
-          : typed(current, plainText(base), next),
-      ),
-      ...edited,
-    });
+    await ctx.db.patch(id, { content, ...copied(block, plainRich(content)), ...edited });
     return null;
   },
 });
@@ -357,18 +348,7 @@ export const mark = replicated.mutation({
     const content = await ctx.open([block.content, base, value], ([current, shown, held]) =>
       apply(current, shown, held),
     );
-    const current = plainRich(block.content);
-    const held = plainValue(value);
-    await ctx.db.patch(id, {
-      content,
-      ...copied(
-        block,
-        current === undefined || held === undefined
-          ? undefined
-          : apply(current, plainText(base), held),
-      ),
-      ...edited,
-    });
+    await ctx.db.patch(id, { content, ...copied(block, plainRich(content)), ...edited });
     return null;
   },
 });
@@ -397,15 +377,11 @@ export const convert = replicated.mutation({
       [block.content, strip],
       ([current, prefix]) => stripped(current, prefix) ?? current,
     );
-    const [current, prefix] = [plainRich(block.content), plainText(strip)];
     await ctx.db.patch(id, {
       type,
       props,
       content,
-      ...copied(
-        block,
-        current === undefined || prefix === undefined ? undefined : stripped(current, prefix),
-      ),
+      ...copied(block, plainRich(content)),
       ...edited,
     });
     return null;
@@ -430,14 +406,15 @@ export const insert = replicated.mutation({
   handler: async (ctx, { space, page, parent, after, type, props, text }) => {
     const edited = await live(ctx, space, page);
     const order = await level(ctx, page, parent ?? undefined);
+    const content = await ctx.open([text], ([typed]) => ({ text: typed, marks: [] }));
     const id = await ctx.db.insert("blocks", {
       space,
       page,
       ...(parent === null ? {} : { parent }),
       type,
       props,
-      content: await ctx.open([text], ([typed]) => ({ text: typed, marks: [] })),
-      text: plainText(text) ?? "",
+      content,
+      text: plainRich(content)?.text ?? "",
       seen: {},
       ...edited,
     });
@@ -475,7 +452,7 @@ export const image = replicated.mutation({
       ...(parent === null ? {} : { parent }),
       type,
       props,
-      content: await ctx.open([], () => ({ text: "", marks: [] })),
+      content: await ctx.open([props], () => ({ text: "", marks: [] })),
       text: "",
       seen: {},
       ...edited,
@@ -512,9 +489,7 @@ export const split = replicated.mutation({
       text: cut(current, at, shown).tail.text,
       marks: [],
     }));
-    const current = plainRich(block.content);
-    const plain = current === undefined ? undefined : cut(current, at, plainText(base));
-    await ctx.db.patch(id, { content: head, ...copied(block, plain?.head), ...edited });
+    await ctx.db.patch(id, { content: head, ...copied(block, plainRich(head)), ...edited });
     const created = await ctx.db.insert("blocks", {
       space,
       page: block.page,
@@ -522,7 +497,7 @@ export const split = replicated.mutation({
       type,
       props,
       content: tail,
-      text: plain?.tail.text ?? "",
+      text: plainRich(tail)?.text ?? "",
       seen: {},
       ...edited,
     });
@@ -546,15 +521,7 @@ export const merge = replicated.mutation({
     const content = await ctx.open([target.content, block.content], ([kept, taken]) =>
       joined(kept, taken),
     );
-    const [kept, taken] = [plainRich(target.content), plainRich(block.content)];
-    await ctx.db.patch(into, {
-      content,
-      ...copied(
-        target,
-        kept === undefined || taken === undefined ? undefined : joined(kept, taken),
-      ),
-      ...edited,
-    });
+    await ctx.db.patch(into, { content, ...copied(target, plainRich(content)), ...edited });
     await absorb(ctx, block, target);
     return null;
   },

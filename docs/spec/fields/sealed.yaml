@@ -333,11 +333,21 @@ Opened:
     it is, and answers a `Sealed<T>` naming the result; on the deployment, which holds no key, it
     runs nothing and answers the `Sealed<T>` naming the same result, the `n`th of the run's
     `ctx.open`s on both sides, so one handler body decides alike on each (Blind, principles.Convex).
-    Plaintext exists only inside `compute`. Each call keeps the digests of the envelopes it was
-    handed, every bytes input in order. An input whose key the device does not hold waits or refuses
+    A call none of whose inputs is sealed (an envelope read from a row, another call's `Sealed<T>`,
+    or a sealed argument its commit seals) runs `compute` on each side alike and answers its plain
+    result, counting no call: what it computes over is plain on the deployment too, a keyless
+    audience's argument among it, which its record carries plain (Call), so a handler derives a
+    plain field, such as a search index's copy, from that result and never from the argument
+    itself, which it sees as `Sealed<T>` on the device alone. A call with no inputs is such a call,
+    so a handler sealing a value it makes hands `ctx.open` a sealed value of the audience it writes
+    in. An argument whose audience argument
+    names no row the device holds rooted or its run inserted, or that names none, is sealed until
+    its commit.
+    Plaintext of a sealed input exists only inside `compute`. Each call keeps the digests of the
+    envelopes it was handed, every bytes input in order. An input whose key the device does not hold waits or refuses
     as a call's sealed argument does (Unkeyed). A result written to a sealed field is sealed at the
-    run's commit (Image); a call the deployment runs with no device's record before it, which no
-    device sealed, is refused `EMBEDDED_UNHELD`, writing nothing.
+    run's commit (Image); a call over sealed inputs the deployment runs with no device's record
+    before it, which no device sealed, is refused `EMBEDDED_UNHELD`, writing nothing.
   from: [Blind, Unkeyed, principles.Convex, principles.Deterministic]
 
 Image:

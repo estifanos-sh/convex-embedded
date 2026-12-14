@@ -5,6 +5,7 @@ import {
   ChevronsUpDown,
   FileText,
   House,
+  Lock,
   MoreHorizontal,
   Plus,
   Search,
@@ -77,7 +78,16 @@ import {
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-import { spaceName, title, Tree, type Drop, type Page, type Space } from "../../lib/workspace";
+import {
+  spaceName,
+  title,
+  Tree,
+  unsealed,
+  type Drop,
+  type Page,
+  type Space,
+} from "../../lib/workspace";
+import { AddSheet, useLock } from "./keys";
 import { router } from "./lib/client";
 import type { Route } from "./lib/route";
 import { Badge } from "./status";
@@ -262,12 +272,38 @@ function Spaces(props: Routed): ReactElement {
             </SidebarMenuButton>
           </SidebarMenuItem>
         ) : (
-          results.map((space) => (
-            <SpaceSection key={space.space._id} space={space} route={props.route} />
-          ))
+          results.map((space) =>
+            space.name !== null && unsealed(space.name.name) === undefined ? (
+              <LockedSpace key={space.space._id} />
+            ) : (
+              <SpaceSection key={space.space._id} space={space} route={props.route} />
+            ),
+          )
         )}
       </SidebarMenu>
     </SidebarGroup>
+  );
+}
+
+/**
+ * A sealed space whose name this browser holds no key to open (docs/spec/fields/sealed.yaml,
+ * Delivered): its row says so, and on a locked browser offers to add it.
+ */
+function LockedSpace(): ReactElement {
+  const lock = useLock();
+  const [open, setOpen] = useState(false);
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        className="text-muted-foreground"
+        disabled={lock.kind !== "locked"}
+        onClick={() => setOpen(true)}
+      >
+        <Lock aria-label="Sealed" />
+        <span>Locked</span>
+      </SidebarMenuButton>
+      <AddSheet open={open} onClose={() => setOpen(false)} />
+    </SidebarMenuItem>
   );
 }
 
@@ -313,10 +349,9 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
         parent,
         after: null,
         title: "",
-        ...(sealed ? { sealed: "" } : {}),
       }).then((page) => router.go({ kind: "page", id: page }), shell.report);
     },
-    [create, id, sealed, shell],
+    [create, id, shell],
   );
   const drop = useCallback(
     (carried: string, target: Id<"pages">, where: Drop): void => {

@@ -40,8 +40,6 @@ export interface EditorPaneHandle {
 
 interface EditorPaneProps {
   space: Id<"spaces">;
-  /** A private space's files are uploaded sealed ({@link SpaceBlocks}). */
-  sealed: boolean;
   documentId: Id<"pages">;
   empty: ReactElement;
   reopenNonce: number;
@@ -89,13 +87,12 @@ function Placed(props: {
  */
 const EditorPane = memo(
   forwardRef<EditorPaneHandle, EditorPaneProps>(function EditorPane(props, ref): ReactElement {
-    const { space, sealed, documentId, onUpload, reportError, reopenNonce, status } = props;
+    const { space, documentId, onUpload, reportError, reopenNonce, status } = props;
     const [retry, setRetry] = useState(0);
     // A restored revision and a retry each open the body afresh.
     const body = useMemo(
-      () =>
-        new Body(client, new SpaceBlocks(client, space, documentId, sealed), documentId, onUpload),
-      [space, sealed, documentId, onUpload, reopenNonce, retry],
+      () => new Body(client, new SpaceBlocks(client, space, documentId), documentId, onUpload),
+      [space, documentId, onUpload, reopenNonce, retry],
     );
     const listRef = useRef<HTMLDivElement | null>(null);
     const fileRef = useRef<HTMLInputElement | null>(null);

@@ -17,14 +17,18 @@ enum Sealed<Value: Decodable & Equatable>: Decodable, Equatable {
   case open(Value)
   case locked
 
-  private enum Envelope: String, CodingKey { case bytes = "$bytes" }
-
   init(from decoder: Decoder) throws {
-    if let envelope = try? decoder.container(keyedBy: Envelope.self), envelope.contains(.bytes) {
+    let field = try decoder.singleValueContainer()
+    if let envelope = try? field.decode([String: String].self), envelope.count == 1, envelope["$bytes"] != nil {
       self = .locked
     } else {
-      self = .open(try decoder.singleValueContainer().decode(Value.self))
+      self = .open(try field.decode(Value.self))
     }
+  }
+
+  /// The value, or nil where this device cannot open it.
+  var opened: Value? {
+    if case .open(let value) = self { value } else { nil }
   }
 
   /// The value, or `locked` where this device cannot open it.

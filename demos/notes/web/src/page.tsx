@@ -59,7 +59,14 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-import { ancestors, spaceName, title as named, type Page, type Space } from "../../lib/workspace";
+import {
+  ancestors,
+  spaceName,
+  title as named,
+  unsealed,
+  type Page,
+  type Space,
+} from "../../lib/workspace";
 import type { Title } from "../../lib/title";
 import { Signal } from "../../lib/signal";
 import { Comments } from "./comments";
@@ -76,7 +83,7 @@ import { PageLine, SpaceList, write } from "./space-list";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
-import { ago, Banner, Empty, Loading, Region, refused, SealedRow, unheld, when } from "./ui";
+import { ago, Banner, Empty, Loading, Region, refused, SealedRow, when } from "./ui";
 
 const ICONS = [
   "📄",
@@ -108,34 +115,47 @@ const column = "mx-auto w-full max-w-3xl px-12 pt-6 pb-[40vh] max-md:px-5 max-md
 const loading = <Loading />;
 
 export function PageView(props: { id: Id<"pages"> }): ReactElement {
-  const lock = useLock();
   return (
     <Region
       key={props.id}
-      fallback={(failure, retry) =>
-        unheld(failure) && lock.kind === "locked" ? (
-          <div className={canvas}>
-            <TopBar crumbs={[]} />
-            <div className={column}>
-              <AddNotice text="This page is sealed. It opens here once a device that opens your sealed spaces adds this browser." />
-            </div>
+      fallback={(failure, retry) => (
+        <div className={canvas}>
+          <TopBar crumbs={[]} />
+          <div className={column}>
+            {failure.code === "EMBEDDED_SEALED" ? (
+              <SealedRow failure={failure} locked={false} />
+            ) : (
+              <Banner failure={failure} action={{ label: "Retry", run: retry }} />
+            )}
           </div>
-        ) : (
-          <div className={canvas}>
-            <TopBar crumbs={[]} />
-            <div className={column}>
-              {unheld(failure) ? (
-                <SealedRow failure={failure} locked={false} />
-              ) : (
-                <Banner failure={failure} action={{ label: "Retry", run: retry }} />
-              )}
-            </div>
-          </div>
-        )
-      }
+        </div>
+      )}
     >
       <Load id={props.id} />
     </Region>
+  );
+}
+
+/**
+ * A page whose title this browser holds no key to open: its envelope reads in place
+ * (docs/spec/fields/sealed.yaml, Delivered), so the page says it is sealed and opens nothing.
+ */
+function Locked(): ReactElement {
+  const lock = useLock();
+  return (
+    <div className={canvas}>
+      <TopBar crumbs={[]} />
+      <div className={column}>
+        {lock.kind === "locked" ? (
+          <AddNotice text="This page is sealed. It opens here once a device that opens your sealed spaces adds this browser." />
+        ) : (
+          <Alert>
+            <ShieldCheck />
+            <AlertDescription>Sealed. It opens here once its key arrives.</AlertDescription>
+          </Alert>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -165,6 +185,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
         <Loading />
       </div>
     );
+  if (unsealed(answer.page.title) === undefined) return <Locked />;
   return <Opened page={answer.page} meta={answer.meta} space={space} />;
 }
 
@@ -332,7 +353,6 @@ function Opened(props: { page: Page; meta: Meta; space: Space }): ReactElement {
               ref={editor}
               key={`${id}:${reopen}`}
               space={page.space}
-              sealed={sealed}
               documentId={id}
               empty={loading}
               reopenNonce={reopen}
@@ -904,7 +924,7 @@ function SpaceLine(props: { space: Space }): ReactElement {
   const { space, member } = props.space;
   const sealed = space.kind === "private";
   const lock = useLock();
-  const locked = sealed && lock.kind === "locked";
+  const locked = props.space.name !== null && unsealed(props.space.name.name) === undefined;
   const [adding, setAdding] = useState(false);
   const pages = usePaginatedQuery(api.pages.list, { space: space._id }, { initialNumItems: 64 });
   const count = pages.results.length;
@@ -922,7 +942,11 @@ function SpaceLine(props: { space: Space }): ReactElement {
         glyph={sealed ? ShieldCheck : Users}
         title={spaceName(props.space) || "Untitled space"}
         sub={detail}
-        onOpen={() => (locked ? setAdding(true) : router.go({ kind: "space", id: space._id }))}
+        onOpen={() =>
+          locked && lock.kind === "locked"
+            ? setAdding(true)
+            : router.go({ kind: "space", id: space._id })
+        }
       />
       <AddSheet open={adding} onClose={() => setAdding(false)} />
     </>

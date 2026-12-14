@@ -364,7 +364,7 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) 
     val pagesState by space.pages.state.collectAsStateWithLifecycle()
     val shownName = entry.name?.shown.orEmpty()
     val count = if (pagesState.isExhausted) pagesState.items.count { it.trashedAt == null } else null
-    val sealedAway = entry.space.isPrivate && locked
+    val sealedAway = entry.name?.name is Sealed.Locked
     val failure = pagesState.failureOrNull
 
     ListItem(
@@ -421,7 +421,7 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) 
             }
         },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        modifier = Modifier.clickable { workspace.go(if (sealedAway) Route.Locked else Route.Space(entry.space.id)) },
+        modifier = Modifier.clickable { workspace.go(if (sealedAway && locked) Route.Locked else Route.Space(entry.space.id)) },
     )
 }
 

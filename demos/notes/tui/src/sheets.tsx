@@ -298,6 +298,9 @@ export function Devices(props: { onClose: () => void }): ReactNode {
   const [entry, setEntry] = useState<Entry>({ kind: "closed" });
   const [refused, setRefused] = useState<string | null>(null);
   const lock = decodeLock(keys);
+  // The recovery code this device's synced slot holds, used with one key
+  // (docs/spec/sync/keys.yaml, Recovery).
+  const saved = lock.kind === "locked" ? lock.recovery : null;
   useKeyboard((key) => {
     if (entry.kind === "drafted") {
       if (key.name === "escape") setEntry({ kind: "closed" });
@@ -307,6 +310,10 @@ export function Devices(props: { onClose: () => void }): ReactNode {
     if (key.name === "a" || key.name === "c") {
       setRefused(null);
       setEntry({ kind: "drafted", text: "" });
+    }
+    if (key.name === "r" && saved !== null) {
+      setRefused(null);
+      send(saved);
     }
   });
   const send = (text: string): void => {
@@ -332,10 +339,16 @@ export function Devices(props: { onClose: () => void }): ReactNode {
               ["esc", "cancel"],
             ]
           : lock.kind === "locked"
-            ? [
-                ["c", "type a code"],
-                ["esc", "close"],
-              ]
+            ? saved === null
+              ? [
+                  ["c", "type a code"],
+                  ["esc", "close"],
+                ]
+              : [
+                  ["c", "type a code"],
+                  ["r", "use saved recovery code"],
+                  ["esc", "close"],
+                ]
             : [
                 ["a", "add a device"],
                 ["esc", "close"],

@@ -580,8 +580,8 @@ class SearchModel(private val workspace: Workspace) {
         }
         val privatePages = workspace.spaces.results.filter { it.space.isPrivate }.flatMap { entry ->
             workspace.space(entry.space.id).pages.results.filter { page ->
-                val held = page.name.lowercase().split(Regex("\\s+"))
-                page.trashedAt == null && words.all { word -> held.any { it.startsWith(word) } }
+                val held = page.title.opened?.lowercase()?.split(Regex("\\s+"))
+                page.trashedAt == null && held != null && words.all { word -> held.any { it.startsWith(word) } }
             }.map { PageMatch(it, entry.space.id) }
         }
         val textHits = bodies.flatMap { (space, found) ->

@@ -8,7 +8,7 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { Button } from "@/components/ui/button";
 
-import { body } from "../../lib/workspace";
+import { body, LOCKED } from "../../lib/workspace";
 
 import { Banner, decodeFailure, Loading, when, type Attempt } from "./ui";
 
@@ -88,13 +88,9 @@ function described(revision: EmbeddedRevision): { what: string; why: string; ver
       verb: "Restore this version",
     };
   const value: unknown = revision.value;
-  const title =
-    typeof value === "object" &&
-    value !== null &&
-    "title" in value &&
-    typeof value.title === "string"
-      ? value.title
-      : "";
+  const kept =
+    typeof value === "object" && value !== null && "title" in value ? value.title : undefined;
+  const title = kept instanceof ArrayBuffer ? LOCKED : typeof kept === "string" ? kept : "";
   return {
     what: `Version saved ${when(revision.createdAt)}`,
     why: `Titled ${title === "" ? "Untitled" : `“${title}”`}. Restoring puts back the title and every block as they were.`,

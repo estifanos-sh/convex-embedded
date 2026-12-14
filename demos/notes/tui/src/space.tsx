@@ -50,7 +50,6 @@ export function SpaceView(props: {
         parent: null,
         after: null,
         title: "",
-        ...(space.space.kind === "private" ? { sealed: "" } : {}),
       })
       .then((created) => {
         setPageId(created);

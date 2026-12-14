@@ -27,7 +27,6 @@ export async function createPage(
     parent,
     after: null,
     title: "",
-    ...(space.space.kind === "private" ? { sealed: "" } : {}),
   });
   navigator.open(space.space._id, id, wide);
 }

@@ -179,6 +179,13 @@ struct SealedState: View {
     }
   }
 
+  /// A page whose title reads as its envelope, which this device holds no key to open
+  /// (docs/spec/fields/sealed.yaml, Delivered), else one a read refused.
+  static func of(_ page: PageModel, lock: KeysState.Kind?) -> Kind? {
+    if page.row?.title.opened == nil, page.row != nil { return lock == .locked ? .locked : .awaited }
+    return of(page.unavailable, lock: lock)
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
       Text(title).font(.body).foregroundStyle(kind == .forged ? Theme.contentError : Theme.contentPrimary)

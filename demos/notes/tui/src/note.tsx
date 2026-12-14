@@ -15,7 +15,7 @@ import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
 import { shortcuts, solid } from "../../lib/kinds.ts";
 import type { Title } from "../../lib/title.ts";
-import { body, title as titled, type Space } from "../../lib/workspace.ts";
+import { body, title as titled, unsealed, type Space } from "../../lib/workspace.ts";
 import { client } from "./lib/client.ts";
 import { Editor, type BlockRow } from "./lib/editor.ts";
 import { BOLD, Boundary, DIM, INVERSE, Quiet, said, tone } from "./ui.tsx";
@@ -102,7 +102,8 @@ function Page(props: {
   };
 
   const keys = (key: KeyEvent): void => {
-    if (!active || got === undefined || got === null) return;
+    if (!active || got === undefined || got === null || unsealed(got.page.title) === undefined)
+      return;
     // Keys arrive faster than renders: each reads the caret as the last key left it.
     const caret = editor.caret.get();
     const at = caret.kind === "title" ? -1 : lines.findIndex((line) => line.row._id === caret.id);
@@ -192,6 +193,9 @@ function Page(props: {
 
   if (got === undefined) return <Quiet> …</Quiet>;
   if (got === null) return <Quiet> This page is gone.</Quiet>;
+  // docs/spec/fields/sealed.yaml, Delivered
+  if (unsealed(got.page.title) === undefined)
+    return <Quiet> Sealed · Locked. It opens once a device that opens it adds this one.</Quiet>;
   return (
     <scrollbox ref={scroll} flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1}>
       <TitleLine

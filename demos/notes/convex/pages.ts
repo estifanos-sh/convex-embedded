@@ -160,10 +160,11 @@ export const create = replicated.mutation({
     const writer = await member(ctx, space, "editor");
     const row = await ctx.db.get(space);
     if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: space });
+    const named = await ctx.open([title], ([typed]) => typed);
     const id = await ctx.db.insert("pages", {
       space,
-      title,
-      text: plainText(title) ?? "",
+      title: named,
+      text: plainText(named) ?? "",
       ...(icon === undefined ? {} : { icon }),
       updatedAt: readTime(),
       editedBy: writer.user,
@@ -192,15 +193,15 @@ export const editTitle = replicated.mutation({
   handler: async (ctx, { space, id, title, base }) => {
     const { page, writer } = await reached(ctx, id, "editor");
     if (page.space !== space) throw new ConvexError({ code: "NOT_FOUND", id });
-    const plain = plainText(page.title);
-    const next = plainText(title);
+    const next = await ctx.open([page.title, base, title], ([current, shown, typed]) =>
+      rebase(current, shown, typed),
+    );
+    const [plain, typed] = [plainText(page.title), plainText(next)];
     await ctx.db.patch(id, {
-      title: await ctx.open([page.title, base, title], ([current, shown, typed]) =>
-        rebase(current, shown, typed),
-      ),
-      ...(plain === undefined || next === undefined
+      title: next,
+      ...(plain === undefined || typed === undefined
         ? {}
-        : { text: rebase(page.text, plain, rebase(plain, plainText(base), next)) }),
+        : { text: rebase(page.text, plain, typed) }),
       updatedAt: readTime(),
       editedBy: writer.user,
     });

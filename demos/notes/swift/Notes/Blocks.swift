@@ -33,90 +33,14 @@ struct Mark: Decodable, Equatable {
 }
 
 /// A block's rich text: its characters and the marks over them. Its text math is
-/// `demos/notes/lib/rich.ts`'s, which a private block's intents run here, over the plaintext only a
-/// member's device opens (docs/spec/fields/sealed.yaml, Blind).
+/// `demos/notes/lib/rich.ts`'s, which each intent's `ctx.open` runs (docs/spec/fields/sealed.yaml,
+/// Opened).
 struct Rich: Decodable, Equatable {
   var text: String
   var marks: [Mark]
 
   var json: JSON {
     .object(["text": .string(text), "marks": .array(marks.map(\.json))])
-  }
-
-  private var scalars: Int { text.unicodeScalars.count }
-
-  /// The scalar index of the UTF-16 offset `at` of `base`, the text an editor showed, in this text:
-  /// past the change between them it moves with it, inside it it lands at the change's end; an
-  /// offset inside a surrogate pair is taken as the scalar it splits.
-  func scalar(_ at: Int, of base: String) -> Int {
-    let current = Array(text.utf16)
-    let shown = Array(base.utf16)
-    var offset = at
-    if shown != current {
-      var prefix = 0
-      while prefix < shown.count, prefix < current.count, shown[prefix] == current[prefix] { prefix += 1 }
-      var suffix = 0
-      while suffix + prefix < shown.count, suffix + prefix < current.count,
-        shown[shown.count - suffix - 1] == current[current.count - suffix - 1]
-      {
-        suffix += 1
-      }
-      if at > prefix {
-        offset = at >= shown.count - suffix ? at + current.count - shown.count : current.count - suffix
-      }
-    }
-    var units = 0
-    var index = 0
-    for scalar in text.unicodeScalars {
-      units += UTF16.width(scalar)
-      if units > offset { return index }
-      index += 1
-    }
-    return index
-  }
-
-  /// The text and marks over the scalars `from` to `to`, counted from `from`.
-  func clipped(_ from: Int, _ to: Int) -> Rich {
-    let all = Array(text.unicodeScalars)
-    let start = max(0, min(from, all.count))
-    let end = max(start, min(to, all.count))
-    var view = String.UnicodeScalarView()
-    view.append(contentsOf: all[start..<end])
-    let marks = self.marks.compactMap { mark -> Mark? in
-      let low = max(mark.from, start)
-      let high = min(mark.to, end)
-      return high > low ? Mark(from: low - start, to: high - start, key: mark.key, value: mark.value) : nil
-    }
-    return Rich(text: String(view), marks: marks)
-  }
-
-  /// This text with `key` set to `value` over the scalars `from` to `to`, or cleared there on `.null`.
-  func marked(_ from: Int, _ to: Int, key: String, value: JSON) -> Rich {
-    var kept: [Mark] = []
-    for mark in marks {
-      if mark.key != key || mark.to <= from || mark.from >= to {
-        kept.append(mark)
-        continue
-      }
-      if mark.from < from { kept.append(Mark(from: mark.from, to: from, key: key, value: mark.value)) }
-      if mark.to > to { kept.append(Mark(from: to, to: mark.to, key: key, value: mark.value)) }
-    }
-    if value != .null, from < to { kept.append(Mark(from: from, to: to, key: key, value: value)) }
-    return Rich(text: text, marks: kept)
-  }
-
-  /// Backspace at a block's start: `block`'s text and marks after this one's.
-  func joined(_ block: Rich) -> Rich {
-    let offset = scalars
-    return Rich(
-      text: text + block.text,
-      marks: marks + block.marks.map { Mark(from: $0.from + offset, to: $0.to + offset, key: $0.key, value: $0.value) })
-  }
-
-  /// A markdown shortcut's text: `strip`, the prefix typed to ask for it, leaves its start.
-  func stripped(_ strip: String) -> Rich {
-    guard !strip.isEmpty, text.hasPrefix(strip) else { return self }
-    return clipped(strip.unicodeScalars.count, scalars)
   }
 }
 

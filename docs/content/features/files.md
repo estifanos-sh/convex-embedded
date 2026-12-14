@@ -9,57 +9,41 @@ mutation (convex 1.48) and in a local action, and `ctx.db.system.get` and `ctx.d
 on `_storage` and `_scheduled_functions`. A file stored offline has its `Id<"_storage">` at once and uploads when the
 device reconnects, before any write that names it reaches the deployment. A page uploads through
 `UploadFetch`, a `fetch` that fulfills a device-local upload URL and forwards every other request,
-or stores the bytes in a device-only action, as the demo places an image in a page:
+as the demo places an image in a page, one path for a shared and a private space alike:
 
-<!-- sample: demos/notes/local/attachments.ts -->
+<!-- sample: demos/notes/web/src/lib/writes.ts -->
 
 ```ts
-/** Stores the bytes on this device, checked against what was chosen. */
-async function store(
-  ctx: {
-    storage: {
-      store(blob: Blob): Promise<Id<"_storage">>;
-      get(id: Id<"_storage">): Promise<Blob | null>;
+  async store(stored: Stored): Promise<string> {
+    const { file, token } = stored;
+    const contentType = file.type || "application/octet-stream";
+    const props = {
+      backgroundColor: "default",
+      caption: "",
+      height: stored.height,
+      name: file.name,
+      previewWidth: stored.width,
+      showPreview: true,
+      textAlignment: "left",
+      url: `${filePath}${encodeURIComponent(token)}`,
+      width: stored.width,
     };
-  },
-  bytes: ArrayBuffer,
-  contentType: string,
-) {
-  const storageId = await ctx.storage.store(new Blob([bytes], { type: contentType }));
-  const stored = await ctx.storage.get(storageId);
-  if (stored === null || stored.size !== bytes.byteLength) {
-    throw new Error("The stored file does not match the chosen one.");
+    const place = { space: this.space, page: this.page, token, ...stored.place };
+    const url = await this.client.mutation(api.files.generateUploadUrl, {});
+    const answer = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": contentType },
+      body: file,
+    });
+    const storage = decodeUploaded(await answer.json());
+    if (storage === undefined) throw new ConvexError({ code: "NOT_UPLOADED", name: file.name });
+    return await this.client.mutation(api.blocks.image, {
+      ...place,
+      file: storage,
+      type: contentType.startsWith("image/") ? "image" : "file",
+      props,
+    });
   }
-  return { storageId, size: stored.size };
-}
-
-/**
- * Stores an image (or any file) on this device and places it as a block of a shared page
- * (`blocks:image`), online or offline: the device uploads the file before the block's replay
- * reaches the deployment. A private page's file is posted to `files:generateUploadUrl`'s URL and
- * named by `blocks:image`, which seals it: a file stored here stays plain
- * (docs/spec/fields/sealed.yaml, File).
- */
-export const image = local.action({
-  args: {
-    bytes: v.bytes(),
-    contentType: v.string(),
-    space: v.id("spaces"),
-    page: v.id("pages"),
-    token: v.string(),
-    parent: v.union(v.id("blocks"), v.null()),
-    after: v.union(v.id("blocks"), v.null()),
-    props: v.record(v.string(), v.any()),
-  },
-  returns: v.string(),
-  handler: async (ctx, { bytes, contentType, props, ...block }) => {
-    const { storageId } = await store(ctx, bytes, contentType);
-    const type = contentType.startsWith("image/") ? "image" : "file";
-    const id = await ctx.runMutation(api.blocks.image, { ...block, file: storageId, type, props });
-    if (typeof id !== "string") throw new Error("The image block was not placed.");
-    return id;
-  },
-});
 ```
 
 `getUrl` answers a device-local URL while the device holds the bytes.

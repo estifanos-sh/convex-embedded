@@ -50,6 +50,8 @@ import { Banner, Button, Empty, Field, Group, IconButton, Loading, Row } from ".
 import { Together } from "./together";
 import { ago } from "./when";
 
+import { unsealed } from "../../lib/workspace";
+
 type Held = NonNullable<ReturnType<typeof useHeld>>;
 
 /** The page and the space it is in, once both have answered. */
@@ -373,7 +375,10 @@ function Canvas({ held, wide }: { held: Held; wide: boolean }) {
   const bodies = useContext(Shelf);
   const { read, space } = held;
   if (read === null) return null;
-  const body = bodies.open(space.space._id, read.page._id, space.space.kind === "private");
+  // docs/spec/fields/sealed.yaml, Delivered: a title this device holds no key to open reads as
+  // its envelope, so the page opens nothing.
+  if (unsealed(read.page.title) === undefined) return <Sealed forged={false} />;
+  const body = bodies.open(space.space._id, read.page._id);
   return <Blocks body={body} held={held} wide={wide} />;
 }
 
@@ -383,7 +388,10 @@ function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean })
   // The header keeps its identity while the space does, so a title's keystroke, which answers
   // `pages:get` anew, leaves the list unrendered: the head reads the page itself.
   const header = useMemo(() => <Head body={body} space={held.space} />, [body, held.space]);
-  if (refused !== undefined) return <Sealed error={refused} />;
+  if (refused !== undefined) {
+    if (decodeForged(refused) === undefined && decodeUnheld(refused) === undefined) throw refused;
+    return <Sealed forged={decodeForged(refused) !== undefined} />;
+  }
   if (!loaded) return <Loading />;
   return <BlockList body={body} header={header} wide={wide} />;
 }
@@ -392,11 +400,9 @@ function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean })
  * A private page this device cannot open (§8.7 Sealed, Forged): one line saying why, never text
  * that stands in for what it holds.
  */
-function Sealed({ error }: { error: unknown }) {
+function Sealed({ forged }: { forged: boolean }) {
   const styles = sheets[useScheme()];
   const colors = usePalette();
-  const forged = decodeForged(error) !== undefined;
-  if (!forged && decodeUnheld(error) === undefined) throw error;
   return (
     <View style={styles.column}>
       <Text

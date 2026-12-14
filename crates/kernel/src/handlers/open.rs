@@ -36,17 +36,26 @@ impl Session<'_, '_> {
             .ok_or_else(|| fault("EMBEDDED_INVALID_ARGUMENT", "ctx.open takes an array"))?;
         let mut reads = Vec::new();
         let mut opened = Vec::with_capacity(inputs.len());
+        let mut sealed = false;
         for input in inputs {
             let Value::Bytes(envelope) = input else {
                 opened.push(input.clone());
                 continue;
             };
             // docs/spec/fields/sealed.yaml, Call, Opened
-            if let Some((plain, read)) = marked(envelope).and_then(|n| self.state.kept.plain(n)) {
+            if let Some(n) = marked(envelope)
+                && let Some((plain, read)) = self.state.kept.plain(n)
+            {
+                let plain = plain.clone();
                 reads.extend_from_slice(read);
-                opened.push(plain.clone());
+                sealed |= match self.state.kept.argument(n) {
+                    Some(argument) => !self.env.sealer.keyless_argument(self.env.store, argument),
+                    None => true,
+                };
+                opened.push(plain);
                 continue;
             }
+            sealed = true;
             let digest = Domain::VALUE.hash(envelope);
             if !self.state.kept.unread(&digest) {
                 reads.push(digest);
@@ -67,7 +76,11 @@ impl Session<'_, '_> {
                 }
             }
         }
-        self.state.kept.read(reads);
+        if sealed {
+            self.state.kept.read(reads);
+        } else {
+            self.state.kept.bare();
+        }
         Ok(Value::Array(opened))
     }
 
@@ -75,16 +88,12 @@ impl Session<'_, '_> {
     #[inline(never)]
     pub(super) fn opened(&mut self, argument: &Value) -> Result<Value, Fault> {
         let value = argument.get("value").cloned().unwrap_or(Value::Null);
-        self.state
-            .kept
-            .opened(value)
-            .map(Value::Bytes)
-            .ok_or_else(|| {
-                fault(
-                    "EMBEDDED_INVARIANT",
-                    "ctx.open's result arrived with no read before it",
-                )
-            })
+        self.state.kept.opened(value).ok_or_else(|| {
+            fault(
+                "EMBEDDED_INVARIANT",
+                "ctx.open's result arrived with no read before it",
+            )
+        })
     }
 
     /// docs/spec/fields/sealed.yaml, Image

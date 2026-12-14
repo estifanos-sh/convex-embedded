@@ -23,7 +23,7 @@ export const LOCKED = "🔒 Locked";
  * no key that opens it and the answer carries its envelope in place
  * (docs/spec/fields/sealed.yaml, Delivered).
  */
-function unsealed<T>(value: T | Sealed<T>): T | undefined {
+export function unsealed<T>(value: T | Sealed<T>): T | undefined {
   return value instanceof ArrayBuffer ? undefined : value;
 }
 
@@ -206,7 +206,7 @@ export function results(titles: readonly Page[], hits: readonly Hit[], query: st
 
 /**
  * A private space's results: its titles are sealed, so no index of the deployment's matches them,
- * and the device matches the titles it opened: each word of `query` a prefix of a word of the
+ * and the device matches the titles it opened, never one it holds sealed: each word of `query` a prefix of a word of the
  * title. Its cost is the space's page count.
  */
 export function opened(pages: readonly Page[], query: string): Result[] {
@@ -217,8 +217,9 @@ export function opened(pages: readonly Page[], query: string): Result[] {
   if (words.length === 0) return [];
   return pages
     .filter((page) => {
-      if (page.trashedAt !== undefined) return false;
-      const held = title(page).toLowerCase().split(/\s+/);
+      const name = unsealed<string>(page.title);
+      if (page.trashedAt !== undefined || name === undefined) return false;
+      const held = name.toLowerCase().split(/\s+/);
       return words.every((word) => held.some((each) => each.startsWith(word)));
     })
     .map((page): Result => ({ kind: "page", page }));

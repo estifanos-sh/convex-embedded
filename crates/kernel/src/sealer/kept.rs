@@ -42,6 +42,8 @@ enum Phase {
     Idle,
     /// docs/spec/fields/sealed.yaml, Opened
     Open(Vec<Digest>),
+    /// docs/spec/fields/sealed.yaml, Opened
+    Plain,
 }
 
 /// docs/spec/fields/sealed.yaml, Call
@@ -95,6 +97,13 @@ impl Kept {
         })
     }
 
+    /// docs/spec/fields/sealed.yaml, Call, Opened
+    pub(crate) fn argument(&self, n: u32) -> Option<&Argument> {
+        self.arguments
+            .iter()
+            .find_map(|(held, argument)| (*held == n).then_some(argument))
+    }
+
     /// docs/spec/fields/sealed.yaml, Call
     pub(crate) fn args(&mut self) -> Option<Value> {
         self.args.take()
@@ -123,13 +132,21 @@ impl Kept {
     }
 
     /// docs/spec/fields/sealed.yaml, Opened
-    pub(crate) fn opened(&mut self, value: Value) -> Option<Vec<u8>> {
-        let Phase::Open(reads) = std::mem::take(&mut self.phase) else {
-            return None;
-        };
-        let n = u32::try_from(self.opened.len()).ok()?;
-        self.opened.push((value, reads));
-        Some(mark(n))
+    pub(crate) fn bare(&mut self) {
+        self.phase = Phase::Plain;
+    }
+
+    /// docs/spec/fields/sealed.yaml, Opened
+    pub(crate) fn opened(&mut self, value: Value) -> Option<Value> {
+        match std::mem::take(&mut self.phase) {
+            Phase::Idle => None,
+            Phase::Plain => Some(value),
+            Phase::Open(reads) => {
+                let n = u32::try_from(self.opened.len()).ok()?;
+                self.opened.push((value, reads));
+                Some(Value::Bytes(mark(n)))
+            }
+        }
     }
 
     /// docs/spec/fields/sealed.yaml, Image

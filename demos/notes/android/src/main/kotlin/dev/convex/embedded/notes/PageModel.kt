@@ -121,7 +121,7 @@ class PageModel(
                 when {
                     entryCode == EmbeddedErrorCode.SEALED || bodyCode == EmbeddedErrorCode.SEALED ->
                         PagePhase.Sealed(SealedKind.Forged)
-                    entryCode == EmbeddedErrorCode.UNHELD || bodyCode == EmbeddedErrorCode.UNHELD ->
+                    entryState is QueryState.Ready && entryState.value?.page?.title?.opened == null && entryState.value != null ->
                         PagePhase.Sealed(if (deviceLocked) SealedKind.LockedDevice else SealedKind.WaitingForKey)
                     entryState is QueryState.Ready && entryState.value == null ->
                         PagePhase.Unavailable(Failure.Said("This page is no longer available."))
@@ -148,7 +148,7 @@ class PageModel(
 
     @OptIn(ExperimentalFoundationApi::class)
     private fun syncTitleFromEntry() {
-        val next = entry.value?.page?.name ?: return
+        val next = entry.value?.page?.title?.opened ?: return
         if (titleField.text.toString() != title.draft) return
         title.read(next)
         if (title.saving) return

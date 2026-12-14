@@ -1029,11 +1029,16 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// Stores the picked image on this device and places its block after `after`, offline or online.
   private func place(_ picture: Picture, after: String, parent: String?) {
+    let token = UUID().uuidString.lowercased()
     content.post("local/attachments:image", [
       "bytes": .object(["$bytes": .string(picture.data.base64EncodedString())]),
-      "contentType": .string(picture.type), "space": .string(content.space), "page": .string(content.page), "name": .string(picture.name),
-      "token": .string(UUID().uuidString.lowercased()), "parent": parent.map(JSON.string) ?? .null, "after": .string(after),
-      "width": .number(picture.width), "height": .number(picture.height),
+      "contentType": .string(picture.type), "space": .string(content.space), "page": .string(content.page),
+      "token": .string(token), "parent": parent.map(JSON.string) ?? .null, "after": .string(after),
+      "props": .object([
+        "backgroundColor": .string("default"), "caption": .string(""), "height": .number(picture.height),
+        "name": .string(picture.name), "previewWidth": .number(picture.width), "showPreview": .bool(true),
+        "textAlignment": .string("left"), "url": .string("/__convex_embedded/file/" + token), "width": .number(picture.width),
+      ]),
     ])
   }
 

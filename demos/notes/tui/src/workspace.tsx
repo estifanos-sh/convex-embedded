@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode 
 
 import { api } from "../../convex/_generated/api.ts";
 import type { Doc, Id } from "../../convex/_generated/dataModel.ts";
-import { spaceName, type Space } from "../../lib/workspace.ts";
+import { spaceName, unsealed, type Space } from "../../lib/workspace.ts";
 import { client, peers } from "./lib/client.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
 import { SpaceView, type Focus } from "./space.tsx";
@@ -197,14 +197,18 @@ function Pane(props: { width: number; focused: boolean; children: ReactNode }): 
   );
 }
 
-/** A space's line: its name, which reads locked on a device not yet added to a private space. */
+/**
+ * A space's line: its name, or "Sealed · Locked" where its name reads as an envelope this device
+ * holds no key to open (docs/spec/fields/sealed.yaml, Delivered).
+ */
 function SpaceLine(props: { space: Space; current: boolean; focused: boolean }): ReactNode {
   const { space, current, focused } = props;
-  const name = spaceName(space) ?? "";
+  const locked = space.name !== null && unsealed(space.name.name) === undefined;
+  const name = locked ? "Sealed · Locked" : (spaceName(space) ?? "");
   return (
     <Row
       text={name || "Untitled"}
-      muted={name === ""}
+      muted={locked || name === ""}
       glyph={space.space.kind === "private" ? "◆" : "◇"}
       current={current}
       focused={focused}

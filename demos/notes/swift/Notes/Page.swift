@@ -16,19 +16,17 @@ struct PageScreen: View {
     let wide = size == .regular
     ZStack {
       Theme.backgroundSecondary.ignoresSafeArea()
-      if let failed = page.unavailable {
-        if let kind = SealedState.of(failed, lock: workspace.lock) {
-          VStack(alignment: .leading, spacing: Theme.spaceLg) {
-            SealedState(kind: kind)
-            if kind == .locked {
-              Button("Add this \(Device.model)") { workspace.push(.devices) }.buttonStyle(Ink(compact: true))
-            }
-            Spacer()
+      if let kind = SealedState.of(page, lock: workspace.lock) {
+        VStack(alignment: .leading, spacing: Theme.spaceLg) {
+          SealedState(kind: kind)
+          if kind == .locked {
+            Button("Add this \(Device.model)") { workspace.push(.devices) }.buttonStyle(Ink(compact: true))
           }
-          .padding(Theme.spaceXl)
-        } else {
-          EmptyState(title: "This page can't be opened", message: failed.message, detail: failed.detail, action: ("Try again", page.reopen))
+          Spacer()
         }
+        .padding(Theme.spaceXl)
+      } else if let failed = page.unavailable {
+        EmptyState(title: "This page can't be opened", message: failed.message, detail: failed.detail, action: ("Try again", page.reopen))
       } else if page.loaded {
         canvas(wide: wide).transition(.opacity)
       } else {

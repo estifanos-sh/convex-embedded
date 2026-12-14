@@ -51,7 +51,7 @@ function plainMark(item: unknown): Mark | undefined {
 }
 
 /** A shared space's plain mark value, as its row or argument holds it; `undefined` otherwise. */
-export function plainValue(value: unknown): Value | undefined {
+function plainValue(value: unknown): Value | undefined {
   return value === null ||
     typeof value === "string" ||
     typeof value === "number" ||

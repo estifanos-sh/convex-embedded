@@ -30,7 +30,7 @@ import {
 import { Button, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
 import { ago } from "./when";
 
-import type { Page, Space } from "../../lib/workspace";
+import { unsealed, type Page, type Space } from "../../lib/workspace";
 
 /** Spaces a page of the list asks for; the deployment serves 64. */
 const PAGE = 32;
@@ -141,7 +141,7 @@ function SpaceRow({ space }: { space: Space }) {
   const name = spaceTitle(space);
   const sealed = space.space.kind === "private";
   const keys = useQuery(keysState, {});
-  const locked = sealed && keys?.kind === "locked";
+  const locked = space.name !== null && unsealed(space.name.name) === undefined;
   const count = usePageCount(space);
   const detail = [
     sealed ? "Sealed" : "Shared",
@@ -166,7 +166,11 @@ function SpaceRow({ space }: { space: Space }) {
         </View>
       }
       onPress={() =>
-        navigator.push(locked ? { kind: "unlock" } : { kind: "space", space: space.space._id })
+        navigator.push(
+          locked && keys?.kind === "locked"
+            ? { kind: "unlock" }
+            : { kind: "space", space: space.space._id },
+        )
       }
       title={name ?? ""}
     />

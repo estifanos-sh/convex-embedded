@@ -1,6 +1,5 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { image as storeImage } from "$local/attachments";
 import type { FunctionReturnType, PaginationOptions, PaginationResult } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
 import type { ComponentRef } from "react";
@@ -293,28 +292,18 @@ export class Upload {
         url: `${FILES}${encodeURIComponent(picked.token)}`,
         width: picked.width,
       };
-      // docs/spec/fields/sealed.yaml, File: a file stored here stays plain, so a private
-      // space's is posted to an upload URL and sealed by the call naming it.
-      if (this.body.sealed) {
-        const url = await client.mutation(api.files.generateUploadUrl, {});
-        const answer = await upload(url, {
-          method: "POST",
-          headers: { "Content-Type": picked.contentType },
-          body: bytes,
-        });
-        const storage = answer.ok ? decodeUploaded(await answer.json()) : undefined;
-        if (storage === undefined) {
-          throw new ConvexError({ code: "NOT_UPLOADED", name: picked.name });
-        }
-        await client.mutation(api.blocks.image, { ...place, file: storage, type: "image", props });
-      } else {
-        await client.action(storeImage, {
-          ...place,
-          bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-          contentType: picked.contentType,
-          props,
-        });
+      // docs/spec/fields/sealed.yaml, File, Attached
+      const url = await client.mutation(api.files.generateUploadUrl, {});
+      const answer = await upload(url, {
+        method: "POST",
+        headers: { "Content-Type": picked.contentType },
+        body: bytes,
+      });
+      const storage = answer.ok ? decodeUploaded(await answer.json()) : undefined;
+      if (storage === undefined) {
+        throw new ConvexError({ code: "NOT_UPLOADED", name: picked.name });
       }
+      await client.mutation(api.blocks.image, { ...place, file: storage, type: "image", props });
     } catch (error) {
       this.state.write({ phase: "failed", failure: refusal(error) });
       return;
@@ -363,11 +352,9 @@ export class Body {
   readonly #pages: Pages<Row>;
   readonly #stops: (() => void)[] = [];
 
-  /** @param sealed Whether the page's space is private, whose files upload sealed. */
   private constructor(
     readonly space: Id<"spaces">,
     readonly page: Id<"pages">,
-    readonly sealed: boolean,
   ) {
     this.lead = new Lead(this);
     this.#outlineWatch = client.watchQuery(api.pages.outline, { id: page });
@@ -378,8 +365,8 @@ export class Body {
     );
   }
 
-  static open(space: Id<"spaces">, page: Id<"pages">, sealed: boolean): Body {
-    const body = new Body(space, page, sealed);
+  static open(space: Id<"spaces">, page: Id<"pages">): Body {
+    const body = new Body(space, page);
     const row = client.watchQuery(api.pages.get, { id: page });
     const readTitle = (): void => {
       try {
