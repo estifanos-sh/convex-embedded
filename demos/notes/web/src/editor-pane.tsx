@@ -42,11 +42,12 @@ interface EditorPaneProps {
   space: Id<"spaces">;
   documentId: Id<"pages">;
   empty: ReactElement;
-  reopenNonce: number;
   /** Where the open body's save state is shown, outside the editor. */
   status: Signal<EditorStatus | null>;
   onUpload: (notice: UploadNotice) => void;
-  reportError: (message: string) => void;
+  report: (error: unknown) => void;
+  /** Opens the body afresh: the parent keys the pane anew, so this pane's body closes. */
+  onReopen: () => void;
 }
 
 type Drop = { id: Id<"blocks">; side: "before" | "after" };
@@ -87,19 +88,16 @@ function Placed(props: {
  */
 const EditorPane = memo(
   forwardRef<EditorPaneHandle, EditorPaneProps>(function EditorPane(props, ref): ReactElement {
-    const { space, documentId, onUpload, reportError, reopenNonce, status } = props;
-    const [retry, setRetry] = useState(0);
-    // A restored revision and a retry each open the body afresh.
-    const body = useMemo(
+    const { report, status } = props;
+    const [body] = useState(
       () =>
         new Body(
           client,
-          new SpaceBlocks(client, space, documentId),
-          documentId,
-          onUpload,
+          new SpaceBlocks(client, props.space, props.documentId),
+          props.documentId,
+          props.onUpload,
           failures,
         ),
-      [space, documentId, onUpload, reopenNonce, retry],
     );
     const listRef = useRef<HTMLDivElement | null>(null);
     const fileRef = useRef<HTMLInputElement | null>(null);
@@ -110,13 +108,9 @@ const EditorPane = memo(
     useEffect(() => {
       body.open();
       return () => {
-        void body
-          .close()
-          .catch((error: unknown) =>
-            reportError(error instanceof Error ? error.message : String(error)),
-          );
+        void body.close().catch(report);
       };
-    }, [body, reportError]);
+    }, [body, report]);
 
     useEffect(() => {
       const push = (): void => status.write(body.status.get());
@@ -213,7 +207,7 @@ const EditorPane = memo(
         <div className="editorLoadError" role="alert">
           <strong>This document could not be opened.</strong>
           <Details code={failure.code} />
-          <button className="textButton" type="button" onClick={() => setRetry((at) => at + 1)}>
+          <button className="textButton" type="button" onClick={props.onReopen}>
             Retry opening
           </button>
         </div>

@@ -307,10 +307,7 @@ const Opened = memo(function Opened(props: {
     },
     [shell],
   );
-  const reportError = useCallback(
-    (message: string) => shell.toast({ text: message, tone: "refused" }),
-    [shell],
-  );
+  const reopened = useCallback(() => setReopen((at) => at + 1), []);
   const enter = useCallback(() => editor.current?.focus(), []);
   const key = useCallback((stroke: Stroke) => editor.current?.hold(stroke) === true, []);
   const restore = useMutation(api.pages.restore);
@@ -364,8 +361,8 @@ const Opened = memo(function Opened(props: {
               space={home}
               documentId={id}
               empty={loading}
-              reopenNonce={reopen}
-              reportError={reportError}
+              report={shell.report}
+              onReopen={reopened}
               status={status}
               onUpload={onUpload}
             />
@@ -378,7 +375,7 @@ const Opened = memo(function Opened(props: {
             now={now}
             selected={viewing}
             onSelect={setViewing}
-            onRestored={() => setReopen((at) => at + 1)}
+            onRestored={reopened}
             onClose={() => {
               setViewing(null);
               shell.inspect(null);
