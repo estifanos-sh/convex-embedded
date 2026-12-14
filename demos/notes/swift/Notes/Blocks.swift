@@ -1,3 +1,4 @@
+import Combine
 import ConvexMobile
 import Foundation
 import Observation
@@ -172,6 +173,7 @@ final class Body {
   @ObservationIgnored private var files: [String: Live<String?>] = [:]
   private enum Read { case idle, queued, paged }
   @ObservationIgnored private var reading = Read.idle
+  @ObservationIgnored private var transitions: AnyCancellable?
   /// Inputs held back while typing reconcile with the read after their last write
   /// (docs/spec/mutations/settlement.yaml, Answered).
   @ObservationIgnored private var settling = Set<String>()
@@ -192,8 +194,11 @@ final class Body {
     self.sealed = sealed
     outline = Live(client, "pages:outline", ["id": page])
     blocks = Pages(client, "pages:blocks", ["id": page], numItems: 64)
-    outline.changed = { [weak self] in self?.answer() }
-    blocks.changed = { [weak self] in self?.answer(.paged) }
+    outline.changed = { [weak self] in self?.moved(.queued) }
+    blocks.changed = { [weak self] in self?.moved(.paged) }
+    transitions = client.watchTransitions().sink { [weak self] in
+      MainActor.assumeIsolated { self?.transitioned() }
+    }
   }
 
   var readFailed: Failure? { outline.failed ?? blocks.failed }
@@ -308,7 +313,7 @@ final class Body {
       }
       guard keyed.isEmpty, case .keys = pipeline else { return }
       pipeline = .idle
-      answer()
+      read()
     })
   }
 
@@ -365,7 +370,7 @@ final class Body {
       intent.done?(made)
     }
     pipeline = .idle
-    answer()
+    read()
   }
 
   /// An intent's arguments with the space its sealed arguments are sealed to, for the functions
@@ -378,21 +383,18 @@ final class Body {
     return send
   }
 
-  /// Reads the rows once the main queue has handed out every answer of the change that reached
-  /// one, so the read sees the outline and the pages at the same change: the client hands a turn's
-  /// answers in one main-thread block, one subscriber after another, with no store a sink reads
-  /// before the others are handed theirs (docs/spec/runtime/swift.yaml, Handed).
-  private func answer(_ request: Read = .queued) {
-    let pending = reading
-    if pending != .paged { reading = request }
-    guard pending == .idle else { return }
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      let request = self.reading
-      self.reading = .idle
-      self.read()
-      if request == .paged { self.timed?(self.blocks.began) }
-    }
+  private func moved(_ request: Read) {
+    if reading != .paged { reading = request }
+  }
+
+  /// Reads the rows once the transition that moved a read reached every subscription, so the read
+  /// sees the outline and the pages at the same change (docs/spec/runtime/swift.yaml, Handed).
+  private func transitioned() {
+    let request = reading
+    guard request != .idle else { return }
+    reading = .idle
+    read()
+    if request == .paged { timed?(blocks.began) }
   }
 
   /// The rows as they now stand, once both reads and the first page of blocks answered, each later

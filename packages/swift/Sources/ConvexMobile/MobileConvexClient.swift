@@ -103,6 +103,11 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     return device
   }
 
+  /// docs/spec/runtime/swift.yaml, Handed
+  func transitions() -> AnyPublisher<Void, Never> {
+    taken.transitions.eraseToAnyPublisher()
+  }
+
   /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
   func peers() -> AnyPublisher<[PeerRoom], Never> {
     let opening = opening

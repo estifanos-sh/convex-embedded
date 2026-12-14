@@ -113,6 +113,13 @@ public class ConvexClient {
   public func watchPeers() -> AnyPublisher<[PeerRoom], Never> {
     return ffiClient.peers()
   }
+
+  /// Not in convex-swift. Publishes once on the main thread for each transition the client's
+  /// subscriptions were handed, after every sink of it received its value, so a sink of this reads
+  /// every subscription at the same transition (docs/spec/runtime/swift.yaml, Handed).
+  public func watchTransitions() -> AnyPublisher<Void, Never> {
+    return ffiClient.transitions()
+  }
 }
 
 /// docs/spec/runtime/swift.yaml, Shape

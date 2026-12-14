@@ -1,3 +1,4 @@
+import Combine
 import ConvexEmbeddedHost
 import Foundation
 
@@ -240,9 +241,13 @@ private func text(_ slice: CemSlice) -> String {
   String(decoding: UnsafeBufferPointer(start: slice.ptr, count: Int(slice.len)), as: UTF8.self)
 }
 
-/// docs/spec/queries/watches.yaml, Taken
-final class Taken: Sendable {
+/// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/swift.yaml, Handed
+final class Taken: @unchecked Sendable {
   private let hold = cem_hold_open()
+  /// docs/spec/runtime/swift.yaml, Handed
+  let transitions = PassthroughSubject<Void, Never>()
+  /// Read and written on the main thread alone, inside the hold's release of a landing.
+  private var handing = false
 
   deinit {
     cem_hold_close(hold)
@@ -255,24 +260,40 @@ final class Taken: Sendable {
 
   func unmake() {
     guard cem_hold_unmake(hold) else { return }
-    DispatchQueue.main.async { cem_hold_release(self.hold) }
+    DispatchQueue.main.async {
+      cem_hold_release(self.hold)
+      self.transitioned()
+    }
   }
 
   func land(_ landed: Int64?, _ hands: [Hand], took: UInt32) {
     let subscribers = hands.map { UInt64($0.subscriber) }
-    let contexts: [UnsafeMutableRawPointer?] = hands.map { Unmanaged.passRetained($0).toOpaque() }
+    let contexts: [UnsafeMutableRawPointer?] = hands.map {
+      $0.taken = self
+      return Unmanaged.passRetained($0).toOpaque()
+    }
     cem_hold_land(
       hold, landed != nil, landed ?? 0, took, subscribers, contexts, UInt(contexts.count), Self.handed,
       Self.released)
+    transitioned()
   }
 
   func clear() {
     cem_hold_clear(hold)
   }
 
+  /// docs/spec/runtime/swift.yaml, Handed
+  private func transitioned() {
+    guard handing else { return }
+    handing = false
+    transitions.send()
+  }
+
   private static let handed: CemHand = { context in
     guard let context else { return }
-    Unmanaged<Hand>.fromOpaque(context).takeUnretainedValue().hand()
+    let hand = Unmanaged<Hand>.fromOpaque(context).takeUnretainedValue()
+    hand.taken?.handing = true
+    hand.hand()
   }
 
   private static let released: CemReleased = { context, shown in
@@ -287,6 +308,7 @@ final class Hand {
   let subscriber: UInt32
   let hand: () -> Void
   let shown: (() -> Void)?
+  weak var taken: Taken?
 
   init(subscriber: UInt32, hand: @escaping () -> Void, shown: (() -> Void)?) {
     self.subscriber = subscriber

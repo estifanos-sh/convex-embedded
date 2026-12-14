@@ -100,6 +100,12 @@ Beside `convex-swift`'s API the client has:
 - `watchPeers()`, a publisher of `[PeerRoom]` (convex-js's `peers()` and `subscribeToPeers()`): the
   rooms this device is seated in and how far each member's edits have reached it, published while
   a subscriber observes them ([peers](/features/peers)).
+- `watchTransitions()`, a publisher of `Void` (the `onTransition` of convex-js's
+  `BaseConvexClient`): once on the main thread for each change the client's subscriptions are
+  handed, after every subscription's sink received its value of it, in the same block. A sink of
+  it reads every subscription at the same change, so state derived from several queries is
+  derived there: one subscription's sink may run before another's value of the same change
+  arrives.
 
 The core runs on its own thread; the socket and file transfers are URLSession's.
 

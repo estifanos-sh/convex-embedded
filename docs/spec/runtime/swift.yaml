@@ -12,10 +12,10 @@ Shape:
     and shapes, spelled as the SDK spells them, so code written against convex-swift compiles
     against this package unchanged. It adds only what the device needs: a `store` parameter
     (`EmbeddedStore`), `ClientError.EmbeddedError`, `flush`, `clear`, `close`,
-    `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers` and `Session`, each
-    marked "Not in convex-swift" where it is public. Its `Convex-Client` header reports
-    `convexMobileVersion`. `MobileConvexClientProtocol` marshals JSON text: each argument is the
-    Convex JSON text of one value, and each result is Convex JSON text.
+    `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers`, `watchTransitions` and
+    `Session`, each marked "Not in convex-swift" where it is public. Its `Convex-Client` header
+    reports `convexMobileVersion`. `MobileConvexClientProtocol` marshals JSON text: each argument is
+    the Convex JSON text of one value, and each result is Convex JSON text.
   from: [principles.Convex]
 
 Routed:
@@ -95,9 +95,8 @@ Published:
     more and the query is no longer held for it. Online its first value is the deployment's copy
     and nothing is published until it lands; offline values come from the store
     (queries/watches.yaml, Online). Values and failures are published on the main thread, every
-    subscription's value of one turn in one block (queries/watches.yaml, Transition), so work the
-    main queue runs after a value sees every subscription's value of it and a sink needs no
-    `receive(on:)` of its own.
+    subscription's value of one turn in one block, which ends with the turn's transition
+    (Handed), so a sink needs no `receive(on:)` of its own.
   from: [queries/watches.Online, queries/watches.Transition, Thrown]
 
 Connection:
@@ -184,11 +183,18 @@ Handed:
     A turn's answers reach their subscribers in one block on the main thread (queries/watches.yaml,
     Transition), unless a mutation the client made is still untaken (queries/watches.yaml, Taken),
     when the client holds them until it is; a block still queued once `close` began hands nothing,
-    read off a flag set on the host's queue with the state's move. The landing the turn stood at
-    is the one the client's next mutation names once its block ran, whether or not it handed an
-    answer (fields/base.yaml, Device). The turn's settlements are told once its block is queued,
-    so a caller resumed on the main actor runs after it and a main thread blocked on one does not
-    hold it.
+    read off a flag set on the host's queue with the state's move. A block that handed any
+    subscriber a value or a failure ends by publishing `watchTransitions` once, in that block, after
+    every sink of it ran, the turns a held mutation kept back released together as one transition: a
+    sink of it reads every subscription the client holds at the same transition and none between
+    two, as Convex's `onTransition` hears a transition once every query holds its result, so an
+    application that derives state from several subscriptions derives it there, never from one
+    subscription's sink nor a later turn of the main queue. A subscriber that holds back demand
+    hears a value it is owed when it asks, after the transition it came with. The landing the turn
+    stood at is the one the client's next mutation names once its block ran, whether or not it
+    handed an answer (fields/base.yaml, Device). The turn's settlements are told once its block is
+    queued, so a caller resumed on the main actor runs after it and a main thread blocked on one
+    does not hold it.
   from: [queries/watches.Transition, queries/watches.Taken, fields/base.Device, Queued]
 
 Abandoned:
