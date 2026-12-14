@@ -126,7 +126,8 @@ type Report =
   | { done: "typed"; typed: number[]; failed: number[]; errors: string[] }
   | { done: "dropped"; errors: string[] }
   | { done: "appended"; errors: string[] }
-  | { done: "restored"; revId: string; note: Note | null; errors: string[] }
+  /** `rejected`: how many `rejected` revisions the device listed when it picked `revId`. */
+  | { done: "restored"; revId: string; note: Note | null; errors: string[]; rejected: number }
   | { done: "settled"; idle: boolean; fault?: string | undefined }
   | {
       done: "read";
@@ -274,19 +275,28 @@ async function device(index: number): Promise<void> {
         send({ done: "appended", errors });
       } else if (order.go === "restore" || order.go === "refused") {
         let revId = order.go === "restore" ? order.revId : "";
+        let rejected = 0;
         if (order.go === "refused") {
           const listed = listing(
             (await awaited("history:whole to answer", () =>
               replica.query(revised, { id }),
             )) as Whole[],
           );
-          revId = listed.find((revision) => revision.origin === "rejected")?.revId ?? "";
+          const refusals = listed.filter((revision) => revision.origin === "rejected");
+          rejected = refusals.length;
+          revId = refusals[0]?.revId ?? "";
         }
         let note: Note | null = null;
         const errors = await attempt(async () => {
           note = (await replica.mutation(restore, { id, revId })) as Note | null;
         });
-        send({ done: "restored", revId, note, errors: [...errors, ...answered.splice(0)] });
+        send({
+          done: "restored",
+          revId,
+          note,
+          errors: [...errors, ...answered.splice(0)],
+          rejected,
+        });
       } else if (order.go === "settle") {
         const idle = await Promise.race([
           replica.idle().then(() => true),
@@ -610,7 +620,10 @@ async function parent(): Promise<void> {
   const image = archived.find((revision) => revision.revId === refused!.revId);
   const final = await agree("refused");
   target = final.target;
-  if (image === undefined) failures.push("refused: no refused write to restore");
+  if (image === undefined)
+    failures.push(
+      `refused: device 0 lists ${refused!.rejected} rejected revisions${refused!.revId === "" ? "" : ` and picked ${refused!.revId.slice(0, 8)}`}, none of the ${archived.length} it listed after edit`,
+    );
   else {
     if (target.note?.text !== image.text)
       failures.push("refused: the note is not the refused write's after-image");
