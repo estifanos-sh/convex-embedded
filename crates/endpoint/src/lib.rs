@@ -1052,6 +1052,14 @@ impl Endpoint {
                 mut contents,
             } = item
             else {
+                // docs/spec/sync/peers.yaml, Dialed
+                for at in 0..self.slots.len() {
+                    if let Some(Some(slot)) = self.slots.get(at)
+                        && !slot.relayed.is_empty()
+                    {
+                        self.touch(u32::try_from(at).unwrap_or(u32::MAX));
+                    }
+                }
                 continue;
             };
             let index = self.map(&from);
@@ -1417,6 +1425,19 @@ impl Endpoint {
     }
 
     fn transmit(&mut self, now: Instant, slot: &mut Slot, udp: &mut dyn FnMut(SocketAddr, &[u8])) {
+        // docs/spec/sync/peers.yaml, Dialed
+        if !slot.relayed.is_empty()
+            && matches!(
+                slot.role,
+                Role::Peer(State::Handshake {
+                    dialed: Some(_),
+                    ..
+                })
+            )
+            && !self.relay.as_ref().is_some_and(Relay::ready)
+        {
+            return;
+        }
         loop {
             self.scratch.clear();
             let Some(transmit) = slot

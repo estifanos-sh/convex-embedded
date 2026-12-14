@@ -351,7 +351,10 @@ Dialed:
     try every address at once, and a dial at an address nothing answers, an emulator's view of its
     host behind its NAT among them, would wait on a handshake no event ends (principles.Events): the
     relay answers wherever both ends reach it, so such an address costs a path that never opens and
-    never the link, and a nearby device with no relay dials the book's address alone. TLS with raw
+    never the link, and a nearby device with no relay dials the book's address alone. A dial through
+    the relay sends nothing until the relay confirms this end's handshake, and that confirmation
+    sends the first packet of every link the relay carries, so a dial made while the relay comes up
+    costs no probe timeout (RFC 9002 6.2). TLS with raw
     Ed25519 keys proves the key, so a wrong or stale address costs a
     failed path, never trust; a key the book holds nothing for and no relay reaches is not dialed, and
     there is no other discovery path and no discovery server. A wanted member this end holds no link
