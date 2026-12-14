@@ -103,7 +103,10 @@ log, which stays their one barrier; a step first starts writing back each step's
 appended to the current file since the last start or order (storage/lsm.yaml, Filed), so that order
 finds at most a step's bytes unwritten. Measured on Linux: ordering a piece a step instead moved
 the freeze's 2 to 4 ms onto one turn in 70 (p99 0.95 to 1.8 ms), since a sync costs the bytes it
-writes back.
+writes back. On Apple the freeze's `F_BARRIERFSYNC` does not cost the bytes it finds: measured on an
+M5 Max, the queued race's slowest typing freeze found 15 KB unwritten and took 5.2 to 5.4 ms,
+while orders that found 200 to 780 KB took 1.0 to 3.0 ms, so ordering the log a piece a step
+would not shorten it.
 
 ## Fenced
 
