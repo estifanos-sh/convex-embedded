@@ -31,7 +31,12 @@ impl Keys {
         asking: bool,
     ) -> Result<bool, Unopened> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
-        let keyless = match self.audiences.get(&name).and_then(|held| held.ring.name()) {
+        let keyless = match self
+            .audiences
+            .get(&name)
+            .filter(|held| held.ring.log.is_some())
+            .and_then(|held| held.ring.name())
+        {
             Some(Name::Row { keyed: false, .. }) => true,
             Some(_) => return Ok(false),
             None => {
