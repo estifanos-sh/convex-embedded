@@ -61,6 +61,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
+import type { FieldRef, Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
@@ -77,6 +78,7 @@ export class Call {
   readonly #rows = new Map<string, GenericDocument | null>();
   /** {@link Born} */
   readonly #inserted = new Set<string>();
+  readonly #lineages: Lineages;
   #identity: string | undefined;
 
   constructor(
@@ -85,6 +87,7 @@ export class Call {
     private readonly installation: Installation,
     private readonly contractId: WireContractId,
   ) {
+    this.#lineages = new Lineages(ctx, installation);
     for (const { inserts } of request.records)
       for (const { table, localId } of Inserts.decode(inserts))
         this.#inserted.add(Call.#key({ table, rowId: localId }));
@@ -159,19 +162,32 @@ export class Call {
   /** {@link Stub}, {@link Untyped} */
   async #record(pushed: Entry): Promise<Crossed> {
     const { ctx, installation } = this;
-    const lineages = new Lineages(ctx, installation);
-    let error = Call.#unrun(pushed, lineages.stray(pushed.fields));
+    let error = Call.#unrun(pushed, this.#lineages.stray(pushed.fields));
     if (error === undefined)
       try {
         ensureReplicated(installation.manifest, pushed.functionName, "mutation");
       } catch (thrown) {
         error = await Runs.refusal(ctx, thrown, undefined);
       }
-    if (error === undefined) return { pushed };
+    if (error === undefined) return { pushed: await this.#named(pushed) };
     const gone = await this.#gone(
       (pushed.failed?.gone ?? []).filter(({ table }) => installation.kinds.has(table)),
     );
     return { pushed, unrun: { error, gone } };
+  }
+
+  /** {@link FieldRef}, {@link Shared} */
+  async #named(pushed: Entry): Promise<Entry> {
+    const lineages = this.#lineages;
+    const fields = await lineages.bindFields(pushed.fields);
+    const sent = pushed.held;
+    if (sent === undefined) return { ...pushed, fields };
+    const held = (await lineages.bindFields(sent)).map((entry, at) =>
+      entry.rowId === sent[at]?.rowId
+        ? entry
+        : { ...entry, field: Lineage.ref(entry.table, entry.rowId, entry.name) },
+    );
+    return { ...pushed, fields, held };
   }
 
   static async #steps(this: void, records: readonly Crossed[]): Promise<CrossingArgs["steps"]> {

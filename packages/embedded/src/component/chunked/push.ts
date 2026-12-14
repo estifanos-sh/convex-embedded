@@ -1,7 +1,6 @@
 import { ConvexError, type Value } from "convex/values";
 
 import { Addressed } from "./addressed";
-import { Lineage } from "../sequenced/lineage";
 import {
   Admit,
   type Cause,
@@ -152,12 +151,6 @@ interface Held {
 
 type Viewed = Checked["fields"][number] & { readonly current: boolean };
 
-export interface Written {
-  readonly table: string;
-  readonly rowId: string;
-  readonly lineage: string;
-}
-
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
 type Line = Entry["rows"][number];
@@ -204,33 +197,6 @@ export class Push {
         ops.push(stored(Addressed.encode(edits, own)));
         this.#ops.set(entry.field, ops);
       }
-  }
-
-  /** {@link Behind}, {@link Carried} */
-  static places(
-    this: void,
-    kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>,
-    named: readonly Place[],
-    rows: readonly Written[],
-  ): Place[] {
-    const out = new Map<string, Place>();
-    for (const place of named) {
-      const key = Push.#at(place.table, place.rowId, place.name);
-      if (!out.has(key)) out.set(key, place);
-    }
-    for (const { table, rowId, lineage } of new Map(
-      rows.map((row) => [`${row.table}\u0000${row.rowId}`, row] as const),
-    ).values())
-      for (const [name, kind] of kinds.get(table) ?? []) {
-        const key = Push.#at(table, rowId, name);
-        if (HeldKind.decode(kind) !== undefined && !out.has(key))
-          out.set(key, { field: Lineage.ref(table, lineage, name), table, rowId, name });
-      }
-    return [...out.values()];
-  }
-
-  static #at(this: void, table: string, rowId: string, name: string): string {
-    return `${table}\u0000${rowId}\u0000${name}`;
   }
 
   #hold(holding: Held): void {
