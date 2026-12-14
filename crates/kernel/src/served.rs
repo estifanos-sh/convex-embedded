@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 
 use binding::{CoreEffect, Failure, PackFile};
 use remote::Lent;
-use rustc_hash::FxHashSet;
 
 use crate::handlers::{Root, refused};
 use crate::{Core, Time, failed, operations};
@@ -19,9 +18,7 @@ pub(crate) struct Served {
     /// docs/spec/runtime/kernel.yaml, Installed
     files: VecDeque<PackFile>,
     /// docs/spec/runtime/kernel.yaml, Installed
-    manifest: Option<pack::Part>,
-    /// docs/spec/runtime/kernel.yaml, Installed
-    named: FxHashSet<String>,
+    manifest: Option<(pack::Part, pack::Manifest)>,
     current: Option<Current>,
 }
 
@@ -56,7 +53,6 @@ impl Core {
             Ok(install) => install,
             Err(error) => return self.install_refused(now, call, &refused(&error)),
         };
-        let named = files.iter().map(|file| file.file.clone()).collect();
         let (mut files, sections): (VecDeque<_>, VecDeque<_>) = files
             .into_iter()
             .filter(|file| !install.holds(&file.file))
@@ -68,7 +64,6 @@ impl Core {
             install,
             files,
             manifest: None,
-            named,
             current: None,
         });
         self.pack_next(now);
@@ -113,8 +108,8 @@ impl Core {
             (Some(error), ..) => Err(error),
             (None, Some(200), None, None) => served.install.seal(current.part),
             (None, Some(200), None, Some(bytes)) => {
-                verified(&bytes, served.root.key.as_ref()).map(|()| {
-                    served.manifest = Some(current.part);
+                verified(&bytes, served.root.key.as_ref()).map(|manifest| {
+                    served.manifest = Some((current.part, manifest));
                 })
             }
             (None, _, failure, _) => Err(unfetched(&current.file.url, status, failure)),
@@ -130,13 +125,13 @@ impl Core {
             return;
         };
         let Some(file) = served.files.pop_front() else {
-            if let Some(manifest) = served.manifest.take()
-                && let Err(error) = served.install.seal(manifest)
-            {
+            let Some((part, manifest)) = served.manifest.take() else {
+                return self.pack_end(Ok(()), now);
+            };
+            if let Err(error) = served.install.seal(part) {
                 return self.pack_end(Err(refused(&error)), now);
             }
-            let named = std::mem::take(&mut served.named);
-            served.install.prune(&|file| named.contains(file));
+            self.pack_prune(&manifest);
             return self.pack_end(Ok(()), now);
         };
         let manifest = std::path::Path::new(&served.root.manifest)
@@ -167,6 +162,30 @@ impl Core {
         }
     }
 
+    /// docs/spec/runtime/pack/place.yaml, Kept, Pruned; docs/spec/runtime/handlers.yaml, Touched
+    fn pack_prune(&mut self, current: &pack::Manifest) {
+        let mut recorded = Ok(None);
+        let took = crate::broken::Broken::held(self.own(
+            crate::broken::Asked::Somebody,
+            |budgets| &mut budgets.install,
+            |step| {
+                recorded = step.migration().pack();
+                Ok(())
+            },
+        ));
+        let (Ok(()), Ok(recorded)) = (took, recorded) else {
+            return;
+        };
+        let Some(served) = self.served.as_ref() else {
+            return;
+        };
+        let previous = recorded
+            .as_deref()
+            .and_then(|digest| std::str::from_utf8(digest).ok());
+        let kept = served.install.kept(current, previous, &runtime::ENGINE);
+        served.install.prune(&|file| kept.holds(file));
+    }
+
     fn pack_end(&mut self, placed: Result<(), Failure>, now: Time) {
         let Some(served) = self.served.take() else {
             return;
@@ -193,9 +212,12 @@ impl Core {
 }
 
 /// docs/spec/runtime/kernel.yaml, Installed
-fn verified(bytes: &[u8], key: Option<&pack::Key>) -> Result<(), pack::Error> {
+fn verified(bytes: &[u8], key: Option<&pack::Key>) -> Result<pack::Manifest, pack::Error> {
     let manifest = pack::Manifest::decode(bytes, &runtime::ENGINE)?;
-    key.map_or(Ok(()), |key| manifest.verify(key))
+    if let Some(key) = key {
+        manifest.verify(key)?;
+    }
+    Ok(manifest)
 }
 
 #[cold]

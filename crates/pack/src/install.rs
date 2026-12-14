@@ -169,9 +169,26 @@ impl Install {
             part.write(&bytes)?;
             self.seal(part)?;
         }
-        let kept = Kept::new(&manifest, &manifest, previous.as_ref());
+        let kept = Kept::new(Some(&manifest), &manifest, previous.as_ref());
         self.prune(&|file| kept.holds(file));
         Ok(manifest)
+    }
+
+    /// docs/spec/runtime/pack/place.yaml, Kept, Pruned
+    #[must_use]
+    pub fn kept(&self, current: &Manifest, previous: Option<&str>, engine: &Digest) -> Kept {
+        let held = |file: &str| {
+            std::fs::read(self.dir.join(file))
+                .ok()
+                .and_then(|bytes| Manifest::decode(&bytes, engine).ok())
+        };
+        let bundled = held(MANIFEST);
+        let previous = previous.and_then(|digest| {
+            let mut file = digest.to_owned();
+            file.push_str(MANIFESTS);
+            held(&file)
+        });
+        Kept::new(bundled.as_ref(), current, previous.as_ref())
     }
 
     /// docs/spec/runtime/pack/place.yaml, Pruned
@@ -200,12 +217,13 @@ pub struct Kept {
 
 impl Kept {
     #[must_use]
-    pub fn new(bundled: &Manifest, current: &Manifest, previous: Option<&Manifest>) -> Self {
+    pub fn new(
+        bundled: Option<&Manifest>,
+        current: &Manifest,
+        previous: Option<&Manifest>,
+    ) -> Self {
         let mut files = vec![MANIFEST.to_owned()];
-        for manifest in [Some(bundled), Some(current), previous]
-            .into_iter()
-            .flatten()
-        {
+        for manifest in [bundled, Some(current), previous].into_iter().flatten() {
             let mut named = manifest.digest().hex();
             named.push_str(MANIFESTS);
             files.push(named);

@@ -10,9 +10,10 @@ Placed:
 Kept:
   rule: >-
     A placed pack stays while something may run it: natively the bundled pack (never deleted, run by
-    a device that never connects), the current one and the previous, so a deployment naming it again
-    needs no download; in a browser every file a store lists.
-  from: [Placed, principles.Cost]
+    a device that never connects), the current one and the previous (the pack the store last
+    recorded opening, runtime/handlers.yaml, Touched), so a deployment naming it again needs no
+    download; in a browser every file a store lists.
+  from: [Placed, principles.Cost, runtime/handlers.Touched]
 
 Bundled:
   rule: >-
@@ -58,8 +59,9 @@ Pruned:
     Once the manifest is written, the directory deletes every file no kept pack names, each kept
     pack's sections and its manifest (the bundled one's under `manifest`, every other's under
     `<digest>.manifest`): a section of an earlier build, or a part a process ended before it was
-    sealed. A file that will not go stays until the next placing, since nothing reads a file no
-    manifest names.
+    sealed. A served pack's placing prunes alike, keeping the bundled pack beside it; a store whose
+    record cannot be read prunes nothing. A file that will not go stays until the next placing,
+    since nothing reads a file no manifest names.
   from: [Kept, Copied]
 
 Served:
