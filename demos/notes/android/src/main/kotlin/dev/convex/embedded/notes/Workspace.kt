@@ -4,7 +4,13 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -129,16 +135,13 @@ class Workspace(
         }
         .stateIn(scope, SharingStarted.Eagerly, null)
     private val joins = HashMap<String, JoinModel>()
-    private var wasLocked: Boolean? = null
-
     init {
-        keys.changed = {
-            val locked = keys.value?.locked
-            if (wasLocked == true && locked == false) {
-                showNotice(Notice("Added. Your sealed spaces are arriving."))
-            }
-            if (locked != null) wasLocked = locked
-            syncNfc()
+        scope.launch { keys.state.collect { syncNfc() } }
+        scope.launch {
+            // The first answer is where the device stands; a later unlocked one follows a locked one.
+            keys.state.map { it.valueOrNull?.locked }.filterNotNull().distinctUntilChanged().drop(1)
+                .filter { !it }
+                .collect { showNotice(Notice("Added. Your sealed spaces are arriving.")) }
         }
         scope.launch {
             route.collect { syncNfc() }
@@ -529,8 +532,17 @@ class SearchModel(private val workspace: Workspace) {
     private val _phase = MutableStateFlow<Phase>(Phase.Blank)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
 
-    private var titles: List<Pair<SpaceId, Pages<PageRow>>> = emptyList()
-    private var bodies: List<Pair<SpaceId, Pages<Hit>>> = emptyList()
+    /** The searches asked for the query, and the collection that reads them as they answer. */
+    private class Searches(
+        val titles: List<Pair<SpaceId, Pages<PageRow>>>,
+        val bodies: List<Pair<SpaceId, Pages<Hit>>>,
+        val watch: Job,
+    ) {
+        val all: List<Pages<*>>
+            get() = titles.map { it.second } + bodies.map { it.second }
+    }
+
+    private var asked: Searches? = null
 
     fun type(next: String) {
         if (next == _query.value) return
@@ -542,22 +554,24 @@ class SearchModel(private val workspace: Workspace) {
             return
         }
         val shared = workspace.spaces.value.orEmpty().filter { !it.space.isPrivate }.map { it.space.id }
-        titles = shared.map { space ->
+        val titles = shared.map { space ->
             space to workspace.client.pages<PageRow>(
                 workspace.scope,
                 "pages:search",
                 mapOf("space" to space.raw, "query" to words),
                 numItems = 16.0,
-            ) { it.id.raw }.also { it.changed = { refresh() } }
+            ) { it.id.raw }
         }
-        bodies = shared.map { space ->
+        val bodies = shared.map { space ->
             space to workspace.client.pages<Hit>(
                 workspace.scope,
                 "blocks:search",
                 mapOf("space" to space.raw, "query" to words),
                 numItems = 16.0,
-            ) { it.id.raw }.also { it.changed = { refresh() } }
+            ) { it.id.raw }
         }
+        val states = titles.map { it.second.state } + bodies.map { it.second.state }
+        asked = Searches(titles, bodies, workspace.scope.launch { merge(*states.toTypedArray()).collect { refresh() } })
         refresh()
     }
 
@@ -568,7 +582,9 @@ class SearchModel(private val workspace: Workspace) {
             _phase.value = Phase.Blank
             return
         }
-        val allQueries = titles.map { it.second } + bodies.map { it.second }
+        val titles = asked?.titles.orEmpty()
+        val bodies = asked?.bodies.orEmpty()
+        val allQueries = asked?.all.orEmpty()
         if (allQueries.isNotEmpty() && allQueries.all { it.current is PagesState.LoadingFirst }) {
             _phase.value = Phase.Asked
             return
@@ -596,12 +612,13 @@ class SearchModel(private val workspace: Workspace) {
         _phase.value = Phase.Done(currentQuery.trim(), sharedPages + privatePages, textHits)
     }
 
-    fun reopen() = (titles.map { it.second } + bodies.map { it.second }).forEach { it.reopen() }
+    fun reopen() = asked?.all.orEmpty().forEach { it.reopen() }
 
     private fun clearQueries() {
-        (titles.map { it.second } + bodies.map { it.second }).forEach { it.close() }
-        titles = emptyList()
-        bodies = emptyList()
+        val last = asked ?: return
+        asked = null
+        last.watch.cancel()
+        last.all.forEach { it.close() }
     }
 
     fun close() {
@@ -629,7 +646,11 @@ class TrashModel(private val workspace: Workspace) {
             workspace.scope,
             "pages:trashed",
             mapOf("space" to entry.space.id.raw),
-        ).also { it.changed = { refresh() } }
+        )
+    }
+
+    private val watch = workspace.scope.launch {
+        merge(*spaceQueries.map { it.second.state }.toTypedArray()).collect { refresh() }
     }
 
     init {
@@ -657,5 +678,8 @@ class TrashModel(private val workspace: Workspace) {
 
     fun reopen() = spaceQueries.forEach { it.second.reopen() }
 
-    fun close() = spaceQueries.forEach { it.second.close() }
+    fun close() {
+        watch.cancel()
+        spaceQueries.forEach { it.second.close() }
+    }
 }

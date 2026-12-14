@@ -127,9 +127,9 @@ class PageModel(
     val failure: StateFlow<Failure?> = _failure.asStateFlow()
 
     private var commentsQuery: Live<List<CommentRow>>? = null
+    private val entryWatch = scope.launch { entry.state.collect { syncTitleFromEntry() } }
 
     init {
-        entry.changed = { syncTitleFromEntry() }
         scope.launch {
             combine(entry.state, body.phase, workspace.keys.state) { entryState, bodyPhase, keysState ->
                 val deviceLocked = keysState.valueOrNull?.locked == true
@@ -311,6 +311,7 @@ class PageModel(
 
     suspend fun close() {
         settle()
+        entryWatch.cancel()
         entry.close()
         body.close()
         revisions.close()

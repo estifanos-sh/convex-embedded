@@ -163,6 +163,11 @@ class Live<Value>(
     private val _state = MutableStateFlow<QueryState<Value>>(QueryState.Asked)
     val state: StateFlow<QueryState<Value>> = _state.asStateFlow()
 
+    /**
+     * Its `Pages`, told as the answer lands: the pages' prefix is laid in the same turn, before the
+     * transition the body reads on, where a flow's collector would run a dispatch later
+     * (docs/spec/runtime/kotlin.yaml, Transitioned).
+     */
     internal var changed: (() -> Unit)? = null
     private var job: Job? = null
     private var watched: Long? = SystemClock.elapsedRealtimeNanos()
@@ -278,7 +283,6 @@ class Pages<Item>(
     private val _state = MutableStateFlow<PagesState<Item>>(PagesState.LoadingFirst)
     val state: StateFlow<PagesState<Item>> = _state.asStateFlow()
 
-    internal var changed: (() -> Unit)? = null
     private val pages = mutableListOf<Live<PageResult<Item>>>()
     private val taken = ArrayList<PageResult<Item>>()
     private val given = ArrayList<Int>()
@@ -362,7 +366,6 @@ class Pages<Item>(
             else -> PagesState.Loaded(combined, PagesState.Tail.CanLoadMore)
         }
         _state.value = next
-        changed?.invoke()
     }
 }
 

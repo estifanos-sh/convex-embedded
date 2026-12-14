@@ -108,8 +108,6 @@ class Body(
     val saving: Boolean
         get() = running > 0 || blocks.values.any { it.title.saving }
 
-    internal var changed: (() -> Unit)? = null
-
     private val blocks = HashMap<BlockId, Block>()
     private var copied: List<BlockRow> = emptyList()
 
@@ -118,25 +116,21 @@ class Body(
     private val pages = client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page.raw), 64.0) { it.id.raw }
 
     /**
-     * Whether a read moved since the rows were last read: they are read once the transition that
-     * moved it has reached every subscription, so the outline and the pages are read at the same
-     * change (docs/spec/runtime/kotlin.yaml, Transitioned).
+     * The outline's and the pages' answers the rows were last read at. The rows are read again once
+     * the transition that moved either has reached every subscription, so the outline and the
+     * pages are read at the same change (docs/spec/runtime/kotlin.yaml, Transitioned); a state flow
+     * keeps an equal answer, so a new one is a moved read.
      */
-    private enum class Answers { Read, Moved }
+    private class Seen(val outline: QueryState<List<OrderRow>>, val pages: PagesState<BlockRow>)
 
-    private var answers = Answers.Read
+    private var readAt: Seen? = null
     private val transitions = scope.launch {
         client.transitionFlow.collect {
-            if (answers == Answers.Moved) {
-                answers = Answers.Read
-                read()
-            }
+            val last = readAt
+            if (last != null && last.outline === outline.current && last.pages === pages.current) return@collect
+            readAt = Seen(outline.current, pages.current)
+            read()
         }
-    }
-
-    init {
-        outline.changed = { answers = Answers.Moved }
-        pages.changed = { answers = Answers.Moved }
     }
 
     fun block(id: BlockId): Block? = blocks[id]
@@ -362,7 +356,6 @@ class Body(
         val pagesState = pages.current
         if (outlineState is QueryState.Failed || pagesState.broken) {
             syncPhase()
-            changed?.invoke()
             return
         }
         val orders = outlineState.valueOrNull ?: run {
@@ -418,7 +411,6 @@ class Body(
         if (frames == null || grown) lay()
         if (loadedState == Loaded.None) loadedState = Loaded.Prefix
         syncPhase()
-        changed?.invoke()
     }
 
     private fun lay() {
