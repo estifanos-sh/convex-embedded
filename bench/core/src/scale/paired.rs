@@ -1617,6 +1617,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     floated(&mut world, judged)?;
     argued(&mut world, judged)?;
     unplaced(&mut world, judged)?;
+    pathed(&mut world, judged)?;
     defaulted(&mut world, judged)?;
     rooted(&mut world, judged)?;
     keyless(&mut world, judged)?;
@@ -3295,6 +3296,45 @@ fn disclosed(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice named a plain file in her keyed vault's sealed file field: {}; her store's rows of it {local:?}; rejected {rejected:?}; the deployment holds {held:?}",
             named.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `pathed`: Alice adds a bonus of 3 through `vaults:reward`'s twin under an export whose path is
+/// past Convex's longest identifier while each of its components is within it, as Convex admits:
+/// her device binds the argument to that path (docs/spec/fields/sealed.yaml, Bound), seals and
+/// opens it, so her list shows the sum and the deployment stores one after-image.
+fn pathed(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let (vault, secret, _) = second(world)?;
+    let was = salary(world, 0, &vault)?;
+    world.socket.heard = Some(Vec::new());
+    let rewarded = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:rewardUnderAFunctionPathPastConvexsLongestIdentifierOfBytes",
+        &object(&[
+            ("secret", secret),
+            ("vault", vault.clone()),
+            ("bonus", Value::Float64(3.0)),
+        ]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let images = after_images(&heard);
+    let now = salary(world, 0, &vault)?;
+    judged.check(
+        "pathed",
+        rewarded.is_ok()
+            && settled.is_ok()
+            && images == 1
+            && rejected.is_empty()
+            && was.zip(now).is_some_and(|(was, now)| (now - was - 3.0).abs() < 0.5),
+        format!(
+            "alice added a sealed bonus of 3 through a 66-byte function path: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; her list's salary {was:?} then {now:?}",
+            rewarded.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
     Ok(())

@@ -564,6 +564,11 @@ const entries = {
     revert: { kind: "mutation", placement: "replicated", visibility: "public" },
     revised: { kind: "query", placement: "replicated", visibility: "public" },
     reward: { kind: "mutation", placement: "replicated", visibility: "public" },
+    rewardUnderAFunctionPathPastConvexsLongestIdentifierOfBytes: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     rewrite: { kind: "mutation", placement: "replicated", visibility: "public" },
     share: { kind: "mutation", placement: "replicated", visibility: "public" },
     sprawl: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -607,7 +612,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "0f7381c7bae1748176c4500cad0be768c2dacaa9bb4ad33665a75c6a21f4bf03";
+export const moduleGraphHash = "3f8f747376579f1caaf89fdf209875dc91826509d53796abe520be07b0cea2ad";
 
 export const schemaHash = "13baa588ecedef119239b7cf31d7b967cabeb6c91f9fb7c86b742c1fa7b99c36";
 

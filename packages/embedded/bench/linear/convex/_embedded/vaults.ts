@@ -55,6 +55,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       revert: "mutation",
       revised: "query",
       reward: "mutation",
+      rewardUnderAFunctionPathPastConvexsLongestIdentifierOfBytes: "mutation",
       rewrite: "mutation",
       share: "mutation",
       sprawl: "mutation",

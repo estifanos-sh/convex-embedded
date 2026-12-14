@@ -37,8 +37,10 @@ Bound:
     handler runs, when an insert's row has no id, and a member other than its writer holds only the
     row's hosted id, never the id its writer minted (storage/ids.md, Named), so a deployment can move
     a sealed value between rows of one table and field, a stated limit. Binding any other plain
-    field is a stated limit with no option; a table past Convex's longest identifier, a field past
-    its longest field name or a row id past its longest id is refused `limitExceeded`.
+    field is a stated limit with no option; a table past Convex's longest identifier, a function
+    path one of whose components (each directory, the module and the export) is past it, as Convex
+    bounds a path by its components alone, a field past its longest field name or a row id past
+    its longest id is refused `limitExceeded`.
   from: [Envelope, sync/keys.Rooted, fields/merge.Named, principles.OnePath]
 
 Padded:

@@ -42,8 +42,15 @@ pub struct Bound {
 impl Bound {
     /// docs/spec/sync/seal.yaml, Enveloped
     pub fn new(root: &Digest, table: &str, field: &str) -> Result<Self, SealError> {
-        if table.len() > Limits::IDENTIFIER_LENGTH {
-            return Err(SealError::limit("a sealed field's table"));
+        let identified = match table.rsplit_once(':') {
+            Some((module, export)) => module
+                .split('/')
+                .chain([export])
+                .all(|part| part.len() <= Limits::IDENTIFIER_LENGTH),
+            None => table.len() <= Limits::IDENTIFIER_LENGTH,
+        };
+        if !identified {
+            return Err(SealError::limit("a sealed field's table or function path"));
         }
         if field.len() > Limits::FIELD_NAME_LENGTH {
             return Err(SealError::limit("a sealed field's name"));

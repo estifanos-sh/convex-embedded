@@ -304,6 +304,25 @@ export const reward = replicated.mutation({
 });
 
 /**
+ * `reward` under an export whose path, `vaults:` and its 59-byte name, passes Convex's longest
+ * identifier while each component stays within it, as Convex admits (docs/spec/fields/sealed.yaml,
+ * Bound).
+ */
+export const rewardUnderAFunctionPathPastConvexsLongestIdentifierOfBytes = replicated.mutation({
+  args: { secret: v.id("secrets"), vault: v.id("vaults"), bonus },
+  handler: async (ctx, { secret, bonus: given }) => {
+    const row = await ctx.db.get("secrets", secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: secret });
+    const pay = await ctx.open([row.pay, given], ([held, added]) => ({
+      ...held,
+      salary: held.salary + added,
+    }));
+    await ctx.db.patch("secrets", secret, { pay });
+    return null;
+  },
+});
+
+/**
  * A new row `n` of `secret`'s vault, its pay `secret`'s raised by `by`, computed over the sealed
  * pay on the device: one call whose after-image names the row it inserts
  * (docs/spec/fields/sealed.yaml, Image), as the notes demo's `blocks:split` inserts its tail.
