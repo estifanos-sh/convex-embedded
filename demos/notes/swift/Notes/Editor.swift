@@ -996,7 +996,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// paragraph takes the head out of the lead field, and the caret follows it into the list.
   private func chose(head id: String, _ kind: Kind, at: Int, command: String, text: String) {
     guard let row = row(id) else { return }
-    if at == 0, kind.text, kind != .image {
+    if at == 0, kind.text {
       content.post("blocks:convert", [
         "id": .string(id), "type": .string(kind.type), "props": .object(kind.props(keeping: row.props)),
         "strip": .string(command),
@@ -1004,7 +1004,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     } else {
       chosen(id, row, kind, text: text)
     }
-    if kind.text, kind != .image, kind.type != "paragraph" { raised = (id, at) }
+    if kind.text, kind.type != "paragraph" { raised = (id, at) }
   }
 
   // MARK: Images

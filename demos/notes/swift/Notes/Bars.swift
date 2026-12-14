@@ -75,7 +75,7 @@ struct Kind: Identifiable, Equatable {
     return props
   }
 
-  var text: Bool { type != "divider" }
+  var text: Bool { type != "divider" && type != "image" }
 }
 
 /// The keyboard's bar above the keyboard, one row of system glass pills that scrolls sideways: the
