@@ -416,14 +416,21 @@ impl Stream {
 }
 
 impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Projected
+    /// docs/spec/sync/peers.yaml, Projected; docs/spec/storage/ids.md, First
     pub(super) fn stated(order: &Order<'_, '_>, named: &[Named]) -> Vec<Named> {
-        let arrived: BTreeSet<(&str, &str)> = named
+        let wired: Vec<Named> = named
+            .iter()
+            .map(|write| Named {
+                row: order.facts.wired(&write.table, &write.row).into_owned(),
+                ..write.clone()
+            })
+            .collect();
+        let arrived: BTreeSet<(&str, &str)> = wired
             .iter()
             .filter(|write| matches!(write.motion, Motion::Arrive(_)))
             .map(|write| (write.table.as_str(), write.row.as_str()))
             .collect();
-        named
+        wired
             .iter()
             .map(|write| {
                 let mut stated = write.clone();
@@ -510,11 +517,17 @@ impl Stream {
         &mut self,
         rows: &[(&str, &str, &[super::wired::Unit])],
     ) -> Result<Moved, storage::StorageError> {
-        Ok(self.lend(|_, order| order.land(rows))?.1)
+        let store = std::sync::Arc::clone(&self.store);
+        let mut reading = self.reading();
+        let moved = store.rooms().event(|event| reading.land_in(event, rows))?;
+        let landing = reading.finish();
+        self.publish(landing);
+        Ok(moved)
     }
 }
 
 impl Draft<'_> {
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/pages.yaml, Echo
     pub fn land_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -523,7 +536,9 @@ impl Draft<'_> {
         if rows.is_empty() {
             return Ok(Moved::default());
         }
-        Ok(self.lend_in(event, |_, order| order.land(rows))?.1)
+        let (named, mut moved) = self.lend_in(event, |_, order| order.land(rows))?;
+        moved.rows.extend(named);
+        Ok(moved)
     }
 }
 
@@ -535,15 +550,12 @@ impl Stream {
                 named
                     .iter()
                     .filter_map(|write| {
-                        Some(Write {
-                            cell: order.facts.cell(
-                                (&write.table, &write.row, &write.field),
-                                write.own,
-                                write.epoch,
-                                true,
-                            )?,
-                            effect: write.effect,
-                        })
+                        order.facts.write(
+                            (&write.table, &write.row, &write.field),
+                            write.own,
+                            write.epoch,
+                            write.effect,
+                        )
                     })
                     .collect()
             })?

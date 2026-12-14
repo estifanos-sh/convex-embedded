@@ -398,11 +398,11 @@ impl Product {
                     .number(&[Self::named(*cell)])
                     .expect("number frame");
                 Some(Write {
-                    cell: numbered.into_iter().next()?.cell,
                     effect: match act {
                         Act::Set(_) => Effect::Reset,
                         Act::Add => Effect::Sum(1),
                     },
+                    ..numbered.into_iter().next()?
                 })
             })
             .collect()

@@ -119,15 +119,12 @@ impl Facts<'_, '_> {
                 } else {
                     write.epoch
                 };
-                Some(Write {
-                    cell: self.cell(
-                        (&write.table, &write.row, &write.field),
-                        write.own,
-                        epoch,
-                        true,
-                    )?,
-                    effect: write.effect,
-                })
+                self.write(
+                    (&write.table, &write.row, &write.field),
+                    write.own,
+                    epoch,
+                    write.effect,
+                )
             })
             .collect::<Option<Vec<Write>>>()
             .map(|writes| {

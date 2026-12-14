@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use remote::link::room::{Motion, Named, Stream};
 use sequence::room::{Author, Era, Header, Marks, Reference, Scope};
-use storage::room::{CellKey, Composed, Effect, Frame, Taken, WORK, Write};
+use storage::room::{CellKey, Composed, Effect, Frame, Signed, Taken, WORK, Write};
 use value::{Hex, Writer};
 
 const WALKED: usize = 4;
@@ -89,6 +89,7 @@ impl Room {
         Write {
             cell: self.key(unit, cell),
             effect,
+            spelling: Signed::Filed,
         }
     }
 
@@ -160,6 +161,7 @@ fn sums() -> Result<(), String> {
         writes: vec![Write {
             cell: cell.clone(),
             effect: Effect::Sum(amount),
+            spelling: Signed::Filed,
         }],
     };
     let mut shown = Vec::new();

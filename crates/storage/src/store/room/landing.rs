@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use sequence::room::{Author, Marks, Reference};
 use value::Value;
 
-use crate::room::{CellKey, Epoch, Motion, Order, UnitKey};
+use crate::room::{CellKey, Epoch, Motion, Order};
+use crate::types::RemoteIdMap;
 
 /// docs/spec/sync/peers.yaml, Ranked
 pub type Unit = (
@@ -16,7 +17,9 @@ pub type Unit = (
 );
 
 impl Order<'_, '_> {
-    pub fn land(&mut self, rows: &[(&str, &str, &[Unit])]) {
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/pages.yaml, Echo
+    pub fn land(&mut self, rows: &[(&str, &str, &[Unit])]) -> Vec<(String, String)> {
+        let mut paired = Vec::new();
         for (table, row, units) in rows {
             let plain = units
                 .iter()
@@ -24,19 +27,34 @@ impl Order<'_, '_> {
                 .and_then(|(.., epoch)| *epoch);
             for (unit, marks, cells, epoch) in *units {
                 let epoch = plain.or(*epoch);
-                self.landing((table, row, unit), cells, marks.clone(), epoch);
+                paired.extend(self.landing((table, row, unit), cells, marks.clone(), epoch));
             }
         }
+        self.filed(&paired)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, Carried
+    pub fn filed(&mut self, pairs: &[RemoteIdMap]) -> Vec<(String, String)> {
+        let rows = self.facts.paired(pairs);
+        for pair in pairs {
+            if let Some(unit) = self
+                .facts
+                .unit(&pair.table, &pair.local_document_id, None, false)
+            {
+                self.room.refiled(unit.table, &unit.row);
+            }
+        }
+        rows
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/pages.yaml, Echo
     fn landing(
         &mut self,
         (table, row, unit): (&str, &str, &str),
         cells: &[(String, Option<Reference>)],
         marks: Marks,
         epoch: Option<Epoch>,
-    ) {
+    ) -> Vec<RemoteIdMap> {
         let kept = self.facts.landed(table, row, unit);
         let (ts, marks, cells, epoch) = match &kept {
             Some(kept) if kept.ts.is_some() => (
@@ -69,8 +87,10 @@ impl Order<'_, '_> {
         } else {
             cells
                 .iter()
-                .filter_map(|(_, source)| source.as_ref())
-                .flat_map(|(reference, _)| self.inserted(reference, table))
+                .filter_map(|(name, source)| {
+                    let (reference, _) = source.as_ref()?;
+                    self.inserted(reference, (table, name))
+                })
                 .filter(|minted| minted != row)
                 .collect()
         };
@@ -84,40 +104,16 @@ impl Order<'_, '_> {
         if kept.as_ref() != Some(&landing) {
             self.facts.land((table, row, unit), landing.encode());
         }
-        for minted in &landing.minted {
-            let Some(at) = self.facts.unit(table, minted, None, false) else {
-                continue;
-            };
-            let units: BTreeSet<Option<u32>> = self
-                .room
-                .row_cells(at.table, &at.row)
-                .map(|cell| cell.unit.field)
-                .collect();
-            for field in units {
-                let unit = match field {
-                    Some(field) => {
-                        let Some(name) = self.facts.field(&CellKey {
-                            unit: at.clone(),
-                            field,
-                            epoch: None,
-                        }) else {
-                            continue;
-                        };
-                        name
-                    }
-                    None => String::new(),
-                };
-                let decided = UnitLanded {
-                    ts: None,
-                    marks: landing.marks.clone(),
-                    cells: Vec::new(),
-                    minted: Vec::new(),
-                    epoch: if unit.is_empty() { epoch } else { None },
-                };
-                self.facts.land((table, minted, &unit), decided.encode());
-            }
-        }
         self.landed((table, row, unit), &landing);
+        landing
+            .minted
+            .iter()
+            .map(|minted| RemoteIdMap {
+                table: table.to_owned(),
+                server_document_id: row.to_owned(),
+                local_document_id: minted.clone(),
+            })
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Departed
@@ -125,7 +121,6 @@ impl Order<'_, '_> {
         let UnitLanded {
             marks,
             cells,
-            minted,
             epoch,
             ..
         } = landing;
@@ -147,42 +142,30 @@ impl Order<'_, '_> {
                 ))
             })
             .collect();
-        for minted in minted {
-            let Some(at) = self.facts.unit(table, minted, None, false) else {
-                continue;
-            };
-            let units: BTreeSet<UnitKey> = self
-                .room
-                .row_cells(at.table, &at.row)
-                .map(|cell| cell.unit.clone())
-                .collect();
-            for unit in units {
-                self.room.land(&unit, &[], marks.clone());
-            }
-        }
         self.room.land(&number, &landed, marks.clone());
     }
 
-    /// docs/spec/sync/peers.yaml, Released
-    fn inserted(&self, reference: &Reference, table: &str) -> Vec<String> {
-        let Some((author, turn, cells)) = self.room.cells(reference) else {
-            return Vec::new();
-        };
-        cells
-            .iter()
-            .enumerate()
-            .filter_map(|(op, cell)| {
-                let op = u32::try_from(op).ok()?;
-                let stays = self.room.motion(author, turn, op) == Motion::Stay;
-                let image = self.room.value(author, turn, op);
-                if cell.unit.field.is_some() || !stays || !matches!(image, Some(Value::Object(_))) {
-                    return None;
-                }
-                let (at, id, _) = self.facts.spell(&cell.unit)?;
-                let field = self.facts.field(cell)?;
-                (at == table && field.is_empty()).then_some(id)
-            })
-            .collect()
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Released
+    fn inserted(&self, reference: &Reference, (table, name): (&str, &str)) -> Option<String> {
+        let (author, turn, cells) = self.room.cells(reference)?;
+        let (unit, id) = cells.iter().find_map(|cell| {
+            if cell.unit.field.is_some() {
+                return None;
+            }
+            let (at, id, _) = self.facts.spell(&cell.unit)?;
+            (at == table && self.facts.field(cell)? == name).then_some((cell.unit.clone(), id))
+        })?;
+        let placed = cells.iter().enumerate().any(|(op, cell)| {
+            let Ok(op) = u32::try_from(op) else {
+                return false;
+            };
+            cell.unit == unit
+                && self.facts.field(cell).is_some_and(|field| field.is_empty())
+                && self.room.motion(author, turn, op) == Motion::Stay
+                && matches!(self.room.value(author, turn, op), Some(Value::Object(_)))
+        });
+        (placed && matches!(value::RowId::decode(&id), Some(value::RowId::Minted { .. })))
+            .then_some(id)
     }
 }
 

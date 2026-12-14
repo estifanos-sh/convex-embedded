@@ -607,8 +607,9 @@ impl Rooms {
         store: &storage::Step<'_>,
         principal: Principal,
         (mutation_id, rejected): (&str, bool),
+        mapped: &[remote::link::room::Place],
     ) -> Result<Moved, StorageError> {
-        self.decided(store, principal, Some((mutation_id, rejected)))
+        self.decided(store, principal, Some((mutation_id, rejected, mapped)))
     }
 
     /// docs/spec/sync/peers.yaml, Released, Carried
@@ -624,7 +625,7 @@ impl Rooms {
         &mut self,
         store: &storage::Step<'_>,
         principal: Principal,
-        settlement: Option<(&str, bool)>,
+        settlement: Option<(&str, bool, &[remote::link::room::Place])>,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
         if self.held.is_empty() {
@@ -636,21 +637,34 @@ impl Rooms {
                 moved.join(
                     stream
                         .lend_in(event, |stream, order| {
-                            if let Some((mutation, rejected)) = settlement {
+                            if let Some((mutation, rejected, _)) = settlement {
                                 order.room.answered(&principal.writer, principal.counter);
                                 order.room.claims_mut().settle(mutation, rejected);
                             }
-                            if settlement.is_none_or(|(_, rejected)| rejected)
-                                && let Some(seed) = seed
-                                && let Some((header, _)) =
-                                    order.room.principal(&principal.writer, principal.counter)
-                            {
-                                let (author, turn) = (header.author, header.turn);
-                                let signature =
-                                    seed.said(&remote::link::room::statement(&header.digest));
+                            let Some(seed) = seed else {
+                                return;
+                            };
+                            let Some((header, _)) =
+                                order.room.principal(&principal.writer, principal.counter)
+                            else {
+                                return;
+                            };
+                            let (author, turn, digest) =
+                                (header.author, header.turn, header.digest);
+                            if let Some((_, false, mapped)) = settlement {
+                                let pairs =
+                                    remote::link::room::carried(order, (author, turn), mapped);
+                                if pairs.is_empty() {
+                                    return;
+                                }
+                                let signature = seed
+                                    .said(&remote::link::room::paired_statement(&digest, &pairs));
+                                stream.pairing(order, None, (author, turn), pairs, signature);
+                            } else {
+                                let signature = seed.said(&remote::link::room::statement(&digest));
                                 stream.deciding(order, None, (author, turn), signature);
-                                order.room.answered(&principal.writer, principal.counter);
                             }
+                            order.room.answered(&principal.writer, principal.counter);
                         })?
                         .1,
                 );

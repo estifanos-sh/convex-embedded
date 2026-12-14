@@ -6,14 +6,18 @@ ids for good: the one its device minted and the one the deployment's insert gave
 row's id inside `insert` and takes none from the caller). A store meets a row in one of four ways
 (`Event`): its own insert files it under the id it minted; a page brings it under its hosted id; a
 room frame or a collaborative value brings it under its author's minted id; and a settlement, a
-landing answering an id the device minted, or a feed answer files the pair. A store files the row
-under the first id it met it by (`file`) and the pair never refiles it (`step`).
+resolve answering an id the device minted, a page's unit landing naming the frame that placed the
+row, or a feed answer files the pair. A store files the row under the first id it met it by
+(`file`), and the pair refiles nothing (`step`): the one row a page and a frame both brought before
+it stays under the id that came first, the placed copy folding into the landed row where the page
+came first (`docs/spec/sync/peers.yaml, Placed`).
 
-- The id a store files a row under never changes, whatever arrives after (`name_stable`,
-  `run_stable`), so `_id` is no stand-in that later swaps (`principles.yaml`, Deterministic).
+- A row filed under an id stays there, whatever arrives after (`name_stable`, `run_stable`), so
+  `_id` is no stand-in that later swaps (`principles.yaml`, Deterministic).
 - The inserting device reads the id it minted (`inserted_minted`), a device a page brought the row
   to first reads the hosted one (`landed_hosted`), and one a frame brought it to first reads its
-  author's minted id (`placed_minted`).
+  author's minted id (`placed_minted`); whichever of the two came after, and whenever the pair,
+  changes neither (`first_kept`).
 - Once the pair is filed, either id reaches the row (`paired_reaches`), and before it the id the
   row is filed under does (`filed_reaches`).
 - The rule before, which refiled a row under its hosted id at its insert's settlement (`refile`),
@@ -33,7 +37,7 @@ def Id.row : Id → Nat
   | .hosted r => r
 
 structure Store where
-  /-- Each row the store holds, and the id it files the row under. -/
+  /-- Each row the store holds, and the id it files the row under: the first entry for a row. -/
   filed : List (Nat × Id)
   /-- The rows whose pair the store holds. -/
   paired : List Nat
@@ -51,7 +55,8 @@ inductive Event where
   | land (row : Nat)
   /-- A room frame or a collaborative value brings the row, under its author's minted id. -/
   | place (row : Nat)
-  /-- The row's pair arrives: its insert's settlement, a resolve's answer or a feed's pair. -/
+  /-- The row's pair arrives: its insert's settlement, a resolve's answer, a page's unit landing
+  naming the frame that placed the row, or a feed's pair. -/
   | pair (row : Nat)
 deriving DecidableEq, Repr
 
@@ -62,7 +67,7 @@ def file (s : Store) (r : Nat) (i : Id) : Store :=
 def paired (s : Store) (r : Nat) : Store :=
   if s.paired.contains r then s else { s with paired := r :: s.paired }
 
-/-- First: a pair files the pair and nothing else. -/
+/-- First: a row is filed under the id it was met by, and the pair files the pair alone. -/
 def step (s : Store) : Event → Store
   | .insert r => file s r (.minted r)
   | .land r => file s r (.hosted r)
@@ -91,19 +96,27 @@ theorem file_name (s : Store) (r r' : Nat) (i j : Id) (h : s.name r = some i) :
     · have hb : (r == r') = false := beq_false_of_ne hr
       simp [hb, h]
 
+theorem file_paired (s : Store) (r' : Nat) (j : Id) : (file s r' j).paired = s.paired := by
+  unfold file
+  split <;> rfl
+
+theorem paired_name (s : Store) (r' r : Nat) : (paired s r').name r = s.name r := by
+  unfold paired
+  split <;> rfl
+
+/-- A row filed under an id stays there. -/
 theorem name_stable (s : Store) (e : Event) (r : Nat) (i : Id) (h : s.name r = some i) :
     (step s e).name r = some i := by
   cases e with
-  | insert r' => exact file_name s r r' i _ h
-  | land r' => exact file_name s r r' i _ h
-  | place r' => exact file_name s r r' i _ h
+  | insert r' => exact file_name s r r' _ _ h
+  | land r' => exact file_name s r r' _ _ h
+  | place r' => exact file_name s r r' _ _ h
   | pair r' =>
-    simp only [step, paired]
-    split
-    · exact h
-    · exact h
+    show (paired s r').name r = some i
+    rw [paired_name]
+    exact h
 
-/-- Whatever arrives after, the store files the row under the id it first met it by. -/
+/-- Whatever arrives after, a row filed under an id stays there. -/
 theorem run_stable (es : List Event) (s : Store) (r : Nat) (i : Id) (h : s.name r = some i) :
     (run s es).name r = some i := by
   induction es generalizing s with
@@ -120,7 +133,7 @@ theorem inserted_minted (es : List Event) (r : Nat) :
     (run empty (.insert r :: es)).name r = some (.minted r) :=
   run_stable es _ r _ (met empty r _ rfl)
 
-/-- A device a page brought the row to first reads its hosted id, for the store's life. -/
+/-- A device a page brought the row to first reads its hosted id for the store's life. -/
 theorem landed_hosted (es : List Event) (r : Nat) :
     (run empty (.land r :: es)).name r = some (.hosted r) :=
   run_stable es _ r _ (met empty r _ rfl)
@@ -131,16 +144,23 @@ theorem placed_minted (es : List Event) (r : Nat) :
     (run empty (.place r :: es)).name r = some (.minted r) :=
   run_stable es _ r _ (met empty r _ rfl)
 
+/-- A device a page and a frame both brought the row to reads the id that came first, the pair
+refiling neither: the hosted id where the page came first, the minted id where the frame did. -/
+theorem first_kept (es : List Event) :
+    (run empty (.land 0 :: .place 0 :: .pair 0 :: es)).name 0 = some (.hosted 0) ∧
+      (run empty (.place 0 :: .land 0 :: .pair 0 :: es)).name 0 = some (.minted 0) :=
+  ⟨landed_hosted (.place 0 :: .pair 0 :: es) 0, placed_minted (.land 0 :: .pair 0 :: es) 0⟩
+
 theorem paired_kept (s : Store) (e : Event) (r : Nat) (h : s.paired.contains r = true) :
     (step s e).paired.contains r = true := by
   cases e with
   | insert r' | land r' | place r' =>
-    simp only [step, file]
-    split
-    · exact h
-    · exact h
+    show (file s r' _).paired.contains r = true
+    rw [file_paired]
+    exact h
   | pair r' =>
-    simp only [step, paired]
+    show (paired s r').paired.contains r = true
+    unfold paired
     have hm : r ∈ s.paired := by simpa using h
     split
     · exact h
@@ -181,7 +201,7 @@ def refile (s : Store) : Event → Store
   | .pair r =>
     match s.name r with
     | some (.minted _) =>
-      { filed := (r, .hosted r) :: s.filed.filter (·.1 != r), paired := r :: s.paired }
+      { s with filed := (r, .hosted r) :: s.filed.filter (·.1 != r), paired := r :: s.paired }
     | _ => paired s r
   | e => step s e
 

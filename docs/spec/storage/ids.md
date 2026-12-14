@@ -13,9 +13,18 @@ A store files a row under the first id it met the row by and reads its `_id` as 
 store's life, so no device's `_id` for a row ever changes (`lean/Embedded/First.lean`,
 `run_stable`, `settled_both`; a refile at the insert's settlement changed it, `refiled_changes`).
 For the device that inserted the row that is the id it minted (`inserted_minted`); for every other
-device the hosted id a page brought (`landed_hosted`), or its author's minted id where a room frame
-brought the row first (docs/spec/sync/peers.yaml, Placed; `placed_minted`). Either id reaches the
-row from anywhere (Reached, `paired_reaches`), and the wire names the row by its hosted id: a push
+device the id that reached it first: its author's minted id where a room frame brought the row
+before any page (docs/spec/sync/peers.yaml, Placed; `placed_minted`), else the hosted id the page
+brought (`landed_hosted`), and the pair refiles neither (`first_kept`). A device a frame brought
+the row to before any page files the pair as the row's id mapping, and the page lands on the
+placed row through it as the author's settlement does (Settled). A device a page and a frame both
+brought the row to before its pair holds it twice, once under each id, until the pair folds the
+placed copy into the landed row: in the pair's commit the placed copy's document and standing go,
+the frame's writes render onto the landed row as its cells, and the minted id reaches the landed
+row as a lineage pair (docs/spec/fields/lineage.yaml, Pair). The pair is filed by the insert's
+settlement, a resolve's answer, a feed's pair, or the page's unit landing that names the frame
+which placed the row as a cell's source (docs/spec/sync/pages.yaml, Echo). Either id
+reaches the row from anywhere (Reached, `paired_reaches`), and the wire names the row by its hosted id: a push
 binds its ids at dispatch (Bound), and a landing row is localized once. A held field's chunks name
 each row as the write that placed it did (docs/spec/fields/lineage.yaml, Held), so its view may
 name a row this store files under its minted id by the hosted one; the store spells the view as
@@ -62,10 +71,27 @@ row the store files under its hosted id as the hosted id, this device's minted i
 call handed either id of a row (`get`, `normalizeId`, a write, any argument) reaches it, through
 the row's id mapping or its lineage. A room's render is such a write (docs/spec/sync/peers.yaml,
 Released): a frame names each row, and each row its values name, by the hosted id its author holds
-the pair of, else as its author's run wrote it, so the row it renders names each another replica
+the pair of, else as its author's run wrote it, and keeps that name on every link a member sends it
+over after, whichever id that member files the row under, since the name is under the author's
+signature (sync/peers.yaml, Signed), so the row it renders names each another replica
 minted, or this device minted, by the id the store files it under, and records each not yet paired in
 `[Refs]`, as a batch's write does, and an index on the field finds the row by the id its reads
 hold.
+
+## Carried
+
+A frame's value may name a minted id of a row the frame does not insert, one its author's earlier
+or same run inserted and the member never places (a row outside the room's audience among them),
+so no page's unit landing and no resolve of the member's own ever names its pair (sync/pages.yaml,
+Echo). The member holds the value as the author's run wrote it (Reached), its row recorded as
+naming the id (Unnamed), and the pair travels with the room: in the turn the author's own
+deployment accepts the record, the author's device sends, signed by its device key as a `rejected`
+is (sync/peers.yaml, Released), the pair of each such id its frame's values name, read from the
+mapping its settlement filed (Settled), and no pair of a row the frame inserts, which Echo files. A
+member takes the pairs only under that signature and files each as a lineage pair (Named), which
+rewrites in the same commit exactly the rows recorded as naming the id and their index entries
+(Unnamed); until the pairs arrive a read by the hosted id misses the row, the device's offline
+answer, and never a stand-in.
 
 ## Renamed
 

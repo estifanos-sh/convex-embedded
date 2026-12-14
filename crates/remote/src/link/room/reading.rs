@@ -114,6 +114,8 @@ pub struct Draft<'a> {
     pub(super) kept: BTreeSet<(Author, u32)>,
     pub(super) told: Told<'a>,
     pub(super) counts: Counts,
+    /// docs/spec/storage/ids.md, Carried
+    pub(super) renamed: Vec<(String, String)>,
     vectors: BTreeMap<(u32, Author), u32>,
     replaced: BTreeSet<u32>,
     takes: BTreeSet<(u32, Author)>,
@@ -144,6 +146,7 @@ impl<'a> Draft<'a> {
                 cleared: false,
             },
             counts: stream.counts,
+            renamed: Vec::new(),
             vectors: BTreeMap::new(),
             replaced: BTreeSet::new(),
             takes: BTreeSet::new(),

@@ -125,6 +125,12 @@ impl Room {
         !self.moved.is_empty()
     }
 
+    /// docs/spec/storage/ids.md, First
+    pub fn refiled(&mut self, table: u32, row: &RowKey) {
+        let cells: Vec<CellKey> = self.row_cells(table, row).cloned().collect();
+        self.moved.extend(cells);
+    }
+
     /// docs/spec/sync/peers.yaml, Released
     pub fn took(&mut self, cell: &CellKey) -> Option<BTreeMap<(Author, u32, u32), Change>> {
         let changes = self.changes.remove(cell).unwrap_or_default();
@@ -340,7 +346,10 @@ impl Order<'_, '_> {
     /// docs/spec/sync/peers.yaml, Released
     #[must_use]
     pub fn rows(&self, again: &BTreeSet<(String, String)>) -> Vec<(String, String)> {
-        let mut rows: BTreeSet<(String, String)> = again.clone();
+        let mut rows: BTreeSet<(String, String)> = again
+            .iter()
+            .map(|(table, row)| (table.clone(), self.facts.filed(table, row).into_owned()))
+            .collect();
         let units: BTreeSet<&UnitKey> = self.room.changed().map(|cell| &cell.unit).collect();
         for unit in units {
             if let Some((table, row, _)) = self.facts.spell(unit) {
@@ -420,14 +429,19 @@ impl Order<'_, '_> {
                 shown.push((field, at));
                 continue;
             }
-            let standing = if switched {
-                self.room
-                    .standing(&cell, &|author| author.account == me.account)
+            let (standing, sum) = if switched {
+                let mine = |author: Author| author.account == me.account;
+                (
+                    self.room.standing(&cell, &mine),
+                    self.room.summed(&cell, &mine),
+                )
             } else {
-                self.room.render(&cell).standing
+                let rendered = self.room.render(&cell);
+                (rendered.standing, rendered.sum)
             };
             let at = match standing {
-                None => Shown::Landed,
+                None if field.is_empty() => Shown::Landed,
+                None => Shown::Summed(sum),
                 Some((author, turn, op)) => {
                     let moved = self.room.motion(author, turn, op) != Motion::Stay;
                     let value = self.room.value(author, turn, op).cloned();

@@ -72,8 +72,9 @@ Carried:
     A replay carries each insert's minted id, recorded beside the hosted row in the transaction
     inserting it; a page names none (sync/pages.yaml, Stateless): the inserting device learns its
     row's hosted id from the record's settlement, or, when a page past the record's commit comes
-    first, from a resolve of its minted ids (sync/pages.yaml, Echo), any other a minted id from the
-    pairs a feed answer or snapshot names (storage/ids.md, Named).
+    first, from a resolve of its minted ids (sync/pages.yaml, Echo); any other device a minted id
+    from the pairs a feed answer or snapshot names (storage/ids.md, Named), or from a page's unit
+    landing naming the frame that inserted the row (sync/peers.yaml, Placed).
   from: []
 
 Filed:

@@ -1,11 +1,11 @@
 use crate::store::views::id::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
-use crate::types::{LocalDocumentId, Locus};
+use crate::types::{DeleteIn, LocalDocumentId, Locus, Residue, RowKey};
 
 use std::collections::hash_map::Entry;
 
 use super::{
-    AuthoritativeRow, EmbeddedStore, FxHashMap, FxHashSet, IdMap, IdMappingContent, Ident,
-    StorageError, Txn,
+    AuthoritativeRow, CommitSource, EmbeddedStore, FxHashMap, FxHashSet, IdMap, IdMappingContent,
+    Ident, StorageError, Txn, WriteBatch,
 };
 
 impl EmbeddedStore {
@@ -144,31 +144,88 @@ impl Txn<'_> {
             }))
     }
 
-    /// docs/spec/fields/lineage.yaml, Pair
+    /// docs/spec/fields/lineage.yaml, Pair; docs/spec/storage/ids.md, First
     pub(crate) fn id_name(
         &self,
         named: &[crate::types::RemoteIdMap],
     ) -> Result<(Vec<String>, Option<crate::types::CommitResult>), StorageError> {
         let mut filed = Vec::new();
+        let mut folded = Vec::new();
         for pair in named {
-            let (table, hosted, lineage) = (
+            let (table, hosted, minted) = (
                 pair.table.as_str(),
                 pair.server_document_id.as_str(),
                 pair.local_document_id.as_str(),
             );
             self.store().validate_id_mapping_table(table)?;
-            if self.id_read(table, lineage)?.is_some()
-                || self.lineage_read(table, hosted)?.as_deref() == Some(lineage)
+            if self.id_read(table, minted)?.is_some()
+                || self.lineage_read(table, hosted)?.as_deref() == Some(minted)
             {
                 continue;
             }
+            let placed = self.doc_has(table, minted)? || self.room_rowed(table, minted)?;
+            match (placed, self.doc_has(table, hosted)?) {
+                (true, false) => {
+                    self.id_placed(table, hosted, minted)?;
+                    continue;
+                }
+                (true, true) => self.id_fold(table, minted, &mut folded)?,
+                (false, _) => {}
+            }
             let identity = self.identity_key.read();
             self.driver
-                .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, lineage))?;
-            filed.push(lineage.to_owned());
+                .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, minted))?;
+            filed.push(minted.to_owned());
+            if placed {
+                folded.push(RowKey {
+                    table: table.to_owned(),
+                    document_id: hosted.to_owned(),
+                });
+            }
         }
-        let commit = self.refs_paired(&filed)?;
+        let commit = self.refs_paired(&filed, folded)?;
         Ok((filed, commit))
+    }
+
+    /// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed
+    fn id_placed(&self, table: &str, hosted: &str, minted: &str) -> Result<(), StorageError> {
+        let now = self.store().clock.lock().reading.now_ms();
+        self.id_write(&IdMap {
+            table: table.to_owned(),
+            local_id: minted.to_owned(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: hosted.to_owned(),
+            },
+            created_time: now,
+            updated_time: now,
+        })
+    }
+
+    /// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed
+    fn id_fold(
+        &self,
+        table: &str,
+        minted: &str,
+        rows: &mut Vec<RowKey>,
+    ) -> Result<(), StorageError> {
+        if self.doc_has(table, minted)? {
+            let mut batch = WriteBatch {
+                deletes: vec![DeleteIn {
+                    table: table.to_owned(),
+                    id: minted.to_owned(),
+                }],
+                ..WriteBatch::default()
+            };
+            self.held_fell(&batch.deletes)?;
+            self.rows_write(&mut batch, CommitSource::Remote)?;
+        }
+        let projection = self.origin_projection(table, minted)?;
+        self.origin_standing_write((table, minted), projection.as_ref(), Residue::default())?;
+        rows.push(RowKey {
+            table: table.to_owned(),
+            document_id: minted.to_owned(),
+        });
+        Ok(())
     }
 
     /// docs/spec/fields/lineage.yaml, Pair

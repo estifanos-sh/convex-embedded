@@ -112,10 +112,19 @@ impl CellKey {
     }
 }
 
+/// docs/spec/storage/ids.md, Reached
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signed {
+    Filed,
+    Hosted,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Write {
     pub cell: CellKey,
     pub effect: Effect,
+    /// docs/spec/storage/ids.md, Reached
+    pub spelling: Signed,
 }
 
 impl Write {

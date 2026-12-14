@@ -3512,6 +3512,7 @@ fn typed_at(dir: &Path, n: u64) -> Result<[u64; 5], String> {
             Principal::replica(&[1; 16], counter),
             &push.mutation_id,
             false,
+            &[],
         );
         if counter % 10 == 0 {
             let mut marks = sequence::room::Marks::default();
@@ -3952,7 +3953,8 @@ fn tabled(dir: &Path) -> Result<Arc<EmbeddedStore>, String> {
     )
     .map_err(|error| error.to_string())?;
     let table = |name: &str| {
-        let counted = (name == "notes").then(|| storage::MergeFieldDef {
+        let noted = name == "notes";
+        let counted = noted.then(|| storage::MergeFieldDef {
             field: "count".to_owned(),
             kind: storage::MergeFieldKind::Count,
             optional: true,
@@ -3960,13 +3962,30 @@ fn tabled(dir: &Path) -> Result<Arc<EmbeddedStore>, String> {
             shape: None,
             member: None,
         });
+        let column = |field: &str| storage::ColumnDef {
+            name: field.to_owned(),
+            field: Some(field.to_owned()),
+        };
+        let index = |field: &str| storage::IndexDef {
+            name: format!("by_{field}"),
+            fields: vec![field.to_owned()],
+            columns: None,
+        };
+        let (columns, indexes) = if noted {
+            (
+                vec![column("team"), column("owner")],
+                vec![index("team"), index("owner")],
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         std::sync::Arc::new(storage::TableDef {
             name: name.to_owned(),
             placement: storage::TablePlacement::Replicated,
-            columns: Vec::new(),
+            columns,
             merge_fields: counted.into_iter().collect(),
             document: None,
-            indexes: Vec::new(),
+            indexes,
             search_indexes: Vec::new(),
         })
     };
@@ -3990,6 +4009,7 @@ fn paged(
 ) -> Result<(), String> {
     let mut fields = fields;
     fields.insert("_creationTime", value::Value::Float64(1.0));
+    let row = value::Shared::from(&value::Value::Object(fields));
     store
         .remote()
         .page()
@@ -4005,7 +4025,7 @@ fn paged(
                 local_document_id: None,
                 server_document_id: id.to_owned(),
                 plain_hash: format!("{:064x}", 1),
-                row: Some(value::Shared::from(&value::Value::Object(fields))),
+                row: Some(row),
                 logical_clock: Some(1),
                 received_time: 1,
             }],
@@ -4410,14 +4430,14 @@ fn refiled(dir: &Path) -> Result<String, String> {
 
 /// Account 1's device and account 2's end in one room over a store, with the transmit state
 /// their carry keeps between turns.
-struct Pairing {
+struct Pair {
     device: kernel::Rooms,
     peer: Stream,
     naming: bool,
     sent: Vec<u8>,
 }
 
-impl Pairing {
+impl Pair {
     fn open(store: &Arc<EmbeddedStore>) -> Result<Self, String> {
         let mut device = opened(store, members(2))?;
         device.user(root(2), "user 2");
@@ -4459,8 +4479,25 @@ impl Pairing {
         (m, other): (&str, &str),
         counter: u64,
     ) -> Result<sequence::room::Reference, String> {
+        self.placing_in(store, (m, other), None, counter)
+    }
+
+    /// `placing`, both rows' `owner` naming `owner` when given.
+    fn placing_in(
+        &mut self,
+        store: &EmbeddedStore,
+        (m, other): (&str, &str),
+        owner: Option<&str>,
+        counter: u64,
+    ) -> Result<sequence::room::Reference, String> {
+        let owning = |mut object: value::Object| {
+            if let Some(owner) = owner {
+                object.insert("owner", value::Value::String(owner.to_owned()));
+            }
+            value::Value::Object(object)
+        };
         let mut row = named(m, "");
-        row.value = Some(value::Value::Object(value::Object::from([
+        row.value = Some(owning(value::Object::from([
             ("_creationTime".to_owned(), value::Value::Float64(7.0)),
             ("team".to_owned(), value::Value::String(NAME.to_owned())),
             ("title".to_owned(), value::Value::String("p".to_owned())),
@@ -4471,15 +4508,23 @@ impl Pairing {
         let mut count = named(m, "count");
         count.effect = Effect::Sum(3);
         let mut referring = named(other, "");
-        referring.value = Some(value::Value::Object(value::Object::from([
+        referring.value = Some(owning(value::Object::from([
             ("_creationTime".to_owned(), value::Value::Float64(8.0)),
             ("team".to_owned(), value::Value::String(NAME.to_owned())),
             ("ref".to_owned(), value::Value::String(m.to_owned())),
         ])));
+        let mut writes = vec![row, title, note, count, referring];
+        if let Some(owner) = owner {
+            for id in [m, other] {
+                let mut cell = named(id, "owner");
+                cell.value = Some(value::Value::String(owner.to_owned()));
+                writes.push(cell);
+            }
+        }
         let frame = self
             .peer
             .frame(
-                &[row, title, note, count, referring],
+                &writes,
                 Principal {
                     writer: [0xcd; 17],
                     counter,
@@ -4490,6 +4535,30 @@ impl Pairing {
             .ok_or("the peer framed nothing")?;
         self.carry(store)?;
         Ok(frame.header.reference())
+    }
+
+    /// Account 2's frame `counter` settled accepted with the pairs `mapped`; the pairs its
+    /// values named are carried to the device.
+    fn pairing(
+        &mut self,
+        store: &EmbeddedStore,
+        counter: u64,
+        mapped: &[remote::link::room::Place],
+    ) -> Result<(), String> {
+        let signer = seed(2).ok_or("no seed")?;
+        drop(
+            self.peer
+                .paired(
+                    Principal {
+                        writer: [0xcd; 17],
+                        counter,
+                    },
+                    mapped,
+                    &mut |statement| signer.said(statement),
+                )
+                .map_err(|error| error.to_string())?,
+        );
+        self.carry(store)
     }
 
     /// Account 2 rejects its frame `counter`; carried to the device.
@@ -4518,6 +4587,13 @@ fn based() -> value::Object {
         ("note".to_owned(), value::Value::String("n".to_owned())),
         ("count".to_owned(), value::Value::Int64(2)),
     ])
+}
+
+/// `based`, its `owner` naming `owner`.
+fn owned(owner: &str) -> value::Object {
+    let mut base = based();
+    base.insert("owner", value::Value::String(owner.to_owned()));
+    base
 }
 
 /// The page's unit landing of row `h` naming `source` as its `title` cell's source: as the page
@@ -4572,13 +4648,48 @@ fn rowed(store: &EmbeddedStore, id: &str) -> String {
 
 /// The id row `id` of `notes` resolves to, as a read names it.
 fn resolved(store: &EmbeddedStore, id: &str) -> String {
+    resolved_in(store, "notes", id)
+}
+
+/// The id row `id` of `table` resolves to, as a read names it.
+fn resolved_in(store: &EmbeddedStore, table: &str, id: &str) -> String {
     let Some(row) = value::RowId::decode(id) else {
         return "no row id".to_owned();
     };
-    match store.id().resolve("notes", row) {
+    match store.id().resolve(table, row) {
         Ok(locus @ storage::Locus::Hosted { .. }) => format!("hosted {}", locus.id()),
         Ok(storage::Locus::Minted { id, .. }) => format!("minted {id}"),
         Ok(_) => "unbound".to_owned(),
+        Err(error) => format!("error {error}"),
+    }
+}
+
+/// The rows of `notes` the index `by_team` finds under the room's team, as a query reads them.
+fn by_team(store: &EmbeddedStore) -> String {
+    indexed(store, "by_team", NAME)
+}
+
+/// The rows of `notes` the index `index` finds under `value`, as a query reads them.
+fn indexed(store: &EmbeddedStore, index: &str, value: &str) -> String {
+    let found = store.doc().page().read(&storage::ReadSpec {
+        table: "notes".to_owned(),
+        index: Some(index.to_owned()),
+        bounds: Some(vec![storage::Bound::Eq {
+            value: storage::ColValue::Text(value.to_owned()),
+        }]),
+        order: storage::Order::Asc,
+        page_size: Some(4),
+        resume_after_key: None,
+    });
+    match found {
+        Ok((rows, _)) => rows
+            .iter()
+            .map(|document| match document.id() {
+                Ok(id) => id.into_owned(),
+                Err(error) => format!("error {error}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
         Err(error) => format!("error {error}"),
     }
 }
@@ -4605,7 +4716,7 @@ fn paired(dir: &Path) -> Result<String, String> {
     let other = bench_trace::fixture::minted("notes", 1);
     let h = bench_trace::fixture::convex_id(0);
     paged(&store, &h, based(), Vec::new())?;
-    let mut pairing = Pairing::open(&store)?;
+    let mut pairing = Pair::open(&store)?;
     let source = pairing.placing(&store, (&m, &other), 1)?;
     pairing.show(&store, false)?;
     let placed = rowed(&store, &m);
@@ -4621,13 +4732,18 @@ fn paired(dir: &Path) -> Result<String, String> {
         .lineage("notes", value::RowId::decode(&h).ok_or("h is no row id")?)
         .map_err(|error| error.to_string())?;
     let folded = format!(
-        "h {}; m {}; h reaches {}; m resolves {}; ref {}",
+        "h {}; m {}; h reaches {}; m resolves {}; ref {}; by_team {}",
         rowed(&store, &h),
         rowed(&store, &m),
         if reached == m { "m" } else { "nothing" },
         resolved(&store, &m),
         field(&store, &other, "ref"),
+        by_team(&store),
     );
+    pairing
+        .device
+        .landed(&store, "notes", &h)
+        .map_err(|error| error.to_string())?;
     pairing.show(&store, true)?;
     let online = rowed(&store, &h);
     pairing.show(&store, false)?;
@@ -4639,7 +4755,7 @@ fn paired(dir: &Path) -> Result<String, String> {
     let gone = "title no row note no row count no row created no row";
     let expected = format!(
         "placed: m {PLACED}; paired: h {FOLDED}; m {gone}; h reaches m; m resolves hosted {h}; \
-         ref Some(String(\"{h}\")); online: h {LANDED}; rejected: h {LANDED}"
+         ref Some(String(\"{h}\")); by_team {h} {other}; online: h {LANDED}; rejected: h {LANDED}"
     );
     if said == expected {
         Ok(said)
@@ -4648,10 +4764,80 @@ fn paired(dir: &Path) -> Result<String, String> {
     }
 }
 
-/// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed: account 2's frame places
-/// row `m` before any page lands it, and the pair arrives by a resolve's answer before the page:
-/// the page lands onto the placed row, the frame's writes standing over its base, and the hosted
-/// id reaches `m` through its mapping.
+/// docs/spec/storage/ids.md, Carried; docs/spec/sync/peers.yaml, Released: account 2's frame
+/// places rows `m` and `other` before any page lands them, their `owner` naming the minted id
+/// `t` of a `teams` row the frame does not insert and no page places on this device; the pair of
+/// `m` arrives by a resolve's answer, and the page lands `h`, the deployment's copy of `m`, its
+/// `owner` the hosted id `ht`, onto `m`: online `m` shows that copy and `by_owner` under `ht`
+/// finds it. Offline `m`'s `owner` reads `t` again, `t` resolves to no row and `by_owner` under
+/// `ht` misses, the device's own answer, until account 2's accepted settlement sends the pair of
+/// `t`, signed: then `m`'s and `other`'s `owner` and their index entries read `ht`, `t` resolves
+/// to `ht`, and `by_owner` under `ht` finds both.
+fn paired_carried(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-paired-carried");
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let m = bench_trace::fixture::minted("notes", 0);
+    let other = bench_trace::fixture::minted("notes", 1);
+    let h = bench_trace::fixture::convex_id(0);
+    let t = bench_trace::fixture::minted("teams", 0);
+    let ht = bench_trace::fixture::numbered_id(10_002, 0);
+    let mut pairing = Pair::open(&store)?;
+    pairing.placing_in(&store, (&m, &other), Some(&t), 1)?;
+    pairing.show(&store, false)?;
+    let owners = |store: &EmbeddedStore| {
+        format!(
+            "m owner {}; other owner {}; by_owner ht {}; by_owner t {}; t resolves {}",
+            field(store, &m, "owner"),
+            field(store, &other, "owner"),
+            indexed(store, "by_owner", &ht),
+            indexed(store, "by_owner", &t),
+            resolved_in(store, "teams", &t),
+        )
+    };
+    let placed = owners(&store);
+    store
+        .id()
+        .name(&[storage::RemoteIdMap {
+            table: "notes".to_owned(),
+            server_document_id: h.clone(),
+            local_document_id: m.clone(),
+        }])
+        .map_err(|error| error.to_string())?;
+    paged(&store, &h, owned(&ht), Vec::new())?;
+    pairing
+        .device
+        .landed(&store, "notes", &h)
+        .map_err(|error| error.to_string())?;
+    pairing.show(&store, true)?;
+    let online = owners(&store);
+    pairing.show(&store, false)?;
+    let folded = owners(&store);
+    pairing.pairing(&store, 1, &[("teams".to_owned(), t.clone(), ht.clone())])?;
+    let carried = owners(&store);
+    let said = format!("placed: {placed}; online: {online}; folded: {folded}; carried: {carried}");
+    let unpaired = format!(
+        "m owner Some(String(\"{t}\")); other owner Some(String(\"{t}\")); by_owner ht ; by_owner \
+         t {m} {other}; t resolves unbound"
+    );
+    let expected = format!(
+        "placed: {unpaired}; online: m owner Some(String(\"{ht}\")); other owner \
+         Some(String(\"{t}\")); by_owner ht {m}; by_owner t {other}; t resolves unbound; folded: \
+         {unpaired}; carried: m owner Some(String(\"{ht}\")); other owner Some(String(\"{ht}\")); \
+         by_owner ht {m} {other}; by_owner t ; t resolves hosted {ht}"
+    );
+    if said == expected {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed, Released: account 2's
+/// frame places row `m` before any page lands it, and the pair arrives by a resolve's answer
+/// before the page: the page lands onto the placed row, which shows the deployment's copy online
+/// and the frame's writes over its base offline, `h` has no row, and the hosted id reaches `m`
+/// through its mapping.
 fn paired_first(dir: &Path) -> Result<String, String> {
     let home = dir.join("rooms-paired-first");
     std::fs::remove_dir_all(&home).ok();
@@ -4659,7 +4845,7 @@ fn paired_first(dir: &Path) -> Result<String, String> {
     let m = bench_trace::fixture::minted("notes", 0);
     let other = bench_trace::fixture::minted("notes", 1);
     let h = bench_trace::fixture::convex_id(0);
-    let mut pairing = Pairing::open(&store)?;
+    let mut pairing = Pair::open(&store)?;
     pairing.placing(&store, (&m, &other), 1)?;
     pairing.show(&store, false)?;
     let placed = rowed(&store, &m);
@@ -4672,17 +4858,94 @@ fn paired_first(dir: &Path) -> Result<String, String> {
         }])
         .map_err(|error| error.to_string())?;
     paged(&store, &h, based(), Vec::new())?;
+    pairing
+        .device
+        .landed(&store, "notes", &h)
+        .map_err(|error| error.to_string())?;
+    pairing.show(&store, true)?;
+    let online = rowed(&store, &m);
     pairing.show(&store, false)?;
     let said = format!(
-        "placed: m {placed}; landed: m {}; h {}; h resolves {}; ref {}",
+        "placed: m {placed}; online: m {online}; offline: m {}; h {}; h resolves {}; ref {}",
         rowed(&store, &m),
         rowed(&store, &h),
         resolved(&store, &h),
         field(&store, &other, "ref"),
     );
     let expected = format!(
-        "placed: m {PLACED}; landed: m {FOLDED}; h title no row note no row count no row created \
-         no row; h resolves minted {m}; ref Some(String(\"{m}\"))"
+        "placed: m {PLACED}; online: m {LANDED}; offline: m {FOLDED}; h title no row note no row \
+         count no row created no row; h resolves minted {m}; ref Some(String(\"{m}\"))"
+    );
+    if said == expected {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed: the landed row `h` of
+/// `paired`, its placed copy `m` folded into it, is landed again by later pages, as a device
+/// whose transitions each return the row sees: every landing lands onto `h`, `m` never gets a
+/// row back, and the index `by_team` finds `h` after every landing, offline and online alike,
+/// exactly as a query over the index does.
+fn paired_again(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-paired-again");
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let m = bench_trace::fixture::minted("notes", 0);
+    let other = bench_trace::fixture::minted("notes", 1);
+    let h = bench_trace::fixture::convex_id(0);
+    paged(&store, &h, based(), Vec::new())?;
+    let mut pairing = Pair::open(&store)?;
+    let source = pairing.placing(&store, (&m, &other), 1)?;
+    pairing.show(&store, false)?;
+    let (landed, units) = sourced(&h, source);
+    paged(&store, &h, based(), landed)?;
+    pairing
+        .device
+        .land(&store, &units)
+        .map_err(|error| error.to_string())?;
+    pairing.show(&store, false)?;
+    let folded = format!(
+        "h {}; m {}; m resolves {}; by_team {}",
+        rowed(&store, &h),
+        rowed(&store, &m),
+        resolved(&store, &m),
+        by_team(&store),
+    );
+    pairing.show(&store, true)?;
+    pairing.show(&store, false)?;
+    let toggled = rowed(&store, &h);
+    pairing.show(&store, true)?;
+    paged(&store, &h, based(), Vec::new())?;
+    pairing
+        .device
+        .landed(&store, "notes", &h)
+        .map_err(|error| error.to_string())?;
+    pairing.show(&store, false)?;
+    let again = format!(
+        "toggled: h {toggled}; h {}; m {}; by_team {}",
+        rowed(&store, &h),
+        rowed(&store, &m),
+        by_team(&store),
+    );
+    pairing.show(&store, true)?;
+    paged(&store, &h, based(), Vec::new())?;
+    pairing
+        .device
+        .landed(&store, "notes", &h)
+        .map_err(|error| error.to_string())?;
+    pairing.show(&store, true)?;
+    let said = format!(
+        "folded: {folded}; again: {again}; online: h {}; by_team {}",
+        rowed(&store, &h),
+        by_team(&store),
+    );
+    let gone = "title no row note no row count no row created no row";
+    let expected = format!(
+        "folded: h {FOLDED}; m {gone}; m resolves hosted {h}; by_team {h} {other}; again: \
+         toggled: h {FOLDED}; h {FOLDED}; m {gone}; by_team {h} {other}; online: h {LANDED}; \
+         by_team {h} {other}"
     );
     if said == expected {
         Ok(said)
@@ -5346,6 +5609,7 @@ fn spared_decided(dir: &Path) -> Result<bool, String> {
         Principal::replica(&[1; 16], 1),
         &push.mutation_id,
         false,
+        &[],
     );
     let mut marks = sequence::room::Marks::default();
     marks.take(&scope(), author(1), 0);
@@ -5767,7 +6031,12 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "unseated" => vec![("unseated", unseated(dir))],
         "inserted" => vec![("inserted", inserted(dir))],
         "refiled" => vec![("refiled", refiled(dir))],
-        "paired" => vec![("paired", paired(dir)), ("paired_first", paired_first(dir))],
+        "paired" => vec![
+            ("paired", paired(dir)),
+            ("paired_first", paired_first(dir)),
+            ("paired_again", paired_again(dir)),
+            ("paired_carried", paired_carried(dir)),
+        ],
         "released" => vec![("released", released(dir))],
         "vacated" => vec![("vacated", vacated(dir))],
         "account" => vec![("account", account(dir))],
@@ -5939,6 +6208,7 @@ fn account_typed(dir: &Path, n: u64) -> Result<[u64; 5], String> {
             Principal::replica(&[1; 16], counter),
             &push.mutation_id,
             false,
+            &[],
         );
         if counter % 10 == 0 {
             let mut marks = sequence::room::Marks::default();

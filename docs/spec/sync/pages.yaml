@@ -518,12 +518,16 @@ Echo:
     (queries/watches.yaml, OwnWrites; mutations/replay.yaml, Based). The deployment may answer a
     page read past a record's commit before the call carrying it is answered, and a row that record
     inserted, under a hosted id the device has yet to learn, would land beside the one the device
-    minted; a page names no lineage (Stateless), so the device asks. Once a page write holds a row
+    minted; a page names no lineage (Stateless), so the device asks, except for a row whose unit
+    landing names, as a cell's source, a frame the device holds and verified, whose body inserted
+    the row under its author's minted id: that landing files the pair in its own commit and folds
+    the placed copy into the landed row (sync/peers.yaml, Placed; storage/ids.md, First), and the
+    device asks nothing for it. Once a page write holds a row
     no id mapping names, of a table into which a record that may have committed inserted (one of the
     call on the wire, of a call a socket that closed before its answer took, or, while the replay
     fence holds pushes, any queued record, which a call before a crash may have taken), or holding
-    a row another session member inserted that the device placed and no pair files yet
-    (sync/peers.yaml, Placed), the device
+    a row another session member inserted that the device placed, whose frame no unit landing of
+    the page names, and no pair files yet (sync/peers.yaml, Placed), the device
     sends one `embedded:pull` `resolve` naming those records' minted ids of those tables, and the
     deployment answers each with the hosted id its replay filed it under (fields/lineage.yaml,
     Carried), or `null`. The page write waits, whole, for that answer, and the writes staged after
@@ -535,8 +539,8 @@ Echo:
     A link's verdict naming the hosted id of a placed row is a reason to ask, never an answer: its
     rows join one queue that the lane's next resolve names whole, beside a page write's or alone
     once no page write waits, each row once and only while the device places it unfiled, so any
-    number of verdicts naming the same rows cost one resolve, and the deployment's answer alone
-    files the pair; that resolve's wait, as any, ends on its answer or the refusal of it, the
+    number of verdicts naming the same rows cost one resolve, and the deployment's answer, or a
+    page's unit landing naming the placing frame, alone files the pair; that resolve's wait, as any, ends on its answer or the refusal of it, the
     socket's close re-sending it as Convex's client re-sends a query.
     An answer naming another count of ids than asked, or a value neither an id nor `null`, is a
     protocol error. An answer covers the writes staged before the resolve went: Convex answers a

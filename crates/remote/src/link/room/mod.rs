@@ -10,7 +10,7 @@ pub use sequence::room::{Author, Era, Marks, Reference, Scope};
 use storage::push::{Image, Push};
 pub use storage::room::Room;
 pub use storage::room::{CellKey, Epoch, Presence, Proof, UnitKey};
-use storage::room::{Effect, Event, Frame, Keep, Order, Pruned, Sign, Taken, Write};
+use storage::room::{Effect, Event, Frame, Keep, Order, Pruned, Sign, Taken, Verdict, Write};
 use storage::{EmbeddedStore, Owed, StorageError};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 
@@ -32,10 +32,12 @@ mod types;
 mod wired;
 
 pub use self::bytes::Packet;
+pub use self::messages::carried;
 pub use self::reading::{Delta, Draft};
 pub use self::traffic::{Framer, Ours, frames};
 pub use self::types::{
-    Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
+    Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, paired_statement,
+    statement,
 };
 pub use self::wired::{KEYS, Told, Unit, body, digest, landed, units};
 pub use storage::room::Record;
@@ -414,7 +416,8 @@ impl Draft<'_> {
         let done = event.order((self.order, &name), |order| {
             let done = work(self, order);
             self.prune(order);
-            let shown = self.show_in(event, order, closing, again);
+            let mut shown = self.show_in(event, order, closing, again);
+            shown.rows.append(&mut self.renamed);
             let keep = self.kept_in(order);
             order.facts.keep(&keep);
             read = order.facts.reads();
@@ -714,7 +717,7 @@ impl Draft<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    fn rejection(&self, order: &Order<'_, '_>, key: (Author, u32)) -> Option<[u8; 64]> {
+    fn rejection(&self, order: &Order<'_, '_>, key: (Author, u32)) -> Option<Verdict> {
         self.told
             .contains_key(&key)
             .then(|| order.facts.verdict(key.0, key.1))
@@ -865,11 +868,11 @@ impl Draft<'_> {
                     facts: vec![order.proof_kept(author)],
                 });
             }
-            for (key, _) in &verdicts {
+            for key in &verdicts {
                 self.told.insert(*key, BTreeSet::new());
             }
             // docs/spec/sync/peers.yaml, Released
-            for (key, _) in verdicts {
+            for key in verdicts {
                 self.retire(order, key);
             }
             order.reclaimed(&queued);

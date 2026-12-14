@@ -6,7 +6,7 @@ use sequence::room::{Author, Header};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
 
 use crate::error::StorageError;
-use crate::room::{CellKey, Frame, Motion, Named, Order, Proof, Write};
+use crate::room::{CellKey, Frame, Motion, Named, Order, Proof, Signed, Write};
 
 /// docs/spec/storage/durability.md, Marker
 pub const DELETED: u8 = 0;
@@ -16,13 +16,70 @@ pub const PROVED: u8 = 1;
 /// docs/spec/sync/peers.yaml, Superseded
 pub type Place = (String, String, String);
 
+/// docs/spec/storage/ids.md, Carried
+pub fn places_write(out: &mut Writer, pairs: &[Place]) {
+    out.count(pairs.len());
+    for (table, minted, hosted) in pairs {
+        out.str(table);
+        out.str(minted);
+        out.str(hosted);
+    }
+}
+
+/// docs/spec/storage/ids.md, Carried
+pub fn places_read(input: &mut Reader<'_>) -> Result<Vec<Place>, Refusal> {
+    input.list(&mut |input| Ok((input.str()?, input.str()?, input.str()?)))
+}
+
+/// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Carried
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Rejected([u8; 64]),
+    Paired(Vec<Place>, [u8; 64]),
+}
+
+impl Verdict {
+    const REJECTED: u64 = 0;
+    const PAIRED: u64 = 1;
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Writer::with_capacity(66);
+        match self {
+            Self::Rejected(signature) => {
+                out.u64(Self::REJECTED);
+                out.raw(signature);
+            }
+            Self::Paired(pairs, signature) => {
+                out.u64(Self::PAIRED);
+                out.raw(signature);
+                places_write(&mut out, pairs);
+            }
+        }
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut input = Reader::new(bytes);
+        let tag = input.tag(Self::PAIRED + 1)?;
+        let signature = input.array::<64>()?;
+        let verdict = if tag == Self::REJECTED {
+            Self::Rejected(signature)
+        } else {
+            Self::Paired(places_read(&mut input)?, signature)
+        };
+        input.finish()?;
+        Ok(verdict)
+    }
+}
+
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub author: u64,
     pub turn: u32,
     pub frame: Option<Vec<u8>>,
-    pub verdict: Option<[u8; 64]>,
+    pub verdict: Option<Verdict>,
     pub owed: bool,
 }
 
@@ -67,7 +124,10 @@ impl Stored {
             .iter()
             .map(|kept| {
                 kept.frame.as_ref().map_or_default(Vec::len)
-                    + kept.verdict.map_or_default(|verdict| verdict.len())
+                    + kept
+                        .verdict
+                        .as_ref()
+                        .map_or_default(|verdict| verdict.encode().len())
             })
             .sum();
         let facts: usize = self.facts.iter().map(|(_, entry)| entry.len()).sum();
@@ -104,7 +164,7 @@ fn signed_decode(input: &mut Reader<'_>, room: &str) -> Result<(Header, [u8; 64]
 }
 
 /// docs/spec/storage/durability.md, Savepoint
-pub type Restored = (BTreeSet<Author>, Vec<((Author, u32), [u8; 64])>);
+pub type Restored = (BTreeSet<Author>, Vec<(Author, u32)>);
 
 /// docs/spec/storage/durability.md, Marker
 type Body = (Header, [u8; 64], Option<Vec<Named>>);
@@ -145,6 +205,10 @@ impl Order<'_, '_> {
             let Some((table, row, unit)) = self.facts.spell(write.unit()) else {
                 continue;
             };
+            let row = match write.spelling {
+                Signed::Filed => row,
+                Signed::Hosted => self.facts.wired(&table, &row).into_owned(),
+            };
             let field = if let Some(field) = unit {
                 field
             } else {
@@ -182,7 +246,7 @@ impl Order<'_, '_> {
 
     /// docs/spec/storage/durability.md, Marker
     #[must_use]
-    pub fn kept(&self, key: (Author, u32), verdict: Option<[u8; 64]>) -> Kept {
+    pub fn kept(&self, key: (Author, u32), verdict: Option<Verdict>) -> Kept {
         let frame = self
             .room
             .held(key.0, key.1)
@@ -278,11 +342,15 @@ impl Order<'_, '_> {
             if kept.owed {
                 self.room.owe(key.0, key.1);
             }
-            if let Some(signature) = kept.verdict {
-                verdicts.push((key, signature));
-                if self.room.header(key.0, key.1).is_some() {
-                    self.room.reject(key.0, key.1);
+            match &kept.verdict {
+                Some(Verdict::Rejected(_)) => {
+                    verdicts.push(key);
+                    if self.room.header(key.0, key.1).is_some() {
+                        self.room.reject(key.0, key.1);
+                    }
                 }
+                Some(Verdict::Paired(..)) => verdicts.push(key),
+                None => {}
             }
         }
         self.room.proved();

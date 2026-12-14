@@ -1,5 +1,6 @@
 //! docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/storage/durability.md, Savepoint
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
@@ -7,7 +8,9 @@ use super::Txn;
 use crate::error::StorageError;
 use crate::keyspace::key::{Fields, Key};
 use crate::keyspace::names::{ABSENT, Kind};
-use crate::room::{CellKey, Epoch, Keep, Render, Room, RowKey, RowState, UnitKey};
+use crate::room::{
+    CellKey, Effect, Epoch, Keep, Render, Room, RowKey, RowState, Signed, UnitKey, Write,
+};
 
 type Read = BTreeMap<(String, String, String), Option<Vec<u8>>>;
 
@@ -121,6 +124,28 @@ impl Facts<'_, '_> {
         self.held::<()>(Err(error));
     }
 
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed;
+    /// docs/spec/storage/ids.md, First
+    pub(crate) fn paired(&self, pairs: &[crate::types::RemoteIdMap]) -> Vec<(String, String)> {
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        let Some((_, commit)) = self.held(self.txn.id_name(pairs)) else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(String, String)> = pairs
+            .iter()
+            .map(|pair| (pair.table.clone(), pair.local_document_id.clone()))
+            .collect();
+        rows.extend(
+            commit
+                .into_iter()
+                .flat_map(|commit| commit.rows)
+                .map(|row| (row.table, row.document_id)),
+        );
+        rows
+    }
+
     #[must_use]
     pub fn failed(&self) -> bool {
         self.failed.borrow().is_some()
@@ -164,6 +189,7 @@ impl Facts<'_, '_> {
 
     #[must_use]
     pub fn unit(&self, table: &str, row: &str, field: Option<&str>, mint: bool) -> Option<UnitKey> {
+        let row = self.filed(table, row);
         let table = self.ordinal(Kind::Table, table, mint)?;
         let field = match field {
             Some(field) => Some(self.ordinal(Kind::Field, field, mint)?),
@@ -171,9 +197,41 @@ impl Facts<'_, '_> {
         };
         Some(UnitKey {
             table,
-            row: RowKey::new(&Key::default().packed(row).into_bytes()),
+            row: row_key(&row),
             field,
         })
+    }
+
+    /// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed
+    #[must_use]
+    pub fn filed<'r>(&self, table: &str, row: &'r str) -> Cow<'r, str> {
+        let Some(value::RowId::Hosted { .. }) = value::RowId::decode(row) else {
+            return Cow::Borrowed(row);
+        };
+        match self.held(self.txn.pair_read(table, row)).flatten() {
+            Some(minted) => Cow::Owned(minted),
+            None => Cow::Borrowed(row),
+        }
+    }
+
+    /// docs/spec/storage/ids.md, First, Settled
+    #[must_use]
+    pub fn wired<'r>(&self, table: &str, row: &'r str) -> Cow<'r, str> {
+        let Some(id @ value::RowId::Minted { .. }) = value::RowId::decode(row) else {
+            return Cow::Borrowed(row);
+        };
+        match self.held(self.txn.id_resolve(table, id)) {
+            Some(
+                crate::Locus::Hosted(hosted)
+                | crate::Locus::Minted {
+                    hosted: Some(hosted),
+                    ..
+                },
+            ) => Cow::Owned(hosted),
+            Some(crate::Locus::Minted { hosted: None, .. } | crate::Locus::Unbound(_)) | None => {
+                Cow::Borrowed(row)
+            }
+        }
     }
 
     #[must_use]
@@ -196,6 +254,28 @@ impl Facts<'_, '_> {
         })
     }
 
+    /// docs/spec/storage/ids.md, Reached
+    #[must_use]
+    pub fn write(
+        &self,
+        (table, row, field): (&str, &str, &str),
+        own: bool,
+        epoch: Option<Epoch>,
+        effect: Effect,
+    ) -> Option<Write> {
+        let cell = self.cell((table, row, field), own, epoch, true)?;
+        let spelling = if cell.unit.row == row_key(row) {
+            Signed::Filed
+        } else {
+            Signed::Hosted
+        };
+        Some(Write {
+            cell,
+            effect,
+            spelling,
+        })
+    }
+
     #[must_use]
     pub fn spell(&self, unit: &UnitKey) -> Option<(String, String, Option<String>)> {
         let table = self.named(Kind::Table, unit.table)?;
@@ -212,27 +292,45 @@ impl Facts<'_, '_> {
         self.named(Kind::Field, cell.field)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/storage/ids.md, First
+    #[must_use]
+    pub fn document<'r>(&self, table: &str, row: &'r str) -> Cow<'r, str> {
+        let Some(id) = value::RowId::decode(row) else {
+            return Cow::Borrowed(row);
+        };
+        match self.held(self.txn.id_resolve(table, id)) {
+            Some(crate::Locus::Hosted(hosted)) => Cow::Owned(hosted),
+            Some(crate::Locus::Minted { id, .. }) => Cow::Owned(id.into_owned()),
+            Some(crate::Locus::Unbound(_)) | None => Cow::Borrowed(row),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
     #[must_use]
     pub fn landing(&self, table: &str, row: &str, unit: &str) -> Option<Vec<u8>> {
-        let key = (table.to_owned(), row.to_owned(), unit.to_owned());
+        let key = (
+            table.to_owned(),
+            self.document(table, row).into_owned(),
+            unit.to_owned(),
+        );
         if let Some(held) = self.landings.borrow().get(&key) {
             return held.clone();
         }
-        let entry = self.held(self.txn.origin_unit(table, row, unit))?;
+        let entry = self.held(self.txn.origin_unit(table, &key.1, unit))?;
         self.reads.set(self.reads.get().saturating_add(1));
         self.landings.borrow_mut().insert(key, entry.clone());
         entry
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
     pub fn land(&self, (table, row, unit): (&str, &str, &str), entry: Vec<u8>) {
+        let row = self.document(table, row);
         let done = self
             .txn
-            .origin_unit_write((table, row, unit), entry.clone());
+            .origin_unit_write((table, &row, unit), entry.clone());
         self.held(done);
         self.landings.borrow_mut().insert(
-            (table.to_owned(), row.to_owned(), unit.to_owned()),
+            (table.to_owned(), row.into_owned(), unit.to_owned()),
             Some(entry),
         );
     }
@@ -252,7 +350,11 @@ impl Facts<'_, '_> {
 
     /// docs/spec/sync/peers.yaml, Released
     #[must_use]
-    pub fn verdict(&self, author: sequence::room::Author, turn: u32) -> Option<[u8; 64]> {
+    pub fn verdict(
+        &self,
+        author: sequence::room::Author,
+        turn: u32,
+    ) -> Option<crate::room::Verdict> {
         let author = (u64::from(author.account) << 32) | u64::from(author.device);
         let identity = self.txn.identity_key.read();
         let done = self
@@ -554,4 +656,9 @@ impl Txn<'_> {
             Some(Seat::Dropped(_)) | None => None,
         }
     }
+}
+
+/// docs/spec/storage/ids.md, First
+fn row_key(row: &str) -> RowKey {
+    RowKey::new(&Key::default().packed(row).into_bytes())
 }

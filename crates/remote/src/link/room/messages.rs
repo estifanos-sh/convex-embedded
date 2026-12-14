@@ -1,9 +1,9 @@
 //! docs/spec/sync/peers.yaml, Link, Forked, Released
 
-use storage::room::{Keep, Order, Room};
+use storage::room::{Keep, Motion, Order, Place, Room, Verdict};
 
 use super::reading::{Draft, Effect};
-use super::types::{Message, Principal, statement};
+use super::types::{Message, Principal, paired_statement, statement};
 use super::{Author, BTreeMap, BTreeSet, Frame, Greeted, Header, Moved, Out, Stream};
 
 impl Stream {
@@ -36,6 +36,12 @@ impl Draft<'_> {
                 turn,
                 signature,
             } => self.heard(order, link, (author, turn), signature),
+            Message::Paired {
+                author,
+                turn,
+                pairs,
+                signature,
+            } => self.heard_pairs(order, link, (author, turn), pairs, signature),
             Message::Holds { author, turn } => self.told_by(order, link, author, turn),
             Message::Lane { up } => self.out.edit(Effect::Lane(link, up)),
             Message::Carried { replica, push } => self.out.edit(Effect::Handed(replica, push)),
@@ -249,22 +255,35 @@ impl Draft<'_> {
         if !self.told.contains_key(&(author, turn)) || !self.reaches(order.room, link) {
             return;
         }
-        let Some(signature) = order.facts.verdict(author, turn) else {
-            return;
-        };
-        self.out.push(Out::Send {
-            link,
-            message: Box::new(Message::Rejected {
+        let message = match order.facts.verdict(author, turn) {
+            Some(Verdict::Rejected(signature)) => Message::Rejected {
                 author,
                 turn,
                 signature,
-            }),
+            },
+            Some(Verdict::Paired(pairs, signature)) => Message::Paired {
+                author,
+                turn,
+                pairs,
+                signature,
+            },
+            None => return,
+        };
+        self.out.push(Out::Send {
+            link,
+            message: Box::new(message),
         });
     }
 
     /// docs/spec/sync/peers.yaml, Released
     pub(super) fn verdicted(&self, order: &mut Order<'_, '_>, author: Author, turn: u32) {
-        if self.told.contains_key(&(author, turn)) && order.room.header(author, turn).is_some() {
+        if self.told.contains_key(&(author, turn))
+            && order.room.header(author, turn).is_some()
+            && matches!(
+                order.facts.verdict(author, turn),
+                Some(Verdict::Rejected(_))
+            )
+        {
             order.room.reject(author, turn);
         }
     }
@@ -348,6 +367,43 @@ impl Draft<'_> {
         self.acknowledge(link, author, turn);
     }
 
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Carried
+    pub(super) fn heard_pairs(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        link: u32,
+        (author, turn): (Author, u32),
+        pairs: Vec<Place>,
+        signature: [u8; 64],
+    ) {
+        if author == order.room.me() {
+            return;
+        }
+        let Some((header, _)) = order.room.header(author, turn) else {
+            if self.told.contains_key(&(author, turn)) {
+                self.told_by(order, link, author, turn);
+                self.acknowledge(link, author, turn);
+            } else if order.room.past(author, turn) {
+                self.acknowledge(link, author, turn);
+            } else {
+                self.counts.dropped += 1;
+            }
+            return;
+        };
+        let said = paired_statement(&header.digest, &pairs);
+        let vouched = self
+            .members
+            .devices(author.account)
+            .any(|key| seal::said_by(key, &said, &signature));
+        if !vouched {
+            self.counts.forged += 1;
+            self.part(link);
+            return;
+        }
+        self.pairing(order, Some(link), (author, turn), pairs, signature);
+        self.acknowledge(link, author, turn);
+    }
+
     /// docs/spec/sync/peers.yaml, Released
     pub(super) fn acknowledge(&mut self, link: u32, author: Author, turn: u32) {
         self.out.push(Out::Send {
@@ -393,20 +449,77 @@ impl Draft<'_> {
         }
         order.room.reject(author, turn);
         order.facts.keep(&Keep {
-            frames: vec![order.kept((author, turn), Some(signature))],
+            frames: vec![order.kept((author, turn), Some(Verdict::Rejected(signature)))],
             facts: Vec::new(),
         });
-        let message = Message::Rejected {
-            author,
-            turn,
-            signature,
-        };
+        self.broadcast(
+            order.room,
+            from,
+            &Message::Rejected {
+                author,
+                turn,
+                signature,
+            },
+        );
+        true
+    }
+
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Carried
+    pub fn pairing(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        from: Option<u32>,
+        (author, turn): (Author, u32),
+        pairs: Vec<Place>,
+        signature: [u8; 64],
+    ) -> bool {
+        if self.told.contains_key(&(author, turn)) || order.room.header(author, turn).is_none() {
+            if let Some(from) = from {
+                self.told_by(order, from, author, turn);
+            }
+            return false;
+        }
+        self.counts.verdicts += 1;
+        self.told.insert((author, turn), BTreeSet::new());
+        if let Some(from) = from {
+            self.told_by(order, from, author, turn);
+        }
+        let maps: Vec<storage::RemoteIdMap> = pairs
+            .iter()
+            .map(|(table, minted, hosted)| storage::RemoteIdMap {
+                table: table.clone(),
+                server_document_id: hosted.clone(),
+                local_document_id: minted.clone(),
+            })
+            .collect();
+        let rows = order.filed(&maps);
+        self.renamed.extend(rows);
+        order.facts.keep(&Keep {
+            frames: vec![order.kept(
+                (author, turn),
+                Some(Verdict::Paired(pairs.clone(), signature)),
+            )],
+            facts: Vec::new(),
+        });
+        self.broadcast(
+            order.room,
+            from,
+            &Message::Paired {
+                author,
+                turn,
+                pairs,
+                signature,
+            },
+        );
+        true
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    fn broadcast(&mut self, room: &Room, from: Option<u32>, message: &Message) {
         let links: Vec<u32> = self
             .links
             .iter()
-            .filter(|(link, far)| {
-                Some(**link) != from && !self.withholds(order.room, far.author.account)
-            })
+            .filter(|(link, far)| Some(**link) != from && !self.withholds(room, far.author.account))
             .map(|(link, _)| *link)
             .collect();
         for link in links {
@@ -415,7 +528,6 @@ impl Draft<'_> {
                 message: Box::new(message.clone()),
             });
         }
-        true
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -457,6 +569,67 @@ impl Stream {
             })?
             .1)
     }
+
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Carried
+    pub fn paired(
+        &mut self,
+        principal: Principal,
+        mapped: &[Place],
+        sign: &mut dyn FnMut(&[u8]) -> [u8; 64],
+    ) -> Result<Moved, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| {
+                let Some((header, _)) = order.room.principal(&principal.writer, principal.counter)
+                else {
+                    return;
+                };
+                let (author, turn, digest) = (header.author, header.turn, header.digest);
+                let pairs = carried(order, (author, turn), mapped);
+                if pairs.is_empty() {
+                    return;
+                }
+                let signature = sign(&paired_statement(&digest, &pairs));
+                stream.pairing(order, None, (author, turn), pairs, signature);
+                order.room.answered(&principal.writer, principal.counter);
+            })?
+            .1)
+    }
+}
+
+/// docs/spec/storage/ids.md, Carried
+#[must_use]
+pub fn carried(
+    order: &Order<'_, '_>,
+    (author, turn): (Author, u32),
+    mapped: &[Place],
+) -> Vec<Place> {
+    let Some((_, _, Some(writes))) = order.room.held(author, turn) else {
+        return Vec::new();
+    };
+    let mut inserted: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut named: BTreeSet<&str> = BTreeSet::new();
+    for (op, write) in writes.iter().enumerate() {
+        let op = u32::try_from(op).unwrap_or(u32::MAX);
+        if let Motion::Arrive(_) = order.room.motion(author, turn, op)
+            && let Some((table, row, _)) = order.facts.spell(write.unit())
+        {
+            inserted.insert((table, row));
+        }
+        if let Some(value) = order.room.value(author, turn, op) {
+            value.held_minted(&mut |id| {
+                named.insert(id);
+            });
+        }
+    }
+    let mut pairs: Vec<Place> = mapped
+        .iter()
+        .filter(|(table, minted, _)| {
+            named.contains(minted.as_str()) && !inserted.contains(&(table.clone(), minted.clone()))
+        })
+        .cloned()
+        .collect();
+    pairs.sort_unstable_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    pairs
 }
 
 impl Draft<'_> {

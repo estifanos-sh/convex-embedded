@@ -110,7 +110,12 @@ enum RoomWork {
     Down,
     Land(Vec<u8>),
     Landed(String, String, bool),
-    Settled(remote::link::room::Principal, String, bool),
+    Settled(
+        remote::link::room::Principal,
+        String,
+        bool,
+        Vec<remote::link::room::Place>,
+    ),
     Refused(remote::link::room::Principal),
 }
 
@@ -120,8 +125,8 @@ impl RoomWork {
             Self::Down => rooms.down(store),
             Self::Land(units) => rooms.land(store, units),
             Self::Landed(table, row, online) => rooms.landed(store, table, row, *online),
-            Self::Settled(principal, mutation, rejected) => {
-                rooms.settled(store, *principal, (mutation, *rejected))
+            Self::Settled(principal, mutation, rejected, mapped) => {
+                rooms.settled(store, *principal, (mutation, *rejected), mapped)
             }
             Self::Refused(principal) => rooms.refused(store, *principal),
         }
@@ -409,7 +414,12 @@ impl Peers {
         if let Some(principal) = settlement.framed {
             self.room_work(
                 store,
-                RoomWork::Settled(principal, settlement.mutation_id.clone(), rejected),
+                RoomWork::Settled(
+                    principal,
+                    settlement.mutation_id.clone(),
+                    rejected,
+                    settlement.mapped.clone(),
+                ),
             );
         }
     }

@@ -86,11 +86,18 @@ Placed:
     deleted until each is retracted. An insert's row is filed under the id its author minted; a
     verdict frame naming the hosted id its record's run gave the row is only a reason to ask, as a
     page write holding a row no mapping names is (sync/pages.yaml, Echo): the member files the pair
-    (storage/ids.md, Named) from the deployment's answer to its own resolve alone, never from a
-    link's word, so the row's answer lands on the placed row and not beside it, and a forged pair is
-    never filed, the placed row staying interim until that answer, its author's rejection or the
-    session's close; where that answer finds the hosted row landed first, the placed row goes and
-    the answer's stands, so the row shows once in either order, and the member keeps the minted id's
+    (storage/ids.md, Named) from the deployment's answer to its own resolve, or from a page's unit
+    landing that names the frame as a cell's source (sync/pages.yaml, Echo), a frame the member
+    holds and verified whose body inserted the row under the minted id; never from a link's word,
+    so the row's answer lands on the placed row and not beside it, and a forged pair is never
+    filed, the placed row staying interim until that answer or landing, its author's rejection or
+    the session's close; where the pair finds the hosted row landed too, the placed row folds into
+    the landed one in the pair's commit (storage/ids.md, First): the placed copy's document goes,
+    the frame's writes render onto the landed row as its cells, and both ids reach the landed row,
+    so the row shows once, under the id that reached the member first, the page landing on the
+    placed row through the pair where the frame came first (storage/ids.md, Settled); an insert's
+    frame carries the `_creationTime` its author's insert gave the row, so the
+    placed row holds it before any page does; and the member keeps the minted id's
     cell as adopted: a later write or delete its author's frames make to the minted id places
     nothing and holds no cell, the deployment's answers to the author's records carrying it. A held
     field's record (a set, count, map, keyed list or tree) goes in the frame with the digest of
@@ -593,14 +600,20 @@ Released:
     for its field (the fingerprint of the row with the cell is the deployment's, sync/pages.yaml,
     Applied), each field released alone, or the author's verdict frame names the record `rejected`,
     which takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). An
-    author sends a verdict frame only for a record rejected or one whose run inserted (Placed): an
-    accepted record that inserted nothing has none, the deployment's answer releasing its cells. A
+    author sends a verdict frame only for a record rejected, or one accepted whose frame's values
+    name a minted id of a row the frame does not insert, a `paired` carrying each such id's pair
+    (storage/ids.md, Carried): an accepted record naming none has none, the deployment's answer
+    releasing its cells, and the hosted id of a row its run inserted is asked of the deployment
+    (Placed). A
     `rejected` is its author's alone: signed by its device key (domain `sync/session-frame` under an
     empty frame, then the record's author and turn), or carrying another frame the author signed at
     the record's turn (Signed), and an end takes one only so, refusing the link that brings another
-    `identity`, so no member can take back what another wrote; an accepted verdict needs no
-    signature, for the hosted ids it names are asked of the deployment, whose answer alone files
-    them (sync/pages.yaml, Echo). On a room stream (Room) the author's device sends the record's
+    `identity`, so no member can take back what another wrote; a `paired` is its author's alike,
+    signed by its device key under the room verdict's tag for pairs, then the frame's digest and
+    its pairs in table and minted id order, and a member takes one only so, from a device key the
+    room's logs seat under the frame's author's account, files its pairs (storage/ids.md, Carried)
+    and answers `Holds` as for a `rejected`; the hosted id of a row the run inserted is asked of
+    the deployment, whose answer alone files it (sync/pages.yaml, Echo). On a room stream (Room) the author's device sends the record's
     frame's `rejected` in the turn its own deployment's answer rejects the record, its frame leaving
     that device's room order then, and keeps it beside the frame in the store, so a reopen decides
     the frame again: the frame's author and turn, signed, under that same domain, as the room

@@ -9,7 +9,7 @@ use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::room::{Fact, Keep, Kept, Stored};
+use crate::room::{Fact, Keep, Kept, Stored, Verdict};
 
 const FRAMED: i64 = 1;
 /// docs/spec/sync/peers.yaml, Released
@@ -73,10 +73,11 @@ impl Keys<'_> {
         let frame = kept.frame.as_deref().unwrap_or_default();
         let flags =
             if kept.frame.is_some() { FRAMED } else { 0 } | if kept.owed { OWED } else { 0 };
+        let verdict = kept.verdict.as_ref().map(Verdict::encode);
         let record = Record::with_capacity(frame.len() + 80)
             .int(flags)
             .bytes(frame)
-            .opt_bytes(kept.verdict.as_ref().map(<[u8; 64]>::as_slice));
+            .opt_bytes(verdict.as_deref());
         self.write(key, record.into_bytes());
         Ok(())
     }
@@ -116,7 +117,7 @@ impl Keys<'_> {
         identity: &str,
         room: &str,
         (author, turn): (u64, u32),
-    ) -> Result<Option<[u8; 64]>, StorageError> {
+    ) -> Result<Option<Verdict>, StorageError> {
         let Some(prefix) = self.room_held(Table::RoomFrames, identity, room)? else {
             return Ok(None);
         };
@@ -128,7 +129,7 @@ impl Keys<'_> {
         values.bytes()?;
         values
             .opt_bytes()?
-            .map(|signature| <[u8; 64]>::try_from(signature).map_err(|_| corrupt()))
+            .map(|verdict| Verdict::decode(verdict).map_err(|_| corrupt()))
             .transpose()
     }
 
@@ -174,9 +175,7 @@ impl Keys<'_> {
                 let holds = flags & FRAMED != 0;
                 let frame = values.bytes()?;
                 let verdict = match values.opt_bytes()? {
-                    Some(signature) => {
-                        Some(<[u8; 64]>::try_from(signature).map_err(|_| corrupt())?)
-                    }
+                    Some(verdict) => Some(Verdict::decode(verdict).map_err(|_| corrupt())?),
                     None => None,
                 };
                 stored.frames.push(Kept {
