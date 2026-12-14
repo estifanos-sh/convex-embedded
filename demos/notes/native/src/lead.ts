@@ -256,13 +256,7 @@ export class Lead {
       id,
       minted: undefined,
       writer: new Title(
-        async ({ base, next }) =>
-          client.mutation(api.blocks.type, {
-            space: this.body.space,
-            id: await id,
-            text: next,
-            ...(base === undefined ? {} : { base }),
-          }),
+        async ({ base, next }) => this.body.blocks.type(await id, base, next),
         first,
       ),
     };

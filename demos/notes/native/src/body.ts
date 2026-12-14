@@ -7,6 +7,7 @@ import type { TextInput } from "react-native";
 
 import { client, upload, failures } from "./client";
 import { device, type Picked } from "./device";
+import { Blocks, decodeUploaded } from "../../lib/blocks";
 import { type Failure } from "../../lib/failure";
 import { Lead } from "./lead";
 
@@ -88,7 +89,6 @@ type Laid = {
 };
 
 const PAGE = 64;
-const FILES = "/__convex_embedded/file/";
 
 /** A block as the editor reads it: its text and props, or locked where this device cannot open them. */
 function opened(row: Read): Row {
@@ -131,20 +131,7 @@ class Opener {
   }
 }
 
-export function fileToken(url: string): string | undefined {
-  return url.startsWith(FILES) ? decodeURIComponent(url.slice(FILES.length)) : undefined;
-}
-
 /** The storage id an upload URL's answer names, as Convex's upload answers `{ storageId }`. */
-export function decodeUploaded(input: unknown): Id<"_storage"> | undefined {
-  if (typeof input !== "object" || input === null || !("storageId" in input)) return undefined;
-  const { storageId } = input;
-  return namedStorage(storageId) ? storageId : undefined;
-}
-
-function namedStorage(id: unknown): id is Id<"_storage"> {
-  return typeof id === "string" && id !== "";
-}
 
 function cursorAfter(base: string, next: string): number {
   let prefix = 0;
@@ -205,19 +192,11 @@ export class Block {
   readonly view: Signal<View>;
 
   /** @param space The space the block's page is in, which a keystroke's text is sealed to. */
-  constructor(row: Row, space: Id<"spaces">) {
+  /** @param blocks The page's writes, which seal a keystroke's text to its space. */
+  constructor(row: Row, blocks: Blocks) {
     this.row = row;
     this.view = new Signal<View>({ row, rich: row.content, epoch: 0 });
-    this.writer = new Title(
-      ({ base, next }) =>
-        client.mutation(api.blocks.type, {
-          space,
-          id: this.id,
-          text: next,
-          ...(base === undefined ? {} : { base }),
-        }),
-      row.content.text,
-    );
+    this.writer = new Title(({ base, next }) => blocks.type(this.id, base, next), row.content.text);
   }
 
   get id(): BlockId {
@@ -294,27 +273,7 @@ export class Upload {
     const { picked } = this;
     try {
       const bytes = device.bytes(picked.path);
-      const place = {
-        space: this.body.space,
-        page: this.body.page,
-        parent: this.parent,
-        after: this.after,
-        token: picked.token,
-      };
-      const props = {
-        backgroundColor: "default",
-        caption: "",
-        height: picked.height,
-        name: picked.name,
-        previewWidth: picked.width,
-        showPreview: true,
-        textAlignment: "left",
-        url: `${FILES}${encodeURIComponent(picked.token)}`,
-        width: picked.width,
-      };
-      // docs/spec/fields/sealed.yaml, File, Attached
-      const url = await client.mutation(api.files.generateUploadUrl, {});
-      const answer = await upload(url, {
+      const answer = await upload(await this.body.blocks.uploadUrl(), {
         method: "POST",
         headers: { "Content-Type": picked.contentType },
         body: bytes,
@@ -323,7 +282,17 @@ export class Upload {
       if (storage === undefined) {
         throw new ConvexError({ code: "NOT_UPLOADED", name: picked.name });
       }
-      await client.mutation(api.blocks.image, { ...place, file: storage, type: "image", props });
+      await this.body.blocks.image(
+        { parent: this.parent, after: this.after },
+        {
+          storage,
+          token: picked.token,
+          name: picked.name,
+          contentType: picked.contentType,
+          width: picked.width,
+          height: picked.height,
+        },
+      );
     } catch (error) {
       this.state.write({ phase: "failed", failure: refusal(error) });
       return;
@@ -368,11 +337,14 @@ export class Body {
   };
   readonly #pages: Pages<Row>;
   readonly #stops: (() => void)[] = [];
+  /** The page's writes, each one replicated mutation. */
+  readonly blocks: Blocks;
 
   private constructor(
     readonly space: Id<"spaces">,
     readonly page: Id<"pages">,
   ) {
+    this.blocks = new Blocks(client, space, page);
     this.lead = new Lead(this);
     this.#outlineWatch = client.watchQuery(api.pages.outline, { id: page });
     this.#pages = new Pages(
@@ -488,7 +460,7 @@ export class Body {
           existing.read(row);
           continue;
         }
-        this.#blocks.set(row._id, new Block(row, this.space));
+        this.#blocks.set(row._id, new Block(row, this.blocks));
         landed ||= this.#laid?.skipped.has(row._id) === true;
         const resolve = this.#disclosed.get(row._id);
         if (resolve === undefined) continue;
@@ -507,7 +479,7 @@ export class Body {
         held.add(row._id);
         const block = this.#blocks.get(row._id);
         if (block === undefined) {
-          this.#blocks.set(row._id, new Block(row, this.space));
+          this.#blocks.set(row._id, new Block(row, this.blocks));
         } else {
           block.read(row);
         }
@@ -821,11 +793,7 @@ export class Body {
         previous = await this.#insert(parent, previous, row);
         if (row.content.marks.length === 0) continue;
         await this.#held(previous);
-        await client.mutation(api.blocks.edit, {
-          space: this.space,
-          id: previous,
-          content: row.content,
-        });
+        await this.blocks.edit(previous, row.content);
       }
       this.focus(previous, this.#blocks.get(previous)?.text.length ?? 0);
     });
@@ -837,15 +805,7 @@ export class Body {
     after: BlockId | null,
     row: { type: string; props: Props; content: Rich },
   ): Promise<BlockId> {
-    return client.mutation(api.blocks.insert, {
-      space: this.space,
-      page: this.page,
-      parent,
-      after,
-      type: row.type,
-      props: row.props,
-      text: row.content.text,
-    });
+    return this.blocks.insert({ parent, after }, row.type, row.props, row.content.text);
   }
 
   #shortcut(block: Block, next: string, cursor: number): boolean {
@@ -934,15 +894,7 @@ export class Body {
 
   #convert(block: Block, type: string, props: Props, strip: string): void {
     const full = this.#props(block.id, type, props);
-    void this.#intent(() =>
-      client.mutation(api.blocks.convert, {
-        space: this.space,
-        id: block.id,
-        type,
-        props: full,
-        strip,
-      }),
-    );
+    void this.#intent(() => this.blocks.convert(block.id, type, full, strip));
   }
 
   #setNow(id: BlockId, type: string, props: Props): Promise<null> {
@@ -950,7 +902,7 @@ export class Body {
   }
 
   #write(id: BlockId, type: string, props: Props): Promise<null> {
-    return client.mutation(api.blocks.set, { id, type, props });
+    return this.blocks.set(id, type, props);
   }
 
   set(id: BlockId, type: string, props: Props): void {
@@ -977,21 +929,11 @@ export class Body {
     const rest = clipped(block.rich.marks, scalarAt(text, at), Number.MAX_SAFE_INTEGER);
     const tail = text.slice(at);
     void this.#intent(async () => {
-      const created = await client.mutation(api.blocks.split, {
-        space: this.space,
-        id: block.id,
-        at,
-        ...continued(row.type, row.props),
-        base: text,
-      });
+      const created = await this.blocks.split(block.id, at, continued(row.type, row.props), text);
       this.focus(created, 0);
       if (rest.length === 0) return;
       await this.#held(created);
-      await client.mutation(api.blocks.edit, {
-        space: this.space,
-        id: created,
-        content: { text: tail, marks: rest },
-      });
+      await this.blocks.edit(created, { text: tail, marks: rest });
     });
   }
 
@@ -1005,17 +947,17 @@ export class Body {
     if (into === undefined) return;
     const at = into.text.length;
     void this.#intent(async () => {
-      await client.mutation(api.blocks.merge, { id: block.id, into: into.id });
+      await this.blocks.merge(block.id, into.id);
       this.focus(into.id, at);
     });
   }
 
   indent(id: BlockId): void {
-    void this.#intent(() => client.mutation(api.blocks.indent, { id }));
+    void this.#intent(() => this.blocks.indent(id));
   }
 
   outdent(id: BlockId): void {
-    void this.#intent(() => client.mutation(api.blocks.outdent, { id }));
+    void this.#intent(() => this.blocks.outdent(id));
   }
 
   marked(block: Block, key: string): boolean {
@@ -1029,15 +971,7 @@ export class Body {
     if (start >= end) return;
     const clear = value === true && this.marked(block, key);
     void this.#intent(() =>
-      client.mutation(api.blocks.mark, {
-        space: this.space,
-        id: block.id,
-        base: block.text,
-        from: start,
-        to: end,
-        key,
-        value: clear ? null : value,
-      }),
+      this.blocks.mark(block.id, block.text, start, end, key, clear ? null : value),
     );
   }
 
@@ -1078,7 +1012,7 @@ export class Body {
 
   /** Deletes the block `id`, which this device inserted and nothing else holds yet. */
   discard(id: BlockId): void {
-    void this.#track(client.mutation(api.blocks.remove, { ids: [id] }));
+    void this.#track(this.blocks.remove([id]));
   }
 
   /**
@@ -1088,8 +1022,8 @@ export class Body {
   join(block: Block): Promise<true | undefined> {
     const children = [...(this.#outline?.children(block.id) ?? [])].reverse();
     return this.#intent(async () => {
-      for (const id of children) await client.mutation(api.blocks.outdent, { id });
-      await client.mutation(api.blocks.remove, { ids: [block.id] });
+      for (const id of children) await this.blocks.outdent(id);
+      await this.blocks.remove([block.id]);
       return true as const;
     });
   }
@@ -1167,7 +1101,7 @@ export class Body {
     if (gap < 0) return;
     const { parent, after } = dropped(rest, gap);
     if (parent !== null && this.#within(parent, drag.id)) return;
-    void this.#intent(() => client.mutation(api.blocks.move, { id: drag.id, parent, after }));
+    void this.#intent(() => this.blocks.move(drag.id, parent, after));
   }
 
   #within(id: BlockId, ancestor: BlockId): boolean {
@@ -1204,7 +1138,7 @@ export class Body {
   remove(): void {
     const ids = this.#chosen();
     this.unselect();
-    if (ids.length > 0) void this.#intent(() => client.mutation(api.blocks.remove, { ids }));
+    if (ids.length > 0) void this.#intent(() => this.blocks.remove(ids));
   }
 
   async pick(): Promise<void> {

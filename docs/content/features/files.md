@@ -11,38 +11,36 @@ device reconnects, before any write that names it reaches the deployment. A page
 `UploadFetch`, a `fetch` that fulfills a device-local upload URL and forwards every other request,
 as the demo places an image in a page, one path for a shared and a private space alike:
 
-<!-- sample: demos/notes/web/src/lib/writes.ts -->
+<!-- sample: demos/notes/web/src/lib/upload.ts -->
 
 ```ts
-  async store(stored: Stored): Promise<string> {
-    const { file, token } = stored;
-    const contentType = file.type || "application/octet-stream";
-    const props = {
-      backgroundColor: "default",
-      caption: "",
-      height: stored.height,
-      name: file.name,
-      previewWidth: stored.width,
-      showPreview: true,
-      textAlignment: "left",
-      url: `${filePath}${encodeURIComponent(token)}`,
-      width: stored.width,
-    };
-    const place = { space: this.space, page: this.page, token, ...stored.place };
-    const url = await this.client.mutation(api.files.generateUploadUrl, {});
-    const answer = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": contentType },
-      body: file,
-    });
-    const storage = decodeUploaded(await answer.json());
-    if (storage === undefined) throw new ConvexError({ code: "NOT_UPLOADED", name: file.name });
-    return await this.client.mutation(api.blocks.image, {
-      ...place,
-      file: storage,
-      type: contentType.startsWith("image/") ? "image" : "file",
-      props,
-    });
+  async store(): Promise<string | undefined> {
+    this.state.write({ kind: "unstored" });
+    try {
+      const { file } = this;
+      const contentType = file.type || "application/octet-stream";
+      const answer = await fetch(await this.blocks.uploadUrl(), {
+        method: "POST",
+        headers: { "Content-Type": contentType },
+        body: file,
+      });
+      const storage = decodeUploaded(await answer.json());
+      if (storage === undefined) throw new ConvexError({ code: "NOT_UPLOADED", name: file.name });
+      return await this.blocks.image(
+        { parent: this.parent, after: this.after },
+        {
+          storage,
+          token: this.token,
+          name: file.name,
+          contentType,
+          width: this.width,
+          height: this.height,
+        },
+      );
+    } catch {
+      this.state.write({ kind: "failed" });
+      return undefined;
+    }
   }
 ```
 

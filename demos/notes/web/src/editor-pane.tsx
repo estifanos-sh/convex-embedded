@@ -23,7 +23,7 @@ import { UploadView } from "./editor/media";
 import { caretOf } from "./editor/text";
 import { Body, blocksType, type Stroke, type UploadNotice } from "./lib/body";
 import { client, failures } from "./lib/client";
-import { SpaceBlocks } from "./lib/writes";
+import { Blocks } from "../../lib/blocks";
 import { useSignal } from "./lib/signal";
 import type { Upload } from "./lib/upload";
 import { Banner, Details } from "./ui";
@@ -90,7 +90,7 @@ const EditorPane = memo(
       () =>
         new Body(
           client,
-          new SpaceBlocks(client, props.space, props.documentId),
+          new Blocks(client, props.space, props.documentId),
           props.documentId,
           props.onUpload,
           failures,

@@ -4,7 +4,7 @@ import type { FunctionReturnType } from "convex/server";
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
-import type { Blocks } from "./blocks";
+import type { Blocks } from "../../../lib/blocks";
 
 import { Pages } from "../../../lib/pages";
 import { covered, type Mark, type MarkValue } from "../../../lib/rich";
@@ -785,7 +785,12 @@ export class Body implements Holder {
     block.show(text.slice(prefix.length), { start: 0, end: 0 });
     this.#moving(
       () =>
-        this.blocks.convert(block, kind.type, turned(block.props, kind.type, kind.props), prefix),
+        this.blocks.convert(
+          block.id,
+          kind.type,
+          turned(block.props, kind.type, kind.props),
+          prefix,
+        ),
       () => block.row.type === kind.type || this.#gone(block),
     );
     return true;
@@ -820,7 +825,12 @@ export class Body implements Holder {
       block.show(typed.slice(end), { start: 0, end: 0 });
       this.#moving(
         () =>
-          this.blocks.convert(block, kind.type, turned(block.props, kind.type, kind.props), strip),
+          this.blocks.convert(
+            block.id,
+            kind.type,
+            turned(block.props, kind.type, kind.props),
+            strip,
+          ),
         () => block.row.type === kind.type || this.#gone(block),
       );
       return;
@@ -833,7 +843,7 @@ export class Body implements Holder {
           { parent: this.entry(block.id)?.parent ?? null, after: block.id },
           "divider",
           {},
-          { text: "", marks: [] },
+          "",
         ),
     );
   }
@@ -860,7 +870,9 @@ export class Body implements Holder {
         const split = cut(text, now, at);
         const content = block.content;
         const marks = content.text === now ? rest(now, content.marks, split) : [];
-        const created = await this.blocks.split(block, split, next, now, marks);
+        const created = await this.blocks.split(block.id, split, next, now);
+        if (marks.length > 0)
+          await this.blocks.edit(created, { text: now.slice(split), marks: [...marks] });
         this.#reach(clicks, created, { start: 0, end: 0 });
       },
       () => this.#placed,
@@ -879,7 +891,7 @@ export class Body implements Holder {
     const clicks = this.#clicks;
     this.#moving(
       async () => {
-        await this.blocks.merge(block, into);
+        await this.blocks.merge(block.id, into.id);
         this.#reach(clicks, into.id, { start: at, end: at });
       },
       () => this.#blocks.get(block.id) !== block,
@@ -894,7 +906,7 @@ export class Body implements Holder {
     const clicks = this.#clicks;
     this.#moving(
       async () => {
-        await this.blocks.merge(next, block);
+        await this.blocks.merge(next.id, block.id);
         this.#reach(clicks, block.id, { start: at, end: at });
       },
       () => this.#blocks.get(next.id) !== next,
@@ -935,7 +947,7 @@ export class Body implements Holder {
     const clear = value === true && this.marked(block, key, caret);
     const base = block.text;
     void this.#run(() =>
-      this.blocks.mark(block, base, caret.start, caret.end, key, clear ? null : value),
+      this.blocks.mark(block.id, base, caret.start, caret.end, key, clear ? null : value),
     );
   }
 
@@ -943,7 +955,7 @@ export class Body implements Holder {
     const block = this.#blocks.get(id);
     if (block === undefined) return;
     this.#moving(
-      () => this.blocks.set(block, type, turned(block.props, type, props)),
+      () => this.blocks.set(block.id, type, turned(block.props, type, props)),
       () => block.row.type === type || this.#gone(block),
     );
   }
@@ -953,7 +965,7 @@ export class Body implements Holder {
     if (block === undefined) return;
     const { props } = block;
     void this.#run(() =>
-      this.blocks.set(block, block.row.type, { ...props, checked: props.checked !== true }),
+      this.blocks.set(block.id, block.row.type, { ...props, checked: props.checked !== true }),
     );
   }
 
@@ -980,10 +992,7 @@ export class Body implements Holder {
           { parent: null, after: last ?? null },
           "paragraph",
           paragraph,
-          {
-            text: "",
-            marks: [],
-          },
+          "",
         );
         this.#reach(clicks, created, { start: 0, end: 0 });
       },
@@ -1098,10 +1107,14 @@ export class Body implements Holder {
     void this.#run(async () => {
       let previous = after ?? this.#outline?.order.at(-1) ?? null;
       for (const row of rows) {
-        const created = await this.blocks.insert({ parent, after: previous }, row.type, row.props, {
-          text: row.text,
-          marks: row.marks,
-        });
+        const created = await this.blocks.insert(
+          { parent, after: previous },
+          row.type,
+          row.props,
+          row.text,
+        );
+        if (row.marks.length > 0)
+          await this.blocks.edit(created, { text: row.text, marks: [...row.marks] });
         previous = created;
       }
       const end = rows.at(-1)?.text.length ?? 0;

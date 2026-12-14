@@ -11,7 +11,8 @@ import { Dimensions, Linking, Platform } from "react-native";
 
 import type { Account } from "./account";
 import type { Bodies } from "./bodies";
-import { decodeUploaded, type Block, type Body } from "./body";
+import { decodeUploaded } from "../../lib/blocks";
+import type { Block, Body } from "./body";
 import type { Lead } from "./lead";
 import { device } from "./device";
 import { decodeRequest, invite, state, unlock } from "./keys";

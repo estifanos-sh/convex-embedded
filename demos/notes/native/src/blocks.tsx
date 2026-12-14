@@ -34,8 +34,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { decodeFileToken } from "../../lib/blocks";
 import {
-  fileToken,
   type Block,
   type BlockId,
   type Body,
@@ -477,7 +477,7 @@ function reachable(uri: string): string {
 
 function useFile(body: Body, row: Row): string | undefined {
   const url = typeof row.props.url === "string" ? row.props.url : "";
-  const token = fileToken(url);
+  const token = decodeFileToken(url);
   const preview = token === undefined ? undefined : body.previews.get(token);
   const resolved = useQuery(
     api.files.resolve,

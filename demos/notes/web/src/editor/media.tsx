@@ -6,21 +6,12 @@ import { api } from "~convex/_generated/api";
 
 import { Icon } from "../icon";
 import { useSignal } from "../lib/signal";
-import { filePath, type Upload } from "../lib/upload";
+import { decodeFileToken } from "../../../lib/blocks";
+import type { Upload } from "../lib/upload";
 import { useEditor } from "./context";
 import styles from "./editor.module.css";
 import type { Props } from "../../../lib/kinds";
 import { decodeTable } from "../../../lib/table";
-
-/** The token an attachment's address names, when it is one the file route serves. */
-function tokenOf(url: string): string | undefined {
-  if (!url.startsWith(filePath)) return undefined;
-  try {
-    return decodeURIComponent(url.slice(filePath.length));
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * Where `url` is read: the picked file while this device shows it, else what `files:resolve`
@@ -30,7 +21,7 @@ function tokenOf(url: string): string | undefined {
 function useAddress(url: string): string | undefined {
   const { body } = useEditor();
   const preview = body.preview(url);
-  const token = tokenOf(url);
+  const token = decodeFileToken(url);
   const resolved = useQuery(
     api.files.resolve,
     preview !== undefined || token === undefined ? "skip" : { token },

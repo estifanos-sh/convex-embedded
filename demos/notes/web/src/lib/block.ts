@@ -9,7 +9,7 @@ import { Title } from "../../../lib/title";
 import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
 import { Signal } from "../../../lib/signal";
 import { body } from "../../../lib/workspace";
-import type { Blocks } from "./blocks";
+import type { Blocks } from "../../../lib/blocks";
 
 /** A block's row as `pages:blocks` answers it. */
 export type BlockRow = FunctionReturnType<typeof api.pages.blocks>["page"][number];
@@ -92,7 +92,10 @@ export class Block {
     const shown = opened(row);
     this.#row = row;
     this.look = new Signal<Look>({ type: row.type, props: shown.props, table: row.table });
-    this.title = new Title((edit) => blocks.type(this, edit.base, edit.next), shown.content.text);
+    this.title = new Title(
+      (edit) => blocks.type(this.id, edit.base, edit.next),
+      shown.content.text,
+    );
   }
 
   /** The text and marks of the row as last read. */
