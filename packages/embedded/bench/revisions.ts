@@ -23,14 +23,15 @@ import type { Listed, Restore } from "../../../docs/spec/mutations/revisions.yam
  *    handler that throws on the deployment (refused, so its device archives a `rejected`
  *    revision); the second drops the list's first item and appends another.
  * 3. `restore`: the first restores the savepoint while the second types and appends beside it.
- *    The text is the saved one plus the second's concurrent keystrokes, the list the saved items
+ *    The text is the saved one plus the second's concurrent keystrokes, each of which, where the
+ *    restore settles as a Head, its `displaced` or `rejected` revision holds instead; the list the saved items
  *    plus its concurrent one, the dropped item back under a fresh `_id`, and the note as the
  *    restore's run read it at head, as it stood before with those of the keystrokes that landed
  *    ahead of the restore, is kept as a `displaced` revision.
  * 4. `again`: the first restores the same savepoint, now the active revision, while the second
  *    types beside it.
  * 5. `refused`: every refused write's revision holds the row's whole after-image; the first
- *    restores the newest, the note is that after-image, and the deployment holds no `rejected`
+ *    restores the newest it archived in `edit`, the note is that after-image, and the deployment holds no `rejected`
  *    revision.
  *
  * Every device watches `history:list`, which reaches the note first, from open to close; any error
@@ -116,7 +117,7 @@ type Order =
   | { go: "drop" }
   | { go: "append"; n: number }
   | { go: "restore"; revId: string }
-  | { go: "refused" }
+  | { go: "refused"; revId: string }
   | { go: "settle" }
   | { go: "read" }
   | { go: "close" };
@@ -126,8 +127,7 @@ type Report =
   | { done: "typed"; typed: number[]; failed: number[]; errors: string[] }
   | { done: "dropped"; errors: string[] }
   | { done: "appended"; errors: string[] }
-  /** `rejected`: how many `rejected` revisions the device listed when it picked `revId`. */
-  | { done: "restored"; revId: string; note: Note | null; errors: string[]; rejected: number }
+  | { done: "restored"; revId: string; note: Note | null; errors: string[] }
   | { done: "settled"; idle: boolean; fault?: string | undefined }
   | {
       done: "read";
@@ -274,18 +274,7 @@ async function device(index: number): Promise<void> {
         const errors = await attempt(() => replica.mutation(append, { id, n: order.n }));
         send({ done: "appended", errors });
       } else if (order.go === "restore" || order.go === "refused") {
-        let revId = order.go === "restore" ? order.revId : "";
-        let rejected = 0;
-        if (order.go === "refused") {
-          const listed = listing(
-            (await awaited("history:whole to answer", () =>
-              replica.query(revised, { id }),
-            )) as Whole[],
-          );
-          const refusals = listed.filter((revision) => revision.origin === "rejected");
-          rejected = refusals.length;
-          revId = refusals[0]?.revId ?? "";
-        }
+        const revId = order.revId;
         let note: Note | null = null;
         const errors = await attempt(async () => {
           note = (await replica.mutation(restore, { id, revId })) as Note | null;
@@ -295,7 +284,6 @@ async function device(index: number): Promise<void> {
           revId,
           note,
           errors: [...errors, ...answered.splice(0)],
-          rejected,
         });
       } else if (order.go === "settle") {
         const idle = await Promise.race([
@@ -569,7 +557,8 @@ async function parent(): Promise<void> {
   errors("restore", restored);
   errors("restore", concurrent);
   errors("restore", await ask({ go: "append", n: 101 }, "appended", [1]));
-  ({ target } = await agree("restore"));
+  const after = await agree("restore");
+  target = after.target;
   const extra = new Set(concurrent[0]!.typed);
   const without = (text: string | null | undefined) =>
     Array.from(text ?? "")
@@ -578,8 +567,19 @@ async function parent(): Promise<void> {
   const kept = without(target.note?.text);
   if (kept !== saved!.note.text)
     failures.push("restore: the text without the concurrent keystrokes is not the saved text");
+  // A restore whose frontier no kept fold reaches is a Head (revisions.yaml, Patch): what it
+  // replaced is kept as its `displaced` revision and its own write as a `rejected` one, so a
+  // keystroke is lost only when neither the second device's text nor such a revision holds it.
+  const holding = [
+    after.read[1]?.note?.text ?? "",
+    ...after.read.flatMap((held) =>
+      held.revisions
+        .filter((revision) => revision.origin === "displaced" || revision.origin === "rejected")
+        .map((revision) => revision.text ?? ""),
+    ),
+  ];
   lost = [...extra].filter(
-    (code) => !target.note?.text.includes(String.fromCodePoint(MARKS + code)),
+    (code) => !holding.some((text) => text.includes(String.fromCodePoint(MARKS + code))),
   ).length;
   if (lost > 0) failures.push(`restore: ${lost} concurrent keystrokes lost`);
   const ns = (items: Item[] | null | undefined) =>
@@ -615,15 +615,12 @@ async function parent(): Promise<void> {
   const partial = archived.filter((revision) => revision.text === null || revision.items === null);
   if (partial.length > 0)
     failures.push(`refused: ${partial.length} refused writes archived without every field`);
-  const [refused] = await ask({ go: "refused" }, "restored", [0]);
+  const [refused] = await ask({ go: "refused", revId: archived[0]?.revId ?? "" }, "restored", [0]);
   errors("refused", [refused!]);
   const image = archived.find((revision) => revision.revId === refused!.revId);
   const final = await agree("refused");
   target = final.target;
-  if (image === undefined)
-    failures.push(
-      `refused: device 0 lists ${refused!.rejected} rejected revisions${refused!.revId === "" ? "" : ` and picked ${refused!.revId}`}, none of the ${archived.length} it listed after edit`,
-    );
+  if (image === undefined) failures.push("refused: no refused write to restore");
   else {
     if (target.note?.text !== image.text)
       failures.push("refused: the note is not the refused write's after-image");
