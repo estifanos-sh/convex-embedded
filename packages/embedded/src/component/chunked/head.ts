@@ -28,8 +28,8 @@ import type {
   Reseeded,
   Unlanded,
   Identified,
-  Indexed,
 } from "../../../../../docs/spec/fields/log.yaml";
+import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
 export type Verdict =
   | { readonly kind: "applied"; readonly logged: Logged }
