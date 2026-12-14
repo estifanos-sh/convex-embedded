@@ -20,7 +20,8 @@ export interface Reports {
  * Where this device's writes stand, each variant holding only what it says: `links` the account's
  * devices this one is linked to directly; `unsent` the writes the deployment has not answered,
  * where they can still go or wait; `code` the typed code sync stopped by (`client.failure()`).
- * `unsigned` is the session's wait to sign in (`client.paused()`), ahead of the link's own state.
+ * `unsigned` is the session's wait to sign in (`client.paused()`), ahead of the link's own state
+ * once the deployment is in reach: offline, a token cannot refresh, so the missing link is the cause.
  */
 export type Stance =
   | { readonly kind: "synced" | "dialed" | "outdated" | "unsigned"; readonly links: number }
@@ -83,10 +84,10 @@ export class Status {
     if (this.client.protocol() === "mismatched") return { kind: "outdated", links };
     const failure = this.client.failure();
     if (failure !== null) return { kind: "stopped", unsent, links, code: failure.code };
+    if (away(connection)) return { kind: "offline", unsent, links };
     if (this.client.paused() !== null) return { kind: "unsigned", links };
     if (connection.isWebSocketConnected)
       return unsent === 0 ? { kind: "synced", links } : { kind: "unsettled", unsent, links };
-    if (away(connection)) return { kind: "offline", unsent, links };
     return { kind: "dialed", links };
   }
 

@@ -432,9 +432,11 @@ class Connection(
                 when {
                     protocol == ProtocolState.MISMATCHED -> SyncState.Outdated(unsent, peers)
                     failure != null -> SyncState.Stopped(failure, unsent, peers)
+                    // Offline, a token cannot refresh: the missing link is the cause, ahead of the sign-in wait.
+                    !conn.isWebSocketConnected && (conn.hasEverConnected || conn.connectionRetries > 0) ->
+                        SyncState.Offline(unsent, peers)
                     paused != null -> SyncState.Unsigned(paused, unsent, peers)
                     conn.isWebSocketConnected -> SyncState.Online(unsent, peers)
-                    conn.hasEverConnected || conn.connectionRetries > 0 -> SyncState.Offline(unsent, peers)
                     else -> SyncState.Dialed(unsent, peers)
                 }
             }.collect { _state.value = it }

@@ -472,12 +472,10 @@ final class Connection {
     var stance: Stance {
       if outdated { return .outdated(unsent: unsent) }
       if let failure { return .stopped(unsent: unsent, failure: failure) }
+      // Offline, a token cannot refresh: the missing link is the cause, ahead of the sign-in wait.
+      if link == .offline { return .offline(unsent: unsent) }
       if paused != nil { return .paused(unsent: unsent) }
-      switch link {
-      case .online: return unsent == 0 ? .synced : .unsettled(unsent: unsent)
-      case .offline: return .offline(unsent: unsent)
-      case .unopened: return .dialed(unsent: unsent)
-      }
+      return link == .online ? (unsent == 0 ? .synced : .unsettled(unsent: unsent)) : .dialed(unsent: unsent)
     }
   }
 

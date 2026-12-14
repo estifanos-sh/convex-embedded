@@ -315,10 +315,10 @@ while sync waits to sign in, and `client.failure()` says when sync stopped for g
     if (this.client.protocol() === "mismatched") return { kind: "outdated", links };
     const failure = this.client.failure();
     if (failure !== null) return { kind: "stopped", unsent, links, code: failure.code };
+    if (away(connection)) return { kind: "offline", unsent, links };
     if (this.client.paused() !== null) return { kind: "unsigned", links };
     if (connection.isWebSocketConnected)
       return unsent === 0 ? { kind: "synced", links } : { kind: "unsettled", unsent, links };
-    if (away(connection)) return { kind: "offline", unsent, links };
     return { kind: "dialed", links };
   }
 ```
