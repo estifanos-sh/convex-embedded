@@ -179,7 +179,7 @@ class Workspace(
 
     fun submitNewSpace() {
         val current = _overlay.value
-        if (current !is WorkspaceOverlay.NewSpace || current.creating) return
+        if (current !is WorkspaceOverlay.NewSpace || current.creating || keys.value?.locked != false) return
         val trimmed = current.name.trim()
         if (trimmed.isEmpty()) return
         _overlay.value = current.copy(creating = true)

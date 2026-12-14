@@ -37,7 +37,7 @@ import { Spinner } from "@/components/ui/spinner";
 
 import { AddNotice, useLock } from "./keys";
 import { client, router } from "./lib/client";
-import { Banner, decodeFailure, type Attempt } from "./ui";
+import { Banner, decodeFailure, Loading, type Attempt } from "./ui";
 
 type Kind = "shared" | "private";
 
@@ -67,8 +67,9 @@ const KINDS: readonly { kind: Kind; title: string; body: string; glyph: LucideIc
 ];
 
 /**
- * What blocks a create on a browser not yet added: it holds no key of its account to root the
- * space's keyring with (docs/spec/sync/keys.yaml, Rooted), so it is offered the way in instead.
+ * What a browser not added yet is offered instead of a new space: every space, shared or sealed,
+ * names its keyring, which only a device holding its account's key roots
+ * (docs/spec/sync/keys.yaml, Rooted; docs/spec/fields/sealed.yaml, Call).
  */
 const UNADDED = "Add this browser from one of your devices to make a space here.";
 
@@ -107,55 +108,57 @@ export function NewSpace(props: {
               A space holds pages and the people you share them with.
             </DialogDescription>
           </DialogHeader>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="space-name">Name</FieldLabel>
-              <Input
-                id="space-name"
-                autoFocus
-                autoComplete="off"
-                value={name}
-                onChange={(event) => setName(event.currentTarget.value)}
-              />
-            </Field>
-            <FieldSet>
-              <FieldLegend variant="label">Kind</FieldLegend>
-              <RadioGroup
-                value={kind}
-                onValueChange={(value) => setKind(value === "private" ? "private" : "shared")}
-              >
-                {KINDS.map((each) => (
-                  <FieldLabel key={each.kind} htmlFor={`kind-${each.kind}`}>
-                    <Field orientation="horizontal">
-                      <each.glyph className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                      <FieldContent>
-                        <FieldTitle>{each.title}</FieldTitle>
-                        <FieldDescription>{each.body}</FieldDescription>
-                      </FieldContent>
-                      <RadioGroupItem
-                        value={each.kind}
-                        id={`kind-${each.kind}`}
-                        className="focus-visible:ring-0"
-                      />
-                    </Field>
-                  </FieldLabel>
-                ))}
-              </RadioGroup>
-            </FieldSet>
-            {lock.kind === "locked" ? <AddNotice text={UNADDED} /> : null}
-            {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
-          </FieldGroup>
+          {lock.kind === "unloaded" ? (
+            <Loading />
+          ) : lock.kind === "locked" ? (
+            <AddNotice text={UNADDED} />
+          ) : (
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="space-name">Name</FieldLabel>
+                <Input
+                  id="space-name"
+                  autoFocus
+                  autoComplete="off"
+                  value={name}
+                  onChange={(event) => setName(event.currentTarget.value)}
+                />
+              </Field>
+              <FieldSet>
+                <FieldLegend variant="label">Kind</FieldLegend>
+                <RadioGroup
+                  value={kind}
+                  onValueChange={(value) => setKind(value === "private" ? "private" : "shared")}
+                >
+                  {KINDS.map((each) => (
+                    <FieldLabel key={each.kind} htmlFor={`kind-${each.kind}`}>
+                      <Field orientation="horizontal">
+                        <each.glyph className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                        <FieldContent>
+                          <FieldTitle>{each.title}</FieldTitle>
+                          <FieldDescription>{each.body}</FieldDescription>
+                        </FieldContent>
+                        <RadioGroupItem
+                          value={each.kind}
+                          id={`kind-${each.kind}`}
+                          className="focus-visible:ring-0"
+                        />
+                      </Field>
+                    </FieldLabel>
+                  ))}
+                </RadioGroup>
+              </FieldSet>
+              {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
+            </FieldGroup>
+          )}
           <DialogFooter>
             <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
-            <Button
-              type="submit"
-              disabled={
-                attempt.kind === "running" || name.trim() === "" || lock.kind !== "unlocked"
-              }
-            >
-              {attempt.kind === "running" ? <Spinner /> : null}
-              Create space
-            </Button>
+            {lock.kind === "unlocked" ? (
+              <Button type="submit" disabled={attempt.kind === "running" || name.trim() === ""}>
+                {attempt.kind === "running" ? <Spinner /> : null}
+                Create space
+              </Button>
+            ) : null}
           </DialogFooter>
         </form>
       </DialogContent>
@@ -192,28 +195,37 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <form className="flex w-full gap-2" onSubmit={(event) => void submit(event)}>
-          <Input
-            aria-label="Space name"
-            placeholder="Name your space"
-            autoFocus
-            autoComplete="off"
-            value={name}
-            onChange={(event) => setName(event.currentTarget.value)}
-          />
-          <Button
-            type="submit"
-            disabled={attempt.kind === "running" || name.trim() === "" || lock.kind !== "unlocked"}
-          >
-            {attempt.kind === "running" ? <Spinner /> : null}
-            Create
-          </Button>
-        </form>
-        {lock.kind === "locked" ? <AddNotice text={UNADDED} /> : null}
-        {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
-        <Button variant="link" size="sm" className="text-muted-foreground" onClick={props.onMore}>
-          Make a sealed space instead
-        </Button>
+        {lock.kind === "unloaded" ? (
+          <Loading />
+        ) : lock.kind === "locked" ? (
+          <AddNotice text={UNADDED} />
+        ) : (
+          <>
+            <form className="flex w-full gap-2" onSubmit={(event) => void submit(event)}>
+              <Input
+                aria-label="Space name"
+                placeholder="Name your space"
+                autoFocus
+                autoComplete="off"
+                value={name}
+                onChange={(event) => setName(event.currentTarget.value)}
+              />
+              <Button type="submit" disabled={attempt.kind === "running" || name.trim() === ""}>
+                {attempt.kind === "running" ? <Spinner /> : null}
+                Create
+              </Button>
+            </form>
+            {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
+            <Button
+              variant="link"
+              size="sm"
+              className="text-muted-foreground"
+              onClick={props.onMore}
+            >
+              Make a sealed space instead
+            </Button>
+          </>
+        )}
       </EmptyContent>
     </Empty>
   );

@@ -222,7 +222,10 @@ struct Detail: View {
   }
 }
 
-/// A new space: its name, and who can read it.
+/// A new space: its name, and who can read it. Every space, shared or sealed, names its keyring,
+/// which only a device holding its account's key roots (docs/spec/sync/keys.yaml, Rooted;
+/// docs/spec/fields/sealed.yaml, Call), so a device not added yet is offered the way in instead:
+/// what the sheet shows is derived from the keys' state, never stored beside it.
 private struct NewSpaceSheet: View {
   let workspace: Workspace
   @Environment(\.dismiss) private var dismiss
@@ -232,57 +235,76 @@ private struct NewSpaceSheet: View {
 
   var body: some View {
     NavigationStack {
-      List {
-        Section {
-          TextField("Name", text: $title)
-        }
-        Section {
-          Picker("Who can read it", selection: $kind) {
-            Text("Shared").tag(SpaceKind.shared)
-            if workspace.lock != .locked { Text("Sealed").tag(SpaceKind.private) }
-          }
-          .pickerStyle(.inline)
-          .labelsHidden()
-        } footer: {
-          Footer(
-            kind == .private
-              ? "Pages are sealed on your devices. Only members' own devices can open them, never the server."
-              : "Members see each other's edits as they happen, and edits made offline join up later."
-          )
-        }
-        // A device not added yet holds no key of its account to root a sealed space's keyring with
-        // (docs/spec/sync/keys.yaml, Rooted): it is offered the way in instead.
-        if workspace.lock == .locked {
-          Section {
-            Button("Add this \(Device.model) to seal a space") {
-              dismiss()
-              workspace.show(.devices)
+      Group {
+        switch workspace.keys.state {
+        case .unloaded: LoadingState()
+        case .failed(let failed):
+          EmptyState(
+            title: "A space can't be made yet",
+            message: failed.code == .unheld
+              ? "This \(Device.model) reads its keys once it's online." : failed.message,
+            detail: failed.code == .unheld ? nil : failed.detail,
+            action: ("Try again", workspace.keys.reopen))
+        case .ready(let keys) where keys.kind == .locked:
+          List {
+            Section {
+              Button("Add this \(Device.model)") {
+                dismiss()
+                workspace.show(.devices)
+              }
+            } footer: {
+              Footer("Add this \(Device.model) from a device that already opens your sealed spaces to make a space here.")
             }
           }
+          .grouped()
+        case .ready:
+          form
         }
       }
-      .grouped()
       .navigationTitle("New space")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Create") {
-            busy = true
-            Task {
-              if let space = await workspace.create(kind, title: title.trimmingCharacters(in: .whitespaces)) {
-                dismiss()
-                workspace.show(.space(space))
+        if workspace.lock == .unlocked {
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Create") {
+              busy = true
+              Task {
+                if let space = await workspace.create(kind, title: title.trimmingCharacters(in: .whitespaces)) {
+                  dismiss()
+                  workspace.show(.space(space))
+                }
+                busy = false
               }
-              busy = false
             }
+            .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || busy)
           }
-          .disabled(
-            title.trimmingCharacters(in: .whitespaces).isEmpty || busy
-              || (kind == .private && workspace.lock == .locked))
         }
       }
     }
     .presentationDetents([.medium])
+  }
+
+  private var form: some View {
+    List {
+      Section {
+        TextField("Name", text: $title)
+      }
+      Section {
+        Picker("Who can read it", selection: $kind) {
+          Text("Shared").tag(SpaceKind.shared)
+          Text("Sealed").tag(SpaceKind.private)
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+      } footer: {
+        Footer(
+          kind == .private
+            ? "Pages are sealed on your devices. Only members' own devices can open them, never the server."
+            : "Members see each other's edits as they happen, and edits made offline join up later."
+        )
+      }
+    }
+    .grouped()
   }
 }

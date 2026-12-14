@@ -12,7 +12,7 @@ import { Icon } from "./icon";
 import { state as keysState, useLock } from "./keys";
 import { Person } from "./mark";
 import { why } from "./refusal";
-import { createSpace, named, openMenu, spaceTitle } from "./commands";
+import { createSpace, named, openMenu, spaceLabel, spaceTitle } from "./commands";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
   corner,
@@ -65,7 +65,11 @@ export function HomeList() {
           body="A space holds your pages. Seal it to your own devices, or share it with people you invite."
           title="Make your first space"
         >
-          <Button label="New space" onPress={() => createSpace(lock)} />
+          <Button
+            disabled={lock.kind === "unloaded"}
+            label={spaceLabel(lock)}
+            onPress={() => createSpace(lock)}
+          />
           <Button
             kind="plain"
             label="Scan to join"

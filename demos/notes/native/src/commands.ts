@@ -33,27 +33,44 @@ export async function createPage(
   navigator.open(space.space._id, id, wide);
 }
 
-/** Asks for a new space's name and makes it, shared or private. */
+/**
+ * Asks for a new space's name and makes it, shared or private; on a device its account has not
+ * added yet, opens the way in instead (`spaceChoices`).
+ */
 export function createSpace(lock: Lock): void {
-  menus.show("New space", [
-    { label: "Shared space", run: () => askName("shared") },
-    sealing(lock, { label: "Sealed space", run: () => askName("private") }),
-  ]);
+  if (lock.kind === "locked") navigator.push({ kind: "unlock" });
+  else menus.show("New space", spaceChoices(lock, "Shared space", "Sealed space"));
+}
+
+/** What a button that makes a space says: the way in on a device not added yet. */
+export function spaceLabel(lock: Lock): string {
+  return lock.kind === "locked" ? "Add this device" : "New space";
 }
 
 /**
- * A menu's sealed-space choice, `choice` itself on a device its account added. One not added yet
- * holds no key of its account to root the space's keyring with (docs/spec/sync/keys.yaml, Rooted),
- * so it is offered the way in instead.
+ * A menu's new-space choices. Every space, shared or sealed, names its keyring, which only a device
+ * holding its account's key roots (docs/spec/sync/keys.yaml, Rooted; docs/spec/fields/sealed.yaml,
+ * Call), so a device not added yet is offered the way in instead, and one whose keys still load
+ * none.
  */
-function sealing(lock: Lock, choice: Choice): Choice {
-  return lock.kind === "locked"
-    ? {
-        ...choice,
-        label: "Add this device to seal a space",
-        run: () => navigator.push({ kind: "unlock" }),
-      }
-    : choice;
+function spaceChoices(lock: Lock, shared: string, sealed: string): Choice[] {
+  switch (lock.kind) {
+    case "unloaded":
+      return [];
+    case "locked":
+      return [
+        {
+          label: "Add this device to make a space",
+          glyph: "sealed",
+          run: () => navigator.push({ kind: "unlock" }),
+        },
+      ];
+    case "unlocked":
+      return [
+        { label: shared, glyph: "shared", run: () => askName("shared") },
+        { label: sealed, glyph: "sealed", run: () => askName("private") },
+      ];
+  }
 }
 
 function askName(kind: "shared" | "private"): void {
@@ -95,8 +112,7 @@ export function openMenu(name: string, state: Stance, lock: Lock): void {
         : []),
       { label: "Settings", glyph: "settings", run: () => navigator.push({ kind: "settings" }) },
       { label: "Trash", glyph: "trash", run: () => navigator.push({ kind: "trash" }) },
-      { label: "New shared space", glyph: "shared", run: () => askName("shared") },
-      sealing(lock, { label: "New sealed space", glyph: "sealed", run: () => askName("private") }),
+      ...spaceChoices(lock, "New shared space", "New sealed space"),
       {
         label: "Scan to join",
         glyph: "scanCode" as const,

@@ -49,9 +49,6 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
     [],
   );
   const { width } = useTerminalDimensions();
-  // A machine not added yet holds no key of its account to root a sealed space's keyring with
-  // (docs/spec/sync/keys.yaml, Rooted): a sealed space opens Devices, the way in, instead.
-  const locked = decodeLock(useQuery(state, {})).kind === "locked";
 
   const rows = spaces.results;
   const chosenSpace = rows.find((row) => row.space._id === spaceId);
@@ -59,7 +56,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   const editable = space !== undefined && space.member.role !== "viewer";
 
   const keys = (key: KeyEvent): void => {
-    if (overlay.kind === "create") return prompt(key);
+    if (overlay.kind === "create") return;
     if (overlay.kind !== "none" || focus === "note") return;
     setSpoken({ kind: "none" });
     if (focus === "spaces") {
@@ -82,11 +79,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
           if (space !== undefined) setFocus("pages");
           return;
         case "n":
-          return setOverlay(
-            key.shift && locked
-              ? { kind: "devices" }
-              : { kind: "create", sealed: key.shift, name: "" },
-          );
+          return setOverlay({ kind: "create", sealed: key.shift, name: "" });
       }
     }
     switch (key.name) {
@@ -103,33 +96,17 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
     }
   };
 
-  const prompt = (key: KeyEvent): void => {
-    if (overlay.kind !== "create") return;
-    if (key.name === "escape") return setOverlay(NONE);
-    const typed = (change: (now: { sealed: boolean; name: string }) => Overlay): void =>
-      setOverlay((now) => (now.kind === "create" ? change(now) : now));
-    if (key.name === "tab")
-      return overlay.sealed || !locked
-        ? typed((now) => ({ ...now, kind: "create", sealed: !now.sealed }))
-        : setOverlay({ kind: "devices" });
-    if (key.name === "backspace")
-      return typed((now) => ({ kind: "create", sealed: now.sealed, name: now.name.slice(0, -1) }));
-    if (key.name === "return") {
-      const name = overlay.name.trim();
-      if (name === "") return;
-      setOverlay(NONE);
-      const sealed = overlay.sealed;
-      client
-        .mutation(api.spaces.create, { kind: sealed ? "private" : "shared", name })
-        .then((id) => {
-          setSpaceId(id);
-          setFocus("pages");
-        })
-        .catch(report);
-      return;
-    }
-    if (key.ctrl || key.meta || key.sequence.length === 0 || key.sequence < " ") return;
-    typed((now) => ({ kind: "create", sealed: now.sealed, name: now.name + key.sequence }));
+  const typed = (change: (now: Typed) => Typed): void =>
+    setOverlay((now) => (now.kind === "create" ? { kind: "create", ...change(now) } : now));
+  const create = ({ sealed, name }: Typed): void => {
+    setOverlay(NONE);
+    client
+      .mutation(api.spaces.create, { kind: sealed ? "private" : "shared", name })
+      .then((id) => {
+        setSpaceId(id);
+        setFocus("pages");
+      })
+      .catch(report);
   };
   useKeyboard(keys);
 
@@ -188,7 +165,26 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
           />
         )}
       </box>
-      <Status overlay={overlay} focus={focus} spoken={spoken} space={space} editable={editable} />
+      <Status
+        overlay={overlay}
+        focus={focus}
+        spoken={spoken}
+        space={space}
+        editable={editable}
+        prompt={
+          overlay.kind === "create" ? (
+            <Boundary fallback={(error) => <Unprompted error={error} onClose={close} />}>
+              <Prompt
+                typed={overlay}
+                onType={typed}
+                onCreate={create}
+                onDevices={() => setOverlay({ kind: "devices" })}
+                onClose={close}
+              />
+            </Boundary>
+          ) : null
+        }
+      />
     </box>
   );
 }
@@ -234,50 +230,38 @@ function Status(props: {
   spoken: Said;
   space: Space | undefined;
   editable: boolean;
+  prompt: ReactNode;
 }): ReactNode {
   const { overlay, focus, spoken, editable } = props;
   const hints: readonly Hint[] =
-    overlay.kind === "create"
-      ? [
-          ["⏎", "create"],
-          ["tab", overlay.sealed ? "sealed" : "shared"],
-          ["esc", "cancel"],
-        ]
-      : overlay.kind !== "none"
-        ? []
-        : focus === "note"
-          ? [
-              ["esc", "back"],
-              ...(editable
-                ? ([
-                    ["⏎", "split"],
-                    ["tab", "indent"],
-                    ["^t", "check"],
-                  ] as const)
-                : []),
-            ]
-          : [
-              ["↑↓", "move"],
-              ["⏎", "open"],
-              ["n", focus === "pages" ? "page" : "space"],
-              ...(focus === "pages" && editable ? ([["x", "trash"]] as const) : []),
-              ["s", "share"],
-              ["o", "join"],
-              ["d", "devices"],
-              ["q", "quit"],
-            ];
+    overlay.kind !== "none"
+      ? []
+      : focus === "note"
+        ? [
+            ["esc", "back"],
+            ...(editable
+              ? ([
+                  ["⏎", "split"],
+                  ["tab", "indent"],
+                  ["^t", "check"],
+                ] as const)
+              : []),
+          ]
+        : [
+            ["↑↓", "move"],
+            ["⏎", "open"],
+            ["n", focus === "pages" ? "page" : "space"],
+            ...(focus === "pages" && editable ? ([["x", "trash"]] as const) : []),
+            ["s", "share"],
+            ["o", "join"],
+            ["d", "devices"],
+            ["q", "quit"],
+          ];
   return (
     <box flexDirection="row" height={1} paddingLeft={1} paddingRight={1}>
       <box flexGrow={1}>
         {overlay.kind === "create" ? (
-          <box flexDirection="row" gap={3}>
-            <text>
-              <span fg={tone.muted}>{overlay.sealed ? "◆ sealed space " : "◇ space "}</span>
-              {overlay.name}
-              <span attributes={INVERSE}> </span>
-            </text>
-            <Hints hints={hints} />
-          </box>
+          props.prompt
         ) : spoken.kind === "refused" ? (
           <text fg={tone.refused}>{spoken.text}</text>
         ) : (
@@ -285,6 +269,90 @@ function Status(props: {
         )}
       </box>
       <Connection space={props.space} />
+    </box>
+  );
+}
+
+/** What the new-space prompt holds as it is typed. */
+type Typed = { readonly sealed: boolean; readonly name: string };
+
+/**
+ * The new-space prompt in the status bar, shared or sealed (`tab`). Every space, shared or sealed,
+ * names its keyring, which only a machine holding its account's key roots
+ * (docs/spec/sync/keys.yaml, Rooted; docs/spec/fields/sealed.yaml, Call), so a machine not added
+ * yet is offered Devices instead. The lock is read at each key, so one that settles after the
+ * prompt opened decides what Return does.
+ */
+function Prompt(props: {
+  typed: Typed;
+  onType: (change: (now: Typed) => Typed) => void;
+  onCreate: (typed: Typed) => void;
+  onDevices: () => void;
+  onClose: () => void;
+}): ReactNode {
+  const lock = decodeLock(useQuery(state, {}));
+  useKeyboard((key: KeyEvent) => {
+    if (key.name === "escape") return props.onClose();
+    if (lock.kind === "locked") {
+      if (key.name === "d") props.onDevices();
+      return;
+    }
+    if (lock.kind === "unloaded") return;
+    if (key.name === "tab") return props.onType((now) => ({ ...now, sealed: !now.sealed }));
+    if (key.name === "backspace")
+      return props.onType((now) => ({ ...now, name: now.name.slice(0, -1) }));
+    if (key.name === "return") {
+      const name = props.typed.name.trim();
+      if (name !== "") props.onCreate({ sealed: props.typed.sealed, name });
+      return;
+    }
+    if (key.ctrl || key.meta || key.sequence.length === 0 || key.sequence < " ") return;
+    props.onType((now) => ({ ...now, name: now.name + key.sequence }));
+  });
+  switch (lock.kind) {
+    case "unloaded":
+      return <Hints hints={[["esc", "cancel"]]} />;
+    case "locked":
+      return (
+        <box flexDirection="row" gap={3}>
+          <text fg={tone.muted}>Add this machine from one of your devices to make a space</text>
+          <Hints
+            hints={[
+              ["d", "devices"],
+              ["esc", "cancel"],
+            ]}
+          />
+        </box>
+      );
+    case "unlocked":
+      return (
+        <box flexDirection="row" gap={3}>
+          <text>
+            <span fg={tone.muted}>{props.typed.sealed ? "◆ sealed space " : "◇ space "}</span>
+            {props.typed.name}
+            <span attributes={INVERSE}> </span>
+          </text>
+          <Hints
+            hints={[
+              ["⏎", "create"],
+              ["tab", props.typed.sealed ? "sealed" : "shared"],
+              ["esc", "cancel"],
+            ]}
+          />
+        </box>
+      );
+  }
+}
+
+/** The prompt once this machine's keys refused to load: why, and the way out. */
+function Unprompted(props: { error: unknown; onClose: () => void }): ReactNode {
+  useKeyboard((key: KeyEvent) => {
+    if (key.name === "escape") props.onClose();
+  });
+  return (
+    <box flexDirection="row" gap={3}>
+      <text fg={tone.refused}>{said(props.error)}</text>
+      <Hints hints={[["esc", "cancel"]]} />
     </box>
   );
 }

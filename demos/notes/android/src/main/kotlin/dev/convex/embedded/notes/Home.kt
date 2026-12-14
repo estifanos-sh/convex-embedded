@@ -781,34 +781,50 @@ private fun TreeItem(
     )
 }
 
+/**
+ * A new space: its name, and who can read it. Every space, shared or sealed, names its keyring,
+ * which only a device holding its account's key roots (docs/spec/sync/keys.yaml, Rooted;
+ * docs/spec/fields/sealed.yaml, Call), so a phone not added yet is offered the way in instead: what
+ * the dialog shows is derived from the keys' state, never stored beside it.
+ */
 @Composable
 fun NewSpaceDialog(workspace: Workspace, modal: WorkspaceOverlay.NewSpace) {
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
-    val locked = keysState.valueOrNull?.locked == true
+    val keys = keysState
+    val unlocked = keys is QueryState.Ready && !keys.value.locked
     AlertDialog(
         onDismissRequest = workspace::closeOverlay,
         title = { Text("New space") },
         text = {
-            Column {
-                OutlinedTextField(
-                    value = modal.name,
-                    onValueChange = { workspace.updateNewSpace(name = it) },
-                    placeholder = { Text("Name") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth(),
+            when {
+                keys is QueryState.Asked -> Waiting()
+                keys is QueryState.Failed -> Text(
+                    keys.failure.message,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
-                Spacer(Modifier.height(16.dp))
-                // A phone not added yet holds no key of its account to root a sealed space's keyring
-                // with (docs/spec/sync/keys.yaml, Rooted): it is offered the way in instead.
-                if (locked) {
+                !unlocked -> Column {
+                    Text(
+                        "Add this phone from a device that already opens your sealed spaces to make a space here.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
                     TextButton(onClick = {
                         workspace.closeOverlay()
                         workspace.go(Route.Locked)
                     }) {
-                        Text("Add this phone to seal a space")
+                        Text("Add this phone")
                     }
-                } else {
+                }
+                else -> Column {
+                    OutlinedTextField(
+                        value = modal.name,
+                        onValueChange = { workspace.updateNewSpace(name = it) },
+                        placeholder = { Text("Name") },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(16.dp))
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                         SegmentedButton(
                             selected = modal.kind == SpaceKind.Shared,
@@ -825,26 +841,27 @@ fun NewSpaceDialog(workspace: Workspace, modal: WorkspaceOverlay.NewSpace) {
                             Text("Sealed")
                         }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        if (modal.kind == SpaceKind.Private) {
+                            "End-to-end sealed on members’ own devices."
+                        } else {
+                            "Share with a link and search across pages."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    if (modal.kind == SpaceKind.Private) {
-                        "End-to-end sealed on members’ own devices."
-                    } else {
-                        "Share with a link and search across pages."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = workspace::submitNewSpace,
-                enabled = modal.name.isNotBlank() && !modal.creating &&
-                    !(modal.kind == SpaceKind.Private && locked),
-            ) {
-                Text("Create")
+            if (unlocked) {
+                TextButton(
+                    onClick = workspace::submitNewSpace,
+                    enabled = modal.name.isNotBlank() && !modal.creating,
+                ) {
+                    Text("Create")
+                }
             }
         },
         dismissButton = {

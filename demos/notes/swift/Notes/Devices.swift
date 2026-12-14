@@ -122,7 +122,7 @@ private struct LockedPanel: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
         } else {
-          Text("Shared spaces work as usual. Private ones open once a device that already opens your sealed spaces adds this one.")
+          Text("Shared spaces open here. Making a space, and private ones, wait until a device that already opens your sealed spaces adds this one.")
             .font(.subheadline).foregroundStyle(Theme.contentSecondary)
           Button("Scan a code") { workspace.sheet = .scan(.unlock) }.buttonStyle(Ink())
         }

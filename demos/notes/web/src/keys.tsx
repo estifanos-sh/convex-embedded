@@ -196,7 +196,7 @@ export function Viewfinder(props: { busy: boolean; onRead: (text: string) => voi
 
 /**
  * A locked browser on Home or a sealed page: one line saying what waits, whose Add opens the way
- * in as a sheet. Shared spaces stay usable behind it; only sealed content waits for the keys.
+ * in as a sheet. Shared spaces stay readable behind it; making a space and sealed content wait for the keys.
  */
 export function AddNotice(props: { text: string }): ReactElement {
   const [open, setOpen] = useState(false);
@@ -310,7 +310,7 @@ function NotAdded(): ReactElement {
     <>
       <Group
         label="Devices"
-        foot="Shared spaces work as usual. Sealed ones open once a device that already opens your sealed spaces adds this browser."
+        foot="Shared spaces open here. Making a space, and sealed ones, wait until a device that already opens your sealed spaces adds this browser."
         rows={[
           <Item key="add" size="sm">
             <ShieldCheck className="size-4 text-muted-foreground" />

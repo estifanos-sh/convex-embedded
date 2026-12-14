@@ -16,7 +16,7 @@ import {
 import { QueryBoundary } from "./boundary";
 import { account, client, navigator } from "./client";
 import { CommentsSheet } from "./comments";
-import { createPage, createSpace } from "./commands";
+import { createPage, createSpace, spaceLabel } from "./commands";
 import { decodeFailure, decodeStorage, refused } from "./failure";
 import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
@@ -269,7 +269,14 @@ function NewPage() {
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 1 });
   const lock = useLock();
   const first = spaces.results[0];
-  if (first === undefined) return <Button label="New space" onPress={() => createSpace(lock)} />;
+  if (first === undefined)
+    return (
+      <Button
+        disabled={lock.kind === "unloaded"}
+        label={spaceLabel(lock)}
+        onPress={() => createSpace(lock)}
+      />
+    );
   return <Button label="New page" onPress={() => void createPage(first, null, true)} />;
 }
 
