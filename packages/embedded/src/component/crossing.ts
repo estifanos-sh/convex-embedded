@@ -512,10 +512,17 @@ export class Cross {
         this.#room,
       );
     if (this.#admitted.kind === "unread" && args.records.length > 0) {
-      const viewed =
-        this.#heads === undefined
-          ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
-          : await this.#heads.view();
+      let viewed;
+      try {
+        viewed =
+          this.#heads === undefined
+            ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
+            : await this.#heads.view();
+      } catch (error) {
+        if (Unpushed.decode(error)?.kind !== "unsnapshot") throw error;
+        this.#end();
+        return await this.#finish();
+      }
       this.#admitted = { kind: "viewed", admissions: new Admissions(this.ctx, undefined, viewed) };
     }
     for (let at = 0; !this.#cut && at < args.records.length; at += 1) {
@@ -852,8 +859,8 @@ export class Cross {
   async #flush(last: boolean): Promise<Awaited<ReturnType<Heads["log"]>> | undefined> {
     const { ctx } = this;
     const pending = this.#pending.splice(0);
-    const heads = last ? this.#heads : undefined;
     const filing = last && this.#admitted.kind !== "unread";
+    const heads = filing ? this.#heads : undefined;
     if (pending.length === 0 && heads === undefined && !filing) return undefined;
     const logging = this.#spent.now();
     const handed = new Map<string, Handed>();

@@ -215,6 +215,7 @@ export class Stale implements Source {
     return [...rows.values()].flat();
   }
 
+  /** {@link Hold} */
   async #entered(
     page: readonly Rowed[],
     answers: Folded["answers"],
@@ -227,9 +228,9 @@ export class Stale implements Source {
       if (one === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a hold answered past its ask");
       const { each, row } = one;
-      if (!answer.held) throw Unpushed.encode({ kind: "held" });
-      held.add(each.place.field);
       if (row.room !== undefined) await this.room.folded(each.place, taken[at] ?? [], row.room);
+      if (!answer.held) continue;
+      held.add(each.place.field);
       const { folded } = answer;
       if (folded.kind !== "folded" || !folded.entered) continue;
       const { table, rowId, name } = each.place;
