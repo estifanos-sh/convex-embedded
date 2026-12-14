@@ -120,6 +120,8 @@ interface Given {
 
 interface Flipped {
   readonly counter: number;
+  /** {@link Ranked} */
+  readonly record: number;
   readonly code: string;
 }
 
@@ -227,9 +229,9 @@ export class Folder {
     await this.store.insert("chunkMarkers", {
       writer: row.writer,
       field: row.field,
-      flipped: [...flipped],
+      flipped: flipped.map(({ counter, code }) => ({ counter, code })),
     });
-    for (const { counter, code } of flipped) await this.store.flip(row.writer, counter, code);
+    for (const { record, code } of flipped) await this.store.flip(row.writer, record, code);
   }
 
   /** {@link Collected} {@link Lag} */
@@ -396,7 +398,7 @@ export class Folder {
           break;
         applied += 1;
         last = record.counter;
-        this.#taken.push(Folder.#took(row.writer, record.counter, rooms));
+        this.#taken.push(Folder.#took(row.writer, record.record, rooms));
         changed = true;
         if (record.retracted === true || Own.replaced(field, row)) continue;
         const ops = Records.folded(record);
@@ -410,7 +412,7 @@ export class Folder {
           if (judged.held) flip = "held";
           else if (judged.bytes > bound) flip = "bound";
           else {
-            const rank = rooms?.get(record.counter)?.rank;
+            const rank = rooms?.get(record.record)?.rank;
             const refused = await field.apply(ops, own, judged, rank);
             if (refused !== undefined) flip = "limit";
             else if (ops.length > 0)
@@ -424,7 +426,8 @@ export class Folder {
           }
         }
         if (flip !== undefined && refused === undefined) Folder.#refuse(flip);
-        if (flip !== undefined) flipped.push({ counter: record.counter, code: FLIPS[flip] });
+        if (flip !== undefined)
+          flipped.push({ counter: record.counter, record: record.record, code: FLIPS[flip] });
       }
       await this.#mark(row, flipped);
       const whole = last === undefined || last >= decoded.last;
@@ -565,14 +568,14 @@ export class Folder {
     const own = await this.#index(field, row.writer, given);
     const rooms = await this.#rooms(row.writer, records);
     for (const record of records) {
-      this.#taken.push(Folder.#took(row.writer, record.counter, rooms));
+      this.#taken.push(Folder.#took(row.writer, record.record, rooms));
       if (record.retracted === true) continue;
       const ops = Records.folded(record);
       await field.need(ops, own);
       const judged = await field.judge(ops, own);
       if (judged.held) throw new ConvexError({ code: FLIPS.held });
       if (judged.bytes > bound) throw new ConvexError({ code: FLIPS.bound });
-      const rank = rooms?.get(record.counter)?.rank;
+      const rank = rooms?.get(record.record)?.rank;
       const refused = await field.apply(ops, own, judged, rank);
       if (refused !== undefined) throw new ConvexError({ code: FLIPS.limit });
       if (ops.length > 0)
@@ -605,7 +608,7 @@ export class Folder {
     if (this.rooms === undefined || records.length === 0) return undefined;
     return await this.rooms.order.ranks(
       writer,
-      records.map(({ counter }) => counter),
+      records.map(({ record }) => record),
       this.rooms.room,
     );
   }

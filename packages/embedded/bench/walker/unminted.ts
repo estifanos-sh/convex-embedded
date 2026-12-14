@@ -116,11 +116,12 @@ export class UnmintedCheck {
         const counted = at + 1;
         judged.bytes = Math.max(
           judged.bytes,
-          new Records([{ counter: counted, ops }]).encode(writer).byteLength,
+          new Records([{ counter: counted, record: counted, ops }]).encode(writer).byteLength,
         );
         judged.replaced = Math.max(
           judged.replaced,
-          new Records([{ counter: counted, ops, correction }]).encode(writer).byteLength,
+          new Records([{ counter: counted, record: counted, ops, correction }]).encode(writer)
+            .byteLength,
         );
       }
       return judged;

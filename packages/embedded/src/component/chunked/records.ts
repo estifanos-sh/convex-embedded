@@ -7,6 +7,7 @@ import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Tie } from "../../sequence/chunk/tie";
 import type { Prepared } from "../../../../../docs/spec/fields/log.yaml";
+import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
 
 export const writerTie = (writer: string): Tie => {
   const bytes = Hex.decode(writer);
@@ -21,6 +22,8 @@ const RETRACTED = 2;
 
 export interface Logged {
   readonly counter: number;
+  /** {@link Ranked} */
+  readonly record: number;
   readonly ops: readonly Edited[];
   readonly correction?: readonly Edited[];
   /** {@link Prepared} */
@@ -48,6 +51,7 @@ export class Records {
     out.count(this.records.length);
     for (const record of this.records) {
       out.i64(record.counter);
+      out.i64(record.record);
       out.bytes(Addressed.encode(record.ops, own));
       if (record.retracted === true) out.u32(RETRACTED);
       else if (record.correction === undefined) out.u32(SENT);
@@ -69,11 +73,13 @@ export class Records {
       const counter = reader.i64();
       if (counter <= before) reader.refuse("records in counter order");
       before = counter;
+      const record = reader.i64();
       const ops = Addressed.decode(reader.bytes(), own);
       const effect = reader.tag(3);
       const correction = effect === CORRECTED ? Addressed.decode(reader.bytes(), own) : undefined;
       records.push({
         counter,
+        record,
         ops,
         ...(correction === undefined ? {} : { correction }),
         ...(effect === RETRACTED ? { retracted: true as const } : {}),

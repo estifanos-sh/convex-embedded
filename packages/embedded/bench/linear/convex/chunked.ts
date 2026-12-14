@@ -166,7 +166,7 @@ export const push = mutation({
       const verdicts: string[] = [];
       for (const [at, bytes] of records.entries()) {
         const verdict = await head.verdict(
-          counter + at,
+          { counter: counter + at, record: counter + at },
           Addressed.decode(new Uint8Array(bytes), writerTie(writer)),
           (argument) => argument,
         );

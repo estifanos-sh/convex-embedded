@@ -481,7 +481,7 @@ export class System {
             field: FIELD,
             rowId: PLACE.rowId,
             name: PLACE.name,
-            records: buffer(new Records([{ counter: 1, ops: [] }]).encode(STARTER)),
+            records: buffer(new Records([{ counter: 1, record: 0, ops: [] }]).encode(STARTER)),
             last: 1,
             seq: 1,
             wake: "w",

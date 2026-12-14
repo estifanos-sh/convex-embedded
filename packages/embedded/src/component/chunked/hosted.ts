@@ -138,7 +138,7 @@ export class Host {
     if (counter === null)
       await this.store.insert("chunkHosted", { field: hosted.field, counter: moved });
     else await this.store.patch("chunkHosted", counter._id, { counter: moved });
-    const records = stored(new Records([{ counter: at, ops }]).encode(writer));
+    const records = stored(new Records([{ counter: at, record: at, ops }]).encode(writer));
     return started
       ? { writer, records, pair: { control: field.control.version } }
       : { writer, records, seed: field.control.seed };

@@ -126,7 +126,7 @@ interface Held {
   /** {@link Hold} */
   wrote?: true;
   /** {@link Resent} */
-  readonly logged: (Logged & { readonly record: number })[];
+  readonly logged: Logged[];
   digested?: { readonly value: Value; readonly digest: string };
   /** {@link Unlanded} */
   readonly pending: {

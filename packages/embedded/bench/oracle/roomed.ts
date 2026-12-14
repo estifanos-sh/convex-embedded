@@ -25,6 +25,10 @@
  */
 import { ConvexError, v } from "convex/values";
 
+import { Folder } from "../../src/component/chunked/fold";
+import { Log } from "../../src/component/chunked/log";
+import { Records } from "../../src/component/chunked/records";
+import { ConvexStore, stored } from "../../src/component/chunked/store";
 import { Keyrings } from "../../src/component/keyring";
 import { homeValidator } from "../../src/component/listed";
 import { Room } from "../../src/component/room";
@@ -85,6 +89,8 @@ const act = internalMutation({
       v.literal("audience"),
       v.literal("synthesize"),
       v.literal("folded"),
+      v.literal("hold"),
+      v.literal("fold"),
       v.literal("release"),
       v.literal("claims"),
       v.literal("seated"),
@@ -238,6 +244,57 @@ const act = internalMutation({
         if (args.unit === undefined) return 0;
         await room.folded({ ...args.unit, name: args.unit.unit }, args.taken ?? [], ROOM);
         return 1;
+      case "hold": {
+        if (args.unit === undefined) return 0;
+        const { table, rowId, unit: name } = args.unit;
+        const field = `${table}|${rowId}|${name}`;
+        const store = new ConvexStore(ctx);
+        await new Log(store, store).write({
+          writer: args.writer,
+          rows: [
+            {
+              field,
+              rowId,
+              name,
+              records: stored(
+                new Records([{ counter: 1, record: args.counter, ops: [] }]).encode(args.writer),
+              ),
+              last: 1,
+              seq: args.counter + 1,
+              wake: "w",
+            },
+          ],
+          forget: [],
+        });
+        return 1;
+      }
+      case "fold": {
+        if (args.unit === undefined) return 0;
+        const { table, rowId, unit: name } = args.unit;
+        const field = `${table}|${rowId}|${name}`;
+        const store = new ConvexStore(ctx);
+        const asked: number[] = [];
+        const folding = new Folder(store, {
+          order: {
+            ranks: async (writer, counters, named) => {
+              asked.push(...counters);
+              return await room.ranks(writer, counters, named);
+            },
+          },
+          room: ROOM,
+        });
+        await folding.run({
+          field,
+          table,
+          rowId,
+          name,
+          kind: { kind: "text" },
+          value: "",
+          rest: 0,
+        });
+        await room.folded({ table, rowId, name }, folding.taken, ROOM);
+        return asked.length === 1 ? (asked[0] ?? 0) : -asked.length;
+      }
       case "release":
         return await room.release(args.writer, args.hosted === true ? undefined : args.counter);
       case "claims":
@@ -607,6 +664,29 @@ export class Roomed {
     );
   }
 
+  /** {@link Ranked}: a held record's fold ranks and decides it by its own mutation's frame, which
+   * `roomRecords` files under the mutation's counter, never the field's own count of its records. */
+  async #mutation(a: Device): Promise<void> {
+    const unit = { table: "notes", rowId: "n3", unit: "body" };
+    const writer = `03${"e4".repeat(16)}`;
+    await this.#act({
+      op: "admit",
+      writer,
+      counter: 9,
+      frames: [await this.#frame(a, 13, 9, { writer })],
+    });
+    this.#expect(
+      "a held record's fold asks the rank of its own mutation",
+      `${await this.#act({ op: "hold", writer, counter: 9, unit })}, ${await this.#act({ op: "fold", writer, counter: 9, unit })}`,
+      "ok 1, ok 9",
+    );
+    this.#expect(
+      "a held record's fold decides its own mutation's frame",
+      (await this.#marks(unit.table, unit.rowId, unit.unit))?.decides(SCOPE, a.author, 13),
+      true,
+    );
+  }
+
   /** {@link Ranked}: every cell has a source: a record no frame made, and the deployment's own
    * mutation, take synthesized ones of the reserved author, each one depth above what it replaced,
    * moving no mark. */
@@ -969,6 +1049,7 @@ export class Roomed {
     this.#cost("moved");
 
     await this.#holds(a, r);
+    await this.#mutation(a);
     await this.#synthesized(a);
     await this.#act({
       op: "claim",

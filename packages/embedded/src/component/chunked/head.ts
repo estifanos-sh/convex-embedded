@@ -261,7 +261,7 @@ export class Head {
   }
 
   async verdict(
-    counter: number,
+    { counter, record }: { counter: number; record: number },
     ops: readonly Edited[],
     written: (argument: Value) => Value,
   ): Promise<Verdict> {
@@ -269,9 +269,9 @@ export class Head {
     if (code !== undefined) return { kind: "refused", code };
     const expected = await this.render();
     const wrote = written(expected);
-    if (equalValues(wrote, expected)) return { kind: "applied", logged: { counter, ops } };
+    if (equalValues(wrote, expected)) return { kind: "applied", logged: { counter, record, ops } };
     const correction = await this.correct(wrote);
-    return { kind: "replaced", logged: { counter, ops, correction } };
+    return { kind: "replaced", logged: { counter, record, ops, correction } };
   }
 
   get reads(): Snapshot {
