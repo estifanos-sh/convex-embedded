@@ -337,7 +337,7 @@ export function Devices(props: { name: string }): ReactElement {
   const lock = decodeLock(keys);
   const listed = useQuery(devices, {});
   const drop = useMutation(remove);
-  const [dialog, setDialog] = useState<"add" | "recovery" | null>(null);
+  const [sheet, setSheet] = useState<Sheet>({ kind: "closed" });
   const [failure, setFailure] = useState<Failure | null>(null);
   if (lock.kind === "unloaded" || keys === undefined) return <Loading />;
   if (lock.kind === "locked") return <NotAdded />;
@@ -383,7 +383,7 @@ export function Devices(props: { name: string }): ReactElement {
             key="add"
             size="sm"
             render={<button type="button" />}
-            onClick={() => setDialog("add")}
+            onClick={() => setSheet({ kind: "add", step: { kind: "scan" } })}
           >
             <ItemContent>
               <ItemTitle>Add a device</ItemTitle>
@@ -397,7 +397,7 @@ export function Devices(props: { name: string }): ReactElement {
                   key="recovery"
                   size="sm"
                   render={<button type="button" />}
-                  onClick={() => setDialog("recovery")}
+                  onClick={() => setSheet({ kind: "recovery", confirming: false })}
                 >
                   <ItemContent>
                     <ItemTitle>Recovery code</ItemTitle>
@@ -410,18 +410,9 @@ export function Devices(props: { name: string }): ReactElement {
               ]),
         ]}
       />
-      <AddDevice
-        open={dialog === "add"}
-        name={props.name}
-        link={keys.link}
-        onClose={() => setDialog(null)}
-      />
+      <AddDevice sheet={sheet} name={props.name} link={keys.link} onSheet={setSheet} />
       {lock.recovery === null ? null : (
-        <Recovery
-          code={lock.recovery}
-          open={dialog === "recovery"}
-          onClose={() => setDialog(null)}
-        />
+        <Recovery code={lock.recovery} sheet={sheet} onSheet={setSheet} />
       )}
     </section>
   );
@@ -432,6 +423,12 @@ type Addition =
   | { readonly kind: "show" }
   | { readonly kind: "confirm"; readonly request: string };
 
+/** The one sheet Settings' Devices shows, holding the step it is on; closing it forgets the step. */
+type Sheet =
+  | { readonly kind: "closed" }
+  | { readonly kind: "add"; readonly step: Addition }
+  | { readonly kind: "recovery"; readonly confirming: boolean };
+
 /**
  * Adding a device: scan the code the new one shows, compare its mark, then add it. The mark is
  * read from the key the request carries, so the two screens draw the same one
@@ -439,18 +436,16 @@ type Addition =
  * link code instead.
  */
 function AddDevice(props: {
-  open: boolean;
+  sheet: Sheet;
   name: string;
   link: string | null;
-  onClose: () => void;
+  onSheet: (sheet: Sheet) => void;
 }): ReactElement {
-  const [step, setStep] = useState<Addition>({ kind: "scan" });
-  const close = (): void => {
-    setStep({ kind: "scan" });
-    props.onClose();
-  };
+  const step: Addition = props.sheet.kind === "add" ? props.sheet.step : { kind: "scan" };
+  const setStep = (next: Addition): void => props.onSheet({ kind: "add", step: next });
+  const close = (): void => props.onSheet({ kind: "closed" });
   return (
-    <Dialog open={props.open} onOpenChange={(open) => (open ? undefined : close())}>
+    <Dialog open={props.sheet.kind === "add"} onOpenChange={(open) => (open ? undefined : close())}>
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
         {step.kind === "confirm" ? (
           <Approve request={step.request} onDone={close} onCancel={close} />
@@ -582,14 +577,17 @@ function Approve(props: {
 }
 
 /** The recovery code, shown until it is typed back (keys.yaml, Recovery). */
-function Recovery(props: { code: string; open: boolean; onClose: () => void }): ReactElement {
-  const [confirming, setConfirming] = useState(false);
-  const close = (): void => {
-    setConfirming(false);
-    props.onClose();
-  };
+function Recovery(props: {
+  code: string;
+  sheet: Sheet;
+  onSheet: (sheet: Sheet) => void;
+}): ReactElement {
+  const close = (): void => props.onSheet({ kind: "closed" });
   return (
-    <Dialog open={props.open} onOpenChange={(open) => (open ? undefined : close())}>
+    <Dialog
+      open={props.sheet.kind === "recovery"}
+      onOpenChange={(open) => (open ? undefined : close())}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Recovery code</DialogTitle>
@@ -601,10 +599,13 @@ function Recovery(props: { code: string; open: boolean; onClose: () => void }): 
         <p className="rounded-lg bg-muted p-4 text-center font-mono text-base tracking-wide break-all select-all">
           {props.code}
         </p>
-        {confirming ? (
+        {props.sheet.kind === "recovery" && props.sheet.confirming ? (
           <CodeEntry start="type" hint="Type the code you wrote down." onDone={close} />
         ) : (
-          <Button className="w-full" onClick={() => setConfirming(true)}>
+          <Button
+            className="w-full"
+            onClick={() => props.onSheet({ kind: "recovery", confirming: true })}
+          >
             I wrote it down
           </Button>
         )}
