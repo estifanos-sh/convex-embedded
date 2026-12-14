@@ -853,7 +853,8 @@ export class Cross {
     const { ctx } = this;
     const pending = this.#pending.splice(0);
     const heads = last ? this.#heads : undefined;
-    if (pending.length === 0 && heads === undefined) return undefined;
+    const filing = last && this.#admitted.kind !== "unread";
+    if (pending.length === 0 && heads === undefined && !filing) return undefined;
     const logging = this.#spent.now();
     const handed = new Map<string, Handed>();
     for (const { ran } of pending)
