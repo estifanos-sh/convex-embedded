@@ -83,10 +83,22 @@ struct Slot {
   /// docs/spec/storage/durability.md, Marker
   func mark(_ name: String, _ count: UInt32) throws {
     guard let marker = marker(name) else { return }
+    let bytes = withUnsafeBytes(of: count.littleEndian) { Array($0) }
+    let file = open(marker.path, O_WRONLY)
+    if file < 0, errno == ENOENT { return try create(marker, bytes) }
+    guard file >= 0 else { throw Unmarked(errno: errno) }
+    let wrote = pwrite(file, bytes, bytes.count, 0)
+    let synced = fcntl(file, F_FULLFSYNC)
+    let failed = errno
+    close(file)
+    guard wrote == bytes.count, synced != -1 else { throw Unmarked(errno: failed) }
+  }
+
+  /// docs/spec/storage/durability.md, Marker
+  private func create(_ marker: URL, _ bytes: [UInt8]) throws {
     var apart = URL(fileURLWithPath: marker.path + ".apart")
     let file = open(apart.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
     guard file >= 0 else { throw Unmarked(errno: errno) }
-    let bytes = withUnsafeBytes(of: count.littleEndian) { Array($0) }
     let wrote = write(file, bytes, bytes.count)
     let synced = fcntl(file, F_FULLFSYNC)
     let failed = errno

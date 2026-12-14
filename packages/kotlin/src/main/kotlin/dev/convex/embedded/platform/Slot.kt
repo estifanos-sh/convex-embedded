@@ -40,9 +40,26 @@ internal class Slot(private val store: String, private val markers: File? = null
   /** docs/spec/storage/durability.md, Marker */
   fun mark(name: String, count: Long) {
     val file = marker(name) ?: return
+    val bytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(count.toInt()).array()
+    val marker = try {
+      Os.open(file.path, OsConstants.O_WRONLY, 0)
+    } catch (error: ErrnoException) {
+      if (error.errno != OsConstants.ENOENT) throw error
+      return create(file, bytes)
+    }
+    try {
+      if (Os.pwrite(marker, bytes, 0, bytes.size, 0) != bytes.size) throw IOException("the slot's marker was cut short")
+      Os.fsync(marker)
+    } finally {
+      Os.close(marker)
+    }
+  }
+
+  /** docs/spec/storage/durability.md, Marker */
+  private fun create(file: File, bytes: ByteArray) {
     val apart = File("${file.path}.apart")
     FileOutputStream(apart).use { out ->
-      out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(count.toInt()).array())
+      out.write(bytes)
       out.fd.sync()
     }
     Os.rename(apart.path, file.path)
