@@ -287,27 +287,11 @@ class Body(
         private fun lay(nextText: String) {
             val was = field.text.toString()
             if (was == nextText) return
+            val change = Change(was, nextText)
             field.edit {
-                var prefix = 0
-                while (prefix < was.length && prefix < nextText.length && was[prefix] == nextText[prefix]) prefix++
-                var suffix = 0
-                while (
-                    suffix + prefix < was.length &&
-                    suffix + prefix < nextText.length &&
-                    was[was.length - 1 - suffix] == nextText[nextText.length - 1 - suffix]
-                ) {
-                    suffix++
-                }
-                val map = { at: Int ->
-                    when {
-                        at <= prefix -> at
-                        at >= was.length - suffix -> at + nextText.length - was.length
-                        else -> nextText.length - suffix
-                    }
-                }
                 val kept = selection
-                replace(prefix, was.length - suffix, nextText.substring(prefix, nextText.length - suffix))
-                selection = TextRange(map(kept.start), map(kept.end))
+                replace(change.prefix, change.end, change.inserted)
+                selection = TextRange(change.map(kept.start), change.map(kept.end))
             }
         }
     }

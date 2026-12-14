@@ -182,14 +182,7 @@ final class Lead: NSObject, UITextViewDelegate {
       }
     }
     input.hint.isHidden = !title.draft.isEmpty
-    guard !now.isEqual(to: rendered) else { return }
-    if editing {
-      let selection = TextCell.mapped(input.selectedRange, from: now.string, to: rendered.string)
-      input.attributedText = rendered
-      input.selectedRange = selection
-    } else {
-      input.attributedText = rendered
-    }
+    guard TextCell.lay(rendered, into: input) else { return }
     shown = EditorController.owned(rendered.string)
     typing()
     input.invalidateIntrinsicContentSize()

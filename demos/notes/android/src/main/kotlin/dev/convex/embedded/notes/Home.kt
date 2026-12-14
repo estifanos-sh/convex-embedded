@@ -65,9 +65,39 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private enum class HomeMenu { None, Add, More }
+
+/** What Home shows of where sync stands. */
+/**
+ * The card Home shows of where sync stands, one variant a state it shows: none, a line, a stop
+ * that opens its dialog, or an outdated client, which also holds the spaces' first page.
+ */
+private sealed interface SyncCard {
+    data object Hidden : SyncCard
+
+    sealed interface Shown : SyncCard {
+        val line: String
+    }
+
+    data class Said(override val line: String) : Shown
+
+    data class Outdated(override val line: String) : Shown
+
+    data class Stopped(override val line: String, val sync: SyncState.Stopped) : Shown
+}
+
+private fun syncCard(sync: SyncState): SyncCard {
+    val line = standing(sync) ?: return SyncCard.Hidden
+    return when (sync) {
+        is SyncState.Stopped -> SyncCard.Stopped(line, sync)
+        is SyncState.Outdated -> SyncCard.Outdated(line)
+        else -> SyncCard.Said(line)
+    }
+}
 
 @Composable
 fun HomeScreen(workspace: Workspace) {
@@ -75,14 +105,16 @@ fun HomeScreen(workspace: Workspace) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(HomeMenu.None) }
 
-    val sync by workspace.sync.collectAsStateWithLifecycle()
+    // Where sync stands, without the unsent count, which moves with every keystroke.
+    val card by remember(workspace) {
+        workspace.sync.map(::syncCard).distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = syncCard(workspace.sync.value))
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
     val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
     val pinsState by workspace.pins.state.collectAsStateWithLifecycle()
     val recentState by workspace.recent.state.collectAsStateWithLifecycle()
     val refusal by workspace.refusal.collectAsStateWithLifecycle()
 
-    val standingLine = remember(sync) { standing(sync) }
     val locked = keysState.valueOrNull?.locked == true
     val canCompose = remember(spacesState, locked) {
         spacesState.items.any { it.member.role.canEdit && !(it.space.isPrivate && locked) }
@@ -162,7 +194,7 @@ fun HomeScreen(workspace: Workspace) {
                                 Column {
                                     Text(workspace.name, style = MaterialTheme.typography.labelLarge)
                                     Text(
-                                        standingLine ?: "Up to date",
+                                        (card as? SyncCard.Shown)?.line ?: "Up to date",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -209,9 +241,10 @@ fun HomeScreen(workspace: Workspace) {
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = padding.calculateTopPadding() + 4.dp, bottom = 112.dp),
         ) {
-            if (standingLine != null) {
+            val shown = card as? SyncCard.Shown
+            if (shown != null) {
                 item(key = "standing") {
-                    val stopped = sync as? SyncState.Stopped
+                    val stopped = (shown as? SyncCard.Stopped)?.sync
                     Surface(
                         onClick = {
                             if (stopped != null) {
@@ -229,12 +262,12 @@ fun HomeScreen(workspace: Workspace) {
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Glyph(
-                                if (sync is SyncState.Stopped) Icon.refused else Icon.offline,
+                                if (stopped != null) Icon.refused else Icon.offline,
                                 size = 18.dp,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                standingLine,
+                                shown.line,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
@@ -253,7 +286,7 @@ fun HomeScreen(workspace: Workspace) {
                     )
                 }
             }
-            homeSpacesSection(workspace, spacesState, sync, locked)
+            homeSpacesSection(workspace, spacesState, card is SyncCard.Outdated, locked)
             val pins = pinsState.items.filter { it.trashedAt == null }
             if (pins.isNotEmpty()) {
                 item(key = "favorites-header") { SectionLabel("Favorites") }
@@ -294,14 +327,14 @@ private fun CardHairline() {
 private fun LazyListScope.homeSpacesSection(
     workspace: Workspace,
     spacesState: PagesState<SpaceEntry>,
-    sync: SyncState,
+    outdated: Boolean,
     locked: Boolean,
 ) {
     when (spacesState) {
         is PagesState.FailedFirst -> item(key = "spaces-failed") {
             Empty("Spaces didn’t load", spacesState.failure, action = "Try again" to workspace.spaces::reopen)
         }
-        PagesState.LoadingFirst -> if (sync is SyncState.Outdated) {
+        PagesState.LoadingFirst -> if (outdated) {
             item(key = "spaces-outdated") {
                 Empty(
                     title = "Update required",

@@ -324,14 +324,18 @@ fun BlockItem(
         Styles(currentPalette).runs(currentRow.content)
     }
     // A new OutputTransformation would restart the IME's input session and drop the keys it holds,
-    // so the one transformation reads the current runs.
+    // so the one transformation reads the current runs and the row's text they were read against.
     val currentRuns by rememberUpdatedState(runs)
+    val currentText by rememberUpdatedState(currentRow.content.text)
     val richOutput = remember {
         OutputTransformation {
+            // The field shows keystrokes its row has not answered yet: each run moves with them, as
+            // the caret does when a read is laid (`Change`), so a mark never lags the text by a sync.
+            val change = Change(currentText, asCharSequence().toString())
             val len = length
             for ((from, to, spanStyle) in currentRuns) {
-                val s = from.coerceIn(0, len)
-                val e = to.coerceIn(s, len)
+                val s = change.after(from).coerceIn(0, len)
+                val e = change.map(to).coerceIn(s, len)
                 if (s < e) addStyle(spanStyle, s, e)
             }
         }

@@ -66,25 +66,8 @@ struct HomeScreen: View {
     List {
       notices
       Section { spaces }
-      if !workspace.pins.results.isEmpty {
-        Section {
-          ForEach(workspace.pins.results) { page in
-            PageLine(workspace: workspace, page: page)
-          }
-        } header: {
-          Header("Favorites")
-        }
-      }
-      let recent = workspace.recent.results
-      if !recent.isEmpty {
-        Section {
-          ForEach(recent) { visit in
-            PageLine(workspace: workspace, page: visit.page)
-          }
-        } header: {
-          Header("Recent")
-        }
-      }
+      Favorites(workspace: workspace)
+      Recent(workspace: workspace)
     }
     .grouped()
   }
@@ -233,6 +216,43 @@ extension PageRow {
 
 /// A favorite or recent page: its name, and when it was last edited; where, once there is more than
 /// one space it could be in.
+/// The favorites, a section of their own: a title keystroke answers them anew, which re-runs this
+/// section and not the rest of Home.
+private struct Favorites: View {
+  let workspace: Workspace
+
+  var body: some View {
+    let pins = workspace.pins.results
+    if !pins.isEmpty {
+      Section {
+        ForEach(pins) { page in
+          PageLine(workspace: workspace, page: page)
+        }
+      } header: {
+        Header("Favorites")
+      }
+    }
+  }
+}
+
+/// The pages this device opened last, a section of their own, as `Favorites`.
+private struct Recent: View {
+  let workspace: Workspace
+
+  var body: some View {
+    let recent = workspace.recent.results
+    if !recent.isEmpty {
+      Section {
+        ForEach(recent) { visit in
+          PageLine(workspace: workspace, page: visit.page)
+        }
+      } header: {
+        Header("Recent")
+      }
+    }
+  }
+}
+
 private struct PageLine: View {
   let workspace: Workspace
   let page: PageRow

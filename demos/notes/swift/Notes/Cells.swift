@@ -257,14 +257,7 @@ final class TextCell: UICollectionViewCell {
     // While keys are still to land the input holds them, so its row's text is not set over them.
     if !typing {
       let rendered = Typeset.attributed(row.content, type, row.props)
-      if !input.attributedText.isEqual(to: rendered) {
-        if input.isFirstResponder {
-          let selection = Self.mapped(input.selectedRange, from: input.text ?? "", to: rendered.string)
-          input.attributedText = rendered
-          input.selectedRange = selection
-        } else {
-          input.attributedText = rendered
-        }
+      if Self.lay(rendered, into: input) {
         measured = nil
         input.base = EditorController.owned(rendered.string)
       }
@@ -308,6 +301,50 @@ final class TextCell: UICollectionViewCell {
     case "callout": "Callout"
     default: "Type ‘/’ for commands"
     }
+  }
+
+  /// Lays `rendered` into `input` in place, and says whether anything differed. Only the window of
+  /// characters that differs is replaced, the selection moved through it, and where the characters
+  /// already agree only the attributes that differ are set: a settled keystroke, whose row answers
+  /// the text the input holds, leaves the characters under the caret, the selection, autocorrect
+  /// and the undo stack as they were, whatever the attributes the row renders.
+  @discardableResult
+  static func lay(_ rendered: NSAttributedString, into input: UITextView) -> Bool {
+    let storage = input.textStorage
+    let was = storage.string
+    let now = rendered.string
+    var moved = false
+    storage.beginEditing()
+    if was != now {
+      let old = was as NSString
+      let new = now as NSString
+      var prefix = 0
+      while prefix < old.length, prefix < new.length, old.character(at: prefix) == new.character(at: prefix) {
+        prefix += 1
+      }
+      var suffix = 0
+      while suffix < old.length - prefix, suffix < new.length - prefix,
+        old.character(at: old.length - 1 - suffix) == new.character(at: new.length - 1 - suffix)
+      {
+        suffix += 1
+      }
+      storage.replaceCharacters(
+        in: NSRange(location: prefix, length: old.length - prefix - suffix),
+        with: rendered.attributedSubstring(from: NSRange(location: prefix, length: new.length - prefix - suffix)))
+      moved = true
+    }
+    rendered.enumerateAttributes(in: NSRange(location: 0, length: rendered.length)) { attributes, range, _ in
+      var held = NSRange()
+      let current = storage.attributes(at: range.location, longestEffectiveRange: &held, in: range)
+      guard held != range || !(current as NSDictionary).isEqual(to: attributes) else { return }
+      storage.setAttributes(attributes, range: range)
+      moved = true
+    }
+    storage.endEditing()
+    if was != now, input.isFirstResponder {
+      input.selectedRange = mapped(input.selectedRange, from: was, to: now)
+    }
+    return moved
   }
 
   /// `range` in `old` moved through the change to `new`: before the change it stays, after it it

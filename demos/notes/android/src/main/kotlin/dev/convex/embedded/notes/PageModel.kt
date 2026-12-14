@@ -161,27 +161,11 @@ class PageModel(
         titleInitialized = true
         val was = titleField.text.toString()
         if (was != next) {
+            val change = Change(was, next)
             titleField.edit {
-                var prefix = 0
-                while (prefix < was.length && prefix < next.length && was[prefix] == next[prefix]) prefix++
-                var suffix = 0
-                while (
-                    suffix + prefix < was.length &&
-                    suffix + prefix < next.length &&
-                    was[was.length - 1 - suffix] == next[next.length - 1 - suffix]
-                ) {
-                    suffix++
-                }
-                val map = { at: Int ->
-                    when {
-                        at <= prefix -> at
-                        at >= was.length - suffix -> at + next.length - was.length
-                        else -> next.length - suffix
-                    }
-                }
                 val kept = selection
-                replace(prefix, was.length - suffix, next.substring(prefix, next.length - suffix))
-                selection = TextRange(map(kept.start), map(kept.end))
+                replace(change.prefix, change.end, change.inserted)
+                selection = TextRange(change.map(kept.start), change.map(kept.end))
             }
         }
         if (first) titleField.undoState.clearHistory()

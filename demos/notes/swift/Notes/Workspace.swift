@@ -78,12 +78,19 @@ final class Workspace {
     keys = Live(client, "_embedded/keys:state")
     devices = Live(client, "_embedded/keys:devices")
     spaces.changed = { [weak self] in self?.listed() }
+    pins.changed = { [weak self] in
+      guard let self else { return }
+      let pinned = Set(self.pins.results.map(\.id))
+      if pinned != self.pinned { self.pinned = pinned }
+    }
   }
 
   /// The spaces in the order the list answered them.
   var ordered: [SpaceModel] { spaces.results.compactMap { models[$0.id] } }
 
-  var pinned: Set<PageID> { Set(pins.results.map(\.id)) }
+  /// The favorites' ids, assigned only when they change: a title keystroke answers the favorites
+  /// anew with the page's new title, which every tree row reading this would otherwise re-run on.
+  private(set) var pinned: Set<PageID> = []
 
 
   /// The device's lock as the screens read it, nil while the keys load.

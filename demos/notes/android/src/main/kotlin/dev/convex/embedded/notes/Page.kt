@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -255,6 +257,37 @@ private fun Centered(content: @Composable () -> Unit) {
         contentAlignment = Alignment.TopStart,
     ) {
         Box(Modifier.widthIn(max = Theme.layoutColumn)) { content() }
+    }
+}
+
+/**
+ * Scrolls the item at `index` into view by the distance it lies outside the viewport, and not at
+ * all while it is wholly in it: a block Enter made below the last line lands at the bottom, never
+ * at the top. A scroll remeasures the list at once, so each step reads where the rows now lie; a
+ * step below the last row laid out scrolls that row's overflow, or one pixel, until the item is
+ * laid out, and stops when the list consumes nothing.
+ */
+private suspend fun reveal(list: LazyListState, index: Int) {
+    while (true) {
+        val info = list.layoutInfo
+        val top = info.viewportStartOffset + info.beforeContentPadding
+        val bottom = info.viewportEndOffset - info.afterContentPadding
+        val shown = info.visibleItemsInfo
+        val item = shown.firstOrNull { it.index == index }
+        if (item != null) {
+            val below = item.offset + item.size - bottom
+            val above = top - item.offset
+            when {
+                above > 0 -> list.scrollBy(-above.toFloat())
+                below > 0 -> list.scrollBy(minOf(below, item.offset - top).toFloat())
+            }
+            return
+        }
+        val first = shown.firstOrNull() ?: return
+        val last = shown.last()
+        if (index < first.index) return list.scrollToItem(index)
+        val step = maxOf(last.offset + last.size - bottom, 1)
+        if (list.scrollBy(step.toFloat()) == 0f) return
     }
 }
 
@@ -501,9 +534,7 @@ private fun Editor(
         val target = focusTarget
         if (target is FocusTarget.BlockAt) {
             val at = entries.indexOfFirst { it.id == target.id }
-            if (at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == target.id.raw }) {
-                list.scrollToItem(at + headCount)
-            }
+            if (at >= 0) reveal(list, at + headCount)
         } else if (target is FocusTarget.TitleAt) {
             if (list.firstVisibleItemIndex > 0) list.scrollToItem(0)
         }

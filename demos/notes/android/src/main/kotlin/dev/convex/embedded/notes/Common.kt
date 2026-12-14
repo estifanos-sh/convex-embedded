@@ -167,13 +167,13 @@ fun Glyph(
 
 fun counted(count: Int, noun: String): String = "$count $noun${if (count == 1) "" else "s"}"
 
+/**
+ * Where sync stands, in the state alone: never a count, which rises and falls with every
+ * keystroke and would rewrap the line (Devices says how many edits wait).
+ */
 fun standing(sync: SyncState): String? {
-    val saved = if (sync.unsent > 0) "${counted(sync.unsent, "edit")} waiting to send." else "Saved on this phone."
-    val nearby = if (sync.peers > 0) {
-        " ${if (sync.peers == 1) "1 device" else "${sync.peers} devices"} linked directly."
-    } else {
-        ""
-    }
+    val saved = "Edits stay on this phone until they send."
+    val nearby = if (sync.peers > 0) " Linked directly to your devices." else ""
     return when (sync) {
         is SyncState.Outdated -> "Update required to sync. $saved"
         is SyncState.Stopped -> "Syncing paused. $saved"

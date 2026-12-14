@@ -88,11 +88,18 @@ struct SyncButton: View {
 struct SyncBadge: View {
   let connection: Connection
   let linked: Int
+  /// One width for every glyph, so a change of glyph never moves the bar.
+  @ScaledMetric(relativeTo: .subheadline) private var glyph: CGFloat = 20
 
   var body: some View {
     HStack(spacing: Theme.spaceXs) {
-      Image(systemName: icon.symbol)
-      Text(text)
+      Image(systemName: icon.symbol).frame(width: glyph)
+      // The slot is as wide as the widest phrase, so a change of state never moves the bar: the
+      // phase alone, never a count, which rises and falls with every keystroke (Settings says it).
+      ZStack(alignment: .leading) {
+        ForEach(Self.phrases, id: \.self) { Text($0).hidden().accessibilityHidden(true) }
+        Text(Self.phrase(connection.status, linked: linked > 0))
+      }
     }
     .font(.subheadline.weight(.medium))
     .padding(.horizontal, Theme.spaceSm)
@@ -101,18 +108,14 @@ struct SyncBadge: View {
     .fixedSize()
   }
 
-  private var text: String {
-    let unsent = connection.unsent
-    let phase =
-      switch connection.status {
-      case .unsettled: unsent == 1 ? "Sending 1 edit" : "Sending \(unsent) edits"
-      case .offline where unsent > 0: "Offline · \(unsent) waiting"
-      default: connection.status.short
-      }
-    guard linked > 0, connection.status != .paused else { return phase }
-    let devices = linked == 1 ? "1 device" : "\(linked) devices"
-    return connection.status == .synced ? "Linked to \(devices)" : "\(phase) · linked to \(devices)"
+  private static func phrase(_ phase: Phase, linked: Bool) -> String {
+    guard linked, phase != .paused else { return phase.short }
+    return phase == .synced ? "Linked directly" : "\(phase.short) · linked"
   }
+
+  private static let phrases = Array(
+    Set(Phase.allCases.flatMap { phase in [false, true].map { phrase(phase, linked: $0) } })
+  ).sorted()
 
   private var icon: Icon {
     if linked > 0 { return .nearby }

@@ -17,7 +17,16 @@ import { usePaused } from "./lib/paused";
 import { useProtocol } from "./lib/protocol";
 
 /** Where the device stands with the deployment. */
-type Link = "synced" | "unsettled" | "signing" | "offline" | "dialed" | "outdated" | "stopped";
+const links = [
+  "synced",
+  "unsettled",
+  "signing",
+  "offline",
+  "dialed",
+  "outdated",
+  "stopped",
+] as const;
+type Link = (typeof links)[number];
 
 /** Where sync stands: the link, the writes still to send, and the devices linked directly. */
 export type Sync = {
@@ -70,8 +79,8 @@ export function Badge(props: { compact?: boolean }): ReactElement {
   const said = phrase(sync);
   const quiet = sync.link === "synced" && sync.links === 0;
   const Glyph = glyph(sync);
-  // A narrow header keeps room for the page's name, and a word that came and went with each
-  // keystroke would move it: there the glyph alone says it, its words in its label.
+  // A narrow header keeps room for the page's name: there the glyph alone says it, its words in
+  // its label.
   const short = props.compact === true;
   return (
     <Button
@@ -82,7 +91,18 @@ export function Badge(props: { compact?: boolean }): ReactElement {
       onClick={() => router.go({ kind: "settings" })}
     >
       <Glyph data-icon={short ? undefined : "inline-start"} />
-      {short ? null : said}
+      {short ? null : (
+        // The slot is as wide as the widest phrase, so a change of state, as with every keystroke,
+        // never moves what is beside it.
+        <span className="grid text-left">
+          {phrases.map((each) => (
+            <span key={each} aria-hidden="true" className="invisible col-start-1 row-start-1">
+              {each}
+            </span>
+          ))}
+          <span className="col-start-1 row-start-1">{said}</span>
+        </span>
+      )}
     </Button>
   );
 }
@@ -104,17 +124,15 @@ function glyph(sync: Sync): LucideIcon {
   }
 }
 
-/** Sync in a word or two, as the badge and the Settings row say it, as the mobile apps do. */
-export function phrase(sync: Sync): string {
-  const phase =
-    sync.link === "unsettled"
-      ? `Sending ${edits(sync.unsent)}`
-      : sync.link === "offline" && sync.unsent > 0
-        ? `Offline · ${sync.unsent} waiting`
-        : short[sync.link];
+/**
+ * Sync in a word or two, as the badge and the Settings row say it, as the mobile apps do: the
+ * state alone, never a count, which rises and falls with every keystroke ({@link sentences} says
+ * it).
+ */
+export function phrase(sync: Pick<Sync, "link" | "links">): string {
+  const phase = short[sync.link];
   if (sync.links === 0) return phase;
-  const devices = sync.links === 1 ? "1 device" : `${sync.links} devices`;
-  return sync.link === "synced" ? `Linked to ${devices}` : `${phase} · linked to ${devices}`;
+  return sync.link === "synced" ? "Linked directly" : `${phase} · linked`;
 }
 
 const short = {
@@ -153,6 +171,7 @@ export function sentences(sync: Sync): string | null {
   return joined === "" ? null : joined;
 }
 
-function edits(count: number): string {
-  return count === 1 ? "1 edit" : `${count} edits`;
-}
+/** Every phrase the badge can say, which its slot is sized to. */
+const phrases = [
+  ...new Set(links.flatMap((link) => [0, 1].map((linked) => phrase({ link, links: linked })))),
+];
