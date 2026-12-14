@@ -2,6 +2,8 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
+import { e } from "@estifanos-sh/convex-embedded/values";
+
 import { replicated, revisions } from "./_embedded/vaults";
 import { attachment, memo, pay } from "./schema";
 
@@ -274,6 +276,27 @@ export const topUp = replicated.mutation({
     const pay = await ctx.open([row.pay, given], ([held, added]) => ({
       ...held,
       salary: held.salary + added.salary,
+    }));
+    await ctx.db.patch("secrets", secret, { pay });
+    return null;
+  },
+});
+
+/**
+ * A bonus, sealed as an argument whose validator sits at no table field, as a Convex argument's
+ * need not (docs/spec/fields/sealed.yaml, Call, Bound).
+ */
+const bonus = e.sealed(v.number(), "vault");
+
+/** Adds `bonus` to `secret`'s sealed salary on the device: one call. */
+export const reward = replicated.mutation({
+  args: { secret: v.id("secrets"), vault: v.id("vaults"), bonus },
+  handler: async (ctx, { secret, bonus: given }) => {
+    const row = await ctx.db.get("secrets", secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: secret });
+    const pay = await ctx.open([row.pay, given], ([held, added]) => ({
+      ...held,
+      salary: held.salary + added,
     }));
     await ctx.db.patch("secrets", secret, { pay });
     return null;

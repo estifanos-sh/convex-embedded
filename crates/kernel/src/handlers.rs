@@ -77,8 +77,8 @@ use crate::files::Urls;
 
 use self::ids::Ids;
 pub(crate) use self::query::{key_of, stood};
-pub(crate) use self::registry::SealedArg;
 use self::registry::{Declared, Function, Placement, Registry, canonical};
+pub(crate) use self::registry::{SealedArg, Veil};
 use self::session::{Env, Fault, Requested, Session, authored, fault, thrown_name};
 use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
@@ -1426,14 +1426,10 @@ impl Handlers {
         let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
         let mut argued: Argued = FxHashMap::default();
         for (n, argument, plain) in kept.arguments() {
-            let (table, field) = (&argument.placed.0, &argument.placed.1);
             let named = match &argument.audience {
-                Some(row) => match cx.sealer.audience_table(table, field) {
-                    Some(audience) => crate::sealer::named(cx.store, &audience, row)
-                        .map_err(staged)?
-                        .map(|row| (audience, row)),
-                    None => None,
-                },
+                Some(row) => crate::sealer::named(cx.store, &argument.table, row)
+                    .map_err(staged)?
+                    .map(|row| (argument.table.clone(), row)),
                 None => written
                     .iter()
                     .find(|each| each.4 == n)
@@ -1452,7 +1448,7 @@ impl Handlers {
             };
             let value = cx
                 .sealer
-                .seal_argument(cx.store, cx.sealing, (table, field), &audience.1, plain)?
+                .seal_argument(cx.store, cx.sealing, argument, &audience.1, plain)?
                 .map_or_else(|| plain.clone(), Value::Bytes);
             if let Some(Value::Object(object)) = args.as_mut() {
                 object.insert(argument.name.as_str(), value.clone());
@@ -1537,7 +1533,11 @@ impl Handlers {
         let argued = Self::argued(cx, &kept, &written, &mut args)?;
         for (table, id, field, after, n, audience) in written {
             if let Some((value, at)) = argued.get(&n) {
-                if audience.as_ref() == Some(at) {
+                // docs/spec/fields/sealed.yaml, Bound
+                let bound = kept
+                    .argument(n)
+                    .is_none_or(|argument| argument.placed == (table.clone(), field.clone()));
+                if audience.as_ref() == Some(at) && (bound || !matches!(value, Value::Bytes(_))) {
                     patch(cx, (table, id, true), field, value.clone())?;
                     continue;
                 }

@@ -25,7 +25,8 @@ Envelope:
 Bound:
   rule: >-
     An envelope's additional data is one digest of its keyring's root, the table and the field its
-    validator sits at, then, for a log row, its row id, its writer, its counter and a digest of its
+    validator sits at, or, for a sealed argument whose validator sits at no table field (Call), its
+    function's path and its argument's name, which no table and field spell, then, for a log row, its row id, its writer, its counter and a digest of its
     frontier's canonical spelling, each writer but its own in writer order with its counter, which
     its author spells from the frontier it authored the row at and every reader from the row's named
     spelling (fields/merge.yaml, Named), the deployment free to spell its header again, each under
@@ -273,7 +274,12 @@ Call:
     `EMBEDDED_INVALID_ARGUMENT`, never quoting it) and sealed at the run's commit, not before its
     handler runs, so one call creates an audience row and the sealed values it holds, offline as
     online. The handler sees each as the opaque `Sealed<T>` every handler sees (Blind), held in
-    the run's memory alone, and computes over it with `ctx.open` (Opened). At the commit each is
+    the run's memory alone, and computes over it with `ctx.open` (Opened). A sealed argument's
+    validator need not sit at a table field, as a Convex argument's need not: one that sits at none
+    is checked against itself, its audience table is the table its audience argument is an id of
+    (one whose audience argument is no id is refused `EMBEDDED_DEFINITION`), and it is bound to its
+    function's path and its own name (Bound), so one written to a field is sealed again to that
+    field at the commit. At the commit each is
     sealed to the audience its declared audience argument names, or, where it declares none, to
     the audience of the row its run wrote it to (a run that wrote it to no such row is refused
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing), a row its own run inserted rooted then by the id

@@ -676,33 +676,49 @@ impl Sealer {
         for crate::handlers::SealedArg {
             name: argument,
             audience,
-            placed,
+            veil,
         } in sealed
         {
             let Some(plain) = object.get(argument) else {
                 continue;
             };
-            let Some((table, field)) = placed else {
-                return Err(refused(
-                    "EMBEDDED_DEFINITION",
-                    &format!(
-                        "sealed argument {argument}'s e.sealed validator is no table field's: declare it once in the schema and reuse it"
-                    ),
-                )
-                .into());
-            };
-            let declared = self
-                .fields
-                .get(table)
-                .and_then(|fields| fields.iter().find(|held| held.name == *field))
-                .ok_or_else(|| {
-                    refused(
-                        "EMBEDDED_DEFINITION",
-                        &format!("{table}.{field} is no sealed field of the schema"),
+            let (validator, table, placed, file) = match veil {
+                crate::handlers::Veil::Field(table, field) => {
+                    let declared = self
+                        .fields
+                        .get(table)
+                        .and_then(|fields| fields.iter().find(|held| held.name == *field))
+                        .ok_or_else(|| {
+                            refused(
+                                "EMBEDDED_DEFINITION",
+                                &format!("{table}.{field} is no sealed field of the schema"),
+                            )
+                        })?;
+                    (
+                        &declared.validator,
+                        declared.table.clone(),
+                        (table.clone(), field.clone()),
+                        declared.file,
                     )
-                })?;
-            if declared
-                .validator
+                }
+                crate::handlers::Veil::Argument {
+                    table,
+                    validator,
+                    place,
+                } => {
+                    let Some(table) = table else {
+                        return Err(refused(
+                            "EMBEDDED_DEFINITION",
+                            &format!(
+                                "sealed argument {argument} names audience {audience}, which is no argument of an id"
+                            ),
+                        )
+                        .into());
+                    };
+                    (validator, table.clone(), place.clone(), false)
+                }
+            };
+            if validator
                 .refusal(plain, argument, &|table| store.id().hosted().number(table))
                 .map_err(Failure::from)?
                 .is_some()
@@ -717,13 +733,14 @@ impl Sealer {
                 .get(audience)
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            if !declared.file {
+            if !file {
                 let n = u32::try_from(marked.len()).unwrap_or(u32::MAX);
                 marked.push((
                     kept::Argument {
                         name: argument.clone(),
                         audience: named_row,
-                        placed: (table.clone(), field.clone()),
+                        table,
+                        placed,
                     },
                     plain.clone(),
                 ));
@@ -731,14 +748,13 @@ impl Sealer {
                 continue;
             }
             let row = match named_row {
-                Some(row) => named(store, &declared.table, &row).map_err(Failure::from)?,
+                Some(row) => named(store, &table, &row).map_err(Failure::from)?,
                 None => None,
             };
             let Some(row) = row else {
                 return Err(Unsealed {
                     failure: Box::new(unheld(&format!(
-                        "sealed argument {argument} names an audience row of {} the deployment has not filed",
-                        declared.table
+                        "sealed argument {argument} names an audience row of {table} the deployment has not filed"
                     ))),
                     loading: self.online,
                 });
@@ -746,8 +762,8 @@ impl Sealer {
             if let Some(id) = plain.as_str() {
                 attaching.push(Attachment {
                     id: id.to_owned(),
-                    audience: (declared.table.clone(), row),
-                    place: (table.clone(), field.clone()),
+                    audience: (table, row),
+                    place: placed,
                 });
             }
         }
@@ -1287,19 +1303,26 @@ impl Sealer {
                 if marked(envelope).is_some() {
                     return None;
                 }
-                let (table, field) = argument.placed.as_ref()?;
-                let declared = self
-                    .fields
-                    .get(table)?
-                    .iter()
-                    .find(|held| held.name == *field && !held.file)?;
+                let (audience_table, (table, field)) = match &argument.veil {
+                    crate::handlers::Veil::Field(table, field) => {
+                        let declared = self
+                            .fields
+                            .get(table)?
+                            .iter()
+                            .find(|held| held.name == *field && !held.file)?;
+                        (declared.table.clone(), (table.clone(), field.clone()))
+                    }
+                    crate::handlers::Veil::Argument { table, place, .. } => {
+                        (table.clone()?, place.clone())
+                    }
+                };
                 let audience = args.get(&argument.audience).and_then(Value::as_str)?;
                 Some((
                     envelope.clone(),
                     Place {
-                        audience: (declared.table.clone(), audience.to_owned()),
-                        table: table.clone(),
-                        field: field.clone(),
+                        audience: (audience_table, audience.to_owned()),
+                        table,
+                        field,
                     },
                 ))
             })
@@ -1389,15 +1412,13 @@ impl Sealer {
         store: &storage::Step<'_>,
         argument: &kept::Argument,
     ) -> Result<bool, Unsealed> {
-        let (table, field) = (&argument.placed.0, &argument.placed.1);
-        let (Some(row), Some(audience)) = (&argument.audience, self.audience_table(table, field))
-        else {
+        let Some(row) = &argument.audience else {
             return Ok(false);
         };
-        let Some(row) = named(store, &audience, row).map_err(Failure::from)? else {
+        let Some(row) = named(store, &argument.table, row).map_err(Failure::from)? else {
             return Ok(false);
         };
-        self.keyless_row(store, (&audience, &row))
+        self.keyless_row(store, (&argument.table, &row))
     }
 
     /// docs/spec/fields/sealed.yaml, Audience, Unkeyed
@@ -1428,31 +1449,16 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Call
-    pub(crate) fn audience_table(&self, table: &str, field: &str) -> Option<String> {
-        self.fields
-            .get(table)?
-            .iter()
-            .find(|held| held.name == field)
-            .map(|declared| declared.table.clone())
-    }
-
-    /// docs/spec/fields/sealed.yaml, Call
     pub(crate) fn seal_argument(
         &mut self,
         store: &storage::Step<'_>,
         entropy: &mut Entropy,
-        (table, field): (&str, &str),
-        audience: &str,
+        argument: &kept::Argument,
+        row: &str,
         plain: &Value,
     ) -> Result<Option<Vec<u8>>, Unsealed> {
-        let field_audience = self
-            .fields
-            .get(table)
-            .and_then(|fields| fields.iter().find(|held| held.name == field))
-            .map_or_else(String::new, |declared| declared.audience.clone());
-        let mut row = value::Object::with_capacity(1);
-        row.insert(field_audience.as_str(), Value::String(audience.to_owned()));
-        self.seal_written(store, entropy, (table, field), &Value::Object(row), plain)
+        let placed = (argument.placed.0.as_str(), argument.placed.1.as_str());
+        self.seal_in(store, entropy, placed, (&argument.table, Some(row)), plain)
     }
 
     /// docs/spec/sync/keys.yaml, Rooted, Generation; docs/spec/fields/sealed.yaml, Call
@@ -1511,7 +1517,30 @@ impl Sealer {
             .into());
         }
         let audience = declared.table.clone();
-        let row = match row.get(&declared.audience).and_then(Value::as_str) {
+        let row = row
+            .get(&declared.audience)
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        self.seal_in(
+            store,
+            entropy,
+            (table, field),
+            (&audience, row.as_deref()),
+            plain,
+        )
+    }
+
+    /// docs/spec/fields/sealed.yaml, Image, Call, Unkeyed
+    fn seal_in(
+        &mut self,
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+        (table, field): (&str, &str),
+        (audience, row): (&str, Option<&str>),
+        plain: &Value,
+    ) -> Result<Option<Vec<u8>>, Unsealed> {
+        let audience = audience.to_owned();
+        let row = match row {
             Some(row) => match named(store, &audience, row).map_err(Failure::from)? {
                 Some(named) => Some(named),
                 None => self.root_inserted(store, entropy, &audience, row)?,

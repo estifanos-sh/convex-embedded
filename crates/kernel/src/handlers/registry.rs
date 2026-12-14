@@ -63,7 +63,19 @@ pub(crate) struct Declared {
 pub(crate) struct SealedArg {
     pub(crate) name: String,
     pub(crate) audience: String,
-    pub(crate) placed: Option<(String, String)>,
+    pub(crate) veil: Veil,
+}
+
+/// docs/spec/fields/sealed.yaml, Call, Bound
+pub(crate) enum Veil {
+    /// docs/spec/fields/sealed.yaml, Bound
+    Field(String, String),
+    /// docs/spec/fields/sealed.yaml, Call, Bound
+    Argument {
+        table: Option<String>,
+        validator: Validator,
+        place: (String, String),
+    },
 }
 
 pub(crate) struct Registry {
@@ -237,15 +249,24 @@ impl Registry {
                 .iter()
                 .filter_map(|(arg, described)| {
                     let audience = described.get("audience")?.as_str()?.to_owned();
-                    let placed = described
-                        .get("table")
-                        .and_then(Value::as_str)
-                        .zip(described.get("field").and_then(Value::as_str))
-                        .map(|(table, field)| (table.to_owned(), field.to_owned()));
+                    let text = |key: &str| described.get(key).and_then(Value::as_str);
+                    let veil = match (text("table"), text("field")) {
+                        (Some(table), Some(field)) => {
+                            Veil::Field(table.to_owned(), field.to_owned())
+                        }
+                        _ => Veil::Argument {
+                            table: text("audienceTable").map(ToOwned::to_owned),
+                            validator: Validator::compile(
+                                &Value::parse(text("validator")?).ok()?,
+                                &[],
+                            ),
+                            place: (name.to_owned(), arg.to_owned()),
+                        },
+                    };
                     Some(SealedArg {
                         name: arg.to_owned(),
                         audience,
-                        placed,
+                        veil,
                     })
                 })
                 .collect(),

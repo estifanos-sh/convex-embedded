@@ -10,7 +10,7 @@ import type {
 } from "convex/server";
 import { asObjectValidator } from "convex/values";
 
-import { declaredKinds, describedSealed, redactedFields, sealedArguments } from "../../schema/meta";
+import { declaredKinds, describedSealed, redactedFields } from "../../schema/meta";
 import type { Installation } from "../installation";
 import type { MutationDefinition } from "../mutation";
 import type { QueryDefinition } from "../query";
@@ -66,7 +66,7 @@ export class Device implements Registrar {
         get: () => (args.kind === "object" ? declaredKinds(args.fields) : {}),
       },
       __embeddedSealed: {
-        get: () => describedSealed(args.kind === "object" ? sealedArguments(args.fields) : {}),
+        get: () => describedSealed(args.kind === "object" ? args.fields : {}),
       },
     });
   }

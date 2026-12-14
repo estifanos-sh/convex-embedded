@@ -12,7 +12,7 @@ import type {
   VOptional,
 } from "convex/values";
 import type { Both } from "../../../../docs/spec/fields/merge.yaml";
-import type { Audience, Call, Redacted } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Bound, Call, Redacted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Sealer } from "../../../../docs/spec/sync/keys.yaml";
 import type { Exported, Marked } from "../../../../docs/spec/runtime/schema.yaml";
 
@@ -149,13 +149,28 @@ export function sealedArguments(fields: PropertyValidators): Record<string, Veil
   return sealed;
 }
 
-/** {@link Call} */
+/** {@link Call} {@link Bound} */
 export function describedSealed(
-  sealed: Record<string, Veil>,
-): Record<string, { audience: string; table?: string; field?: string }> {
-  const described: Record<string, { audience: string; table?: string; field?: string }> = {};
-  for (const [name, sealing] of Object.entries(sealed))
-    described[name] = { audience: sealing.audience, ...sealing.placed };
+  fields: PropertyValidators,
+): Record<string, Record<string, string>> {
+  const described: Record<string, Record<string, string>> = {};
+  for (const [name, sealing] of Object.entries(sealedArguments(fields))) {
+    const placed = sealing.placed;
+    if (placed !== undefined) {
+      described[name] = { audience: sealing.audience, ...placed };
+      continue;
+    }
+    if (sealing.file)
+      throw new EmbeddedDefinitionError(
+        `sealed file argument ${name} seals its bytes to a table field: declare its e.sealed validator in the schema`,
+      );
+    const audience = fields[sealing.audience];
+    described[name] = {
+      audience: sealing.audience,
+      validator: JSON.stringify(encodeValidator(sealing.validator)),
+      ...(audience?.kind === "id" ? { audienceTable: audience.tableName } : {}),
+    };
+  }
   return described;
 }
 

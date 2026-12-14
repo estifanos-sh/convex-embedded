@@ -48,6 +48,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       remove: "mutation",
       revert: "mutation",
       revised: "query",
+      reward: "mutation",
       rewrite: "mutation",
       share: "mutation",
       sweep: "internal mutation",

@@ -32,6 +32,9 @@ pub(crate) struct Place {
 pub(crate) struct Argument {
     pub(crate) name: String,
     pub(crate) audience: Option<String>,
+    /// docs/spec/fields/sealed.yaml, Audience
+    pub(crate) table: String,
+    /// docs/spec/fields/sealed.yaml, Bound
     pub(crate) placed: (String, String),
 }
 

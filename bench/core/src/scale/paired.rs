@@ -1614,6 +1614,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     let raised = computed(&mut world, judged)?;
     superseded(&mut world, &raised, judged)?;
     argued(&mut world, judged)?;
+    unplaced(&mut world, judged)?;
     rooted(&mut world, judged)?;
     keyless(&mut world, judged)?;
     forged(&mut world, judged)?;
@@ -2796,6 +2797,45 @@ fn argued(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice added a sealed salary of 5 to secret 1: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; her list's salary {was:?} then {now:?}",
             added.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `unplaced`: Alice adds a bonus she passes as a sealed argument whose validator sits at no table
+/// field (`vaults:reward`): her device checks it against its own validator, seals it to the vault
+/// its `vault` argument names, and opens it in `ctx.open` (docs/spec/fields/sealed.yaml, Call,
+/// Bound), so her list shows the sum and the deployment stores one after-image.
+fn unplaced(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let (vault, secret, _) = second(world)?;
+    let was = salary(world, 0, &vault)?;
+    world.socket.heard = Some(Vec::new());
+    let rewarded = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:reward",
+        &object(&[
+            ("secret", secret),
+            ("vault", vault.clone()),
+            ("bonus", Value::Float64(7.0)),
+        ]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let images = after_images(&heard);
+    let now = salary(world, 0, &vault)?;
+    judged.check(
+        "unplaced",
+        rewarded.is_ok()
+            && settled.is_ok()
+            && images == 1
+            && rejected.is_empty()
+            && was.zip(now).is_some_and(|(was, now)| (now - was - 7.0).abs() < 0.5),
+        format!(
+            "alice added an argument-only sealed bonus of 7 to secret 1: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; her list's salary {was:?} then {now:?}",
+            rewarded.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
     Ok(())
