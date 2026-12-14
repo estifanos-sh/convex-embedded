@@ -79,7 +79,15 @@ class PageModel(
         mergeIntoTitle(tail)
     }
 
+    /** A key typed into the title: the block holding the caret takes it while focus follows it there. */
     val titleInput = InputTransformation {
+        val to = body.caretBlock
+        if (to != null) {
+            val change = Change(originalText.toString(), asCharSequence().toString())
+            revertAllChanges()
+            to.put(change.end - change.prefix, change.inserted)
+            return@InputTransformation
+        }
         val typed = asCharSequence()
         val newline = typed.indexOf('\n')
         if (newline >= 0) {

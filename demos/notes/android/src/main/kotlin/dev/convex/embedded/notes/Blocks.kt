@@ -78,6 +78,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -211,6 +212,7 @@ val KINDS = listOf(
     Kind("Code", R.drawable.ic_data_object, "codeBlock"),
     Kind("Divider", R.drawable.ic_horizontal_rule, "divider"),
     Kind("Callout", R.drawable.ic_lightbulb, "callout"),
+    Kind("Image", R.drawable.ic_image, "image"),
 )
 
 private fun BlockRow.number(key: String): Int? =
@@ -306,10 +308,6 @@ fun BlockItem(
 
     LaunchedEffect(focusTarget) {
         val aimed = focusTarget ?: return@LaunchedEffect
-        val length = block.field.text.length
-        block.field.edit {
-            selection = TextRange(minOf(aimed.selection.start, length), minOf(aimed.selection.end, length))
-        }
         requester.requestFocus()
         body.consumeFocus(aimed)
     }
@@ -501,12 +499,20 @@ private fun placeholder(row: BlockRow): String? =
         else -> "List"
     }
 
+/**
+ * A key pressed in `own`'s field, carried out on the block holding the caret ([Body.routed]), never
+ * left to the field: a character, Enter or Backspace is put at the caret's block, which focus may
+ * not have followed yet, and then `own`'s layout says nothing of it.
+ */
 private fun keyed(
     body: Body,
-    block: Body.Block,
+    own: Body.Block,
     event: androidx.compose.ui.input.key.KeyEvent,
-    layout: TextLayoutResult?,
+    fieldLayout: TextLayoutResult?,
 ): Boolean {
+    val block = body.routed(own)
+    val lagging = block !== own
+    val layout = fieldLayout.takeIf { !lagging }
     val selection = block.field.selection
     val command = event.isCtrlPressed || event.isMetaPressed
     if (command) {
@@ -522,12 +528,16 @@ private fun keyed(
         return true
     }
     when (event.key) {
-        Key.Backspace -> if (selection == TextRange(0)) {
-            body.backspace(block)
+        Key.Enter, Key.NumPadEnter -> {
+            block.put(0, "\n")
+            return true
+        }
+        Key.Backspace -> {
+            if (selection == TextRange(0)) body.backspace(block) else block.put(1, "")
             return true
         }
         Key.Tab -> {
-            if (event.isShiftPressed) body.outdentLater(block.id) else body.indent(block.id)
+            if (event.isShiftPressed) body.outdent(block.id) else body.indent(block.id)
             return true
         }
         Key.Escape -> if (body.slash.value != null) {
@@ -570,14 +580,26 @@ private fun keyed(
                 body.requestFocus(FocusTarget.TitleAt(Int.MAX_VALUE))
             }
             return true
+        } else if (lagging) {
+            block.place(TextRange(maxOf(0, selection.min - 1)))
+            return true
         }
         Key.DirectionRight -> if (selection == TextRange(block.field.text.length)) {
             body.following(block.id)?.let {
                 body.requestFocus(FocusTarget.BlockAt(it.id, TextRange(0)))
                 return true
             }
+        } else if (lagging) {
+            block.place(TextRange(selection.max + 1))
+            return true
         }
-        else -> Unit
+        else -> {
+            val typed = event.utf16CodePoint
+            if (typed > 0 && !Character.isISOControl(typed)) {
+                block.put(0, String(Character.toChars(typed)))
+                return true
+            }
+        }
     }
     return false
 }

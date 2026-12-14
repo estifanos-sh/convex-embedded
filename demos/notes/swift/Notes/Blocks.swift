@@ -166,8 +166,6 @@ final class Body {
   @ObservationIgnored private var running: Intent?
   /// Keystrokes still with the client, counted by block.
   @ObservationIgnored private var keyed: [String: Int] = [:]
-  /// The keys of blocks this device made, by the id their write answered, until their rows are read.
-  @ObservationIgnored private var made: [String: String] = [:]
   @ObservationIgnored let space: String
   @ObservationIgnored let page: String
   /// Whether the page is in a private space, whose files this device does not store yet.
@@ -227,9 +225,9 @@ final class Body {
     keyed[id] != nil || running?.typed == id || queue.contains { $0.typed == id }
   }
 
-  /// A keystroke: the block's input changed from `base` to `text`.
-  func type(_ id: String, base: String, text: String) {
-    let args = spaced("blocks:type", ["id": .string(id), "text": .string(text), "base": .string(base)])
+  /// A keystroke: the input of the block `id`, made under the key `block`, changed from `base` to `text`.
+  func type(_ id: String, block: String, base: String, text: String) {
+    let args = spaced("blocks:type", ["block": .string(block), "text": .string(text), "base": .string(base)])
     guard case .drain = pipeline else {
       key(id, "blocks:type", args)
       return
@@ -241,13 +239,13 @@ final class Body {
     }
   }
 
-  /// Sets `key` to `value` over the UTF-16 range `from` to `to` of `base`, the text the input
-  /// showed, or clears it on `.null`.
-  func mark(_ id: String, from: Int, to: Int, key: String, value: JSON, base: String) {
+  /// Sets `key` to `value` over the UTF-16 range `from` to `to` of `base`, the text the input of the
+  /// block keyed `block` showed, or clears it on `.null`.
+  func mark(_ block: String, from: Int, to: Int, key: String, value: JSON, base: String) {
     post(
       "blocks:mark",
       [
-        "id": .string(id), "base": .string(base), "from": .number(Double(from)), "to": .number(Double(to)),
+        "block": .string(block), "base": .string(base), "from": .number(Double(from)), "to": .number(Double(to)),
         "key": .string(key), "value": value,
       ])
   }
@@ -298,10 +296,6 @@ final class Body {
   /// Hands the keystroke `name` of `id` to the client now: its write's result is awaited after the
   /// ones handed over before it.
   private func key(_ id: String, _ name: String, _ args: [String: JSON]) {
-    guard let args = named(name, args) else {
-      failures[id] = Failure(message: "The block is no longer on the page.")
-      return
-    }
     sent?(name, (try? JSON.object(args).convexEncode().utf8.count) ?? 0)
     let since = ContinuousClock.now
     keyed[id, default: 0] += 1
@@ -353,11 +347,7 @@ final class Body {
     while !queue.isEmpty {
       let intent = queue.removeFirst()
       let name = intent.name
-      guard let send = named(name, intent.args) else {
-        failures[intent.typed] = Failure(message: "The block is no longer on the page.")
-        intent.done?(nil)
-        continue
-      }
+      let send = intent.args
       running = intent
       let args = JSON.object(send)
       sent?(name, (try? args.convexEncode().utf8.count) ?? 0)
@@ -378,7 +368,6 @@ final class Body {
         failures[intent.typed] = Failure(error)
       }
       running = nil
-      if let made, case .string(let key)? = send["key"], rows[made] == nil { self.made[made] = key }
       if let block = intent.typed { settling.insert(block) }
       if applied {
         if failures[intent.typed] != nil { failures[intent.typed] = nil }
@@ -390,35 +379,11 @@ final class Body {
     read()
   }
 
-  /// An intent's arguments as the functions take them: each block the editor names by its id named
-  /// by its key, and a block it makes given a new key (its file's token for an attachment). Nil when
-  /// a block it names is no longer held.
-  private func named(_ name: String, _ args: [String: JSON]) -> [String: JSON]? {
-    var send = args
-    for field in ["id", "into", "parent", "after"] {
-      guard case .string(let id)? = args[field] else { continue }
-      guard let key = rows[id]?.key ?? made[id] else { return nil }
-      send[field == "id" ? "block" : field] = .string(key)
-      if field == "id" { send["id"] = nil }
-    }
-    if case .array(let ids)? = args["ids"] {
-      var keys: [JSON] = []
-      for case .string(let id) in ids {
-        guard let key = rows[id]?.key ?? made[id] else { return nil }
-        keys.append(.string(key))
-      }
-      send["ids"] = nil
-      send["blocks"] = .array(keys)
-    }
-    let making = ["blocks:insert", "blocks:split", "blocks:image", "local/attachments:image"]
-    if making.contains(name), send["key"] == nil {
-      if case .string(let token)? = args["token"] {
-        send["key"] = .string(token)
-      } else {
-        send["key"] = .string(UUID().uuidString.lowercased())
-      }
-    }
-    return send
+  /// The key a write names the held block `id` by, `.null` for none (the body's place); nil when
+  /// the page holds no such block.
+  func named(_ id: String?) -> JSON? {
+    guard let id else { return .null }
+    return rows[id].map { .string($0.key) }
   }
 
   /// An intent's arguments with the space its sealed arguments are sealed to, for the functions
@@ -477,7 +442,6 @@ final class Body {
     var added: [String] = []
     for row in results[start..<(results.count - end)] {
       arrived.insert(row.id)
-      made[row.id] = nil
       let was = rows.updateValue(row, forKey: row.id)
       if was != row { moved.insert(row.id) }
       if let was {
@@ -491,8 +455,10 @@ final class Body {
         if holes.contains(row.id) { relay = true }
       }
     }
+    var gone: Set<String> = []
     for row in held[start..<(held.count - end)] where !arrived.contains(row.id) {
       rows[row.id] = nil
+      gone.insert(row.key)
       moved.insert(row.id)
       relay = true
     }
@@ -503,8 +469,8 @@ final class Body {
     if grew { coverage = .whole }
     top = order
     queue.removeAll { intent in
-      guard case .string(let id)? = intent.args["id"], intent.name != "blocks:remove" else { return false }
-      return rows[id] == nil && intent.name != "blocks:insert"
+      guard case .string(let key)? = intent.args["block"] else { return false }
+      return gone.contains(key)
     }
     if relay || !loaded { frames = nil }
     if frames != nil {

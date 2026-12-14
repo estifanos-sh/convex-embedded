@@ -3,6 +3,7 @@ package dev.convex.embedded.notes
 import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.ImageBitmap
@@ -12,17 +13,17 @@ import dev.convex.android.EmbeddedErrorCode
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -119,14 +120,16 @@ class Body(
 
     private val _kids = MutableStateFlow<Map<BlockId, List<BlockId>>>(emptyMap())
 
-    private var running = 0
+    private val running = MutableStateFlow(0)
     val saving: Boolean
-        get() = running > 0 || blocks.values.any { it.title.saving }
+        get() = running.value > 0 || blocks.values.any { it.title.saving }
 
     private val blocks = HashMap<BlockId, Block>()
+
+    /** Every block by the key it was made under, which stays while its id changes. */
+    private val keyed = HashMap<String, Block>()
     private var copied: List<BlockRow> = emptyList()
 
-    private val serial = Mutex()
     private val outline = client.live<List<OrderRow>>(scope, "pages:outline", mapOf("id" to page.raw))
     private val pages = client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page.raw), 64.0) { it.id.raw }
 
@@ -150,8 +153,27 @@ class Body(
 
     fun block(id: BlockId): Block? = blocks[id]
 
+    /**
+     * The block the person's keys go to, the body's own, never the focused field's: Enter moves it
+     * to the block it made at once, while focus follows a frame later, so a key the field still
+     * holding focus takes goes here ([routed]). Its offset is its field's selection. Null while the
+     * title holds the caret, or no block does.
+     */
+    private var caret: Block? = null
+
+    /** The block holding the caret, while it is still in the body. */
+    val caretBlock: Block?
+        get() = caret?.takeIf { blocks[it.id] === it }
+
+    /** The block a key typed into `block`'s field goes to. */
+    fun routed(block: Block): Block = caretBlock ?: block
+
     fun requestFocus(target: FocusTarget) {
         _focusTarget.value = target
+        caret = when (target) {
+            is FocusTarget.TitleAt -> null
+            is FocusTarget.BlockAt -> blocks[target.id]?.also { it.place(target.selection) }
+        }
     }
 
     fun consumeFocus(target: FocusTarget) {
@@ -162,9 +184,15 @@ class Body(
         if (_heldFocus.value == id) _heldFocus.value = null
     }
 
+    /**
+     * A field took focus: the caret moves there when the person put it there, never when the view
+     * is still following an intent a later one has passed (a focus aimed elsewhere is pending).
+     */
     fun onBlockFocus(id: BlockId, focused: Boolean) {
         if (focused) {
             _focus.value = Focus.InBlock(id)
+            val aimed = _focusTarget.value
+            if (aimed == null || (aimed as? FocusTarget.BlockAt)?.id == id) blocks[id]?.let { caret = it }
         } else if (_focus.value.block == id) {
             _focus.value = Focus.Away
         }
@@ -172,6 +200,8 @@ class Body(
 
     fun onTitleFocus(focused: Boolean) {
         if (focused) {
+            val aimed = _focusTarget.value
+            if (aimed == null || aimed is FocusTarget.TitleAt) caret = null
             _focus.value = Focus.Title
             _slash.value = null
         } else if (_focus.value == Focus.Title) {
@@ -225,7 +255,7 @@ class Body(
 
     suspend fun settle() {
         for (block in blocks.values) block.title.settle()
-        serial.withLock {}
+        running.first { it == 0 }
     }
 
     fun retry() {
@@ -240,14 +270,25 @@ class Body(
     }
 
     @Stable
-    inner class Block(val id: BlockId) {
+    inner class Block(id: BlockId, val key: String) {
+        /**
+         * The block's id: its key's own until the write that made it lands its row ([Split]), then
+         * its row's, which moves once more when the deployment settles it.
+         */
+        var id: BlockId = id
+            private set
+
+        fun landed(at: BlockId) {
+            id = at
+        }
+
         private val _row = MutableStateFlow<BlockRow?>(null)
         val rowState: StateFlow<BlockRow?> = _row.asStateFlow()
         val row: BlockRow?
             get() = _row.value
 
         val field = TextFieldState()
-        val title = Title(scope) { base, next -> keystroke(this@Block.id, base, next) }
+        val title = Title(scope) { base, next -> keystroke(this@Block.key, base, next) }
         private var initialized = false
 
         val type: String
@@ -263,7 +304,36 @@ class Body(
             refreshFailure()
         }
 
+        /**
+         * A key typed into this block's field: the block holding the caret takes it ([routed]),
+         * this one when the field is the caret's, and another one while focus has not followed it,
+         * this field then left as it was.
+         */
         val input = InputTransformation {
+            val to = routed(this@Block)
+            if (to === this@Block) return@InputTransformation accept()
+            val change = Change(originalText.toString(), asCharSequence().toString())
+            revertAllChanges()
+            to.put(change.end - change.prefix, change.inserted)
+        }
+
+        /** The caret at `selection`, in the text the field shows. */
+        fun place(selection: TextRange) {
+            val length = field.text.length
+            field.edit { this.selection = TextRange(minOf(selection.start, length), minOf(selection.end, length)) }
+        }
+
+        /** A key at the caret: `removed` units before it deleted (or the selection), then `inserted`. */
+        fun put(removed: Int, inserted: String) {
+            field.edit {
+                val from = if (selection.collapsed) maxOf(0, selection.start - removed) else selection.min
+                replace(from, selection.max, inserted)
+                selection = TextRange(from + inserted.length)
+                accept()
+            }
+        }
+
+        private fun TextFieldBuffer.accept() {
             val typed = asCharSequence()
             val newline = typed.indexOf('\n')
             if (newline >= 0 && type != "codeBlock") {
@@ -271,17 +341,18 @@ class Body(
                 for (at in asCharSequence().indices.reversed()) {
                     if (asCharSequence()[at] == '\n') replace(at, at + 1, " ")
                 }
-                selection = TextRange(newline)
                 val next = asCharSequence().toString()
                 type(next)
                 val current = row
-                if (current != null) {
-                    scope.launch { enter(this@Block.id, current, newline, next) }
+                if (current != null && enter(this@Block, current, newline, next)) {
+                    replace(newline, length, "")
+                    title.shown(next.substring(0, newline))
                 }
-                return@InputTransformation
+                selection = TextRange(newline)
+                return
             }
             val next = typed.toString()
-            if (next == originalText.toString()) return@InputTransformation
+            if (next == originalText.toString()) return
             val cursor = selection.end
             val prefix = if (type == "codeBlock") null else next.substring(0, minOf(cursor, next.length)).takeIf { it in SHORTCUTS }
             if (prefix != null) {
@@ -290,8 +361,8 @@ class Body(
                 replace(0, prefix.length, "")
                 selection = TextRange(0)
                 type(asCharSequence().toString())
-                scope.launch { convert(this@Block.id, kind.first, kind.second, prefix) }
-                return@InputTransformation
+                convert(this@Block.id, kind.first, kind.second, prefix)
+                return
             }
             type(next)
             slashed(this@Block.id, next, cursor)
@@ -325,17 +396,32 @@ class Body(
         }
     }
 
-    private suspend fun keystroke(id: BlockId, base: String?, next: String) {
+    private suspend fun keystroke(key: String, base: String?, next: String) {
         call<Unit?>(
             "blocks:type",
-            mapOf("space" to space.raw, "id" to id.raw, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()),
+            mapOf("space" to space.raw, "block" to key, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()),
         )
     }
 
     private var taken: List<BlockRow> = emptyList()
     private val rows = HashMap<BlockId, BlockRow>()
-    /** The keys of blocks this device made, by the id their write answered, until their rows are read. */
-    private val made = HashMap<String, String>()
+
+    /** A caret waiting for the block a write made under `key` until its row is read. */
+    private data class Aim(val key: String, val selection: TextRange)
+
+    private var aim: Aim? = null
+
+    /**
+     * A block Enter made, shown after the block it split from (`after`, a key) from the keystroke
+     * that made it: its field takes the keys typed next, each written under its key after the
+     * split, which the device runs first. Its row, once read, is this same block's.
+     */
+    private class Split(val after: String, val block: Block)
+
+    private val splits = LinkedHashMap<String, Split>()
+
+    /** The entries the rows lay out, before each split still to land is placed among them. */
+    private var laid: List<Entry> = emptyList()
     private var top: List<OrderRow>? = null
     private var order: List<BlockId> = emptyList()
 
@@ -394,26 +480,39 @@ class Body(
         while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
         var reshaped = orders !== top
         var grown = false
+        var aimed: FocusTarget? = null
         val arrived = HashSet<BlockId>()
         for (at in start until results.size - end) arrived.add(results[at].id)
-        for (at in start until taken.size - end) {
-            val id = taken[at].id
-            if (id in arrived) continue
-            rows.remove(id)
-            blocks.remove(id)?.close()
-            if (id in _selected.value) _selected.update { it - id }
-            reshaped = true
-        }
         for (at in start until results.size - end) {
             val row = results[at]
             val was = rows.put(row.id, row)
-            made.remove(row.id.raw)
+            val waiting = aim
+            if (waiting != null && waiting.key == row.key) {
+                aimed = FocusTarget.BlockAt(row.id, waiting.selection)
+                aim = null
+            }
             if (row.id in holes || (row.id in seen && (was == null || was.type != row.type || was.props["start"] != row.props["start"]))) {
                 reshaped = true
             }
             if (was == null) grown = true
-            val block = blocks.getOrPut(row.id) { Block(row.id) }
+            splits.remove(row.key)
+            val block = blocks[row.id] ?: keyed[row.key]?.let { landed(it, row.id) } ?: Block(row.id, row.key).also {
+                blocks[row.id] = it
+                keyed[row.key] = it
+            }
             block.read(row)
+        }
+        for (at in start until taken.size - end) {
+            val id = taken[at].id
+            if (id in arrived) continue
+            rows.remove(id)
+            blocks[id]?.takeIf { it.id == id }?.let {
+                blocks.remove(id)
+                keyed.remove(it.key)
+                it.close()
+            }
+            if (id in _selected.value) _selected.update { it - id }
+            reshaped = true
         }
         taken = results
         if (orders !== top) {
@@ -430,6 +529,7 @@ class Body(
         if (frames == null || grown) lay()
         if (loadedState == Loaded.None) loadedState = Loaded.Prefix
         syncPhase()
+        if (aimed != null) requestFocus(aimed)
     }
 
     private fun lay() {
@@ -438,7 +538,7 @@ class Body(
         val resumed = frames
         val walk = resumed ?: arrayListOf(Frame(order, null, 0))
         val next = ArrayList<Entry>()
-        val last = if (resumed != null) null else _entries.value.lastOrNull { it.id in rows }?.id
+        val last = if (resumed != null) null else laid.lastOrNull { it.id in rows }?.id
         if (resumed == null) {
             seen.clear()
             holes.clear()
@@ -476,14 +576,58 @@ class Body(
         }
         frames = walk
         if (resumed != null) {
-            if (next.isNotEmpty()) _entries.value = _entries.value + next
+            if (next.isNotEmpty()) laid = laid + next
+            publish()
             return
         }
         if (!passed && missing >= 0) {
             next.subList(missing, next.size).clear()
             frames = null
         }
-        if (next != _entries.value) _entries.value = next
+        laid = next
+        publish()
+    }
+
+    /** The laid entries with each split still to land after the block it split from and that block's children. */
+    private fun publish() {
+        val all = ArrayList(laid)
+        for (split in splits.values) {
+            val anchor = all.indexOfFirst { blocks[it.id]?.key == split.after }
+            if (anchor < 0) continue
+            val from = all[anchor]
+            var at = anchor + 1
+            while (at < all.size && all[at].depth > from.depth) at++
+            val number = if (split.block.type == "numberedListItem") from.number + 1 else 0
+            all.add(at, Entry(split.block.id, from.parent, from.depth, number))
+        }
+        if (all != _entries.value) _entries.value = all
+    }
+
+    /**
+     * The block keyed as `block` is read at `id`: a split's block once its row lands, or any row
+     * whose id the deployment's copy settled (docs/spec/storage/ids.md, Settled). What named it by
+     * its old id names it by `id`, and it keeps its field, its caret and its focus.
+     */
+    private fun landed(block: Block, id: BlockId): Block {
+        val was = block.id
+        blocks.remove(was)
+        blocks[id] = block
+        block.landed(id)
+        if (_focus.value.block == was) _focus.value = Focus.InBlock(id)
+        if (_heldFocus.value == was) _heldFocus.value = id
+        _slash.value?.let { if (it.id == was) _slash.value = it.copy(id = id) }
+        (_focusTarget.value as? FocusTarget.BlockAt)?.let { if (it.id == was) _focusTarget.value = it.copy(id = id) }
+        if (was in _selected.value) _selected.update { it - was + id }
+        return block
+    }
+
+    /** A split whose block is gone before its row landed: merged away, or its write refused. */
+    private fun unsplit(key: String) {
+        val split = splits.remove(key) ?: return
+        blocks.remove(split.block.id)
+        keyed.remove(key)
+        if (caret === split.block) caret = keyed[split.after]
+        publish()
     }
 
     fun toggleCollapse(id: BlockId) {
@@ -507,82 +651,99 @@ class Body(
 
     fun entry(id: BlockId): Entry? = _entries.value.getOrNull(index(id))
 
+    /**
+     * Return in the title opened a line holding `tail`. An empty head, the page's first top-level
+     * block when a paragraph, takes it as a keystroke; any other head stays under a new paragraph.
+     */
     fun splitFromTitle(tail: String) {
-        val currentEntries = _entries.value
-        if (tail.isEmpty()) {
-            val first = currentEntries.firstOrNull { it.depth == 0 }?.let { blocks[it.id] }
-            if (first != null && first.type == "paragraph" && first.field.text.isEmpty()) {
-                _focusTarget.value = FocusTarget.BlockAt(first.id, TextRange(0))
-                return
+        val head = _entries.value.firstOrNull { it.depth == 0 }?.let { blocks[it.id] }
+        if (head != null && head.type == "paragraph" && head.field.text.isEmpty()) {
+            requestFocus(FocusTarget.BlockAt(head.id, TextRange(0)))
+            if (tail.isNotEmpty()) {
+                head.put(0, tail)
+                head.place(TextRange(0))
             }
+            return
         }
-        scope.launch {
-            val created = intent<BlockId>("blocks:insert", inserted(null, null, "paragraph", PARAGRAPH, tail)) ?: return@launch
-            _focusTarget.value = FocusTarget.BlockAt(created, TextRange(0))
-        }
+        val key = minted()
+        aim = Aim(key, TextRange(0))
+        send("blocks:insert", inserted(null, null, key, "paragraph", PARAGRAPH, tail))
     }
 
-    private suspend fun enter(id: BlockId, row: BlockRow, at: Int, text: String) {
+    /**
+     * Enter at `at` of `text`, what `block` shows: an empty list item leaves its list, and anything
+     * else splits there, the new block shown at once with the caret at its start. Whether it split.
+     */
+    private fun enter(block: Block, row: BlockRow, at: Int, text: String): Boolean {
         if (text.isEmpty() && row.type in LISTS) {
-            if ((entry(id)?.depth ?: 0) > 0) return outdent(id)
-            return setNow(id, "paragraph", emptyMap())
+            if ((entry(block.id)?.depth ?: 0) > 0) outdent(block.id) else set(block.id, "paragraph", emptyMap())
+            return false
         }
         val (type, props) = nextKind(row)
         val cut = text.codePointCount(0, minOf(at, text.length))
         val rest = marks(row.content).filter { it.to > cut }.map { it.copy(from = maxOf(it.from, cut) - cut, to = it.to - cut) }
-        val args = mapOf(
-            "space" to space.raw,
-            "id" to id.raw,
-            "at" to at.toDouble(),
-            "type" to type,
-            "props" to props,
-            "base" to text,
+        val key = minted()
+        val tail = text.substring(minOf(at, text.length))
+        val made = Block(BlockId(key), key)
+        made.read(BlockRow(BlockId(key), key, type, sealedProps = Sealed.Open(props), sealedContent = Sealed.Open(BlockRow.Rich(tail, emptyList()))))
+        blocks[made.id] = made
+        keyed[key] = made
+        splits[key] = Split(block.key, made)
+        publish()
+        requestFocus(FocusTarget.BlockAt(made.id, TextRange(0)))
+        send(
+            "blocks:split",
+            mapOf(
+                "space" to space.raw,
+                "block" to block.key,
+                "at" to at.toDouble(),
+                "key" to key,
+                "type" to type,
+                "props" to props.mapValues { it.value.plain() },
+                "base" to text,
+            ),
         )
-        val created = intent<BlockId>("blocks:split", args) ?: return
-        _focusTarget.value = FocusTarget.BlockAt(created, TextRange(0))
-        if (rest.isNotEmpty()) edit(created, text.substring(minOf(at, text.length)), rest)
+        if (rest.isNotEmpty()) edit(key, tail, rest)
+        return true
     }
 
-    private suspend fun edit(id: BlockId, text: String, marks: List<Mark>) {
-        intent<Unit?>("blocks:edit", mapOf("space" to space.raw, "id" to id.raw, "content" to Content(text, marks).wire()))
+    private fun edit(key: String, text: String, marks: List<Mark>) {
+        send("blocks:edit", mapOf("space" to space.raw, "block" to key, "content" to Content(text, marks).wire()))
     }
 
-    private fun nextKind(row: BlockRow): Pair<String, Map<String, Any?>> =
+    private fun nextKind(row: BlockRow): Pair<String, Map<String, JsonElement>> =
         if (row.type in LISTS) {
-            row.type to (row.props.mapValues { it.value.plain() } + if (row.type == "checkListItem") mapOf("checked" to false) else emptyMap())
+            row.type to (row.props + if (row.type == "checkListItem") mapOf("checked" to JsonPrimitive(false)) else emptyMap())
         } else {
-            "paragraph" to PARAGRAPH
+            "paragraph" to PARAGRAPH.mapValues { JsonPrimitive(it.value.toString()) }
         }
 
     fun backspace(block: Block) {
         val row = block.row ?: return
-        scope.launch {
-            if (row.type != "paragraph") return@launch setNow(block.id, "paragraph", emptyMap())
-            val into = previous(block.id)
-            if (into == null) {
-                val tail = block.field.text.toString()
-                val titleOffset = onMergeIntoTitle(tail)
-                for (child in children(block.id).asReversed()) outdent(child)
-                intent<Unit?>("blocks:remove", mapOf("ids" to listOf(block.id.raw)))
-                _focusTarget.value = FocusTarget.TitleAt(titleOffset)
-                return@launch
-            }
-            val at = into.field.text.length
-            intent<Unit?>("blocks:merge", mapOf("id" to block.id.raw, "into" to into.id.raw))
-            _focusTarget.value = FocusTarget.BlockAt(into.id, TextRange(at))
+        if (row.type != "paragraph") return set(block.id, "paragraph", emptyMap())
+        val into = previous(block.id)
+        if (into == null) {
+            val tail = block.field.text.toString()
+            val titleOffset = onMergeIntoTitle(tail)
+            for (child in children(block.id).asReversed()) outdent(child)
+            send("blocks:remove", mapOf("blocks" to listOf(block.key)))
+            requestFocus(FocusTarget.TitleAt(titleOffset))
+            return
         }
+        val at = into.field.text.length
+        send("blocks:merge", mapOf("block" to block.key, "into" to into.key))
+        unsplit(block.key)
+        requestFocus(FocusTarget.BlockAt(into.id, TextRange(at)))
     }
 
     fun indent(id: BlockId) {
-        scope.launch { intent<Boolean>("blocks:indent", mapOf("id" to id.raw)) }
+        val key = named(id) ?: return
+        send("blocks:indent", mapOf("block" to key))
     }
 
-    fun outdentLater(id: BlockId) {
-        scope.launch { outdent(id) }
-    }
-
-    private suspend fun outdent(id: BlockId) {
-        intent<Boolean>("blocks:outdent", mapOf("id" to id.raw))
+    fun outdent(id: BlockId) {
+        val key = named(id) ?: return
+        send("blocks:outdent", mapOf("block" to key))
     }
 
     fun mark(block: Block, key: String, value: Any?) {
@@ -598,14 +759,14 @@ class Body(
         val base = block.field.text.toString()
         val args = mapOf(
             "space" to space.raw,
-            "id" to block.id.raw,
+            "block" to block.key,
             "base" to base,
             "from" to selection.min.toDouble(),
             "to" to selection.max.toDouble(),
             "key" to key,
             "value" to set?.plain(),
         )
-        scope.launch { intent<Unit?>("blocks:mark", args) }
+        send("blocks:mark", args)
     }
 
     fun marked(block: Block, key: String, selection: TextRange): Boolean {
@@ -625,15 +786,11 @@ class Body(
     }
 
     fun set(id: BlockId, type: String, props: Map<String, Any?>) {
-        scope.launch { setNow(id, type, props) }
-    }
-
-    private suspend fun setNow(id: BlockId, type: String, props: Map<String, Any?>) {
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
         if (_focus.value.block == id) _heldFocus.value = id
         val next = defaults(type) + kept + props
-        intent<Unit?>("blocks:set", mapOf("id" to id.raw, "type" to type, "props" to next))
+        send("blocks:set", mapOf("block" to row.key, "type" to type, "props" to next))
     }
 
     fun check(id: BlockId) {
@@ -653,14 +810,14 @@ class Body(
         }
     }
 
-    private suspend fun convert(id: BlockId, type: String, props: Map<String, Any?>, strip: String) {
+    private fun convert(id: BlockId, type: String, props: Map<String, Any?>, strip: String) {
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
         if (_focus.value.block == id) _heldFocus.value = id
         val next = defaults(type) + kept + props
-        intent<Unit?>(
+        send(
             "blocks:convert",
-            mapOf("space" to space.raw, "id" to id.raw, "type" to type, "props" to next, "strip" to strip),
+            mapOf("space" to space.raw, "block" to row.key, "type" to type, "props" to next, "strip" to strip),
         )
     }
 
@@ -672,21 +829,17 @@ class Body(
         val end = minOf(block.field.selection.end, typed.length)
         val strip = if (open.start < end) typed.substring(open.start, end) else ""
         val from = if (open.start > 0 && typed[open.start - 1] == ' ') open.start - 1 else open.start
-        if (type == "divider") {
+        if (type == "divider" || type == "image") {
             if (strip.isNotEmpty()) {
                 block.field.edit { replace(from, end, "") }
                 block.type(block.field.text.toString())
             }
-            scope.launch {
-                intent<BlockId>("blocks:insert", insertAfter(block.id, "divider", emptyMap(), ""))
-                _focusTarget.value = FocusTarget.BlockAt(block.id, TextRange(from))
-            }
+            if (type == "image") return
+            send("blocks:insert", inserted(named(entry(block.id)?.parent), block.key, minted(), "divider", emptyMap(), ""))
+            requestFocus(FocusTarget.BlockAt(block.id, TextRange(from)))
             return
         }
-        if (open.start == 0) {
-            scope.launch { convert(block.id, type, props, strip) }
-            return
-        }
+        if (open.start == 0) return convert(block.id, type, props, strip)
         if (strip.isNotEmpty()) {
             block.field.edit { replace(from, end, "") }
             block.type(block.field.text.toString())
@@ -694,14 +847,13 @@ class Body(
         set(block.id, type, props)
     }
 
-    private fun insertAfter(after: BlockId, type: String, props: Map<String, Any?>, text: String): Map<String, Any?> {
-        val parent = entry(after)?.parent
-        return inserted(parent, after, type, defaults(type) + props, text)
-    }
+    /** The key of block `id`, or null for no block: the top of the page, or the start of a parent. */
+    private fun named(id: BlockId?): String? = id?.let { blocks[it]?.key }
 
     private fun inserted(
-        parent: BlockId?,
-        after: BlockId?,
+        parent: String?,
+        after: String?,
+        key: String,
         type: String,
         props: Map<String, Any?>,
         text: String,
@@ -709,8 +861,9 @@ class Body(
         mapOf(
             "space" to space.raw,
             "page" to page.raw,
-            "parent" to parent?.raw,
-            "after" to after?.raw,
+            "parent" to parent,
+            "after" to after,
+            "key" to key,
             "type" to type,
             "props" to props,
             "text" to text,
@@ -721,14 +874,12 @@ class Body(
         val last = currentEntries.lastOrNull { it.parent == null }
         val lastBlock = last?.let { blocks[it.id] }
         if (type == "paragraph" && lastBlock != null && lastBlock.type == "paragraph" && lastBlock.field.text.isEmpty()) {
-            _focusTarget.value = FocusTarget.BlockAt(lastBlock.id, TextRange(0))
+            requestFocus(FocusTarget.BlockAt(lastBlock.id, TextRange(0)))
             return
         }
-        val props = defaults(type)
-        scope.launch {
-            val created = intent<BlockId>("blocks:insert", inserted(null, last?.id, type, props, "")) ?: return@launch
-            _focusTarget.value = FocusTarget.BlockAt(created, TextRange(0))
-        }
+        val key = minted()
+        aim = Aim(key, TextRange(0))
+        send("blocks:insert", inserted(null, lastBlock?.key, key, type, defaults(type), ""))
     }
 
     fun move(id: BlockId, above: Entry?, below: Entry?) {
@@ -739,9 +890,8 @@ class Body(
             if (up == id) return
             up = entry(up)?.parent
         }
-        scope.launch {
-            intent<Unit?>("blocks:move", mapOf("id" to id.raw, "parent" to parent?.raw, "after" to after?.raw))
-        }
+        val key = named(id) ?: return
+        send("blocks:move", mapOf("block" to key, "parent" to named(parent), "after" to named(after)))
     }
 
     private val chosen: List<BlockId>
@@ -760,44 +910,39 @@ class Body(
     }
 
     fun removeSelected() {
-        val ids = chosen
+        val keys = chosen.mapNotNull { named(it) }
         _selected.value = emptySet()
-        if (ids.isNotEmpty()) {
-            scope.launch { intent<Unit?>("blocks:remove", mapOf("ids" to ids.map { it.raw })) }
-        }
+        if (keys.isNotEmpty()) send("blocks:remove", mapOf("blocks" to keys))
     }
 
     fun turnSelected(type: String, props: Map<String, Any?>) {
-        val ids = chosen
-        scope.launch { for (id in ids) setNow(id, type, props) }
+        for (id in chosen) set(id, type, props)
     }
 
     fun paste(after: BlockId?, plain: String?) {
         // Each pasted row is a new block, made under the fresh key its insert sends: a copied row's
         // own key names the block it was copied from.
         val rows = copied.takeIf { it.isNotEmpty() && it.joinToString("\n") { row -> row.content.text } == plain }
-            ?.map { it.copy(key = UUID.randomUUID().toString()) }
+            ?.map { it.copy(key = minted()) }
             ?: plain?.split("\n")?.map { line -> BlockRow(
                     BlockId(""),
-                    UUID.randomUUID().toString(),
+                    minted(),
                     "paragraph",
                     sealedProps = Sealed.Open(emptyMap()),
                     sealedContent = Sealed.Open(BlockRow.Rich(line, emptyList())),
                 ) }
             ?: return
-        scope.launch {
-            var previous = after ?: _entries.value.lastOrNull { it.parent == null }?.id
-            val parent = previous?.let { entry(it)?.parent }
-            for (row in rows) {
-                val marked = marks(row.content)
-                val created = intent<BlockId>(
-                    "blocks:insert",
-                    inserted(parent, previous, row.type, row.props.mapValues { it.value.plain() }, row.content.text) +
-                        ("key" to row.key),
-                ) ?: return@launch
-                if (marked.isNotEmpty()) edit(created, row.content.text, marked)
-                previous = created
-            }
+        val start = after ?: _entries.value.lastOrNull { it.parent == null }?.id
+        val parent = named(start?.let { entry(it)?.parent })
+        var previous = named(start)
+        for (row in rows) {
+            val marked = marks(row.content)
+            send(
+                "blocks:insert",
+                inserted(parent, previous, row.key, row.type, row.props.mapValues { it.value.plain() }, row.content.text),
+            )
+            if (marked.isNotEmpty()) edit(row.key, row.content.text, marked)
+            previous = row.key
         }
     }
 
@@ -818,16 +963,21 @@ class Body(
         data class Failed(val failure: Failure) : UploadState
     }
 
+    /**
+     * An image being stored and placed after block `after` (the top of the body when null); the
+     * block it makes is keyed by its file's token.
+     */
     @Stable
     inner class Upload(
         val after: BlockId?,
-        val parent: BlockId?,
+        private val parentKey: String?,
+        private val afterKey: String?,
         val preview: ImageBitmap,
         val name: String,
         val contentType: String,
         private val bytes: ByteArray,
     ) {
-        val token: String = UUID.randomUUID().toString()
+        val token: String = minted()
         private val _state = MutableStateFlow<UploadState>(UploadState.Underway)
         val state: StateFlow<UploadState> = _state.asStateFlow()
 
@@ -844,8 +994,9 @@ class Body(
                             "space" to space.raw,
                             "page" to page.raw,
                             "token" to token,
-                            "parent" to parent?.raw,
-                            "after" to after?.raw,
+                            "parent" to parentKey,
+                            "after" to afterKey,
+                            "key" to token,
                             "props" to mapOf(
                                 "backgroundColor" to "default",
                                 "caption" to "",
@@ -874,69 +1025,38 @@ class Body(
 
     fun image(bytes: ByteArray, preview: ImageBitmap, name: String, contentType: String) {
         val at = _focus.value.block?.let(::entry) ?: _entries.value.lastOrNull { it.parent == null }
-        val upload = Upload(at?.id, at?.parent, preview, name, contentType, bytes)
+        val upload = Upload(at?.id, named(at?.parent), named(at?.id), preview, name, contentType, bytes)
         _uploads.update { it + upload }
         upload.store()
     }
 
-    private suspend inline fun <reified T> intent(
-        name: String,
-        args: Map<String, Any?>,
-    ): T? {
-        for (block in blocks.values) block.title.settle()
-        running++
-        return try {
-            serial.withLock { call<T>(name, args) }.also {
-                outcome = Outcome.Answered
-                refreshFailure()
+    /**
+     * Calls `name` now, its failure shown until the next intent answers. A device runs its writes in
+     * the order they are called, and each new block is named by the key its write sends, so the
+     * next keystroke's write lands in the rows this one leaves without waiting for it to answer.
+     */
+    private fun send(name: String, args: Map<String, Any?>) {
+        running.update { it + 1 }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            outcome = try {
+                call<JsonElement>(name, args)
+                Outcome.Answered
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (name == "blocks:split") (args["key"] as? String)?.let { unsplit(it) }
+                Outcome.Refused(explain(error))
+            } finally {
+                running.update { it - 1 }
             }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            outcome = Outcome.Refused(explain(error))
             refreshFailure()
-            null
-        } finally {
-            running--
         }
     }
 
     private suspend inline fun <reified T> call(name: String, args: Map<String, Any?>): T {
-        val sent = named(name, args)
-        scope.launch(Dispatchers.Default) { Perf.bytes(name, sent) }
-        val answer = if (name.startsWith("local/")) client.action<T>(name, sent) else client.mutation<T>(name, sent)
-        val key = sent["key"]
-        val id = when (answer) {
-            is BlockId -> answer.raw
-            is String -> answer
-            else -> null
-        }
-        if (name in MAKING && key is String && id != null && BlockId(id) !in rows) made[id] = key
-        return answer
+        scope.launch(Dispatchers.Default) { Perf.bytes(name, args) }
+        return if (name.startsWith("local/")) client.action<T>(name, args) else client.mutation<T>(name, args)
     }
-
-    /**
-     * A write's arguments as the functions take them: each block the editor names by its id named
-     * by its key, and a block it makes given a new key (its file's token for an attachment).
-     */
-    private fun named(name: String, args: Map<String, Any?>): Map<String, Any?> {
-        val sent = args.toMutableMap()
-        for (field in listOf("id", "into", "parent", "after")) {
-            val id = args[field] as? String ?: continue
-            if (field == "id") sent.remove("id")
-            sent[if (field == "id") "block" else field] = keyOf(id)
-        }
-        val ids = args["ids"]
-        if (ids is List<*>) {
-            sent.remove("ids")
-            sent["blocks"] = ids.filterIsInstance<String>().map(::keyOf)
-        }
-        if (name in MAKING && "key" !in sent) sent["key"] = args["token"] as? String ?: UUID.randomUUID().toString()
-        return sent
-    }
-
-    private fun keyOf(id: String): String =
-        rows[BlockId(id)]?.key ?: made[id] ?: throw IllegalStateException("The block is no longer on the page.")
 
     companion object {
         val PARAGRAPH: Map<String, Any?> = mapOf(
@@ -961,7 +1081,7 @@ class Body(
             "```" to ("codeBlock" to emptyMap()),
         )
 
-        private val MAKING = setOf("blocks:insert", "blocks:split", "local/attachments:image")
+        fun minted(): String = UUID.randomUUID().toString()
 
         val LISTS = setOf("bulletListItem", "numberedListItem", "checkListItem", "toggleListItem")
         private val SHARED = setOf("backgroundColor", "textColor")

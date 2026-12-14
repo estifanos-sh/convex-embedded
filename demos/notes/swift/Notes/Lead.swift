@@ -77,17 +77,24 @@ final class Lead: NSObject, UITextViewDelegate {
 
   /// `asked` ends on the insert's id, `minted` once the body's head is that id.
   private enum Made {
-    case asked(text: String, keys: [(base: String, text: String)])
-    case joined(keys: [(base: String, text: String)])
-    case minted(id: String, text: String)
+    case asked(key: String, text: String, keys: [(base: String, text: String)])
+    case joined(key: String, keys: [(base: String, text: String)])
+    case minted(id: String, key: String, text: String)
 
     var id: String? {
-      if case .minted(let id, _) = self { id } else { nil }
+      if case .minted(let id, _, _) = self { id } else { nil }
+    }
+
+    /// The key the paragraph is made under, which every write to it names it by.
+    var key: String {
+      switch self {
+      case .asked(let key, _, _), .joined(let key, _), .minted(_, let key, _): key
+      }
     }
 
     var text: String? {
       switch self {
-      case .asked(let text, _), .minted(_, let text): text
+      case .asked(_, let text, _), .minted(_, _, let text): text
       case .joined: nil
       }
     }
@@ -391,14 +398,15 @@ final class Lead: NSObject, UITextViewDelegate {
     title.type(lines.first ?? "")
     let fresh = Array(lines.dropFirst())
     guard let first = fresh.first else { return }
-    made = .asked(text: first, keys: [])
+    let keys = fresh.map { _ in EditorController.minted() }
+    made = .asked(key: keys[0], text: first, keys: [])
     Task {
-      var after: String?
+      var after = JSON.null
       for (index, text) in fresh.enumerated() {
         guard
           let id = await body.send("blocks:insert", [
-            "space": .string(body.space), "page": .string(body.page), "parent": .null,
-            "after": after.map(JSON.string) ?? .null, "type": .string("paragraph"), "props": .object(Typeset.base),
+            "space": .string(body.space), "page": .string(body.page), "parent": .null, "after": after,
+            "key": .string(keys[index]), "type": .string("paragraph"), "props": .object(Typeset.base),
             "text": .string(text),
           ])
         else {
@@ -407,7 +415,7 @@ final class Lead: NSObject, UITextViewDelegate {
           return
         }
         if index == 0 { landed(id) }
-        after = id
+        after = .string(keys[index])
       }
     }
   }
@@ -415,13 +423,13 @@ final class Lead: NSObject, UITextViewDelegate {
   /// The paragraph made as the second line has its id: the keys typed into it are written now.
   private func landed(_ id: String) {
     switch made {
-    case .joined(let keys):
-      for key in keys { body.type(id, base: key.base, text: key.text) }
+    case .joined(let block, let keys):
+      for key in keys { body.type(id, block: block, base: key.base, text: key.text) }
       made = nil
-      retire(id)
-    case .asked(let text, let keys):
-      for key in keys { body.type(id, base: key.base, text: key.text) }
-      made = .minted(id: id, text: text)
+      retire(id, block)
+    case .asked(let block, let text, let keys):
+      for key in keys { body.type(id, block: block, base: key.base, text: key.text) }
+      made = .minted(id: id, key: block, text: text)
     case .minted, nil: return
     }
     render()
@@ -431,51 +439,51 @@ final class Lead: NSObject, UITextViewDelegate {
   /// A keystroke in the second line.
   private func second(base: String, text: String) {
     switch made {
-    case .asked(_, let keys):
-      made = .asked(text: text, keys: keys + [(base, text)])
-    case .minted(let id, _):
-      body.type(id, base: base, text: text)
-      made = .minted(id: id, text: text)
+    case .asked(let block, _, let keys):
+      made = .asked(key: block, text: text, keys: keys + [(base, text)])
+    case .minted(let id, let block, _):
+      body.type(id, block: block, base: base, text: text)
+      made = .minted(id: id, key: block, text: text)
     case .joined, nil:
-      if let head { body.type(head, base: base, text: text) }
+      if let head, let row = body.rows[head] { body.type(head, block: row.key, base: base, text: text) }
     }
   }
 
   /// Lines typed or pasted after the second: new paragraphs after the head, in order.
   private func below(_ lines: [String]) {
-    guard let start = made?.id ?? head else { return }
-    Task {
-      var after = start
-      for text in lines {
-        guard
-          let id = await body.send("blocks:insert", [
-            "space": .string(body.space), "page": .string(body.page), "parent": .null,
-            "after": .string(after), "type": .string("paragraph"), "props": .object(Typeset.base),
-            "text": .string(text),
-          ])
-        else { return }
-        after = id
-      }
+    guard let start = made?.key ?? head.flatMap({ body.rows[$0]?.key }) else { return }
+    var after = start
+    for text in lines {
+      let key = EditorController.minted()
+      body.post("blocks:insert", [
+        "space": .string(body.space), "page": .string(body.page), "parent": .null,
+        "after": .string(after), "key": .string(key), "type": .string("paragraph"), "props": .object(Typeset.base),
+        "text": .string(text),
+      ])
+      after = key
     }
   }
 
   /// The newline under the title went: the head's text joined the title, and the head leaves.
   private func join() {
     switch made {
-    case .minted(let id, _):
+    case .minted(let id, let key, _):
       made = nil
-      retire(id)
-    case .asked(_, let keys):
-      made = .joined(keys: keys)
+      retire(id, key)
+    case .asked(let key, _, let keys):
+      made = .joined(key: key, keys: keys)
     case .joined, nil:
-      if let head { retire(head) }
+      if let head, let row = body.rows[head] { retire(head, row.key) }
     }
   }
 
-  /// Moves `id`'s children up to the top level after it, keeping their order, and removes it.
-  private func retire(_ id: String) {
+  /// Moves the children of `id`, made under `key`, up to the top level after it, keeping their
+  /// order, and removes it.
+  private func retire(_ id: String, _ key: String) {
     joined.insert(id)
-    for child in (body.nested[id] ?? []).reversed() { body.post("blocks:outdent", ["id": .string(child)]) }
-    body.post("blocks:remove", ["ids": .array([.string(id)])])
+    for child in (body.nested[id] ?? []).reversed() {
+      if let row = body.rows[child] { body.post("blocks:outdent", ["block": .string(row.key)]) }
+    }
+    body.post("blocks:remove", ["blocks": .array([.string(key)])])
   }
 }

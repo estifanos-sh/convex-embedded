@@ -65,6 +65,11 @@ class Title(
         return false
     }
 
+    /** The field now shows `text`, which a structural write (a split) made: no keystroke writes it. */
+    fun shown(text: String) {
+        draft = text
+    }
+
     fun retry() {
         if (write is Write.Failed) send(draft, null)
     }

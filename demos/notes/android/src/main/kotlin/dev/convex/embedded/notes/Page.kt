@@ -568,7 +568,7 @@ private fun Editor(
             }
             itemsIndexed(
                 entries,
-                key = { _, entry -> entry.id.raw },
+                key = { _, entry -> body.block(entry.id)?.key ?: entry.id.raw },
                 contentType = { _, entry ->
                     body.block(entry.id)?.row?.let { row -> if (row.line) "text" else row.type } ?: "text"
                 },
@@ -1062,7 +1062,9 @@ private fun EditorToolbar(body: Body, images: Images) {
 
     val block = remember(focusedId) { focusedId?.let(body::block) }
     var popover by remember { mutableStateOf<ToolbarPopover>(ToolbarPopover.None) }
-    val kinds = remember(slash) { slash?.let { slashKinds(it.query) }.orEmpty() }
+    val kinds = remember(slash, images.enabled) {
+        slash?.let { slashKinds(it.query) }.orEmpty().filter { it.type != "image" || images.enabled }
+    }
     val selecting = selected.isNotEmpty()
 
     Surface(
@@ -1098,7 +1100,10 @@ private fun EditorToolbar(body: Body, images: Images) {
                                 kinds.forEachIndexed { index, kind ->
                                     FilterChip(
                                         selected = index == 0,
-                                        onClick = { body.choose(kind.type, kind.props) },
+                                        onClick = {
+                                            body.choose(kind.type, kind.props)
+                                            if (kind.type == "image") images.pick()
+                                        },
                                         label = { Text(kind.label) },
                                         leadingIcon = { Glyph(kind.icon, size = 18.dp) },
                                         modifier = Modifier.height(34.dp),
@@ -1167,7 +1172,7 @@ private fun EditorToolbar(body: Body, images: Images) {
                             VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp), color = MaterialTheme.colorScheme.outlineVariant)
                             MarkTools(body, block) { popover = ToolbarPopover.LinkDialog(block.id) }
                             VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                            IconButton(onClick = { body.outdentLater(block.id) }) {
+                            IconButton(onClick = { body.outdent(block.id) }) {
                                 Glyph(R.drawable.ic_format_indent_decrease, description = "Outdent")
                             }
                             IconButton(onClick = { body.indent(block.id) }) {
@@ -1254,7 +1259,7 @@ private fun EditorToolbar(body: Body, images: Images) {
 @Composable
 private fun TurnMenu(open: Boolean, close: () -> Unit, choose: (Kind) -> Unit) {
     DropdownMenu(expanded = open, onDismissRequest = close) {
-        for (kind in KINDS.filter { it.type != "divider" }) {
+        for (kind in KINDS.filter { it.type != "divider" && it.type != "image" }) {
             DropdownMenuItem(
                 text = { Text(kind.label) },
                 leadingIcon = { Glyph(kind.icon, size = 20.dp) },
