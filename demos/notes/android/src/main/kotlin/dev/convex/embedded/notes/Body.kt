@@ -203,6 +203,7 @@ class Body(
     }
 
     fun reopen() {
+        if (_phase.value is BodyPhase.Failed) _phase.value = BodyPhase.Asked
         outline.reopen()
         pages.reopen()
     }

@@ -472,11 +472,11 @@ object Drill {
                     mapOf("id" to page.id.raw, "paginationOpts" to all),
                 ).first()
                 val refused = listOf(outline, blocks).mapNotNull { it.exceptionOrNull() }.firstOrNull()
-                if (refused != null) return@map "${page.title} => <refused ${refused.message}>"
+                if (refused != null) return@map "${page.name} => <refused ${refused.message}>"
                 val order = outline.getOrThrow().firstOrNull { it.parent == null }?.blocks
-                    ?: return@map "${page.title} => <no outline>"
+                    ?: return@map "${page.name} => <no outline>"
                 val texts = blocks.getOrThrow().page.associate { it.id to it.content.text }
-                "${page.title} => ${order.joinToString(" / ") { texts[it] ?: "<missing ${it.raw}>" }}"
+                "${page.name} => ${order.joinToString(" / ") { texts[it] ?: "<missing ${it.raw}>" }}"
             }
             Log.i(TAG, "dump ${workspace.name(entry)}: ${shown.sorted().joinToString(" || ")}")
         }
