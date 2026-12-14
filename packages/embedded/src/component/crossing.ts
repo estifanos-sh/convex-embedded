@@ -424,6 +424,8 @@ export class Cross {
   readonly #room: Rooms;
   /** {@link Shared} */
   readonly #insertions: Insertions;
+  /** {@link Fence} */
+  readonly #fences: Fences;
   readonly #answers: Answer[] = [];
   readonly #result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
   /** {@link Admitted}, {@link Resend} */
@@ -475,6 +477,7 @@ export class Cross {
     this.#meter = new Meter(ctx);
     this.#room = new Rooms(ctx);
     this.#insertions = new Insertions(ctx.db);
+    this.#fences = new Fences(ctx);
     this.#room.defer();
   }
 
@@ -875,7 +878,7 @@ export class Cross {
     );
     const admissions = this.#admissions;
     const insertions = this.#insertions;
-    const fences = new Fences(ctx);
+    const fences = this.#fences;
     const answers: { pending: Unflushed; logged: Awaited<ReturnType<typeof logged>> }[] = [];
     for (const each of pending) {
       const { tails: _tails, ...record } = each.ran.push;
@@ -896,7 +899,6 @@ export class Cross {
       for (const { principal, table, row } of record.admits ?? [])
         await new Keyrings(ctx).admit(ctx, principal, table, row);
     }
-    await fences.close();
     const folded = heads === undefined ? undefined : await heads.log(admissions);
     if (last) {
       await this.#room.close();
@@ -1150,6 +1152,7 @@ export class Cross {
   /** {@link Hold}, {@link Born} */
   async #finish(): Promise<CrossAnswer> {
     const folded = await this.#flush(true);
+    await this.#fences.close();
     if (this.#born.size > 0) await this.#birth();
     const { rendered } = this.#patch();
     const owed = [...this.#owed.values()];
