@@ -77,9 +77,21 @@ type Minted =
   | { readonly kind: "shown"; readonly link: string; readonly role: "editor" | "viewer" };
 
 /**
+ * Verifying a member in person: this account's fingerprint shown, their 40 digits typed and
+ * given to `keys.unlock`, which pins their account (docs/spec/sync/keys.yaml, Trusted, Unlock).
+ */
+type Verifying =
+  | { readonly kind: "closed" }
+  | { readonly kind: "drafted"; readonly name: string; readonly text: string }
+  | { readonly kind: "sent"; readonly name: string }
+  | { readonly kind: "refused"; readonly name: string; readonly said: string };
+
+/**
  * A space's people: every member with their role, which an owner changes (`r`) or removes (`x`),
  * and, for an owner, a fresh invite link that adds one person (`i` as editor, `v` as viewer),
- * shown as text and as a code a phone scans (docs/spec/sync/keys.yaml, Invited).
+ * shown as text and as a code a phone scans (docs/spec/sync/keys.yaml, Invited). In a private
+ * space a member this device has not verified is marked, and `f` verifies the one chosen by their
+ * fingerprint (docs/spec/sync/keys.yaml, Added, Trusted).
  */
 export function Share(props: {
   space: Space;
@@ -98,10 +110,28 @@ export function Share(props: {
   const create = useMutation(api.invites.create);
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
+  const pin = useMutation(unlock);
+  const lock = decodeLock(useQuery(state, {}));
   const [at, setAt] = useState(0);
   const [minted, setMinted] = useState<Minted>({ kind: "none" });
+  const [verifying, setVerifying] = useState<Verifying>({ kind: "closed" });
   const rows = members.results;
   const chosen = rows[Math.min(at, rows.length - 1)];
+  const sealed = space.space.kind === "private";
+  const unverified = new Set(lock.kind === "unlocked" ? lock.unverified : []);
+
+  const verify = (name: string, text: string): void => {
+    const value = decodeScanned(text);
+    if (value?.kind !== "fingerprint") {
+      setVerifying({ kind: "refused", name, said: "A fingerprint is 40 digits." });
+      return;
+    }
+    setVerifying({ kind: "sent", name });
+    pin({ value: value.text }).then(
+      () => setVerifying({ kind: "closed" }),
+      (error: unknown) => setVerifying({ kind: "refused", name, said: said(error) }),
+    );
+  };
 
   const invite = (role: "editor" | "viewer"): void => {
     setMinted({ kind: "asked" });
@@ -117,9 +147,15 @@ export function Share(props: {
   };
 
   useKeyboard((key: KeyEvent) => {
+    if (verifying.kind !== "closed") {
+      if (key.name === "escape") setVerifying({ kind: "closed" });
+      return;
+    }
     if (key.name === "escape" || key.name === "q") return props.onClose();
     if (key.name === "up" || key.name === "k") return setAt(Math.max(0, at - 1));
     if (key.name === "down" || key.name === "j") return setAt(Math.min(rows.length - 1, at + 1));
+    if (key.name === "f" && sealed && chosen !== undefined && chosen.user !== props.me)
+      return setVerifying({ kind: "drafted", name: chosen.name, text: "" });
     if (!owner) return;
     if (key.name === "i") return invite("editor");
     if (key.name === "v") return invite("viewer");
@@ -137,6 +173,13 @@ export function Share(props: {
       title={name === undefined ? "Share" : `Share ${name}`}
       hints={[
         ["↑↓", "member"],
+        ...(verifying.kind !== "closed"
+          ? ([
+              ["⏎", "verify"],
+              ["esc", "cancel"],
+            ] as const)
+          : []),
+        ...(sealed && verifying.kind === "closed" ? ([["f", "verify"]] as const) : []),
         ...(owner
           ? ([
               ["r", "role"],
@@ -160,11 +203,35 @@ export function Share(props: {
               <span fg={tone.muted}>
                 {"  "}
                 {member.role}
-              </span>{" "}
+              </span>
+              {sealed && member.user !== props.me && unverified.has(member.user) ? (
+                <span fg={tone.away}> not verified</span>
+              ) : null}{" "}
             </text>
           ))
         )}
       </box>
+      {verifying.kind === "closed" || lock.kind !== "unlocked" ? null : (
+        <box flexDirection="column" gap={1} flexShrink={0}>
+          <text fg={tone.muted}>
+            Show {verifying.name} your fingerprint, then type theirs. If the numbers match, their
+            devices are theirs.
+          </text>
+          <text>Your fingerprint {lock.fingerprint}</text>
+          {verifying.kind === "sent" ? (
+            <Quiet>…</Quiet>
+          ) : (
+            <input
+              focused
+              value={verifying.kind === "drafted" ? verifying.text : ""}
+              placeholder={`${verifying.name}'s 40 digits`}
+              onInput={(text) => setVerifying({ kind: "drafted", name: verifying.name, text })}
+              onSubmit={(text) => verify(verifying.name, text)}
+            />
+          )}
+          {verifying.kind === "refused" ? <text fg={tone.refused}>{verifying.said}</text> : null}
+        </box>
+      )}
       {owner && open.results.length > 0 ? (
         <text fg={tone.muted}>
           {open.results.length} open {open.results.length === 1 ? "link" : "links"}
