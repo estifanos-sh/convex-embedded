@@ -239,6 +239,12 @@ impl Keys {
         (self.sent(call), pages)
     }
 
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(super) fn sent_call(&self, id: u64) -> Option<&remote::KeyringAppend> {
+        let at = self.appends.partition_point(|append| append.id < id);
+        self.appends.get(at).filter(|append| append.id == id)
+    }
+
     pub(super) fn sent(&mut self, args: Object) -> u64 {
         self.sent_to(APPEND, args)
     }
@@ -261,30 +267,29 @@ impl Keys {
         let (Some(root), Some(proposed)) = (audience.ring.root(), &audience.ring.proposed) else {
             return;
         };
+        let Sent::Out(id) = proposed.sent else {
+            return;
+        };
         let Some(append) = self
-            .appends
-            .iter()
-            .find(|append| Sent::Out(append.id) == proposed.sent)
+            .sent_call(id)
+            .map(|append| Value::Object(append.args.clone()).encode())
         else {
             return;
         };
-        let staged = self
-            .appends
+        let staged: Vec<Vec<u8>> = proposed
+            .staging
             .iter()
-            .filter(|each| {
-                proposed
-                    .staging
-                    .as_ref()
-                    .is_some_and(|staging| staging.pages.contains_key(&each.id))
-            })
+            .flat_map(|staging| staging.pages.keys())
+            .filter_map(|page| self.sent_call(*page))
             .map(|each| Value::Object(each.args.clone()).encode())
             .collect();
+        self.counted.rooting += 1 + u64::try_from(staged.len()).unwrap_or(u64::MAX);
         self.unkept.answered.remove(&root);
         self.unkept.proposed.insert(
             root,
             KeyringProposed {
                 root,
-                append: Value::Object(append.args.clone()).encode(),
+                append,
                 entries: proposed.entries.clone(),
                 owed: proposed.owed.clone(),
                 staged,

@@ -4206,6 +4206,49 @@ fn lapsed_split(seed: Digest, dir: &Path) -> Result<(u64, u64), String> {
     ))
 }
 
+/// The appends a device's checks visited re-keying `n` audiences of its own in one turn, each log
+/// holding an `Invite` whose escrow the new key carries, none answered (docs/spec/sync/keys.yaml,
+/// Generation, Invited; principles.Cost).
+fn rekey_visits(seed: Digest, n: usize) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let rows: Vec<String> = (0..n).map(row).collect();
+    let mut tips = Vec::with_capacity(n);
+    for each in &rows {
+        let (log, _) = audience(&mut entropy, each, &owner, &[], &mut held).map_err(fail)?;
+        tips.push(
+            log.last()
+                .ok_or("an audience with no entry")?
+                .digest()
+                .map_err(fail)?,
+        );
+    }
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    for (each, tip) in rows.iter().zip(tips) {
+        let invitation = seal::Invitation::fresh(&mut entropy);
+        let invite = Entry::signed(
+            &owner.device,
+            tip,
+            Some(owner.anchor().map_err(fail)?),
+            Op::Invite {
+                key: invitation.key().map_err(fail)?,
+                recipient: invitation.holder().map_err(fail)?.published().clone(),
+            },
+        )
+        .map_err(fail)?;
+        device.extend(
+            (TABLE, each),
+            vec![KeyringEntry {
+                bytes: encoded(&invite, Entry::encode),
+                recipients: Vec::new(),
+            }],
+        );
+    }
+    device.rekey_rows(TABLE, &rows)
+}
+
 fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
     let (n, m) = (3, 30);
     let small = rotation([14; 32], n)?;
@@ -4265,7 +4308,22 @@ fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
             counted.removed
         ));
     }
-    Ok(held && owes == 1 && onto == 0)
+    let rekeyed = (rekey_visits([27; 32], 10)?, rekey_visits([27; 32], 100)?);
+    let even = rekeyed.0 > 0 && rekeyed.1 <= 2 * 10 * rekeyed.0;
+    lines.push(super::gate(
+        "sealer: appends visited holding n audiences re-keyed in one turn, each escrowing an invite",
+        "visited",
+        "appends",
+        (10, 100),
+        rekeyed,
+        "at most 2x an audience at 10n",
+        even,
+    ));
+    lines.push(format!(
+        "sealer: appends visited re-keying audiences with an escrowed invite in one turn: {} re-keying 10, {} re-keying 100",
+        rekeyed.0, rekeyed.1
+    ));
+    Ok(held && owes == 1 && onto == 0 && even)
 }
 
 /// docs/spec/sync/keys.yaml, Appended: a device reopened holding two verified account logs naming

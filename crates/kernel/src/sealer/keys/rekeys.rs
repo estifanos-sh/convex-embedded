@@ -545,10 +545,12 @@ impl Keys {
             .count();
         let escrows = self.escrows(entropy, &root, &escrowed, &staging.key)?;
         let (appended, pages) = self.paged(Some(&root), &id, bytes, leaving, (wraps, tail));
-        if !escrows.is_empty()
-            && let Some(append) = self.appends.iter_mut().find(|each| each.id == appended)
-        {
-            append.args.insert("escrows", Value::Array(escrows));
+        if !escrows.is_empty() {
+            self.counted.rooting += 1;
+            let at = self.appends.partition_point(|each| each.id < appended);
+            if let Some(append) = self.appends.get_mut(at).filter(|each| each.id == appended) {
+                append.args.insert("escrows", Value::Array(escrows));
+            }
         }
         self.proposals.insert(appended, root);
         let first = pages.iter().map(|(page, _)| *page).fold(appended, u64::min);

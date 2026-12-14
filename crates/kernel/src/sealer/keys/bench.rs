@@ -220,6 +220,15 @@ impl Bench {
             .map_err(|error| error.to_string())
     }
 
+    /// docs/spec/sync/keys.yaml, Generation, Invited
+    pub fn rekey_rows(&mut self, table: &str, rows: &[String]) -> Result<u64, String> {
+        let before = self.keys.counted.rooting;
+        for row in rows {
+            self.rekey((table, row))?;
+        }
+        Ok(self.keys.counted.rooting - before)
+    }
+
     /// docs/spec/sync/keys.yaml, Rooted
     pub fn root_rows(&mut self, table: &str, rows: &[String]) -> Result<u64, String> {
         let before = self.keys.counted.rooting;
