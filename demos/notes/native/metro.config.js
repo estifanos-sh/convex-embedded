@@ -14,6 +14,10 @@ if (env.VITE_CONVEX_URL) process.env.EXPO_PUBLIC_CONVEX_URL ??= env.VITE_CONVEX_
 // The web app's public origin, whose `/join` an invite link names (`src/client.ts`).
 if (env.NOTES_URL) process.env.EXPO_PUBLIC_NOTES_URL ??= env.NOTES_URL;
 if (env.VITE_CONVEX_SITE_URL) process.env.EXPO_PUBLIC_CONVEX_SITE_URL ??= env.VITE_CONVEX_SITE_URL;
+// The drill harness ships only in a bench build, which the p2p harness asks for with
+// `EXPO_PUBLIC_DRILL=1`; defined empty otherwise, so Metro folds `src/client.ts`'s guard and drops
+// `src/drill.ts` from the bundle.
+process.env.EXPO_PUBLIC_DRILL ??= "";
 // The schema seals a private space's content, so its device pack is signed
 // (docs/spec/fields/sealed.yaml, Signed): the key is a build secret, a PEM file `.env.local` names,
 // as the Swift and Gradle plugins read it.

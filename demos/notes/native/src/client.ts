@@ -8,12 +8,13 @@ import { AppState, Platform } from "react-native";
 import { Clock } from "../../lib/clock";
 import { Failures } from "../../lib/failure";
 import { Peers } from "../../lib/peers";
+import { Signal } from "../../lib/signal";
 import { Status } from "../../lib/stance";
 import { Telemetry } from "../../lib/telemetry";
 
 import { Account } from "./account";
 import { device } from "./device";
-import { Drill } from "./drill";
+import type { Drill } from "./drill";
 import { Joins } from "./joins";
 import { Menus } from "./menus";
 import { Navigator } from "./navigator";
@@ -64,20 +65,24 @@ class Composition {
   readonly menus = new Menus();
   readonly clock = new Clock();
   readonly joins = new Joins(this.client, this.failures);
-  readonly drill = new Drill(
-    this.client,
-    this.upload,
-    this.account,
-    this.navigator,
-    this.joins,
-    this.peers,
-  );
+  /**
+   * The drill harness, held only in a bench build (`EXPO_PUBLIC_DRILL=1`, which the p2p harness
+   * alone sets, `packages/embedded/bench/p2p/mobile.ts`): any other build folds the guard below
+   * and carries no drill.
+   */
+  readonly drill = new Signal<Drill | undefined>(undefined);
 
   constructor() {
     // A failed open is the client's own failure state (`client.subscribeToFailure`, the stopped
     // stance); the catch only keeps the rejection handled.
     void this.client.open().catch(() => undefined);
     this.clock.open();
+    if (process.env.EXPO_PUBLIC_DRILL === "1")
+      void import("./drill").then(({ Drill }) =>
+        this.drill.write(
+          new Drill(this.client, this.upload, this.account, this.navigator, this.joins, this.peers),
+        ),
+      );
     this.peers
       .open()
       .catch((error: unknown) => device.log(`the peer session never opened: ${String(error)}`));

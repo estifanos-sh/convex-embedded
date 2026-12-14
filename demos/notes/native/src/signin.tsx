@@ -1,6 +1,6 @@
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvex } from "convex/react";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useState, useSyncExternalStore } from "react";
 import {
   KeyboardAvoidingView,
   Linking,
@@ -62,11 +62,13 @@ export function SignInScreen() {
   }, [pending, refused, passkeys, setSession]);
   const submit = () => (creating ? account.create(name) : account.signIn());
   const bodies = useContext(Shelf);
+  const drilled = useSyncExternalStore(drill.subscribe, drill.get);
   useEffect(() => {
-    drill.launch(bodies);
-    const subscription = Linking.addEventListener("url", ({ url }) => drill.follow(url, bodies));
+    if (drilled === undefined) return;
+    drilled.launch(bodies);
+    const subscription = Linking.addEventListener("url", ({ url }) => drilled.follow(url, bodies));
     return () => subscription.remove();
-  }, [bodies]);
+  }, [bodies, drilled]);
   const form = (
     <View style={styles.form}>
       <View style={styles.entry}>

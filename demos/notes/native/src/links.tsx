@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import { useQuery } from "convex/react";
-import { useContext, useEffect, useRef } from "react";
+import { useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import { Linking } from "react-native";
 
 import { Shelf } from "./bodies";
@@ -79,10 +79,11 @@ export function Links() {
   const wide = useWide();
   const held = useQuery(api.spaces.list, {});
   const bodies = useContext(Shelf);
+  const drilled = useSyncExternalStore(drill.subscribe, drill.get);
   const launched = useRef(false);
   const opened = useRef(false);
   useEffect(() => {
-    drill.launch(bodies);
+    drilled?.launch(bodies);
     const follow = (url: string | null | undefined) => {
       if (url == null) return;
       const invite = decodeInvite(url);
@@ -95,14 +96,14 @@ export function Links() {
       void Linking.getInitialURL().then(follow);
     }
     const subscription = Linking.addEventListener("url", ({ url }) => {
-      drill.follow(url, bodies);
+      drilled?.follow(url, bodies);
       follow(url);
     });
     return () => subscription.remove();
-  }, [bodies]);
+  }, [bodies, drilled]);
   useEffect(() => {
     if (held === undefined) return;
-    drill.spaces.write(held);
+    drilled?.spaces.write(held);
     const follow = (url: string | null | undefined) => {
       const landed = url == null ? undefined : routes(held, url);
       if (landed === undefined) return;
@@ -120,6 +121,6 @@ export function Links() {
     }
     const subscription = Linking.addEventListener("url", ({ url }) => follow(url));
     return () => subscription.remove();
-  }, [held, wide]);
+  }, [drilled, held, wide]);
   return null;
 }

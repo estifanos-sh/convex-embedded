@@ -7,6 +7,8 @@
 // stock relay, whose bytes carried while cut tell a direct link from a relayed one with no count
 // from a device. Each host is driven by the same step list
 // (`demos/notes/swift/Notes/Drill.swift`, `bench/p2p/device.ts`) and read by the same log lines.
+// Each app is its bench build: release's code plus the drill, which no shipped build carries
+// (Swift's Bench configuration, Kotlin's `bench` build type, React Native's `EXPO_PUBLIC_DRILL`).
 // Each device signs in by passkey as the shipped apps do. The two are one user, the second device
 // unlocked by the first, when `b` is the Node host, which signs with the passkey its user's first
 // device wrote (`bench/p2p/passkey.ts`), as a synced password manager hands it to a second phone.
@@ -520,7 +522,10 @@ const scratch = mkdtempSync(join(tmpdir(), "p2p-"));
 const keyFile = join(scratch, "pack.pem");
 writeFileSync(keyFile, signingKey);
 
-/** The notes app for the simulator, built to dial the hop; the build fails a stale `.env.local`. */
+/**
+ * The notes app's Bench configuration for the simulator, built to dial the hop: Release's code
+ * plus the drill, so the run measures what ships. The build fails a stale `.env.local`.
+ */
 const iosApp = async (): Promise<string> => {
   const derived = join(TARGET, "ios");
   await exec(
@@ -535,7 +540,7 @@ const iosApp = async (): Promise<string> => {
       "-arch",
       "arm64",
       "-configuration",
-      "Debug",
+      "Bench",
       "-derivedDataPath",
       derived,
       "-quiet",
@@ -553,7 +558,7 @@ const iosApp = async (): Promise<string> => {
       },
     },
   );
-  const app = join(derived, "Build/Products/Debug-iphonesimulator/Embedded.app");
+  const app = join(derived, "Build/Products/Bench-iphonesimulator/Embedded.app");
   const baked = readFileSync(join(app, "deployment.txt"), "utf8");
   if (baked !== hopUrl(IOS_HOP))
     throw new Error(

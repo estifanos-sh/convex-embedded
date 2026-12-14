@@ -13,7 +13,7 @@
 
 /* Begin PBXFileReference section */
 		88F63D8A035D7F0DE3FDCF4A /* ProbeEmbedded.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = ProbeEmbedded.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		B2816DFEC32AC9A5E4E0C8DE /* swift */ = {isa = PBXFileReference; lastKnownFileType = folder; name = swift; path = ../../../../packages/swift; sourceTree = SOURCE_ROOT; };
+		B2816DFEC32AC9A5E4E0C8DE /* swift */ = {isa = PBXFileReference; lastKnownFileType = folder; name = swift; path = ../../../../../packages/swift; sourceTree = SOURCE_ROOT; };
 		CAB5C5B00E6A1218C15A5E93 /* Probe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Probe.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -98,7 +98,7 @@
 			mainGroup = DB6DDA5A2134BF36137D9D0B;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				4CC8B431C2F7E54C151C0E27 /* XCLocalSwiftPackageReference "../../../../packages/swift" */,
+				4CC8B431C2F7E54C151C0E27 /* XCLocalSwiftPackageReference "../../../../../packages/swift" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 3EAFA54CBB8AB664EC8F38A6 /* Products */;
@@ -128,7 +128,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nexport PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"\nrepo=\"$SRCROOT/../../../..\"\nset --\nif [ \"$PROBE_APP\" = bench ]; then set -- --convex \"$repo/packages/embedded/bench/linear/convex\" --local \"$repo/packages/embedded/bench/linear/local\"; fi\nnode \"$repo/node_modules/@estifanos-sh/convex-embedded/dist/internal/platform.mjs\" pack \"$repo\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\" convex-embedded \"$@\"\n";
+			shellScript = "set -e\nexport PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"\nrepo=\"$SRCROOT/../../../../..\"\nset --\nif [ \"$PROBE_APP\" = bench ]; then set -- --convex \"$repo/packages/embedded/bench/linear/convex\" --local \"$repo/packages/embedded/bench/linear/local\"; fi\nnode \"$repo/node_modules/@estifanos-sh/convex-embedded/dist/internal/platform.mjs\" pack \"$repo\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\" convex-embedded \"$@\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -329,9 +329,9 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		4CC8B431C2F7E54C151C0E27 /* XCLocalSwiftPackageReference "../../../../packages/swift" */ = {
+		4CC8B431C2F7E54C151C0E27 /* XCLocalSwiftPackageReference "../../../../../packages/swift" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ../../../../packages/swift;
+			relativePath = ../../../../../packages/swift;
 		};
 /* End XCLocalSwiftPackageReference section */
 

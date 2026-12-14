@@ -49,20 +49,20 @@ export class Builds {
     this.target = target;
   }
 
-  /** The Kotlin demo for device `name`, dialing `hop`. */
+  /** The Kotlin demo's bench build for device `name`, dialing `hop`: release's code plus the drill. */
   kotlin(name: string, hop: string): Promise<string> {
     return this.once(`kotlin-${name}`, async () => {
       const project = join(ROOT, "demos/notes/android");
       await exec("gradle", [
         "-p",
         project,
-        "assembleRelease",
+        "assembleBench",
         "-q",
         `-PdeploymentUrl=${hop}`,
         `-PapplicationIdSuffix=.p2p${name}`,
         `-PsigningKeyFile=${this.key}`,
       ]);
-      return this.keep(join(project, "build/outputs/apk/release"), `kotlin-${name}.apk`);
+      return this.keep(join(project, "build/outputs/apk/bench"), `kotlin-${name}.apk`);
     });
   }
 
@@ -118,13 +118,17 @@ export class Builds {
     });
   }
 
-  /** What React Native's bundle bakes: the hop, no telemetry site, the pack's key. */
+  /**
+   * What React Native's bundle bakes: the hop, no telemetry site, the pack's key, and the drill,
+   * which only a build with `EXPO_PUBLIC_DRILL` carries (`demos/notes/native/metro.config.js`).
+   */
   private native(hop: string, more: Record<string, string>): Record<string, string> {
     return {
       CI: "1",
       NODE_ENV: "production",
       EXPO_PUBLIC_CONVEX_URL: hop,
       EXPO_PUBLIC_CONVEX_SITE_URL: "",
+      EXPO_PUBLIC_DRILL: "1",
       CONVEX_EMBEDDED_SIGNING_KEY_FILE: this.key,
       ...more,
     };

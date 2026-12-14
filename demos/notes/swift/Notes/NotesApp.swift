@@ -14,8 +14,10 @@ private func bundled(_ name: String) -> String {
 @main
 struct NotesApp: App {
   @State private var app = AppModel(deploymentUrl: bundled("deployment"), siteUrl: bundled("site"))
+  #if DRILL
   /// What launch arguments ask the app to do, and the reads it holds for the app's life.
   @State private var drill = Drill()
+  #endif
 
   var body: some Scene {
     WindowGroup {
@@ -24,7 +26,9 @@ struct NotesApp: App {
         .onOpenURL { app.opened($0) }
         .task {
           await app.start()
+          #if DRILL
           await drill.run(app)
+          #endif
         }
     }
   }

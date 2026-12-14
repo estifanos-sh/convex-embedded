@@ -58,6 +58,17 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
+        // The p2p harness's and the latency benches' build: release's code and optimisation, plus
+        // the drill and the `perf` log (`src/bench`), so what they measure is what ships. Release
+        // and debug take the no-op `Drill` and `Perf` in `src/release`.
+        create("bench") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+        }
+    }
+
+    sourceSets {
+        getByName("debug").kotlin.srcDir("src/release/kotlin")
     }
 
     buildFeatures {

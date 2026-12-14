@@ -6,7 +6,7 @@
 // the bench's application is deployed to, and writes its steps to `target/bench/reconnect.<os>.json`;
 // `--ab` runs the A/B harness (`../ab`, `EMBEDDED_AB_ROUNDS` rounds) and writes `target/bench/ab.<os>.json`.
 // `--hosts` builds the bench's application into the React Native diagnostics app and into the
-// native host's own (the Swift probe, `demos/notes/swift/Probe`, on iOS; `kotlin/` here on
+// native host's own (the Swift probe, `packages/embedded/bench/native/Probe`, on iOS; `kotlin/` here on
 // Android), runs the same workloads with the same seed (`hosts.ts`) in each, the two apps launched
 // in turn for `EMBEDDED_HOSTS_ROUNDS` rounds, and prints one table of what each operation crossed
 // and spent per host, written to `target/bench/hosts.<os>.json`.
@@ -615,7 +615,7 @@ const swiftHost = (signing: string): string => {
     "xcodebuild",
     [
       "-project",
-      join(root, "demos/notes/swift/Probe/ProbeEmbedded.xcodeproj"),
+      join(root, "packages/embedded/bench/native/Probe/ProbeEmbedded.xcodeproj"),
       "-scheme",
       "ProbeEmbedded",
       "-configuration",

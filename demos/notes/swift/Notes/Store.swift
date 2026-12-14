@@ -516,6 +516,7 @@ final class Connection {
   }
 }
 
+#if DRILL
 /// The latencies the demo shows: each a span between two events the app saw, never a timer.
 @MainActor @Observable
 final class Perf {
@@ -581,3 +582,16 @@ final class Perf {
     log.notice("perf summary \(self.summary(), privacy: .public); \(bytes, privacy: .public)")
   }
 }
+#else
+/// A shipped build logs no latencies: the Bench configuration's `Perf` does.
+@MainActor
+final class Perf {
+  enum Kind { case keystroke, keypress }
+
+  func record(_ kind: Kind, since start: ContinuousClock.Instant) {}
+
+  func wrote(_ name: String, _ bytes: Int) {}
+
+  nonisolated static func watch(_ name: String, since start: ContinuousClock.Instant) {}
+}
+#endif

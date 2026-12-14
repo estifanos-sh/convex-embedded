@@ -80,8 +80,8 @@ universal link needs two things the repository can't set up for you:
   }
   ```
 
-Until both are in place, a link opens the web app in Safari, and a simulator run opens the join
-screen with `-drill join:<text>`.
+Until both are in place, a link opens the web app in Safari, and a simulator run of the Bench
+configuration opens the join screen with `-drill join:<text>`.
 
 Only spaces made on a device (New space) are rooms. The sample spaces the deployment seeds at
 first sign-in have no `readers` rows and no keyring: a keyring's every entry is signed by a member's
@@ -130,6 +130,15 @@ the handler, arrives through a webhook log stream (Pro plan,
 4. Open the same page in both and edit: each browser sees the other's edits as they land, before
    the deployment answers. With one name signed in on two devices, taking one offline shows a
    line on the page: "No internet. You and your other device are editing directly".
+
+## Bench builds
+
+The drills, the launch steps that drive an app with no hand on it, and the latency log they read
+ship in no app: each app carries them only in its bench build, which is the release build plus the
+drill, so what the pair bench (`packages/embedded/bench/p2p.ts`) and the latency benches measure is
+what ships. Swift builds the `Bench` configuration (`DRILL`), Kotlin the `bench` build type
+(`gradle -p demos/notes/android assembleBench`, the drill in `src/bench`), and React Native a
+release build with `EXPO_PUBLIC_DRILL=1`.
 
 ## Passkeys on simulators
 
