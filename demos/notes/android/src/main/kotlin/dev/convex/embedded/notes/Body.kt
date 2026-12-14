@@ -117,9 +117,26 @@ class Body(
     private val outline = client.live<List<OrderRow>>(scope, "pages:outline", mapOf("id" to page.raw))
     private val pages = client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page.raw), 64.0) { it.id.raw }
 
+    /**
+     * Whether a read moved since the rows were last read: they are read once the transition that
+     * moved it has reached every subscription, so the outline and the pages are read at the same
+     * change (docs/spec/runtime/kotlin.yaml, Transitioned).
+     */
+    private enum class Answers { Read, Moved }
+
+    private var answers = Answers.Read
+    private val transitions = scope.launch {
+        client.transitionFlow.collect {
+            if (answers == Answers.Moved) {
+                answers = Answers.Read
+                read()
+            }
+        }
+    }
+
     init {
-        outline.changed = { read() }
-        pages.changed = { read() }
+        outline.changed = { answers = Answers.Moved }
+        pages.changed = { answers = Answers.Moved }
     }
 
     fun block(id: BlockId): Block? = blocks[id]
@@ -191,6 +208,7 @@ class Body(
     }
 
     fun close() {
+        transitions.cancel()
         outline.close()
         pages.close()
     }

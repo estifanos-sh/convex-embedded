@@ -10,8 +10,9 @@ Shape:
     `Int64`, `Float64`, `Int32`, `Float32` and `ConvexNum` aliases of Convex's JSON numbers, and the
     `Convex-Client` header naming its version): an application written against it reads and calls
     the same. What Convex's client lacks is added beside it and named as added: `flush`, `clear`,
-    `close`, `connectionStateFlow`, `protocolFlow`, `failureFlow`, `pausedFlow`, `peersFlow`, `Session`,
-    `EmbeddedStore`, `ServerError.code` and `refusal`, and `ClientException.EmbeddedException`.
+    `close`, `connectionStateFlow`, `protocolFlow`, `failureFlow`, `pausedFlow`, `peersFlow`,
+    `transitionFlow`, `Session`, `EmbeddedStore`, `ServerError.code` and `refusal`, and
+    `ClientException.EmbeddedException`.
   from: [principles.Convex]
   source:
     - name: convex-mobile
@@ -200,6 +201,19 @@ Main:
       fields/base.Device,
       principles.Events,
     ]
+
+Transitioned:
+  rule: >-
+    `transitionFlow` emits once on the main thread for each block of Main that handed any subscriber
+    a result, after every collector it resumed ran, the turns a held mutation kept back released
+    together as one transition: as Convex's `onTransition` hears a transition once every query holds
+    its result, a collector of it reads every subscription the client holds at the same transition
+    and none between two, so an application that derives state from several subscriptions derives it
+    there, never in one subscription's collector. Collectors resumed on `Dispatchers.Main.immediate`
+    run inside the block, and those on `Dispatchers.Main` in its order after it, so a transition is
+    heard after the results of its own dispatcher's collectors; one still busy with an earlier
+    transition hears the latest.
+  from: [Main, queries/watches.Transition, queries/watches.Taken, principles.Convex]
 
 Opened:
   rule: >-

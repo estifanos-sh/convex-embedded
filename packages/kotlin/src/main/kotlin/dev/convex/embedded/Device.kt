@@ -52,6 +52,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -289,7 +291,7 @@ internal class Device private constructor(
       watches[watch] = handler
     } else {
       handler.publish(Publication(CoreAnswer.Failed(refusal.failure), null, null)) {}?.let { deposit ->
-        taken.turn { deposit()?.let(taken::resume) }
+        taken.turn { taken.handed(deposit()) }
       }
     }
     return watch
@@ -362,7 +364,7 @@ internal class Device private constructor(
               ?.let { deposit ->
                 // docs/spec/queries/watches.yaml, Urls
                 val shown = effect.owed?.let { owed -> { scope.launch { give(CoreInput.Shown(subscriber, owed)) }; Unit } }
-                turn.landing.add(Hand(subscriber, deposit, shown, taken::resume))
+                turn.landing.add(Hand(subscriber, deposit, shown, taken::handed))
               }
           }
         }
@@ -631,10 +633,10 @@ internal class Hand(
   val subscriber: Long,
   private val deposit: () -> (() -> Unit)?,
   private val told: (() -> Unit)?,
-  private val resume: (() -> Unit) -> Unit,
+  private val handed: ((() -> Unit)?) -> Unit,
 ) : Released {
   override fun hand() {
-    deposit()?.let(resume)
+    handed(deposit())
   }
 
   override fun shown() {
@@ -642,10 +644,16 @@ internal class Hand(
   }
 }
 
-/** docs/spec/queries/watches.yaml, Taken, Transition */
+/** docs/spec/queries/watches.yaml, Taken, Transition; docs/spec/runtime/kotlin.yaml, Transitioned */
 internal class Taken {
   private val hold = Native.holdOpen()
   private val resumes = ArrayList<() -> Unit>()
+  /// docs/spec/runtime/kotlin.yaml, Transitioned
+  val transitions = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  private var state = State.Idle
+
+  /// docs/spec/runtime/kotlin.yaml, Transitioned
+  private enum class State { Idle, Handed }
 
   /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/mutations/settlement.yaml, Answered
   fun turn(settled: List<() -> Unit> = emptyList(), deposit: () -> Unit) {
@@ -656,13 +664,18 @@ internal class Taken {
         val ready = resumes.toList()
         resumes.clear()
         for (resume in ready) resume()
+        if (state == State.Handed) {
+          state = State.Idle
+          transitions.tryEmit(Unit)
+        }
         if (settled.isNotEmpty()) Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { for (settle in settled) settle() })
       },
     )
   }
 
-  fun resume(resume: () -> Unit) {
-    resumes.add(resume)
+  fun handed(resume: (() -> Unit)?) {
+    state = State.Handed
+    if (resume != null) resumes.add(resume)
   }
 
   fun make(): Long? {

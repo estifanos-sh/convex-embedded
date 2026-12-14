@@ -220,6 +220,9 @@ class MobileConvexClient(
             throw internal(error.failure)
         }
 
+    /// docs/spec/runtime/kotlin.yaml, Transitioned
+    internal fun transitions(): Flow<Unit> = taken.transitions
+
     /// docs/spec/sync/peers.yaml, Observed
     internal fun peers(): Flow<List<PeerRoom>> = flow {
         val device = try {

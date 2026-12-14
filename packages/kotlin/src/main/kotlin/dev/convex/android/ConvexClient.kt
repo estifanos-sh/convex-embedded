@@ -147,6 +147,12 @@ open class ConvexClient(
         if (client is MobileConvexClient) emitAll(client.peers())
     }
 
+    /// docs/spec/runtime/kotlin.yaml, Transitioned
+    val transitionFlow: Flow<Unit> = flow {
+        val client = ffiClient
+        if (client is MobileConvexClient) emitAll(client.transitions())
+    }
+
     /** docs/spec/sync/peers.yaml, Observed */
     val keysFlow: Flow<dev.convex.embedded.wire.KeysReport> = flow {
         val client = ffiClient

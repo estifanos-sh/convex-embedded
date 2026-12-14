@@ -103,7 +103,12 @@ meanwhile ([connection state](/guide/client#connection-state)). `pausedFlow`, a 
 accept it, and null otherwise, so the app can say it waits to sign in. `peersFlow`, a `Flow` of
 `List<PeerRoom>` (convex-js's `peers()` and `subscribeToPeers()`), emits the rooms this device is
 seated in and how far each member's edits have reached it while it is collected
-([peers](/features/peers)). A failure with one of the
+([peers](/features/peers)). `transitionFlow`, a `Flow` of `Unit` (the `onTransition` of convex-js's
+`BaseConvexClient`), emits on the main thread once for each change the client's subscriptions are
+handed, after every subscription's collector resumed with its result: a collector of it reads
+every subscription at the same change, so state derived from several queries is derived there,
+while one subscription's collector may run before another's result of the same change arrives.
+Collect it on the dispatcher the subscriptions are collected on. A failure with one of the
 [error codes](/reference/errors) is a `ServerError` carrying `code` and `refusal`.
 
 The core runs on its own thread; the socket and file transfers are OkHttp's.
