@@ -117,11 +117,14 @@ private struct SignInScreen: View {
         .padding(.horizontal, Theme.spaceXs)
       }
       Button(action: creating ? create : signIn) {
-        HStack(spacing: Theme.spaceSm) {
-          if busy { ProgressView().tint(Theme.brandContent) }
-          Text(busy ? "Waiting for your passkey…" : creating ? "Create account" : "Sign in with passkey")
-        }
-        .frame(maxWidth: .infinity)
+        // The label keeps its place while busy, so the button never changes size.
+        Text(creating ? "Create account" : "Sign in with passkey")
+          .opacity(busy ? 0 : 1)
+          .overlay {
+            if busy { ProgressView().tint(Theme.brandContent) }
+          }
+          .frame(maxWidth: .infinity)
+          .accessibilityValue(busy ? "Waiting for your passkey" : "")
       }
       .buttonStyle(.borderedProminent)
       .buttonBorderShape(.capsule)

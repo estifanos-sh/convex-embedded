@@ -97,13 +97,7 @@ export function SignInScreen() {
         busy={pending}
         disabled={creating && name.trim() === ""}
         kind="brand"
-        label={
-          pending
-            ? "Waiting for your passkey…"
-            : creating
-              ? "Create account"
-              : "Sign in with passkey"
-        }
+        label={creating ? "Create account" : "Sign in with passkey"}
         onPress={submit}
       />
       <Button

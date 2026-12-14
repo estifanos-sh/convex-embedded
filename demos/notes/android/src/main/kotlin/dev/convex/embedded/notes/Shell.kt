@@ -63,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -260,22 +261,21 @@ fun SignInScreen(viewModel: NotesViewModel, phase: AuthPhase) {
                 ),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             ) {
-                if (busy) {
-                    CircularProgressIndicator(
-                        Modifier.size(18.dp),
-                        color = palette.brandContent,
-                        strokeWidth = 2.dp,
+                // The label keeps its place while busy, so the button never changes size.
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        if (creating) "Create account" else "Sign in with passkey",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.alpha(if (busy) 0f else 1f),
                     )
-                    Spacer(Modifier.width(10.dp))
+                    if (busy) {
+                        CircularProgressIndicator(
+                            Modifier.size(18.dp),
+                            color = palette.brandContent,
+                            strokeWidth = 2.dp,
+                        )
+                    }
                 }
-                Text(
-                    when {
-                        busy -> "Waiting for your passkey…"
-                        creating -> "Create account"
-                        else -> "Sign in with passkey"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                )
             }
             TextButton(
                 onClick = { creating = !creating },

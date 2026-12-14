@@ -76,14 +76,14 @@ export function Button({
         busy && styles.busy,
       ]}
     >
-      {busy ? (
-        <ActivityIndicator color={ink} size="small" />
-      ) : glyph === undefined ? null : (
-        <Icon color={ink} medium name={glyph} size={icon.md} />
-      )}
-      <Text style={[text.button, { color: ink }, kind === "plain" && ios && styles.plainLabel]}>
-        {label}
-      </Text>
+      {/* The label keeps its place while busy, so the button never changes size. */}
+      <View style={[styles.label, busy && styles.hidden]}>
+        {glyph === undefined ? null : <Icon color={ink} medium name={glyph} size={icon.md} />}
+        <Text style={[text.button, { color: ink }, kind === "plain" && ios && styles.plainLabel]}>
+          {label}
+        </Text>
+      </View>
+      {busy ? <ActivityIndicator color={ink} size="small" style={styles.spinner} /> : null}
     </Pressable>
   );
 }
@@ -413,6 +413,9 @@ function sheet(colors: Palette) {
     tonal: { backgroundColor: colors.background.primary },
     plain: { minHeight: touch },
     plainLabel: { fontWeight: "400" },
+    label: { flexDirection: "row", alignItems: "center", gap: space.sm },
+    hidden: { opacity: 0 },
+    spinner: { position: "absolute" },
     pressed: { opacity: 0.6 },
     off: { backgroundColor: colors.background.selected },
     busy: { opacity: 0.7 },
