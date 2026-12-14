@@ -590,6 +590,13 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/pages.yaml, Echo
+    pub fn unpaired(&mut self, now: value::Time, rows: Vec<(String, String)>) {
+        if self.pulls.place(rows) {
+            self.event(now, Event::Listed);
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked
     pub fn left(&mut self, now: value::Time, left: Vec<storage::LeftHeld>) {
         if !left.is_empty() {
@@ -1956,7 +1963,9 @@ impl RemoteDriver {
             Waiter::Seed { open } => {
                 self.pulls.feeds.opened(&mut self.session, open, result)?;
             }
-            Waiter::Resolve => self.pulls.answered_resolve(result, tick)?,
+            Waiter::Resolve => self
+                .pulls
+                .answered_resolve(&mut self.session, result, tick)?,
             Waiter::Upload => {
                 let next = !self.replay.fenced();
                 tick.merge(self.uploads.answered(&mut self.session, result, next)?);

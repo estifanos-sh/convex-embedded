@@ -19,6 +19,16 @@ const CREATED: &str = "_creationTime";
 
 type Landed = Option<(Object, f64)>;
 
+/// docs/spec/sync/peers.yaml, Placed
+enum Lodged {
+    Rowed {
+        present: bool,
+        inserted: bool,
+        moved: bool,
+    },
+    Unlanded,
+}
+
 impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Released
     pub(super) fn room_render(
@@ -33,6 +43,7 @@ impl Txn<'_> {
             rendered.placed.extend(shown.placed);
             rendered.left.extend(shown.left);
             rendered.unlanded.extend(shown.unlanded);
+            rendered.unpaired.extend(shown.unpaired);
             if shown.moved {
                 rendered.moved = true;
                 moved.push((row.table.clone(), row.id.clone()));
@@ -108,7 +119,7 @@ impl Txn<'_> {
         let rowed = projection
             .as_ref()
             .and_then(|projection| projection.standing.rowed);
-        let (present, inserted, moved) = if layered || rowed.is_some() {
+        let landing = if layered || rowed.is_some() {
             self.room_row(
                 (table, id),
                 own,
@@ -117,12 +128,30 @@ impl Txn<'_> {
                 written,
             )?
         } else {
-            (self.doc_has(table, id)?, false, false)
+            Lodged::Rowed {
+                present: self.doc_has(table, id)?,
+                inserted: false,
+                moved: false,
+            }
+        };
+        let Lodged::Rowed {
+            present,
+            inserted,
+            moved,
+        } = landing
+        else {
+            let mut rendered = Rendered::default();
+            rendered.unlanded.push((table.to_owned(), id.to_owned()));
+            self.room_unpaired((table, id), &mut rendered)?;
+            return Ok(rendered);
         };
         let mut rendered = Rendered {
             moved,
             ..Rendered::default()
         };
+        if inserted {
+            self.room_unpaired((table, id), &mut rendered)?;
+        }
         if !present {
             self.fields_hidden((table, id), &logged)?;
             return Ok(rendered);
@@ -155,6 +184,20 @@ impl Txn<'_> {
         Ok(rendered)
     }
 
+    /// docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, First
+    fn room_unpaired(
+        &self,
+        (table, id): (&str, &str),
+        rendered: &mut Rendered,
+    ) -> Result<(), StorageError> {
+        if let Some(row) = value::RowId::decode(id)
+            && matches!(self.id_resolve(table, row)?, crate::Locus::Unbound(_))
+        {
+            rendered.unpaired.push((table.to_owned(), id.to_owned()));
+        }
+        Ok(())
+    }
+
     fn room_row(
         &self,
         (table, id): (&str, &str),
@@ -162,7 +205,7 @@ impl Txn<'_> {
         plain: &[(&str, &Shown)],
         (layered, projection): (bool, Option<&Projection>),
         written: &mut Vec<RowKey>,
-    ) -> Result<(bool, bool, bool), StorageError> {
+    ) -> Result<Lodged, StorageError> {
         let runtime = self.store().runtime(table)?;
         let stored = self.documents(&runtime, |documents| documents.read(id))?;
         let held = match &stored {
@@ -193,7 +236,8 @@ impl Txn<'_> {
         let (mut fields, created) = match (&landed, image) {
             (Some((fields, created)), _) => (fields.clone(), *created),
             (None, Some(image)) => imaged(image, held.as_ref().map_or(0.0, |(_, at)| *at)),
-            (None, None) => (Object::new(), 0.0),
+            // docs/spec/sync/peers.yaml, Placed
+            (None, None) => return Ok(Lodged::Unlanded),
         };
         let present = (landed.is_some() || image.is_some()) && hidden.is_none();
         let kinds = &runtime.def.merge_fields;
@@ -248,7 +292,11 @@ impl Txn<'_> {
         if !layered && !self.row_has_pending_edit(table, id)? {
             self.origin_base_forget(table, id)?;
         }
-        Ok((present, inserted, moved))
+        Ok(Lodged::Rowed {
+            present,
+            inserted,
+            moved,
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Reached

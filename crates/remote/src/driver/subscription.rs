@@ -177,9 +177,18 @@ struct Resolve {
     answered: Option<(u64, BTreeMap<String, String>)>,
     refused: Option<u64>,
     queued: Option<BTreeSet<(String, String)>>,
+    /// docs/spec/sync/peers.yaml, Placed
+    placed: BTreeMap<(String, String), Filed>,
     /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     sent: (u64, u64),
+}
+
+/// docs/spec/sync/pages.yaml, Echo
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filed {
+    Fresh,
+    Beside,
 }
 
 #[derive(Default)]
@@ -197,6 +206,15 @@ impl PullLane {
     #[cfg(feature = "counters")]
     pub(crate) const fn resolves(&self) -> (u64, u64) {
         self.resolve.sent
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
+    pub(crate) fn place(&mut self, rows: Vec<(String, String)>) -> bool {
+        let mut armed = false;
+        for row in rows {
+            armed |= self.resolve.placed.insert(row, Filed::Fresh) != Some(Filed::Fresh);
+        }
+        armed
     }
 
     /// docs/spec/sync/remote.yaml, Staged
@@ -364,6 +382,7 @@ impl PullLane {
         let minted: BTreeSet<(String, String)> = echo
             .minted()
             .chain(resolve.queued.iter().flatten())
+            .chain(resolve.placed.keys())
             .filter(|(table, _)| tables.contains(table.as_str()))
             .cloned()
             .collect();
@@ -428,6 +447,7 @@ impl PullLane {
     /// docs/spec/sync/pages.yaml, Echo
     pub(crate) fn answered_resolve(
         &mut self,
+        session: &mut Session,
         result: FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
@@ -440,6 +460,9 @@ impl PullLane {
             }
             tick.diagnostic(function_result_error(storage::WIRE_ENDPOINT_PULL, &result).cause());
             self.resolve.refused = Some(through);
+            for placing in self.resolve.placed.values_mut() {
+                *placing = Filed::Beside;
+            }
             return Ok(());
         };
         let hosted = Spans::exact(value.bytes(), "resolve answer", &["named"])?.array("named")?;
@@ -449,17 +472,49 @@ impl PullLane {
             ));
         }
         let mut named = BTreeMap::new();
-        for ((_, minted), hosted) in asked.into_iter().zip(hosted) {
-            match Value::decode(hosted) {
+        let mut paired = Vec::new();
+        for (row, hosted) in asked.into_iter().zip(hosted) {
+            let decoded = Value::decode(hosted);
+            match decoded {
                 Ok(Value::String(hosted)) => {
-                    named.insert(hosted, minted);
+                    if self.resolve.placed.remove(&row).is_some() {
+                        paired.push(storage::RemoteIdMap {
+                            table: row.0,
+                            server_document_id: hosted.clone(),
+                            local_document_id: row.1.clone(),
+                        });
+                    }
+                    named.insert(hosted, row.1);
                 }
-                Ok(Value::Null) => {}
+                Ok(Value::Null) => {
+                    if let Some(placing) = self.resolve.placed.get_mut(&row) {
+                        *placing = Filed::Beside;
+                    }
+                }
                 _ => return Err(RemoteError::protocol("a resolve answer names a non-id")),
             }
         }
         self.resolve.refused = None;
         self.resolve.answered = Some((through, named));
+        if paired.is_empty() {
+            return Ok(());
+        }
+        // docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, Named
+        let (_, commit) = session
+            .store
+            .step(Partition, |store| Ok(store.id().name(&paired)?))?;
+        for pair in paired {
+            tick.row(ChangedRow {
+                table: pair.table,
+                id: pair.local_document_id,
+                fields: Vec::new(),
+                paged: false,
+                deleted: false,
+            });
+        }
+        if let Some(commit) = &commit {
+            tick.committed(commit);
+        }
         Ok(())
     }
 
@@ -473,6 +528,14 @@ impl PullLane {
             return Ok(None);
         }
         let Some((generation, front)) = self.writes.front() else {
+            let alone: Vec<(String, String)> = self
+                .resolve
+                .placed
+                .iter()
+                .filter(|(_, placing)| **placing == Filed::Fresh)
+                .map(|(row, _)| row.clone())
+                .collect();
+            self.ask(session, alone)?;
             return Ok(None);
         };
         if matches!(front.write, RemoteWrite::Held { .. }) {

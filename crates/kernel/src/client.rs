@@ -210,12 +210,17 @@ impl Client {
         (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
     ) {
         watches.placed(&moved.rows, outbox, broken);
-        if moved.placed.is_empty() && moved.left.is_empty() && moved.followed.is_empty() {
+        if moved.placed.is_empty()
+            && moved.left.is_empty()
+            && moved.followed.is_empty()
+            && moved.unpaired.is_empty()
+        {
             return;
         }
         self.driver.followed(now, moved.followed);
         self.driver.placed(now, moved.placed);
         self.driver.left(now, moved.left);
+        self.driver.unpaired(now, moved.unpaired);
         for effect in self.driver.effects() {
             self.release(effect, store, outbox, watches, broken);
         }
