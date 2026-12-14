@@ -84,8 +84,12 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
                 },
             )
         } else {
+            // The request iOS makes: no allow list, so every provider's passkey for `RP_ID` is
+            // offered at once. The challenge stays bound to the typed name's user, so the
+            // deployment still refuses another account's passkey.
+            val open = JsonObject(start["options"]?.jsonObject.orEmpty() - "allowCredentials").toString()
             val used = try {
-                manager.getCredential(context, GetCredentialRequest(listOf(GetPublicKeyCredentialOption(options))))
+                manager.getCredential(context, GetCredentialRequest(listOf(GetPublicKeyCredentialOption(open))))
             } catch (_: GetCredentialCancellationException) {
                 throw SignInRefused("The passkey was not used.")
             }
