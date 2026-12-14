@@ -147,8 +147,8 @@ Turn:
     before anything else (sync/keys.yaml, Slot, Leave); then a pin's heal, re-appends, owed adds,
     re-keys of stale and lagging audiences, owed removals, joins completed, anchors, invites
     registered, the link, the label and successors. What a turn verified or signed is kept in one
-    commit at its end, a root this device signed and its wrap only in the commit of the turn that
-    takes its append's ordered answer, so a store never holds a root the deployment refused or never
+    commit at its end, a root this device signed and its wrap as a log only in the commit of the
+    turn that takes its append's ordered answer, its calls kept as signed until then, so a store never holds a root the deployment refused or never
     answered (sync/keys.yaml, Ordered), and the keys count each keep that wrote an entry, a wrap or
     a sender record, so a session tells its links its tips again only when one moved
     (sync/peers.yaml, Keyrings).

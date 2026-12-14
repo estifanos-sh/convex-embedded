@@ -2149,6 +2149,88 @@ fn ended_root(seed: Digest, dir: &Path, landed: bool) -> Result<Lapsed, String> 
     })
 }
 
+/// A creator's device that sealed a value under the first root of the vault its own push
+/// inserted, restarted from its store before the root's append was answered, the deployment
+/// having filed it when `landed`; then run against a deployment that files its appends
+/// (docs/spec/sync/keys.yaml, Ordered; principles.NoLoss).
+fn restarted_root(seed: Digest, dir: &Path, landed: bool) -> Result<Lapsed, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let vault = crate::fixture::minted(TABLE, 0);
+    let row = crate::fixture::minted(MEMBERS, 0);
+    let hosted = (
+        super::store::numbered_id(200, 1),
+        super::store::numbered_id(201, 1),
+    );
+    let store = created_store(dir, &vault, &row, "owner", (&hosted.0, &hosted.1))
+        .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
+    let mut filed = Filed::default();
+    let audience = format!("{TABLE}:{vault}");
+    let mut sealed = None;
+    for round in 0..16 {
+        if round == 1 {
+            device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
+        }
+        device.turn(&store)?;
+        let mut answers = Vec::new();
+        for append in device.appends() {
+            if rooted_by(&append.args, &audience)?.is_some() {
+                if landed {
+                    filed.append(&append.args)?;
+                }
+                sealed = Some(device.seal((TABLE, &vault), FIELD, b"before")?);
+                continue;
+            }
+            answers.push(filed_answer(&mut filed, &append));
+        }
+        for (key, read) in device.reads() {
+            if let Some(result) = filed.answer(&key, &read, "owner") {
+                answers.push(remote::KeyringAnswer::Read { key, result });
+            }
+        }
+        device.answer(answers);
+        if sealed.is_some() {
+            break;
+        }
+    }
+    let Some(envelope) = sealed else {
+        return Err("a creator that appended no root of its audience".to_owned());
+    };
+    let mut device = restart(device, &owner.seed, "owner", &store, [seed[0] ^ 1; 32])?;
+    let mut refused = 0;
+    for _ in 0..24 {
+        answered_round(
+            &mut device,
+            &store,
+            &mut filed,
+            &audience,
+            &mut |filed, _, append| {
+                let answer = filed_answer(filed, &append);
+                if matches!(
+                    &answer,
+                    remote::KeyringAnswer::Appended { result: Err(_), .. }
+                ) {
+                    refused += 1;
+                }
+                answer
+            },
+        )?;
+    }
+    let opened = device
+        .open((TABLE, &vault), FIELD, &envelope)
+        .is_ok_and(|plain| plain == b"before");
+    let sealed = device.seal_online((TABLE, &vault), FIELD, b"after").is_ok();
+    let roots =
+        u64::try_from(filed.names.get(&audience).map_or_default(Vec::len)).unwrap_or(u64::MAX);
+    Ok(Lapsed {
+        roots,
+        refused,
+        opened,
+        sealed,
+    })
+}
+
 /// What a creator's device does once a session ended before the deployment answered its `Named`
 /// entry and its first sender record (docs/spec/sync/keys.yaml, Ordered, Hosted).
 struct Unwaited {
@@ -3094,7 +3176,25 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a Named entry and a sender record a session ended on: Named entries filed {}; sender records filed {}; push withheld {:?}",
         unwaited.named, unwaited.senders, unwaited.withheld
     ));
-    Ok(reroots && lapsed && waits)
+    let lost = restarted_root([19; 32], &dir, false)?;
+    let landed = restarted_root([19; 32], &dir, true)?;
+    let kept = [&lost, &landed]
+        .iter()
+        .all(|each| each.roots == 1 && each.refused == 0 && each.opened && each.sealed);
+    lines.push(super::gate(
+        "sealer: a creator's root in flight across a restart",
+        "refused",
+        "appends",
+        (0, 1),
+        (lost.refused, landed.refused),
+        "= 0, one root filed, the value sealed before the restart opened",
+        kept,
+    ));
+    lines.push(format!(
+        "sealer: a creator's root in flight across a restart, unfiled then filed: roots filed {} and {}; appends refused after {} and {}; the value sealed before opened {} and {}; sealed again {} and {}",
+        lost.roots, landed.roots, lost.refused, landed.refused, lost.opened, landed.opened, lost.sealed, landed.sealed
+    ));
+    Ok(reroots && lapsed && waits && kept)
 }
 
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {

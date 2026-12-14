@@ -1,9 +1,10 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    APPEND, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, KEY_ID, KeyringOwed, KeyringProposed,
-    KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, STAGED, Settled, Unopened, Value,
-    Wraps, bytes_of, fixed, owing, settled, staging, text, wrap_of,
+    APPEND, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, Holder, KEY_ID, Key, KeyringOwed,
+    KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Rooted, STAGED,
+    Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing, settled, staging, text,
+    wrap_of,
 };
 
 impl Keys {
@@ -290,6 +291,167 @@ impl Keys {
         self.unkept.answered.push(root);
     }
 
+    /// docs/spec/sync/keys.yaml, Paged
+    fn own_wrap(
+        &self,
+        root: Digest,
+        id: [u8; KEY_ID],
+        calls: &mut dyn Iterator<Item = &Object>,
+    ) -> Option<(Key, Holder, KeyringWrap)> {
+        let (account, holder) = self
+            .account
+            .as_ref()
+            .map(|account| (account.root, &account.opened.1))?;
+        let row = calls
+            .filter_map(|call| match call.get("wraps") {
+                Some(Value::Array(wraps)) => Some(wraps),
+                _ => None,
+            })
+            .flatten()
+            .find(|row| {
+                row.get("member")
+                    .and_then(Value::as_str)
+                    .and_then(fixed::<32>)
+                    == Some(account)
+            })?;
+        let recipient: [u8; 32] = row.get("recipient").and_then(bytes_of)?.try_into().ok()?;
+        let bytes = row.get("bytes").and_then(bytes_of)?;
+        let key = seal::unwrap(holder, &root, &id, &wrap_of(bytes)?).ok()?;
+        let opened = key.holder().ok()?;
+        Some((
+            key,
+            opened,
+            KeyringWrap {
+                root,
+                key: id,
+                member: account,
+                recipient,
+                bytes: bytes.to_vec(),
+            },
+        ))
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Turn
+    pub(super) fn hold_root(&mut self, rooted: &Rooted) {
+        let Some((last, staged)) = rooted.calls.split_last().filter(|_| rooted.name.is_some())
+        else {
+            return;
+        };
+        let root = rooted.root;
+        self.unkept.answered.retain(|each| *each != root);
+        self.unkept.proposed.retain(|each| each.root != root);
+        self.unkept.proposed.push(KeyringProposed {
+            root,
+            append: Value::Object(last.clone()).encode(),
+            entries: rooted.entries.clone(),
+            owed: rooted.owed.clone(),
+            staged: staged
+                .iter()
+                .map(|call| Value::Object(call.clone()).encode())
+                .collect(),
+        });
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered, Hosted
+    pub(super) fn reroot_held(&mut self, proposed: Vec<KeyringProposed>) -> Vec<KeyringProposed> {
+        let mut rest = Vec::with_capacity(proposed.len());
+        for kept in proposed {
+            let first = kept
+                .entries
+                .first()
+                .and_then(|entry| seal::read(&entry.bytes, Entry::decode).ok());
+            match first {
+                Some(entry) if matches!(entry.body.op, Op::Root { .. }) => self.rerooted(kept),
+                _ => rest.push(kept),
+            }
+        }
+        rest
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered, Hosted
+    fn rerooted(&mut self, kept: KeyringProposed) {
+        let KeyringProposed {
+            root,
+            append,
+            entries,
+            owed,
+            staged,
+        } = kept;
+        let calls: Option<Vec<Object>> = staged
+            .iter()
+            .chain([&append])
+            .map(|call| match Value::decode(call) {
+                Ok(Value::Object(call)) => Some(call),
+                _ => None,
+            })
+            .collect();
+        let decoded: Vec<Entry> = entries
+            .iter()
+            .map_while(|entry| seal::read(&entry.bytes, Entry::decode).ok())
+            .collect();
+        let (Some(calls), Some(first), Some(last), true) = (
+            calls,
+            decoded.first(),
+            decoded.last(),
+            decoded.len() == entries.len(),
+        ) else {
+            return self.answered_proposal(root);
+        };
+        let (
+            Op::Root {
+                name: Name::Row { table, row, keyed },
+                ..
+            },
+            Ok(digest),
+            Ok(tip),
+        ) = (&first.body.op, first.digest(), last.digest())
+        else {
+            return self.answered_proposal(root);
+        };
+        if digest != root {
+            return self.answered_proposal(root);
+        }
+        let name = (table.clone(), row.clone());
+        let key = decoded.iter().find_map(|entry| match &entry.body.op {
+            Op::Key { id, .. } => Some(*id),
+            _ => None,
+        });
+        let opened = key.and_then(|id| self.own_wrap(root, id, &mut calls.iter()));
+        if *keyed && opened.is_none() {
+            return self.answered_proposal(root);
+        }
+        // docs/spec/sync/keys.yaml, Hosted; docs/spec/fields/sealed.yaml, Unkeyed
+        if value::Minted::decode(row).is_some() {
+            let eager = opened
+                .as_ref()
+                .and_then(|(key, _, wrap)| Some((key.clone(), key.holder().ok()?, wrap.clone())));
+            let installed = self.rooted(Rooted {
+                name: Some(name.clone()),
+                root,
+                tip,
+                entries: entries.clone(),
+                opened: eager,
+                owed: Vec::new(),
+                calls: Vec::new(),
+            });
+            if installed.is_err() {
+                return self.answered_proposal(root);
+            }
+        }
+        self.signing.insert(
+            root,
+            Signed::Asked(Rooted {
+                name: Some(name),
+                root,
+                tip,
+                entries,
+                opened,
+                owed,
+                calls,
+            }),
+        );
+    }
+
     /// docs/spec/sync/sealer.yaml, Owes
     pub(super) fn reowe_held(&mut self, owes: Vec<KeyringOwed>, proposed: Vec<KeyringProposed>) {
         for owed in owes {
@@ -302,6 +464,14 @@ impl Keys {
                 self.lodge(owed);
             }
         }
+        // docs/spec/sync/keys.yaml, Ordered
+        let rooting: Vec<Debt> = self
+            .rootings()
+            .flat_map(|rooting| rooting.owed.iter().map(owing))
+            .collect();
+        for debt in rooting {
+            self.lift(&debt);
+        }
         self.unkept.owed.clear();
         for each in proposed {
             self.restore(each);
@@ -309,10 +479,6 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one kept proposal, its staged pages and its final call, sent again in their order"
-    )]
     pub(super) fn restore(&mut self, kept: KeyringProposed) {
         let KeyringProposed {
             root,
@@ -350,42 +516,9 @@ impl Keys {
             Op::Key { id, .. } => Some(*id),
             _ => None,
         });
-        let own = self
-            .account
-            .as_ref()
-            .map(|account| (account.root, &account.opened.1));
         // docs/spec/sync/keys.yaml, Paged
-        let rekeyed = rekeys.zip(own).and_then(|(id, (account, holder))| {
-            let row = staged
-                .iter()
-                .chain([&args])
-                .filter_map(|call| match call.get("wraps") {
-                    Some(Value::Array(wraps)) => Some(wraps),
-                    _ => None,
-                })
-                .flatten()
-                .find(|row| {
-                    row.get("member")
-                        .and_then(Value::as_str)
-                        .and_then(fixed::<32>)
-                        == Some(account)
-                })?;
-            let recipient: [u8; 32] = row.get("recipient").and_then(bytes_of)?.try_into().ok()?;
-            let bytes = row.get("bytes").and_then(bytes_of)?;
-            let key = seal::unwrap(holder, &root, &id, &wrap_of(bytes)?).ok()?;
-            let opened = key.holder().ok()?;
-            Some((
-                key,
-                opened,
-                KeyringWrap {
-                    root,
-                    key: id,
-                    member: account,
-                    recipient,
-                    bytes: bytes.to_vec(),
-                },
-            ))
-        });
+        let rekeyed =
+            rekeys.and_then(|id| self.own_wrap(root, id, &mut staged.iter().chain([&args])));
         let Some(audience) = self.audience(&root) else {
             return self.answered_proposal(root);
         };

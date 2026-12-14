@@ -1361,6 +1361,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered
     fn sign(&mut self, id: u64, rooted: Rooted) {
+        self.hold_root(&rooted);
         self.signed.insert(id, rooted.root);
         self.signing
             .insert(rooted.root, Signed::Sent { id, rooted });
@@ -1439,6 +1440,10 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Stood
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one open of everything the store keeps of the keys, in the order each part needs"
+    )]
     pub(crate) fn load(
         partition: String,
         user: String,
@@ -1494,6 +1499,7 @@ impl Keys {
             .collect();
         keys.pin_held();
         keys.anchor();
+        let proposed = keys.reroot_held(held.proposed);
         let mut unsent: BTreeMap<(Digest, [u8; 16], String), Option<Vec<u8>>> = held
             .unsent
             .iter()
@@ -1528,7 +1534,7 @@ impl Keys {
             keys.open_audience(&name, waits);
         }
         keys.repart(held.splits);
-        keys.reowe_held(held.owed, held.proposed);
+        keys.reowe_held(held.owed, proposed);
         if !held.unsent.is_empty() {
             keys.sealing = Some(0);
         }

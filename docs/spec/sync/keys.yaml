@@ -1320,7 +1320,10 @@ Ordered:
     append's answer names bounds signing only until a read of the log answers a shorter one. A root
     whose append a session ended unanswered (sync/remote.yaml, Ended) is neither torn down nor signed
     again: the device reads its log, a log holding the whole root orders it, and otherwise the calls
-    carrying it are sent again as they were signed, past those the log already holds; any other
+    carrying it are sent again as they were signed, past those the log already holds. The calls
+    carrying an audience's root stay in its store, with the memberships they pay, until the
+    deployment orders or refuses the root, and an open finds the root as a session's end leaves it,
+    so a value sealed under a root this device minted opens across a restart; any other
     append a session ended unanswered is answered as one the log may hold: an entry's log is read
     before the device signs on it again, and a sender record or a join filing is sent again with
     the deployment's next answer, a staging page staged again. A root

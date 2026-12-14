@@ -45,6 +45,7 @@ impl Keys {
         let held = result.ok().and_then(|value| number(value.get("length")));
         let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
         if held.is_some_and(|held| held >= length) {
+            self.answered_proposal(rooting.root);
             if let Err(error) = self.rooted(rooting) {
                 self.unrootable = Some(unrootable(&error));
             }
@@ -75,6 +76,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Hosted
     fn unroot(&mut self, rooting: Rooted) {
         if let Some(name) = &rooting.name {
+            self.answered_proposal(rooting.root);
             if let Some(audience) = self.audiences.get_mut(name) {
                 if audience.root() == Some(rooting.root) {
                     *audience = Audience::new();
@@ -125,6 +127,9 @@ impl Keys {
         if let Some(rooting) = self.answered_root(id) {
             let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
             if answered == Some((rooting.tip, length)) {
+                if rooting.name.is_some() {
+                    self.answered_proposal(rooting.root);
+                }
                 if let Err(error) = self.rooted(rooting) {
                     self.unrootable = Some(unrootable(&error));
                 }
