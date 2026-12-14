@@ -22,6 +22,12 @@
 //!   (docs/spec/sync/keys.yaml, Recovery). A device whose root waited on a read would leave
 //!   another device of its user finding no account, which refuses the link it shows.
 //!
+//! - `owed`: the store a session signed in at once left once its keys rooted the account,
+//!   relaunched with each transaction of the exchange whose slot answer seeds the keys failed once,
+//!   that exchange also reading `_embedded/keys:state`: the read answers as the clean relaunch's,
+//!   never the store's failure, the store stands, and the host's next relaunch over it loads the
+//!   keys so too (docs/spec/storage/end.md, Failed; docs/spec/sync/sealer.yaml, Stood).
+//!
 //! Three sessions signed in at once whose keys can never root the account, each answered typed
 //! rather than loading online (docs/spec/sync/keys.yaml, Unlocked):
 //!
@@ -43,6 +49,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, KeysState};
 use serde_json::Value as Json;
@@ -224,6 +231,30 @@ struct Device {
     states: Vec<String>,
     /// Driven past the recovery slot until the core idles, so the root it appends is answered.
     through: bool,
+    fault: Fault,
+}
+
+/// A failure armed for the exchange whose slot answer hands the keys their seed.
+enum Fault {
+    Unarmed,
+    /// The transaction to fail once, none for the clean relaunch that counts them.
+    Armed(Option<u64>),
+    /// `call` the `_embedded/keys:state` read the exchange carried beside the seed.
+    Taken {
+        began: u64,
+        failed: bool,
+        stood: bool,
+        call: u32,
+    },
+}
+
+fn arm(armed: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    std::mem::replace(
+        &mut *storage::UNREAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        armed,
+    )
 }
 
 impl Device {
@@ -231,7 +262,9 @@ impl Device {
     /// until it asks for none or asked the recovery slot.
     fn drive(&mut self, mut inputs: Vec<CoreInput<'static>>) -> Result<(), String> {
         for _ in 0..1_000 {
-            self.driven.drive(std::mem::take(&mut inputs))?;
+            if !self.exchange(std::mem::take(&mut inputs))? {
+                return Ok(());
+            }
             for effect in std::mem::take(&mut self.driven.wire) {
                 match effect {
                     CoreEffect::Connect { socket, .. } => {
@@ -324,6 +357,50 @@ impl Device {
         Err("the core never idled".to_owned())
     }
 
+    /// One exchange of `inputs`; one that hands the keys their seed with a failure armed carries
+    /// a `_embedded/keys:state` read beside it and fails the armed transaction once. Whether the
+    /// store stood.
+    fn exchange(&mut self, mut inputs: Vec<CoreInput<'static>>) -> Result<bool, String> {
+        let seeding = inputs.iter().any(|input| {
+            matches!(
+                input,
+                CoreInput::Slotted {
+                    secret: Some(_),
+                    ..
+                }
+            )
+        });
+        let skip = match std::mem::replace(&mut self.fault, Fault::Unarmed) {
+            Fault::Armed(skip) if seeding => skip,
+            fault => {
+                self.fault = fault;
+                self.driven.drive(inputs)?;
+                return Ok(true);
+            }
+        };
+        let call = self.driven.next_call();
+        inputs.push(CoreInput::Call {
+            call,
+            request: request(
+                CallKind::Query,
+                "_embedded/keys:state",
+                &Value::Object(Object::new()),
+            ),
+        });
+        let before = storage::TRANSACTIONS.load(Ordering::Relaxed);
+        arm(skip.map(|skip| (skip, 1)));
+        let stood = self.driven.drive(inputs).is_ok();
+        let failed = skip.is_some() && arm(None).is_none();
+        let began = storage::TRANSACTIONS.load(Ordering::Relaxed) - before;
+        self.fault = Fault::Taken {
+            began,
+            failed,
+            stood,
+            call,
+        };
+        Ok(stood)
+    }
+
     /// `_embedded/keys:state` as an application holds it, watched once the core idled: `loading`
     /// while the core publishes nothing for it.
     fn state(&mut self, provider: u32) -> Result<String, String> {
@@ -384,26 +461,63 @@ fn first_session(
     refuse: Refuse,
     through: bool,
 ) -> Result<Counted, String> {
-    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    let (driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    let played = Played {
+        subject: subject.to_owned(),
+        refuse,
+        ..Played::default()
+    };
+    let (mut device, provider) = opened(driven, &root, played, None, (through, Fault::Unarmed))?;
+    let token = token(subject);
+    device.set(provider, (sign == Sign::Ready).then_some(token.as_str()))?;
+    let before = std::mem::take(&mut device.states);
+    if sign == Sign::Later {
+        device.set(provider, Some(&token))?;
+    }
+    let answered = if refuse == Refuse::Nothing && subject == SUBJECT {
+        String::new()
+    } else {
+        device.state(provider)?
+    };
+    Ok(Counted {
+        finds: device.played.finds,
+        sessions: device.played.sessions,
+        slots: device.asked.len(),
+        minted: device.minted,
+        before,
+        states: device.states,
+        roots: device.played.roots,
+        appends: device.played.appends,
+        answered,
+    })
+}
+
+/// `driven` installed over the pack at `root` and started against `played`, observing its keys,
+/// `fault` armed, and the provider its client arrived with; `before` the slots a session asked
+/// before its first `find` answer, if one did.
+fn opened(
+    mut driven: Driven,
+    root: &str,
+    played: Played,
+    before: Option<BTreeSet<String>>,
+    (through, fault): (bool, Fault),
+) -> Result<(Device, u32), String> {
     driven.peered = Some(Vec::new());
     driven.heard = Some(Vec::new());
-    let options = remote_options(&root)?;
-    if let Some(failure) = driven.install(root, None, Vec::new())? {
+    let options = remote_options(root)?;
+    if let Some(failure) = driven.install(root.to_owned(), None, Vec::new())? {
         return Err(format!("install: {}", failure.message));
     }
     let mut device = Device {
         driven,
-        played: Played {
-            subject: subject.to_owned(),
-            refuse,
-            ..Played::default()
-        },
+        played,
         token: None,
         asked: Vec::new(),
-        before: None,
+        before,
         minted: false,
         states: Vec::new(),
         through,
+        fault,
     };
     let start = device.driven.next_call();
     let arrive = device.driven.next_call();
@@ -427,28 +541,158 @@ fn first_session(
     let Some(CoreAnswer::Provider { provider }) = device.driven.settled(arrive) else {
         return Err("arrive numbered no provider".to_owned());
     };
-    let token = token(subject);
-    device.set(provider, (sign == Sign::Ready).then_some(token.as_str()))?;
-    let before = std::mem::take(&mut device.states);
-    if sign == Sign::Later {
-        device.set(provider, Some(&token))?;
-    }
-    let answered = if refuse == Refuse::Nothing && subject == SUBJECT {
-        String::new()
-    } else {
-        device.state(provider)?
+    Ok((device, provider))
+}
+
+/// The store a session signed in at once left once its keys rooted the account and its core
+/// crashed: where it is, the pack's root, the slots asked before the first `find` answer, and
+/// the step it stopped at.
+struct Rooted {
+    dir: PathBuf,
+    root: String,
+    before: Option<BTreeSet<String>>,
+    step: u32,
+}
+
+fn rooted(pack: &str, dir: &Path) -> Result<Rooted, String> {
+    let (driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    let played = Played {
+        subject: SUBJECT.to_owned(),
+        ..Played::default()
     };
-    Ok(Counted {
-        finds: device.played.finds,
-        sessions: device.played.sessions,
-        slots: device.asked.len(),
-        minted: device.minted,
-        before,
-        states: device.states,
-        roots: device.played.roots,
-        appends: device.played.appends,
-        answered,
+    let (mut device, provider) = opened(driven, &root, played, None, (true, Fault::Unarmed))?;
+    device.set(provider, Some(&token(SUBJECT)))?;
+    if !device.minted || device.played.appends == 0 {
+        return Err("the session's keys rooted no account".to_owned());
+    }
+    let step = device.driven.step;
+    device.driven.core.crash();
+    Ok(Rooted {
+        dir: dir.to_owned(),
+        root,
+        before: device.before,
+        step,
     })
+}
+
+/// What a relaunch's keys came to: the failure armed for the exchange that seeds them, the
+/// states they reported in order, and the step the core stopped at.
+struct Relaunched {
+    fault: Fault,
+    states: Vec<String>,
+    /// What the `_embedded/keys:state` read beside the seed answered, once the core idled.
+    answered: String,
+    step: u32,
+}
+
+/// The store at `dir`, which `rooted`'s session left, opened as a host's relaunch opens it at
+/// `step`: started, signed in at once, its slots answered, `fault` armed, until it idles; then
+/// its core crashed.
+fn relaunched(rooted: &Rooted, dir: &Path, step: u32, fault: Fault) -> Result<Relaunched, String> {
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let driven = Driven::after(super::device::Host::default(), &db, true, 8, step + 2)?;
+    let played = Played {
+        subject: SUBJECT.to_owned(),
+        ..Played::default()
+    };
+    let (mut device, provider) = opened(
+        driven,
+        &rooted.root,
+        played,
+        rooted.before.clone(),
+        (true, fault),
+    )?;
+    device.set(provider, Some(&token(SUBJECT)))?;
+    let answered = match &device.fault {
+        Fault::Taken { call, .. } => match device.driven.settled(*call) {
+            None => "unsettled".to_owned(),
+            Some(CoreAnswer::Returned { .. }) => "returned".to_owned(),
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                failure.code.unwrap_or_else(|| "uncoded".to_owned())
+            }
+            Some(_) => "unanswered".to_owned(),
+        },
+        Fault::Unarmed | Fault::Armed(_) => String::new(),
+    };
+    let step = device.driven.step;
+    device.driven.core.crash();
+    Ok(Relaunched {
+        fault: device.fault,
+        states: device.states,
+        answered,
+        step,
+    })
+}
+
+/// docs/spec/storage/end.md, Failed; docs/spec/sync/sealer.yaml, Stood: a relaunch over a store
+/// whose keys rooted an account, each transaction of the exchange whose slot answer hands the
+/// keys their seed failed once, a copy of the store a transaction. That exchange also reads
+/// `_embedded/keys:state`, which the turn serves between its two stands of the keys. The read
+/// answers as the clean relaunch's does, where keys whose load the platform failed once refuse it
+/// the store's failure; the keys never report `refused`, the store stands, and they end as the
+/// clean relaunch's do; the host's next relaunch over that store loads them so too.
+fn reread(pack: &str, dir: &Path) -> Result<bool, String> {
+    let rooted = rooted(pack, &dir.join("keysload-owed"))?;
+    let copy = |name: &str| -> Result<PathBuf, String> {
+        let to = dir.join(name);
+        std::fs::remove_dir_all(&to).ok();
+        super::denied::copied_dir(&rooted.dir, &to)?;
+        Ok(to)
+    };
+    let both = |at: &Path, fault: Fault| -> Result<(Relaunched, Relaunched), String> {
+        let first = relaunched(&rooted, at, rooted.step, fault)?;
+        let again = relaunched(&rooted, at, first.step, Fault::Unarmed)?;
+        Ok((first, again))
+    };
+    let (clean, clean_again) = both(&copy("keysload-owed-clean")?, Fault::Armed(None))?;
+    let Fault::Taken { began, .. } = clean.fault else {
+        return Err("the relaunch never handed its keys a seed".to_owned());
+    };
+    let ended = |states: &[String]| states.last().cloned().unwrap_or_default();
+    let (settled, settled_again) = (ended(&clean.states), ended(&clean_again.states));
+    println!(
+        "keysload owed: the clean relaunch began {began} transactions where its slot answer seeded the keys; keys.state beside the seed answered {}; keys reported {}, after the next relaunch {}",
+        clean.answered,
+        clean.states.join(" > "),
+        clean_again.states.join(" > ")
+    );
+    let mut lost = 0;
+    for skip in 0..began {
+        let at = copy(&format!("keysload-owed-{skip}"))?;
+        let (one, again) = both(&at, Fault::Armed(Some(skip)))?;
+        let (failed, stood) = match one.fault {
+            Fault::Taken { failed, stood, .. } => (failed, stood),
+            Fault::Unarmed | Fault::Armed(_) => (false, false),
+        };
+        let refused = one.states.iter().any(|state| state.starts_with("refused"));
+        let held = failed
+            && stood
+            && !refused
+            && one.answered == clean.answered
+            && ended(&one.states) == settled
+            && ended(&again.states) == settled_again;
+        lost += u64::from(!held);
+        println!(
+            "keysload owed: transaction {skip} of {began} failed once: taken {failed}, the store stood {stood}, keys.state beside the seed answered {}, keys reported {}, after the next relaunch {}, held {held}",
+            one.answered,
+            one.states.join(" > "),
+            again.states.join(" > ")
+        );
+    }
+    let pass = lost == 0;
+    println!(
+        "{}",
+        bench_trace::gate(
+            "keys load: a relaunch's keys, each transaction of the exchange that seeds them failed once",
+            "lost",
+            "devices",
+            (began, began),
+            (lost, lost),
+            "= 0",
+            pass
+        )
+    );
+    Ok(pass)
 }
 
 /// A reported state as one text: a refusal as `refused` and its code and refusal, as
@@ -567,11 +811,11 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                     "pass": pass,
                 })
             );
-            if pass {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            let owed = reread(pack, &dir).unwrap_or_else(|error| {
+                eprintln!("keysload owed: {error}");
+                false
+            });
+            ExitCode::from(u8::from(!(pass && owed)))
         }
         Err(error) => {
             eprintln!("keysload: {error}");

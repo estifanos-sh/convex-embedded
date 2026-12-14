@@ -127,6 +127,8 @@ enum Held {
         code: &'static str,
         failure: Failure,
     },
+    /// docs/spec/storage/end.md, Failed; docs/spec/sync/sealer.yaml, Stood
+    Unread,
     Loaded(Box<Keys>),
 }
 
@@ -134,21 +136,21 @@ impl Held {
     fn keys(&self) -> Option<&Keys> {
         match self {
             Self::Loaded(keys) => Some(keys),
-            Self::Unloaded | Self::Unnamed { .. } | Self::Failed { .. } => None,
+            Self::Unloaded | Self::Unnamed { .. } | Self::Failed { .. } | Self::Unread => None,
         }
     }
 
     fn keys_mut(&mut self) -> Option<&mut Keys> {
         match self {
             Self::Loaded(keys) => Some(keys),
-            Self::Unloaded | Self::Unnamed { .. } | Self::Failed { .. } => None,
+            Self::Unloaded | Self::Unnamed { .. } | Self::Failed { .. } | Self::Unread => None,
         }
     }
 
     const fn failure(&self) -> Option<(&'static str, &Failure)> {
         match self {
             Self::Failed { code, failure } => Some((*code, failure)),
-            Self::Unloaded | Self::Unnamed { .. } | Self::Loaded(_) => None,
+            Self::Unloaded | Self::Unnamed { .. } | Self::Unread | Self::Loaded(_) => None,
         }
     }
 
@@ -546,11 +548,11 @@ impl Sealer {
                 self.held = Held::Unnamed { changes };
                 return Ok(false);
             }
-            Err(error) => return Ok(self.fail(error.code(), error.into())),
+            Err(error) => return self.unread(error),
         };
         let mut held = match store.keyrings().held(&partition) {
             Ok(held) => held,
-            Err(error) => return Ok(self.fail(error.code(), error.into())),
+            Err(error) => return self.unread(error),
         };
         for member in std::mem::take(&mut held.members) {
             self.members
@@ -566,7 +568,7 @@ impl Sealer {
             })
         });
         if let Some(error) = unread.into_inner() {
-            return Ok(self.fail(error.code(), error.into()));
+            return self.unread(error);
         }
         let mut keys = match loaded {
             Ok(keys) => keys,
@@ -575,12 +577,13 @@ impl Sealer {
         keys.keyed_tables.clone_from(&self.keyed_tables);
         let met = match self.held_audiences(store) {
             Ok(met) => met,
-            Err(error) => return Ok(self.fail(error.code(), error.into())),
+            Err(error) => return self.unread(error),
         };
         if self.held.failure().is_some() {
             self.restated = true;
         }
         self.held = Held::Loaded(Box::new(keys));
+        let mut unread = None;
         if let Some(keys) = self.held.keys_mut() {
             keys.restored(
                 store
@@ -596,17 +599,42 @@ impl Sealer {
             }
             for ((table, id), (audience, user)) in &self.members {
                 if let Some(readers) = self.readers.get(table) {
-                    let row =
-                        named(store, &readers.table, audience)?.unwrap_or_else(|| audience.clone());
-                    keys.delivered(&readers.table, &row, user, id);
+                    match named(store, &readers.table, audience) {
+                        Ok(row) => {
+                            let row = row.unwrap_or_else(|| audience.clone());
+                            keys.delivered(&readers.table, &row, user, id);
+                        }
+                        Err(error) => {
+                            unread = Some(error);
+                            break;
+                        }
+                    }
                 }
             }
         }
+        if let Some(error) = unread {
+            return self.unread(error);
+        }
         if let Err(error) = self.queued(store) {
-            return Ok(self.fail(error.code(), error.into()));
+            return self.unread(error);
         }
         self.reloaded |= self.held.keys().is_some();
         Ok(self.held.keys().is_some())
+    }
+
+    /// docs/spec/storage/end.md, Failed; docs/spec/sync/sealer.yaml, Stood
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn unread(&mut self, error: StorageError) -> Result<bool, StorageError> {
+        if !error.rereads() {
+            return Ok(self.fail(error.code(), error.into()));
+        }
+        if self.held.failure().is_some() {
+            self.restated = true;
+        }
+        self.held = Held::Unread;
+        Err(error)
     }
 
     /// docs/spec/sync/sealer.yaml, Stood
@@ -2318,7 +2346,11 @@ impl Sealer {
             .stood
             .as_deref()
             .is_some_and(|stood| !store.standing().named(stood));
-        if self.keying || moved || (self.online && !self.identified) {
+        if self.keying
+            || moved
+            || (self.online && !self.identified)
+            || matches!(self.held, Held::Unread)
+        {
             return Ok(());
         }
         Err(unheld(

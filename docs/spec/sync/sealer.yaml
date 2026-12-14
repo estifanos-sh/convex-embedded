@@ -21,7 +21,9 @@ Stood:
     line from the turn that checks it (docs/engineering/size.yaml, Compiles). A load that fails
     is kept as what `keys.state` answers until a load succeeds or the store moves, its own code
     for a store's failure and `EMBEDDED_INVARIANT` for a seed that is no device key, which the
-    slot's own check holds (errors/codes.yaml, Invariant). A load that finds the partition
+    slot's own check holds (errors/codes.yaml, Invariant). A read of the load the platform failed
+    fails no load: the keys stay loading, and the step hands the error on, so the next turn loads
+    them again (storage/end.md, Failed). A load that finds the partition
     names no principal yet loads again only once the store's identity is written again
     (runtime/kernel.yaml, Gated), never at every turn between. Whether the deployment is reachable,
     the slot is still to answer and the session's identity read answered the partition the store
@@ -36,6 +38,7 @@ Stood:
       sync/keys.Slot,
       errors/codes.Invariant,
       runtime/kernel.Gated,
+      storage/end.Failed,
     ]
 
 Restated:

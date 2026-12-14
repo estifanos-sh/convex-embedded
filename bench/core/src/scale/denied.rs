@@ -325,7 +325,7 @@ fn copied(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn copied_dir(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn copied_dir(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
     for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
