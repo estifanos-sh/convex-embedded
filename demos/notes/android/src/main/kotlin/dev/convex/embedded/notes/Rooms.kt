@@ -200,7 +200,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                     ListItem(
                                         content = {
                                             Text(
-                                                if (you) "${member.name} (you)" else member.name,
+                                                if (you) "You" else member.name,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )

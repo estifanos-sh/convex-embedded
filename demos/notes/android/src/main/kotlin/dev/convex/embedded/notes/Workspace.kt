@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 
 sealed interface Route {
     data object Home : Route
@@ -434,9 +435,10 @@ class Workspace(
         }
     }
 
+    /** Runs the mutation `name`, whatever it returns: Convex's void `mutation` reads only a null answer. */
     suspend fun run(name: String, args: Map<String, Any?>): Boolean =
         try {
-            client.mutation(name, args)
+            client.mutation<JsonElement>(name, args)
             true
         } catch (error: CancellationException) {
             throw error
