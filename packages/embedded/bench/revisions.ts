@@ -127,6 +127,9 @@ type Order =
   | { go: "refused"; revId: string }
   | { go: "settle" }
   | { go: "read" }
+  | { go: "shut" }
+  | { go: "relaunch" }
+  | { go: "kept"; revId: string }
   | { go: "close" };
 type Report =
   | { done: "ready" }
@@ -143,6 +146,9 @@ type Report =
       projected: Entry[];
       errors: string[];
     }
+  | { done: "shut" }
+  | { done: "relaunched" }
+  | { done: "kept"; revisions: Entry[]; errors: string[] }
   | { done: "closed" }
   /** The call the device now waits on, which the parent names if the run stalls. */
   | { done: "waits"; what: string }
@@ -185,21 +191,26 @@ async function device(index: number): Promise<void> {
   );
   const id = held.page[0]!._id;
   let shown = "";
-  replica.watch<Note | null>(get, { id }, (note) => (shown = note?.text ?? ""));
+  /** The note's watches, as its open page holds them, which `shut` stops. */
+  const page: (() => void)[] = [];
+  page.push(replica.watch<Note | null>(get, { id }, (note) => (shown = note?.text ?? "")));
   // The device holds the note's revisions as it holds its rows: through a page that reads them.
   const answered: string[] = [];
-  replica.watch<Entry[]>(
-    revisions,
-    { id },
-    () => {},
-    (error) => void answered.push(`history:list answered ${String(error).slice(0, 200)}`),
+  page.push(
+    replica.watch<Entry[]>(
+      revisions,
+      { id },
+      () => {},
+      (error) => void answered.push(`history:list answered ${String(error).slice(0, 200)}`),
+    ),
   );
   let typed = false;
   // `get` and `list` return parts of the note: its writes run on the device only once a query
   // returns it whole (docs/spec/mutations/online.yaml, Unheld).
+  page.push(replica.watch<unknown>(whole, { id }, () => {}));
   await me.within(
     () => "the note to be held whole",
-    replica.hold<unknown>(whole, { id }, (note) => note !== null),
+    replica.until<unknown>(whole, { id }, (note) => note !== null),
   );
   await me.within(
     () => `the note's text to land (it shows ${Array.from(shown).length} of ${scale} characters)`,
@@ -269,7 +280,7 @@ async function device(index: number): Promise<void> {
         });
       } else if (order.go === "type") {
         const report = await typeAll(order.step, order.count, order.fail, order.back);
-        if (!typed) replica.watch<Whole[]>(revised, { id }, () => {});
+        if (!typed) page.push(replica.watch<Whole[]>(revised, { id }, () => {}));
         typed = true;
         send({ done: "typed", ...report });
       } else if (order.go === "drop") {
@@ -324,6 +335,27 @@ async function device(index: number): Promise<void> {
           projected,
           errors: [...errors, ...answered.splice(0)],
         });
+      } else if (order.go === "shut") {
+        for (const stop of page.splice(0)) stop();
+        send({ done: "shut" });
+      } else if (order.go === "relaunch") {
+        await replica.close();
+        await replica.open(true);
+        send({ done: "relaunched" });
+      } else if (order.go === "kept") {
+        // A watch opened as a screen showing the note's history alone opens it: the answer that
+        // holds the other device's savepoint `revId` is one the deployment's copy landed under.
+        let listed: Entry[] = [];
+        const errors = await attempt(async () => {
+          listed = listing(
+            (await awaited(`history:whole to answer savepoint ${order.revId}`, () =>
+              replica.until<Whole[]>(revised, { id }, (answer) =>
+                answer.some((revision) => revision.revId === order.revId),
+              ),
+            )) as Whole[],
+          );
+        });
+        send({ done: "kept", revisions: listed, errors });
       } else if (order.go === "close") {
         await replica.destroy();
         send({ done: "closed" }, () => process.exit(0));
@@ -648,6 +680,30 @@ async function parent(): Promise<void> {
   }
   if (target.revisions.some((revision) => revision.origin === "rejected"))
     failures.push("refused: the deployment holds a rejected revision");
+
+  step("kept");
+  // The refused writes stay the device's own truth once nothing holds the note: with its page
+  // closed, and after a relaunch that opens only the history ({@link Kept}).
+  const keeps = (revisions: Entry[]) =>
+    revisions.filter(
+      (revision) =>
+        revision.origin === "rejected" &&
+        revision.code === "EMBEDDED_REJECTED" &&
+        same(revision.data, { refused: "fail" }),
+    ).length;
+  const showing = async (when: string) => {
+    const [savepoint] = await ask({ go: "save" }, "saved", [1]);
+    const [shown] = await ask({ go: "kept", revId: savepoint!.revId }, "kept", [0]);
+    errors(`kept ${when}`, [shown!]);
+    const count = keeps(shown!.revisions);
+    if (count !== failed.length)
+      failures.push(`kept: ${when}, ${count} of ${failed.length} refused writes listed`);
+    return count;
+  };
+  await ask({ go: "shut" }, "shut", [0]);
+  const closed = await showing("the page closed");
+  await ask({ go: "relaunch" }, "relaunched", [0]);
+  const relaunched = await showing("relaunched");
   const ended = now();
 
   step("close");
@@ -669,6 +725,7 @@ async function parent(): Promise<void> {
       intended: { heads: 0, rejected: failed.length },
       happened: { heads: 0, rejected: struck },
       cascade: { count: cascade, fraction: cascade / (DEVICES * operations) },
+      kept: { closed, relaunched },
       lost,
       devices: children.map((_, device) => ({
         device,

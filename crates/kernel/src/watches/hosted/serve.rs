@@ -17,13 +17,13 @@ impl Watches {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Own
     pub(super) fn unreturned(
         &mut self,
         step: &storage::Step<'_>,
         watch: Watch,
         (key, lens): (&str, &Lens<'_>),
-        own: bool,
+        (own, archived): (bool, bool),
     ) -> Result<bool, StorageError> {
         let online = self.online();
         let spans = (!online).then_some(self.hosts.turns);
@@ -41,7 +41,7 @@ impl Watches {
             return Ok(false);
         };
         let awake = |page: &str| lens.client.is_some_and(|client| client.awake(page));
-        let live: Option<&dyn Fn(&str) -> bool> = online.then_some(&awake);
+        let live: Option<&dyn Fn(&str) -> bool> = (online && !archived).then_some(&awake);
         kept.withheld = step.result().withheld(&kept.entry.key, live)?;
         if !kept.withheld {
             return Ok(false);
@@ -171,9 +171,9 @@ impl Watches {
         let Some(key) = self.scoping(step, watch, lens) else {
             return Ok(Ok(Landed::Run(true)));
         };
-        let (own, _) = self.own(step, watch, reads, (Some(&key), lens))?;
-        let withheld = self.unreturned(step, watch, (&key, lens), own)?;
-        if own && !withheld && !reads.unpinned() {
+        let (own, archived) = self.own(step, watch, reads, (Some(&key), lens))?;
+        let withheld = self.unreturned(step, watch, (&key, lens), (own, archived))?;
+        if (own || archived) && !withheld && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }
         if let Some(refused) = self.refusal(watch) {

@@ -372,7 +372,7 @@ impl Watches {
                 self.own(step, watch, reads, (key.as_deref(), lens))?
             };
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
-                withheld = self.unreturned(step, watch, (key, lens), own)?;
+                withheld = self.unreturned(step, watch, (key, lens), (own, archived))?;
             }
             local = (own || archived) && !withheld && !reads.unpinned();
         }

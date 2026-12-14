@@ -78,10 +78,15 @@ export const list = replicated.query({
   },
 });
 
-/** Every revision of the note, newest first, each whole as `history.list` hands it. */
+/**
+ * Every revision of the note, newest first, each whole as `history.list` hands it. It reaches the
+ * note first, as an application's access check reads the row whose revisions it lists without
+ * returning it (the notes demo's `rev:list` reads the page and its member).
+ */
 export const whole = replicated.query({
   args: { id: v.id("notes") },
   handler: async (ctx, { id }) => {
+    if ((await ctx.db.get(id)) === null) throw new Error(`note ${id} not found`);
     const held = [];
     for (let cursor: string | null = null, done = false; !done;) {
       const listed = await history.list(ctx, id, { numItems: 256, cursor });
