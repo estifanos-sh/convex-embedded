@@ -58,6 +58,8 @@
 //!   entry the application waits on scoped after it: no page is asked for on the wire, and the
 //!   driver ends closed (docs/spec/sync/auth/partitions.yaml, Session).
 //! - `remoteloss`: writes lost, misreported, stalled and applied twice (`remoteloss.rs`).
+//! - `woken`: a file stored while the driver authenticates, is fenced, posts another file or
+//!   backs off reaches the deployment once that phase ends (`remoteloss.rs`).
 //! - `hosted`: `n` of the host's subscriptions to one deployment query of a few hundred rows, its
 //!   result arriving once: the allocations, bytes allocated and peak bytes of the transition, and
 //!   the bytes the driver keeps afterwards, stay those of one result whatever `n` is, and a
@@ -4673,7 +4675,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 40] = [
+const GROUPS: [Group; 41] = [
     ("closed", closed),
     ("panicked", panicked),
     ("unaccepted", super::late::unaccepted_gate),
@@ -4698,6 +4700,7 @@ const GROUPS: [Group; 40] = [
     ("refusal", super::refusal::run),
     ("commits", super::commits::run),
     ("remoteloss", super::remoteloss::run),
+    ("woken", super::remoteloss::wakes),
     ("blind", super::blind::run),
     ("rekeyed", super::rekeyed::run),
     ("adopted", super::adopted::run),

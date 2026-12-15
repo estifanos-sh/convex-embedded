@@ -74,6 +74,9 @@ struct Played {
     posts: usize,
     hosted: usize,
     bound: BTreeMap<String, String>,
+    /// While set, an identity read waits here unanswered, as an authentication in place's does.
+    pausing: bool,
+    paused: Vec<(u64, u64, u64)>,
 }
 
 impl Played {
@@ -96,6 +99,8 @@ impl Played {
             posts: 0,
             hosted: 0,
             bound: BTreeMap::new(),
+            pausing: false,
+            paused: Vec::new(),
         }
     }
 
@@ -134,10 +139,14 @@ impl Played {
                 .as_array()?
                 .iter()
                 .find(|add| add["args"][0]["request"]["kind"] == "identity")?;
+            let (query, version) = (read["queryId"].as_u64()?, frame["newVersion"].as_u64()?);
+            if self.pausing {
+                self.paused
+                    .push((query, frame["baseVersion"].as_u64()?, version));
+                return None;
+            }
             return Some(Reply::Frame(super::driver::moved_identity(
-                read["queryId"].as_u64()?,
-                frame["newVersion"].as_u64()?,
-                false,
+                query, version, false,
             )));
         }
         if frame["type"] != "Mutation" {
@@ -385,6 +394,9 @@ struct Device {
     fences: u64,
     image: Option<(String, String)>,
     taken: u64,
+    /// While set, a POST the driver hands the host waits here unanswered, beside the driver.
+    holding: bool,
+    held: Vec<u32>,
 }
 
 impl Device {
@@ -405,7 +417,69 @@ impl Device {
             fences,
             image: None,
             taken: 0,
+            holding: false,
+            held: Vec::new(),
         })
+    }
+
+    fn pull(&mut self, call: u64) {
+        self.driver.input(
+            self.time(),
+            Input::Call {
+                call,
+                command: remote::Command::Pull {
+                    local_progress: true,
+                },
+            },
+        );
+    }
+
+    /// Answers the identity reads `played` kept unanswered, and the POSTs held.
+    fn resume(&mut self, played: &mut Played) -> Result<(), String> {
+        played.pausing = false;
+        self.holding = false;
+        let now = self.time();
+        for (query, base, version) in std::mem::take(&mut played.paused) {
+            let Some(socket) = self.socket else {
+                break;
+            };
+            // The session's first read ended at its query set `base` and time 1, so this
+            // transition starts there.
+            let ts = super::driver::timestamp;
+            let text = super::driver::moved_identity(query, version, false)
+                .replace(
+                    &format!(
+                        r#""endVersion":{{"querySet":{version},"identity":0,"ts":"{}""#,
+                        ts(1)
+                    ),
+                    &format!(
+                        r#""endVersion":{{"querySet":{version},"identity":0,"ts":"{}""#,
+                        ts(2)
+                    ),
+                )
+                .replace(
+                    &format!(
+                        r#""startVersion":{{"querySet":0,"identity":0,"ts":"{}""#,
+                        ts(0)
+                    ),
+                    &format!(
+                        r#""startVersion":{{"querySet":{base},"identity":0,"ts":"{}""#,
+                        ts(1)
+                    ),
+                );
+            self.driver.input(
+                now,
+                Input::Frame {
+                    socket,
+                    text: &text,
+                },
+            );
+        }
+        for op in std::mem::take(&mut self.held) {
+            let result = played.post();
+            self.driver.input(now, Input::Uploaded { op, result });
+        }
+        self.turn(played)
     }
 
     fn time(&self) -> value::Time {
@@ -487,6 +561,7 @@ impl Device {
                     None => {}
                 }
             }
+            Effect::Upload { op, .. } if self.holding => self.held.push(op),
             Effect::Upload { op, .. } => {
                 let result = played.post();
                 self.driver.input(now, Input::Uploaded { op, result });
@@ -583,9 +658,15 @@ fn put(store: &EmbeddedStore, at: usize, file: Option<&str>) -> Result<(), stora
 }
 
 fn file(store: &EmbeddedStore) -> Result<String, storage::StorageError> {
-    let id = crate::fixture::minted("_storage", 0);
+    filed(store, 0)
+}
+
+fn filed(store: &EmbeddedStore, at: usize) -> Result<String, storage::StorageError> {
+    let id = crate::fixture::minted("_storage", at);
     let stage = store.stage().open()?;
-    store.stage().append(stage.stage, b"file bytes")?;
+    store
+        .stage()
+        .append(stage.stage, format!("file bytes {at}").as_bytes())?;
     store.file().write(
         stage.stage,
         FileStoreInput {
@@ -761,6 +842,125 @@ fn uploading(dir: &Path, n: usize, failing: Fault, label: &str) -> Result<Upload
         posts,
         twice: played.twice(),
     })
+}
+
+/// What the driver is doing when a file is stored and a write names it.
+#[derive(Clone, Copy)]
+enum Phase {
+    /// Authenticating in place, its identity read unanswered.
+    Paused,
+    /// Under a replay fence: a page write lost to a crash, until the scope is written.
+    Fenced,
+    /// Posting another file, its POST unanswered.
+    Posted,
+    /// Waiting for the reconnect clock after a walk that could not move a file.
+    Backoff,
+}
+
+/// A page attempt no page holds, so the store's first resolution fences replay.
+const LOST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// docs/spec/sync/remote.yaml, Uploaded: a file stored and named by a write while the driver is in
+/// `phase`, each signalled by a local-progress pull as the host signals a commit, and then the
+/// phase ends: the files the deployment never bound, and the writes still queued.
+fn woken(dir: &Path, phase: Phase, label: &str) -> Result<(u64, u64), String> {
+    let (held, mut entropy) = store(dir, &format!("woken-{label}"))?;
+    prepare(&held, &schema()).map_err(|error| error.to_string())?;
+    if let Phase::Fenced = phase {
+        held.remote()
+            .page()
+            .attempt()
+            .write(&format!("page:{LOST}"), LOST)
+            .map_err(|error| error.to_string())?;
+    }
+    let mut played = Played::new();
+    let mut device = Device::open(Arc::clone(&held), entropy.read())?;
+    device.turn(&mut played)?;
+    let mut files = Vec::new();
+    let mut stage = |device: &mut Device, played: &mut Played| -> Result<(), String> {
+        let at = files.len();
+        let id = filed(&held, at).map_err(|error| error.to_string())?;
+        put(&held, at, Some(id.as_str())).map_err(|error| error.to_string())?;
+        files.push(id);
+        device.pull(10 + count(at));
+        device.turn(played)
+    };
+    match phase {
+        Phase::Paused => {
+            played.pausing = true;
+            device.driver.input(
+                device.time(),
+                Input::Call {
+                    call: 3,
+                    command: remote::Command::Authenticate { provider: None },
+                },
+            );
+            device.turn(&mut played)?;
+            stage(&mut device, &mut played)?;
+            device.resume(&mut played)?;
+        }
+        Phase::Fenced => {
+            stage(&mut device, &mut played)?;
+            device.driver.input(
+                device.time(),
+                Input::Call {
+                    call: 4,
+                    command: remote::Command::Scope(remote::RemoteScope::default()),
+                },
+            );
+            device.turn(&mut played)?;
+        }
+        Phase::Posted => {
+            device.holding = true;
+            stage(&mut device, &mut played)?;
+            stage(&mut device, &mut played)?;
+            device.resume(&mut played)?;
+        }
+        Phase::Backoff => {
+            played.failing = Fault::PostUnavailable;
+            stage(&mut device, &mut played)?;
+            stage(&mut device, &mut played)?;
+            played.failing = Fault::Nothing;
+        }
+    }
+    device.clocks(&mut played, ROUNDS)?;
+    if let Some(code) = &device.ended {
+        return Err(format!("the driver ended: {code}"));
+    }
+    let unstored = files
+        .iter()
+        .filter(|id| !played.bound.contains_key(*id))
+        .count();
+    Ok((count(unstored), device.queued()?))
+}
+
+/// docs/spec/sync/remote.yaml, Uploaded: no file stored while the driver could not walk the
+/// upload queue waits past the phase that kept it from walking.
+pub fn wakes(dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    for (phase, label) in [
+        (Phase::Paused, "authenticating"),
+        (Phase::Fenced, "fenced"),
+        (Phase::Posted, "walking"),
+        (Phase::Backoff, "backoff"),
+    ] {
+        let (unstored, stalled) = woken(dir, phase, label)?;
+        let holds = unstored == 0 && stalled == 0;
+        println!(
+            "{}",
+            super::gate(
+                "S4 woken",
+                &format!("{label}: files unstored, writes stalled"),
+                "files, writes",
+                (1, 1),
+                (unstored, stalled),
+                "= 0, 0",
+                holds
+            )
+        );
+        pass &= holds;
+    }
+    Ok(pass)
 }
 
 struct Thrown {

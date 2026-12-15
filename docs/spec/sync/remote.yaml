@@ -359,6 +359,16 @@ Uploaded:
     bound file only as `EMBEDDED_REJECTED`.
   from: [files/upload.Reserve, files/upload.Bind, files/upload.Orphan, sync/driver.Post, Retried]
 
+Owed:
+  rule: >-
+    Every local commit the host signals owes the upload lane a walk, and the owed walk is a state
+    of the lane until a turn that can walk takes it: one neither authenticating, mismatched, fenced
+    nor refused, with an epoch read and the reconnect clock not awaited. A commit made while a walk
+    runs owes another, which starts from the queue's front once that walk ends, and a walk a fence
+    or a partition's move cut short is owed again; so no phase the commit arrived in leaves a file
+    it stored for a later commit or a relaunch to send.
+  from: [Uploaded, Retried, principles.Explicit, principles.NoLoss]
+
 Downloaded:
   rule: >-
     The download lane walks the waiting downloads from the front of the queue to its end once,

@@ -1066,7 +1066,7 @@ impl RemoteDriver {
                 .uploads
                 .settled(&mut self.session, settled, tick)
                 .map(|end| Some(if end { Next::EndUpload } else { Next::Turn })),
-            Next::EndUpload => self.uploads.end(&self.session).map(|()| Some(Next::Turn)),
+            Next::EndUpload => self.uploads.ended(&self.session).map(|()| Some(Next::Turn)),
             Next::Late(op, ref reply, _) => self.late(op, reply).map(|()| None),
             Next::Frame(ref mut received, ref mut logs) => self.received(received, logs).map(Some),
             Next::Refresh => self.refreshed().map(|()| Some(Next::Stamp)),
@@ -1424,13 +1424,9 @@ impl RemoteDriver {
             Command::Pull { local_progress } => {
                 self.require_attempts_resolved()?;
                 self.session.need()?;
-                if *local_progress
-                    && !self.replay.fenced()
-                    && !self.authenticating()
-                    && !self.session.ops.mismatched
-                    && !self.session.refused()
-                {
-                    tick.merge(self.uploads.drain(&mut self.session)?);
+                // docs/spec/sync/remote.yaml, Owed
+                if *local_progress {
+                    self.uploads.owe();
                 }
                 self.downloads.pulled();
                 self.scopes.push_back(Scoped::Reconcile);
