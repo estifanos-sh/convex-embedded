@@ -13,7 +13,7 @@ use super::{
 use crate::keyspace::counts::Count;
 use crate::room::Shown;
 use crate::types::Origin;
-use crate::types::{MergeFieldKind, Residue, Rowed};
+use crate::types::{Locus, MergeFieldKind, Residue, Rowed};
 
 const CREATED: &str = "_creationTime";
 
@@ -233,54 +233,40 @@ impl Txn<'_> {
             held.as_ref(),
         )?;
         let inserted = landed.is_none() && image.is_some();
-        let (mut fields, created) = match (&landed, image) {
-            (Some((fields, created)), _) => (fields.clone(), *created),
-            (None, Some(image)) => imaged(image, held.as_ref().map_or(0.0, |(_, at)| *at)),
+        let base = match (&landed, image, hidden) {
+            (_, _, Some(_)) => Base::Hidden,
+            (Some(landed), ..) => Base::Landed(landed.clone()),
+            (None, Some(image), None) => {
+                Base::Inserted(imaged(image, held.as_ref().map_or(0.0, |(_, at)| *at)))
+            }
             // docs/spec/sync/peers.yaml, Placed
-            (None, None) if held.is_none() && hidden.is_none() && before.rowed.is_none() => {
+            (None, None, None) if held.is_none() && before.rowed.is_none() => {
                 return Ok(Lodged::Unlanded);
             }
-            (None, None) => (Object::new(), 0.0),
+            (None, None, None) => Base::Absent,
         };
-        let present = (landed.is_some() || image.is_some()) && hidden.is_none();
-        let kinds = &runtime.def.merge_fields;
-        collaborative(
-            &mut fields,
-            &runtime,
-            held.as_ref().map(|(now, _)| now),
-            inserted,
-        )?;
-        for (field, shown) in plain {
-            let kind = kinds
-                .iter()
-                .find(|def| def.field == *field)
-                .map(|def| def.kind);
-            match shown {
-                Shown::Value(value) if kind.is_none() || super::run::veiled(value.as_ref()) => {
-                    put(&mut fields, field, value.clone());
-                }
-                Shown::Summed(sum) if kind.is_none_or(|kind| kind == MergeFieldKind::Count) => {
-                    let base = landed.as_ref().map_or_else(
-                        || fields.get(field).cloned(),
-                        |(landed, _)| landed.get(field).cloned(),
-                    );
-                    let value = if *sum == 0 {
-                        base
-                    } else {
-                        Some(added(base.as_ref(), *sum))
-                    };
-                    put(&mut fields, field, value);
-                }
-                _ => {}
+        let rendered = match base {
+            Base::Landed((mut fields, created)) | Base::Inserted((mut fields, created)) => {
+                collaborative(
+                    &mut fields,
+                    &runtime,
+                    held.as_ref().map(|(now, _)| now),
+                    inserted,
+                )?;
+                shown(
+                    &mut fields,
+                    &runtime.def.merge_fields,
+                    plain,
+                    landed.as_ref().map(|(landed, _)| landed),
+                );
+                // docs/spec/storage/ids.md, First
+                self.local_bind(table, &mut fields)?;
+                Some((fields, created))
             }
-        }
-        // docs/spec/storage/ids.md, First
-        self.local_bind(table, &mut fields)?;
-        let moved = self.room_written(
-            (table, id),
-            held.as_ref(),
-            present.then_some((fields, created)),
-        )?;
+            Base::Hidden | Base::Absent => None,
+        };
+        let present = rendered.is_some();
+        let moved = self.room_written((table, id), held.as_ref(), rendered)?;
         if moved {
             written.push(RowKey {
                 table: table.to_owned(),
@@ -377,7 +363,7 @@ impl Txn<'_> {
         Ok(self.origin_standing(table, id)?.rowed.is_some())
     }
 
-    /// docs/spec/sync/peers.yaml, Scope
+    /// docs/spec/sync/peers.yaml, Scope; docs/spec/storage/ids.md, Bound
     pub(super) fn room_projected(
         &self,
         rows: &[crate::RemotePrint],
@@ -385,7 +371,19 @@ impl Txn<'_> {
         let mut projected = Vec::new();
         for row in rows {
             let (standing, units) = self.origin_room(&row.table, &row.id)?;
-            if standing.stands() || !units.is_empty() {
+            let roomed = standing.stands()
+                || !units.is_empty()
+                || match value::RowId::decode(&row.id)
+                    .map(|id| self.id_resolve(&row.table, id))
+                    .transpose()?
+                {
+                    Some(Locus::Minted { id, .. }) => {
+                        let (standing, units) = self.origin_room(&row.table, &id)?;
+                        standing.stands() || !units.is_empty()
+                    }
+                    Some(Locus::Hosted(_) | Locus::Unbound(_)) | None => false,
+                };
+            if roomed {
                 projected.push(row.clone());
             }
         }
@@ -525,6 +523,14 @@ fn collaborative(
     Ok(())
 }
 
+/// docs/spec/sync/peers.yaml, Released
+enum Base {
+    Landed((Object, f64)),
+    Inserted((Object, f64)),
+    Hidden,
+    Absent,
+}
+
 fn imaged(image: &Object, created: f64) -> (Object, f64) {
     let mut fields = Object::new();
     let mut at = created;
@@ -559,6 +565,39 @@ fn added(held: Option<&Value>, sum: i64) -> Value {
         }
         Some(_) | None => sum,
     })
+}
+
+/// docs/spec/sync/peers.yaml, Released
+fn shown(
+    fields: &mut Object,
+    kinds: &[crate::types::MergeFieldDef],
+    plain: &[(&str, &Shown)],
+    landed: Option<&Object>,
+) {
+    for (field, standing) in plain {
+        let kind = kinds
+            .iter()
+            .find(|def| def.field == *field)
+            .map(|def| def.kind);
+        match standing {
+            Shown::Value(value) if kind.is_none() || super::run::veiled(value.as_ref()) => {
+                put(fields, field, value.clone());
+            }
+            Shown::Summed(sum) if kind.is_none_or(|kind| kind == MergeFieldKind::Count) => {
+                let base = landed.map_or_else(
+                    || fields.get(field).cloned(),
+                    |landed| landed.get(field).cloned(),
+                );
+                let value = if *sum == 0 {
+                    base
+                } else {
+                    Some(added(base.as_ref(), *sum))
+                };
+                put(fields, field, value);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn put(fields: &mut Object, field: &str, value: Option<Value>) {

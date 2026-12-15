@@ -673,6 +673,69 @@ const within = <T>(what: string, waiting: Promise<T>): Promise<T> => {
 };
 
 /** The step's `done` line, or a throw at once when the host logs that it could not sign in. */
+/**
+ * The `roles` stage: `a`, the space's owner, makes `b` an owner, then `b` makes `a` an editor;
+ * each step ends once both devices' held member lists show it, and both lists then name every
+ * member and role alike. Answers `true`, or the two lists where they part.
+ */
+const reroled = async (
+  a: Host,
+  b: Host,
+  named: { a: string; b: string },
+): Promise<true | Record<string, unknown>> => {
+  const roles = async (host: Host, step: string): Promise<string> => {
+    const since = host.lines.all.length;
+    await host.launch([step]);
+    await done(host, step, since);
+    return (
+      host.lines.all.slice(since).find((line) => line.message.startsWith("drill roles "))
+        ?.message ?? ""
+    ).slice("drill roles ".length);
+  };
+  const role = async (host: Host, step: string): Promise<string> => {
+    const since = host.lines.all.length;
+    await host.launch([step, "idle"]);
+    await done(host, "idle", since);
+    return (
+      host.lines.all.slice(since).find((line) => line.message.startsWith("drill role "))?.message ??
+      ""
+    );
+  };
+  const shown: Record<string, unknown> = {};
+  const listed = (roles: Record<string, string>): string =>
+    JSON.stringify(
+      Object.entries(roles)
+        .map(([name, role]) => `${name}:${role}`)
+        .sort(),
+    );
+  try {
+    // Each device's own member row, which it minted, under the name the deployment holds for it.
+    const lists = await Promise.all([
+      roles(a, `roles:${SPACE}|${named.a}|owner`),
+      roles(b, `roles:${SPACE}|${named.b}|editor`),
+    ]);
+    shown.named = lists;
+    const before = listed({ [named.a]: "owner", [named.b]: "editor" });
+    if (lists.some((list) => list !== before)) return shown;
+    shown.promote = await role(a, `role:${SPACE}|${named.b}|owner`);
+    shown.promoted = await Promise.all([
+      roles(a, `roles:${SPACE}|${named.b}|owner`),
+      roles(b, `roles:${SPACE}|${named.b}|owner`),
+    ]);
+    shown.demote = await role(b, `role:${SPACE}|${named.a}|editor`);
+    const demoted = await Promise.all([
+      roles(a, `roles:${SPACE}|${named.a}|editor`),
+      roles(b, `roles:${SPACE}|${named.a}|editor`),
+    ]);
+    shown.demoted = demoted;
+    const after = listed({ [named.a]: "editor", [named.b]: "owner" });
+    return demoted.every((list) => list === after) ? true : shown;
+  } catch (error) {
+    shown.error = error instanceof Error ? error.message : String(error);
+    return shown;
+  }
+};
+
 const done = (host: Host, step: string, since: number): Promise<Line> =>
   within(
     `${host.name}: ${step}`,
@@ -1068,7 +1131,16 @@ try {
       const landed = { a: dumped(a, settled.a), b: dumped(b, settled.b) };
       result.landed = landed;
       const held = [landed.a, landed.b].flatMap((pages) => [pages[mine.a], pages[mine.b]]);
+      // docs/spec/principles.yaml, Deterministic; docs/spec/sync/peers.yaml, Released: each
+      // device's own member row, which it minted, shows the other account's role change as the
+      // deployment holds it, roomed or not, and both devices show every member alike.
+      const roles =
+        pair.every((kind) => kind === "node") && invited
+          ? await reroled(a, b, { a: `${user}a`, b: `${user}b` })
+          : true;
+      result.roles = roles;
       result.pass =
+        roles === true &&
         ab.length === writes &&
         ba.length === writes &&
         held.every((n) => n === writes) &&

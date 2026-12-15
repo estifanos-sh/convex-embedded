@@ -390,6 +390,40 @@ class Device {
       case "dump":
         await this.dump();
         break;
+      // docs/spec/principles.yaml, Deterministic: the space's members as this device's held list
+      // answers them, once it shows `name` as `role` (any answer without one), each as name:role.
+      case "roles": {
+        const [spaceName = "", who = "", role = ""] = parts;
+        const space = await this.space(spaceName);
+        this.hold("members:list", { space: space.id });
+        const shown = await this.until("members:list", { space: space.id }, (answer) => {
+          const rows = (Array.isArray(answer) ? answer : []).map(record);
+          if (
+            who !== "" &&
+            !rows.some((row) => text(row?.name) === who && text(row?.role) === role)
+          )
+            return undefined;
+          return rows.map((row) => `${text(row?.name) ?? ""}:${text(row?.role) ?? ""}`).sort();
+        });
+        this.print(`roles ${JSON.stringify(shown)}`);
+        break;
+      }
+      // The Members sheet's role menu: the member named `name` (`self` for this device's) set to `role`.
+      case "role": {
+        const [spaceName = "", who = "", role = ""] = parts;
+        const space = await this.space(spaceName);
+        const rows = await this.answer("members:list", { space: space.id });
+        const row = (Array.isArray(rows) ? rows : [])
+          .map(record)
+          .find((one) => text(one?.name) === (who === "self" ? name : who));
+        try {
+          await this.mutation("members:update", { id: text(row?._id) ?? "", role });
+          this.print(`role ok`);
+        } catch (error) {
+          this.print(`role ${error instanceof Error ? error.message : String(error)}`);
+        }
+        break;
+      }
       default:
         this.print(`unknown ${step}`);
     }
