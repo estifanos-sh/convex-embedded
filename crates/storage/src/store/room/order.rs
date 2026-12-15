@@ -684,21 +684,6 @@ impl Room {
             .and_then(Option::as_ref)
     }
 
-    /// docs/spec/sync/peers.yaml, Superseded
-    #[must_use]
-    pub fn placed(&self, cell: &CellKey) -> Vec<(Author, u32)> {
-        let mut placed: Vec<(Author, u32)> = self
-            .cells
-            .get(cell)
-            .map_or_default(Cell::placed)
-            .into_iter()
-            .map(|(author, turn, _)| (author, turn))
-            .collect();
-        count(VISITED, placed.len());
-        placed.dedup();
-        placed
-    }
-
     /// docs/spec/sync/peers.yaml, Ranked
     pub fn compose(
         &mut self,
@@ -836,6 +821,9 @@ impl Room {
         if let Some(frame) = self.frames.get_mut(&record) {
             frame.placed = frame.placed.saturating_add(1);
         }
+        if rank.author.account != self.me.account {
+            self.claims.placed(&write.cell, rank.author, rank.turn);
+        }
         match motion {
             Motion::Depart => {
                 self.departed.insert(write.cell.clone());
@@ -930,6 +918,9 @@ impl Room {
             }
         }
         let empty = held.is_empty();
+        if key.0.account != self.me.account {
+            self.claims.left(cell, key.0, key.1);
+        }
         self.index.remove(&(cell.unit.clone(), key.0, key.1, key.2));
         if let Motion::Arrive(departure) = self.motion(key.0, key.1, key.2)
             && key.0 == self.me

@@ -291,7 +291,6 @@ impl Order<'_, '_> {
 
     /// docs/spec/sync/peers.yaml, Superseded
     pub fn claiming(&mut self, named: &[Named], push: &str) -> Vec<super::Claimed> {
-        let me = self.room.me();
         let mut claimed: BTreeMap<(Author, u32), Vec<(CellKey, &Named)>> = BTreeMap::new();
         let arrived: BTreeSet<(&str, &str)> = named
             .iter()
@@ -313,15 +312,11 @@ impl Order<'_, '_> {
             ) else {
                 continue;
             };
-            for (author, turn) in self.room.placed(&cell) {
-                if author.account != me.account
-                    && !self.room.claims().holds(&(author, turn, cell.clone()))
-                {
-                    claimed
-                        .entry((author, turn))
-                        .or_default()
-                        .push((cell.clone(), write));
-                }
+            for (author, turn) in self.room.claims().open(&cell) {
+                claimed
+                    .entry((author, turn))
+                    .or_default()
+                    .push((cell.clone(), write));
             }
         }
         if claimed.is_empty() {

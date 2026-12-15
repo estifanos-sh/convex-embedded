@@ -2847,7 +2847,86 @@ fn costed(dir: &Path) -> Ran<Vec<String>> {
     let mut failed = typed(dir)?;
     failed.extend(claimed_collaborative()?);
     failed.extend(claimed_commits());
+    failed.extend(claimed_growth()?);
     Ok(failed)
+}
+
+/// docs/spec/sync/peers.yaml, Superseded: a co-member's edit of one plain title placed undecided,
+/// then an own edit of it, `pending` times: the allocations an own commit's claims and its whole
+/// framing spend over the last ten, at most twice as many at 200 as at 20, so a field two members
+/// keep overwriting costs a commit what it writes, never the foreign records still placed.
+fn claimed_growth() -> Ran<Vec<String>> {
+    let mut failed = Vec::new();
+    let [small, big] = [20, 200].map(claimed_steps);
+    let (small, big) = (small?, big?);
+    for (at, name) in [(0, "claims"), (1, "commit")] {
+        let (small, big) = (small[at], big[at]);
+        #[expect(clippy::cast_precision_loss, reason = "allocations, far below 2^52")]
+        let growth = big as f64 / small.max(1) as f64;
+        println!(
+            "queried claimed cost {name}: {small} -> {big} allocations an own commit at 20 -> 200 \
+             pending ({growth:.2}x)"
+        );
+        expect_true(
+            &mut failed,
+            &format!("claimed growth {name}"),
+            growth <= 2.0,
+            &format!("{small} -> {big} allocations ({growth:.2}x)"),
+        );
+    }
+    Ok(failed)
+}
+
+/// [`claimed_growth`]'s allocations an own commit over its last ten, its claims' and its whole
+/// framing's, `pending` foreign and own edits in all.
+fn claimed_steps(pending: u64) -> Ran<[u64; 2]> {
+    const MEASURED: u64 = 10;
+    let signer = seal::Seed::take(seed(author(1))).ok_or("no signer")?;
+    let id = row(0);
+    let mut room = Room::new(&memory(), 2);
+    let mut spent = [0_u64; 2];
+    for at in 0..pending {
+        room.write(1, vec![edit(&id, &format!("b{at}"))]);
+        let record = push(vec![edit(&id, &format!("a{at}"))], 1_000 + at);
+        let written = Writes {
+            images: record.after_images.clone(),
+            unset: Vec::new(),
+        };
+        let mut claimed = 0;
+        let stream = room.ends.get_mut(0).ok_or("no end")?;
+        let began = bench_trace::HEAP.thread();
+        super::framed(stream, |event, stream| {
+            frames(
+                event,
+                &[stream],
+                (&record, &written, &[]),
+                &|_, table, _, _| Ok(table == NOTES),
+                &mut |_, stream, order, named| {
+                    let before = bench_trace::HEAP.thread();
+                    drop(stream.claiming(order, named, &record.mutation_id));
+                    claimed += bench_trace::HEAP
+                        .thread()
+                        .blocks
+                        .saturating_sub(before.blocks);
+                    stream
+                        .framing(order, named, Principal::default(), &mut |digest| {
+                            signer.roomed(digest)
+                        })
+                        .map(|frame| frame.header.digest)
+                },
+            )
+        });
+        let commit = bench_trace::HEAP
+            .thread()
+            .blocks
+            .saturating_sub(began.blocks);
+        room.pump();
+        if at >= pending - MEASURED {
+            spent[0] += claimed;
+            spent[1] += commit;
+        }
+    }
+    Ok(spent.map(|spent| spent / MEASURED))
 }
 
 /// [`costed`] alone (`twin rooms costs`).
