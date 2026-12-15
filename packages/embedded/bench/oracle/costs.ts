@@ -9,6 +9,7 @@
  * more documents of a table than what it touches allows is over its bound (principles.Cost).
  */
 import schema from "../../src/component/schema";
+import { LIMITS } from "../../src/lib/limits";
 import type { Op } from "./registry";
 import { type Conflict, type Read, Versions } from "./store";
 import type { Failure } from "./system";
@@ -24,6 +25,9 @@ interface Touch {
    * rewrites it, as convex-backend's `patch_inner` and `delete_inner` each `get_inner`; a push's
    * bound stays its own path's. */
   readonly rewritten?: true;
+  /** Beside the operation's own, a pass for each `arrayItems` of the rows its log fences, which
+   * enter passes of their own (docs/spec/fields/log.yaml, Fence). */
+  readonly fenced?: true;
   readonly why: string;
 }
 
@@ -76,7 +80,8 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
     base: 1,
     record: 0,
     rewritten: true,
-    why: "a pass's marker, which carries its work, read and then patched or deleted by its step (fields/log.yaml, Fence)",
+    fenced: true,
+    why: "a pass's marker, which carries its work, read and then patched or deleted by its step, and one of each arrayItems of the rows its log fences (fields/log.yaml, Collected, Fence)",
   },
   insertions: { base: 0, record: 1, why: "a record's insert (fields/lineage.yaml)" },
 };
@@ -169,6 +174,7 @@ export class Costs {
     if (!push && !op.job) return out;
     const carried = Math.max(1, records);
     const folds = Math.max(1, op.tabled.written.chunkHeads ?? 0);
+    const fences = Math.ceil((op.tabled.written.fieldFences ?? 0) / LIMITS.arrayItems);
     for (const what of ["read", "written"] as const)
       for (const [table, n] of Object.entries(op.tabled[what])) {
         if (!COMPONENT.has(table)) continue;
@@ -178,7 +184,8 @@ export class Costs {
             ? ROWS * carried
             : (touch.base + touch.record * carried) *
                 (what === "read" && !push && touch.rewritten === true ? 2 : 1) +
-              (touch.retired === true ? folds * RETIRED : 0);
+              (touch.retired === true ? folds * RETIRED : 0) +
+              (touch.fenced === true && what === "written" ? fences : 0);
         if (n <= bound) continue;
         out.push(
           this.add(
