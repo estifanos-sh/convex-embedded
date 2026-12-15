@@ -76,6 +76,24 @@ Watch:
   from: [Stateless, principles.Deterministic, principles.Events, principles.Cost]
   checked: [touched, listed, edited, gap]
 
+Rewritten:
+  rule: >-
+    A row the store rewrites by anything but a page's own answer leaves each other page listing it
+    with a fingerprint of content the store no longer holds, where Watch takes a fingerprint to
+    name its row's content exactly (Fingerprint): watched again, such a page would be answered that
+    it holds the row, even once the deployment's row is again the content it last answered, and
+    land the store's copy in place of the deployment's (CatchUp). So the rewrite drops the row's
+    fingerprint from each such page, in the store's set and the page the driver holds alike, and
+    the page's next watch names the row unheld, as Watch leaves out a row read again, so the
+    deployment answers it whole. A page's landing that writes a row's new body drops it from every
+    other page listing the row; a settled write released (Applied) drops it from each page no scope
+    written this session names (CatchUp), since every page a scope names has answered at or after
+    the write and its fingerprint names the row that answer carried. The store finds a row's
+    fingerprints by the row (storage/layout.md, Pages), so a rewrite costs the pages listing the
+    row, a logarithmic factor each, and a dormant page drops its fingerprints in use whole, to be
+    read again from the store once watched, as a reopened store's are.
+  from: [Watch, Fingerprint, CatchUp, Applied, principles.Deterministic, principles.Cost]
+
 Caller:
   rule: >-
     A page's run reads the caller's identity only where its handler does or it renders a field,

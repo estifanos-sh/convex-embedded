@@ -331,6 +331,7 @@ impl Txn<'_> {
             disclosed,
             deleted: delivered,
             kept: Vec::new(),
+            unprinted: Vec::new(),
         })
     }
 }

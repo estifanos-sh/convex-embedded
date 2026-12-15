@@ -45,6 +45,7 @@ impl Txn<'_> {
         &self,
         through: i64,
         limit: usize,
+        dormant: &dyn Fn(&str) -> bool,
     ) -> Result<(AuthoritativeApplyResult, bool, bool), StorageError> {
         let mut projection = AuthoritativeApplyResult::default();
         let identity = self.identity_key.read();
@@ -59,6 +60,15 @@ impl Txn<'_> {
             if newer.is_some() {
                 continue;
             }
+            // docs/spec/sync/pages.yaml, Rewritten
+            self.driver.keys(&mut |keys| {
+                keys.held_prints_drop(
+                    &identity,
+                    (table, hosted),
+                    dormant,
+                    &mut projection.unprinted,
+                )
+            })?;
             self.remote_settled_member(
                 &RemoteMember {
                     table: table.clone(),

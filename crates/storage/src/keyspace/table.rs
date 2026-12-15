@@ -95,6 +95,7 @@ pub(crate) enum Table {
     RoomFrames = 127,
     RoomFacts = 128,
     FieldWindow = 131,
+    RemoteHeldPrintsByRow = 132,
 }
 
 impl Table {
@@ -107,7 +108,7 @@ impl Table {
         Self::FileHolds,
     ];
 
-    pub(crate) const GENERATION: [Self; 62] = [
+    pub(crate) const GENERATION: [Self; 63] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -135,6 +136,7 @@ impl Table {
         Self::Counts,
         Self::RemoteHeldPages,
         Self::RemoteHeldPrints,
+        Self::RemoteHeldPrintsByRow,
         Self::ResultsByMember,
         Self::RemoteSettled,
         Self::RemoteSettledRows,

@@ -2408,9 +2408,15 @@ impl RemoteDriver {
         }
         let through = i64::from(through);
         loop {
+            let rows = &self.rows;
+            let dormant = |subscription: &str| rows.dormant(subscription);
             let (released, remaining, full) = self.session.store.step(Partition, move |store| {
-                Ok(store.remote().settled().release(through, SETTLED_BATCH)?)
+                Ok(store
+                    .remote()
+                    .settled()
+                    .release(through, SETTLED_BATCH, &dormant)?)
             })?;
+            self.rows.unprint(&released.unprinted);
             self.settled = if remaining {
                 Settled::Kept
             } else {
@@ -2566,6 +2572,7 @@ impl RemoteDriver {
         pull_changes: usize,
         emit_result: bool,
     ) -> RemoteResult<(RemoteTick, bool, bool)> {
+        self.rows.unprint(&written.projection.unprinted);
         let downloads = written.downloads;
         let fed = std::mem::take(&mut written.fed);
         let mut tick = PullLane::written(written, pull_changes, emit_result);

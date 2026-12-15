@@ -1418,6 +1418,40 @@ impl RowsLane {
         self.unsettled.insert(Arc::clone(page_id));
     }
 
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub(crate) fn dormant(&self, subscription: &str) -> bool {
+        Self::page_id(subscription).is_some_and(|page_id| self.dormant.contains(page_id))
+    }
+
+    /// docs/spec/sync/pages.yaml, Rewritten, `CatchUp`
+    pub(crate) fn unprint(&mut self, unprinted: &[(String, [u8; 8])]) {
+        for (subscription, print) in unprinted {
+            let Some(page_id) = Self::page_id(subscription).map(|page_id| self.page_key(page_id))
+            else {
+                continue;
+            };
+            let dormant = self.dormant.contains(&page_id);
+            let Some(page) = self.pages.get_mut(&page_id) else {
+                continue;
+            };
+            if dormant {
+                page.prints = Arc::from([]);
+                self.unprinted.insert(page_id);
+            } else if page
+                .prints
+                .binary_search_by(|held| held.print.cmp(print))
+                .is_ok()
+            {
+                page.prints = page
+                    .prints
+                    .iter()
+                    .filter(|held| held.print != *print)
+                    .cloned()
+                    .collect();
+            }
+        }
+    }
+
     pub(crate) fn awake(&self, key: &str) -> bool {
         Self::page_id(key).is_some_and(|page_id| {
             self.pages.contains_key(page_id) && !self.dormant.contains(page_id)
@@ -3516,6 +3550,12 @@ impl RowsLane {
             if self.dormant.contains(&page_id) {
                 if !self.answering(session, &page_id)? {
                     continue;
+                }
+                if self.unprinted.remove(&page_id) {
+                    let prints = Self::stored_prints(session, &page_id)?;
+                    if let Some(page) = self.pages.get_mut(&page_id) {
+                        page.prints = prints;
+                    }
                 }
                 self.dormant.remove(&page_id);
                 self.linger(&page_id);

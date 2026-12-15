@@ -537,6 +537,7 @@ impl Txn<'_> {
             disclosed: FxHashSet::default(),
             deleted: authoritative.deleted,
             kept: Vec::new(),
+            unprinted: Vec::new(),
         })
     }
 

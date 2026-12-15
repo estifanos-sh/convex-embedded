@@ -91,6 +91,23 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/sync/pages.yaml, Rewritten
+    fn remote_page_rewritten(
+        &self,
+        subscription: &str,
+        fresh: &[Cow<'_, AuthoritativeRow>],
+    ) -> Result<Vec<(String, [u8; 8])>, StorageError> {
+        let mut unprinted = Vec::new();
+        let identity = self.identity_key.read();
+        let other = |held: &str| held != subscription;
+        for record in fresh {
+            let row = (record.table.as_str(), record.server_document_id.as_str());
+            self.driver
+                .keys(&mut |keys| keys.held_prints_drop(&identity, row, &other, &mut unprinted))?;
+        }
+        Ok(unprinted)
+    }
+
     pub(in super::super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
@@ -131,7 +148,9 @@ impl Txn<'_> {
         if let (false, Some(ts)) = (fresh.is_empty(), pull.observed) {
             self.commit_ts_observe(ts)?;
         }
+        let unprinted = self.remote_page_rewritten(&pull.subscription, &fresh)?;
         let mut projection = self.remote_doc_page_write(fresh, Delivered::Page)?;
+        projection.unprinted = unprinted;
         self.origin_units_land(&pull.landed)?;
         if let Some(at) = pull.read_at {
             self.hosted_members_note(&pull.withheld, at)?;

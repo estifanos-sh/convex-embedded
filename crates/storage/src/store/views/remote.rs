@@ -917,9 +917,10 @@ impl Settled<'_> {
         &self,
         through: i64,
         limit: usize,
+        dormant: &dyn Fn(&str) -> bool,
     ) -> Result<(AuthoritativeApplyResult, bool, bool), StorageError> {
         self.store
-            .read(|txn| txn.atomic(|| txn.remote_settled_release(through, limit)))
+            .read(|txn| txn.atomic(|| txn.remote_settled_release(through, limit, dormant)))
     }
 
     /// docs/spec/queries/watches.yaml, `OwnWrites`
