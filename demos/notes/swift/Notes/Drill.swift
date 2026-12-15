@@ -18,7 +18,9 @@ import SwiftUI
 /// first page's title and body and logs the latencies `Perf` saw; `-drill write:<title>|<text>` makes a
 /// page of that title in the first shared space and types its text into a block a keystroke at a
 /// time, `-drill type:<title>|<text>` types on at the end of that page's last block through the editor,
-/// `-drill burst:<title>|<text>` types it there with no wait for any write, `-drill blank:<title>`
+/// `-drill burst:<title>|<text>` types it there with no wait for any write, `-drill retitle:<title>|<text>`
+/// types it so at the end of that page's title and logs `drill retitle behind <n> draft <title>`,
+/// the reads that moved the draft as it typed and the draft once every write settled, `-drill blank:<title>`
 /// makes an empty page, `-drill enter:<title>|<text>` presses Enter at the end of that page's title and
 /// types on, in the one field that holds the title and the line under it,
 /// `-drill lead:<title>|<offset>|<keys>` types into that field at a UTF-16 offset (`⏎` Enter, `⌫`
@@ -95,6 +97,8 @@ final class Drill {
       await refile(String(step.dropFirst("refile:".count)), workspace)
     } else if step.hasPrefix("burst:") {
       await burst(String(step.dropFirst("burst:".count)), workspace)
+    } else if step.hasPrefix("retitle:") {
+      await retitle(String(step.dropFirst("retitle:".count)), workspace)
     } else if step.hasPrefix("enter:") {
       await enter(String(step.dropFirst("enter:".count)), workspace)
     } else if step.hasPrefix("lead:") {
@@ -290,6 +294,33 @@ final class Drill {
       await turn()
     }
     log.notice("drill burst typed \(parts[1].count, privacy: .public)")
+  }
+
+  /// Types `text` at the end of the title of the page titled `title`, each key at the end of 30 ms of
+  /// work on the main queue, as a field's keystroke lands behind a render: the answers to the keys
+  /// before it queue on main meanwhile, ahead of its call. A read that moves the draft as it types was
+  /// handed before a key's write was made (docs/spec/queries/watches.yaml, Taken).
+  private func retitle(_ spec: String, _ workspace: Workspace) async {
+    let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
+    guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
+    let page = workspace.page(id, in: space)
+    still { workspace.show(.page(id, space.id)) }
+    await until { page.loaded || page.unavailable != nil }
+    await until { page.body.loaded && page.body.lead != nil }
+    let shown = page.title.changed
+    var behind = 0
+    page.title.changed = {
+      behind += 1
+      shown?()
+    }
+    for character in parts[1] {
+      Thread.sleep(forTimeInterval: 0.03)
+      page.type(page.title.draft + String(character))
+      await turn()
+    }
+    await page.title.settle()
+    page.title.changed = shown
+    log.notice("drill retitle behind \(behind, privacy: .public) draft \(page.title.draft, privacy: .public)")
   }
 
   /// Writes a page in the space named `name` as Write does and types `text` into its first line, a
