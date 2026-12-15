@@ -46,6 +46,8 @@
 //!   replication stops (`decided.rs`, the `device` feature).
 //! - `paired <pack> <socket> [dir]`: two principals' devices sharing one room end to end, over
 //!   the same deployment and links played in process (`paired.rs`).
+//! - `demoted <notes pack> <socket> [dir]`: a role change the deployment refuses, made offline by
+//!   a member it had demoted, shows on the notes demo's Members sheet (`paired/demoted.rs`).
 //! - `purged <notes pack> <socket> [dir]`: a refused purge of the notes demo's page keeps its
 //!   `rejected` revision on its device (`paired/purged.rs`).
 //! - `spaced <notes pack> <socket> [dir]`: what one keystroke's push and settle cost the deployment
@@ -394,6 +396,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("owned") => owned::run(&args[1..]),
         Some("paired") => paired::run(&args[1..]),
         Some("spaced") => paired::spaced::run(&args[1..]),
+        Some("demoted") => paired::demoted::run(&args[1..]),
         Some("purged") => paired::purged::run(&args[1..]),
         Some("answers") => paired::answers::run(&args[1..]),
         Some("heavy") => heavy::run(&args[1..]),
@@ -461,7 +464,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | retained | deleted | dormant | unheld | withheld | checked | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | handled | layouts | members | owed | connected | caught | checked-span | owned | paired | spaced | purged | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | agreed | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | searched | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | retained | deleted | dormant | unheld | withheld | checked | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | handled | layouts | members | owed | connected | caught | checked-span | owned | paired | spaced | demoted | purged | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | agreed | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | searched | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

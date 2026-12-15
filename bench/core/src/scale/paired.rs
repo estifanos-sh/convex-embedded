@@ -124,6 +124,7 @@ use super::driver::base64;
 use super::heavy::Socket;
 
 pub(super) mod answers;
+pub(super) mod demoted;
 pub(super) mod purged;
 pub(super) mod spaced;
 

@@ -154,7 +154,11 @@ fn space(pack: &str, program: &str, dir: &Path, viewed: bool) -> Result<(World, 
     Ok((world, page))
 }
 
-fn watch(world: &mut World, at: usize, watches: &[(u32, &str, Value)]) -> Result<(), String> {
+pub(super) fn watch(
+    world: &mut World,
+    at: usize,
+    watches: &[(u32, &str, Value)],
+) -> Result<(), String> {
     let peer = world.peers.get_mut(at).ok_or("no such device")?;
     let provider = peer.provider;
     peer.driven.drive(
@@ -172,7 +176,7 @@ fn watch(world: &mut World, at: usize, watches: &[(u32, &str, Value)]) -> Result
 }
 
 /// What device `at`'s watch `watch` last showed, as its newest publication naming it answered.
-fn shown(world: &World, at: usize, watch: u32) -> Result<Value, String> {
+pub(super) fn shown(world: &World, at: usize, watch: u32) -> Result<Value, String> {
     let peer = world.peers.get(at).ok_or("no such device")?;
     let publication = peer
         .driven
@@ -198,7 +202,7 @@ fn shown(world: &World, at: usize, watch: u32) -> Result<Value, String> {
     }
 }
 
-fn rejected(revision: &Value) -> Option<String> {
+pub(super) fn rejected(revision: &Value) -> Option<String> {
     (revision.get("origin").and_then(Value::as_str) == Some("rejected")).then(|| {
         let code = revision
             .get("data")
