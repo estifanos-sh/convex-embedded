@@ -1,7 +1,6 @@
 import type { PasteEvent, KeyEvent, ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, usePaste } from "@opentui/react";
-import { usePaginatedQuery, useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import { useQuery } from "convex/react";
 import {
   memo,
   useCallback,
@@ -14,33 +13,25 @@ import {
 
 import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
-import { numbered, shortcuts, solid } from "../../lib/kinds.ts";
-import { Outline } from "../../lib/outline.ts";
-import type { Title } from "../../lib/title.ts";
-import { body, title as titled, unsealed, type Space } from "../../lib/workspace.ts";
+import type { Entry } from "../../lib/editor.ts";
+import { detail } from "../../lib/failure.ts";
+import { matching, solid } from "../../lib/kinds.ts";
+import { title as titled, unsealed, type Space } from "../../lib/workspace.ts";
+import type { Block } from "./lib/block.ts";
+import { Body } from "./lib/body.ts";
 import { client } from "./lib/client.ts";
-import { Editor, type BlockRow } from "./lib/editor.ts";
-import { BOLD, Boundary, DIM, INVERSE, Quiet, said, tone } from "./ui.tsx";
-
-type OrderRow = FunctionReturnType<typeof api.pages.outline>[number];
-
-/** One line of the page as the screen lays it out: the block, how deep it sits, its list number. */
-type Line = { readonly row: BlockRow; readonly depth: number; readonly number: number };
-
-/** How many blocks one page of `pages:blocks` loads. */
-const PAGE = 128;
+import { BOLD, Boundary, DIM, failures, INVERSE, Quiet, said, tone, useSignal } from "./ui.tsx";
 
 /**
- * The open page: its title, then its blocks in outline order. The page, its outline and its blocks
- * are held as the web editor holds them, so the device runs every keystroke offline over rows it
- * holds; each line re-renders alone when its row changes.
+ * The open page: its title, then its blocks in outline order, held by the shared editor model
+ * ({@link Body}) as the web and React Native editors hold them, so a structural write shows its
+ * blocks as it is made and the device runs every keystroke offline over rows it holds.
  */
 export function Note(props: {
   space: Space;
   page: Id<"pages">;
   active: boolean;
   onLeave: () => void;
-  report: (error: unknown) => void;
 }): ReactNode {
   return (
     <Boundary
@@ -61,117 +52,100 @@ function Page(props: {
   page: Id<"pages">;
   active: boolean;
   onLeave: () => void;
-  report: (error: unknown) => void;
 }): ReactNode {
-  const { space, page, active, onLeave, report } = props;
+  const { space, page, active, onLeave } = props;
   const editable = space.member.role !== "viewer";
-  const editor = useMemo(() => new Editor(client, space.space._id, page), [space.space._id, page]);
+  const body = useMemo(
+    () => new Body(client, space.space._id, page, failures),
+    [space.space._id, page],
+  );
+  useEffect(() => {
+    body.open();
+    return () => body.close();
+  }, [body]);
   const got = useQuery(api.pages.get, { id: page });
-  const outline = useQuery(api.pages.outline, { id: page });
-  const blocks = usePaginatedQuery(api.pages.blocks, { id: page }, { initialNumItems: PAGE });
-  const { status, loadMore } = blocks;
+  const heading = got?.page === undefined ? undefined : titled(got.page);
   useEffect(() => {
-    if (status === "CanLoadMore") loadMore(PAGE);
-  }, [status, loadMore]);
-  const lines = useMemo(() => laid(outline ?? [], blocks.results), [outline, blocks.results]);
-  const caret = useSyncExternalStore(editor.caret.subscribe, editor.caret.get);
+    if (heading !== undefined) body.titled(heading);
+  }, [body, heading]);
+  const entries = useSignal(body.entries);
+  const loaded = useSignal(body.loaded);
+  const refused = useSignal(body.refused);
+  const save = useSignal(body.save);
+  const menu = useSignal(body.menu);
+  const caret = useSignal(body.caret);
   const scroll = useRef<ScrollBoxRenderable>(null);
-  const key = caret.kind === "title" ? "title" : caret.id;
+  const line = caret.kind === "title" ? "title" : caret.key;
   useEffect(() => {
-    if (active) scroll.current?.scrollChildIntoView(`line-${key}`);
-  }, [active, key]);
-
-  const draft = (index: number): string =>
-    index < 0
-      ? editor.title(got?.page === undefined ? "" : titled(got.page)).draft
-      : editor.block(lineAt(lines, index).row).draft;
-  const place = (index: number, offset: number): void => {
-    if (index < 0) editor.caret.write({ kind: "title", at: offset });
-    else editor.caret.write({ kind: "block", id: lineAt(lines, index).row._id, at: offset });
-  };
-  const run = (write: Promise<unknown>): void => {
-    write.catch(report);
-  };
-
-  const edit = (at: number, text: string, next: number, typed: string): void => {
-    run(editor.type(text, next));
-    if (at < 0 || typed === "") return;
-    const { row } = lineAt(lines, at);
-    if (row.type !== "paragraph") return;
-    for (const [strip, kind] of shortcuts)
-      if (text.startsWith(strip) && next === strip.length)
-        return run(editor.convert(row, kind.type, kind.props, strip));
-  };
+    if (active) scroll.current?.scrollChildIntoView(`line-${line}`);
+  }, [active, line]);
 
   const keys = (key: KeyEvent): void => {
     if (!active) return;
-    if (key.name === "escape") return onLeave();
+    if (key.name === "escape") {
+      if (body.menu.get() !== null) return body.dismiss();
+      return onLeave();
+    }
     if (got === undefined || got === null || unsealed(got.page.title) === undefined) return;
     // Keys arrive faster than renders: each reads the caret as the last key left it.
-    const caret = editor.caret.get();
-    const at = caret.kind === "title" ? -1 : lines.findIndex((line) => line.row._id === caret.id);
-    if (caret.kind === "block" && at < 0) return;
-    const text = draft(at);
-    const offset = Math.min(caret.at, text.length);
+    const spot = body.caret.get();
+    const block = spot.kind === "block" ? body.keyed(spot.key) : undefined;
+    if (spot.kind === "block" && block === undefined) return;
+    const text = block === undefined ? body.title.draft : block.text;
+    const offset = Math.min(spot.at, text.length);
     const name = key.name;
-    if (name === "up")
-      return at >= 0 ? place(at - 1, Math.min(offset, draft(at - 1).length)) : undefined;
+    const open = body.menu.get();
+    const slash = open?.mode === "slash" && open.id === block?.id ? open : undefined;
+    if (slash !== undefined && (name === "up" || name === "down"))
+      return body.step(name === "up" ? -1 : 1, matching(slash.query).length);
+    if (name === "up") {
+      if (block === undefined) return;
+      const above = body.previous(block.id);
+      if (above === undefined) return body.lift(Math.min(offset, body.title.draft.length));
+      return body.place(above, at(Math.min(offset, above.text.length)));
+    }
     if (name === "down") {
-      if (at + 1 >= lines.length) return;
-      return place(at + 1, Math.min(offset, draft(at + 1).length));
+      const below = block === undefined ? first(body, entries) : body.following(block.id);
+      if (below !== undefined) body.place(below, at(Math.min(offset, below.text.length)));
+      return;
     }
     if (name === "left" && !key.ctrl) {
-      if (offset > 0) return place(at, before(text, offset));
-      if (at >= 0) place(at - 1, draft(at - 1).length);
-      return;
+      if (offset > 0) return move(body, block, before(text, offset));
+      if (block === undefined) return;
+      const above = body.previous(block.id);
+      if (above === undefined) return body.lift(body.title.draft.length);
+      return body.place(above, at(above.text.length));
     }
     if (name === "right" && !key.ctrl) {
-      if (offset < text.length) return place(at, after(text, offset));
-      if (at + 1 < lines.length) place(at + 1, 0);
+      if (offset < text.length) return move(body, block, after(text, offset));
+      const below = block === undefined ? first(body, entries) : body.following(block.id);
+      if (below !== undefined) body.place(below, at(0));
       return;
     }
-    if (name === "home" || (key.ctrl && name === "a")) return place(at, 0);
-    if (name === "end" || (key.ctrl && name === "e")) return place(at, text.length);
+    if (name === "home" || (key.ctrl && name === "a")) return move(body, block, 0);
+    if (name === "end" || (key.ctrl && name === "e")) return move(body, block, text.length);
     if (!editable) return;
     if (name === "return") {
-      if (at < 0) return run(editor.insert(null));
-      return run(editor.split(lineAt(lines, at).row, offset));
+      if (block === undefined) return body.descend(offset);
+      return body.enter(block, at(offset));
     }
-    if (name === "tab" && at >= 0) {
-      const { row } = lineAt(lines, at);
-      return run(key.shift ? editor.outdent(row) : editor.indent(row));
+    if (block === undefined) {
+      if (key.ctrl || key.meta || name === "tab") return;
+      return edit(body, undefined, text, keyed(key, text, offset));
     }
-    if (key.ctrl && name === "t" && at >= 0) {
-      const { row } = lineAt(lines, at);
-      if (row.type === "checkListItem") run(editor.check(row));
+    if (name === "tab") return key.shift ? body.outdent(block) : body.indent(block);
+    if (key.ctrl && name === "t") {
+      if (block.row.type === "checkListItem") body.check(block.id);
       return;
     }
-    if (name === "backspace") {
-      if (offset > 0) {
-        const from = before(text, offset);
-        return edit(at, text.slice(0, from) + text.slice(offset), from, "");
-      }
-      if (at < 0) return;
-      const { row } = lineAt(lines, at);
-      if (row.type !== "paragraph") return run(editor.turn(row, "paragraph", {}));
-      if (at === 0) {
-        if (text === "" && lines.length > 1) run(editor.remove(row));
-        return place(-1, draft(-1).length);
-      }
-      const above = lineAt(lines, at - 1).row;
-      if (solid.has(above.type)) return run(editor.remove(above));
-      return run(editor.merge(row, above));
+    if (name === "backspace" && offset === 0) {
+      if (block.row.type === "paragraph" && body.previous(block.id) === undefined)
+        return body.rise(block);
+      return body.backspace(block);
     }
-    if (name === "delete") {
-      if (offset < text.length)
-        return edit(at, text.slice(0, offset) + text.slice(after(text, offset)), offset, "");
-      if (at < 0 || at + 1 >= lines.length) return;
-      return run(editor.merge(lineAt(lines, at + 1).row, lineAt(lines, at).row));
-    }
+    if (name === "delete" && offset === text.length) return body.join(block);
     if (key.ctrl || key.meta) return;
-    const typed = key.sequence;
-    if (typed.length === 0 || typed < " " || typed === "\x7f") return;
-    edit(at, text.slice(0, offset) + typed + text.slice(offset), offset + typed.length, typed);
+    edit(body, block, text, keyed(key, text, offset));
   };
   useKeyboard(keys);
 
@@ -179,17 +153,17 @@ function Page(props: {
     (event: PasteEvent) => {
       if (!active || !editable) return;
       const pasted = new TextDecoder().decode(event.bytes).replace(/\s*\n\s*/g, " ");
-      const caret = editor.caret.get();
-      const key =
-        caret.kind === "title" ? -1 : lines.findIndex((line) => line.row._id === caret.id);
-      if (caret.kind === "block" && key < 0) return;
-      const text = key < 0 ? editor.title("").draft : editor.block(lineAt(lines, key).row).draft;
-      const offset = Math.min(caret.at, text.length);
-      editor
-        .type(text.slice(0, offset) + pasted + text.slice(offset), offset + pasted.length)
-        .catch(report);
+      const spot = body.caret.get();
+      const block = spot.kind === "block" ? body.keyed(spot.key) : undefined;
+      if (spot.kind === "block" && block === undefined) return;
+      const text = block === undefined ? body.title.draft : block.text;
+      const offset = Math.min(spot.at, text.length);
+      edit(body, block, text, {
+        text: text.slice(0, offset) + pasted + text.slice(offset),
+        at: offset + pasted.length,
+      });
     },
-    [active, editable, editor, lines, report],
+    [active, editable, body],
   );
   usePaste(paste);
 
@@ -200,36 +174,40 @@ function Page(props: {
     return <Quiet> Sealed · Locked. It opens once a device that opens it adds this one.</Quiet>;
   return (
     <scrollbox ref={scroll} flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1}>
-      <TitleLine
-        editor={editor}
-        text={titled(got.page)}
-        caret={active && caret.kind === "title" ? caret.at : null}
-      />
+      <TitleLine body={body} caret={active && caret.kind === "title" ? caret.at : null} />
       <box height={1} />
-      {lines.length === 0 ? (
+      {refused !== undefined ? (
+        <text fg={tone.refused}>{said(refused)}</text>
+      ) : !loaded ? (
+        <Quiet>…</Quiet>
+      ) : entries.length === 0 ? (
         <Quiet>{editable && active ? "⏎ to start writing" : ""}</Quiet>
       ) : (
-        lines.map((line, index) => (
-          <BlockLine
-            key={line.row._id}
-            first={index === 0}
-            editor={editor}
-            row={line.row}
-            depth={line.depth}
-            number={line.number}
-            caret={active && caret.kind === "block" && caret.id === line.row._id ? caret.at : null}
-          />
-        ))
+        entries.map((entry, index) => {
+          const block = body.block(entry.id);
+          if (block === undefined) return null;
+          const here = active && caret.kind === "block" && caret.key === entry.key;
+          return (
+            <BlockLine
+              key={entry.key}
+              first={index === 0}
+              block={block}
+              entry={entry}
+              caret={here ? caret.at : null}
+              query={here && menu?.mode === "slash" && menu.id === entry.id ? menu : undefined}
+            />
+          );
+        })
       )}
+      {save.kind === "failed" ? <text fg={tone.refused}>{detail(save.failure)}</text> : null}
     </scrollbox>
   );
 }
 
-function TitleLine(props: { editor: Editor; text: string; caret: number | null }): ReactNode {
-  const { editor, text } = props;
-  const line = useMemo(() => editor.title(text), [editor]);
-  useEffect(() => editor.read("title", text), [editor, text]);
-  const draft = useDraft(line);
+function TitleLine(props: { body: Body; caret: number | null }): ReactNode {
+  const { title } = props.body;
+  const subscribe = useCallback((listener: () => void) => title.subscribe(listener), [title]);
+  const draft = useSyncExternalStore(subscribe, () => title.draft);
   return (
     <box id="line-title">
       {props.caret === null && draft === "" ? (
@@ -244,45 +222,57 @@ function TitleLine(props: { editor: Editor; text: string; caret: number | null }
 }
 
 /**
- * One block's line. It takes the row, never a {@link Line}: the lines are laid out again on every
- * keystroke and caret move, and a row no write reached keeps its identity, so only the line typed
- * in, or the one the caret left or reached, renders.
+ * One block's line. It takes the block and its entry, each the same object while unchanged, so
+ * only the line typed in, or the one the caret left or reached, renders.
  */
 const BlockLine = memo(function BlockLine(props: {
-  editor: Editor;
-  row: BlockRow;
-  depth: number;
-  number: number;
+  block: Block;
+  entry: Entry;
   first: boolean;
   caret: number | null;
+  query: { readonly query: string; readonly index: number } | undefined;
 }): ReactNode {
-  const { editor, row, depth, number } = props;
-  const text = body(row).content.text;
-  const writer = useMemo(() => editor.block(row), [editor, row._id]);
-  useEffect(() => editor.read(row._id, text), [editor, text]);
-  const draft = useDraft(writer);
-  const props_ = body(row).props;
-  const look = shape(row.type, props_, number);
+  const { block, entry, query } = props;
+  const { row, rich } = useSignal(block.look);
+  const look = shape(row.type, row.props, entry.number);
   return (
-    <box
-      id={`line-${row._id}`}
-      flexDirection="row"
-      paddingLeft={depth * 2}
-      marginTop={row.type === "heading" && !props.first ? 1 : 0}
-    >
-      {look.marker === "" ? null : (
-        <text fg={look.markerTone} flexShrink={0}>
-          {look.marker}
-        </text>
-      )}
-      {row.type === "divider" ? (
-        <text fg={tone.faint}>{"─".repeat(40)}</text>
-      ) : (
-        <Caretted text={draft} at={props.caret} attributes={look.attributes} fg={look.fg} />
-      )}
+    <box id={`line-${entry.key}`} flexDirection="column">
+      <box
+        flexDirection="row"
+        paddingLeft={entry.depth * 2}
+        marginTop={row.type === "heading" && !props.first ? 1 : 0}
+      >
+        {look.marker === "" ? null : (
+          <text fg={look.markerTone} flexShrink={0}>
+            {look.marker}
+          </text>
+        )}
+        {row.type === "divider" ? (
+          <text fg={tone.faint}>{"─".repeat(40)}</text>
+        ) : (
+          <Caretted text={rich.text} at={props.caret} attributes={look.attributes} fg={look.fg} />
+        )}
+      </box>
+      {query === undefined ? null : <Kinds query={query.query} index={query.index} />}
     </box>
   );
 });
+
+/** The slash menu under its block: the kinds its query matches, the one ⏎ picks inverse. */
+function Kinds(props: { query: string; index: number }): ReactNode {
+  const found = matching(props.query);
+  if (found.length === 0) return <Quiet> No kind matches</Quiet>;
+  return (
+    <box flexDirection="column" paddingLeft={2}>
+      {found.map((kind, at) => (
+        <text key={kind.id} attributes={at === props.index ? INVERSE : 0}>
+          {kind.label}
+          <span fg={tone.muted}> {kind.hint}</span>
+        </text>
+      ))}
+    </box>
+  );
+}
 
 /** How a block of `type` reads in a terminal: a marker before its text, and its text's style. */
 function shape(
@@ -340,39 +330,59 @@ function Caretted(props: {
   );
 }
 
-/** The text a line's writer shows, re-rendering only that line when it changes. */
-function useDraft(line: Title): string {
-  const subscribe = useCallback((listener: () => void) => line.subscribe(listener), [line]);
-  return useSyncExternalStore(subscribe, () => line.draft);
+/** A collapsed caret at `offset`. */
+function at(offset: number): { start: number; end: number } {
+  return { start: offset, end: offset };
 }
 
-/** The page's blocks in outline order, each with its depth and its number in a numbered list. */
-function laid(outline: readonly OrderRow[], rows: readonly BlockRow[]): Line[] {
-  const byId = new Map(rows.map((row) => [row._id, row]));
-  const tree = new Outline(outline);
-  const out: Line[] = [];
-  const seen = new Set<string>();
-  const walk = (ids: readonly Id<"blocks">[], depth: number): void => {
-    let number = 0;
-    for (const id of ids) {
-      const row = byId.get(id);
-      if (row === undefined || seen.has(id)) continue;
-      seen.add(id);
-      number = numbered(number, row.type, body(row).props.start);
-      out.push({ row, depth, number });
-      walk(tree.children(id), depth + 1);
-    }
-  };
-  walk(tree.order, 0);
-  return out;
+/** The first block that shows text, where the caret goes down from the title. */
+function first(body: Body, entries: readonly Entry[]): Block | undefined {
+  for (const entry of entries) {
+    const block = body.block(entry.id);
+    if (block !== undefined && !solid.has(block.row.type)) return block;
+  }
+  return undefined;
 }
 
-function lineAt(lines: readonly Line[], index: number): Line {
-  const line = lines[index];
-  if (line !== undefined) return line;
-  const last = lines[lines.length - 1];
-  if (last !== undefined) return last;
-  throw new RangeError(`no line ${index}`);
+/** The caret at `offset` of the title, or of `block`. */
+function move(body: Body, block: Block | undefined, offset: number): void {
+  if (block === undefined) body.lift(offset);
+  else body.place(block, at(offset));
+}
+
+/** What a key makes of `text` with the caret at `offset`, when it edits it. */
+function keyed(
+  key: KeyEvent,
+  text: string,
+  offset: number,
+): { text: string; at: number } | undefined {
+  if (key.name === "backspace") {
+    if (offset === 0) return undefined;
+    const from = before(text, offset);
+    return { text: text.slice(0, from) + text.slice(offset), at: from };
+  }
+  if (key.name === "delete") {
+    if (offset === text.length) return undefined;
+    return { text: text.slice(0, offset) + text.slice(after(text, offset)), at: offset };
+  }
+  if (key.ctrl || key.meta) return undefined;
+  const typed = key.sequence;
+  if (typed.length === 0 || typed < " " || typed === "\x7f") return undefined;
+  return { text: text.slice(0, offset) + typed + text.slice(offset), at: offset + typed.length };
+}
+
+/** A keystroke: the title or `block` now shows `next`, the caret after it. */
+function edit(
+  body: Body,
+  block: Block | undefined,
+  text: string,
+  next: { text: string; at: number } | undefined,
+): void {
+  if (next === undefined || next.text === text) return;
+  if (block === undefined) return body.retitle(next.text, next.at);
+  body.place(block, at(next.at));
+  block.type(next.text);
+  body.typed(block, next.text, at(next.at));
 }
 
 /** The offset one code point before `at`. */

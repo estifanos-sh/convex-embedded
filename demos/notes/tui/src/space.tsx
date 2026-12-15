@@ -124,7 +124,6 @@ export function SpaceView(props: {
             page={page._id}
             active={focus === "note"}
             onLeave={() => onFocus("pages")}
-            report={report}
           />
         )}
       </box>
