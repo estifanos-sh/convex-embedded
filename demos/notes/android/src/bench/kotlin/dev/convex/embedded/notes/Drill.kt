@@ -166,6 +166,7 @@ object Drill {
                 )
             }
             "made" -> made(workspace, rest)
+            "member" -> member(workspace, rest)
             "page" -> page(workspace, rest)
             "unlocked" -> workspace.keys.state.first { it.valueOrNull?.kind == LockKind.Unlocked }
             "online" -> app.connection.state.first { it is SyncState.Online }
@@ -257,6 +258,23 @@ object Drill {
         workspace.spaces.state.first { state ->
             state.valueOrNull.orEmpty().any { workspace.name(it) == name } || state.failureOrNull != null
         }
+    }
+
+    /**
+     * `member:<space>|<user>|<name>|<role>` adds the user `user` to the space of that name from this
+     * device, whose own insert owes the keyring's `Add`, or lists the user unverified until a pin
+     * fits (docs/spec/sync/keys.yaml, Added).
+     */
+    private suspend fun member(workspace: Workspace, spec: String) {
+        val parts = spec.split('|', limit = 4).takeIf { it.size == 4 } ?: return
+        val space = workspace.spaces.state
+            .mapNotNull { state -> state.valueOrNull.orEmpty().firstOrNull { workspace.name(it) == parts[0] }?.space?.id }
+            .first()
+        val id = workspace.client.mutation<JsonElement>(
+            "members:create",
+            mapOf("space" to space.raw, "user" to parts[1], "name" to parts[2], "role" to parts[3]),
+        )
+        Log.i(TAG, "drill member $id")
     }
 
     private suspend fun page(workspace: Workspace, spec: String) {
