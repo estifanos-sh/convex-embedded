@@ -180,6 +180,10 @@ pub(super) struct Host {
 pub(super) struct Settlement {
     pub(super) call: u32,
     pub(super) shown: BTreeMap<u32, Vec<u8>>,
+    /// The harness's turn that carried the settle, and the sync-thread fences taken before it
+    /// (docs/spec/runtime/host.yaml, Synced).
+    pub(super) step: u32,
+    pub(super) synced: u64,
 }
 
 pub(super) struct Publication {
@@ -519,6 +523,11 @@ impl Driven {
         woke
     }
 
+    /// The turns this core ran and the sync-thread fences it took.
+    pub(super) const fn ran(&self) -> (u32, u64) {
+        (self.step, self.taken)
+    }
+
     pub(super) const fn next_call(&mut self) -> u32 {
         self.call += 1;
         self.call
@@ -571,6 +580,7 @@ impl Driven {
         let slots = &mut self.host.slots;
         let owed = &mut self.owed;
         let plays = self.plays;
+        let (step, synced) = (self.step, self.taken);
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
             if input.bool()? {
@@ -583,6 +593,8 @@ impl Driven {
                             settles.push(Settlement {
                                 call,
                                 shown: held.clone(),
+                                step,
+                                synced,
                             });
                         }
                         answers.push((call, answer));

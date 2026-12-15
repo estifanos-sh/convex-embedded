@@ -38,7 +38,7 @@ pub(crate) struct Traced {
     /// docs/spec/runtime/kernel.yaml, Traced; docs/spec/sync/status.yaml, Emitted
     now: f64,
     next: u32,
-    calls: BTreeMap<u32, Open>,
+    calls: BTreeMap<u32, Called>,
     mutations: BTreeMap<String, Open>,
     watches: BTreeMap<u32, Open>,
     links: BTreeMap<u32, Link>,
@@ -61,6 +61,12 @@ impl Traced {
             push: Push::Idle,
         }
     }
+}
+
+/// docs/spec/sync/status.yaml, Emitted
+enum Called {
+    Open(Open),
+    Applied(String),
 }
 
 struct Open {
@@ -251,32 +257,42 @@ impl Trace<'_> {
             CallKind::Action => "client.action",
         };
         let open = self.open(name, None, vec![text("function", &request.name)]);
-        self.traced.calls.insert(call, open);
+        self.traced.calls.insert(call, Called::Open(open));
     }
 
     /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn applied(&mut self, call: u32, mutation: &str) {
-        let Some(mut open) = self.traced.calls.remove(&call) else {
+        let Some(Called::Open(mut open)) = self.traced.calls.remove(&call) else {
             return;
         };
         let applied = self.event("applied", Vec::new());
         open.events.push(applied);
         open.attributes.push(text("mutation", mutation));
         self.traced.mutations.insert(mutation.to_owned(), open);
+        self.traced
+            .calls
+            .insert(call, Called::Applied(mutation.to_owned()));
     }
 
     /// docs/spec/sync/status.yaml, Emitted
     pub(crate) fn forwarded(&mut self, call: u32, refusal: &str) {
         let forwarded = self.event("forwarded", vec![text("refusal", refusal)]);
-        if let Some(open) = self.traced.calls.get_mut(&call) {
+        if let Some(Called::Open(open)) = self.traced.calls.get_mut(&call) {
             open.events.push(forwarded);
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn settled(&mut self, call: u32, answer: &CoreAnswer) {
-        if let Some(open) = self.traced.calls.remove(&call) {
-            self.close(open, Vec::new(), failure(answer));
+        match self.traced.calls.remove(&call) {
+            Some(Called::Open(open)) => self.close(open, Vec::new(), failure(answer)),
+            Some(Called::Applied(mutation)) => {
+                let settled = self.event("settled", Vec::new());
+                if let Some(open) = self.traced.mutations.get_mut(&mutation) {
+                    open.events.push(settled);
+                }
+            }
+            None => {}
         }
     }
 

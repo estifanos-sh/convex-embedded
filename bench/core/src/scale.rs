@@ -50,6 +50,8 @@
 //!   a member it had demoted, shows on the notes demo's Members sheet (`paired/demoted.rs`).
 //! - `purged <notes pack> <socket> [dir]`: a refused purge of the notes demo's page keeps its
 //!   `rejected` revision on its device (`paired/purged.rs`).
+//! - `created <notes pack> <socket> [dir]`: a new page of the notes demo resolves on its device
+//!   and its view opens from it, before the deployment answers (`paired/created.rs`).
 //! - `spaced <notes pack> <socket> [dir]`: what one keystroke's push and settle cost the deployment
 //!   when two members of one notes-demo space type into one page's blocks, at queue depths 1, 19
 //!   and 1,000 (`paired/spaced.rs`).
@@ -399,6 +401,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("spaced") => paired::spaced::run(&args[1..]),
         Some("demoted") => paired::demoted::run(&args[1..]),
         Some("purged") => paired::purged::run(&args[1..]),
+        Some("created") => paired::created::run(&args[1..]),
         Some("answers") => paired::answers::run(&args[1..]),
         Some("heavy") => heavy::run(&args[1..]),
         Some("devtools") => devtools::run(&args[1..]),
