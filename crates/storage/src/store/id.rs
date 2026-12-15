@@ -197,6 +197,11 @@ impl Txn<'_> {
             match (placed, self.doc_has(table, hosted)?) {
                 (true, false) => {
                     self.id_placed(table, hosted, minted)?;
+                    // docs/spec/runtime/dispatch.yaml, Localized
+                    folded.push(RowKey {
+                        table: table.to_owned(),
+                        document_id: hosted.to_owned(),
+                    });
                     continue;
                 }
                 (true, true) => self.id_fold(table, minted, &mut folded)?,

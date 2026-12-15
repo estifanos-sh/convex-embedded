@@ -17,7 +17,9 @@ device the id that reached it first: its author's minted id where a room frame b
 before any page (docs/spec/sync/peers.yaml, Placed; `placed_minted`), else the hosted id the page
 brought (`landed_hosted`), and the pair refiles neither (`first_kept`). A device a frame brought
 the row to before any page files the pair as the row's id mapping, and the page lands on the
-placed row through it as the author's settlement does (Settled). A device a page and a frame both
+placed row through it as the author's settlement does (Settled), the pair's commit naming the
+hosted row, so a retained answer naming it maps it again (docs/spec/runtime/dispatch.yaml,
+Localized). A device a page and a frame both
 brought the row to before its pair holds it twice, once under each id, until the pair folds the
 placed copy into the landed row: in the pair's commit the placed copy's document and standing go,
 the frame's writes render onto the landed row as its cells, and the minted id reaches the landed

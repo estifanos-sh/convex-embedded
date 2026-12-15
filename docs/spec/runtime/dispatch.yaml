@@ -444,7 +444,9 @@ Localized:
     A retained result's answer translates each hosted id through the one table that names it, the
     `v.id` its validator path declares else its table number's: a row this device inserted under
     its minted id by that id, any other by the id its row is filed under; a list item's or tree
-    node's `_id` names no row. Each collaborative value is read at the seq the result names, and
+    node's `_id` names no row. A hosted id the store maps to no row yet is recorded among what the
+    answer read (storage/ids.md, Unnamed), so the pair that files it (storage/ids.md, First) runs
+    the answer again. Each collaborative value is read at the seq the result names, and
     the answer waits while the store holds one at another. Rows the device deleted leave their
     arrays, an object's field the run does not return is absent, an array's places are the copy's,
     and the answer is written once at its size from the skeleton and rows, never a copy of either.

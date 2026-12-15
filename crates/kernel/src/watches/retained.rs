@@ -647,7 +647,7 @@ impl<'a> Retained<'a> {
                         bound = Some(next);
                     }
                 }
-                if name == Some("_id")
+                if (bound.is_none() || name == Some("_id"))
                     && let Some(next) = self.bound(bound.as_deref().unwrap_or(id), None)?
                 {
                     bound = Some(next);
@@ -735,10 +735,14 @@ impl<'a> Retained<'a> {
                 None => return Ok(None),
             },
         };
-        Ok(self
-            .local(&table, id)?
-            .map(|local| local.id.to_string())
-            .filter(|local| local != id))
+        let Some(local) = self.local(&table, id)? else {
+            if replicated(self.store, &table) {
+                // docs/spec/storage/ids.md, Unnamed
+                self.unnamed.push(Arc::from(id));
+            }
+            return Ok(None);
+        };
+        Ok(Some(local.id.to_string()).filter(|local| local != id))
     }
 }
 
