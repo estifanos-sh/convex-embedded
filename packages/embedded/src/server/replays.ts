@@ -456,7 +456,6 @@ export class Replays {
     // docs/spec/fields/log.yaml, Collected
     const dropped = capture.dropped.splice(0);
     await run.close();
-    if (step.last === true) await capture.flush();
     const beyond = Replays.#beyond(capture, run);
     const rendering =
       this.#rendering(capture, verdicts, pushed.held ?? [], run, joined, beyond) ||
@@ -668,8 +667,10 @@ export class Replays {
       dropped,
       ...(held === undefined ? {} : { held }),
       owed: capture.release().flatMap(({ table, id, plain }) => {
+        const row = `${table}\u0000${id}`;
+        // docs/spec/mutations/nested.yaml, Seated; docs/spec/fields/log.yaml, Inserted
         const own = Object.entries(plain).filter(
-          ([name]) => !seated.has(`${table}\u0000${id}\u0000${name}`),
+          ([name]) => born.has(row) || bornNow.has(row) || !seated.has(`${row}\u0000${name}`),
         );
         return own.length === 0
           ? []
