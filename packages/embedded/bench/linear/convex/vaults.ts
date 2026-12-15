@@ -235,6 +235,31 @@ export const revert = replicated.mutation({
   },
 });
 
+/**
+ * Row `n` of `vault`'s memos, its text computed through `ctx.open` over `text`, as the notes demo's
+ * `pages:create` titles a page: in a sealed vault the deployment inserts the marker of the device's
+ * result, which the push's sealed image replaces (docs/spec/fields/sealed.yaml, Opened, Image).
+ */
+export const titled = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), text: memo },
+  handler: async (ctx, { vault, n, text }) => {
+    const opened = await ctx.open([text], ([typed]) => typed);
+    return await ctx.db.insert("memos", { vault, n, memo: opened });
+  },
+});
+
+/** `memo`'s text set to `text` through `ctx.open` over the text it holds, as `pages:editTitle` does. */
+export const retitled = replicated.mutation({
+  args: { memo: v.id("memos"), text: memo },
+  handler: async (ctx, { memo, text }) => {
+    const held = await ctx.db.get("memos", memo);
+    if (held === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    const opened = await ctx.open([held.memo, text], ([, typed]) => typed);
+    await ctx.db.patch("memos", memo, { memo: opened });
+    return null;
+  },
+});
+
 /** Every memo of `vault` in `n` order. */
 export const memos = replicated.query({
   args: { vault: v.id("vaults") },

@@ -19,12 +19,14 @@ import type {
   Call,
   Delivered,
   File,
+  Opened,
   Unkeyed,
   Recorded as Traced,
   Served,
   Stated,
 } from "../../../docs/spec/fields/sealed.yaml";
 import type { Added, Held, Trusted, Unlock, Unlocked } from "../../../docs/spec/sync/keys.yaml";
+import type { Projected } from "../../../docs/spec/runtime/schema.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const signIn = makeFunctionReference<"mutation">("accounts:signInWithUsernamePassword");
@@ -53,6 +55,9 @@ const uploadUrl = makeFunctionReference<"mutation">("vaults:uploadUrl");
 const attach = makeFunctionReference<"mutation">("vaults:attach");
 const attachPlain = makeFunctionReference<"mutation">("vaults:attachPlain");
 const files = makeFunctionReference<"query">("vaults:files");
+const titled = makeFunctionReference<"mutation">("vaults:titled");
+const retitled = makeFunctionReference<"mutation">("vaults:retitled");
+const memosOf = makeFunctionReference<"query">("vaults:memos");
 
 /** The sealed file's size: 16 of its 64 KiB chunks. */
 const FILE = 1 << 20;
@@ -134,29 +139,32 @@ class Member {
  *    so no plain write is a control);
  * 6. `unsealed`: a vault's first sealed write before its keyring is rooted waits online for
  *    the root's answer, refusing nothing, and the deployment runs it once, sealed ({@link Unkeyed});
- * 7. `pending`: the inviter's `add` of B, whom its device pins no root of, runs on its device, which
+ * 7. `titled` ({@link Opened}, {@link Projected}): A creates a memo, a sealed collaborative text,
+ *    through `ctx.open`, and edits it the same way, as the notes demo titles a page in a private
+ *    space; the deployment holds the one row with its text sealed, and A's device reads the edit;
+ * 8. `pending`: the inviter's `add` of B, whom its device pins no root of, runs on its device, which
  *    holds the membership row it inserted with the vault (docs/spec/sync/pages.yaml, Release), and
  *    commits; it owes no `Add` and no wrap of B, and `_embedded/keys:state` lists B in `unverified`
  *    as `unpinned` ({@link Added}, {@link Trusted}, {@link Unlocked});
- * 8. `forged`: the deployment's own insert of a membership row through the replicated builders
+ * 9. `forged`: the deployment's own insert of a membership row through the replicated builders
  *    refuses `EMBEDDED_UNHELD`, writing nothing; one written around them and delivered to the
  *    inviter wraps nobody, so C, whom it names, stays refused ({@link Added});
- * 9. `exact`: the pending add leaves no `Add` of B and B unwrapped, and the inviter's pin of B's
+ * 10. `exact`: the pending add leaves no `Add` of B and B unwrapped, and the inviter's pin of B's
  *    fingerprint (`_embedded/keys:unlock`) appends twice, a `Pin` of B to its account's log and one
  *    `Add` of B with B's one wrap to the vault's, and `unverified` names B no more ({@link Added},
  *    {@link Trusted});
- * 10. `touched`: the inviter's write to the forged row appends nothing ({@link Added});
- * 11. `unread`: a run that reads a row the device does not hold and then inserts a membership
+ * 11. `touched`: the inviter's write to the forged row appends nothing ({@link Added});
+ * 12. `unread`: a run that reads a row the device does not hold and then inserts a membership
  *     refuses `EMBEDDED_UNHELD` and writes no row;
- * 12. `restarted`: the inviter adds D offline and closes before anything is sent; reopened
+ * 13. `restarted`: the inviter adds D offline and closes before anything is sent; reopened
  *     online, the add is pending, D in `unverified`, and the inviter's pin of D's fingerprint
  *     leaves exactly one `Add` of D and D's wrap;
- * 13. `forwarded`: B's `remove` of D, B's device holding none of the vault's membership rows,
+ * 14. `forwarded`: B's `remove` of D, B's device holding none of the vault's membership rows,
  *     throws there and is the deployment's to decide, which refuses it `EMBEDDED_UNHELD`, deleting
  *     no row and appending nothing ({@link Added});
- * 14. `removed`: the inviter's `remove` of D, run on its own device, appends once: one `Remove` of
+ * 15. `removed`: the inviter's `remove` of D, run on its own device, appends once: one `Remove` of
  *     D and one fresh generation, which every later write seals under;
- * 15. `file` ({@link File}, {@link Served}): A posts a 1 MiB file to a local upload URL and names
+ * 16. `file` ({@link File}, {@link Served}): A posts a 1 MiB file to a local upload URL and names
  *     it in `e.sealed(v.id("_storage"), "vault")`; the deployment's object holds none of its
  *     plaintext and spans 16 B more per 64 KiB chunk, a 22-byte header and `last`; B's device
  *     serves its URL opened under its own content type, its `_storage` row the envelope's; C is
@@ -164,13 +172,13 @@ class Member {
  *     same keyed vault's sealed file field (`vaults:attachPlain`): its record states it plain
  *     ({@link Stated}), so the call is refused `EMBEDDED_INVALID_ARGUMENT` and the deployment
  *     holds no row of it.
- * 16. `keys` ({@link Unlocked}, {@link Unlock}): A's first device shows its link and recovery
+ * 17. `keys` ({@link Unlocked}, {@link Unlock}): A's first device shows its link and recovery
  *     codes through `_embedded/keys:state`; a fresh device of A, signed in anew, reads `locked`
  *     and joins by the link code through `_embedded/keys:unlock`, then one more resets by the
  *     recovery code, each reading `unlocked` after; the device the reset dropped reads `locked`
  *     and rejoins by the reset device's new link code in exactly one keyring append; no frame
  *     either sends carries a code, and the deployment runs no `_embedded/keys` function.
- * 17. `recorded` ({@link Traced}): every client above has its trace heard, as a shown devtools
+ * 18. `recorded` ({@link Traced}): every client above has its trace heard, as a shown devtools
  *     panel hears it, and mirrored into an OpenTelemetry tracer; no span, attribute, event or
  *     exported call holds a code typed into `_embedded/keys:unlock` or the outbox stage's sealed
  *     plaintext, and both hold the plain control's function, `vaults:ledger`, since a call's span
@@ -463,6 +471,52 @@ export class SealedCheck {
     if (earlyStored.length !== 1 || earlySealed !== 1)
       verdict.fail(
         `unsealed: the deployment holds ${earlyStored.length} rows of the early write, ${earlySealed} sealed, not one`,
+      );
+
+    stage = "titled";
+    // A sealed collaborative field written through `ctx.open`: the deployment's insert holds the
+    // marker of the device's result until the push's image replaces it, so its validator admits
+    // bytes (docs/spec/runtime/schema.yaml, Projected).
+    let retitledAt = "";
+    const titledUsage = await measure(async () => {
+      try {
+        const memo = await bounded(
+          a.device.mutation(titled, { vault: text(own) ?? vault, n: 0, text: "First title" }),
+        );
+        await bounded(a.device.idle());
+        await bounded(
+          a.device.mutation(retitled, {
+            memo: text(memo) ?? verdict.fail("titled: the insert answered no memo"),
+            text: "Second title",
+          }),
+        );
+        await bounded(a.device.idle());
+        retitledAt = "written";
+      } catch (error) {
+        retitledAt = code(error);
+      }
+    });
+    const memoHolder = new ConvexHttpClient(url);
+    memoHolder.setAuth(await a.rotate());
+    const storedMemos = (await memoHolder.query(memosOf, { vault })) as Array<{ memo: unknown }>;
+    const sealedMemos = storedMemos.filter(
+      (row) =>
+        row.memo instanceof ArrayBuffer &&
+        !new TextDecoder("latin1").decode(row.memo).includes("title"),
+    ).length;
+    const shownMemos = (await bounded(
+      a.device.query(memosOf, { vault: text(own) ?? vault }),
+    )) as Array<{
+      memo: unknown;
+    }>;
+    if (
+      retitledAt !== "written" ||
+      storedMemos.length !== 1 ||
+      sealedMemos !== 1 ||
+      shownMemos[0]?.memo !== "Second title"
+    )
+      verdict.fail(
+        `titled: the memo written through ctx.open answered ${retitledAt}; the deployment holds ${storedMemos.length} memos, ${sealedMemos} sealed, and A's device shows ${JSON.stringify(shownMemos[0]?.memo)}`,
       );
 
     stage = "pending";
@@ -1252,6 +1306,11 @@ export class SealedCheck {
         answered: early,
         pushes: unsealed["embedded:push"]?.calls ?? 0,
         stored: earlyStored.length,
+      },
+      titled: {
+        answered: retitledAt,
+        pushes: titledUsage["embedded:push"]?.calls ?? 0,
+        stored: storedMemos.length,
       },
       forwarded,
       removed,
