@@ -15,7 +15,7 @@ import {
 import type { Failure } from "../../lib/failure";
 import { paragraph, type Kind } from "../../lib/kinds";
 import type { Row } from "../../lib/opener";
-import { mapped, typed, type MarkValue, type Rich } from "../../lib/rich";
+import { mapped, rebased, typed, type MarkValue, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
 import { client, failures, upload } from "./client";
@@ -45,48 +45,6 @@ export type Drag =
   | { readonly kind: "over"; readonly id: BlockId; readonly after: BlockId | null };
 
 const loose: Drag = { kind: "none" };
-
-/** The span of `from` that `to` replaces, and what replaces it. */
-function splice(from: string, to: string): { start: number; end: number; inserted: string } {
-  let start = 0;
-  while (start < from.length && start < to.length && from[start] === to[start]) start++;
-  let tail = 0;
-  while (
-    tail + start < from.length &&
-    tail + start < to.length &&
-    from[from.length - tail - 1] === to[to.length - tail - 1]
-  )
-    tail++;
-  return { start, end: from.length - tail, inserted: to.slice(start, to.length - tail) };
-}
-
-/**
- * The text a keystroke makes of `text` when the input reported `next` over `reported`, the text it
- * last reported, rather than over `text`: a native field refuses a text the app gives it while it
- * holds keystrokes the app has not read, so a keystroke typed in a burst after a rewrite (a
- * shortcut's prefix dropped, a slash command's query taken out) is laid onto the rewritten text.
- * Undefined when `next` is the smaller change from `text`.
- */
-function rebased(
-  text: string,
-  reported: string,
-  next: string,
-): { text: string; caret: number } | undefined {
-  if (reported === text) return undefined;
-  const ours = splice(text, next);
-  const theirs = splice(reported, next);
-  if (
-    theirs.end - theirs.start + theirs.inserted.length >=
-    ours.end - ours.start + ours.inserted.length
-  )
-    return undefined;
-  const start = mapped(text, reported, theirs.start);
-  const end = Math.max(start, mapped(text, reported, theirs.end));
-  return {
-    text: text.slice(0, start) + theirs.inserted + text.slice(end),
-    caret: start + theirs.inserted.length,
-  };
-}
 
 function cursorAfter(base: string, next: string): number {
   let prefix = 0;

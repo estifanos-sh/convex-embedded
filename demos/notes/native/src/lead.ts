@@ -4,7 +4,7 @@ import type { TextInput } from "react-native";
 import type { Block, BlockId, Body } from "./body";
 import { client } from "./client";
 
-import { mapped, type Rich } from "../../lib/rich";
+import { mapped, rebased, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { PageTitle } from "../../lib/titles";
 
@@ -72,6 +72,12 @@ export class Lead {
   #changing = false;
   /** The text the field shows, as it last reported or was last given. */
   #shown = "";
+  /**
+   * The text the field last reported, which a keystroke it makes over a text it refused derives
+   * from: a structural write that leaves the lines as they stood (Return in the title opening a
+   * head) gives the field nothing new, so it keeps the Return's text and types over it.
+   */
+  #reported: string | undefined;
   #caret = 0;
   #head: Block | undefined;
   #unview: () => void = () => undefined;
@@ -156,9 +162,13 @@ export class Lead {
   }
 
   /** The field now shows `next`. */
-  change(next: string): void {
+  change(reported: string): void {
     const before = this.text;
-    this.#shown = next;
+    const kept = rebased(before, this.#reported ?? before, reported);
+    this.#reported = reported;
+    this.#shown = reported;
+    const next = kept?.text ?? reported;
+    if (kept !== undefined) this.#caret = Math.max(0, kept.caret - (next.length - before.length));
     if (next === before) return;
     this.#changing = true;
     try {
@@ -178,6 +188,21 @@ export class Lead {
         .slice(0, next.length - (line === undefined ? 0 : before.length - title.length))
         .split("\n");
       if (first !== title) this.#watch(this.title.type(first));
+      const head = this.#head;
+      if (
+        line !== undefined &&
+        head !== undefined &&
+        rest.length === 1 &&
+        head.text === "" &&
+        head.row.type === "paragraph"
+      ) {
+        // An empty head takes the line Return opened, as Kotlin's `splitFromTitle` does: one
+        // block, the one the field already shows, and no insert the screen never shows.
+        const [tail = ""] = rest;
+        if (tail !== "") this.body.key(head, tail, 0);
+        this.focus(0);
+        return;
+      }
       if (rest.length > 0) this.#open(rest);
       return;
     }
