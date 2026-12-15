@@ -298,7 +298,6 @@ export class Body extends Editor<Block> {
   readonly drag = new Signal<Drag>(loose);
   readonly viewing = new Signal<{ uri: string; aspect: number } | null>(null);
   readonly lead: Lead;
-  readonly previews = new Map<string, string>();
   readonly heights = new Map<string, number>();
   reveal: ((key: string) => void) | undefined;
 
@@ -601,7 +600,6 @@ export class Body extends Editor<Block> {
     const after = entry?.id ?? this.tail ?? null;
     const parent = entry?.parent ?? null;
     const upload = new Upload(this, picked, after, parent);
-    this.previews.set(picked.token, picked.uri);
     this.#uploads.push(upload);
     this.#listed();
     void upload.store();

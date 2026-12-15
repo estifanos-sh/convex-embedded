@@ -478,15 +478,10 @@ function reachable(uri: string): string {
     : uri.replace(/^(https?):\/\/(127\.0\.0\.1|localhost)(?=[:/]|$)/, "$1://10.0.2.2");
 }
 
-function useFile(body: Body, row: Row): string | undefined {
+function useFile(row: Row): string | undefined {
   const url = typeof row.props.url === "string" ? row.props.url : "";
   const token = decodeFileToken(url);
-  const preview = token === undefined ? undefined : body.previews.get(token);
-  const resolved = useQuery(
-    api.files.resolve,
-    token === undefined || preview !== undefined ? "skip" : { token },
-  );
-  if (preview !== undefined) return preview;
+  const resolved = useQuery(api.files.resolve, token === undefined ? "skip" : { token });
   if (token === undefined) return url === "" ? undefined : reachable(url);
   return typeof resolved === "string" ? reachable(resolved) : undefined;
 }
@@ -496,7 +491,7 @@ function Media({ body, row }: { body: Body; row: Row }) {
   if (row.type === "divider") return <View style={styles.divider} />;
   if (row.type === "image") return <Picture body={body} row={row} />;
   if (row.type === "table") return <Table table={row.table} />;
-  return <FileCard body={body} row={row} />;
+  return <FileCard row={row} />;
 }
 
 function aspectOf(width: unknown, height: unknown): number {
@@ -508,7 +503,7 @@ function aspectOf(width: unknown, height: unknown): number {
 function Picture({ body, row }: { body: Body; row: Row }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
-  const uri = useFile(body, row);
+  const uri = useFile(row);
   const aspect = aspectOf(row.props.width ?? row.props.previewWidth, row.props.height);
   const caption = typeof row.props.caption === "string" ? row.props.caption : "";
   return (
@@ -532,10 +527,10 @@ function Picture({ body, row }: { body: Body; row: Row }) {
   );
 }
 
-function FileCard({ body, row }: { body: Body; row: Row }) {
+function FileCard({ row }: { row: Row }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
-  const uri = useFile(body, row);
+  const uri = useFile(row);
   const name =
     typeof row.props.name === "string" && row.props.name !== "" ? row.props.name : "File";
   return (
