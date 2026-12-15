@@ -115,7 +115,6 @@ export type Effect<R extends Receipted = Receipted> =
   | {
       readonly kind:
         | "receipt"
-        | "register"
         | "reclaim"
         | "remint"
         | "reclock"
@@ -449,8 +448,6 @@ export class Outcome {
     gap: boolean,
   ): Stepped<R> {
     const asked = entry.kind === "asked";
-    const registered = (effect: Effect<R>): Effect<R>[] =>
-      asked ? [effect] : [{ kind: "register" }, effect];
     const again = (kind: "reclock" | "unbind"): Stepped<R> => ({
       state: QUEUED,
       effects: [{ kind: asked ? "unask" : kind }, { kind: "resend" }],
@@ -461,7 +458,7 @@ export class Outcome {
       case "none":
         return {
           state: { kind: "applied", verdict: answer },
-          effects: registered({ kind: "apply", verdict: answer }),
+          effects: [{ kind: "apply", verdict: answer }],
         };
       case "reclaimed":
       case "acked":
@@ -472,12 +469,12 @@ export class Outcome {
       case "rejected":
         return {
           state: { kind: "refused", code: "rejected" },
-          effects: registered({ kind: "archive", code: "rejected" }),
+          effects: [{ kind: "archive", code: "rejected" }],
         };
       case "limitExceeded":
         return {
           state: { kind: "refused", code: "inadmissible" },
-          effects: registered({ kind: "archive", code: "inadmissible" }),
+          effects: [{ kind: "archive", code: "inadmissible" }],
         };
       case "out-of-order":
         return asked
