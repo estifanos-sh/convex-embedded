@@ -11,7 +11,7 @@ import { account, navigator } from "./client";
 import { Icon } from "./icon";
 import { state as keysState, useLock } from "./keys";
 import { Person } from "./mark";
-import { refusal, unexplained, why } from "../../lib/refused";
+import { RECENT, refusal, unexplained, why } from "../../lib/refused";
 import { createSpace, named, openMenu, spaceLabel, spaceTitle } from "./commands";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
@@ -36,9 +36,6 @@ import { unsealed, type Page, type Space } from "../../lib/workspace";
 /** Spaces a page of the list asks for; the deployment serves 64. */
 const PAGE = 32;
 
-/** The pages of Recent, and so the pages whose last write Home checks for a refusal. */
-const RECENT = 5;
-
 function useName(): string {
   return useSyncExternalStore(account.state.subscribe, () => account.name);
 }
@@ -57,7 +54,7 @@ export function HomeList() {
     <View style={styles.list}>
       {ios ? null : <StandingLine />}
       {(visits?.page ?? []).map(({ page }) => (
-        <Refused key={page._id} page={page._id} space={page.space} title={named(page)} />
+        <Refused key={page._id} page={page._id} space={page.space} />
       ))}
       {spaces === undefined ? (
         <Loading />
@@ -218,20 +215,14 @@ function Favorites() {
  * what happened and opens the page's history, where the edit is kept (Principle 5). Android's card
  * carries Review and Later; Later puts it away until the app opens again.
  */
-function Refused({
-  page,
-  space,
-  title,
-}: {
-  page: Id<"pages">;
-  space: Id<"spaces">;
-  title: string;
-}) {
+function Refused({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const newest = refusal(useQuery(api.rev.newest, { id: page }));
+  const answer = useQuery(api.pages.get, { id: page });
   const [later, setLater] = useState(false);
-  if (later || newest === undefined) return null;
+  if (later || newest === undefined || answer === undefined || answer === null) return null;
+  const title = named(answer.page);
   const review = () => navigator.push({ kind: "history", space, page });
   const said = `${why(newest)} It’s kept in the page’s history.`;
   const code = unexplained(newest);

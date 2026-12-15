@@ -3,6 +3,9 @@ import type { FunctionReturnType } from "convex/server";
 import type { api } from "../convex/_generated/api.ts";
 import { REFUSED, REFUSED_OTHER } from "./sentences.ts";
 
+/** The pages of Home's Recent, and so the pages whose newest write Home checks for a refusal. */
+export const RECENT = 8;
+
 /** A page's revision as `rev:list` answers it. */
 export type Revision = FunctionReturnType<typeof api.rev.list>["page"][number];
 

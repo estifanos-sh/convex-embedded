@@ -66,7 +66,7 @@ import { Comments } from "./comments";
 // parent in the same flush as its own update drops that update.
 import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel } from "./history";
-import { refusal, unexplained, why } from "../../lib/refused";
+import { RECENT, refusal, unexplained, why } from "../../lib/refused";
 import { AddNotice, AddSheet, useLock } from "./keys";
 import type { UploadNotice } from "./lib/body";
 import { clock, router, titles } from "./lib/client";
@@ -402,7 +402,7 @@ function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
     <Alert className="mb-4" variant="destructive">
       <TriangleAlert />
       <AlertDescription>
-        Your edit wasn't saved. {why(refused)} It's kept in the page's history.
+        Your edit wasn’t saved. {why(refused)} It’s kept in the page’s history.
         {unexplained(refused) === undefined ? null : <Details code={unexplained(refused)} />}
       </AlertDescription>
       <AlertAction>
@@ -809,7 +809,7 @@ function Section(props: {
 function Start(): ReactElement {
   const shell = useShell();
   const results = useQuery(api.spaces.list, {});
-  const recent = usePaginatedQuery(recentList, {}, { initialNumItems: 8 });
+  const recent = usePaginatedQuery(recentList, {}, { initialNumItems: RECENT });
   const now = useSignal(clock.now);
   const spaces = useMemo(
     () => new Map((results ?? []).map((space) => [space.space._id, space] as const)),
@@ -921,19 +921,25 @@ function Refused(props: { page: Id<"pages"> }): ReactElement | null {
   const refused = refusal(useQuery(api.rev.newest, { id: props.page }));
   const answer = useQuery(api.pages.get, { id: props.page });
   if (refused === undefined || answer === undefined || answer === null) return null;
+  const code = unexplained(refused);
   return (
-    <Line
-      glyph={TriangleAlert}
-      tone="refused"
-      title={`Your edit to ${named(answer.page) || "Untitled"} wasn't saved`}
-      sub={`${why(refused)} It's kept in the page's history.${
-        unexplained(refused) === undefined ? "" : ` Code: ${unexplained(refused)}`
-      }`}
-      onOpen={() => {
-        router.go({ kind: "page", id: props.page });
-        shell.inspect("history");
-      }}
-    />
+    <div>
+      <Line
+        glyph={TriangleAlert}
+        tone="refused"
+        title={`Your edit to ${named(answer.page) || "Untitled"} wasn’t saved`}
+        sub={`${why(refused)} It’s kept in the page’s history.`}
+        onOpen={() => {
+          router.go({ kind: "page", id: props.page });
+          shell.inspect("history");
+        }}
+      />
+      {code === undefined ? null : (
+        <div className="px-8 pb-1">
+          <Details code={code} />
+        </div>
+      )}
+    </div>
   );
 }
 
