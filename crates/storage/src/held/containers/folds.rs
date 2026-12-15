@@ -184,6 +184,7 @@ impl Containers {
         self.retired.clear();
         self.landed.clear();
         self.folds.items.resets.clear();
+        self.folds.items.tighten.clear();
         self.was.clear();
     }
 

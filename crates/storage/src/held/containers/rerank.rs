@@ -19,31 +19,23 @@ impl Containers {
     /// docs/spec/sync/peers.yaml, Ranked
     pub(super) fn reranked(
         &mut self,
-        moved: &[(Dot, Option<Framed>, Rank)],
+        dot: Dot,
+        was: Option<Framed>,
+        from: Rank,
     ) -> Result<(), StorageError> {
-        if moved.is_empty() {
-            return Ok(());
-        }
         self.unkeep();
-        let mut rest = Vec::new();
-        for &(dot, was, from) in moved {
-            if self.unpassed(dot, from) {
-                self.folds.unpassed += 1;
-                continue;
-            }
-            if was.is_none() && self.reframe(dot)? {
-                self.folds.reframed += 1;
-                continue;
-            }
-            if !self.rerank(dot, was)? {
-                rest.push(dot);
-            }
-        }
-        if rest.is_empty() {
+        if self.unpassed(dot, from) {
+            self.folds.unpassed += 1;
             return Ok(());
         }
-        self.folds.items.tighten.extend(rest);
-        self.fresh()
+        if was.is_none() && self.reframe(dot)? {
+            self.folds.reframed += 1;
+            return Ok(());
+        }
+        if !self.rerank(dot, was)? {
+            self.folds.items.tighten.insert(dot);
+        }
+        Ok(())
     }
 
     /// docs/spec/fields/held.yaml, Reranked
@@ -52,14 +44,14 @@ impl Containers {
             return false;
         };
         let to = record.rank();
-        if !self.quiet() {
+        if !self.quiet() || self.refold.stale() {
             return false;
         }
         let (low, high) = if from < to { (from, to) } else { (to, from) };
         let passed = low != high
             && self
                 .ranks
-                .range((Bound::Excluded(low), Bound::Excluded(high)))
+                .range((Bound::Excluded((low, dot)), Bound::Excluded((high, dot))))
                 .next()
                 .is_some();
         !passed
@@ -78,6 +70,8 @@ impl Containers {
             && self.retired.is_empty()
             && self.reshaped.is_empty()
             && self.was.is_empty()
+            && self.dirty.is_empty()
+            && self.folds.items.tighten.is_empty()
     }
 
     /// docs/spec/fields/held.yaml, Reranked
@@ -91,7 +85,7 @@ impl Containers {
             || self.refold.stale()
             || self
                 .ranks
-                .range((Bound::Excluded(to), Bound::Unbounded))
+                .range((Bound::Excluded((to, dot)), Bound::Unbounded))
                 .next()
                 .is_some()
         {

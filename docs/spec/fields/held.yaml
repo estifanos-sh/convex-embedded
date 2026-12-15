@@ -133,17 +133,22 @@ Reranked:
     with every name a record touching one of them touches, and those records alone fold again over
     the view in rank order, the one reset at the top of a name deciding it. A record the fine index
     does not hold at a name folded nothing there, for the head's floor skipped it or a reset ranked
-    above it overwrote it. A record whose new rank passes no pending record, every one below it at
-    its new rank exactly where below it at its old, and whose every op is one the fold reads no rank
-    for (a text's insert, delete or mark, a list's or a tree's put, drop or nest, a deferred delete)
-    folds where it folded and as it folded, so the view stands and nothing folds again, whatever
-    container it reaches: one range of the pending records' ranks, logarithmic in their number, as
-    a fresh write's record does once its room frame ranks it below the top it held unframed. A
-    record that held no frame, framed now below no pending record, whose every op is a reset (a
-    set on an item, or a put or take at a keyed name) folds again alone over the view at its new
-    rank: folded plain it moved no floor, so each reset the floor admits leaves its name as the
-    whole fold would, at the cost of its own ops; where the floor skips one, the view folds every
-    record again. Where a record that passed one reaches a container that is not a keyed one,
+    above it overwrote it. The pending records are ordered by rank, then by record, so no two
+    share a place, and a burst's records of one field move one at a time, each judged against the
+    order the ones before it left. The view is the fold of every pending record in that order, so
+    a placed record holding an op whose fold reads the order (a mark, a put, drop, nest, move, set
+    or hang) folds again with every pending record ranked above it that read what it read. A
+    record whose new place passes no pending record, every one below it at its new place exactly
+    when below it at its old, and whose every op is one the fold reads no rank for (a text's
+    insert, delete or mark, a list's or a tree's put, drop or nest, a deferred delete) folds where
+    it folded and as it folded, so the view stands and nothing folds again, whatever container it
+    reaches: one range of the pending records' order, logarithmic in their number, as a fresh
+    write's record does once its room frame ranks it below the top it held unframed. A record
+    that held no frame, framed now below no pending record, whose every op is a reset (a set on an
+    item's key, or a put or take at a keyed name, each a name its floor orders) folds again alone
+    over the view at its new rank: folded plain it moved no floor, so each reset the floor admits
+    leaves its name as the whole fold would, at the cost of its own ops; where the floor skips one,
+    or a name the reset reaches on its way, the view folds every record again. Where a record that passed one reaches a container that is not a keyed one,
     strips a prefix, or ranks no higher than it did, nothing moves by name and the view folds
     every record again.
   from: [fields/log.Viewed, sync/peers.Ranked]
@@ -155,6 +160,7 @@ Reranked:
     - Embedded.fold_stuck
     - Embedded.refold_names
     - Embedded.rerank_unpassed
+    - Embedded.unpassed_between
     - Embedded.reframe_top
 
 Flushed:

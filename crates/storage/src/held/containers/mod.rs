@@ -698,7 +698,8 @@ pub struct Containers {
     closure: Option<Box<folds::Closure>>,
     rows: session::Rows,
     fine: Box<Fine>,
-    ranks: BTreeMap<Rank, Dot>,
+    /// docs/spec/fields/held.yaml, Reranked
+    ranks: BTreeSet<(Rank, Dot)>,
     dirty: FxHashSet<(usize, Read)>,
     unnoted: Vec<(usize, Read)>,
     replaced: FxHashSet<(usize, Read)>,
@@ -954,7 +955,7 @@ impl Containers {
             closure: None,
             rows: session::Rows::default(),
             fine: Box::default(),
-            ranks: BTreeMap::new(),
+            ranks: BTreeSet::new(),
             dirty: FxHashSet::default(),
             unnoted: Vec::new(),
             replaced: FxHashSet::default(),
@@ -1355,8 +1356,8 @@ impl Containers {
 
     pub(super) fn ranked(&self) -> Vec<&Draft> {
         self.ranks
-            .values()
-            .filter_map(|dot| self.pending(*dot))
+            .iter()
+            .filter_map(|(_, dot)| self.pending(*dot))
             .collect()
     }
 

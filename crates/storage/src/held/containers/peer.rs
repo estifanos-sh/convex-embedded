@@ -51,7 +51,7 @@ impl Containers {
         self.unkeep();
         self.leave_items(&record);
         self.unnote(dot);
-        self.ranks.remove(&record.rank());
+        self.ranks.remove(&(record.rank(), record.dot()));
         self.refold.mark(record.sequence <= self.unfolded);
         let named = self.departed(&record).unwrap_or_else(|_| {
             self.refold.mark(true);
@@ -86,7 +86,6 @@ impl Containers {
         counters: &[i64],
         room: super::Roomed,
     ) -> Result<(), StorageError> {
-        let mut moved = Vec::with_capacity(counters.len());
         for &counter in counters {
             let Some(record) = self.records.get(&counter) else {
                 continue;
@@ -102,14 +101,17 @@ impl Containers {
                 continue;
             };
             let rank = record.rank();
-            if self.ranks.remove(&was).is_some() {
-                self.ranks.insert(rank, dot);
+            if self.ranks.remove(&(was, dot)) {
+                self.ranks.insert((rank, dot));
             }
             self.refile(dot, rank);
             self.unsaved_records.push(dot);
-            moved.push((dot, framed, was));
+            self.reranked(dot, framed, was)?;
         }
-        self.reranked(&moved)
+        if self.folds.items.tighten.is_empty() {
+            return Ok(());
+        }
+        self.fresh()
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
@@ -231,7 +233,7 @@ impl Containers {
         folded?;
         #[cfg(feature = "counters")]
         let ranking = crate::Phase::enter("enter: ranks");
-        self.ranks.insert(record.rank(), dot);
+        self.ranks.insert((record.rank(), dot));
         #[cfg(feature = "counters")]
         drop(ranking);
         #[cfg(feature = "counters")]
@@ -260,7 +262,7 @@ impl Containers {
         self.folds.records += 1;
         #[cfg(feature = "counters")]
         let _crossing = crate::Phase::enter("enter: crossed");
-        if self.crossed(dot) || self.unfloored(dot)? {
+        if self.crossed(dot) || self.overtaken(dot) || self.unfloored(dot)? {
             self.folds.items.tighten.insert(dot);
             self.fresh()?;
         }
@@ -347,6 +349,27 @@ impl Containers {
                 .map(|held| &held.kind)
                 .ok_or_else(|| lost("container"))?,
         )))
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked; docs/spec/sync/peers.yaml, Placed
+    fn overtaken(&self, dot: Dot) -> bool {
+        let Some(record) = self.pending(dot) else {
+            return false;
+        };
+        if !record
+            .edits
+            .iter()
+            .flat_map(|edited| &edited.ops)
+            .any(Op::ordered)
+        {
+            return false;
+        }
+        let rank = record.rank();
+        self.readers.reads(dot).any(|(at, doc)| {
+            self.readers
+                .above(&(at, doc), rank, None)
+                .any(|reader| reader != dot)
+        })
     }
 
     /// docs/spec/fields/conflicts.yaml, Retracted

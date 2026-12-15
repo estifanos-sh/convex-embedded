@@ -80,6 +80,23 @@ impl Op {
         }
     }
 
+    /// docs/spec/fields/held.yaml, Reranked
+    #[must_use]
+    pub fn ordered(&self) -> bool {
+        match self {
+            Self::Insert { .. } | Self::Delete { .. } | Self::Keyed { item: None, .. } => false,
+            Self::Mark { .. }
+            | Self::Put { .. }
+            | Self::Drop { .. }
+            | Self::Nest { .. }
+            | Self::Move { .. }
+            | Self::Set { .. }
+            | Self::Hang { .. }
+            | Self::Keyed { item: Some(_), .. } => true,
+            Self::Ahead(op) => !matches!(**op, Self::Delete { .. }),
+        }
+    }
+
     #[must_use]
     pub fn spans(&self) -> &[Span] {
         match self {

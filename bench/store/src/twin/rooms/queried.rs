@@ -2556,6 +2556,7 @@ pub(super) fn run() -> bool {
         failed.extend(restarted(&dir)?);
         failed.extend(grown(&dir)?);
         failed.extend(firstclaim()?);
+        failed.extend(reranked()?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));
@@ -3644,6 +3645,155 @@ fn switched_sibling(dir: &Path) -> Ran<Vec<String>> {
         &format!("read {read:?}, want 3 from the frame that reached the switched row"),
     );
     Ok(failed)
+}
+
+/// `reranked`: an own record whose room rank lands above a co-member's frame the reading end
+/// placed while the record held none reads as a member placing both in rank order reads
+/// (docs/spec/fields/held.yaml, Reranked; docs/spec/sync/peers.yaml, Ranked).
+fn reranked() -> Ran<Vec<String>> {
+    let mut failed = Vec::new();
+    let principal = sequence::chunk::rank::Rank::roomed(NAME);
+    let marked = |v: f64| {
+        let mut mark = Object::with_capacity(4);
+        mark.insert("from", Value::Float64(0.0));
+        mark.insert("key", Value::String("b".to_owned()));
+        mark.insert("to", Value::Float64(5.0));
+        mark.insert("value", Value::Float64(v));
+        Value::Object(Object::from([
+            ("marks".to_owned(), Value::Array(vec![Value::Object(mark)])),
+            ("text".to_owned(), Value::String("hello".to_owned())),
+        ]))
+    };
+    let (reading, member) = framed_over(
+        ("body", &rich("hello")),
+        &marked(1.0),
+        &marked(2.0),
+        (principal, ranked(1, 1, 2, 0)),
+        (principal, ranked(2, 1, 1, 0)),
+    )?;
+    expect_true(
+        &mut failed,
+        "reranked mark",
+        reading == member,
+        &format!("read {reading:?}, a member placing both {member:?}: the own mark ranks above"),
+    );
+    let text = |v: &str| Value::String(v.to_owned());
+    let (reading, member) = framed_over(
+        ("entries", &Value::Array(vec![text("a"), text("b")])),
+        &Value::Array(vec![text("b"), text("a")]),
+        &Value::Array(vec![text("a")]),
+        (principal, ranked(1, 1, 2, 0)),
+        (principal, ranked(2, 1, 1, 0)),
+    )?;
+    expect_true(
+        &mut failed,
+        "reranked move over a drop",
+        reading == member,
+        &format!("read {reading:?}, a member placing both {member:?}: the own move ranks above"),
+    );
+    for (name, own) in [
+        (
+            "props",
+            Value::Object(Object::from([("k".to_owned(), Value::Int64(1))])),
+        ),
+        ("body", rich("hello")),
+    ] {
+        let mut reading = Authored::new(name, 0)?;
+        let (mine, _) = reading.write(&own)?;
+        let mut opened = reopened(&mut reading.field, name)?;
+        opened.write_as(reading.writer).map_err(held)?;
+        opened
+            .room_ranked(&[mine], (principal, ranked(1, 1, 2, 0)))
+            .map_err(held)?;
+        let tightened = |field: &storage::held::Field| match field {
+            storage::held::Field::Kinds(held) => held.folds.tightened,
+            storage::held::Field::Text(_) => 0,
+        };
+        let before = tightened(&opened);
+        let first = opened.read().map_err(held)?;
+        let again = opened.read().map_err(held)?;
+        let refolded = tightened(&opened) - before;
+        expect_true(
+            &mut failed,
+            &format!("reranked reopened {name}"),
+            first == own && again == own && refolded == 0,
+            &format!(
+                "read {first:?} then {again:?}, refolded {refolded} by the reads after the rank; want {own:?} twice and 0"
+            ),
+        );
+    }
+    let key = |name: &str, v: i64| Object::from([(name.to_owned(), Value::Int64(v))]);
+    let mut reading = Authored::new("props", 0)?;
+    let (first, _) = reading.write(&Value::Object(key("a", 1)))?;
+    let mut both = key("a", 1);
+    both.insert("b", Value::Int64(2));
+    let both = Value::Object(both);
+    let (second, _) = reading.write(&both)?;
+    reading
+        .field
+        .room_ranked(&[first, second], (principal, ranked(1, 1, 2, 0)))
+        .map_err(held)?;
+    let ranked_both = reading.read()?;
+    let read = reopened(&mut reading.field, "props")?
+        .read()
+        .map_err(held)?;
+    expect_true(
+        &mut failed,
+        "reranked two records at one rank",
+        ranked_both == both && read == both,
+        &format!("read {ranked_both:?}, then {read:?} reopened; want {both:?} both times"),
+    );
+    Ok(failed)
+}
+
+/// `field` as its flush stores it, opened again: its view stale until a read folds it.
+fn reopened(field: &mut storage::held::Field, name: &str) -> Ran<storage::held::Field> {
+    let flush = field.flush().map_err(held)?;
+    let stored = storage::held::Stored {
+        head: flush.head,
+        docs: flush
+            .docs
+            .into_iter()
+            .filter_map(|(at, doc, inc, bytes)| Some((at, doc, inc, bytes?)))
+            .collect(),
+        records: flush
+            .records
+            .into_iter()
+            .filter_map(|(dot, bytes)| Some((dot, bytes?)))
+            .collect(),
+    };
+    storage::held::Field::open(&held_kind(name), &stored).map_err(held)
+}
+
+/// The reading end's own unframed write `own` of the field seeded `seed`, then a co-member's
+/// frame writing `theirs` at `their_rank` placed there, then the own record ranked `own_rank`:
+/// what the reading end reads, and what a member placing both reads.
+fn framed_over(
+    (name, seed): (&'static str, &Value),
+    own: &Value,
+    theirs: &Value,
+    own_rank: storage::held::Roomed,
+    their_rank: storage::held::Roomed,
+) -> Ran<(Value, Value)> {
+    let mut reading = Authored::seeded(name, 0, seed)?;
+    let mut other = Authored::seeded(name, 2, seed)?;
+    let (put, put_rows) = other.write(theirs)?;
+    let (mine, mine_rows) = reading.write(own)?;
+    reading
+        .field
+        .place_room(other.writer, put, their_rank, (&put_rows, None))
+        .map_err(held)?;
+    reading.field.room_ranked(&[mine], own_rank).map_err(held)?;
+    let mut member = Authored::seeded(name, 3, seed)?;
+    member
+        .field
+        .place_room(other.writer, put, their_rank, (&put_rows, None))
+        .map_err(held)?;
+    member
+        .field
+        .place_room(reading.writer, mine, own_rank, (&mine_rows, None))
+        .map_err(held)?;
+    Ok((reading.read()?, member.read()?))
 }
 
 /// The reading end's own put of a map key, its record ranked by its room frame, beside a

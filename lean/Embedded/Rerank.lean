@@ -316,16 +316,18 @@ example :
 
 /-! ## Unpassed -/
 
-/-- The pending records `rs` with `x` placed among them by `k`, its rank: those ranked below it,
+section Unpassed
+
+variable {R K σ : Type}
+
+/-- The pending records `rs` with `x` placed among them by `k`, its key: those keyed below it,
 then `x`, then the rest, in their order. -/
-def place (lt : Rank → Rank → Bool) (key : Record V → Rank) (k : Rank) (x : Record V)
-    (rs : List (Record V)) : List (Record V) :=
+def place (lt : K → K → Bool) (key : R → K) (k : K) (x : R) (rs : List R) : List R :=
   rs.filter (fun y => lt (key y) k) ++ x :: rs.filter (fun y => !lt (key y) k)
 
-/-- A record re-ranked from `k` to `k'` that passes no pending record, each of them below `k`
+/-- A record re-keyed from `k` to `k'` that passes no pending record, each of them below `k`
 exactly when below `k'`, stands at the same place in the order. -/
-theorem place_unpassed (lt : Rank → Rank → Bool) (key : Record V → Rank) (k k' : Rank)
-    (rs : List (Record V))
+theorem place_unpassed (lt : K → K → Bool) (key : R → K) (k k' : K) (rs : List R)
     (hpass : ∀ y ∈ rs, lt (key y) k = lt (key y) k') :
     rs.filter (fun y => lt (key y) k) = rs.filter (fun y => lt (key y) k') ∧
       rs.filter (fun y => !lt (key y) k) = rs.filter (fun y => !lt (key y) k') := by
@@ -333,19 +335,51 @@ theorem place_unpassed (lt : Rank → Rank → Bool) (key : Record V → Rank) (
   · exact List.filter_congr fun y hy => hpass y hy
   · exact List.filter_congr fun y hy => by rw [hpass y hy]
 
-/-- **Re-ranked unpassed.** A pending record re-ranked from `k` to `k'` as `x'`, passing no other
-pending record, and whose ops the fold reads alike at both ranks (`x'.at = x.at`), leaves the
-view as it stood: the fold of every record in the new order is the fold in the old, so nothing
-folds again. -/
-theorem rerank_unpassed (h : State V) (lt : Rank → Rank → Bool) (key : Record V → Rank)
-    (k k' : Rank) (x x' : Record V) (rs : List (Record V))
-    (hpass : ∀ y ∈ rs, lt (key y) k = lt (key y) k')
-    (hread : ∀ n, x'.at n = x.at n) :
-    run (place lt key k' x' rs) h = run (place lt key k x rs) h := by
+/-- The port's check gives `place_unpassed`'s: keys in a strict total order (a record's rank,
+then its dot, so no two pending records share one), and no pending record's key strictly
+between the old key `k` and the new `k'`, so each is below `k` exactly when below `k'`. -/
+theorem unpassed_between [LT K] [DecidableRel (α := K) (· < ·)] (key : R → K) (k k' : K)
+    (rs : List R)
+    (htrans : ∀ a b c : K, a < b → b < c → a < c)
+    (htri : ∀ a b : K, a < b ∨ a = b ∨ b < a)
+    (hne : ∀ y ∈ rs, key y ≠ k ∧ key y ≠ k')
+    (hbetween : ∀ y ∈ rs, ¬ (k < key y ∧ key y < k') ∧ ¬ (k' < key y ∧ key y < k)) :
+    ∀ y ∈ rs, decide (key y < k) = decide (key y < k') := by
+  intro y hy
+  obtain ⟨h1, h2⟩ := hne y hy
+  obtain ⟨hb1, hb2⟩ := hbetween y hy
+  by_cases hy1 : key y < k <;> by_cases hy2 : key y < k' <;> simp only [hy1, hy2, decide_true,
+    decide_false]
+  · rcases htri k k' with h | h | h
+    · exact absurd (htrans _ _ _ hy1 h) hy2
+    · exact absurd (h ▸ hy1) hy2
+    · rcases htri (key y) k' with h' | h' | h'
+      · exact absurd h' hy2
+      · exact absurd h' h2
+      · exact absurd ⟨h', hy1⟩ hb2
+  · rcases htri k k' with h | h | h
+    · rcases htri (key y) k with h' | h' | h'
+      · exact absurd h' hy1
+      · exact absurd h' h1
+      · exact absurd ⟨h', hy2⟩ hb1
+    · exact absurd (h ▸ hy2) hy1
+    · exact absurd (htrans _ _ _ hy2 h) hy1
+
+/-- **Re-ranked unpassed.** Whatever the view `σ` and however a record folds into it (`g`, a
+text's insert, delete or mark, a list's or a tree's put, drop or nest), a pending record
+re-keyed from `k` to `k'` as `x'`, passing no other pending record, and folding as it folded
+(`g x' = g x`: its ops read no rank) leaves the fold of every record in key order as it stood,
+so nothing folds again. The view is that fold only where every record placed into it folded
+in key order, which `enter` keeps (`docs/spec/fields/held.yaml, Reranked`). -/
+theorem rerank_unpassed (g : R → σ → σ) (lt : K → K → Bool) (key : R → K) (k k' : K)
+    (x x' : R) (rs : List R) (s : σ)
+    (hpass : ∀ y ∈ rs, lt (key y) k = lt (key y) k') (hread : g x' = g x) :
+    (place lt key k' x' rs).foldl (fun v r => g r v) s =
+      (place lt key k x rs).foldl (fun v r => g r v) s := by
   obtain ⟨hb, ha⟩ := place_unpassed lt key k k' rs hpass
-  funext n
-  rw [State.at_fold, State.at_fold]
-  simp [place, List.flatMap_append, hb, ha, hread n]
+  simp [place, hb, ha, hread]
+
+end Unpassed
 
 /-! ## Reframed -/
 
@@ -376,7 +410,11 @@ theorem step_reset_floor (s t : Slot V) (e : Eff V) (c : Content V) (hc : e.act 
 every other pending record (`below`). Framed now and still above them, its ops leave the name as
 they alone leave the slot it folded over, when the first is a reset the floor there admits:
 plain, they moved no floor, and the admitted reset overwrites what they left. So the record
-folds again alone over the view at its new rank. -/
+folds again alone over the view at its new rank. A name is any slot a floor orders: a keyed
+name, or an item's key a set writes (`Op::Set`, its floor the item's `assigned`). Names fold
+apart (`State.at_fold`), so a record of several ops or names holds this at each. A head a
+nested put reaches on its way is no reset; where its floor skips the put, the port counts it
+blocked and folds every record again. -/
 theorem reframe_top (s : Slot V) (below plain : List (Eff V)) (e : Eff V) (l : List (Eff V))
     (c : Content V) (hp : ∀ x ∈ plain, x.who = .plain) (hc : e.act = .reset c)
     (hb : blocks (fold below s).floor e.who = false) :
