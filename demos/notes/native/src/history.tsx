@@ -17,6 +17,7 @@ import { Kept } from "./blocks";
 import { Banner, Button, Empty, Loading } from "./ui";
 import { ago, dayOf, opening, useNow } from "./when";
 
+import { numbers } from "../../lib/kinds";
 import { body, LOCKED } from "../../lib/workspace";
 
 type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; failure: Failure };
@@ -132,25 +133,15 @@ function Preview({ page, revId }: { page: Id<"pages">; revId: string }) {
   const styles = sheets[useScheme()];
   const kept = useQuery(api.rev.blocks, { id: page, revId });
   if (kept === undefined) return <Loading />;
-  const numbers = numbered(kept);
+  const opened = kept.map((block) => ({ ...block, ...body(block) }));
+  const shown = numbers(opened);
   return (
     <View style={styles.preview}>
-      {kept.map((block, at) => (
-        <Kept block={{ ...block, ...body(block) }} key={block.block} number={numbers[at] ?? 1} />
+      {opened.map((block, at) => (
+        <Kept block={block} key={block.block} number={shown[at] ?? 1} />
       ))}
     </View>
   );
-}
-
-/** Each block's place in its numbered list, counted as the editor counts a run at one depth. */
-function numbered(blocks: readonly { type: string; depth: number }[]): number[] {
-  const counts: number[] = [];
-  return blocks.map(({ type, depth }) => {
-    counts.length = depth + 1;
-    const next = type === "numberedListItem" ? (counts[depth] ?? 0) + 1 : 0;
-    counts[depth] = next;
-    return next;
-  });
 }
 
 /**

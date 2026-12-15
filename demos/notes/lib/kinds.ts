@@ -71,6 +71,22 @@ export function numbered(previous: number, type: string, start: Value | undefine
   return typeof start === "number" ? start : 1;
 }
 
+/**
+ * The number each of `blocks`, in reading order, shows: a numbered item counts on from the item
+ * before it at its depth, as the editor lays a list ({@link numbered}).
+ */
+export function numbers(
+  blocks: readonly { readonly type: string; readonly depth: number; readonly props: Props }[],
+): number[] {
+  const last: number[] = [];
+  return blocks.map(({ type, depth, props }) => {
+    last.length = depth + 1;
+    const next = numbered(last[depth] ?? 0, type, props.start);
+    last[depth] = next;
+    return next;
+  });
+}
+
 /** The blocks that hold no text of their own. */
 export const solid = new Set(["divider", "image", "file", "audio", "video", "table"]);
 

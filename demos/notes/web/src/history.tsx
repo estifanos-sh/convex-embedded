@@ -8,6 +8,7 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { Button } from "@/components/ui/button";
 
+import { numbers } from "../../lib/kinds";
 import { body, LOCKED } from "../../lib/workspace";
 
 import { type Attempt } from "../../lib/failure";
@@ -22,14 +23,12 @@ import { failures } from "./lib/client";
 function Kept(props: { page: Id<"pages">; revId: string }): ReactElement {
   const kept = useQuery(api.rev.blocks, { id: props.page, revId: props.revId });
   if (kept === undefined) return <Loading />;
-  const counts: number[] = [];
+  const opened = kept.map((block) => ({ ...block, ...body(block) }));
+  const shown = numbers(opened);
   return (
     <div className="kept" aria-label="What this version holds">
-      {kept.map(({ block, depth, type, ...held }) => {
-        const { content, props: shape } = body(held);
-        counts.length = depth + 1;
-        const number = type === "numberedListItem" ? (counts[depth] ?? 0) + 1 : 0;
-        counts[depth] = number;
+      {opened.map(({ block, depth, type, content, props: shape }, at) => {
+        const number = shown[at] ?? 1;
         const marker =
           type === "bulletListItem"
             ? "•"
