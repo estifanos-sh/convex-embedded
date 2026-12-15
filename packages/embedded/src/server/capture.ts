@@ -329,7 +329,7 @@ export class Capture implements HostedWriter {
       const row = value[sealed.audience] ?? current?.[sealed.audience];
       const keyed = this.installation.placements.keyed[sealed.table];
       const id = typeof row === "string" ? this.real.normalizeId(sealed.table, row) : null;
-      const audience = id === null ? null : await this.real.get(sealed.table, id);
+      const audience = id === null ? null : await this.row(sealed.table, id);
       const keyless =
         keyed !== undefined && audience !== null && audience[keyed.field] !== keyed.keyed;
       const enveloped =

@@ -70,10 +70,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     get returns() {
       return declared.returned;
     },
-    handler: async (ctx: Ctx, authored: Record<string, unknown>) => {
-      await declared.sealed.ensure(ctx.db, installation.placements.keyed, authored);
-      return run.hosted(Meter.guard(ctx, installation.loads), authored);
-    },
+    handler: async (ctx: Ctx, authored: Record<string, unknown>) =>
+      await run.hosted(Meter.guard(ctx, installation.loads), authored),
   });
   const described = Object.assign(registered, {
     __embeddedHandler: definition.handler,
@@ -116,6 +114,7 @@ export class Mutation {
   ): Promise<{ result: unknown; capture: Capture }> {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
+    await this.declaration.sealed.ensure(run.capture, this.installation.placements.keyed, authored);
     try {
       const result = await run.handle(this.handler, authored);
       run.opens.unsealed();

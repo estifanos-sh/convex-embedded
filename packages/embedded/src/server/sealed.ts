@@ -1,4 +1,3 @@
-import type { GenericDatabaseReader, GenericDataModel } from "convex/server";
 import type { PropertyValidators, ValidatorJSON } from "convex/values";
 
 import { validateJson } from "../client/validate";
@@ -8,6 +7,7 @@ import { readHeader, readNamed } from "../lib/sealed";
 import { Suite } from "../lib/suite";
 import { encodeValidator, sealedArguments } from "../schema/meta";
 import type { EmbeddedSchemaPlacements } from "../schema/define";
+import type { Capture } from "./capture";
 import type { Audience, Call, Redacted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
 
 const TAG = 16;
@@ -32,7 +32,7 @@ export class SealedArgs {
 
   /** {@link Redacted}, {@link Suited}, {@link Audience} */
   async ensure(
-    db: GenericDatabaseReader<GenericDataModel>,
+    capture: Capture,
     keyed: EmbeddedSchemaPlacements["keyed"],
     authored: Record<string, unknown>,
   ): Promise<void> {
@@ -42,12 +42,13 @@ export class SealedArgs {
       if (value === undefined && this.fields[name]?.isOptional === "optional") continue;
       if (SealedArgs.#envelope(value)) continue;
       const verdict =
-        keyless.get(audience) ?? (await this.#keyless(db, keyed, audience, authored[audience]));
+        keyless.get(audience) ??
+        (await this.#keyless(capture, keyed, audience, authored[audience]));
       keyless.set(audience, verdict);
       if (verdict) {
         try {
           validateJson(value, inner, name, {
-            holds: (table, id) => db.normalizeId(table, id) !== null,
+            holds: (table, id) => capture.normalizeId(table, id) !== null,
           });
         } catch (error) {
           if (error instanceof EmbeddedError) throw hostedError(error.code, error.message);
@@ -72,7 +73,7 @@ export class SealedArgs {
 
   /** {@link Audience} */
   async #keyless(
-    db: GenericDatabaseReader<GenericDataModel>,
+    capture: Capture,
     keyed: EmbeddedSchemaPlacements["keyed"],
     audience: string,
     row: unknown,
@@ -82,9 +83,9 @@ export class SealedArgs {
     if (validator.kind !== "id" || typeof row !== "string") return false;
     const table = validator.tableName;
     const marked = keyed[table];
-    const id = db.normalizeId(table, row);
+    const id = capture.normalizeId(table, row);
     if (marked === undefined || id === null) return false;
-    const doc = await db.get(table, id);
+    const doc = await capture.row(table, id);
     return doc !== null && doc[marked.field] !== marked.keyed;
   }
 

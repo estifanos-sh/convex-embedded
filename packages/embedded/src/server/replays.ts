@@ -153,8 +153,7 @@ export class Replays {
     transport: Infer<ReturnType<typeof mutationTransportValidator>>,
     authored: Record<string, unknown>,
   ): Promise<Joined | Forwarded> {
-    const { installation, declaration: declared } = this.mutation;
-    await declared.sealed.ensure(ctx.db, installation.placements.keyed, authored);
+    const { installation } = this.mutation;
     const room = "join" in transport ? transport.join.room : undefined;
     const opened: Opened = {
       count: 0,
@@ -226,6 +225,11 @@ export class Replays {
     opened: Opened,
   ): Promise<Joined> {
     const run = new Run(ctx, this.mutation.installation, undefined, join, opened);
+    await this.mutation.declaration.sealed.ensure(
+      run.capture,
+      this.mutation.installation.placements.keyed,
+      authored,
+    );
     const handled = await run.handle(this.mutation.handler, authored);
     const value = handled === undefined ? null : handled;
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
@@ -301,7 +305,6 @@ export class Replays {
     opened: Opened,
   ): Promise<Ran> {
     const { installation } = this.mutation;
-    await this.mutation.declaration.sealed.ensure(ctx.db, installation.placements.keyed, authored);
     const { component } = installation;
     const { pushed, identity } = step;
     const replay: Rerun = {
@@ -355,6 +358,11 @@ export class Replays {
     }
     for (const { table, rowId, name, value } of step.left)
       run.capture.head(table, rowId, name, value);
+    await this.mutation.declaration.sealed.ensure(
+      run.capture,
+      installation.placements.keyed,
+      authored,
+    );
     const handed = this.handed(
       authored,
       step.argued ?? [],
