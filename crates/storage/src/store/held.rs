@@ -435,14 +435,25 @@ impl Holds {
             .collect()
     }
 
-    fn moved(&mut self, before: &BTreeMap<String, u64>) -> Result<Vec<Moved>, StorageError> {
+    fn moved(
+        &mut self,
+        before: &BTreeMap<String, u64>,
+        pass: Pass,
+    ) -> Result<Vec<Moved>, StorageError> {
         let mut moved = Vec::new();
         for (name, sequence) in before {
             let (Some(field), Some(place)) = (self.fields.get_mut(name), self.places.get(name))
             else {
                 continue;
             };
-            if field.moved(*sequence)? {
+            let shows = match pass {
+                Pass::Untaken => field.moved(*sequence)?,
+                // docs/spec/fields/base.yaml, Device
+                Pass::Taken { .. } => {
+                    field.moved(*sequence)? && (field.holding() || field.origin().is_none())
+                }
+            };
+            if shows {
                 moved.push(Moved {
                     field: name.clone(),
                     place: place.clone(),
@@ -791,6 +802,22 @@ fn argument<'a>(
 
 type Shown = Option<Vec<String>>;
 
+/// docs/spec/fields/merge.yaml, Holds
+#[derive(Clone, Copy)]
+enum Pass {
+    Taken { ts: i64 },
+    Untaken,
+}
+
+impl Pass {
+    const fn ts(self) -> Option<i64> {
+        match self {
+            Self::Taken { ts } => Some(ts),
+            Self::Untaken => None,
+        }
+    }
+}
+
 fn answering(before: &BTreeMap<String, u64>, shown: Shown) -> BTreeMap<String, u64> {
     match shown {
         Some(shown) => before
@@ -818,7 +845,7 @@ impl Txn<'_> {
         names: &[String],
         work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
     ) -> Result<Written, StorageError> {
-        self.held_pass(names, None, &mut |holds| {
+        self.held_pass(names, Pass::Untaken, &mut |holds| {
             work(holds)?;
             Ok(None)
         })
@@ -831,7 +858,7 @@ impl Txn<'_> {
         ts: i64,
         work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
     ) -> Result<Written, StorageError> {
-        self.held_pass(names, Some(ts), &mut |holds| {
+        self.held_pass(names, Pass::Taken { ts }, &mut |holds| {
             work(holds)?;
             Ok(None)
         })
@@ -841,7 +868,7 @@ impl Txn<'_> {
     fn held_pass(
         &self,
         names: &[String],
-        at: Option<i64>,
+        pass: Pass,
         work: &mut dyn FnMut(&mut Holds) -> Result<Shown, StorageError>,
     ) -> Result<Written, StorageError> {
         #[cfg(feature = "counters")]
@@ -858,8 +885,8 @@ impl Txn<'_> {
         self.held_landed(&mut holds, &before, true)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         let answered = answering(&before, shown);
-        let moved = holds.moved(&answered)?;
-        if at.is_some() {
+        let moved = holds.moved(&answered, pass)?;
+        if let Pass::Taken { .. } = pass {
             holds.follow(names);
         }
         let rejected = std::mem::take(&mut holds.rejected);
@@ -903,7 +930,7 @@ impl Txn<'_> {
             if keyed.is_none() && self.held_unkeyed(&place)? {
                 continue;
             }
-            if self.held_holding(&mut rows, &place, at)? {
+            if self.held_holding(&mut rows, &place, pass.ts())? {
                 filed.push(field);
                 continue;
             }
@@ -1168,7 +1195,9 @@ impl Txn<'_> {
         verdicts: &mut dyn crate::types::RemoteVerdicts,
     ) -> Result<Written, StorageError> {
         let names = verdicts.names();
-        self.held_pass(&names, None, &mut |holds| verdicts.answer(holds).map(Some))
+        self.held_pass(&names, Pass::Untaken, &mut |holds| {
+            verdicts.answer(holds).map(Some)
+        })
     }
 
     /// docs/spec/fields/merge.yaml, Assigned
