@@ -8,6 +8,8 @@
 	<string>Syncs your edits straight to your other devices on this network.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Asks for Face ID before adding another device to your account.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_convex-embedded._udp</string>
