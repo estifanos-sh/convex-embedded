@@ -110,7 +110,8 @@ class Device {
   /** The query's first answer `found` reads a value from, each later answer read until one does. */
   until<T>(name: string, args: Args, found: (answer: unknown) => T | undefined): Promise<T> {
     // Each wait and each answer it is handed, with whether the socket was up when it came, so a
-    // run that stalls names the read it waited on (docs/spec/queries/watches.yaml, Holds).
+    // run that stalls names the read it waited on (docs/spec/queries/watches.yaml, Holds), and an
+    // answer that reads no value as its row count and text, so an empty page shows as one.
     const key = `${name} ${JSON.stringify(args)}`;
     const socket = () =>
       this.client.connectionState().isWebSocketConnected ? "online" : "offline";
@@ -121,7 +122,11 @@ class Device {
         args,
         (answer: unknown) => {
           const value = found(answer);
-          this.print(`until ${key} ${value === undefined ? "not" : "found"} ${socket()}`);
+          const shape =
+            value === undefined
+              ? ` ${Device.rows(answer).length} ${JSON.stringify(answer ?? null).slice(0, 400)}`
+              : "";
+          this.print(`until ${key} ${value === undefined ? "not" : "found"} ${socket()}${shape}`);
           if (value === undefined) return;
           queueMicrotask(() => stop());
           resolve(value);
