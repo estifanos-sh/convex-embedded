@@ -382,7 +382,7 @@ export interface KeysReport {
   withheld: number;
   forged: number;
   shape: number;
-  pending: number;
+  unopened: number;
 }
 export type SpanValue =
   | { kind: "text"; value: string }
@@ -1681,7 +1681,7 @@ function readKeysReport(input: Reader): KeysReport {
   const $withheld = input.u32();
   const $forged = input.i64();
   const $shape = input.i64();
-  const $pending = input.i64();
+  const $unopened = input.i64();
   const result: KeysReport = {
     state: $state,
     devices: $devices,
@@ -1690,7 +1690,7 @@ function readKeysReport(input: Reader): KeysReport {
     withheld: $withheld,
     forged: $forged,
     shape: $shape,
-    pending: $pending,
+    unopened: $unopened,
   };
   return result;
 }

@@ -259,7 +259,7 @@ data class KeysDevice(val key: ByteArray, val label: String, val current: Boolea
 
 data class KeysRing(val principal: String, val length: Long, val generations: Long, val members: Long, val sealers: Long, val senders: Long, val split: Boolean, val newest: Boolean, val table: String? = null, val tip: ByteArray? = null)
 
-data class KeysReport(val state: dev.convex.embedded.wire.KeysState, val devices: List<dev.convex.embedded.wire.KeysDevice>, val keyrings: List<dev.convex.embedded.wire.KeysRing>, val waiting: Long, val withheld: Long, val forged: Long, val shape: Long, val pending: Long)
+data class KeysReport(val state: dev.convex.embedded.wire.KeysState, val devices: List<dev.convex.embedded.wire.KeysDevice>, val keyrings: List<dev.convex.embedded.wire.KeysRing>, val waiting: Long, val withheld: Long, val forged: Long, val shape: Long, val unopened: Long)
 
 sealed interface SpanValue {
   data class Text(val value: String) : SpanValue
@@ -1802,7 +1802,7 @@ internal fun writeKeysReport(out: Writer, value: KeysReport) {
   out.u32(value.withheld)
   out.i64(value.forged)
   out.i64(value.shape)
-  out.i64(value.pending)
+  out.i64(value.unopened)
 }
 
 internal fun readKeysReport(input: Reader): KeysReport {
@@ -1813,8 +1813,8 @@ internal fun readKeysReport(input: Reader): KeysReport {
   val f_withheld = input.u32()
   val f_forged = input.i64()
   val f_shape = input.i64()
-  val f_pending = input.i64()
-  return KeysReport(state = f_state, devices = f_devices, keyrings = f_keyrings, waiting = f_waiting, withheld = f_withheld, forged = f_forged, shape = f_shape, pending = f_pending)
+  val f_unopened = input.i64()
+  return KeysReport(state = f_state, devices = f_devices, keyrings = f_keyrings, waiting = f_waiting, withheld = f_withheld, forged = f_forged, shape = f_shape, unopened = f_unopened)
 }
 
 internal fun writeSpanValue(out: Writer, value: SpanValue) {

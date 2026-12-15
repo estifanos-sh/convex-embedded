@@ -389,7 +389,7 @@ export const BINDING_DECLARATION = {
         withheld: "u32",
         forged: "i64",
         shape: "i64",
-        pending: "i64",
+        unopened: "i64",
       },
     },
     // docs/spec/sync/status.yaml, Emitted

@@ -203,7 +203,7 @@ pub(crate) struct Sealer {
     reloaded: bool,
     waiting: Vec<Withheld>,
     /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Withheld
-    unopened: BTreeMap<u32, Withheld>,
+    withheld: BTreeMap<u32, Withheld>,
     /// docs/spec/sync/sealer.yaml, Withheld
     file_waited: bool,
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Noted
@@ -222,7 +222,7 @@ pub(crate) struct Sealer {
     /// docs/spec/sync/keys.yaml, Observed; docs/spec/sync/sealer.yaml, Counted
     forged: u64,
     shape: u64,
-    pending: u64,
+    unopened: u64,
     /// docs/spec/sync/keys.yaml, Ordered
     unsent: Option<Unsent>,
     /// docs/spec/sync/sealer.yaml, Noted; docs/spec/storage/lifecycle.yaml, Owed
@@ -965,7 +965,7 @@ impl Sealer {
         .unwrap_or_else(|error| Err(error.unwrap_or(StorageError::Ended).into()));
         let kept = walked.unopened > 0;
         if !walked.loading && moved.is_ok() {
-            self.pending = self.pending.saturating_add(walked.unopened);
+            self.unopened = self.unopened.saturating_add(walked.unopened);
         }
         match moved {
             Err(failure) => Opened::Changed(CoreAnswer::Failed { failure }),
@@ -998,7 +998,7 @@ impl Sealer {
                 "a sealed value this action read waits on a key the deployment has not answered",
             ));
         }
-        self.pending = self.pending.saturating_add(walked.unopened);
+        self.unopened = self.unopened.saturating_add(walked.unopened);
         Ok(())
     }
 
@@ -1035,7 +1035,7 @@ impl Sealer {
                 answer: sealed,
             } => {
                 if kept {
-                    self.unopened.insert(
+                    self.withheld.insert(
                         watch,
                         Withheld::Publish {
                             watch,
@@ -1052,7 +1052,7 @@ impl Sealer {
 
     /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn supersede(&mut self, watch: u32) {
-        self.unopened.remove(&watch);
+        self.withheld.remove(&watch);
         self.waiting.retain(
             |held| !matches!(held, Withheld::Publish { watch: each, .. } if *each == watch),
         );
@@ -1061,7 +1061,7 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn unheld(&mut self) -> Vec<Withheld> {
         let mut unheld = std::mem::take(&mut self.waiting);
-        unheld.extend(std::mem::take(&mut self.unopened).into_values());
+        unheld.extend(std::mem::take(&mut self.withheld).into_values());
         unheld
     }
 
@@ -2380,10 +2380,10 @@ impl Sealer {
             devices,
             keyrings: self.held.keys().map_or_default(Keys::rings),
             waiting: u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
-            withheld: u32::try_from(self.unopened.len()).unwrap_or(u32::MAX),
+            withheld: u32::try_from(self.withheld.len()).unwrap_or(u32::MAX),
             forged: count(self.forged),
             shape: count(self.shape),
-            pending: count(self.pending),
+            unopened: count(self.unopened),
         }
     }
 

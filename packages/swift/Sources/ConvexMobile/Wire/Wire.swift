@@ -774,9 +774,9 @@ extension Wire {
     var withheld: UInt32
     var forged: Int64
     var shape: Int64
-    var pending: Int64
+    var unopened: Int64
 
-    init(state: KeysState, devices: [KeysDevice], keyrings: [KeysRing], waiting: UInt32, withheld: UInt32, forged: Int64, shape: Int64, pending: Int64) {
+    init(state: KeysState, devices: [KeysDevice], keyrings: [KeysRing], waiting: UInt32, withheld: UInt32, forged: Int64, shape: Int64, unopened: Int64) {
       self.state = state
       self.devices = devices
       self.keyrings = keyrings
@@ -784,7 +784,7 @@ extension Wire {
       self.withheld = withheld
       self.forged = forged
       self.shape = shape
-      self.pending = pending
+      self.unopened = unopened
     }
   }
 
@@ -2450,7 +2450,7 @@ extension Wire {
     out.u32(value.withheld)
     out.i64(value.forged)
     out.i64(value.shape)
-    out.i64(value.pending)
+    out.i64(value.unopened)
   }
 
   static func readKeysReport(_ input: Reader) throws -> KeysReport {
@@ -2461,8 +2461,8 @@ extension Wire {
     let f_withheld = try input.u32()
     let f_forged = try input.i64()
     let f_shape = try input.i64()
-    let f_pending = try input.i64()
-    return KeysReport(state: f_state, devices: f_devices, keyrings: f_keyrings, waiting: f_waiting, withheld: f_withheld, forged: f_forged, shape: f_shape, pending: f_pending)
+    let f_unopened = try input.i64()
+    return KeysReport(state: f_state, devices: f_devices, keyrings: f_keyrings, waiting: f_waiting, withheld: f_withheld, forged: f_forged, shape: f_shape, unopened: f_unopened)
   }
 
   static func writeSpanValue(_ out: Writer, _ value: SpanValue) throws {

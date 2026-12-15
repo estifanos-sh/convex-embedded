@@ -2567,7 +2567,7 @@ pub struct KeysReport {
     pub withheld: u32,
     pub forged: i64,
     pub shape: i64,
-    pub pending: i64,
+    pub unopened: i64,
 }
 
 impl KeysReport {
@@ -2583,7 +2583,7 @@ impl KeysReport {
         out.u32(self.withheld);
         out.i64(self.forged);
         out.i64(self.shape);
-        out.i64(self.pending);
+        out.i64(self.unopened);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -2595,7 +2595,7 @@ impl KeysReport {
             withheld: input.u32()?,
             forged: input.i64()?,
             shape: input.i64()?,
-            pending: input.i64()?,
+            unopened: input.i64()?,
         })
     }
 }

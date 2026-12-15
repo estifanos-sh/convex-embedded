@@ -162,7 +162,7 @@ object Drill {
                 Log.i(
                     TAG,
                     "drill keys ${report.state} devices ${report.devices.size} waiting ${report.waiting} " +
-                        "withheld ${report.withheld} pending ${report.pending} forged ${report.forged} rings $rings",
+                        "withheld ${report.withheld} unopened ${report.unopened} forged ${report.forged} rings $rings",
                 )
             }
             "made" -> made(workspace, rest)

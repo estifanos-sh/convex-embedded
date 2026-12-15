@@ -63,7 +63,7 @@ function report(keys: KeysReport): HTMLElement {
       { label: "Watches withheld", value: keys.withheld, warn: keys.withheld > 0 },
       { label: "Refused forged", value: keys.forged, alarm: keys.forged > 0 },
       { label: "Refused shape", value: keys.shape, alarm: keys.shape > 0 },
-      { label: "Refused pending", value: keys.pending, warn: keys.pending > 0 },
+      { label: "Unopened reads", value: keys.unopened, warn: keys.unopened > 0 },
     ]),
     section(
       "Devices",
