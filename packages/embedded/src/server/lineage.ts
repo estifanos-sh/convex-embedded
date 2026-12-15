@@ -18,6 +18,7 @@ import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import { Numbers } from "./numbers";
 import { Value } from "../client/value";
+import { Mentions } from "../component/sequenced/mentions";
 import type {
   Filed,
   Lineage,
@@ -27,6 +28,7 @@ import type {
   Unhosted,
 } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind, Spelled } from "../../../../docs/spec/storage/ids.md";
+import type { Claim as ClaimLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Addressed, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Reads as Needed } from "../../../../docs/spec/fields/log.yaml";
 import type { Uninserted, Row as RowLaw, Carried } from "../../../../docs/spec/fields/lineage.yaml";
@@ -111,7 +113,8 @@ export class Lineages {
     args: Record<string, unknown>,
     behind: ReadonlySet<string> = new Set(),
   ): Promise<Record<string, unknown>> {
-    const pending = this.#mints(args);
+    const mints = this.#mints(args);
+    const pending = new Map(mints);
     for (const id of pending.keys()) if (this.#minted.has(id) || behind.has(id)) pending.delete(id);
     const found = await this.#look([...pending.values()]);
     const looked = new Map<string, string>();
@@ -119,27 +122,25 @@ export class Lineages {
       const named = found.get(`${table}\u0000${id}`) ?? this.#missing(table, id);
       if (typeof named === "string") looked.set(id, named);
     }
-    if (looked.size === 0 && this.#minted.size === 0) return args;
-    const hosted = (id: string): string | undefined => looked.get(id) ?? this.#minted.get(id)?.id;
-    const rewrite = (held: unknown): unknown => {
-      if (typeof held === "string") return hosted(held) ?? held;
-      if (Array.isArray(held)) {
-        const items = held.map(rewrite);
-        return items.some((item, at) => item !== held[at]) ? items : held;
-      }
-      const fields = record(held);
-      if (fields === undefined) return held;
-      let changed = false;
-      const out: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(fields)) {
-        const next = rewrite(item);
-        const name = hosted(key) ?? key;
-        changed ||= next !== item || name !== key;
-        out[name] = next;
-      }
-      return changed ? out : held;
-    };
-    return record(rewrite(args)) ?? args;
+    const hosted = new Map<string, string>();
+    for (const id of mints.keys()) {
+      const named = looked.get(id) ?? this.#minted.get(id)?.id;
+      if (named !== undefined) hosted.set(id, named);
+    }
+    return record(new Mentions(args).respell(hosted)) ?? args;
+  }
+
+  /** {@link ClaimLaw} {@link Behind} */
+  claimed(args: Record<string, unknown>): Record<string, unknown> {
+    const hosted = new Map<string, string>();
+    for (const [id, { table }] of this.#mints(args)) {
+      const found = this.#found.get(`${table}\u0000${id}`);
+      const minted = this.#minted.get(id);
+      const named =
+        typeof found === "string" ? found : minted?.kind === "inserted" ? minted.id : undefined;
+      if (named !== undefined) hosted.set(id, named);
+    }
+    return record(new Mentions(args).respell(hosted)) ?? args;
   }
 
   /** {@link Unhosted} */
@@ -579,21 +580,8 @@ export class Lineages {
 
   #mints(held: unknown): Map<string, { table: string; lineage: string }> {
     const out = new Map<string, { table: string; lineage: string }>();
-    const note = (text: string) => {
-      const table = Minted.owner(text);
-      if (table !== undefined && this.installation.tableNames.includes(table))
-        out.set(text, { table, lineage: text });
-    };
-    const visit = (value: unknown): void => {
-      if (typeof value === "string") note(value);
-      else if (Array.isArray(value)) for (const item of value) visit(item);
-      else
-        for (const [key, item] of Object.entries(record(value) ?? {})) {
-          note(key);
-          visit(item);
-        }
-    };
-    visit(held);
+    for (const [id, table] of new Mentions(held).minted)
+      if (this.installation.tableNames.includes(table)) out.set(id, { table, lineage: id });
     return out;
   }
 

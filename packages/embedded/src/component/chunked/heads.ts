@@ -203,8 +203,6 @@ export class Heads {
     return await this.#push.judge(
       record,
       (place) => {
-        // A row the call inserted is held under the id its device minted, and its run names it by
-        // the hosted id the insert took, so a bare field's answer names the digest the run left.
         const rowId = hosted(place.rowId) ?? place.rowId;
         const found = entries.get(`${place.table}\u0000${rowId}\u0000${place.name}`);
         const head = found === undefined ? undefined : prepared[found.at];

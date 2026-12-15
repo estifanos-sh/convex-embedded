@@ -115,10 +115,13 @@ Claim:
     so two sends are one record only when every input of its run agrees. Its inserts go as the
     record sends them, one string of the ids its device minted joined by `,` (sync/push.yaml,
     Sent), so no count of rows a record inserts fails a call carrying its envelope untyped past
-    Convex's 8,192 items an array where plain Convex applies the record. Its arguments are the ones its handler is handed, each minted id bound as the
-    call binds it (storage/ids.md, Behind), whether the record is settled or refused, and an id
-    an earlier record of its run inserts as the run bound it (mutations/replay.yaml, Runs), never
-    as its device minted it, so a resend meets the claim its receipt holds.
+    Convex's 8,192 items an array where plain Convex applies the record. Its arguments are spelled
+    as the deployment holds their ids, not as its sender bound them (storage/ids.md, Bound): each
+    minted id a replay inserted, an earlier call's or an earlier record of its run's
+    (mutations/replay.yaml, Runs), as the row it inserted, and every other id as the record sends
+    it, whether the record is settled, refused or resent. So a resend meets the claim its receipt
+    holds whichever spelling its device or a carrier bound (sync/push.yaml, Lost;
+    sync/peers.yaml, Carried), and its claim reads no table number of the application's.
   from: [Verdict]
 
 Resend:

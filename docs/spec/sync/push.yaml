@@ -198,9 +198,11 @@ Settles:
 
 Lost:
   rule: >-
-    An admitted record whose answer was lost goes again byte for byte and is answered from its
-    receipt, or reclaimed once the receipt retired (sync/reclaim.yaml, Settled).
-  from: [Settles, principles.NoLoss]
+    An admitted record whose answer was lost goes again, its ids bound as its sender then holds them
+    (storage/ids.md, Bound), and is answered from its receipt, whose claim no spelling of its ids
+    changes (mutations/admission.yaml, Claim), or reclaimed once the receipt retired
+    (sync/reclaim.yaml, Settled).
+  from: [Settles, mutations/admission.Claim, principles.NoLoss]
 
 Durable:
   rule: >-

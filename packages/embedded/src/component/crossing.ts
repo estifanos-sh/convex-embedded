@@ -33,6 +33,7 @@ import {
   type Refused,
 } from "./sequenced/answers";
 import { claimedRows, keptRows } from "./sequenced/claim";
+import { Mentions } from "./sequenced/mentions";
 import { Collect, type Dropped } from "./sequenced/collect";
 import { type Cut, applyCuts, cutValidator } from "./sequenced/cut";
 import { Field } from "./sequenced/field";
@@ -88,7 +89,8 @@ import type {
   Held,
   Runs as RunsLaw,
 } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Claim as ClaimLaw, Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Lost } from "../../../../docs/spec/sync/push.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Departed,
@@ -1014,13 +1016,25 @@ export class Cross {
     }
   }
 
-  #claimed(pushed: Sent) {
+  /** {@link ClaimLaw} {@link Lost} */
+  async #claimed(pushed: Sent) {
     const { args } = this;
+    const spelling = new Mentions(pushed.args);
+    const minted = [...spelling.minted].map(([lineage, table]) => ({ table, lineage }));
+    const found = minted.length === 0 ? [] : await new Lineage(this.ctx.db).hosted(minted);
+    const hosted = new Map<string, string>();
+    for (const [at, { lineage }] of minted.entries()) {
+      const named = found[at];
+      if (typeof named === "string") hosted.set(lineage, named);
+    }
     return {
       writer: this.#writer,
       ...(args.identity === undefined ? {} : { identity: args.identity }),
       root: args.replicaRoot,
-      envelope: new Envelopes(args.replicaId, args.contractId).encode(pushed),
+      envelope: new Envelopes(args.replicaId, args.contractId).encode({
+        ...pushed,
+        args: spelling.respell(hosted),
+      }),
       clock: pushed.clock,
       minted: pushed.minted,
       ...(args.from === undefined ? {} : { from: args.from }),
@@ -1042,7 +1056,7 @@ export class Cross {
     const admissions = this.#admissions;
     let answered = 0;
     for (const pushed of resent) {
-      const told = (await admissions.next(this.#claimed(pushed))).answer();
+      const told = (await admissions.next(await this.#claimed(pushed))).answer();
       if (told === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a resent record its admission row admits to run");
       if (answered > 0 && this.#over) {
@@ -1074,7 +1088,7 @@ export class Cross {
     const { ctx } = this;
     await new Collect(ctx).start(new Pass(ctx), [...gone]);
     const admissions = this.#admissions;
-    const replicas = await admissions.next(this.#claimed(pushed));
+    const replicas = await admissions.next(await this.#claimed(pushed));
     const told = replicas.answer();
     if (told !== undefined) {
       this.#answer({ ...told, rows: [] });

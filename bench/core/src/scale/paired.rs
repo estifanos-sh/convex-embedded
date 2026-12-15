@@ -66,6 +66,9 @@
 //! - `custodied`: Alice's core crashes while the deployment owes her an answer, so her store takes a
 //!   fresh writer; her second device carries the record queued under the retired one under the
 //!   writer that minted it, and it never runs again (docs/spec/sync/peers.yaml, Carried).
+//! - `resent`: Alice's second device carries a record of hers the deployment already admitted, its
+//!   answer lost: the resend is answered from its receipt, never `reclaimed`, however its binder
+//!   spells the ids it names (docs/spec/sync/push.yaml, Lost).
 //! - `halfopen`: the link between Alice's two devices ends idle at the end that dialed it while
 //!   the end that accepted it still counts it, as QUIC's idle deadline can pass at one end first:
 //!   the dialer dials again and the acceptor takes the new link over the one it still counts, so
@@ -1583,6 +1586,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     unloaded(&mut world, pack, dir, &vault, judged)?;
     accounted(&mut world, judged)?;
     custodied(&mut world, judged)?;
+    resent(&mut world, &vault, judged)?;
     halfopen(&mut world, &vault, judged)?;
     reset(&mut world, &vault, judged)?;
     let unsent = world.call(
@@ -2276,6 +2280,74 @@ fn custodied(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice renamed the sheet, answered late, then her second device renamed it {want:?}: {}; the deployment's name {before:?}; her core crashed and she went offline: {carries} carried push(es), the name {handed:?} after the carry, {reconnected:?} after her reconnect ({want:?} is the law)",
             second.as_ref().map_or_else(Clone::clone, |()| "renamed".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `resent`: alice writes 12 online while the deployment runs her push but answers late, her core
+/// restarts and she goes offline, so her second device carries the record the deployment already
+/// admitted. The carried resend names the vault as the deployment's id or as alice minted it,
+/// whichever its binder holds, and is answered from the receipt either way, never `reclaimed`, and
+/// 12 runs once (docs/spec/sync/push.yaml, Lost; docs/spec/sync/peers.yaml, Carried).
+fn resent(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {
+    let runs = |world: &mut World| -> Result<usize, String> {
+        Ok(world
+            .socket
+            .rows("secrets")?
+            .iter()
+            .filter(|row| row["n"].as_f64() == Some(12.0))
+            .count())
+    };
+    world.late = Some((0, Vec::new()));
+    let wrote = world
+        .call(
+            0,
+            CallKind::Mutation,
+            "vaults:write",
+            &row(vault, 12.0, "alice"),
+        )
+        .map(drop);
+    world.restart_between(0, true, &|_| Ok(()))?;
+    world.late = Some((0, Vec::new()));
+    world.socket.heard = Some(Vec::new());
+    world.network(0, false)?;
+    world.late = None;
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let parsed: Vec<serde_json::Value> = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .collect();
+    let carries = parsed
+        .iter()
+        .filter(|frame| {
+            frame["type"] == "Mutation"
+                && frame["udfPath"] == "embedded:push"
+                && frame["args"][0]["request"]["carried"] == true
+        })
+        .count();
+    let outcomes: Vec<String> = parsed
+        .iter()
+        .filter(|frame| frame["type"] == "MutationResponse")
+        .flat_map(|frame| {
+            frame["result"]["answers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|answer| answer["outcome"].as_str().unwrap_or("uncoded").to_owned())
+        .collect();
+    world.network(0, true)?;
+    let ran = runs(world)?;
+    judged.check(
+        "resent",
+        wrote.is_ok()
+            && carries > 0
+            && !outcomes.iter().any(|outcome| outcome == "reclaimed" || outcome == "taken")
+            && ran == 1,
+        format!(
+            "alice wrote 12 online, answered late: {}; her core restarted and she went offline: {carries} carried push(es), answered {outcomes:?}; 12 ran {ran} time(s) after her reconnect (from its receipt, once, is the law)",
+            wrote.as_ref().map_or_else(Clone::clone, |()| "written".to_owned()),
         ),
     );
     Ok(())
