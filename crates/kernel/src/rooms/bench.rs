@@ -164,6 +164,11 @@ impl Bench {
         Ok(())
     }
 
+    /// docs/spec/sync/sealer.yaml, Declared; docs/spec/sync/keys.yaml, Observed
+    pub fn keys(&mut self, store: &EmbeddedStore) -> binding::KeysState {
+        self.outbox.sealer.report(store).state
+    }
+
     /// docs/spec/sync/peers.yaml, Scope
     pub fn accounted(
         store: &Arc<EmbeddedStore>,

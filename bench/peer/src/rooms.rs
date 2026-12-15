@@ -5124,6 +5124,62 @@ fn paired_audienced(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// docs/spec/sync/sealer.yaml, Declared; docs/spec/sync/keys.yaml, Unlock; docs/spec/sync/peers.yaml,
+/// Scope: a device whose schema roots rooms with no sealed field, a membership table `members`
+/// naming its audience row of `teams` and `marks` naming it by `team`, holds keys as one that
+/// seals does: its keys report is not keyless.
+fn roomed_keys(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-roomed-keys");
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let table = |name: &str| binding::TableDef {
+        name: name.to_owned(),
+        placement: binding::Placement::Replicated,
+        columns: Vec::new(),
+        merge_fields: None,
+        audience: (name == "marks").then(|| binding::AudienceDef {
+            field: "team".to_owned(),
+            table: "teams".to_owned(),
+        }),
+        sealed_fields: None,
+        readers: (name == "members").then(|| binding::ReadersDef {
+            field: "user".to_owned(),
+            audience: "team".to_owned(),
+            table: "teams".to_owned(),
+            verified: false,
+            sealer: false,
+        }),
+        keyed: None,
+        document: None,
+        indexes: Vec::new(),
+        search_indexes: None,
+    };
+    let schema = binding::Schema {
+        hash: "0".repeat(64),
+        tables: vec![table("teams"), table("members"), table("marks")],
+    };
+    let mut device = kernel::Rooms::open(
+        &store,
+        &schema,
+        (
+            ("teams".to_owned(), NAME.to_owned()),
+            RING,
+            author(1),
+            members(2),
+        ),
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(|error| error.to_string())?;
+    let state = device.keys(&store);
+    let said = format!("keys {state:?}");
+    if state == binding::KeysState::Keyless {
+        Err(said)
+    } else {
+        Ok(said)
+    }
+}
+
 /// `paired_late`, the landed row `h` released by a page that no longer lists it before the frame
 /// arrives: the frame's arrival lands nothing again, so `h` stays gone, and the frame's insert
 /// places `m` as it does on a device no page brought the row to (`inserted`).
@@ -6403,6 +6459,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
             ("paired_carried", paired_carried(dir)),
         ],
         "released" => vec![("released", released(dir))],
+        "roomed_keys" => vec![("roomed_keys", roomed_keys(dir))],
         "vacated" => vec![("vacated", vacated(dir))],
         "account" => vec![("account", account(dir))],
         "switched" => vec![("switched", switched(dir))],

@@ -456,7 +456,7 @@ impl Sealer {
 
     /// docs/spec/sync/sealer.yaml, Declared
     pub(crate) fn sealing(&self) -> bool {
-        !self.fields.is_empty()
+        !self.audiences.is_empty() || !self.readers.is_empty()
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/sealer.yaml, Stood

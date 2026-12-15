@@ -35,6 +35,7 @@ import { Room } from "../../src/component/room";
 import { internalMutation } from "../../src/component/server";
 import { Hasher, Hex } from "../../src/lib/digest";
 import { Domain } from "../../src/lib/domain";
+import { EmbeddedDefinitionError } from "../../src/lib/error";
 import { Reader } from "../../src/lib/reader";
 import { type Op, writeEntry, writePublic } from "../../src/lib/sealed";
 import { Writer as Bytes } from "../../src/lib/writer";
@@ -726,6 +727,15 @@ export class Roomed {
     );
   }
 
+  /** A schema's analysis: `defined`, or `refused` by its definition error. */
+  #defined(tables: Parameters<typeof defineEmbeddedSchema>[0]): string {
+    try {
+      return defineEmbeddedSchema(tables).analysis === undefined ? "unanalyzed" : "defined";
+    } catch (error) {
+      return error instanceof EmbeddedDefinitionError ? "refused" : String(error);
+    }
+  }
+
   #expect(step: string, seen: unknown, wanted: unknown): void {
     const held = seen === wanted;
     this.#held &&= held;
@@ -1112,6 +1122,52 @@ export class Roomed {
         ?.sealedFields?.map(({ field, audience, table }) => `${field}:${audience}:${table}`)
         .join(",")}`,
       "team sealed:team:teams",
+    );
+    const seated = {
+      teams: replicatedTable({ name: v.string() }),
+      seats: replicatedTable({ team: v.id("teams"), user: e.readers("team") }),
+    };
+    this.#expect(
+      "a table naming two audience fields",
+      this.#defined({
+        ...seated,
+        tasks: replicatedTable({
+          team: e.audience(v.id("teams")),
+          other: e.audience(v.id("teams")),
+        }),
+      }),
+      "refused",
+    );
+    this.#expect(
+      "a sealed field naming another audience field than its table's",
+      this.#defined({
+        ...seated,
+        tasks: replicatedTable({
+          team: e.audience(v.id("teams")),
+          other: v.id("teams"),
+          title: e.sealed(v.string(), "other"),
+        }),
+      }),
+      "refused",
+    );
+    this.#expect(
+      "an audience table naming an audience of its own",
+      this.#defined({
+        teams: replicatedTable({ parent: e.audience(v.id("teams")) }),
+        seats: replicatedTable({ team: v.id("teams"), user: e.readers("team") }),
+      }),
+      "refused",
+    );
+    this.#expect(
+      "a table naming one audience field, its sealed fields alike",
+      this.#defined({
+        ...seated,
+        tasks: replicatedTable({
+          team: e.audience(v.id("teams")),
+          title: e.sealed(v.string(), "team"),
+        }),
+      }),
+      "defined",
     );
 
     await this.#bound(a, r);

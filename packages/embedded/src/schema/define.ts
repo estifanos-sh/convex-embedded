@@ -442,6 +442,24 @@ function ensureAudiences(tables: GenericSchema): void {
             `index ${name}.${index.name} cannot contain sealed field ${field}: the deployment holds only its envelope`,
           );
     }
+    const named = new Set(
+      Object.values(fields).flatMap((validator) => {
+        const audienced = audienceMeta.decode(validator);
+        if (audienced !== undefined) return [];
+        return sealedMeta.decode(validator)?.audience ?? [];
+      }),
+    );
+    for (const [field, validator] of Object.entries(fields))
+      if (audienceMeta.decode(validator) !== undefined) named.add(field);
+    const [audience, other] = [...named].sort(compare);
+    if (other !== undefined)
+      throw new EmbeddedDefinitionError(
+        `table ${name} names two audience fields, ${audience} and ${other}: a table names one, its e.audience field and every sealed field's alike`,
+      );
+    if (audience !== undefined && audiences.has(name))
+      throw new EmbeddedDefinitionError(
+        `audience table ${name} names audience field ${audience}: an audience row is its own room's row`,
+      );
   }
 }
 

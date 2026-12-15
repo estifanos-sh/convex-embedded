@@ -3,15 +3,26 @@
 
 Declared:
   rule: >-
-    The sealer knows a schema's sealed fields (each with the field naming its audience row, that
-    row's table, and whether it holds a file's id, fields/sealed.yaml, File) and its membership
-    tables (each `e.readers` or `e.sealers` field with the user and audience fields it names,
-    sync/keys.yaml, Sealer), read once from the schema; a schema that seals nothing runs none of
-    it. A table holds memberships, whose inserts and deletes the deployment never decides
+    The sealer knows each table's audience, the one field naming its audience row and that row's
+    table (runtime/calls.yaml, Audiences), its sealed fields (each with whether it holds a file's
+    id, fields/sealed.yaml, File) and its membership tables (each `e.readers` or `e.sealers` field
+    with the user and audience fields it names, sync/keys.yaml, Sealer), read once from the schema;
+    a schema that declares no audience and no membership runs none of it, and one that does stands
+    keys and seats rooms whether or not it seals a field (sync/keys.yaml, Unlock; sync/peers.yaml,
+    Scope). A table holds memberships, whose inserts and deletes the deployment never decides
     (sync/keys.yaml, Added), exactly when a membership field sits in it, and the tables a room of
-    an audience table may hold are that table and every table a sealed field of which names it,
-    each with its collaborative fields (sync/peers.yaml, Checked).
-  from: [fields/sealed.Audience, sync/keys.Sealer, sync/keys.Added, sync/peers.Checked]
+    an audience table may hold are that table and every table whose audience names it, each with
+    its collaborative fields (sync/peers.yaml, Checked).
+  from:
+    [
+      fields/sealed.Audience,
+      runtime/calls.Audiences,
+      sync/keys.Sealer,
+      sync/keys.Added,
+      sync/keys.Unlock,
+      sync/peers.Scope,
+      sync/peers.Checked,
+    ]
 
 Stood:
   rule: >-
