@@ -2,7 +2,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { replicated, revisions, type QueryCtx } from "./_embedded/spaces";
-import { caller, member, membership } from "./lib/access";
+import { caller, member, membership, principal } from "./lib/access";
 import { memberRow, nameRow, spaceRow } from "./lib/rows";
 import { sealedName } from "./schema";
 
@@ -17,7 +17,7 @@ export const list = replicated.query({
     v.object({ member: memberRow, space: spaceRow, name: v.union(nameRow, v.null()) }),
   ),
   handler: async (ctx) => {
-    const { user } = await caller(ctx);
+    const user = await principal(ctx);
     const memberships = await ctx.db
       .query("members")
       .withIndex("by_user", (q) => q.eq("user", user))

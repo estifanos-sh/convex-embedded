@@ -14,14 +14,24 @@ const RANK: Record<Role, number> = { viewer: 0, editor: 1, owner: 2 };
 
 /**
  * The signed-in caller's principal, the Convex Auth user its session belongs to
- * (`docs/spec/sync/auth/partitions.yaml`, Principal), and their name, or `UNAUTHENTICATED`. A
- * user the deployment has not named yet (`people.ts`, `name`) is named by their principal.
+ * (`docs/spec/sync/auth/partitions.yaml`, Principal), or `UNAUTHENTICATED`. It reads no row, so a
+ * query that needs only the principal discloses every row it reads and its result stays whole
+ * (`docs/spec/sync/pages.yaml`, Unreturned).
+ */
+export async function principal(ctx: Pick<QueryCtx, "auth" | "runQuery">): Promise<string> {
+  const user = await getAuthUserId(ctx);
+  if (user === null) throw new ConvexError({ code: "UNAUTHENTICATED" });
+  return user;
+}
+
+/**
+ * The caller's {@link principal} and their name. A user the deployment has not named yet
+ * (`people.ts`, `name`) is named by their principal.
  */
 export async function caller(
   ctx: Pick<QueryCtx, "auth" | "db" | "runQuery">,
 ): Promise<{ user: string; name: string }> {
-  const user = await getAuthUserId(ctx);
-  if (user === null) throw new ConvexError({ code: "UNAUTHENTICATED" });
+  const user = await principal(ctx);
   const person = await ctx.db
     .query("people")
     .withIndex("by_user", (q) => q.eq("user", user))
