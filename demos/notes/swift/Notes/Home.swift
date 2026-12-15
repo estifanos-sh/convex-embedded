@@ -80,7 +80,8 @@ struct HomeScreen: View {
         if let refused, let refusal = refused.refusal {
           Notice(
             title: "Your edit to \(refused.read.value??.page.shown ?? "Untitled") wasn't saved",
-            detail: "\(refusal.why) It's kept in the page's history.", unread: true
+            detail: "\(refusal.why) It's kept in the page's history.", unread: true,
+            code: refusal.unexplained
           ) {
             workspace.show(.page(refused.id, refused.space.id))
             refused.history = true

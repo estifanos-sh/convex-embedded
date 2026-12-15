@@ -281,6 +281,7 @@ fun HomeScreen(workspace: Workspace) {
                     NoticeCard(
                         title = "Edit to ${current.title} wasn’t saved",
                         line = "${current.revision.reason()} Kept in page history.",
+                        code = current.revision.unexplained(),
                         action = "Review" to { workspace.page(current.page, current.space)?.review(current.revision) },
                     )
                 }
@@ -490,6 +491,7 @@ fun NoticeCard(
     line: String,
     action: Pair<String, () -> Unit>,
     other: Pair<String, () -> Unit>? = null,
+    code: String? = null,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -500,6 +502,7 @@ fun NoticeCard(
             Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(4.dp))
             Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (code != null) Details(code)
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Primary(action.first, action.second, compact = true)

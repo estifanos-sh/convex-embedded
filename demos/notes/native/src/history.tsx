@@ -9,12 +9,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { named } from "./commands";
 import { navigator, failures } from "./client";
 import { type Failure } from "../../lib/failure";
-import { why, type Revision } from "../../lib/refused";
+import { unexplained, why, type Revision } from "../../lib/refused";
 import { what } from "./refusal";
 import { Sheet } from "./screens";
 import { corner, ios, palettes, space, text, useScheme, type Palette } from "./theme";
 import { Kept } from "./blocks";
-import { Banner, Button, Empty, Loading } from "./ui";
+import { Banner, Button, Details, Empty, Loading } from "./ui";
 import { dayOf, opening, useNow } from "./when";
 import { ago } from "../../lib/when";
 
@@ -192,6 +192,7 @@ function Strip({
           ? `Not saved: ${why(chosen)} It’s kept here, as you wrote it.`
           : `${opening(ago(chosen.createdAt, now))}.`}
       </Text>
+      {refused && unexplained(chosen) !== undefined ? <Details code={unexplained(chosen)} /> : null}
       <View
         accessibilityHint="Drag along to move through the versions"
         accessibilityLabel={`Version ${revisions.indexOf(chosen) + 1} of ${revisions.length}`}

@@ -134,7 +134,10 @@ private struct PageNotice: View {
   var body: some View {
     if let refusal = page.refusal {
       box {
-        Notice(title: "Your edit wasn't saved", detail: "\(refusal.why) It's kept in this page's history.", unread: true) {
+        Notice(
+          title: "Your edit wasn't saved", detail: "\(refusal.why) It's kept in this page's history.", unread: true,
+          code: refusal.unexplained
+        ) {
           page.history = true
         }
       }
@@ -480,6 +483,7 @@ private struct Card: View {
           .font(.body.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
         Text(revision.refused ? "Not saved. \(revision.why)" : "Restoring puts back its title and every block it saved.")
           .font(.subheadline).foregroundStyle(revision.refused ? Theme.contentError : Theme.contentSecondary)
+        if revision.refused, let code = revision.unexplained { Details(code: code) }
       }
       Strip(revisions: revisions, picked: revision.revId) { picked = $0 }
       Button(action: restore) {
@@ -560,6 +564,13 @@ extension Revision {
   /// Why the deployment refused this write, in one plain sentence: the handler's own code where it
   /// threw one, else the refusal's (demos/notes/lib/refused.ts).
   var why: String { Self.explain(data?["code"]?.shown ?? code) }
+
+  /// The code a refused write shows under Details: its own, where `Sentences.refused` has no
+  /// sentence for it (demos/notes/lib/refused.ts, unexplained).
+  var unexplained: String? {
+    let named = data?["code"]?.shown ?? code
+    return named.flatMap { Sentences.refused[$0] } == nil ? (named ?? "No code") : nil
+  }
 
   /// The sentence for a refusal's code, the handler's own or Embedded's (demos/notes/lib/sentences.ts).
   static func explain(_ code: String?) -> String {

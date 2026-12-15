@@ -11,7 +11,7 @@ import { account, navigator } from "./client";
 import { Icon } from "./icon";
 import { state as keysState, useLock } from "./keys";
 import { Person } from "./mark";
-import { refusal, why } from "../../lib/refused";
+import { refusal, unexplained, why } from "../../lib/refused";
 import { createSpace, named, openMenu, spaceLabel, spaceTitle } from "./commands";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
@@ -27,7 +27,7 @@ import {
   useWide,
   type Palette,
 } from "./theme";
-import { Button, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
+import { Button, Details, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
 import { useNow } from "./when";
 import { ago } from "../../lib/when";
 
@@ -234,11 +234,13 @@ function Refused({
   if (later || newest === undefined) return null;
   const review = () => navigator.push({ kind: "history", space, page });
   const said = `${why(newest)} It’s kept in the page’s history.`;
+  const code = unexplained(newest);
   if (!ios)
     return (
       <View style={styles.card}>
         <Text style={[text.body, styles.cardTitle]}>Your edit to {title} wasn’t saved</Text>
         <Text style={[text.subhead, styles.muted]}>{said}</Text>
+        {code === undefined ? null : <Details code={code} />}
         <View style={styles.cardActions}>
           <Pressable
             accessibilityRole="button"
@@ -266,6 +268,7 @@ function Refused({
           title={`Your edit to ${title} wasn’t saved`}
         />
       </Group>
+      {code === undefined ? null : <Details code={code} />}
     </View>
   );
 }

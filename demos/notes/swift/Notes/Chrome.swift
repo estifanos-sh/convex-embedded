@@ -206,13 +206,18 @@ struct Notice: View {
   let title: String
   let detail: String
   var unread = false
+  /// A refusal's code the app has no sentence for, under Details beside the notice's action.
+  var code: String?
   var open: (() -> Void)?
 
   var body: some View {
-    if let open {
-      Button(action: open) { label(chevron: true) }.buttonStyle(.plain)
-    } else {
-      label(chevron: false)
+    VStack(alignment: .leading, spacing: Theme.spaceXs) {
+      if let open {
+        Button(action: open) { label(chevron: true) }.buttonStyle(.plain)
+      } else {
+        label(chevron: false)
+      }
+      if let code { Details(code: code) }
     }
   }
 

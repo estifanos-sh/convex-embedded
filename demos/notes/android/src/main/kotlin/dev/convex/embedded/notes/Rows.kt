@@ -304,6 +304,13 @@ data class Revision(
      * refusal's (demos/notes/lib/sentences.ts). */
     fun reason(): String =
         (data.stringField("code") ?: code)?.let(Sentences.refused::get) ?: Sentences.REFUSED_OTHER
+
+    /** The code this refused write shows under Details: its own, where `Sentences.refused` has no
+     * sentence for it (demos/notes/lib/refused.ts, unexplained). */
+    fun unexplained(): String? {
+        val named = data.stringField("code") ?: code
+        return if (named?.let(Sentences.refused::get) == null) named ?: "No code" else null
+    }
 }
 
 @Serializable

@@ -672,6 +672,7 @@ private fun PageHeader(
             NoticeCard(
                 title = "Your edit wasn’t saved",
                 line = "${refused.reason()} It’s kept in the page’s history.",
+                code = refused.unexplained(),
                 action = "Review" to { page.review(refused) },
             )
         }
@@ -913,6 +914,7 @@ private fun Versions(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (shown.origin == "rejected") shown.unexplained()?.let { Details(it) }
             Spacer(Modifier.height(18.dp))
             Canvas(
                 Modifier

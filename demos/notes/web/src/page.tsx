@@ -66,7 +66,7 @@ import { Comments } from "./comments";
 // parent in the same flush as its own update drops that update.
 import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel } from "./history";
-import { refusal, why } from "../../lib/refused";
+import { refusal, unexplained, why } from "../../lib/refused";
 import { AddNotice, AddSheet, useLock } from "./keys";
 import type { UploadNotice } from "./lib/body";
 import { clock, router, titles } from "./lib/client";
@@ -77,7 +77,7 @@ import { PageLine, SpaceList, write } from "./space-list";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
-import { Banner, Empty, Loading, Region, SealedRow, when } from "./ui";
+import { Banner, Details, Empty, Loading, Region, SealedRow, when } from "./ui";
 import { ago } from "../../lib/when";
 
 const ICONS = [
@@ -403,6 +403,7 @@ function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
       <TriangleAlert />
       <AlertDescription>
         Your edit wasn't saved. {why(refused)} It's kept in the page's history.
+        {unexplained(refused) === undefined ? null : <Details code={unexplained(refused)} />}
       </AlertDescription>
       <AlertAction>
         <Button variant="outline" size="sm" onClick={() => shell.inspect("history")}>
@@ -925,7 +926,9 @@ function Refused(props: { page: Id<"pages"> }): ReactElement | null {
       glyph={TriangleAlert}
       tone="refused"
       title={`Your edit to ${named(answer.page) || "Untitled"} wasn't saved`}
-      sub={`${why(refused)} It's kept in the page's history.`}
+      sub={`${why(refused)} It's kept in the page's history.${
+        unexplained(refused) === undefined ? "" : ` Code: ${unexplained(refused)}`
+      }`}
       onOpen={() => {
         router.go({ kind: "page", id: props.page });
         shell.inspect("history");

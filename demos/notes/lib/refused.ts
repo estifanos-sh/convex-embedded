@@ -18,16 +18,31 @@ export function refusal<R extends Pick<Revision, "origin">>(
   return newest?.origin === "rejected" ? newest : undefined;
 }
 
-/** Why the deployment refused a write, in one plain sentence: the handler's own code where it
- * threw one, else the refusal's. */
-export function why(revision: Pick<Revision, "code" | "data">): string {
+/** The handler's own code where it threw one, else the refusal's. */
+function codeOf(revision: Pick<Revision, "code" | "data">): string | undefined {
   const data: unknown = revision.data;
-  const code =
-    typeof data === "object" && data !== null && "code" in data && typeof data.code === "string"
-      ? data.code
-      : revision.code;
+  return typeof data === "object" &&
+    data !== null &&
+    "code" in data &&
+    typeof data.code === "string"
+    ? data.code
+    : revision.code;
+}
+
+/** Why the deployment refused a write, in one plain sentence (`REFUSED`). */
+export function why(revision: Pick<Revision, "code" | "data">): string {
+  const code = codeOf(revision);
   return (
     (code !== undefined && Object.hasOwn(REFUSED, code) ? REFUSED[code] : undefined) ??
     REFUSED_OTHER
   );
+}
+
+/**
+ * The code a refused write shows under Details: its own, where `REFUSED` has no sentence for it,
+ * so every refusal the screen shows names its code (AGENTS.md, Typed).
+ */
+export function unexplained(revision: Pick<Revision, "code" | "data">): string | undefined {
+  const code = codeOf(revision);
+  return code !== undefined && Object.hasOwn(REFUSED, code) ? undefined : (code ?? "No code");
 }

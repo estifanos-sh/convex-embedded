@@ -12,8 +12,8 @@ import { numbers } from "../../lib/kinds";
 import { body, LOCKED } from "../../lib/workspace";
 
 import { type Attempt } from "../../lib/failure";
-import { why } from "../../lib/refused";
-import { Banner, Loading, when } from "./ui";
+import { unexplained, why } from "../../lib/refused";
+import { Banner, Details, Loading, when } from "./ui";
 import { failures } from "./lib/client";
 
 /**
@@ -145,6 +145,9 @@ export function History(props: {
                   ? "Save a version to come back to. An edit that can't be saved is kept here too."
                   : "Choose a mark on the line to see what it holds.")}
           </p>
+          {selected?.origin === "rejected" && unexplained(selected) !== undefined ? (
+            <Details code={unexplained(selected)} />
+          ) : null}
         </div>
         <Button variant="ghost" size="icon-sm" aria-label="Close history" onClick={onClose}>
           <X />
