@@ -11,33 +11,23 @@ device reconnects, before any write that names it reaches the deployment. A page
 `UploadFetch`, a `fetch` that fulfills a device-local upload URL and forwards every other request,
 as the demo places an image in a page, one path for a shared and a private space alike:
 
-<!-- sample: demos/notes/web/src/lib/upload.ts -->
+<!-- sample: demos/notes/lib/blocks.ts -->
 
 ```ts
-  async store(): Promise<string | undefined> {
-    this.state.write({ kind: "unstored" });
-    try {
-      const { file } = this;
-      const contentType = file.type || "application/octet-stream";
-      const answer = await upload(await this.blocks.uploadUrl(), {
-        method: "POST",
-        headers: { "Content-Type": contentType },
-        body: file,
-      });
-      const storage = decodeUploaded(await answer.json());
-      if (storage === undefined) throw new ConvexError({ code: "NOT_UPLOADED", name: file.name });
-      return await this.blocks.image({ parent: this.parent, after: this.after }, this.token, {
-        storage,
-        token: this.token,
-        name: file.name,
-        contentType,
-        width: this.width,
-        height: this.height,
-      });
-    } catch {
-      this.state.write({ kind: "failed" });
-      return undefined;
-    }
+  async attach<B>(
+    post: Post<B>,
+    body: B,
+    place: Place,
+    file: Omit<Attached, "storage">,
+  ): Promise<BlockId> {
+    const answer = await post(await this.uploadUrl(), {
+      method: "POST",
+      headers: { "Content-Type": file.contentType },
+      body,
+    });
+    const storage = answer.ok ? decodeUploaded(await answer.json()) : undefined;
+    if (storage === undefined) throw new ConvexError({ code: "NOT_UPLOADED", name: file.name });
+    return this.image(place, file.token, { ...file, storage });
   }
 ```
 

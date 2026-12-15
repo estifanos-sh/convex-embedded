@@ -1,9 +1,7 @@
 import type { Id } from "$convex/_generated/dataModel";
-import { ConvexError } from "convex/values";
 import type { ComponentRef } from "react";
 import type { TextInput } from "react-native";
 
-import { decodeUploaded } from "../../lib/blocks";
 import { Blocks } from "../../lib/blocks";
 import {
   Editor,
@@ -257,21 +255,11 @@ export class Upload {
     this.state.write({ phase: "unstored" });
     const { picked } = this;
     try {
-      const bytes = device.bytes(picked.path);
-      const answer = await upload(await this.body.blocks.uploadUrl(), {
-        method: "POST",
-        headers: { "Content-Type": picked.contentType },
-        body: bytes,
-      });
-      const storage = answer.ok ? decodeUploaded(await answer.json()) : undefined;
-      if (storage === undefined) {
-        throw new ConvexError({ code: "NOT_UPLOADED", name: picked.name });
-      }
-      await this.body.blocks.image(
+      await this.body.blocks.attach(
+        upload,
+        device.bytes(picked.path),
         { parent: this.body.named(this.parent), after: this.body.named(this.after) },
-        picked.token,
         {
-          storage,
           token: picked.token,
           name: picked.name,
           contentType: picked.contentType,

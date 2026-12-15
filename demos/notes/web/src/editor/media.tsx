@@ -7,6 +7,7 @@ import { api } from "~convex/_generated/api";
 import { Icon } from "../icon";
 import { useSignal } from "../lib/signal";
 import { decodeFileToken } from "../../../lib/blocks";
+import { detail } from "../../../lib/failure";
 import type { Upload } from "../lib/upload";
 import { useEditor } from "./context";
 import styles from "./editor.module.css";
@@ -215,7 +216,7 @@ export function UploadView(props: { upload: Upload }): ReactElement {
             ) : (
               <>
                 <Icon name="refused" size={16} />
-                <span>This file wasn't saved.</span>
+                <span>This file wasn't saved: {detail(state.failure)}</span>
                 <button
                   className={styles.uploadButton}
                   type="button"

@@ -169,7 +169,7 @@ export class Body extends Editor<Block> {
           preview = undefined;
         }
       }
-      const upload = new Upload(this.blocks, file, parent, previous, preview, width, height);
+      const upload = new Upload(this, file, parent, previous, preview, width, height);
       if (preview !== undefined) this.#previews.set(upload.url, preview);
       this.uploads.write([...this.uploads.get(), upload]);
       if ((await this.store(upload)) !== undefined) previous = upload.token;

@@ -1,11 +1,10 @@
-import { ConvexError } from "convex/values";
-
-import { decodeUploaded, fileUrl, type Blocks } from "../../../lib/blocks";
+import { fileUrl, type Blocks } from "../../../lib/blocks";
+import type { Failure } from "../../../lib/failure";
 import { Signal } from "../../../lib/signal";
 import { upload } from "./client";
 
 /** Where an upload stands: storing its bytes on the device, or refused with why. */
-export type UploadState = { kind: "unstored" } | { kind: "failed" };
+export type UploadState = { kind: "unstored" } | { kind: "failed"; failure: Failure };
 
 /**
  * A picked, pasted or dropped file being stored on the device and placed as a block: shown at
@@ -17,7 +16,8 @@ export class Upload {
   readonly state = new Signal<UploadState>({ kind: "unstored" });
 
   constructor(
-    private readonly blocks: Blocks,
+    /** The body it is placed in, which says a refusal as the editor does. */
+    private readonly body: { readonly blocks: Blocks; refusal(error: unknown): Failure },
     readonly file: File,
     /** The key of the block it goes under, the body when null. */
     readonly parent: string | null,
@@ -40,26 +40,17 @@ export class Upload {
    */
   async store(): Promise<string | undefined> {
     this.state.write({ kind: "unstored" });
+    const { file } = this;
+    const contentType = file.type || "application/octet-stream";
     try {
-      const { file } = this;
-      const contentType = file.type || "application/octet-stream";
-      const answer = await upload(await this.blocks.uploadUrl(), {
-        method: "POST",
-        headers: { "Content-Type": contentType },
-        body: file,
-      });
-      const storage = decodeUploaded(await answer.json());
-      if (storage === undefined) throw new ConvexError({ code: "NOT_UPLOADED", name: file.name });
-      return await this.blocks.image({ parent: this.parent, after: this.after }, this.token, {
-        storage,
-        token: this.token,
-        name: file.name,
-        contentType,
-        width: this.width,
-        height: this.height,
-      });
-    } catch {
-      this.state.write({ kind: "failed" });
+      return await this.body.blocks.attach(
+        upload,
+        file,
+        { parent: this.parent, after: this.after },
+        { token: this.token, name: file.name, contentType, width: this.width, height: this.height },
+      );
+    } catch (error) {
+      this.state.write({ kind: "failed", failure: this.body.refusal(error) });
       return undefined;
     }
   }

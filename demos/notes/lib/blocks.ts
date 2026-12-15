@@ -1,4 +1,5 @@
 import type { ConvexReactClient } from "convex/react";
+import { ConvexError } from "convex/values";
 
 import { api } from "../convex/_generated/api.ts";
 import type { Id } from "../convex/_generated/dataModel.ts";
@@ -52,6 +53,12 @@ export type Attached = {
   readonly width: number;
   readonly height: number;
 };
+
+/** A POST to an upload address, answered as `fetch` answers: the client's `UploadFetch`. */
+export type Post<B> = (
+  url: string,
+  init: { method: "POST"; headers: Record<string, string>; body: B },
+) => Promise<{ readonly ok: boolean; json(): Promise<unknown> }>;
 
 /**
  * A page's block writes, each one replicated mutation the client orders and keeps from its call.
@@ -171,6 +178,27 @@ export class Blocks {
   /** An address the device answers a file's bytes at, offline included. */
   uploadUrl(): Promise<string> {
     return this.client.mutation(api.files.generateUploadUrl, {});
+  }
+
+  /**
+   * `body`, a file's bytes, posted through `post` to an address the device answers (offline
+   * included), then placed at `place` as a block keyed by the file's token; a post that names no
+   * stored file is refused `NOT_UPLOADED`.
+   */
+  async attach<B>(
+    post: Post<B>,
+    body: B,
+    place: Place,
+    file: Omit<Attached, "storage">,
+  ): Promise<BlockId> {
+    const answer = await post(await this.uploadUrl(), {
+      method: "POST",
+      headers: { "Content-Type": file.contentType },
+      body,
+    });
+    const storage = answer.ok ? decodeUploaded(await answer.json()) : undefined;
+    if (storage === undefined) throw new ConvexError({ code: "NOT_UPLOADED", name: file.name });
+    return this.image(place, file.token, { ...file, storage });
   }
 
   /**
