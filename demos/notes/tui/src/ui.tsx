@@ -1,7 +1,8 @@
 import { EmbeddedError } from "@estifanos-sh/convex-embedded/bun";
 import { TextAttributes } from "@opentui/core";
-import { ConvexError } from "convex/values";
 import { Component, type ReactNode } from "react";
+
+import { detail, Failures } from "../../lib/failure.ts";
 
 /**
  * The palette: the terminal's own foreground for text, its dim for everything secondary, and one
@@ -20,40 +21,11 @@ export const DIM = TextAttributes.DIM;
 export const BOLD = TextAttributes.BOLD;
 export const INVERSE = TextAttributes.INVERSE;
 
-/** The demo's own refusal codes, as a line of the status bar says them. */
-const SAID: Readonly<Record<string, string>> = {
-  EMBEDDED_UNHELD: "Not on this device yet. Try again online.",
-  EMBEDDED_INVALID_ARGUMENT: "That code or link isn't valid.",
-  EMBEDDED_OFFLINE: "Needs the internet.",
-  NOT_FOUND: "It's gone.",
-  FORBIDDEN: "Your role can't do that.",
-  LOCKED: "The page is locked.",
-  ALREADY_MEMBER: "Already a member.",
-  INVALID_NAME: "Give it a name.",
-  INVALID_TOKEN: "That link isn't valid.",
-  LAST_OWNER: "A space keeps one owner.",
-  SEALED: "Sealed spaces need this device added (d).",
-  MOVED: "Someone moved that block.",
-};
+const failures = new Failures(EmbeddedError);
 
-/** A thrown value as one line: the demo's copy for a code it names, else the typed code itself. */
+/** A thrown value as one line: the app's sentence for its code, else the typed code itself. */
 export function said(error: unknown): string {
-  const code = decodeCode(error);
-  if (code !== undefined) return SAID[code] ?? code;
-  if (error instanceof ConvexError && typeof error.data === "string") return error.data;
-  return "That didn't work.";
-}
-
-/** The typed code a refusal carries: an `EmbeddedError`'s, or a handler's `ConvexError` `{ code }`. */
-export function decodeCode(error: unknown): string | undefined {
-  if (error instanceof EmbeddedError) return error.code;
-  if (error instanceof ConvexError) {
-    const data: unknown = error.data;
-    if (typeof data !== "object" || data === null) return undefined;
-    const code: unknown = Reflect.get(data, "code");
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
+  return detail(failures.decode(error));
 }
 
 type BoundaryState =

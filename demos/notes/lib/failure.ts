@@ -159,6 +159,10 @@ function sentence(code: string): string | undefined {
       return "A block can’t move under itself.";
     case "EMBEDDED_UNHELD":
       return "You’re offline. Try again once you’re back online.";
+    case "EMBEDDED_OFFLINE":
+      return "This needs the internet. Try again once you’re back online.";
+    case "INVALID_TOKEN":
+      return "That link isn’t valid. Open the whole link you were sent.";
     case "EMBEDDED_STORAGE":
       return "What this device keeps couldn’t be opened. Close the app and open it again.";
     case "EMBEDDED_REJECTED":
