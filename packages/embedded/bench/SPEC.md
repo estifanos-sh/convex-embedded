@@ -266,8 +266,10 @@ docs/spec/queries/pagination.yaml, Unpinned, `bench/written.ts`), `kinds`
 `drain`'s returning device, whose pushes pass one read-ahead segment and fold the records of every
 kind at its boundary), `files` (one device
 stores files offline and names each in a row, comes back, then stores a large file and names it at
-once, posting it over an uplink paced to 10 MiB/s while another device types into a note it watches,
-which it must keep showing while the POST is in flight, its longest gap reported; every device and
+once, posting it over an uplink paced to 10 MiB/s while another device, holding a note whole as
+the demo's editor holds its page, types into it, its keystrokes running on the device and going in
+batches, and the first, watching the note's text, must keep showing them while the POST is in
+flight, its longest gap reported; every device and
 the deployment agree on every row and every file's bytes, `bench/files.ts`), `forged` (a
 client forging a device's push: a second identity pushing a signed-in replica's next counter, a
 signed-out push of it, a fresh replica naming its root and a bound writer naming another root are

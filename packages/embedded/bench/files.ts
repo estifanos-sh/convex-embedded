@@ -22,6 +22,7 @@ const urls = makeFunctionReference<"query">("attachments:urls");
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
 const text = makeFunctionReference<"query">("notes:text");
+const whole = makeFunctionReference<"query">("notes:whole");
 
 const DEVICES = 3;
 /** The sizes of the files the first device stores offline; the online one is the bench's file size. */
@@ -80,7 +81,9 @@ type Report =
  * 2. `online`: it stores a file of the bench's file size and, before that file's upload can have
  *    landed, names it in a row and writes a row naming none: the row naming the file waits for its
  *    upload, and the batch carrying the rows before it ends before it (the Order law). Meanwhile
- *    the second device types into a note the first watches, a keystroke every `TYPE_MS`, and the
+ *    the second device, holding the note whole as the notes demo's editor holds its page, types
+ *    into it, so its keystrokes run on the device and go in batches, a keystroke every `TYPE_MS`;
+ *    the first device watches the note's text, and the
  *    first must keep showing them while its file's POST is in flight: replication never waits on
  *    a transfer. The report's `flow` gives the POST's time, the longest stretch of it in which the
  *    first device showed no new keystroke (`gapMs`), and each keystroke's delivery to it. The
@@ -159,6 +162,15 @@ export class FilesCheck {
               }),
             );
           });
+          // The typist holds the note whole, as the demo's editor holds its page (`pages:get`).
+          if (index === 1)
+            await new Promise<void>((held) => {
+              stops.push(
+                replica.watch<unknown>(whole, { id: order.note }, (answer) => {
+                  if (answer !== null && answer !== undefined) held();
+                }),
+              );
+            });
           send({ done: "holding" });
         } else if (order.go === "type") {
           const born: [number, number][] = [];
