@@ -246,7 +246,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                                     when (notVerified) {
                                                         UnverifiedKind.Unpinned -> "Not verified yet · check codes"
                                                         UnverifiedKind.Changed -> "Key changed · check codes again"
-                                                        null -> member.role.label
+                                                        null -> if (isPrivate && !you) "${member.role.label} · Verified" else member.role.label
                                                     },
                                                     color = if (notVerified != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
