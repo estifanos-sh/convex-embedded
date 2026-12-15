@@ -367,7 +367,7 @@ fn watch(world: &mut World, at: usize, space: &Value, page: &Value) -> Result<()
     clippy::too_many_lines,
     reason = "one scenario: the space, its invite, its member and their blocks"
 )]
-fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), String> {
+fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, Value, [Value; 2]), String> {
     let mut world = World {
         socket: Socket::serving(program, "notes")?,
         peers: Vec::new(),
@@ -466,6 +466,19 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
             ("role", Value::String("editor".to_owned())),
         ]),
     )?;
+    let state = world.call(1, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+    let fingerprint = state
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .ok_or("bob's keys show no fingerprint")?
+        .to_owned();
+    world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(fingerprint))]),
+    )?;
+    world.settle()?;
     for at in 0..2 {
         watch(&mut world, at, &space, &page)?;
     }
@@ -501,13 +514,14 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
             .ok_or_else(|| format!("the deployment holds {} blocks", blocks.len()))
     };
     let held = [block(0)?, block(1)?];
-    Ok((world, held))
+    Ok((world, space, held))
 }
 
 /// Both members offline, each typing `keystrokes` into their own block, then back together: the
 /// pushes and settles that return made.
 fn typed(
     world: &mut World,
+    space: &Value,
     blocks: &[Value; 2],
     shown: &mut [String; 2],
     keystrokes: u64,
@@ -524,6 +538,7 @@ fn typed(
                 CallKind::Mutation,
                 "blocks:type",
                 &object(&[
+                    ("space", space.clone()),
                     ("block", block.clone()),
                     ("text", Value::String(typed.clone())),
                     ("base", Value::String(std::mem::take(text))),
@@ -550,6 +565,7 @@ fn typed(
 /// editor sends Enter (`blocks:split`), then back together: the pushes that return made.
 fn splits(
     world: &mut World,
+    space: &Value,
     blocks: &[Value; 2],
     shown: &[String; 2],
     splits: u64,
@@ -566,19 +582,15 @@ fn splits(
                 CallKind::Mutation,
                 "blocks:split",
                 &object(&[
+                    ("space", space.clone()),
                     ("block", block.clone()),
                     ("key", Value::String(format!("split-{at}-{split}"))),
                     (
                         "at",
                         Value::Float64(f64::from(u32::try_from(end).unwrap_or(u32::MAX))),
                     ),
-                    (
-                        "next",
-                        object(&[
-                            ("type", Value::String("paragraph".to_owned())),
-                            ("props", object(&[])),
-                        ]),
-                    ),
+                    ("type", Value::String("paragraph".to_owned())),
+                    ("props", object(&[])),
                     ("base", Value::String(text.clone())),
                 ]),
             )?;
@@ -604,13 +616,13 @@ fn unsplit(world: &mut World, splits: u64) -> Result<Option<String>, String> {
 
 fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, String> {
     let dir = dir.join(depth.to_string());
-    let (mut world, blocks) = space(pack, program, &dir)?;
+    let (mut world, space, blocks) = space(pack, program, &dir)?;
     let ran = (|| -> Result<Spaced, String> {
         let mut shown = [String::new(), String::new()];
-        let (cold, _) = typed(&mut world, &blocks, &mut shown, 1)?;
-        let (pushes, settles) = typed(&mut world, &blocks, &mut shown, depth)?;
+        let (cold, _) = typed(&mut world, &space, &blocks, &mut shown, 1)?;
+        let (pushes, settles) = typed(&mut world, &space, &blocks, &mut shown, depth)?;
         let splits = depth.min(SPLITS);
-        let split_pushes = self::splits(&mut world, &blocks, &shown, splits)?;
+        let split_pushes = self::splits(&mut world, &space, &blocks, &shown, splits)?;
         let mut out = Spaced {
             depth,
             fewest: (u64::MAX, u64::MAX),
@@ -671,7 +683,7 @@ fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, S
                 .socket
                 .rows("blocks")?
                 .into_iter()
-                .find(|row| row["_id"].as_str() == block.as_str());
+                .find(|row| row["key"].as_str() == block.as_str());
             let text = row
                 .as_ref()
                 .and_then(|row| row["content"]["text"].as_str())
@@ -711,7 +723,7 @@ fn followed(
     length: usize,
 ) -> Result<BTreeMap<String, f64>, String> {
     let dir = dir.join(format!("followed-{length}"));
-    let (mut world, blocks) = space(pack, program, &dir)?;
+    let (mut world, space, blocks) = space(pack, program, &dir)?;
     let ran = (|| -> Result<BTreeMap<String, f64>, String> {
         let [block, _] = &blocks;
         let mut shown = "y".repeat(length);
@@ -720,6 +732,7 @@ fn followed(
             CallKind::Mutation,
             "blocks:type",
             &object(&[
+                ("space", space.clone()),
                 ("block", block.clone()),
                 ("text", Value::String(shown.clone())),
                 ("base", Value::String(String::new())),
@@ -732,6 +745,7 @@ fn followed(
             CallKind::Mutation,
             "blocks:type",
             &object(&[
+                ("space", space.clone()),
                 ("block", block.clone()),
                 ("text", Value::String(typed.clone())),
                 ("base", Value::String(shown)),
@@ -747,6 +761,7 @@ fn followed(
                 CallKind::Mutation,
                 "blocks:type",
                 &object(&[
+                    ("space", space.clone()),
                     ("block", block.clone()),
                     ("text", Value::String(typed.clone())),
                     ("base", Value::String(shown)),
