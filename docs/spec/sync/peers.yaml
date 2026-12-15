@@ -374,7 +374,10 @@ Dialed:
     ends, but for a link its far end refused `identity`: that end's logs do not seat this device,
     which no reach changes, so its key waits until this end's logs move (a removed member learns
     nothing more of a log that no longer names it, and dialing at each end of the refused link
-    would never end). A frame this end queues is no such event: a member away stays undialed through every
+    would never end). The refusing end dials it once its own logs seat the device: a device the
+    logs newly seat joins that end's wanted set, so a device added to an account that dialed a
+    co-member before the co-member's logs held it, its own logs already moved, is linked by the
+    co-member's move. A frame this end queues is no such event: a member away stays undialed through every
     keystroke until one arrives, and a member that returns opens its endpoint, which dials this
     end, so a session's writes cost no book read or dial for the members it lacks. A browser has no UDP and no local
     discovery, so its book holds no address and every link it dials or accepts is relayed, the relay's

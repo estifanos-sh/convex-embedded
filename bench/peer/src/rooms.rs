@@ -37,6 +37,10 @@
 //!   (`idle`, then `lost`): the dial is over, so account 2 is dialed again; a link refused
 //!   `identity` leaves it undialed until the logs move, and the move dials it again
 //!   (docs/spec/sync/peers.yaml, Dialed).
+//! - `seatdial`: a device added to account 2 dials account 1 before account 1's logs seat it, so
+//!   account 1 refuses the link `identity` and the dialer waits for its own logs to move, which
+//!   moved before it dialed; once account 1's logs seat the device, account 1 dials it
+//!   (docs/spec/sync/peers.yaml, Dialed).
 //! - `readmitted`: the keys hold a membership delete of account 2 the log has not ordered, so
 //!   account 1's device sends it no frame; once they let go of it, the user's membership row
 //!   delivered live again, account 1's next frame reaches account 2 (docs/spec/sync/peers.yaml,
@@ -1434,6 +1438,79 @@ fn redial(dir: &Path) -> Result<String, String> {
     );
     if dials != [1, 1, 1, 0, 1] {
         return Err(format!("{said} (want 1, 1, 1, 0, 1)"));
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Dialed: see the module's `seatdial`.
+fn seatdial(dir: &Path) -> Result<String, String> {
+    const RELAY: &str = "https://relay.example.test/";
+    let home = dir.join("rooms-seatdial");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut device = opened(&store, members(2))?;
+    let added = key(3);
+    store
+        .book()
+        .homed(
+            &value::Hex::encode(&RING),
+            &[
+                (key(2), Some(RELAY.to_owned())),
+                (added, Some(RELAY.to_owned())),
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    device.rehome(&store).map_err(|error| error.to_string())?;
+    device.reach();
+    let turn = |device: &mut kernel::Rooms| -> Result<Vec<CoreEffect>, String> {
+        device
+            .turn(&store, kernel::Reach::Open(Some(RELAY)))
+            .map_err(|error| error.to_string())
+    };
+    drop(turn(&mut device)?);
+    device.linked(7, added, false);
+    let refused = turn(&mut device)?.iter().any(|effect| {
+        matches!(effect, CoreEffect::Unlink { link: 7, refusal: Some(why) } if why == "identity")
+    });
+    device.unlinked(7, "identity");
+    let ended = turn(&mut device)?;
+    let mut seated = members(2);
+    if let Some(account) = seated.get_mut(1) {
+        account.devices.push(Device {
+            key: added,
+            author: Author {
+                account: 2,
+                device: 2,
+            },
+        });
+    }
+    device
+        .seated(
+            &store,
+            (
+                ("teams".to_owned(), NAME.to_owned()),
+                RING,
+                author(1),
+                seated,
+            ),
+            (&key(1), &[1; 32]),
+            Vec::new(),
+        )
+        .map_err(|error| error.to_string())?;
+    let moved = turn(&mut device)?;
+    let dials = |effects: &[CoreEffect]| {
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, CoreEffect::Dial { key, .. } if *key == added))
+            .count()
+    };
+    let said = format!(
+        "account 2's added device dialed account 1 before account 1's logs seated it: refused identity {refused}, {} dial(s) of it as the link ended, {} once the logs seated it",
+        dials(&ended),
+        dials(&moved)
+    );
+    if !refused || dials(&ended) != 0 || dials(&moved) != 1 {
+        return Err(format!("{said} (want true, 0, 1)"));
     }
     Ok(said)
 }
@@ -5920,7 +5997,7 @@ fn unread() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 56] = [
+const ROWS: [&str; 57] = [
     "exchange",
     "forged",
     "principal",
@@ -5929,6 +6006,7 @@ const ROWS: [&str; 56] = [
     "deleted",
     "dial",
     "redial",
+    "seatdial",
     "readmitted",
     "early",
     "anchored",
@@ -5989,6 +6067,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "deleted" => vec![("deleted", deleted())],
         "dial" => vec![("dial", dial(dir))],
         "redial" => vec![("redial", redial(dir))],
+        "seatdial" => vec![("seatdial", seatdial(dir))],
         "readmitted" => vec![("readmitted", readmitted(dir))],
         "early" => vec![("early", early(dir))],
         "anchored" => vec![("anchored", anchored(dir)), ("succeeded", succeeded(dir))],

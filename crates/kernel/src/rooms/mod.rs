@@ -357,6 +357,18 @@ impl Rooms {
                 continue;
             };
             if room.members != seat.members || room.stream.me() != Some(seat.me) {
+                // docs/spec/sync/peers.yaml, Dialed
+                let seated: BTreeSet<&[u8; 32]> = room
+                    .members
+                    .iter()
+                    .flat_map(|member| &member.devices)
+                    .map(|device| &device.key)
+                    .collect();
+                self.redial |= seat
+                    .members
+                    .iter()
+                    .flat_map(|member| &member.devices)
+                    .any(|device| !seated.contains(&device.key));
                 self.unshown.join(room.stream.seat(seat.me, &seat.members)?);
                 room.members = seat.members;
             }
