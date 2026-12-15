@@ -339,7 +339,7 @@ Overlay:
     that threw: the copy cannot be read whole, and the watch waits as for one a field holds back
     (Holds), offline the run answering.
   from: [Unsettled, OwnWrites, Holds]
-  checked: [reads, landed]
+  checked: [reads, landed, readlag]
 
 Settled:
   rule: >-

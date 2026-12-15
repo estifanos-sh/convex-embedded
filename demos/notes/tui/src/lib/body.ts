@@ -82,7 +82,7 @@ export class Body extends Editor<Block> implements Place {
     void this.run(() => this.title.type(next));
   }
 
-  /** A read of the page's title: the draft takes it once no write is in flight, the caret moving with it. */
+  /** A read of the page's title: the draft takes it unless a write failed, the caret moving with it. */
   titled(text: string): void {
     const was = this.title.draft;
     this.title.read(text);

@@ -112,9 +112,9 @@ export class Block implements Shown {
     this.#element = element;
     if (element === null) return;
     const { content } = this.#row;
-    const pending = this.writer.pending || this.writer.draft !== content.text;
-    this.#shown = pending ? undefined : JSON.stringify(content);
-    lay(element, pending ? { text: this.writer.draft, marks: [] } : content);
+    const typed = this.writer.draft !== content.text;
+    this.#shown = typed ? undefined : JSON.stringify(content);
+    lay(element, typed ? { text: this.writer.draft, marks: [] } : content);
     this.holder.attached(this);
   };
 
@@ -143,7 +143,7 @@ export class Block implements Shown {
     this.holder.written(this, write);
     write.then(
       () => {
-        if (!this.writer.pending && this.#owed) this.#relay();
+        if (this.#owed) this.#relay();
       },
       () => {
         this.#owed = false;
@@ -179,18 +179,16 @@ export class Block implements Shown {
   }
 
   /**
-   * The row shown as it arrives, unless the input holds a keystroke not yet handed to its writer,
-   * or one still being written, or a composition runs: the row may answer a state before that
-   * write. Once the last write resolves the latest row answers at or after it
-   * (`docs/spec/mutations/settlement.yaml, Answered`), so it is laid then, or once the composition
-   * ends. After a failed write the typed text stays in the input, as in {@link Title}, until it is
-   * written again.
+   * The row shown as it arrives, unless the input holds a keystroke not yet handed to its writer
+   * or a composition runs, when it is laid once the composition ends: a row is handed after every
+   * write already made (`docs/spec/queries/watches.yaml, Taken`). After a failed write the typed
+   * text stays in the input, as in {@link Title}, until it is written again.
    */
   #relay(): void {
     const element = this.#element;
     if (element !== null && textOf(element) !== this.writer.draft) return;
     const { content } = this.#row;
-    if (this.writer.pending || this.writer.failed || this.#composing) {
+    if (this.writer.failed || this.#composing) {
       this.#owed = true;
       return;
     }

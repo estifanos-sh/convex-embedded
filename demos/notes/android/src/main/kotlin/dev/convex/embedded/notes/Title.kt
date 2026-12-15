@@ -57,8 +57,14 @@ class Title(
         send(next, base)
     }
 
+    /**
+     * A read of the text, taken as the draft unless a write failed: every read is handed after the
+     * writes already made, each keystroke's call made before [type] returns
+     * (`docs/spec/queries/watches.yaml, Taken`), and a failed draft is kept until written again
+     * (`docs/spec/principles.yaml, NoLoss`).
+     */
     fun read(title: String): Boolean {
-        if (write == Write.Settled && title != draft) {
+        if (write !is Write.Failed && title != draft) {
             draft = title
             return true
         }

@@ -379,7 +379,7 @@ class Body(
             _row.value = next
             if (field.text.toString() != title.draft) return
             title.read(next.content.text)
-            if (title.saving) return
+            if (title.failure.value != null) return
             val first = !initialized
             initialized = true
             lay(next.content.text)

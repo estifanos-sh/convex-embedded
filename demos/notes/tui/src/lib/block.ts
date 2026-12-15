@@ -64,9 +64,8 @@ export class Block implements Shown {
   }
 
   /**
-   * A read of the block. Its text shows once no keystroke is still to resolve: a read that arrived
-   * while one was pending can predate it, and once the last resolves the next read answers at or
-   * after it (docs/spec/mutations/settlement.yaml, Answered).
+   * A read of the block. Its text shows unless a keystroke failed: a read is handed after every
+   * keystroke already made (docs/spec/queries/watches.yaml, Taken).
    */
   read(row: Row): void {
     const look = this.look.get();
@@ -77,14 +76,7 @@ export class Block implements Shown {
   type(next: string): void {
     const look = this.look.get();
     this.look.write({ ...look, rich: typed(look.rich, look.rich.text, next) });
-    const write = this.writer.type(next);
-    this.holder.written(this, write);
-    void write.then(
-      () => {
-        if (!this.writer.pending) this.#show(this.row);
-      },
-      () => undefined,
-    );
+    this.holder.written(this, this.writer.type(next));
   }
 
   show(text: string, caret: Caret): void {
@@ -95,7 +87,7 @@ export class Block implements Shown {
   #show(row: Row): void {
     const look = this.look.get();
     this.writer.read(row.content.text);
-    const rich = this.writer.pending || this.writer.failed ? look.rich : row.content;
+    const rich = this.writer.failed ? look.rich : row.content;
     if (row === look.row && rich === look.rich) return;
     this.look.write({ row, rich });
     if (rich.text !== look.rich.text) this.holder.moved(this, look.rich.text);

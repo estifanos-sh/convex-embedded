@@ -168,7 +168,7 @@ class PageModel(
         val next = entry.value?.page?.title?.opened ?: return
         if (titleField.text.toString() != title.draft) return
         title.read(next)
-        if (title.saving) return
+        if (title.failure.value != null) return
         val first = !titleInitialized
         titleInitialized = true
         val was = titleField.text.toString()

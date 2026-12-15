@@ -136,14 +136,7 @@ export class Block implements Shown {
   type(next: string): void {
     const view = this.view.get();
     this.view.write({ ...view, rich: typed(view.rich, view.rich.text, next) });
-    const write = this.writer.type(next);
-    this.holder.written(this, write);
-    void write.then(
-      () => {
-        if (!this.writer.pending) this.read(this.row, true);
-      },
-      () => undefined,
-    );
+    this.holder.written(this, this.writer.type(next));
   }
 
   show(text: string, caret: Caret): void {
@@ -153,12 +146,12 @@ export class Block implements Shown {
     this.reset();
   }
 
-  read(row: Row, again = false): void {
-    if (row === this.row && !again) return;
+  read(row: Row): void {
+    if (row === this.row) return;
     this.row = row;
     this.writer.read(row.content.text);
     const view = this.view.get();
-    const rich = this.writer.pending || this.writer.failed ? view.rich : row.content;
+    const rich = this.writer.failed ? view.rich : row.content;
     const kind =
       view.row.type === row.type &&
       sameProps(view.row.props, row.props) &&

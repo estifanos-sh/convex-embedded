@@ -22,6 +22,7 @@ import { PagedCheck } from "./paged";
 import { Marks } from "./marks";
 import { NestCheck } from "./nest";
 import { RefusedCheck } from "./refused";
+import { ReadlagCheck } from "./readlag";
 import { RefileCheck } from "./refile";
 import { LineageCheck } from "./lineage";
 import { SwappedCheck } from "./swapped";
@@ -516,6 +517,7 @@ const SPECS: Record<string, Spec> = {
   raw: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
   refile: { devices: 1, notes: 0, into: one },
+  readlag: { devices: 1, notes: 0, into: one },
   lineage: { devices: 2, notes: 0, into: one },
   swapped: { devices: 1, notes: 0, into: one },
   stale: { devices: 1, notes: 0, into: one },
@@ -915,6 +917,8 @@ if (workload === "search") {
   await new RereadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "lineage") {
   await new LineageCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "readlag") {
+  await new ReadlagCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refile") {
   await new RefileCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "swapped") {

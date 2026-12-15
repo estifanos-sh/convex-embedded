@@ -20,7 +20,7 @@ type TitleState =
  * in the order they were made and keeps each from its call (docs/spec/principles.yaml, NoLoss),
  * and the write's handler lays the edit onto the title as it reads it, so concurrent edits merge
  * rather than overwrite. It holds the draft an input shows: what was typed, and each read of the
- * title once no write is still to resolve.
+ * title, which holds every write already made (docs/spec/queries/watches.yaml, Taken).
  */
 export class Title {
   #state: TitleState = { kind: "settled" };
@@ -34,11 +34,6 @@ export class Title {
   constructor(edit: (edit: TitleEdit) => Promise<unknown>, draft = "") {
     this.#edit = edit;
     this.#draft = new Signal(draft);
-  }
-
-  /** Whether a written value is still to resolve. */
-  get pending(): boolean {
-    return this.#state.kind !== "settled" && this.#state.writes > 0;
   }
 
   /** Settles once every value written so far resolved, with the last one's outcome. */
@@ -68,13 +63,13 @@ export class Title {
   }
 
   /**
-   * A read of the title, taken as the draft unless a write is still to resolve or one failed: a
-   * failed draft is kept, never read over, until a write of it or of a newer one is sent. A read
-   * that arrived while a write was pending can predate it; once the last resolves, the next read
-   * answers at or after it (docs/spec/mutations/settlement.yaml, Answered).
+   * A read of the title, taken as the draft unless a write failed: a failed draft is kept, never
+   * read over, until a write of it or of a newer one is sent (docs/spec/principles.yaml, NoLoss).
+   * Every read is handed after the writes already made, so one taken while a write is pending
+   * already holds it (docs/spec/queries/watches.yaml, Taken).
    */
   read(title: string): void {
-    if (this.#state.kind !== "settled") return;
+    if (this.#state.kind === "failed") return;
     this.#show(title);
   }
 
