@@ -269,7 +269,7 @@ Answered:
     `pending_cut`, `carried_prefix`). A record whose run wrote at head a field it carried no row of
     reaches that field by the feed alone (fields/log.yaml, Written).
   from: [Unsettled, Head, Cut, fields/ids.Mismatch]
-  checked: [pending, blocks]
+  checked: [pending]
 
 Unheld:
   rule: >-

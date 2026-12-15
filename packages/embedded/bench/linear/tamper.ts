@@ -5,7 +5,7 @@ import { record } from "../../src/lib/record";
 import { Writer } from "../../src/lib/writer";
 import { Row } from "../../src/sequence/fold/row";
 import { atPresence } from "../../src/sequence/schema";
-import type { Answered } from "../../../../docs/spec/fields/merge.yaml";
+import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 import type { Lost } from "../../../../docs/spec/sync/push.yaml";
 
 /**
@@ -23,10 +23,10 @@ import type { Lost } from "../../../../docs/spec/sync/push.yaml";
  * - `{ mutation }`: each call of the deployment's mutation `mutation` never leaves the device, as
  *   `pushes`, and each identity answer the device has taken in is counted beside them (the
  *   `epochs` check).
- * - `answer`: the first answer of an `embedded:push` that Heads a record never reaches the device,
- *   its socket dying with it: the device sends the push again on its next connection, which the
- *   deployment answers from the record's receipt ({@link Lost}), a stamp and no row, the committed
- *   row coming by the feed alone ({@link Answered}) (the `blocks` check).
+ * - `answer`: the first answer of an `embedded:push` that settles a record never reaches the
+ *   device, its socket dying with it: the device sends the push again on its next connection, which
+ *   the deployment answers from the record's receipt ({@link Lost}), a stamp and no row, a held
+ *   field's chunks coming by their read alone ({@link Hold}) (the `blocks` check).
  * - `answers`: each answer of an `embedded:push` carries its first record's answer twice, more
  *   answers than its batch carried, which the device's driver refuses as a protocol error, an
  *   answer of the deployment's no reconnect changes (the `terminal` check).
@@ -258,7 +258,7 @@ export class Tamper {
     const frame = record(JSON.parse(text));
     if (frame?.type !== "MutationResponse" || frame.success !== true) return false;
     const answers = record(frame.result)?.answers;
-    if (!Array.isArray(answers) || !answers.some(headed)) return false;
+    if (!Array.isArray(answers) || answers.length === 0) return false;
     this.lostOne = true;
     this.tampered += 1;
     return true;
@@ -660,9 +660,4 @@ function foreign(value: unknown): boolean {
     } else found = foreign(field) || found;
   }
   return found;
-}
-
-/** Whether `answer`, one record's of a push, Heads it. */
-function headed(answer: unknown): boolean {
-  return record(answer)?.outcome === "head";
 }

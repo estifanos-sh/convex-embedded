@@ -203,6 +203,7 @@ Lost:
     changes (mutations/admission.yaml, Claim), or reclaimed once the receipt retired
     (sync/reclaim.yaml, Settled).
   from: [Settles, mutations/admission.Claim, principles.NoLoss]
+  checked: [blocks]
 
 Durable:
   rule: >-
