@@ -11,7 +11,8 @@ use sequence::chunk::op::Op;
 use sequence::{Kind, Writer};
 use std::rc::Rc;
 
-use super::{Containers, Draft, Landed, Layer};
+use super::{Containers, Draft, Landed, Layer, Rank};
+use std::ops::Bound;
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Released; docs/spec/fields/base.yaml, Device
@@ -86,6 +87,9 @@ impl Containers {
         counters: &[i64],
         room: super::Roomed,
     ) -> Result<(), StorageError> {
+        if self.burst(counters, room)? {
+            return Ok(());
+        }
         for &counter in counters {
             let Some(record) = self.records.get(&counter) else {
                 continue;
@@ -112,6 +116,70 @@ impl Containers {
             return Ok(());
         }
         self.fresh()
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    fn burst(&mut self, counters: &[i64], room: super::Roomed) -> Result<bool, StorageError> {
+        if counters.len() < 2 || !self.quiet() || self.refold.stale() {
+            return Ok(false);
+        }
+        for counter in counters {
+            let Some(record) = self.records.get(counter) else {
+                return Ok(false);
+            };
+            if record.room.is_some() || !self.resets(record)? {
+                return Ok(false);
+            }
+        }
+        let mut burst: Vec<(Rank, Dot)> = Vec::with_capacity(counters.len());
+        for counter in counters {
+            let Some(record) = self.records.get_mut(counter) else {
+                continue;
+            };
+            let (was, dot) = (record.rank(), record.dot());
+            record.room = Some(room);
+            let rank = record.rank();
+            if self.ranks.remove(&(was, dot)) {
+                self.ranks.insert((rank, dot));
+            }
+            self.refile(dot, rank);
+            self.unsaved_records.push(dot);
+            burst.push((rank, dot));
+        }
+        burst.sort_unstable();
+        let topped = burst.first().is_some_and(|low| {
+            self.ranks
+                .range((Bound::Excluded(*low), Bound::Unbounded))
+                .all(|above| burst.binary_search(above).is_ok())
+        }) && self.admitted(&burst)?;
+        if !topped {
+            self.folds
+                .items
+                .tighten
+                .extend(burst.iter().map(|(_, dot)| *dot));
+            return self.fresh().map(|()| true);
+        }
+        for &(_, dot) in &burst {
+            self.unnote(dot);
+        }
+        let mut view = std::mem::take(&mut self.view);
+        let mut traced = self.traces.take().unwrap_or_default();
+        traced.empty();
+        let order: Vec<&Draft> = burst
+            .iter()
+            .filter_map(|(_, dot)| self.pending(*dot))
+            .collect();
+        let count = order.len() as u64;
+        let folded = self.fold_into(&Layer::new(), &Layer::new(), &mut view, &order, &mut traced);
+        drop(order);
+        self.view = view;
+        self.refold.mark(folded.is_err());
+        folded?;
+        self.folds.records += count;
+        self.folds.reframed += count;
+        self.note(&traced);
+        self.recycle(traced);
+        Ok(true)
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
@@ -262,7 +330,10 @@ impl Containers {
         self.folds.records += 1;
         #[cfg(feature = "counters")]
         let _crossing = crate::Phase::enter("enter: crossed");
-        if self.crossed(dot) || self.overtaken(dot) || self.unfloored(dot)? {
+        if self.crossed(dot)
+            || self.unfloored(dot)?
+            || (self.overtaken(dot) && !self.repainted(dot)?)
+        {
             self.folds.items.tighten.insert(dot);
             self.fresh()?;
         }
@@ -318,12 +389,19 @@ impl Containers {
                 let Op::Keyed { path, edit, .. } = op else {
                     return Ok(false);
                 };
+                let summed =
+                    match keyed::reaches(kind, path, edit).map_err(crate::fields::engine)? {
+                        Some((name, Some(_))) if self.fine.sums(at, &name) => Some(name),
+                        _ => None,
+                    };
                 let crossing = &mut |name: &[u8]| {
-                    self.fine
-                        .touchers(at, name)
-                        .filter(|other| *other != dot)
-                        .filter_map(|other| self.pending(other))
-                        .any(|other| other.rank() > rank && other.framing().is_none())
+                    summed.as_deref() != Some(name)
+                        && self
+                            .fine
+                            .touchers(at, name)
+                            .filter(|other| *other != dot)
+                            .filter_map(|other| self.pending(other))
+                            .any(|other| other.rank() > rank && other.framing().is_none())
                 };
                 if keyed::touches(kind, path, edit, spelling, crossing)
                     .map_err(crate::fields::engine)?
@@ -370,6 +448,62 @@ impl Containers {
                 .above(&(at, doc), rank, None)
                 .any(|reader| reader != dot)
         })
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    fn repainted(&mut self, dot: Dot) -> Result<bool, StorageError> {
+        let marks = |record: &Draft| {
+            record
+                .edits
+                .iter()
+                .flat_map(|edited| &edited.ops)
+                .all(|op| matches!(op, Op::Mark { .. }))
+        };
+        let Some(record) = self.pending(dot) else {
+            return Ok(false);
+        };
+        if self.refold.stale() || !marks(record) {
+            return Ok(false);
+        }
+        let placed = (record.rank(), dot);
+        let mut above: Vec<(Rank, Dot)> = Vec::new();
+        for read in self.readers.reads(dot) {
+            for reader in self.readers.above(&read, placed.0, None) {
+                let ranked = (self.rank_of(reader), reader);
+                if ranked > placed {
+                    above.push(ranked);
+                }
+            }
+        }
+        above.sort_unstable();
+        above.dedup();
+        if !above
+            .iter()
+            .all(|(_, other)| self.pending(*other).is_some_and(marks))
+        {
+            return Ok(false);
+        }
+        for &(_, other) in &above {
+            self.unnote(other);
+        }
+        let mut view = std::mem::take(&mut self.view);
+        let mut traced = self.traces.take().unwrap_or_default();
+        traced.empty();
+        let order: Vec<&Draft> = above
+            .iter()
+            .filter_map(|(_, other)| self.pending(*other))
+            .collect();
+        let count = order.len() as u64;
+        let folded = self.fold_into(&Layer::new(), &Layer::new(), &mut view, &order, &mut traced);
+        drop(order);
+        self.view = view;
+        self.refold.mark(folded.is_err());
+        folded?;
+        self.folds.records += count;
+        self.folds.repainted += count;
+        self.note(&traced);
+        self.recycle(traced);
+        Ok(true)
     }
 
     /// docs/spec/fields/conflicts.yaml, Retracted

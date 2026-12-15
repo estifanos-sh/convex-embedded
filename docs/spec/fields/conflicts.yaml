@@ -35,7 +35,9 @@ Framed:
     arrives, its framed ops meeting the floors the view holds as the deployment's fold meets them,
     so the order frames arrive in changes no framed write's outcome; one that crosses a pending
     record ranked above it, or touches a name an own record no session stamped yet touches unframed,
-    folds again with it from the head in rank order, as a reopen folds them.
+    folds again with it from the head in rank order, as a reopen folds them, save at a name every
+    pending record only adds to: sums move no floor and commute, so its sums there stand on top as
+    they would at its rank (`lean/Embedded/Rerank.lean`, `rerank_sums`).
   from: [Keyed, sync/reclaim.Rotate, principles.NoLoss, principles.Convex]
 
 Exact:

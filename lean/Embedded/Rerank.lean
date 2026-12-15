@@ -433,5 +433,67 @@ example :
     fold [framed] (fold [plain] s) ≠ fold [framed] s := by
   decide
 
+/-! ## Repainted -/
+
+/-- A text's mark: the places it covers, a position under one key, take its value. Marks move
+no text, so where a run of marks folds, the places each covers stand alike. -/
+structure Paint (P W : Type) where
+  covers : P → Bool
+  value : W
+
+def Paint.apply {P W : Type} (q : Paint P W) (s : P → W) : P → W :=
+  fun a => if q.covers a then q.value else s a
+
+def paints {P W : Type} : List (Paint P W) → (P → W) → P → W
+  | [], s => s
+  | q :: l, s => paints l (q.apply s)
+
+theorem paints_uncovered {P W : Type} (a : P) : ∀ (l : List (Paint P W)) (s : P → W),
+    (∀ q ∈ l, q.covers a = false) → paints l s a = s a
+  | [], _, _ => rfl
+  | q :: l, s, h => by
+    simp only [paints]
+    rw [paints_uncovered a l _ fun r hr => h r (by simp [hr])]
+    simp [Paint.apply, h q (by simp)]
+
+theorem uncovered_of {P W : Type} (a : P) (l : List (Paint P W))
+    (h : ¬ ∃ q ∈ l, q.covers a = true) : ∀ q ∈ l, q.covers a = false := by
+  intro q hq
+  cases hc : q.covers a
+  · rfl
+  · exact absurd ⟨q, hq, hc⟩ h
+
+theorem paints_covered {P W : Type} (a : P) : ∀ (l : List (Paint P W)) (s t : P → W),
+    (∃ q ∈ l, q.covers a = true) → paints l s a = paints l t a
+  | [], _, _, h => by simp at h
+  | q :: l, s, t, h => by
+    simp only [paints]
+    by_cases hl : ∃ r ∈ l, r.covers a = true
+    · exact paints_covered a l _ _ hl
+    · have hl' := uncovered_of a l hl
+      have hq : q.covers a = true := by
+        rcases h with ⟨r, hr, hc⟩
+        rcases List.mem_cons.mp hr with rfl | hr
+        · exact hc
+        · simp [hl' r hr] at hc
+      rw [paints_uncovered a l _ hl', paints_uncovered a l _ hl']
+      simp [Paint.apply, hq]
+
+/-- **Repainted above.** A placed record of marks `placed` folds over the view, the fold of the
+marks `above` ranked over it on `s`. Those marks alone painted again over that give the fold in
+rank order: a place a mark above covers takes the last such mark's value either way, and any
+other the placed record's paint or what stood below. -/
+theorem repaint_above {P W : Type} (placed above : List (Paint P W)) (s : P → W) :
+    paints above (paints placed (paints above s)) = paints above (paints placed s) := by
+  funext a
+  by_cases h : ∃ q ∈ above, q.covers a = true
+  · exact paints_covered a above _ _ h
+  · have h' := uncovered_of a above h
+    rw [paints_uncovered a above _ h', paints_uncovered a above _ h']
+    by_cases hp : ∃ q ∈ placed, q.covers a = true
+    · exact paints_covered a placed _ _ hp
+    · have hp' := uncovered_of a placed hp
+      rw [paints_uncovered a placed _ hp', paints_uncovered a placed _ hp',
+        paints_uncovered a above _ h']
 
 end Embedded

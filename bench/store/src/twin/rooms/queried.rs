@@ -3763,6 +3763,9 @@ fn rerank_growth() -> Ran<Vec<String>> {
         );
         #[expect(clippy::cast_precision_loss, reason = "allocations, far below 2^52")]
         let growth = big as f64 / small.max(1) as f64;
+        println!(
+            "queried rerank cost {name}: {small} -> {big} allocations a step at 20 -> 200 pending ({growth:.2}x)"
+        );
         expect_true(
             &mut failed,
             &format!("rerank growth {name}"),

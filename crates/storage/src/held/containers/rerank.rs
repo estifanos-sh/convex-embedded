@@ -63,7 +63,7 @@ impl Containers {
     }
 
     /// docs/spec/fields/held.yaml, Reranked
-    fn quiet(&self) -> bool {
+    pub(super) fn quiet(&self) -> bool {
         self.landed.is_empty()
             && self.replaced.is_empty()
             && self.added.is_empty()
@@ -88,9 +88,15 @@ impl Containers {
                 .range((Bound::Excluded((to, dot)), Bound::Unbounded))
                 .next()
                 .is_some()
+            || !self.resets(record)?
         {
             return Ok(false);
         }
+        self.alone(dot)
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    pub(super) fn resets(&self, record: &Draft) -> Result<bool, StorageError> {
         for edited in &record.edits {
             let Some(at) = self.slot(&edited.address) else {
                 return Ok(false);
@@ -105,11 +111,8 @@ impl Containers {
                         edit,
                     } => {
                         held.content == Content::Keyed
-                            && matches!(
-                                keyed::resets(&held.kind, path, edit)
-                                    .map_err(crate::fields::engine)?,
-                                Some((_, false))
-                            )
+                            && keyed::resets_one(&held.kind, path, edit)
+                                .map_err(crate::fields::engine)?
                     }
                     _ => false,
                 };
@@ -118,6 +121,53 @@ impl Containers {
                 }
             }
         }
+        Ok(true)
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    pub(super) fn admitted(&self, burst: &[(Rank, Dot)]) -> Result<bool, StorageError> {
+        let mut seen: FxHashSet<Named> = FxHashSet::default();
+        for (_, dot) in burst {
+            let Some(record) = self.pending(*dot) else {
+                return Ok(false);
+            };
+            let Some(framing) = record.framing() else {
+                return Ok(false);
+            };
+            for edited in &record.edits {
+                let Some(at) = self.slot(&edited.address) else {
+                    return Ok(false);
+                };
+                let kind = &self.at(at)?.kind;
+                for (place, op) in edited.ops.iter().enumerate() {
+                    let Op::Keyed {
+                        item: None,
+                        path,
+                        edit,
+                    } = op
+                    else {
+                        return Ok(false);
+                    };
+                    let reset = keyed::resets(kind, path, edit).map_err(crate::fields::engine)?;
+                    let Some((name, _)) = reset.filter(|_| path.len() == 1) else {
+                        return Ok(false);
+                    };
+                    if !seen.insert((at, Arc::clone(&name))) {
+                        continue;
+                    }
+                    let floor = self.slot_at(at, &name).and_then(|slot| slot.floor);
+                    let place = u32::try_from(place).unwrap_or(u32::MAX);
+                    if !framing.at(place).admits(floor.as_ref()) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    pub(super) fn alone(&mut self, dot: Dot) -> Result<bool, StorageError> {
         self.unnote(dot);
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
@@ -147,8 +197,17 @@ impl Containers {
         let Some(record) = self.pending(dot) else {
             return Ok(true);
         };
-        let (Some(was), Some(now)) = (was, record.framing()) else {
+        let Some(now) = record.framing() else {
             return Ok(false);
+        };
+        let Some(was) = was else {
+            self.fresh()?;
+            let Some(record) = self.pending(dot) else {
+                return Ok(true);
+            };
+            let summed = self.summed(record, None, now)?;
+            self.folds.summed += u64::from(summed);
+            return Ok(summed);
         };
         if !now.admits(Some(&was)) || self.touched(record)?.is_none() {
             return Ok(false);
@@ -157,7 +216,7 @@ impl Containers {
         let Some(record) = self.pending(dot) else {
             return Ok(true);
         };
-        if self.summed(record, was, now)? {
+        if self.summed(record, Some(was), now)? {
             self.folds.summed += 1;
             return Ok(true);
         }
@@ -347,7 +406,12 @@ impl Containers {
     }
 
     /// docs/spec/fields/held.yaml, Reranked
-    fn summed(&self, record: &Draft, was: Framed, now: Framed) -> Result<bool, StorageError> {
+    fn summed(
+        &self,
+        record: &Draft,
+        was: Option<Framed>,
+        now: Framed,
+    ) -> Result<bool, StorageError> {
         for edited in &record.edits {
             let Some(at) = self.slot(&edited.address) else {
                 return Ok(false);
@@ -376,7 +440,9 @@ impl Containers {
                 }
                 let place = u32::try_from(place).unwrap_or(u32::MAX);
                 let floor = self.slot_at(at, &name).and_then(|slot| slot.floor);
-                if was.at(place).admits(floor.as_ref()) != now.at(place).admits(floor.as_ref()) {
+                if was.is_none_or(|was| was.at(place).admits(floor.as_ref()))
+                    != now.at(place).admits(floor.as_ref())
+                {
                     return Ok(false);
                 }
             }

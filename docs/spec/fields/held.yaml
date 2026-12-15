@@ -135,9 +135,18 @@ Reranked:
     does not hold at a name folded nothing there, for the head's floor skipped it or a reset ranked
     above it overwrote it. The pending records are ordered by rank, then by record, so no two
     share a place, and a burst's records of one field move one at a time, each judged against the
-    order the ones before it left. The view is the fold of every pending record in that order, so
-    a placed record holding an op whose fold reads the order (a mark, a put, drop, nest, move, set
-    or hang) folds again with every pending record ranked above it that read what it read. A
+    order the ones before it left, unless every one of them held no frame, is framed now below no
+    pending record outside the burst and holds only resets of top-level names: where the floor
+    admits the burst's first reset at each name, they fold again alone over the view in rank
+    order, that reset overwriting what they left plain, so the ops after it meet the slot the
+    whole fold meets, admitted or skipped alike. A record that held no frame folded its sums
+    admitted, so one framed now whose every op only adds to a name every pending record only adds
+    to, its floor admitting each, moves nothing. The view is the fold of every pending record in
+    that order, so a placed record holding an op whose fold reads the order (a mark, a put, drop,
+    nest, move, set or hang) folds again with every pending record ranked above it that read what
+    it read. Where it and each of those hold only a text's marks, those above alone paint again
+    over the view in rank order: a mark overwrites the mark under its key at each position it
+    covers and moves no text, so the last paint at a position decides it in either fold. A
     record whose new place passes no pending record, every one below it at its new place exactly
     when below it at its old, and whose every op is one the fold reads no rank for (a text's
     insert, delete or mark, a list's or a tree's put, drop or nest, a deferred delete) folds where
@@ -162,6 +171,7 @@ Reranked:
     - Embedded.rerank_unpassed
     - Embedded.unpassed_between
     - Embedded.reframe_top
+    - Embedded.repaint_above
 
 Flushed:
   rule: >-

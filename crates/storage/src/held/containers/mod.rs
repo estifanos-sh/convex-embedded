@@ -548,6 +548,8 @@ pub struct Folds {
     pub unpassed: u64,
     /// docs/spec/fields/held.yaml, Reranked
     pub reframed: u64,
+    /// docs/spec/fields/held.yaml, Reranked
+    pub repainted: u64,
     pub unwritten: u64,
     pub named: u64,
     /// docs/spec/sync/reclaim.yaml, Owners

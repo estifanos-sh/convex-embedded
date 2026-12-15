@@ -617,6 +617,25 @@ pub fn resets(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reset>
     })
 }
 
+/// docs/spec/fields/held.yaml, Reranked
+pub fn resets_one(kind: &Kind, path: &[String], edit: &Edit) -> Result<bool, Error> {
+    let spots = spots(kind, path, edit)?;
+    if spots.whole {
+        return Ok(false);
+    }
+    Ok(match spots.act {
+        Act::Put(..) | Act::Take(_) => true,
+        Act::Strip(None) => {
+            let mut at = Some(kind);
+            for key in path {
+                at = at.and_then(|kind| kind.field(key));
+            }
+            matches!(at, None | Some(Kind::Cell | Kind::Count))
+        }
+        Act::Strip(Some(_)) | Act::Sum(..) | Act::None => false,
+    })
+}
+
 pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Arc<[u8]>>>, Error> {
     let plan = plan(kind, path, edit)?;
     let mut out: Vec<Arc<[u8]>> = plan.heads.into_iter().map(|(name, _)| name).collect();
