@@ -173,7 +173,8 @@ open class ConvexClient(
             } catch (e: Throwable) {
                 throw InternalError(
                     "Failed to decode JSON, ensure you're using types compatible with Convex in your return value",
-                    e
+                    e,
+                    EmbeddedErrorCode.INVALID_ARGUMENT,
                 )
             }
         } catch (e: ClientException) {
@@ -184,7 +185,11 @@ open class ConvexClient(
     /// docs/spec/runtime/kotlin.yaml, Shape
     @JvmName("voidAction")
     suspend fun action(name: String, args: Map<String, Any?>? = null) {
-        action<Unit?>(name = name, args = args)
+        try {
+            result(CallKind.Action, name, args)
+        } catch (e: ClientException) {
+            throw e.toError()
+        }
     }
 
     /// docs/spec/runtime/kotlin.yaml, Placed, Thrown
@@ -196,7 +201,8 @@ open class ConvexClient(
             } catch (e: Throwable) {
                 throw InternalError(
                     "Failed to decode JSON, ensure you're using types compatible with Convex in your return value",
-                    e
+                    e,
+                    EmbeddedErrorCode.INVALID_ARGUMENT,
                 )
             }
         } catch (e: ClientException) {
@@ -207,7 +213,11 @@ open class ConvexClient(
     /// docs/spec/runtime/kotlin.yaml, Shape
     @JvmName("voidMutation")
     suspend fun mutation(name: String, args: Map<String, Any?>? = null) {
-        mutation<Unit?>(name = name, args = args)
+        try {
+            result(CallKind.Mutation, name, args)
+        } catch (e: ClientException) {
+            throw e.toError()
+        }
     }
 
     /// docs/spec/runtime/kotlin.yaml, First; docs/spec/runtime/calls.yaml, Store

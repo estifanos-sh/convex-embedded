@@ -88,6 +88,7 @@ fun codeOf(error: Throwable): EmbeddedErrorCode? =
     when (error) {
         is ClientException.EmbeddedException -> error.code
         is ServerError -> error.code
+        is InternalError -> error.code
         else -> null
     }
 

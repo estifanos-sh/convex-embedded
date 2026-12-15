@@ -28,7 +28,11 @@ class ConvexError(message: String, val data: String, cause: Exception? = null) :
 }
 
 /// docs/spec/runtime/kotlin.yaml, Thrown
-class InternalError(message: String, cause: Throwable? = null) : Exception(message, cause) {
+class InternalError(
+    message: String,
+    cause: Throwable? = null,
+    val code: EmbeddedErrorCode? = null,
+) : Exception(message, cause) {
     companion object {
         fun from(exception: ClientException.InternalException): InternalError =
             InternalError(exception.msg, exception)
