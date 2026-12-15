@@ -252,11 +252,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
               ) : undefined}
             </Empty>
           ) : (
-            pages.map((page) => (
-              <Region key={page._id} fallback={() => null}>
-                <PageLine page={page} open={false} />
-              </Region>
-            ))
+            pages.map((page) => <PageLine key={page._id} page={page} open={false} />)
           )}
         </div>
       </div>
@@ -312,7 +308,7 @@ const Opened = memo(function Opened(props: {
   return (
     <div className="flex h-full min-h-0">
       {shell.compact || shell.inspector === "comments" ? null : (
-        <Region fallback={() => null}>
+        <Region>
           <SpaceList space={home} open={id} />
         </Region>
       )}

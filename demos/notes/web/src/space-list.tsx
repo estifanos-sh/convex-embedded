@@ -5,6 +5,7 @@ import { memo, type ReactElement } from "react";
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
+import { said } from "../../lib/failure";
 import { spaceName, title, type Page } from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -85,11 +86,7 @@ export const SpaceList = memo(function SpaceList(props: {
               : "No pages yet."}
           </p>
         ) : (
-          rows.map((page) => (
-            <Region key={page._id} fallback={() => null}>
-              <PageLine page={page} open={page._id === props.open} />
-            </Region>
-          ))
+          rows.map((page) => <PageLine key={page._id} page={page} open={page._id === props.open} />)
         )}
       </div>
     </aside>
@@ -113,10 +110,38 @@ export async function write(space: Id<"spaces">): Promise<void> {
 /**
  * One page in the list: its name, who edited it last ("Edited by Kim"), and when, on the right. A
  * title keystroke answers the list anew with only its own row changed, so only that line renders.
+ * The row stands whatever its edit's read answers: a refused read says why where the editor's
+ * name would be.
  */
 export const PageLine = memo(function PageLine(props: { page: Page; open: boolean }): ReactElement {
+  return (
+    <Region
+      fallback={(failure) => <PageRow {...props} sub={said(failure)} at={props.page.updatedAt} />}
+    >
+      <EditedLine {...props} />
+    </Region>
+  );
+});
+
+function EditedLine(props: { page: Page; open: boolean }): ReactElement {
+  const last = useQuery(api.pages.edited, { id: props.page._id });
+  return (
+    <PageRow
+      {...props}
+      sub={
+        last === undefined || last === null
+          ? "Edited"
+          : last.by === null
+            ? "Edited by you"
+            : `Edited by ${last.by}`
+      }
+      at={last?.at ?? props.page.updatedAt}
+    />
+  );
+}
+
+function PageRow(props: { page: Page; open: boolean; sub: string; at: number }): ReactElement {
   const { page } = props;
-  const last = useQuery(api.pages.edited, { id: page._id });
   const now = useSignal(clock.now);
   return (
     <Line
@@ -132,16 +157,10 @@ export const PageLine = memo(function PageLine(props: { page: Page; open: boolea
           {title(page) || "Untitled"}
         </>
       }
-      sub={
-        last === undefined || last === null
-          ? "Edited"
-          : last.by === null
-            ? "Edited by you"
-            : `Edited by ${last.by}`
-      }
-      at={{ at: last?.at ?? page.updatedAt, now }}
+      sub={props.sub}
+      at={{ at: props.at, now }}
       current={props.open}
       onOpen={() => router.go({ kind: "page", id: page._id })}
     />
   );
-});
+}
