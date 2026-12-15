@@ -56,11 +56,18 @@ const HELD: u64 = 3;
 /// The most documents a warm push of `n` records over `f` held fields reads and writes of each
 /// table, each `a n + b f + c` as `[a, b, c]`, by the rule that names them; none of any other.
 /// Each push's records write one block, whose units (its plain cells and each held field) a push
-/// renders once however many of its records write them (sync/peers.yaml, Ranked).
-const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 14] = [
+/// renders once however many of its records write them (sync/peers.yaml, Ranked), and each record's
+/// sealed arguments check their space once (fields/sealed.yaml, Audience).
+const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
     ("blocks", [2, 0, 0], [1, 0, 0], "principles.yaml, Convex"),
     ("members", [1, 0, 0], [0, 0, 0], "principles.yaml, Convex"),
     ("meta", [1, 0, 0], [0, 0, 0], "principles.yaml, Convex"),
+    (
+        "spaces",
+        [1, 0, 0],
+        [0, 0, 0],
+        "fields/sealed.yaml, Audience",
+    ),
     (
         "roomRecords",
         [1, 0, 0],
