@@ -1407,8 +1407,9 @@ impl<'a> System<'a> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the device's newest record ranked by its room frame,
-    /// one turn and one depth past its last, as `held_room_ranked` ranks a burst's records.
+    /// docs/spec/sync/peers.yaml, Ranked: the device's newest record framed and ranked by its room
+    /// frame, one turn and one depth past its last, as a send burst's `held_framed` and
+    /// `held_room_ranked` frame and rank its records.
     fn ranked(&mut self, d: usize) -> Result<(), Failure> {
         let step = self.step;
         let device = self.device(d)?;
@@ -1430,8 +1431,9 @@ impl<'a> System<'a> {
                 op: 0,
             };
             let principal = sequence::chunk::rank::Rank::roomed(NAME);
-            device
-                .field()?
+            let field = device.field()?;
+            field.framed(counter).map_err(held)?;
+            field
                 .room_ranked(&[counter], (principal, rank))
                 .map_err(held)?;
             device.persist()
