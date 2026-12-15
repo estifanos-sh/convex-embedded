@@ -352,12 +352,20 @@ final class Lead: NSObject, UITextViewDelegate {
   }
 
   /// The lines of the text up to the head's: the first is the title, each other a new paragraph at
-  /// the top of the body, the first of which is the head once its insert is laid (`Laid`).
+  /// the top of the body, the first of which is the head once its insert is laid (`Laid`). An
+  /// empty head is the line the field already shows, so it takes the first of them and the rest
+  /// follow it.
   private func top(_ parts: [String], keeping head: Bool) {
     let lines = head ? Array(parts.dropLast()) : parts
     title.type(lines.first ?? "")
+    let fresh = Array(lines.dropFirst())
+    if head, let first = fresh.first, let empty = self.head, body.rows[empty]?.content.text == "" {
+      if !first.isEmpty { body.type(empty, base: "", text: first) }
+      below(Array(fresh.dropFirst()))
+      return
+    }
     var after: String?
-    for text in lines.dropFirst() {
+    for text in fresh {
       let key = EditorController.minted()
       body.insert(parent: nil, after: after, key: key, type: "paragraph", props: Typeset.base, text: text)
       after = key
