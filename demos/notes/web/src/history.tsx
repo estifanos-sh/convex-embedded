@@ -98,7 +98,6 @@ export function History(props: {
   now: number;
   selected: EmbeddedRevision | null;
   onSelect: (revision: EmbeddedRevision | null) => void;
-  onRestored: () => void;
   onClose: () => void;
 }): ReactElement {
   const listed = usePaginatedQuery(api.rev.list, { id: props.page }, { initialNumItems: PAGE });
@@ -198,7 +197,6 @@ export function History(props: {
               void run(async () => {
                 await restore({ id: props.page, revId: selected.revId });
                 props.onSelect(null);
-                props.onRestored();
               })
             }
           >

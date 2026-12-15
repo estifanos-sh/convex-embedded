@@ -368,7 +368,6 @@ const Opened = memo(function Opened(props: {
             now={now}
             selected={viewing}
             onSelect={setViewing}
-            onRestored={reopened}
             onClose={() => {
               setViewing(null);
               shell.inspect(null);
