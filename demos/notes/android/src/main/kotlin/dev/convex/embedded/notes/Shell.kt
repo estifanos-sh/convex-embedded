@@ -408,6 +408,8 @@ fun CodeDialog(
     hint: String,
     action: String,
     close: () -> Unit,
+    placeholder: String = "Code",
+    keyboard: KeyboardType = KeyboardType.Text,
     submit: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
@@ -421,11 +423,12 @@ fun CodeDialog(
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    placeholder = { Text("Code") },
+                    placeholder = { Text(placeholder) },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Characters,
+                        keyboardType = keyboard,
                         imeAction = ImeAction.Done,
                     ),
                     keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank()) submit(text) }),

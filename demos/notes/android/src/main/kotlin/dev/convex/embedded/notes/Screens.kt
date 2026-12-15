@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -702,6 +703,8 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var scanning by remember { mutableStateOf(false) }
+    var typing by remember { mutableStateOf(false) }
+    val verify: (String) -> Unit = { text -> scope.launch { if (workspace.unlock(text)) done() } }
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
     val fingerprint = keysState.valueOrNull?.fingerprint
     val locked = keysState.valueOrNull?.locked == true
@@ -754,15 +757,25 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
                 Spacer(Modifier.height(24.dp))
                 Primary(
                     "Scan their code",
-                    {
-                        scan(
-                            context,
-                            { text -> scope.launch { if (workspace.unlock(text)) done() } },
-                        ) { workspace.showNotice(it) }
-                    },
+                    { scan(context, verify) { workspace.showNotice(it) } },
                     Modifier.fillMaxWidth(),
                 )
+                TextButton(onClick = { typing = true }) {
+                    Text("Type the code instead", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
+    }
+
+    if (typing) {
+        CodeDialog(
+            title = "Type their code",
+            hint = "Type the 40 digits under the code on their phone. It shows you're sharing with them, not someone posing as them.",
+            action = "Verify",
+            close = { typing = false },
+            placeholder = "40 digits",
+            keyboard = KeyboardType.Number,
+            submit = verify,
+        )
     }
 }
