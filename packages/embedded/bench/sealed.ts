@@ -178,7 +178,11 @@ class Member {
  *     recovery code, each reading `unlocked` after; the device the reset dropped reads `locked`
  *     and rejoins by the reset device's new link code in exactly one keyring append; no frame
  *     either sends carries a code, and the deployment runs no `_embedded/keys` function.
- * 18. `recorded` ({@link Traced}): every client above has its trace heard, as a shown devtools
+ * 18. `refreshed` ({@link Unlock}): E and F add each other to vaults of their own, as the notes
+ *     demo's verify card has two people, and each pins the other's fingerprint once its access
+ *     token is past its 60 s: each pin's append meets the deployment's `AuthError`, which keeps the
+ *     deployment in reach, so the call waits for the append and answers, never `EMBEDDED_UNHELD`.
+ * 19. `recorded` ({@link Traced}): every client above has its trace heard, as a shown devtools
  *     panel hears it, and mirrored into an OpenTelemetry tracer; no span, attribute, event or
  *     exported call holds a code typed into `_embedded/keys:unlock` or the outbox stage's sealed
  *     plaintext, and both hold the plain control's function, `vaults:ledger`, since a call's span
@@ -215,7 +219,7 @@ export class SealedCheck {
 
     const recorded = new Recorded();
     const members: Member[] = [];
-    for (const name of ["a", "b", "c", "d"]) {
+    for (const name of ["a", "b", "c", "d", "e", "f"]) {
       const answer: unknown = await hosted.mutation(signUp, {
         username: `sealed-${run}-${name}`,
         password: `sealed-${run}-password`,
@@ -234,6 +238,7 @@ export class SealedCheck {
       if (!(await bounded(admitted))) verdict.fail(`${name} was not admitted`);
       members.push(member);
     }
+    const verifiers = members.splice(4);
     const [a, b, c, d] = members;
     if (a === undefined || b === undefined || c === undefined || d === undefined)
       verdict.fail("too few members");
@@ -425,6 +430,24 @@ export class SealedCheck {
     };
     stage = "accounts";
     for (const member of members) await rooted({ user: member.user });
+
+    stage = "refreshed";
+    // E and F add each other now, on fresh tokens, and pin each other once those lapsed, near the
+    // end (docs/spec/mutations/online.yaml, Offline).
+    const [e, f] = verifiers;
+    if (e === undefined || f === undefined) verdict.fail("too few verifiers");
+    for (const member of verifiers) await rooted({ user: member.user });
+    for (const [adder, added] of [
+      [e, f],
+      [f, e],
+    ] as const) {
+      const room = text(
+        await bounded(adder.device.mutation(create, { run: `${run}-${adder.name}` })),
+      );
+      await bounded(adder.device.mutation(add, { vault: room ?? "", user: added.user }));
+      await bounded(adder.device.idle());
+    }
+    const lapsed = new Promise((resolve) => setTimeout(resolve, 65_000));
 
     stage = "create";
     let own: unknown;
@@ -1268,6 +1291,25 @@ export class SealedCheck {
       rejoinAppends: rejoined,
       usage: keysUsage,
     };
+    stage = "refreshed";
+    await lapsed;
+    const refreshed: Record<string, string> = {};
+    for (const [pinner, pinned] of [
+      [e, f],
+      [f, e],
+    ] as const) {
+      try {
+        await pin(pinner.device, pinned);
+        refreshed[pinner.name] = "pinned";
+      } catch (error) {
+        refreshed[pinner.name] = code(error);
+      }
+    }
+    if (Object.values(refreshed).some((pinned) => pinned !== "pinned"))
+      verdict.fail(
+        `refreshed: online, past a token's life, the pins answered ${JSON.stringify(refreshed)}`,
+      );
+    for (const member of verifiers) await member.device.destroy();
     for (const member of [c]) await member.device.destroy();
     await watcher.close();
 
@@ -1318,6 +1360,7 @@ export class SealedCheck {
       file,
       invitee: inviteeWrote,
       keys,
+      refreshed,
       recorded: traced,
       perWrite: {
         sealed: push(sealed),

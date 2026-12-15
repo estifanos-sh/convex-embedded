@@ -137,6 +137,8 @@ enum End {
     Failed,
     Closed,
     Offline,
+    /// docs/spec/sync/remote.yaml, Tokens
+    Refused,
 }
 
 /// docs/spec/sync/push.yaml, Closed
@@ -585,7 +587,7 @@ impl Session {
         };
         self.last_close_reason = reason;
         self.drops = match answered {
-            _ if end == End::Offline => self.drops,
+            _ if matches!(end, End::Offline | End::Refused) => self.drops,
             Some(_) if end == End::Closed => self.drops,
             Some(before) => before.saturating_add(1),
             None => self.drops.saturating_add(1),
@@ -776,7 +778,8 @@ impl Session {
             Ok(None) if transition => Received::Transition,
             Ok(None) => Received::Nothing,
             Err(reason) => {
-                self.restart(reason, Close::Client, End::Failed);
+                let end = if refused { End::Refused } else { End::Failed };
+                self.restart(reason, Close::Client, end);
                 tick.connected = Some(false);
                 if refused {
                     Received::Refused

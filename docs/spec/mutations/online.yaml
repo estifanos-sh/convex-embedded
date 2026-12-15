@@ -70,7 +70,9 @@ Offline:
     code and reason, or a failure on the device. A socket the deployment answered and then closed
     with its reason, as it closes one whose mutation failed its retries, is no failed attempt: the
     dial after it decides, as Convex's client sends a mutation once its socket opens again, though
-    watches read the store meanwhile; nor is any socket the host's network took, whose reach the
+    watches read the store meanwhile; nor is the restart an `AuthError` makes on any socket, which
+    the deployment answered, as Convex's client stops and restarts its socket to authenticate
+    again (sync/remote.yaml, Tokens); nor is any socket the host's network took, whose reach the
     network decides. Every other end of an answered socket is one, after the attempts that failed
     in a row before it answered: the client closing it on a protocol failure or Convex's inactivity
     close, a frame it could not send, a socket failure on the device, or a close naming no reason.
@@ -85,7 +87,7 @@ Offline:
       principles.Convex,
       principles.NoLoss,
     ]
-  checked: [inserts, copied, disclose]
+  checked: [inserts, copied, disclose, sealed]
 
 Own:
   rule: >-
