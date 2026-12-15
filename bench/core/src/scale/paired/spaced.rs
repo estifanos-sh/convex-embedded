@@ -50,7 +50,6 @@ const BLOCKS: u32 = 13;
 const OUTLINE: u32 = 14;
 const MEMBERS: u32 = 15;
 const LISTED: u32 = 16;
-const NAMED: u32 = 17;
 const SPACES: u32 = 18;
 /// The held fields each push folds: the block's `content`, `text` and `seen`.
 const HELD: u64 = 3;
@@ -136,7 +135,7 @@ const SPLIT: &str = "a split push reads at most 2(1 + f) and writes at most 1 + 
 const CONFLICTS: &str = "two members' pushes and their settles meet no write conflict at depths 1, 19 and 1000 (fields/log.yaml, Root, Spelled; owner rulings 11-03, 11-14)";
 const CALLS: &str = "a push and a settle each make exactly one component call (mutations/replay.yaml, Admitted; owner ruling 11-09)";
 const CUT: &str = "F3: a member whose socket the deployment refuses while its network stays up shows a co-member's new page in its watched page list, from its store (sync/status.yaml, States; queries/watches.yaml, Connected)";
-const SEALED: &str = "a private space's name seals once its creator's device holds its membership and name row, and a plain block or title written into it is refused SEALED, whatever the device believed of the space (fields/sealed.yaml, Unkeyed, Blind)";
+const SEALED: &str = "a private space's name, a page's title and a block's text each reach the deployment sealed from the one mutation that writes it, and its creator's other device reads the title (fields/sealed.yaml, Call, Blind, Opened)";
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
 
 /// One depth's pushes and settles, summed.
@@ -444,13 +443,7 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, Value, [Value;
         request: request(
             CallKind::Query,
             "members:list",
-            &object(&[
-                ("space", space.clone()),
-                (
-                    "paginationOpts",
-                    object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]),
-                ),
-            ]),
+            &object(&[("space", space.clone())]),
         ),
         hosted: true,
     }])?;
@@ -844,14 +837,14 @@ fn follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
 }
 
 /// F3, in a fresh world: Alice's second device, approved by its request, watches the page list
-/// (`pages:list`, a page at a time, as the demo's sidebar does) of a private space her first device
+/// (`pages:list`, the whole list, as the demo's sidebar does) of a private space her first device
 /// made after, whose titles are sealed; the deployment resets the second device's socket and
 /// refuses the next while its network stays up, and the first, online, creates a page: its frame
 /// crosses the link and the second device's list, answering from its store as a device whose
 /// socket is lost does, shows it, never a loading or refused list (sync/status.yaml, States;
 /// queries/watches.yaml, Connected, Online; sync/peers.yaml, Room). Before it, the first device,
-/// holding its space list, makes the space, sees it listed, seals its name once it holds the
-/// name row, and has a plain block and a plain title refused SEALED (fields/sealed.yaml, Unkeyed,
+/// holding its space list, makes the named space, a titled page and a block, sees the space listed,
+/// and the deployment holds each name, title and text as envelope bytes (fields/sealed.yaml, Call,
 /// Blind).
 #[expect(
     clippy::too_many_lines,
@@ -899,14 +892,7 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
     first.driven.drive(vec![CoreInput::Watch {
         watch: SPACES,
         provider,
-        request: request(
-            CallKind::Query,
-            "spaces:list",
-            &object(&[(
-                "paginationOpts",
-                object(&[("numItems", Value::Float64(32.0)), ("cursor", Value::Null)]),
-            )]),
-        ),
+        request: request(CallKind::Query, "spaces:list", &object(&[])),
         hosted: true,
     }])?;
     world.settle()?;
@@ -916,7 +902,7 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
         "spaces:create",
         &object(&[
             ("kind", Value::String("private".to_owned())),
-            ("name", Value::String(String::new())),
+            ("name", Value::String("Journal".to_owned())),
         ]),
     )?;
     if created.as_str().is_none() {
@@ -938,50 +924,10 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
             Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
             _ => None,
         })
-        .and_then(|shown| match shown.get("page") {
-            Some(Value::Array(page)) => Some(page.len()),
+        .and_then(|shown| match shown {
+            Value::Array(spaces) => Some(spaces.len()),
             _ => None,
         });
-    // The name is sealed by the call after the create, once the space's keyring stands, on a
-    // device holding the rows `seal` reads: its membership, in the list, and its name row.
-    let first = world.peers.first_mut().ok_or("no such device")?;
-    let provider = first.provider;
-    first.driven.drive(vec![CoreInput::Watch {
-        watch: NAMED,
-        provider,
-        request: request(
-            CallKind::Query,
-            "spaces:name",
-            &object(&[("id", space.clone())]),
-        ),
-        hosted: true,
-    }])?;
-    world.settle()?;
-    let named = world.call(
-        0,
-        CallKind::Mutation,
-        "spaces:seal",
-        &object(&[
-            ("space", space.clone()),
-            ("sealed", Value::String("Journal".to_owned())),
-        ]),
-    );
-    let rows: Vec<serde_json::Value> = world.socket.rows("names")?;
-    let first = world.peers.first_mut().ok_or("no such device")?;
-    let provider = first.provider;
-    first.driven.drive(vec![CoreInput::Watch {
-        watch: SPACE,
-        provider,
-        request: request(
-            CallKind::Query,
-            "spaces:get",
-            &object(&[("id", space.clone())]),
-        ),
-        hosted: true,
-    }])?;
-    world.settle()?;
-    let name_sealed =
-        named.is_ok() && !rows.is_empty() && rows.iter().all(|row| row.get("sealed").is_some());
     let page = |world: &mut World, title: &str| {
         world.call(
             0,
@@ -991,45 +937,34 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
                 ("space", space.clone()),
                 ("parent", Value::Null),
                 ("after", Value::Null),
-                ("title", Value::String(String::new())),
-                ("sealed", Value::String(title.to_owned())),
+                ("title", Value::String(title.to_owned())),
             ]),
         )
     };
     let first = page(&mut world, "First")?;
-    // A device that took the space for shared writes plaintext; the handlers refuse it SEALED,
-    // whatever the device believed (docs/spec/fields/sealed.yaml, Blind).
-    let plain = [
-        world.call(
-            0,
-            CallKind::Mutation,
-            "blocks:insert",
-            &object(&[
-                ("space", space.clone()),
-                ("page", first.clone()),
-                ("parent", Value::Null),
-                ("after", Value::Null),
-                ("key", Value::String("sealed".to_owned())),
-                ("type", Value::String("paragraph".to_owned())),
-                ("props", object(&[])),
-                ("text", Value::String("Sealed line".to_owned())),
-            ]),
-        ),
-        world.call(
-            0,
-            CallKind::Mutation,
-            "pages:editTitle",
-            &object(&[
-                ("id", first),
-                ("title", Value::String("Secret page".to_owned())),
-            ]),
-        ),
-    ];
-    let refused = plain.iter().all(|written| {
-        written
-            .as_ref()
-            .is_err_and(|error| error.contains("SEALED"))
-    });
+    let line = world.call(
+        0,
+        CallKind::Mutation,
+        "blocks:insert",
+        &object(&[
+            ("space", space.clone()),
+            ("page", first),
+            ("parent", Value::Null),
+            ("after", Value::Null),
+            ("key", Value::String("sealed".to_owned())),
+            ("type", Value::String("paragraph".to_owned())),
+            ("props", object(&[])),
+            ("text", Value::String("Sealed line".to_owned())),
+        ]),
+    );
+    world.settle()?;
+    // A sealed field reaches the deployment as its envelope's bytes, never its text.
+    let bytes = |world: &mut World, table: &str, field: &str| -> Result<bool, String> {
+        let rows: Vec<serde_json::Value> = world.socket.rows(table)?;
+        Ok(!rows.is_empty() && rows.iter().all(|row| row[field].get("$bytes").is_some()))
+    };
+    let enveloped = [("names", "name"), ("pages", "title"), ("blocks", "content")]
+        .map(|(table, field)| bytes(&mut world, table, field).map(|held| (table, held)));
     let second = world.peers.get_mut(1).ok_or("no such device")?;
     let provider = second.provider;
     second.driven.published = Some(Vec::new());
@@ -1050,13 +985,7 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
             request: request(
                 CallKind::Query,
                 "pages:list",
-                &object(&[
-                    ("space", space.clone()),
-                    (
-                        "paginationOpts",
-                        object(&[("numItems", Value::Float64(64.0)), ("cursor", Value::Null)]),
-                    ),
-                ]),
+                &object(&[("space", space.clone())]),
             ),
             hosted: true,
         },
@@ -1100,13 +1029,13 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
             }
             _ => return Err("loading".to_owned()),
         };
-        let Some(Value::Array(page)) = shown.get("page") else {
-            return Err("no page".to_owned());
+        let Value::Array(pages) = shown else {
+            return Err("no pages".to_owned());
         };
-        Ok(page
+        Ok(pages
             .iter()
             .map(|row| {
-                row.get("sealed")
+                row.get("title")
                     .and_then(Value::as_str)
                     .unwrap_or("?")
                     .to_owned()
@@ -1129,8 +1058,8 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
         "cut {}",
         serde_json::json!({
             "spaces listed after create": listed,
-            "name sealed": { "call": named.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()), "deployment rows": rows },
-            "plain writes": plain.iter().map(|written| written.as_ref().map_or_else(Clone::clone, |_| "written".to_owned())).collect::<Vec<_>>(),
+            "block written": line.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            "sealed on the deployment": enveloped.iter().map(|held| held.as_ref().map_or_else(Clone::clone, |(table, held)| format!("{table} {held}"))).collect::<Vec<_>>(),
             "online": before,
             "rooms seated": seated,
             "created": wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
@@ -1139,7 +1068,18 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
             "its reach": world.peers.get(1).map_or("", |second| second.reach.as_str()),
         })
     );
-    Ok((held, listed == Some(1) && name_sealed && refused))
+    let shows_first = before
+        .as_ref()
+        .is_ok_and(|titles| titles.iter().any(|title| title == "First"));
+    Ok((
+        held,
+        listed == Some(1)
+            && line.is_ok()
+            && enveloped
+                .iter()
+                .all(|held| held.as_ref().is_ok_and(|(_, held)| *held))
+            && shows_first,
+    ))
 }
 
 /// Prints each table's [`FLOOR`] gate: whether every warm push of every depth stayed within it,
