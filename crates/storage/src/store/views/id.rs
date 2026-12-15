@@ -51,9 +51,9 @@ impl Id<'_> {
     pub fn name(
         &self,
         named: &[crate::types::RemoteIdMap],
-    ) -> Result<(Vec<String>, Option<crate::types::CommitResult>), StorageError> {
+    ) -> Result<crate::types::Pairs, StorageError> {
         if named.is_empty() {
-            return Ok((Vec::new(), None));
+            return Ok(crate::types::Pairs::default());
         }
         self.store.read(|txn| txn.atomic(|| txn.id_name(named)))
     }

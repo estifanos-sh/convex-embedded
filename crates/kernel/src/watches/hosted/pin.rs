@@ -50,6 +50,7 @@ impl Watches {
         };
         let reconstructed = retained.reconstruct(returns, run);
         entry.view.unnamed = retained.unnamed;
+        entry.view.paired = retained.paired;
         match reconstructed {
             // docs/spec/runtime/dispatch.yaml, Localized
             Ok(None) => Ok(None),

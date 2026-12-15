@@ -115,7 +115,7 @@ pub struct Draft<'a> {
     pub(super) told: Told<'a>,
     pub(super) counts: Counts,
     /// docs/spec/storage/ids.md, Carried
-    pub(super) renamed: Vec<(String, String)>,
+    pub(super) renamed: storage::Paired,
     vectors: BTreeMap<(u32, Author), u32>,
     replaced: BTreeSet<u32>,
     takes: BTreeSet<(u32, Author)>,
@@ -146,7 +146,7 @@ impl<'a> Draft<'a> {
                 cleared: false,
             },
             counts: stream.counts,
-            renamed: Vec::new(),
+            renamed: storage::Paired::default(),
             vectors: BTreeMap::new(),
             replaced: BTreeSet::new(),
             takes: BTreeSet::new(),

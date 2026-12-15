@@ -256,6 +256,8 @@ impl Core {
             }
             ClientState::Idle(_) => {
                 self.watches
+                    .paired(moved.paired.iter().map(String::as_str), &mut self.outbox);
+                self.watches
                     .placed(&moved.rows, &mut self.outbox, &mut self.broken);
             }
         }

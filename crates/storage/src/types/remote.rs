@@ -675,6 +675,30 @@ pub struct RemotePageWriteResult {
     pub tailed: Vec<CommitResult>,
     pub flipped: Vec<RetainedRevision>,
     pub filed: Vec<String>,
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    pub paired: Vec<String>,
+}
+
+/// docs/spec/storage/ids.md, Unnamed; docs/spec/runtime/dispatch.yaml, Localized
+#[derive(Debug, Default)]
+pub struct Pairs {
+    pub filed: Vec<String>,
+    pub hosted: Vec<String>,
+    pub commit: Option<CommitResult>,
+}
+
+/// docs/spec/storage/ids.md, Unnamed; docs/spec/runtime/dispatch.yaml, Localized
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Paired {
+    pub rows: Vec<(String, String)>,
+    pub hosted: Vec<String>,
+}
+
+impl Paired {
+    pub fn join(&mut self, other: Self) {
+        self.rows.extend(other.rows);
+        self.hosted.extend(other.hosted);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

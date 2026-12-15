@@ -118,6 +118,8 @@ pub(super) struct View {
     filed: BTreeSet<(String, String)>,
     /// docs/spec/storage/ids.md, Unnamed
     unnamed: Vec<Arc<str>>,
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    paired: Vec<Arc<str>>,
     /// docs/spec/queries/watches.yaml, Copied
     copied: Copied,
     /// docs/spec/queries/watches.yaml, `OwnWrites`
@@ -199,6 +201,7 @@ impl View {
             id,
             filed: BTreeSet::new(),
             unnamed: Vec::new(),
+            paired: Vec::new(),
             copied: Copied::default(),
             ranging: Vec::new(),
             inbox: Inbox::default(),
@@ -255,6 +258,10 @@ impl View {
 
     pub(super) fn unnamed(&mut self) -> Vec<Arc<str>> {
         std::mem::take(&mut self.unnamed)
+    }
+
+    pub(super) fn paired(&mut self) -> Vec<Arc<str>> {
+        std::mem::take(&mut self.paired)
     }
 
     pub(super) fn copied(&mut self) -> Copied {
@@ -830,6 +837,7 @@ fn untouched(reads: &Reads) -> bool {
         && reads.set.points.is_empty()
         && reads.set.windows.is_empty()
         && reads.set.unnamed.is_empty()
+        && reads.set.paired.is_empty()
 }
 
 /// docs/spec/runtime/dispatch.yaml, Served

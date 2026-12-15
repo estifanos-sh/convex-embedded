@@ -209,6 +209,7 @@ impl Client {
         moved: remote::link::room::Moved,
         (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
     ) {
+        watches.paired(moved.paired.iter().map(String::as_str), outbox);
         watches.placed(&moved.rows, outbox, broken);
         if moved.placed.is_empty()
             && moved.left.is_empty()

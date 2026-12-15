@@ -131,6 +131,8 @@ pub(crate) struct Readers {
     filed: BTreeMap<(Reader, usize), (u64, Option<End>)>,
     /// docs/spec/storage/ids.md, Unnamed
     unnamed: ByRow<Filers>,
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    paired: ByRow<Filers>,
     /// docs/spec/queries/watches.yaml, Copied
     shown: ByTable<ByRow<ByField>>,
     #[cfg(feature = "counters")]
@@ -155,6 +157,9 @@ impl Readers {
         self.delete_points(reader, reads);
         self.delete_windows(reader, reads);
         self.delete_unnamed(reader, &reads.unnamed);
+        for id in &reads.paired {
+            leave(&mut self.paired, id, reader);
+        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -243,11 +248,8 @@ impl Readers {
             self.delete_windows(reader, old);
             self.add_windows(reader, new);
         }
-        if old.unnamed != new.unnamed {
-            let (gone, came) = differ(&old.unnamed, &new.unnamed);
-            self.delete_unnamed(reader, &gone);
-            self.add_unnamed(reader, &came);
-        }
+        refiled(&mut self.unnamed, reader, &old.unnamed, &new.unnamed);
+        refiled(&mut self.paired, reader, &old.paired, &new.paired);
         if copy && old.shown != new.shown {
             let (gone, came) = differ_shown(&old.shown, &new.shown);
             #[cfg(feature = "counters")]
@@ -324,15 +326,6 @@ impl Readers {
         }
     }
 
-    fn add_unnamed(&mut self, reader: Reader, ids: &[Arc<str>]) {
-        for id in ids {
-            self.unnamed
-                .entry(Arc::clone(id))
-                .or_default()
-                .insert(reader);
-        }
-    }
-
     fn delete_unnamed(&mut self, reader: Reader, ids: &[Arc<str>]) {
         for id in ids {
             leave(&mut self.unnamed, id, reader);
@@ -341,6 +334,11 @@ impl Readers {
 
     pub(crate) fn named(&self, id: &str, into: &mut Set) {
         extend(into, self.unnamed.get(id));
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    pub(crate) fn paired(&self, id: &str, into: &mut Set) {
+        extend(into, self.paired.get(id));
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -843,6 +841,20 @@ fn differ_shown(old: &[ReadShown], new: &[ReadShown]) -> (Vec<ReadShown>, Vec<Re
 fn extend(into: &mut Set, readers: Option<&Filers>) {
     if let Some(readers) = readers {
         into.extend(readers);
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+fn refiled(by: &mut ByRow<Filers>, reader: Reader, old: &[Arc<str>], new: &[Arc<str>]) {
+    if old == new {
+        return;
+    }
+    let (gone, came) = differ(old, new);
+    for id in &gone {
+        leave(by, id, reader);
+    }
+    for id in came {
+        by.entry(id).or_default().insert(reader);
     }
 }
 

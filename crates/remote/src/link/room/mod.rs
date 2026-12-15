@@ -210,6 +210,8 @@ pub struct Moved {
     pub followed: Vec<String>,
     /// docs/spec/sync/pages.yaml, Echo
     pub unpaired: Vec<(String, String)>,
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    pub paired: Vec<String>,
 }
 
 impl Moved {
@@ -220,6 +222,7 @@ impl Moved {
         self.left.extend(other.left);
         self.followed.extend(other.followed);
         self.unpaired.extend(other.unpaired);
+        self.paired.extend(other.paired);
     }
 
     #[must_use]
@@ -229,6 +232,7 @@ impl Moved {
             && self.left.is_empty()
             && self.followed.is_empty()
             && self.unpaired.is_empty()
+            && self.paired.is_empty()
     }
 }
 
@@ -417,7 +421,9 @@ impl Draft<'_> {
             let done = work(self, order);
             self.prune(order);
             let mut shown = self.show_in(event, order, closing, again);
-            shown.rows.append(&mut self.renamed);
+            let renamed = std::mem::take(&mut self.renamed);
+            shown.rows.extend(renamed.rows);
+            shown.paired.extend(renamed.hosted);
             let keep = self.kept_in(order);
             order.facts.keep(&keep);
             read = order.facts.reads();

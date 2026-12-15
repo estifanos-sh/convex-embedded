@@ -173,8 +173,9 @@ impl Txn<'_> {
     pub(crate) fn id_name(
         &self,
         named: &[crate::types::RemoteIdMap],
-    ) -> Result<(Vec<String>, Option<crate::types::CommitResult>), StorageError> {
+    ) -> Result<crate::types::Pairs, StorageError> {
         let mut filed = Vec::new();
+        let mut hosted_ids = Vec::new();
         let mut folded = Vec::new();
         for pair in named {
             let (table, hosted, minted) = (
@@ -194,14 +195,10 @@ impl Txn<'_> {
                 self.driver
                     .keys(&mut |keys| keys.unpaired_write(&identity, table, minted, false))?;
             }
+            hosted_ids.push(hosted.to_owned());
             match (placed, self.doc_has(table, hosted)?) {
                 (true, false) => {
                     self.id_placed(table, hosted, minted)?;
-                    // docs/spec/runtime/dispatch.yaml, Localized
-                    folded.push(RowKey {
-                        table: table.to_owned(),
-                        document_id: hosted.to_owned(),
-                    });
                     continue;
                 }
                 (true, true) => self.id_fold(table, minted, &mut folded)?,
@@ -219,11 +216,19 @@ impl Txn<'_> {
             }
         }
         let commit = self.refs_paired(&filed, folded)?;
-        Ok((filed, commit))
+        Ok(crate::types::Pairs {
+            filed,
+            hosted: hosted_ids,
+            commit,
+        })
     }
 
     /// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed
     fn id_placed(&self, table: &str, hosted: &str, minted: &str) -> Result<(), StorageError> {
+        // docs/spec/storage/ids.md, Tables
+        if let Some(number) = value::Hosted::decode(hosted) {
+            self.hosted_number_note(table, number.table, i64::MIN)?;
+        }
         let now = self.store().clock.lock().reading.now_ms();
         self.id_write(&IdMap {
             table: table.to_owned(),

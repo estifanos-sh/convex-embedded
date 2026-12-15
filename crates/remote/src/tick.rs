@@ -252,6 +252,8 @@ pub struct RemoteTick {
     pub placed: usize,
     /// docs/spec/storage/ids.md, Unnamed
     pub named: Vec<String>,
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    pub paired: Vec<String>,
     pub sent: usize,
     pub store_jobs: usize,
     /// docs/spec/sync/link.yaml, Ticked
@@ -413,6 +415,7 @@ impl RemoteTick {
         } else {
             self.named.extend(other.named);
         }
+        self.paired.extend(other.paired);
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);

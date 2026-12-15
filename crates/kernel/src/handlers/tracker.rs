@@ -18,6 +18,8 @@ pub(crate) struct ReadSet {
     pub(crate) points: Vec<ReadPoint>,
     pub(crate) windows: Vec<ReadWindow>,
     pub(crate) unnamed: Vec<Arc<str>>,
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    pub(crate) paired: Vec<Arc<str>>,
     pub(crate) shown: Vec<ReadShown>,
 }
 
@@ -30,6 +32,7 @@ impl ReadSet {
             points: Vec::new(),
             windows: Vec::new(),
             unnamed: Vec::new(),
+            paired: Vec::new(),
             shown: Vec::new(),
         }
     }
@@ -373,6 +376,7 @@ impl Tracker {
             points,
             windows,
             unnamed: self.unnamed.into_iter().map(Arc::from).collect(),
+            paired: Vec::new(),
             shown: Vec::new(),
         };
         (set, self.pages, self.misses.into_iter().collect())

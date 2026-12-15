@@ -6,7 +6,7 @@ use sequence::room::{Author, Marks, Reference};
 use value::Value;
 
 use crate::room::{CellKey, Epoch, Motion, Order};
-use crate::types::RemoteIdMap;
+use crate::types::{Paired, RemoteIdMap};
 
 /// docs/spec/sync/peers.yaml, Ranked
 pub type Unit = (
@@ -18,7 +18,7 @@ pub type Unit = (
 
 impl Order<'_, '_> {
     /// docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/pages.yaml, Echo
-    pub fn land(&mut self, rows: &[(&str, &str, &[Unit])]) -> Vec<(String, String)> {
+    pub fn land(&mut self, rows: &[(&str, &str, &[Unit])]) -> Paired {
         let mut paired = Vec::new();
         for (table, row, units) in rows {
             let plain = units
@@ -34,7 +34,7 @@ impl Order<'_, '_> {
     }
 
     /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
-    pub fn sourced(&mut self, reference: &Reference) -> Vec<(String, String)> {
+    pub fn sourced(&mut self, reference: &Reference) -> Paired {
         let mut paired = Vec::new();
         for (table, row) in self.facts.sourced(&reference.digest) {
             if self
@@ -50,7 +50,7 @@ impl Order<'_, '_> {
     }
 
     /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, Carried
-    pub fn filed(&mut self, pairs: &[RemoteIdMap]) -> Vec<(String, String)> {
+    pub fn filed(&mut self, pairs: &[RemoteIdMap]) -> Paired {
         let rows = self.facts.paired(pairs);
         for pair in pairs {
             if let Some(unit) = self

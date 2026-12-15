@@ -25,6 +25,7 @@ fn unwritten() -> RemotePageWriteResult {
         tailed: Vec::new(),
         flipped: Vec::new(),
         filed: Vec::new(),
+        paired: Vec::new(),
     }
 }
 
@@ -102,6 +103,7 @@ impl Subscription<'_> {
                     tailed: Vec::new(),
                     flipped: Vec::new(),
                     filed: Vec::new(),
+                    paired: Vec::new(),
                 })
             })?;
             txn.store()

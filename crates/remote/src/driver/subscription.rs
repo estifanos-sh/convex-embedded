@@ -499,9 +499,11 @@ impl PullLane {
             return Ok(());
         }
         // docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, Named
-        let (_, commit) = session
+        let filed = session
             .store
             .step(Partition, |store| Ok(store.id().name(&paired)?))?;
+        tick.paired.extend(filed.hosted);
+        let commit = filed.commit;
         for pair in paired {
             tick.row(ChangedRow {
                 table: pair.table,
@@ -698,6 +700,7 @@ impl PullLane {
         }
         tick.revisions(apply.flipped, crate::Retained::Flip);
         tick.named.extend(apply.filed);
+        tick.paired.extend(apply.paired);
         for row in apply.tailed.iter().flat_map(|commit| &commit.rows) {
             tick.row(ChangedRow {
                 table: row.table.clone(),

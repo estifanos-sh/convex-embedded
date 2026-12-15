@@ -2458,9 +2458,10 @@ impl Txn<'_> {
                 &dropped
             } else {
                 if held.is_some() {
-                    let (filed, commit) = self.id_name(&page.named)?;
-                    out.filed.extend(filed);
-                    out.tailed.extend(commit);
+                    let pairs = self.id_name(&page.named)?;
+                    out.filed.extend(pairs.filed);
+                    out.paired.extend(pairs.hosted);
+                    out.tailed.extend(pairs.commit);
                 }
                 &page.tail
             };

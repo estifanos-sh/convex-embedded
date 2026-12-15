@@ -209,6 +209,7 @@ impl Txn<'_> {
             tailed: Vec::new(),
             flipped: Vec::new(),
             filed: Vec::new(),
+            paired: Vec::new(),
         };
         self.fields_page_tails(&pull.tails, &mut written)?;
         Ok(written)

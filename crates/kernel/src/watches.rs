@@ -421,6 +421,9 @@ impl Watches {
             reads.unnamed.sort_unstable();
             reads.unnamed.dedup();
         }
+        reads.paired = entry.view.paired();
+        reads.paired.sort_unstable();
+        reads.paired.dedup();
         if !entry.view.ranging().is_empty() {
             reads.whole.extend_from_slice(entry.view.ranging());
             reads.whole.sort_unstable();
@@ -602,6 +605,7 @@ impl Watches {
         self.followed(tick, outbox);
         self.kept(tick, outbox, broken);
         self.named(&tick.named, outbox);
+        self.paired_in(tick, outbox);
         if self.watched.is_empty() {
             return;
         }
@@ -837,6 +841,37 @@ impl Watches {
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
         self.readers.reach(&fielded(self.behind.iter()), &mut hit);
         hit.contains(&watch)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    fn paired_in(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
+        let settled = tick.events.iter().flat_map(|event| match event {
+            TickEvent::Settlement(settlement) => settlement
+                .mapped
+                .iter()
+                .map(|(_, _, hosted)| hosted.as_str())
+                .collect(),
+            _ => Vec::new(),
+        });
+        self.paired(
+            tick.paired.iter().map(String::as_str).chain(settled),
+            outbox,
+        );
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    pub(crate) fn paired<'a>(
+        &mut self,
+        hosted: impl Iterator<Item = &'a str>,
+        outbox: &mut Outbox,
+    ) {
+        let mut hit: BTreeSet<Reader> = BTreeSet::new();
+        for id in hosted {
+            self.readers.paired(id, &mut hit);
+        }
+        if !hit.is_empty() {
+            self.owe(hit, outbox);
+        }
     }
 
     /// docs/spec/storage/ids.md, Unnamed

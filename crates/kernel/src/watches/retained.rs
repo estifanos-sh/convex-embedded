@@ -454,6 +454,8 @@ pub(super) struct Retained<'a> {
     locals: BTreeMap<(String, String), Option<Local>>,
     /// docs/spec/storage/ids.md, Unnamed
     pub(super) unnamed: Vec<Arc<str>>,
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    pub(super) paired: Vec<Arc<str>>,
     pub(super) copied: Copied,
 }
 
@@ -471,6 +473,7 @@ impl<'a> Retained<'a> {
             sent,
             locals: BTreeMap::new(),
             unnamed: Vec::new(),
+            paired: Vec::new(),
             copied: Copied::default(),
         }
     }
@@ -574,7 +577,7 @@ impl<'a> Retained<'a> {
         }
         let walks: Vec<&Walk> = returns.into_iter().collect();
         let mut pointer = String::new();
-        self.localize(&mut spliced, &entry.skeleton, (&walks, None), &mut pointer)?;
+        self.localize(&mut spliced, &entry.skeleton, &walks, &mut pointer)?;
         Ok(Some(spliced))
     }
 
@@ -623,36 +626,21 @@ impl<'a> Retained<'a> {
         &mut self,
         spliced: &mut Spliced<'_>,
         value: &Value,
-        (walks, name): (&[&Walk], Option<&str>),
+        walks: &[&Walk],
         pointer: &mut String,
     ) -> Result<(), StorageError> {
         if let Some(splice) = spliced.splices.get_mut(pointer.as_str()) {
             let (Splice::Value(value) | Splice::Merged(value)) = splice else {
                 return Ok(());
             };
-            for walk in walks {
-                walk.rewrite(value, &mut |tables, id| self.typed(tables, id))?;
-            }
-            self.localize_ids(value)?;
+            self.rebind(value, walks)?;
             if !matches!(splice, Splice::Merged(_)) {
                 return Ok(());
             }
         }
         match value {
             Value::String(id) => {
-                let mut bound: Option<String> = None;
-                for walk in walks.iter().filter(|walk| !walk.tables().is_empty()) {
-                    let at = bound.as_deref().unwrap_or(id);
-                    if let Some(next) = self.typed(walk.tables(), at)? {
-                        bound = Some(next);
-                    }
-                }
-                if (bound.is_none() || name == Some("_id"))
-                    && let Some(next) = self.bound(bound.as_deref().unwrap_or(id), None)?
-                {
-                    bound = Some(next);
-                }
-                if let Some(bound) = bound.filter(|bound| bound != id) {
+                if let Some(bound) = self.bind(walks, id)? {
                     spliced.bound.insert(pointer.clone(), bound);
                 }
             }
@@ -667,7 +655,7 @@ impl<'a> Retained<'a> {
                     }
                     let end = pointer.len();
                     indexed(pointer, at);
-                    self.localize(spliced, item, (&inner, None), pointer)?;
+                    self.localize(spliced, item, &inner, pointer)?;
                     pointer.truncate(end);
                 }
             }
@@ -679,13 +667,65 @@ impl<'a> Retained<'a> {
                     }
                     let end = pointer.len();
                     keyed(pointer, key);
-                    self.localize(spliced, field, (&inner, Some(key)), pointer)?;
+                    self.localize(spliced, field, &inner, pointer)?;
                     pointer.truncate(end);
                 }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    fn rebind(&mut self, value: &mut Value, walks: &[&Walk]) -> Result<(), StorageError> {
+        match value {
+            Value::String(id) => {
+                if let Some(bound) = self.bind(walks, id)? {
+                    *value = Value::String(bound);
+                }
+            }
+            Value::Array(items) => {
+                let mut inner = Vec::new();
+                for walk in walks {
+                    walk.inside(None, &mut inner);
+                }
+                for item in items {
+                    self.rebind(item, &inner)?;
+                }
+            }
+            Value::Object(fields) => {
+                for (key, field) in fields.iter_mut() {
+                    let mut inner = Vec::new();
+                    for walk in walks {
+                        walk.inside(Some(key), &mut inner);
+                    }
+                    self.rebind(field, &inner)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Localized
+    fn bind(&mut self, walks: &[&Walk], id: &str) -> Result<Option<String>, StorageError> {
+        let mut typed = walks
+            .iter()
+            .filter(|walk| !walk.tables().is_empty())
+            .peekable();
+        let bound = if typed.peek().is_none() {
+            self.bound(id, None)?
+        } else {
+            let mut bound: Option<String> = None;
+            for walk in typed {
+                let at = bound.as_deref().unwrap_or(id);
+                if let Some(next) = self.typed(walk.tables(), at)? {
+                    bound = Some(next);
+                }
+            }
+            bound
+        };
+        Ok(bound.filter(|bound| bound != id))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Localized
@@ -701,44 +741,22 @@ impl<'a> Retained<'a> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Localized
-    fn localize_ids(&mut self, value: &mut Value) -> Result<(), StorageError> {
-        match value {
-            Value::Array(items) => {
-                for item in items {
-                    self.localize_ids(item)?;
-                }
-            }
-            Value::Object(fields) => {
-                if let Some(Value::String(id)) = fields.get("_id")
-                    && let Some(bound) = self.bound(&id.clone(), None)?
-                {
-                    fields.insert("_id", Value::String(bound));
-                }
-                for (_, field) in fields.iter_mut() {
-                    self.localize_ids(field)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Localized
     fn bound(&mut self, id: &str, typed: Option<&str>) -> Result<Option<String>, StorageError> {
         let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
             return Ok(None);
         };
-        let table = match typed {
-            Some(table) => table.to_owned(),
-            None => match self.store.id().owner(row)? {
-                Some(table) => table,
-                None => return Ok(None),
-            },
+        let table = if let Some(table) = typed {
+            table.to_owned()
+        } else {
+            let Some(table) = self.store.id().owner(row)? else {
+                self.paired.push(Arc::from(id));
+                return Ok(None);
+            };
+            table
         };
         let Some(local) = self.local(&table, id)? else {
             if replicated(self.store, &table) {
-                // docs/spec/storage/ids.md, Unnamed
-                self.unnamed.push(Arc::from(id));
+                self.paired.push(Arc::from(id));
             }
             return Ok(None);
         };

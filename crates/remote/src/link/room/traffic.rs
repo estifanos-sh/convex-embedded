@@ -537,7 +537,8 @@ impl Draft<'_> {
             return Ok(Moved::default());
         }
         let (named, mut moved) = self.lend_in(event, |_, order| order.land(rows))?;
-        moved.rows.extend(named);
+        moved.rows.extend(named.rows);
+        moved.paired.extend(named.hosted);
         Ok(moved)
     }
 }

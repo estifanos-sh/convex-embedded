@@ -126,24 +126,28 @@ impl Facts<'_, '_> {
 
     /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed;
     /// docs/spec/storage/ids.md, First
-    pub(crate) fn paired(&self, pairs: &[crate::types::RemoteIdMap]) -> Vec<(String, String)> {
+    pub(crate) fn paired(&self, pairs: &[crate::types::RemoteIdMap]) -> crate::types::Paired {
         if pairs.is_empty() {
-            return Vec::new();
+            return crate::types::Paired::default();
         }
-        let Some((_, commit)) = self.held(self.txn.id_name(pairs)) else {
-            return Vec::new();
+        let Some(filed) = self.held(self.txn.id_name(pairs)) else {
+            return crate::types::Paired::default();
         };
         let mut rows: Vec<(String, String)> = pairs
             .iter()
             .map(|pair| (pair.table.clone(), pair.local_document_id.clone()))
             .collect();
         rows.extend(
-            commit
+            filed
+                .commit
                 .into_iter()
                 .flat_map(|commit| commit.rows)
                 .map(|row| (row.table, row.document_id)),
         );
-        rows
+        crate::types::Paired {
+            rows,
+            hosted: filed.hosted,
+        }
     }
 
     /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First

@@ -493,7 +493,7 @@ impl Draft<'_> {
             })
             .collect();
         let rows = order.filed(&maps);
-        self.renamed.extend(rows);
+        self.renamed.join(rows);
         order.facts.keep(&Keep {
             frames: vec![order.kept(
                 (author, turn),
@@ -658,7 +658,7 @@ impl Draft<'_> {
             Taken::Placed | Taken::Waits
         ) {
             let rows = order.sourced(&frame.header.reference());
-            self.renamed.extend(rows);
+            self.renamed.join(rows);
         }
     }
 }
