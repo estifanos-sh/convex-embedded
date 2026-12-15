@@ -34,7 +34,17 @@ export type Entry =
 
 export type View = { readonly row: Row; readonly rich: Rich; readonly epoch: number };
 
-export type Drag = { id: BlockId; moved: boolean; after: BlockId | null | undefined };
+/**
+ * A block's handle: let go, held and not yet moved, moved with no gap under it, or moved over the
+ * gap after `after` (the top of the body when null), where a drop puts the block.
+ */
+export type Drag =
+  | { readonly kind: "none" }
+  | { readonly kind: "held"; readonly id: BlockId }
+  | { readonly kind: "moved"; readonly id: BlockId }
+  | { readonly kind: "over"; readonly id: BlockId; readonly after: BlockId | null };
+
+const loose: Drag = { kind: "none" };
 
 /** The span of `from` that `to` replaces, and what replaces it. */
 function splice(from: string, to: string): { start: number; end: number; inserted: string } {
@@ -285,7 +295,7 @@ export class Body extends Editor<Block> {
   readonly list = new Signal<readonly Entry[]>([]);
   readonly focused = new Signal<BlockId | null>(null);
   readonly range = new Signal<string | null>(null);
-  readonly drag = new Signal<Drag | null>(null);
+  readonly drag = new Signal<Drag>(loose);
   readonly viewing = new Signal<{ uri: string; aspect: number } | null>(null);
   readonly lead: Lead;
   readonly previews = new Map<string, string>();
@@ -514,12 +524,12 @@ export class Body extends Editor<Block> {
   }
 
   lift(id: BlockId): void {
-    this.drag.write({ id, moved: false, after: undefined });
+    this.drag.write({ kind: "held", id });
   }
 
   over(dy: number): void {
     const drag = this.drag.get();
-    if (drag === null) return;
+    if (drag.kind === "none") return;
     const entries = this.list.get();
     const from = this.#index.get(drag.id);
     if (from === undefined) return;
@@ -552,13 +562,22 @@ export class Body extends Editor<Block> {
         after = above;
       }
     }
-    if (after !== drag.after || !drag.moved) this.drag.write({ ...drag, moved: true, after });
+    const { id } = drag;
+    if (after === undefined) {
+      if (drag.kind !== "moved") this.drag.write({ kind: "moved", id });
+    } else if (drag.kind !== "over" || drag.after !== after)
+      this.drag.write({ kind: "over", id, after });
+  }
+
+  /** Lets go of the handle without moving its block. */
+  release(): void {
+    this.drag.write(loose);
   }
 
   drop(): void {
     const drag = this.drag.get();
-    this.drag.write(null);
-    if (drag === null || !drag.moved || drag.after === undefined || drag.after === drag.id) return;
+    this.drag.write(loose);
+    if (drag.kind !== "over" || drag.after === drag.id) return;
     const rest = this.entries.get().filter((entry) => !this.within(drag.id, entry.id));
     const gap = drag.after === null ? 0 : rest.findIndex((entry) => entry.id === drag.after) + 1;
     if (gap >= 0) this.moveTo(drag.id, gap);

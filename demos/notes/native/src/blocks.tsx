@@ -192,10 +192,14 @@ const Handle = memo(function Handle({ body, id }: { body: Body; id: BlockId }) {
     },
     [body],
   );
-  const shown = useSyncExternalStore(
-    subscribe,
-    () => body.focused.get() === id || body.selected.get().has(id) || body.drag.get()?.id === id,
-  );
+  const shown = useSyncExternalStore(subscribe, () => {
+    const drag = body.drag.get();
+    return (
+      body.focused.get() === id ||
+      body.selected.get().has(id) ||
+      (drag.kind !== "none" && drag.id === id)
+    );
+  });
   const start = useRef<number | null>(null);
   const grant = useCallback(
     (event: GestureResponderEvent) => {
@@ -208,21 +212,21 @@ const Handle = memo(function Handle({ body, id }: { body: Body; id: BlockId }) {
     (event: GestureResponderEvent) => {
       if (start.current === null) return;
       const dy = event.nativeEvent.pageY - start.current;
-      const drag = body.drag.get();
-      if (drag?.moved !== true && Math.abs(dy) < 6) return;
-      if (drag?.moved !== true) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      const still = body.drag.get().kind === "held";
+      if (still && Math.abs(dy) < 6) return;
+      if (still) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       body.over(dy);
     },
     [body],
   );
   const release = useCallback(() => {
     start.current = null;
-    const moved = body.drag.get()?.moved === true;
-    if (moved) {
+    const { kind } = body.drag.get();
+    if (kind === "moved" || kind === "over") {
       body.drop();
       return;
     }
-    body.drag.write(null);
+    body.release();
     Keyboard.dismiss();
     if (ios) void Haptics.selectionAsync();
     body.flip(id);
@@ -249,9 +253,10 @@ const Handle = memo(function Handle({ body, id }: { body: Body; id: BlockId }) {
   );
 });
 
-function dragOf(drag: Drag | null, id: BlockId, first: boolean): string {
-  if (drag === null || !drag.moved) return "";
+function dragOf(drag: Drag, id: BlockId, first: boolean): string {
+  if (drag.kind === "none" || drag.kind === "held") return "";
   if (drag.id === id) return "lifted";
+  if (drag.kind !== "over") return "";
   if (drag.after === id) return "below";
   if (drag.after === null && first) return "above";
   return "";
@@ -1130,7 +1135,7 @@ export const BlockList = memo(function BlockList({
     const phase = body.phase.get();
     return phase.kind === "shown" && phase.whole;
   });
-  const held = useSyncExternalStore(body.drag.subscribe, () => body.drag.get() !== null);
+  const held = useSyncExternalStore(body.drag.subscribe, () => body.drag.get().kind !== "none");
   const list = useRef<FlatList<Entry>>(null);
   useEffect(() => {
     body.reveal = (key) => {
