@@ -97,6 +97,12 @@ class Workspace(
 ) {
     val client = services.client
 
+    /**
+     * Held for the workspace's life, as the web, React Native and terminal apps hold it: it puts the
+     * caller's `people` row on the device, so every handler naming the caller (`caller()`) runs
+     * here, online and offline (docs/spec/sync/pages.yaml, Unreturned).
+     */
+    val me = client.live<Person?>(scope, "people:me")
     val spaces = client.live<List<SpaceEntry>>(scope, "spaces:list")
     val pins = client.pages<PageRow>(scope, "local/pins:pinned", numItems = 64.0) { it.id.raw }
     val recent = client.pages<Visit>(scope, "local/recent:list", numItems = 8.0) { it.page.id.raw }
@@ -418,6 +424,7 @@ class Workspace(
         services.nfcRequest.value = null
         for (page in opened.value.values) page.close()
         opened.value = emptyMap()
+        me.close()
         spaces.close()
         pins.close()
         recent.close()

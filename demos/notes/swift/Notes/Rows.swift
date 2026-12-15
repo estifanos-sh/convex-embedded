@@ -147,6 +147,12 @@ struct NameRow: Decodable, Equatable {
   var shown: String { name.or(lockedText) }
 }
 
+/// The caller's `people` row as `people:me` answers it; null until the deployment names them.
+struct Person: Decodable, Equatable {
+  let user: String
+  let name: String
+}
+
 /// One of the caller's spaces as `spaces:list` answers it.
 struct SpaceEntry: Decodable, Equatable, Identifiable {
   let member: MemberRow

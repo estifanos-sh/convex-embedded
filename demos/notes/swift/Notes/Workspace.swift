@@ -42,6 +42,10 @@ final class Workspace {
   let user: String
   let name: String
   let client: ConvexClient
+  /// Held for the workspace's life, as the web, React Native and terminal apps hold it: it puts the
+  /// caller's `people` row on the device, so every handler naming the caller (`caller()`) runs here,
+  /// online and offline (docs/spec/sync/pages.yaml, Unreturned).
+  let me: Live<Person?>
   let spaces: Live<[SpaceEntry]>
   let pins: Pages<PageRow>
   let recent: Pages<Visit>
@@ -67,6 +71,7 @@ final class Workspace {
     self.user = user
     self.name = name
     client = app.client
+    me = Live(client, "people:me")
     spaces = Live(client, "spaces:list")
     pins = Pages(client, "local/pins:pinned", numItems: 64)
     recent = Pages(client, "local/recent:list", numItems: 8)
@@ -286,6 +291,7 @@ final class Workspace {
 
   func close() async {
     for watch in watches { watch.cancel() }
+    me.close()
     spaces.close()
     pins.close()
     recent.close()

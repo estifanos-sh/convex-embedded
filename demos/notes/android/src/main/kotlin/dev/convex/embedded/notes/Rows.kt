@@ -94,6 +94,10 @@ enum class LockKind {
     Unlocked,
 }
 
+/** The caller's `people` row as `people:me` answers it; null until the deployment names them. */
+@Serializable
+data class Person(val user: UserId, val name: String)
+
 @Serializable
 data class MemberRow(
     @SerialName("_id") val id: MemberId,
