@@ -180,6 +180,8 @@ pub(crate) struct Sealer {
     /// docs/spec/sync/peers.yaml, Checked
     merged: BTreeMap<String, BTreeSet<String>>,
     readers: BTreeMap<String, Readers>,
+    /// docs/spec/sync/peers.yaml, Scope
+    audiences: BTreeMap<String, binding::AudienceDef>,
     /// docs/spec/fields/sealed.yaml, Audience
     keyed_tables: BTreeMap<String, (String, Value)>,
     /// docs/spec/sync/sealer.yaml, Walked
@@ -360,6 +362,7 @@ impl Sealer {
         let mut fields: BTreeMap<String, Vec<Field>> = BTreeMap::new();
         let mut readers = BTreeMap::new();
         let mut keyed_tables = BTreeMap::new();
+        let mut audiences = BTreeMap::new();
         let mut sealers = BTreeSet::new();
         let mut merged: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for table in schema.map_or(&[][..], |schema| schema.tables.as_slice()) {
@@ -393,6 +396,9 @@ impl Sealer {
                     validator: Validator::compile(&json, &[]),
                     file,
                 });
+            }
+            if let Some(audience) = &table.audience {
+                audiences.insert(table.name.clone(), audience.clone());
             }
             if let Some(keyed) = &table.keyed {
                 keyed_tables.insert(
@@ -428,6 +434,7 @@ impl Sealer {
             fields,
             merged,
             readers,
+            audiences,
             keyed_tables,
             named,
             sealers,
@@ -503,10 +510,9 @@ impl Sealer {
             .values()
             .map(|readers| readers.table.as_str())
             .chain(
-                self.fields
+                self.audiences
                     .values()
-                    .flatten()
-                    .map(|field| field.table.as_str()),
+                    .map(|audience| audience.table.as_str()),
             )
             .collect();
         let mut met = Vec::new();
@@ -1870,10 +1876,9 @@ impl Sealer {
     pub(crate) fn audience(&self, table: &str) -> bool {
         self.readers.values().any(|readers| readers.table == table)
             || self
-                .fields
+                .audiences
                 .values()
-                .flatten()
-                .any(|field| field.table == table)
+                .any(|audience| audience.table == table)
     }
 
     /// docs/spec/sync/sealer.yaml, Declared
@@ -1889,10 +1894,10 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Declared
-    pub(crate) fn audienced(&self, table: &str) -> Vec<&str> {
-        self.fields.get(table).map_or_else(Vec::new, |fields| {
-            fields.iter().map(|field| field.audience.as_str()).collect()
-        })
+    pub(crate) fn audienced(&self, table: &str) -> Option<&str> {
+        self.audiences
+            .get(table)
+            .map(|audience| audience.field.as_str())
     }
 
     /// docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/peers.yaml, Departed
@@ -2490,10 +2495,9 @@ impl Sealer {
     /// docs/spec/sync/peers.yaml, Scope, Checked, Projected
     pub(crate) fn own(&self) -> (remote::link::room::Tables, remote::link::room::Rule) {
         let audiences: BTreeSet<&str> = self
-            .fields
+            .audiences
             .values()
-            .flatten()
-            .map(|field| field.table.as_str())
+            .map(|audience| audience.table.as_str())
             .chain(self.readers.values().map(|readers| readers.table.as_str()))
             .collect();
         let tables: remote::link::room::Tables = self
@@ -2501,7 +2505,7 @@ impl Sealer {
             .iter()
             .filter(|(table, _)| {
                 !audiences.contains(table.as_str())
-                    && !self.fields.contains_key(*table)
+                    && !self.audiences.contains_key(*table)
                     && !self.readers.contains_key(*table)
             })
             .map(|(table, merged)| (table.clone(), merged.clone()))
@@ -2525,11 +2529,9 @@ impl Sealer {
             .filter(|(table, _)| {
                 *table == audience
                     || self
-                        .fields
+                        .audiences
                         .get(*table)
-                        .into_iter()
-                        .flatten()
-                        .any(|field| field.table == audience)
+                        .is_some_and(|named| named.table == audience)
             })
             .map(|(table, merged)| (table.clone(), merged.clone()))
             .collect()
@@ -2541,18 +2543,11 @@ impl Sealer {
         audience: &(String, String),
         hosted: Hosted,
     ) -> remote::link::room::Rule {
-        let named: BTreeMap<String, Vec<String>> = self
-            .fields
+        let named: BTreeMap<String, String> = self
+            .audiences
             .iter()
-            .map(|(table, fields)| {
-                let named = fields
-                    .iter()
-                    .filter(|field| field.table == audience.0)
-                    .map(|field| field.audience.clone())
-                    .collect::<Vec<_>>();
-                (table.clone(), named)
-            })
-            .filter(|(_, named)| !named.is_empty())
+            .filter(|(_, named)| named.table == audience.0)
+            .map(|(table, named)| (table.clone(), named.field.clone()))
             .collect();
         let audience = audience.clone();
         std::rc::Rc::new(
@@ -2565,14 +2560,11 @@ impl Sealer {
                 let Some(Value::Object(object)) = value else {
                     return Ok(false);
                 };
-                for field in named.get(table).into_iter().flatten() {
-                    if let Some(Value::String(id)) = object.get(field)
-                        && hosted(resolve, &audience.0, id)?.as_deref() == Some(audience.1.as_str())
-                    {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
+                let Some(Value::String(id)) = named.get(table).and_then(|field| object.get(field))
+                else {
+                    return Ok(false);
+                };
+                Ok(hosted(resolve, &audience.0, id)?.as_deref() == Some(audience.1.as_str()))
             },
         )
     }

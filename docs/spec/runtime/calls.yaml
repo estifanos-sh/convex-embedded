@@ -64,8 +64,10 @@ Audiences:
     `SealedFieldDef`: A sealed field: the field naming its audience row, that row's table, and its
     plaintext's validator as `ValidatorJSON` text (fields/sealed.yaml, Delivered). `ReadersDef`: A
     membership table's `e.readers` field: the field naming its audience row and that row's table
-    (sync/keys.yaml, Added).
-  from: [fields/sealed.Delivered, sync/keys.Added]
+    (sync/keys.yaml, Added). `AudienceDef`: A table's audience: the field naming its row's audience
+    row, its `e.audience` field or else the one its sealed fields name, and that row's table, which
+    alone decides the room a row is written in (sync/peers.yaml, Scope).
+  from: [fields/sealed.Delivered, sync/keys.Added, sync/peers.Scope]
 
 Transfer:
   rule: >-

@@ -143,6 +143,8 @@ export const BINDING_DECLARATION = {
     ReadersDef: {
       fields: { field: "str", audience: "str", table: "str", verified: "flag", sealer: "flag" },
     },
+    // docs/spec/runtime/calls.yaml, Audiences
+    AudienceDef: { fields: { field: "str", table: "str" } },
     // docs/spec/fields/sealed.yaml, Audience
     KeyedDef: { fields: { field: "str", keyed: "value" } },
     TableDef: {
@@ -154,6 +156,7 @@ export const BINDING_DECLARATION = {
         sealedFields: "SealedFieldDef[]?",
         readers: "ReadersDef?",
         keyed: "KeyedDef?",
+        audience: "AudienceDef?",
         document: "str?",
         indexes: "IndexDef[]",
         searchIndexes: "str[]?",

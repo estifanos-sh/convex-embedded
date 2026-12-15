@@ -163,6 +163,10 @@ fn schema() -> binding::Schema {
         placement: binding::Placement::Replicated,
         columns: Vec::new(),
         merge_fields: None,
+        audience: sealed.as_ref().map(|_| binding::AudienceDef {
+            field: "vault".to_owned(),
+            table: TABLE.to_owned(),
+        }),
         sealed_fields: sealed,
         readers: None,
         keyed: None,

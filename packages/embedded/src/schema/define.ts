@@ -331,6 +331,11 @@ function place(
         ([, validator]) => audienceMeta.decode(validator) !== undefined,
       )?.[0] ?? sealedFields[0]?.audience;
     if (audienced !== undefined) placements.audiences[name] = audienced;
+    const named = fields[audienced ?? ""];
+    const audience =
+      audienced === undefined || named?.kind !== "id"
+        ? undefined
+        : { field: audienced, table: named.tableName };
     let keyedDef: { field: string; keyed: string | number | boolean } | undefined;
     for (const [field, validator] of Object.entries(fields)) {
       const keyed = keyedMeta.decode(validator);
@@ -361,6 +366,7 @@ function place(
       ...(sealedFields.length === 0 ? {} : { sealedFields }),
       ...(readers[0] === undefined ? {} : { readers: readers[0] }),
       ...(keyedDef === undefined ? {} : { keyed: keyedDef }),
+      ...(audience === undefined ? {} : { audience }),
     });
   }
   for (const list of [

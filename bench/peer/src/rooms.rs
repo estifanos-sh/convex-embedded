@@ -294,7 +294,7 @@ fn memory() -> Arc<EmbeddedStore> {
         .migration()
         .prepare(&storage::StoreSchema {
             hash: "0".repeat(64),
-            tables: ["teams", "notes", "logs"]
+            tables: ["teams", "notes", "marks", "logs"]
                 .map(|name| {
                     Arc::new(storage::TableDef {
                         name: name.to_owned(),
@@ -334,23 +334,28 @@ fn end_on(store: Arc<EmbeddedStore>, account: u8, accounts: u8) -> Stream {
     )
 }
 
-/// What the harness's schema lets the room's frames write: its audience table `teams` and
-/// `notes`, a sealed field of which names it, neither with a collaborative field.
+/// What the harness's schema lets the room's frames write: its audience table `teams`, `notes`,
+/// a sealed field of which names it, and `marks`, whose `team` names it, none with a
+/// collaborative field.
 fn tables() -> Tables {
-    ["teams", "notes"]
+    ["teams", "notes", "marks"]
         .into_iter()
         .map(|table| (table.to_owned(), std::collections::BTreeSet::new()))
         .collect()
 }
 
 /// The harness's schema as the device's core reads it: `notes`, whose sealed `secret` names its
-/// audience row of `teams` by `team`.
+/// audience row of `teams` by `team`, and `marks`, whose `team` names it with no sealed field.
 fn schema() -> binding::Schema {
     let table = |name: &str, sealed: Option<Vec<binding::SealedFieldDef>>| binding::TableDef {
         name: name.to_owned(),
         placement: binding::Placement::Replicated,
         columns: Vec::new(),
         merge_fields: None,
+        audience: (name != "teams" && name != "logs").then(|| binding::AudienceDef {
+            field: "team".to_owned(),
+            table: "teams".to_owned(),
+        }),
         sealed_fields: sealed,
         readers: None,
         keyed: None,
@@ -372,6 +377,7 @@ fn schema() -> binding::Schema {
                     validator: "{\"type\":\"string\"}".to_owned(),
                 }]),
             ),
+            table("marks", None),
         ],
     }
 }
@@ -4073,7 +4079,12 @@ fn tabled(dir: &Path) -> Result<Arc<EmbeddedStore>, String> {
         .migration()
         .prepare(&storage::StoreSchema {
             hash: "0".repeat(64),
-            tables: vec![table("teams"), table("notes"), table("logs")],
+            tables: vec![
+                table("teams"),
+                table("notes"),
+                table("marks"),
+                table("logs"),
+            ],
         })
         .map_err(|error| error.to_string())?;
     Ok(Arc::new(store))
@@ -4083,6 +4094,17 @@ fn tabled(dir: &Path) -> Result<Arc<EmbeddedStore>, String> {
 /// to show its room's frames, as a device offline since renders it.
 fn paged(
     store: &EmbeddedStore,
+    id: &str,
+    fields: value::Object,
+    landed: storage::room::LandedUnits,
+) -> Result<(), String> {
+    paged_in(store, "notes", id, fields, landed)
+}
+
+/// `paged`, row `id` of `table`.
+fn paged_in(
+    store: &EmbeddedStore,
+    table: &str,
     id: &str,
     fields: value::Object,
     landed: storage::room::LandedUnits,
@@ -4097,11 +4119,11 @@ fn paged(
             withheld: Vec::new(),
             subscription: "s1".to_owned(),
             members: storage::Membership::Whole(vec![storage::RemoteMember {
-                table: "notes".to_owned(),
+                table: table.to_owned(),
                 server_document_id: id.to_owned(),
             }]),
             projections: vec![storage::AuthoritativeRow {
-                table: "notes".to_owned(),
+                table: table.to_owned(),
                 local_document_id: None,
                 server_document_id: id.to_owned(),
                 plain_hash: format!("{:064x}", 1),
@@ -4126,7 +4148,12 @@ fn paged(
 
 /// Row `id`'s `field` of `notes` as a query reads it.
 fn field(store: &EmbeddedStore, id: &str, field: &str) -> String {
-    match store.doc().image("notes", id) {
+    field_in(store, "notes", id, field)
+}
+
+/// Row `id`'s `field` of `table` as a query reads it.
+fn field_in(store: &EmbeddedStore, table: &str, id: &str, field: &str) -> String {
+    match store.doc().image(table, id) {
         Ok(Some(value::Value::Object(fields))) => format!("{:?}", fields.get(field)),
         Ok(_) => "no row".to_owned(),
         Err(error) => format!("error {error}"),
@@ -4690,10 +4717,19 @@ fn owned(owner: &str) -> value::Object {
 /// The page's unit landing of row `h` naming `source` as its `title` cell's source: as the page
 /// write holds it, and as the wire lands it on the device.
 fn sourced(h: &str, source: sequence::room::Reference) -> (storage::room::LandedUnits, Vec<u8>) {
+    sourced_in("notes", h, source)
+}
+
+/// `sourced`, row `h` of `table`.
+fn sourced_in(
+    table: &str,
+    h: &str,
+    source: sequence::room::Reference,
+) -> (storage::room::LandedUnits, Vec<u8>) {
     let mut marks = sequence::room::Marks::default();
     marks.take(&scope(), source.author, source.turn);
     let landed = vec![(
-        "notes".to_owned(),
+        table.to_owned(),
         h.to_owned(),
         vec![(
             String::new(),
@@ -4713,7 +4749,7 @@ fn sourced(h: &str, source: sequence::room::Reference) -> (storage::room::Landed
     source.encode(&mut sources);
     let mut units = value::Writer::new();
     units.count(1);
-    units.str("notes");
+    units.str(table);
     units.str(h);
     units.count(1);
     units.str("");
@@ -5012,6 +5048,76 @@ fn paired_late(dir: &Path) -> Result<String, String> {
     let (released, unlanded) = paired_released(dir)?;
     let said = format!("{said}; {released}");
     if said == format!("{expected}; {unlanded}") {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/pages.yaml, Echo: `paired_late` for a row of
+/// `marks`, whose `team` names the room's audience and which holds no sealed field: a page lands
+/// `h` naming account 2's frame inserting the row under the id `m` its author minted, before the
+/// frame reaches the device; the frame then arrives. The room is the row's scope, so the device
+/// holds the row once, under `h`, the frame's `title` over its base, and `m` reaches `h`.
+fn paired_audienced(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-paired-audienced");
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let m = bench_trace::fixture::minted("marks", 0);
+    let h = bench_trace::fixture::numbered_id(10_003, 0);
+    let mut pairing = Pair::open(&store)?;
+    let marked = |field: &str, value: value::Value| {
+        let mut write = named(&m, field);
+        "marks".clone_into(&mut write.table);
+        write.value = Some(value);
+        write
+    };
+    let writes = [
+        marked(
+            "",
+            value::Value::Object(value::Object::from([
+                ("_creationTime".to_owned(), value::Value::Float64(7.0)),
+                ("team".to_owned(), value::Value::String(NAME.to_owned())),
+                ("title".to_owned(), value::Value::String("p".to_owned())),
+            ])),
+        ),
+        marked("title", value::Value::String("p".to_owned())),
+    ];
+    let source = pairing
+        .peer
+        .frame(
+            &writes,
+            Principal {
+                writer: [0xcd; 17],
+                counter: 1,
+            },
+            &mut sign(2),
+        )
+        .map_err(|error| error.to_string())?
+        .ok_or("the peer framed nothing")?
+        .header
+        .reference();
+    let (landed, units) = sourced_in("marks", &h, source);
+    let base = value::Object::from([
+        ("team".to_owned(), value::Value::String(NAME.to_owned())),
+        ("title".to_owned(), value::Value::String("orig".to_owned())),
+    ]);
+    paged_in(&store, "marks", &h, base, landed)?;
+    pairing
+        .device
+        .land(&store, &units)
+        .map_err(|error| error.to_string())?;
+    pairing.show(&store, false)?;
+    pairing.carry(&store)?;
+    pairing.show(&store, false)?;
+    let said = format!(
+        "h title {}; m title {}; m resolves {}",
+        field_in(&store, "marks", &h, "title"),
+        field_in(&store, "marks", &m, "title"),
+        resolved_in(&store, "marks", &m),
+    );
+    let expected = format!("h title Some(String(\"p\")); m title no row; m resolves hosted {h}");
+    if said == expected {
         Ok(said)
     } else {
         Err(said)
@@ -6291,6 +6397,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
             ("paired", paired(dir)),
             ("paired_first", paired_first(dir)),
             ("paired_late", paired_late(dir)),
+            ("paired_audienced", paired_audienced(dir)),
             ("paired_restarted", paired_restarted(dir)),
             ("paired_again", paired_again(dir)),
             ("paired_carried", paired_carried(dir)),

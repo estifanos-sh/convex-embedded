@@ -1081,6 +1081,21 @@ impl ReadersDef {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct AudienceDef {
+    pub field: String,
+    pub table: String,
+}
+
+impl AudienceDef {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            field: input.str()?,
+            table: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct KeyedDef {
     pub field: String,
     pub keyed: Value,
@@ -1104,6 +1119,7 @@ pub struct TableDef {
     pub sealed_fields: Option<Vec<SealedFieldDef>>,
     pub readers: Option<ReadersDef>,
     pub keyed: Option<KeyedDef>,
+    pub audience: Option<AudienceDef>,
     pub document: Option<String>,
     pub indexes: Vec<IndexDef>,
     pub search_indexes: Option<Vec<String>>,
@@ -1121,6 +1137,7 @@ impl TableDef {
                 .option(&mut |input| input.list(&mut |input| SealedFieldDef::decode(input)))?,
             readers: input.option(&mut |input| ReadersDef::decode(input))?,
             keyed: input.option(&mut |input| KeyedDef::decode(input))?,
+            audience: input.option(&mut |input| AudienceDef::decode(input))?,
             document: input.option(&mut |input| input.str())?,
             indexes: input.list(&mut |input| IndexDef::decode(input))?,
             search_indexes: input.option(&mut |input| input.list(&mut |input| input.str()))?,

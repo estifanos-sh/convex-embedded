@@ -114,6 +114,8 @@ export interface TableDef {
   readers?: ReadersDef;
   /** {@link Audience} */
   keyed?: { field: string; keyed: string | number | boolean };
+  /** {@link Audiences} */
+  audience?: { field: string; table: string };
   document?: ValidatorJSON;
   indexes: IndexDef[];
   /** {@link Crossed} */

@@ -869,13 +869,15 @@ impl<'a, 'e> Session<'a, 'e> {
         {
             return Ok(());
         }
-        let audiences = self.env.sealer.audienced(&def.name);
+        let Some(audience) = self.env.sealer.audienced(&def.name) else {
+            return Ok(());
+        };
         let writes = match patched {
-            None => !audiences.is_empty(),
-            Some((fields, unset)) => audiences.iter().any(|audience| {
-                fields.fields.iter().any(|(field, _)| field == audience)
+            None => true,
+            Some((fields, unset)) => {
+                fields.fields.iter().any(|(field, _)| *field == audience)
                     || unset.iter().any(|field| field == audience)
-            }),
+            }
         };
         if !writes {
             return Ok(());

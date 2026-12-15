@@ -137,6 +137,10 @@ export interface ReadersDef {
   verified?: boolean;
   sealer?: boolean;
 }
+export interface AudienceDef {
+  field: string;
+  table: string;
+}
 export interface KeyedDef {
   field: string;
   keyed: ConvexValue;
@@ -149,6 +153,7 @@ export interface TableDef {
   sealedFields?: SealedFieldDef[];
   readers?: ReadersDef;
   keyed?: KeyedDef;
+  audience?: AudienceDef;
   document?: string;
   indexes: IndexDef[];
   searchIndexes?: string[];
@@ -1079,6 +1084,10 @@ function writeReadersDef(out: Writer, value: ReadersDef): void {
   out.bool(value.verified === true);
   out.bool(value.sealer === true);
 }
+function writeAudienceDef(out: Writer, value: AudienceDef): void {
+  out.str(value.field);
+  out.str(value.table);
+}
 function writeKeyedDef(out: Writer, value: KeyedDef): void {
   out.str(value.field);
   out.value(value.keyed);
@@ -1115,6 +1124,11 @@ function writeTableDef(out: Writer, value: TableDef): void {
   else {
     out.byte(1);
     writeKeyedDef(out, value.keyed);
+  }
+  if (value.audience === undefined || value.audience === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeAudienceDef(out, value.audience);
   }
   if (value.document === undefined || value.document === null) out.byte(0);
   else {

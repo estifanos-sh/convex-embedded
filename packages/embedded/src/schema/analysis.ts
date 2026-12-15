@@ -183,6 +183,13 @@ export function decodeTable(value: unknown): TableDef | undefined {
       return undefined;
     decoded.keyed = { field, keyed: value };
   }
+  if (table.audience !== undefined) {
+    const audience = record(table.audience);
+    const field = text(audience?.field);
+    const named = text(audience?.table);
+    if (field === undefined || named === undefined) return undefined;
+    decoded.audience = { field, table: named };
+  }
   if (table.document !== undefined) {
     const document = decodeValidator(table.document);
     if (document === undefined) return undefined;
