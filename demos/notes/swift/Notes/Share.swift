@@ -42,6 +42,10 @@ struct ShareSheet: View {
       List {
         Section {
           rows
+          // Whoever has not verified this account needs its code, however this device reads theirs.
+          if space.kind == .private {
+            Button("Check codes in person") { shown = .verify }
+          }
         } header: {
           Header("Members")
         } footer: {
