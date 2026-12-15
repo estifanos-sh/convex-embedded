@@ -57,7 +57,7 @@ impl Unlogged {
                     for commit in &committed {
                         tick.committed(commit);
                     }
-                    tick.revisions(kept);
+                    tick.revisions(kept, crate::Retained::Flip);
                 }
             }
         }

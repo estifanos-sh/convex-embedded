@@ -152,11 +152,13 @@ Emitted:
     reading of the core call it happened in, its attributes, its events, and its failure. It
     produces `client.query`, `client.mutation` and `client.action` from a call's taking to its
     answer, a replicated mutation's held open from its local commit (event `applied`) to the
-    deployment's settlement, and one the deployment decides (mutations/online.yaml, Deployment)
+    deployment's settlement, which closes it with its outcome and the revisions it kept
+    (mutations/revisions.yaml, Archive), and one the deployment decides (mutations/online.yaml, Deployment)
     carrying event `forwarded` with its device run's refusal code; `query.load` from a watch's
     subscription to its first answer;
     `store.commit` per commit, with its source, rows and tables; `remote.tick` per replication
-    turn, with the counts the turn holds; `remote.push` from a push sent to its last answer;
+    turn, with the counts the turn holds and event `retained` per revision it kept, with its cause:
+    `archive` (mutations/revisions.yaml, Archive) or `flip` (fields/log.yaml, Flipped); `remote.push` from a push sent to its last answer;
     `remote.connect` while replication is not online; `remote.drain` from a reconnect that finds
     writes queued (`queued`) to the queue's emptying, with the pushes it sent; and `peer.link` per
     peer link, with the bytes and frames it carried. A host builds no span of what the core does.

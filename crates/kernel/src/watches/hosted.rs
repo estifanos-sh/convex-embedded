@@ -492,7 +492,7 @@ impl Watches {
                         self.moves(&row.table, Some(&row.id));
                     }
                 }
-                TickEvent::Revision(revision) => {
+                TickEvent::Revision(revision, _) => {
                     self.moves(&revision.table, Some(&revision.local_document_id));
                 }
                 TickEvent::Settlement(settlement) => {

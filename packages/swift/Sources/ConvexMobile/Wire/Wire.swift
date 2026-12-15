@@ -573,7 +573,7 @@ extension Wire {
   enum TickEvent {
     case result(key: String)
     case refusal(refusal: QueryRefusal)
-    case revision(reroot: Reroot)
+    case revision(reroot: Reroot, cause: String)
     case settlement(settlement: Settlement)
     case diagnostic(cause: Cause)
     case pushError(cause: String)
@@ -2175,9 +2175,10 @@ extension Wire {
       case .refusal(let f_refusal):
       out.u32(1)
       try Wire.writeQueryRefusal(out, f_refusal)
-      case .revision(let f_reroot):
+      case .revision(let f_reroot, let f_cause):
       out.u32(2)
       try Wire.writeReroot(out, f_reroot)
+      out.str(f_cause)
       case .settlement(let f_settlement):
       out.u32(3)
       try Wire.writeSettlement(out, f_settlement)
@@ -2200,7 +2201,8 @@ extension Wire {
       return .refusal(refusal: f_refusal)
       case 2:
       let f_reroot = try Wire.readReroot(input)
-      return .revision(reroot: f_reroot)
+      let f_cause = try input.str()
+      return .revision(reroot: f_reroot, cause: f_cause)
       case 3:
       let f_settlement = try Wire.readSettlement(input)
       return .settlement(settlement: f_settlement)

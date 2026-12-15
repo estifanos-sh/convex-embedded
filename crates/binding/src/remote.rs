@@ -124,8 +124,9 @@ impl TickEvent {
                     data: refusal.data,
                 },
             },
-            remote::TickEvent::Revision(revision) => Self::Revision {
+            remote::TickEvent::Revision(revision, cause) => Self::Revision {
                 reroot: revision.into(),
+                cause: cause.as_str().to_owned(),
             },
             remote::TickEvent::Settlement(settlement) => Self::Settlement {
                 settlement: settlement.into(),
@@ -151,7 +152,7 @@ impl From<RemoteTick> for Tick {
                     rows += 1;
                     tables.insert(row.table.as_str());
                 }
-                remote::TickEvent::Revision(revision) => {
+                remote::TickEvent::Revision(revision, _) => {
                     tables.insert(revision.table.as_str());
                 }
                 _ => {}

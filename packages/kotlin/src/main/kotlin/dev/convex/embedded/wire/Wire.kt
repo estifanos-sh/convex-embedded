@@ -222,7 +222,7 @@ data class Logged(val function: dev.convex.embedded.wire.LogFunction, val path: 
 sealed interface TickEvent {
   data class Result(val key: String) : TickEvent
   data class Refusal(val refusal: dev.convex.embedded.wire.QueryRefusal) : TickEvent
-  data class Revision(val reroot: dev.convex.embedded.wire.Reroot) : TickEvent
+  data class Revision(val reroot: dev.convex.embedded.wire.Reroot, val cause: String) : TickEvent
   data class Settlement(val settlement: dev.convex.embedded.wire.Settlement) : TickEvent
   data class Diagnostic(val cause: dev.convex.embedded.wire.Cause) : TickEvent
   data class PushError(val cause: String) : TickEvent
@@ -1508,6 +1508,7 @@ internal fun writeTickEvent(out: Writer, value: TickEvent) {
     is TickEvent.Revision -> {
       out.u32(2L)
       writeReroot(out, value.reroot)
+      out.str(value.cause)
     }
     is TickEvent.Settlement -> {
       out.u32(3L)
@@ -1536,7 +1537,8 @@ internal fun readTickEvent(input: Reader): TickEvent {
     }
     2 -> {
       val f_reroot = readReroot(input)
-      TickEvent.Revision(reroot = f_reroot)
+      val f_cause = input.str()
+      TickEvent.Revision(reroot = f_reroot, cause = f_cause)
     }
     3 -> {
       val f_settlement = readSettlement(input)

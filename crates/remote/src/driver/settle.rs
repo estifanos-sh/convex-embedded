@@ -118,8 +118,9 @@ impl Settlement<'_> {
             }
         };
         let mut retained_revisions = settled.projection.reroots;
+        tick.revisions(retained_revisions.iter().cloned(), crate::Retained::Archive);
+        tick.revisions(settled.flipped.iter().cloned(), crate::Retained::Flip);
         retained_revisions.extend(settled.flipped);
-        tick.revisions(retained_revisions.iter().cloned());
         tick.settlement(RemoteMutationSettlement {
             mutation_id: self.envelope.mutation_id.clone(),
             function: self.envelope.function.clone(),

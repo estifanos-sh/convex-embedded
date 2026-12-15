@@ -401,10 +401,7 @@ impl Chars {
         self.follow(gone, i64::MIN)
     }
 
-    /// docs/spec/fields/held.yaml, Cells, Anchored: a cell that left the view with a refused record
-    /// or an unheld seed is hidden by no pending delete, so each delete of it, and each landing or
-    /// dead stretch naming it, goes. A folded record's local cells leave too (`unlanded`), but
-    /// the deployment holds them, so a later delete of one still stands.
+    /// docs/spec/fields/held.yaml, Cells, Anchored
     pub(super) fn vacated(&mut self, gone: &FxHashSet<Handle>) {
         self.dead.retain(&mut |cell| !gone.contains(cell));
         for landed in self.retained.values_mut() {

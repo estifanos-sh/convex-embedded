@@ -408,7 +408,7 @@ export interface RemoteTransportIngress {
 export type RemoteTickEvent =
   | { kind: "result"; key: string }
   | { kind: "refusal"; refusal: RemoteQueryRefusal }
-  | { kind: "revision"; reroot: RemoteReroot }
+  | { kind: "revision"; reroot: RemoteReroot; cause: string }
   | { kind: "settlement"; settlement: RemoteMutationSettlement }
   | { kind: "diagnostic"; cause: RemoteMutationCause }
   | { kind: "pushError"; cause: string };

@@ -2440,7 +2440,7 @@ pub(super) fn told(tick: &mut RemoteTick, (settled, written): Taken) {
     for commit in &written.committed {
         tick.committed(commit);
     }
-    tick.revisions(written.kept);
+    tick.revisions(written.kept, crate::Retained::Archive);
     for settled in settled {
         if let Settled::Refused { code, .. } = settled {
             tick.push_failed += 1;

@@ -80,10 +80,10 @@ export class Replica implements ReplicaPort {
   /** The attributes of the latest closed span of each name. */
   readonly latest = new Map<string, Attributes>();
 
-  /** Each `settled` event the client's ticks published, in order. */
+  /** Each replicated mutation's settlement, as its `client.mutation` span closed, in order. */
   readonly settled: Attributes[] = [];
 
-  /** Each `retained` event the client's ticks published: a revision a settled write archived. */
+  /** Each `retained` event the client's ticks published: a revision kept, with its `cause`. */
   readonly retained: Attributes[] = [];
 
   /** Beside `settled`, how many revisions its settlement names as its own. */
@@ -91,20 +91,17 @@ export class Replica implements ReplicaPort {
 
   readonly #claimed = new Set<string>();
 
-  /** Each `retained` revision no `settled` event names, and whether a page or a release kept it. */
+  /** Each `retained` revision no settlement names, and whether its cause is a flip. */
   readonly #unclaimed = new Map<string, boolean>();
 
-  /** The `retained` revisions no `settled` event names that no page kept: flips. */
+  /** The `retained` flips no settlement names: writes answered merged and refused after. */
   get unclaimed(): number {
-    return [...this.#unclaimed.values()].filter((paged) => !paged).length;
+    return [...this.#unclaimed.values()].filter(Boolean).length;
   }
 
-  /**
-   * The `retained` revisions a tick that applied a page or released settled rows kept, which no
-   * `settled` event names; a flip in the same tick counts here too.
-   */
+  /** The `retained` archives no settlement names: a release's or a page's, its write's Head or `none`. */
   get kept(): number {
-    return [...this.#unclaimed.values()].filter(Boolean).length;
+    return [...this.#unclaimed.values()].filter((flip) => !flip).length;
   }
 
   readonly #waiters: {
@@ -176,21 +173,24 @@ export class Replica implements ReplicaPort {
       if (failed.startsWith("embedded:push failed")) this.pushes.failed += 1;
       this.pushes.error = failed;
     }
-    const paged =
-      Number(span.attributes["pull.snapshots"] ?? 0) +
-        Number(span.attributes["rows_applied"] ?? 0) >
-      0;
+    if (span.name === "client.mutation" && span.attributes["mutation"] !== undefined) {
+      const { revisions, ...settled } = span.attributes;
+      this.settled.push({
+        ...settled,
+        revisions,
+        ...(span.failure === undefined ? {} : { cause: span.failure.message }),
+        ...(span.failure?.code === undefined ? {} : { code: span.failure.code }),
+      });
+      const named = Array.isArray(revisions) ? revisions.map(String) : [];
+      for (const rev of named) if (!this.#unclaimed.delete(rev)) this.#claimed.add(rev);
+      this.claimed.push(named.length);
+    }
     for (const event of span.events)
-      if (event.name === "settled" && event.attributes !== undefined) {
-        this.settled.push(event.attributes);
-        const revisions = event.attributes["revisions"];
-        const named = Array.isArray(revisions) ? revisions.map(String) : [];
-        for (const rev of named) if (!this.#unclaimed.delete(rev)) this.#claimed.add(rev);
-        this.claimed.push(named.length);
-      } else if (event.name === "retained" && event.attributes !== undefined) {
+      if (event.name === "retained" && event.attributes !== undefined) {
         this.retained.push(event.attributes);
         const rev = event.attributes["rev"];
-        if (typeof rev === "string" && !this.#claimed.has(rev)) this.#unclaimed.set(rev, paged);
+        if (typeof rev === "string" && !this.#claimed.has(rev))
+          this.#unclaimed.set(rev, event.attributes["cause"] === "flip");
       }
     for (const waiter of this.#waiters.filter(({ events, count }) => events.length >= count)) {
       this.#waiters.splice(this.#waiters.indexOf(waiter), 1);

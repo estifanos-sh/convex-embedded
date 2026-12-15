@@ -33,7 +33,7 @@ pub use push::{Hosted, RuntimeWireIdentity};
 pub use sync::AuthenticationToken;
 pub use tick::{
     ChangedRow, Paused, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome,
-    RemoteMutationSettlement, RemoteTick, RemoteWork, TickEvent, Wedged,
+    RemoteMutationSettlement, RemoteTick, RemoteWork, Retained, TickEvent, Wedged,
 };
 
 /// docs/spec/sync/link.yaml, Counted; docs/spec/storage/durability.md, Atomicity

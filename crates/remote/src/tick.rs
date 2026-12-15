@@ -182,6 +182,23 @@ impl ChangedRow {
     }
 }
 
+/// docs/spec/mutations/revisions.yaml, Archive; docs/spec/fields/log.yaml, Flipped
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retained {
+    Archive,
+    Flip,
+}
+
+impl Retained {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Archive => "archive",
+            Self::Flip => "flip",
+        }
+    }
+}
+
 /// docs/spec/sync/link.yaml, Ticked
 #[derive(Debug, Clone, PartialEq)]
 pub enum TickEvent {
@@ -194,7 +211,7 @@ pub enum TickEvent {
     /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
     Refusal(QueryRefusal),
     /// docs/spec/sync/link.yaml, Ticked
-    Revision(RetainedRevision),
+    Revision(RetainedRevision, Retained),
     /// docs/spec/sync/link.yaml, Ticked; docs/spec/sync/push.yaml, Settles
     Settlement(RemoteMutationSettlement),
     /// docs/spec/sync/link.yaml, Ticked
@@ -312,9 +329,16 @@ impl RemoteTick {
             .extend(refusals.into_iter().map(TickEvent::Refusal));
     }
 
-    pub(crate) fn revisions(&mut self, revisions: impl IntoIterator<Item = RetainedRevision>) {
-        self.events
-            .extend(revisions.into_iter().map(TickEvent::Revision));
+    pub(crate) fn revisions(
+        &mut self,
+        revisions: impl IntoIterator<Item = RetainedRevision>,
+        cause: Retained,
+    ) {
+        self.events.extend(
+            revisions
+                .into_iter()
+                .map(|revision| TickEvent::Revision(revision, cause)),
+        );
     }
 
     pub(crate) fn settlement(&mut self, settlement: RemoteMutationSettlement) {

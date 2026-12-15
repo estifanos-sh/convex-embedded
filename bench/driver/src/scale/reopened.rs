@@ -374,7 +374,7 @@ impl Played {
                         self.revisions += tick
                             .events
                             .iter()
-                            .filter(|event| matches!(event, TickEvent::Revision(_)))
+                            .filter(|event| matches!(event, TickEvent::Revision(..)))
                             .count();
                         self.rows
                             .extend(tick.events.into_iter().filter_map(|event| match event {

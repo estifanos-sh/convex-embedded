@@ -686,7 +686,7 @@ impl PullLane {
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += pull_changes;
         tick.projected(&mut apply.projection, apply.result_changed.is_some());
-        tick.revisions(apply.projection.reroots);
+        tick.revisions(apply.projection.reroots, crate::Retained::Archive);
         for id in apply.files {
             tick.row(ChangedRow {
                 table: "_storage".to_owned(),
@@ -699,7 +699,7 @@ impl PullLane {
         if emit_result && let Some(key) = apply.result_changed {
             tick.result(key);
         }
-        tick.revisions(apply.flipped);
+        tick.revisions(apply.flipped, crate::Retained::Flip);
         tick.named.extend(apply.filed);
         for row in apply.tailed.iter().flat_map(|commit| &commit.rows) {
             tick.row(ChangedRow {

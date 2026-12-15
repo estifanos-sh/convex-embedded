@@ -340,6 +340,14 @@ impl Trace<'_> {
                 text("outcome", if applied { "applied" } else { "rejected" }),
                 number("hosted_ms", settlement.hosted_ms),
                 number("rows", settlement.rows),
+                texts(
+                    "revisions",
+                    &settlement
+                        .retained_revisions
+                        .iter()
+                        .map(|reroot| reroot.rev_id.clone())
+                        .collect::<Vec<_>>(),
+                ),
             ],
             failure,
         );
@@ -361,12 +369,13 @@ impl Trace<'_> {
                         ],
                     ));
                 }
-                TickEvent::Revision { reroot } => events.push(self.event(
+                TickEvent::Revision { reroot, cause } => events.push(self.event(
                     "retained",
                     vec![
                         text("table", &reroot.table),
                         text("id", &reroot.id),
                         text("rev", &reroot.rev_id),
+                        text("cause", cause),
                     ],
                 )),
                 TickEvent::Result { .. }

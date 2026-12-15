@@ -581,7 +581,7 @@ impl Watches {
     pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox, broken: &mut Broken) {
         self.deliver(
             tick.events.iter().flat_map(|event| match event {
-                TickEvent::Revision(revision) => {
+                TickEvent::Revision(revision, _) => {
                     vec![(revision.table.as_str(), revision.local_document_id.as_str())]
                 }
                 TickEvent::Settlement(settlement) => settlement
@@ -643,7 +643,7 @@ impl Watches {
         }
         // docs/spec/queries/pagination.yaml, Reached
         for event in &tick.events {
-            if let TickEvent::Revision(revision) = event {
+            if let TickEvent::Revision(revision, _) = event {
                 let (table, id) = (&revision.table, &revision.local_document_id);
                 if reported.insert((false, table, id)) {
                     self.moved(&mut change, table, id, broken);

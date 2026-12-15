@@ -2017,7 +2017,7 @@ impl Logged {
 pub enum TickEvent {
     Result { key: String },
     Refusal { refusal: QueryRefusal },
-    Revision { reroot: Reroot },
+    Revision { reroot: Reroot, cause: String },
     Settlement { settlement: Settlement },
     Diagnostic { cause: Cause },
     PushError { cause: String },
@@ -2055,11 +2055,12 @@ impl TickEvent {
 
     #[inline(never)]
     fn encode_revision(&self, out: &mut Writer) {
-        let Self::Revision { reroot } = self else {
+        let Self::Revision { reroot, cause } = self else {
             return;
         };
         out.u64(2);
         reroot.encode(out);
+        out.str(cause);
     }
 
     #[inline(never)]
@@ -2116,6 +2117,7 @@ impl TickEvent {
     fn decode_revision(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Revision {
             reroot: Reroot::decode(input)?,
+            cause: input.str()?,
         })
     }
 
@@ -6763,6 +6765,7 @@ impl TickEvent {
             }
             2 => {
                 Reroot::skip(input)?;
+                input.slice()?;
             }
             3 => {
                 Settlement::skip(input)?;

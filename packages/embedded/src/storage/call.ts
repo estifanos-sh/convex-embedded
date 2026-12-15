@@ -285,7 +285,7 @@ export interface Logged {
 export type TickEvent =
   | { kind: "result"; key: string }
   | { kind: "refusal"; refusal: QueryRefusal }
-  | { kind: "revision"; reroot: Reroot }
+  | { kind: "revision"; reroot: Reroot; cause: string }
   | { kind: "settlement"; settlement: Settlement }
   | { kind: "diagnostic"; cause: Cause }
   | { kind: "pushError"; cause: string };
@@ -1478,9 +1478,11 @@ function readTickEvent(input: Reader): TickEvent {
     }
     case 2: {
       const $reroot = readReroot(input);
+      const $cause = input.str();
       const result: Extract<TickEvent, { kind: "revision" }> = {
         kind: "revision",
         reroot: $reroot,
+        cause: $cause,
       };
       return result;
     }

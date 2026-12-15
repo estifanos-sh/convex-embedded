@@ -1955,7 +1955,7 @@ impl Deployment {
 
     fn revised(&mut self, tick: &remote::RemoteTick) {
         for event in &tick.events {
-            let remote::TickEvent::Revision(revision) = event else {
+            let remote::TickEvent::Revision(revision, _) = event else {
                 continue;
             };
             self.revised.push(revision.archived_rev_id.clone());
@@ -2077,7 +2077,7 @@ impl Deployment {
     fn revisions(tick: &remote::RemoteTick) -> usize {
         tick.events
             .iter()
-            .filter(|event| matches!(event, remote::TickEvent::Revision(_)))
+            .filter(|event| matches!(event, remote::TickEvent::Revision(..)))
             .count()
     }
 

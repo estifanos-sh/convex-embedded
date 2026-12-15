@@ -2417,7 +2417,7 @@ impl RemoteDriver {
                 Settled::Released
             };
             tick.rows_applied += released.committed.len();
-            tick.revisions(released.reroots);
+            tick.revisions(released.reroots, crate::Retained::Archive);
             for commit in &released.committed {
                 tick.committed(commit);
             }

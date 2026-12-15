@@ -296,7 +296,7 @@ export const BINDING_DECLARATION = {
       variants: {
         result: { key: "str" },
         refusal: { refusal: "QueryRefusal" },
-        revision: { reroot: "Reroot" },
+        revision: { reroot: "Reroot", cause: "str" },
         settlement: { settlement: "Settlement" },
         diagnostic: { cause: "Cause" },
         pushError: { cause: "str" },
