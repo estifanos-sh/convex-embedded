@@ -109,17 +109,27 @@ class Device {
 
   /** The query's first answer `found` reads a value from, each later answer read until one does. */
   until<T>(name: string, args: Args, found: (answer: unknown) => T | undefined): Promise<T> {
+    // Each wait and each answer it is handed, with whether the socket was up when it came, so a
+    // run that stalls names the read it waited on (docs/spec/queries/watches.yaml, Holds).
+    const key = `${name} ${JSON.stringify(args)}`;
+    const socket = () =>
+      this.client.connectionState().isWebSocketConnected ? "online" : "offline";
+    this.print(`until ${key} waits ${socket()}`);
     return new Promise((resolve, reject) => {
       const stop = this.client.onUpdate(
         makeFunctionReference<"query">(name),
         args,
         (answer: unknown) => {
           const value = found(answer);
+          this.print(`until ${key} ${value === undefined ? "not" : "found"} ${socket()}`);
           if (value === undefined) return;
           queueMicrotask(() => stop());
           resolve(value);
         },
-        reject,
+        (error: Error) => {
+          this.print(`until ${key} error ${socket()} ${error.message}`);
+          reject(error);
+        },
       );
     });
   }
