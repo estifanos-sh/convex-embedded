@@ -156,7 +156,8 @@ Stand:
     page's copy, where that copy's rows end (queries/pagination.yaml, Taken). It compares two sealed
     cursors by their sealed text, and sends a sealed cursor back as the cursor or end it names; a
     page whose cursor has no place and starts at a sealed cursor holds no row of the read on the
-    device, so its run there answers no row up to it. A withheld row is not one the answer carries,
+    device, so its run there answers no row up to it, and its watch answers the copy it holds,
+    never that run's empty page. A withheld row is not one the answer carries,
     so no stand names it (Unreturned), and a page ending on one takes its stand from the row before;
     the device's cursor of that page names the withheld rows it ends on past its stand (an item's
     own `_id`, whatever rows its fields carry, else that of the one field of it holding a row), and stands at the last of them the

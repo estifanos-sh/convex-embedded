@@ -199,12 +199,16 @@ impl Watches {
     ) -> Option<(i64, Option<binding::CoreAnswer>)> {
         let online = self.online();
         let entry = self.watched.get_mut(&watch)?;
+        // docs/spec/queries/watches.yaml, Holds
+        if matches!(shown, Shown::Kept) {
+            return None;
+        }
         if online && entry.view.offline() && matches!(shown, Shown::Unloaded) {
             return None;
         }
         entry.view.connected = online;
         let (last, answer) = match shown {
-            Shown::Unloaded => (Last::Unloaded, None),
+            Shown::Unloaded | Shown::Kept => (Last::Unloaded, None),
             Shown::Value(bytes) => (
                 Last::Value(Domain::VALUE.hash(&bytes)),
                 Some(binding::CoreAnswer::Returned { value: bytes }),

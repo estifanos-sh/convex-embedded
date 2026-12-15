@@ -14,7 +14,7 @@ use storage::StorageError;
 use value::Value;
 
 use super::{
-    Cover, Kept, Lens, Served, at, ended_at, ends_at, last, past, provisional, ran, same, seam,
+    Cover, Kept, Lens, Run, at, ended_at, ends_at, last, past, provisional, ran, same, seam,
     withheld,
 };
 
@@ -208,13 +208,7 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Pinned
-    pub(super) fn pin(
-        &mut self,
-        watch: Watch,
-        reads: &Reads,
-        served: &Served,
-        outbox: &mut Outbox,
-    ) {
+    pub(super) fn pin(&mut self, watch: Watch, reads: &Reads, served: &Run, outbox: &mut Outbox) {
         // docs/spec/queries/pagination.yaml, Reloaded
         let emptied = served
             .cache

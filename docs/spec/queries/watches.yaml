@@ -144,7 +144,10 @@ Holds:
     error, until the transition that moves it lands whole; one that has answered nothing yet loads.
     A watch of a result with a withheld member the store lacks keeps its answer offline too, since
     only the deployment's answer moves it (Unreturned): its run offline answers the copy it last
-    showed, so it is handed nothing.
+    showed, so it is handed nothing. Offline, a watch that answered a value and whose run reads
+    other than the copy it holds, a copy the store cannot read back (runtime/dispatch.yaml,
+    Readback), keeps that value and is handed nothing, never the run's own answer in its place,
+    until a run whose copy reads back, or the reconnect, answers it (principles.Offline).
     Every write it owes an answer for resolves only once it answers at or after the write
     (mutations/settlement.yaml, Answered), as a Convex mutation resolves with the transition its
     queries show it in; the session ends that wait by the answer, a refusal, or a move off

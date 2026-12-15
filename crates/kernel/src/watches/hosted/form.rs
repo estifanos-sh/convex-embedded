@@ -13,8 +13,8 @@ use storage::{ColValue, StorageError};
 use value::{Object, Value};
 
 use super::{
-    Boundary, Formed, Kept, Landed, Lens, Served, Shown, answer_of, boundary, failed, kept, ranged,
-    sealed_boundary,
+    Boundary, Formed, Kept, Landed, Lens, Run, Served, Shown, answer_of, boundary, failed, kept,
+    ranged, sealed_boundary,
 };
 
 impl Watches {
@@ -334,12 +334,12 @@ impl Watches {
                         watch,
                         Vec::new(),
                         reads,
-                        Served {
+                        Served::Run(Run {
                             cache: Some(cache),
                             complete: true,
                             local: false,
                             pins: true,
-                        },
+                        }),
                         outbox,
                     ),
                     Ok(Ok(Landed::Run(landed))) => {
@@ -386,12 +386,12 @@ impl Watches {
         }
         if scoped {
             if local {
-                return Ok(Ok(Served {
+                return Ok(Ok(Served::Run(Run {
                     cache: None,
                     complete: true,
                     local: true,
                     pins: true,
-                }));
+                })));
             }
             if let Some(refused) = self.refusal(watch) {
                 return Ok(Err(refused));

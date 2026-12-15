@@ -8,7 +8,9 @@ use crate::outbox::Outbox;
 use storage::StorageError;
 use value::Value;
 
-use super::{Cover, Kept, Landed, Lens, Served, Shown, kept, refused, retained, unheld, untouched};
+use super::{
+    Cover, Kept, Landed, Last, Lens, Run, Served, Shown, kept, refused, retained, unheld, untouched,
+};
 
 impl Watches {
     pub(super) fn prune(&mut self, watch: Watch) {
@@ -105,6 +107,10 @@ impl Watches {
         outbox: &mut Outbox,
     ) -> Shown {
         let online = self.online();
+        // docs/spec/queries/watches.yaml, Holds
+        let Served::Run(served) = served else {
+            return Shown::Kept;
+        };
         // docs/spec/queries/watches.yaml, Online
         let held = self
             .watched
@@ -244,12 +250,12 @@ impl Watches {
             .get(&watch)
             .is_some_and(|entry| entry.view.cover != Cover::Uncovered);
         if covered && !reads.foreign && !reads.unreached && reads.misses.is_empty() {
-            return Ok(Served {
+            return Ok(Served::Run(Run {
                 cache: None,
                 complete: true,
                 local: true,
                 pins: true,
-            });
+            }));
         }
         let key = self.scoping(step, watch, lens);
         let spans = (!self.online()).then_some(self.hosts.turns);
@@ -262,19 +268,19 @@ impl Watches {
         };
         let kept = kept(step, &mut entry.view, &key, spans)?;
         if !current || !kept {
-            return Ok(Served {
+            return Ok(Served::Run(Run {
                 pins: kept || spans.is_some(),
-                ..Served::run(false)
-            });
+                ..Run::new(false)
+            }));
         }
         // docs/spec/fields/sealed.yaml, Served
         if reads.opened {
-            return Ok(Served {
+            return Ok(Served::Run(Run {
                 cache: None,
                 complete: true,
                 local: true,
                 pins: true,
-            });
+            }));
         }
         let Some(mut kept) = entry.view.retained.take() else {
             return Ok(Served::run(false));
@@ -330,17 +336,22 @@ impl Watches {
                     .get("page")
                     .and_then(Value::as_array)
                     .is_some_and(<[Value]>::is_empty));
+        // docs/spec/sync/pages.yaml, Stand
+        let unplaced = reads
+            .pages
+            .iter()
+            .any(|read| read.pinned && !read.is_done && read.window.is_none());
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
-        entry.view.cover = if standing.covered && !short && !withheld {
+        entry.view.cover = if standing.covered && !short && !withheld && !unplaced {
             Cover::Covered
         } else {
             Cover::Uncovered
         };
         // docs/spec/queries/pagination.yaml, Complete
         let ends = !standing.own && open && reads.pages.iter().any(|read| !read.pinned);
-        if !standing.retained && !short && !ends && !reads.unreached && !withheld {
+        if !standing.retained && !short && !ends && !reads.unreached && !withheld && !unplaced {
             return Ok(Served::run(true));
         }
         Ok(
@@ -348,13 +359,22 @@ impl Watches {
                 None if withheld && !self.online() => {
                     return Err(StorageError::Unheld(kept.entry.key.clone()));
                 }
+                // docs/spec/queries/watches.yaml, Holds
+                None if !self.online()
+                    && self
+                        .watched
+                        .get(&watch)
+                        .is_some_and(|entry| matches!(entry.view.last, Last::Value(_))) =>
+                {
+                    Served::Kept
+                }
                 None => Served::run(false),
-                Some(cache) => Served {
+                Some(cache) => Served::Run(Run {
                     cache: Some(cache),
                     complete: true,
                     local: false,
                     pins: true,
-                },
+                }),
             },
         )
     }

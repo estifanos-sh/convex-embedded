@@ -387,21 +387,34 @@ struct Roster {
 }
 
 /// docs/spec/queries/pagination.yaml, Complete
-struct Served {
+struct Run {
     cache: Option<Cache>,
     complete: bool,
     local: bool,
     pins: bool,
 }
 
-impl Served {
-    const fn run(complete: bool) -> Self {
+/// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Holds
+enum Served {
+    Run(Run),
+    /// docs/spec/queries/watches.yaml, Holds
+    Kept,
+}
+
+impl Run {
+    const fn new(complete: bool) -> Self {
         Self {
             cache: None,
             complete,
             local: false,
             pins: true,
         }
+    }
+}
+
+impl Served {
+    const fn run(complete: bool) -> Self {
+        Self::Run(Run::new(complete))
     }
 }
 
@@ -420,6 +433,8 @@ pub(super) enum Shown {
     Unloaded,
     Value(Vec<u8>),
     Error(binding::CoreAnswer),
+    /// docs/spec/queries/watches.yaml, Holds
+    Kept,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Served
