@@ -11,7 +11,8 @@ import { Sheet } from "./screens";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, type Palette } from "./theme";
 import { Banner, Button, Empty, Field, Footnote, Loading } from "./ui";
-import { ago, useNow } from "./when";
+import { useNow } from "./when";
+import { ago } from "../../lib/when";
 import { readable } from "../../lib/workspace";
 
 /**

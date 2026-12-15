@@ -77,7 +77,8 @@ import { PageLine, SpaceList, write } from "./space-list";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
-import { ago, Banner, Empty, Loading, Region, SealedRow, when } from "./ui";
+import { Banner, Empty, Loading, Region, SealedRow, when } from "./ui";
+import { ago } from "../../lib/when";
 
 const ICONS = [
   "📄",

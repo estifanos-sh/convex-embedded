@@ -15,7 +15,8 @@ import { Sheet } from "./screens";
 import { spaceTitle } from "./commands";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Group, Loading, Row, Section } from "./ui";
-import { ago, useNow } from "./when";
+import { useNow } from "./when";
+import { ago } from "../../lib/when";
 
 import { decodeScanned, unverifiedOf } from "../../lib/devices";
 import type { Space } from "../../lib/workspace";

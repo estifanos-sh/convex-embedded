@@ -8,7 +8,8 @@ import { Pushed } from "./screens";
 import { named, spaceTitle } from "./commands";
 import { counted, none, Told, type Tally } from "./tally";
 import { Banner, Group, IconButton, Loading, Row, Section } from "./ui";
-import { ago, useNow } from "./when";
+import { useNow } from "./when";
+import { ago } from "../../lib/when";
 
 import { type Space } from "../../lib/workspace";
 

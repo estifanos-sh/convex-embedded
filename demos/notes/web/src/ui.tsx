@@ -122,29 +122,7 @@ function Keyed(props: { children: ReactNode }): ReactNode {
   return props.children;
 }
 
-const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 const absolute = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-/** `at` as the person reads it beside `now`: "just now" under a minute, "2 minutes ago", "yesterday". */
-export function ago(at: number, now: number): string {
-  if (now - at < 60_000) return "just now";
-  const seconds = Math.round((at - now) / 1000);
-  const steps: [Intl.RelativeTimeFormatUnit, number][] = [
-    ["second", 60],
-    ["minute", 60],
-    ["hour", 24],
-    ["day", 7],
-    ["week", 4.35],
-    ["month", 12],
-    ["year", Infinity],
-  ];
-  let value = seconds;
-  for (const [unit, size] of steps) {
-    if (Math.abs(value) < size) return relative.format(Math.round(value), unit);
-    value /= size;
-  }
-  return relative.format(Math.round(value), "year");
-}
 
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 

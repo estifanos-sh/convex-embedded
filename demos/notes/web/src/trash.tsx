@@ -23,7 +23,8 @@ import { clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { useShell } from "./shell";
 import { unheld } from "../../lib/failure";
-import { ago, Banner, Empty, Loading, Region, when } from "./ui";
+import { Banner, Empty, Loading, Region, when } from "./ui";
+import { ago } from "../../lib/when";
 
 /** Every space's trashed pages, newest first, each restorable or deleted for good. */
 export function Trash(): ReactElement {

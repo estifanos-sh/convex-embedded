@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { readable } from "../../lib/workspace";
 import { Person } from "./mark";
 import { type Failure } from "../../lib/failure";
-import { ago, Banner, Empty, Loading, when } from "./ui";
+import { Banner, Empty, Loading, when } from "./ui";
+import { ago } from "../../lib/when";
 import { failures } from "./lib/client";
 
 /**

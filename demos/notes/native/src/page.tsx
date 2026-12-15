@@ -48,7 +48,8 @@ import {
 } from "./theme";
 import { Banner, Button, Empty, Field, Group, IconButton, Loading, Row } from "./ui";
 import { Together } from "./together";
-import { ago, useNow } from "./when";
+import { useNow } from "./when";
+import { ago } from "../../lib/when";
 
 import { unsealed } from "../../lib/workspace";
 

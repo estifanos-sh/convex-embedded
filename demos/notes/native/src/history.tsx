@@ -15,7 +15,8 @@ import { Sheet } from "./screens";
 import { corner, ios, palettes, space, text, useScheme, type Palette } from "./theme";
 import { Kept } from "./blocks";
 import { Banner, Button, Empty, Loading } from "./ui";
-import { ago, dayOf, opening, useNow } from "./when";
+import { dayOf, opening, useNow } from "./when";
+import { ago } from "../../lib/when";
 
 import { numbers } from "../../lib/kinds";
 import { body, LOCKED } from "../../lib/workspace";

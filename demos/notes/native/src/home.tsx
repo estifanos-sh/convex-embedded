@@ -28,7 +28,8 @@ import {
   type Palette,
 } from "./theme";
 import { Button, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
-import { ago, useNow } from "./when";
+import { useNow } from "./when";
+import { ago } from "../../lib/when";
 
 import { unsealed, type Page, type Space } from "../../lib/workspace";
 
