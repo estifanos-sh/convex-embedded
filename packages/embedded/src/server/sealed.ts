@@ -36,11 +36,15 @@ export class SealedArgs {
     keyed: EmbeddedSchemaPlacements["keyed"],
     authored: Record<string, unknown>,
   ): Promise<void> {
+    const keyless = new Map<string, boolean>();
     for (const { name, audience, inner } of this.#named) {
       const value = authored[name];
       if (value === undefined && this.fields[name]?.isOptional === "optional") continue;
       if (SealedArgs.#envelope(value)) continue;
-      if (await this.#keyless(db, keyed, audience, authored[audience])) {
+      const verdict =
+        keyless.get(audience) ?? (await this.#keyless(db, keyed, audience, authored[audience]));
+      keyless.set(audience, verdict);
+      if (verdict) {
         try {
           validateJson(value, inner, name, {
             holds: (table, id) => db.normalizeId(table, id) !== null,
