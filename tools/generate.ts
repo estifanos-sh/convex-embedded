@@ -29,6 +29,7 @@ import { Contract, Header, stage } from "./contract/contract.ts";
 import { Declaration } from "./contract/declaration.ts";
 import { Dataset, FILE } from "./icu.ts";
 import { Emit } from "./spec/emit.ts";
+import { Sentences } from "./sentences.ts";
 import { bin, surfaces } from "./contract/surfaces.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -229,6 +230,7 @@ try {
     process.stdout.write(`${JSON.stringify(ids)}\n`);
   } else if (mode === "--check") {
     icu(true);
+    new Sentences(root).write(true);
     const drifted = new Emit(root).check();
     if (drifted.length > 0)
       throw new Error(`${drifted.join(", ")} drifted from the spec's machines`);
@@ -240,7 +242,11 @@ try {
     if (stale.length > 0) throw new Error(`${shown(stale)} drifted from their sources`);
     process.stdout.write("contract: every generated output matches its sources\n");
   } else if (mode === undefined) {
-    const indexed = [...icu(false), ...new Emit(root).write().map((path) => join(root, path))];
+    const indexed = [
+      ...icu(false),
+      ...new Sentences(root).write(false),
+      ...new Emit(root).write().map((path) => join(root, path)),
+    ];
     const staged = await stage(root);
     const header = Header.open(root, target).write();
     const written = (await derive()).write(root, target);

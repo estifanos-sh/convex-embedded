@@ -3,6 +3,8 @@ import type {
   UsernamePasskeyAutofillError,
 } from "@convex-dev/auth/methods/username-passkey/react-custom";
 
+import { UNSAID } from "./sentences.ts";
+
 /** A sign-in refused, by Convex Auth's `userError`: the deployment's, or the ceremony's own. */
 export type Refused =
   | Extract<SignInWithUsernamePasskeyResult, { status: "error" }>["userError"]
@@ -36,7 +38,7 @@ export function explain(refused: Refused): string | null {
     case "WEBAUTHN_UNSUPPORTED":
       return "This device doesn't support passkeys.";
     case "OTHER_ERROR":
-      return "That didn’t work";
+      return UNSAID;
     default:
       refused satisfies never;
       return null;

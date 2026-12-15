@@ -1,8 +1,10 @@
 import { ConvexError } from "convex/values";
 
+import { FAILED, UNSAID } from "./sentences.ts";
+
 /**
  * What a failure shows: the app's own sentence for a refusal it names (`said`), or, for any other,
- * "That didn’t work" with its typed code under Details (`unsaid`). A library's message is for
+ * {@link UNSAID} with its typed code under Details (`unsaid`). A library's message is for
  * developers and never reaches the screen.
  */
 export type Failure =
@@ -17,7 +19,7 @@ export type Attempt =
 
 /** The line a failure shows. */
 export function said(failure: Failure): string {
-  return failure.kind === "said" ? failure.message : "That didn’t work";
+  return failure.kind === "said" ? failure.message : UNSAID;
 }
 
 /** What an alert titled for the failure says under it: its sentence, or the code it carries. */
@@ -134,44 +136,5 @@ export function unheld(failure: Failure): boolean {
 
 /** The app's refusal codes and the client's, said as the person reads them. */
 function sentence(code: string): string | undefined {
-  switch (code) {
-    case "LOCKED":
-      return "This page is locked.";
-    case "FORBIDDEN":
-      return "Your role in this space doesn’t allow that.";
-    case "NOT_FOUND":
-      return "It’s no longer here.";
-    case "ALREADY_MEMBER":
-      return "They’re already a member.";
-    case "LAST_OWNER":
-      return "A space keeps at least one owner.";
-    case "INVALID_TAG":
-      return "A tag is 1 to 32 characters.";
-    case "INVALID_NAME":
-      return "Type a name.";
-    case "INVALID_CODE":
-      return "That link couldn’t be made. Try again.";
-    case "UNAUTHENTICATED":
-      return "Sign in again to continue.";
-    case "MOVED":
-      return "Someone changed that block first.";
-    case "CYCLE":
-      return "A block can’t move under itself.";
-    case "EMBEDDED_UNHELD":
-      return "You’re offline. Try again once you’re back online.";
-    case "EMBEDDED_OFFLINE":
-      return "This needs the internet. Try again once you’re back online.";
-    case "INVALID_TOKEN":
-      return "That link isn’t valid. Open the whole link you were sent.";
-    case "EMBEDDED_STORAGE":
-      return "What this device keeps couldn’t be opened. Close the app and open it again.";
-    case "EMBEDDED_REJECTED":
-      return "The server checked it again when it arrived and turned it down.";
-    case "EMBEDDED_INADMISSIBLE":
-      return "It was larger than one save can hold.";
-    case "EMBEDDED_REPLAY_RECLAIMED":
-      return "It waited offline longer than the server keeps its place.";
-    default:
-      return undefined;
-  }
+  return Object.hasOwn(FAILED, code) ? FAILED[code] : undefined;
 }

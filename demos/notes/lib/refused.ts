@@ -1,6 +1,7 @@
 import type { FunctionReturnType } from "convex/server";
 
 import type { api } from "../convex/_generated/api.ts";
+import { REFUSED, REFUSED_OTHER } from "./sentences.ts";
 
 /** A page's revision as `rev:list` answers it. */
 export type Revision = FunctionReturnType<typeof api.rev.list>["page"][number];
@@ -25,18 +26,8 @@ export function why(revision: Pick<Revision, "code" | "data">): string {
     typeof data === "object" && data !== null && "code" in data && typeof data.code === "string"
       ? data.code
       : revision.code;
-  switch (code) {
-    case "LOCKED":
-      return "Someone locked the page before it arrived.";
-    case "FORBIDDEN":
-      return "You could no longer edit this space when it arrived.";
-    case "NOT_FOUND":
-      return "What it changed was deleted on another device first.";
-    case "EMBEDDED_INADMISSIBLE":
-      return "It was larger than one save can hold.";
-    case "EMBEDDED_REPLAY_RECLAIMED":
-      return "It waited offline longer than the server keeps its place.";
-    default:
-      return "The server didn’t accept it.";
-  }
+  return (
+    (code !== undefined && Object.hasOwn(REFUSED, code) ? REFUSED[code] : undefined) ??
+    REFUSED_OTHER
+  );
 }
