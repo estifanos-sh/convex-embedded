@@ -763,6 +763,20 @@ export class Push {
     return { kind: "refused" };
   }
 
+  /** {@link RunsLaw} */
+  async unrun(record: Pushed): Promise<void> {
+    this.#step(record, { kind: "unrun" });
+    const holdings = new Set(
+      (record.held ?? []).flatMap(({ field }) => this.#fields.get(field) ?? []),
+    );
+    for (const holding of holdings) {
+      const kept = holding.pending.filter((pending) => pending.record !== record.counter);
+      if (holding.stage.kind === "unapplied")
+        holding.pending.splice(0, holding.pending.length, ...kept);
+      else await this.#rebuild(holding, kept);
+    }
+  }
+
   reject(record: Pushed): { readonly error: Refused; readonly held: readonly HeldAnswer[] } {
     for (const effect of this.#step(record, { kind: "reject" }).effects)
       switch (effect.kind) {

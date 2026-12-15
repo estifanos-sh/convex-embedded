@@ -397,6 +397,11 @@ const hosting = async (
 };
 
 type Ran = Stepped;
+/** {@link RunsLaw} */
+type Run =
+  | { readonly kind: "ran"; readonly ran: Ran }
+  | { readonly kind: "refused"; readonly error: Refused }
+  | { readonly kind: "overtaken" };
 type Answer = CrossAnswer["answers"][number];
 /** {@link Admitted} {@link Resend} {@link Born} */
 type Admitted =
@@ -641,7 +646,14 @@ export class Cross {
       }
       prepared = preparation.held;
     }
-    const ran = await this.#step(at, pushed, prepared);
+    const stepped = await this.#step(at, pushed, prepared);
+    if (stepped.kind !== "ran") {
+      if (heads !== undefined && (pushed.held ?? []).length > 0) await heads.unrun(pushed);
+      if (stepped.kind === "overtaken") return this.#end();
+      await this.#refuse(pushed, stepped.error, []);
+      return 0;
+    }
+    const { ran } = stepped;
     this.#learn(ran, pushed);
     if (heads !== undefined && ran.held !== undefined)
       heads.left(ran.held.left, (id) => this.#minted.get(id));
@@ -681,7 +693,7 @@ export class Cross {
   readonly #hosted = (id: string): string | undefined => this.#spelled.get(id);
 
   /** {@link Hold} */
-  async #step(at: number, pushed: Sent, prepared: readonly Prepared[]): Promise<Ran> {
+  async #step(at: number, pushed: Sent, prepared: readonly Prepared[]): Promise<Run> {
     const { args, ctx } = this;
     const module = new Transport(pushed.functionName).module;
     const handle = args.steps.find((step) => step.module === module)?.handle;
@@ -762,41 +774,31 @@ export class Cross {
         { transactionLimits: await this.#meter.residual(Meter.plus(Meter.LINE, Meter.SETTLE)) },
       );
     } catch (error) {
-      return await this.#failed(error, at, pushed);
+      this.#rendered.unshift(...request.patch.rendered);
+      return await this.#failed(error, at);
     }
     this.#spent.add("step", stepping);
-    const stepped = Crossed.decode(steppedValidator(), answered);
-    this.#contexts += 1 + stepped.contexts;
-    this.#costliest = Math.max(this.#costliest, 1 + stepped.contexts);
-    return stepped;
+    const ran = Crossed.decode(steppedValidator(), answered);
+    this.#contexts += 1 + ran.contexts;
+    this.#costliest = Math.max(this.#costliest, 1 + ran.contexts);
+    return { kind: "ran", ran };
   }
 
   /** {@link Hold}, {@link RunsLaw} */
-  async #failed(error: unknown, at: number, pushed: Sent): Promise<never> {
+  async #failed(error: unknown, at: number): Promise<Run> {
     if (Cross.#passes(error)) throw error;
     if (Overtaken.decode(error) !== undefined) {
       if (at === 0) throw hostedError("EMBEDDED_INVARIANT", "a call's first record overtaken");
-      throw Overtaken.encode(at);
+      return { kind: "overtaken" };
     }
     const limit = await Runs.limit(this.#meter, error);
-    if (limit !== undefined && at > 0) throw Overtaken.encode(at);
-    const refusal = await Runs.refusal(this.ctx, error, limit);
-    const claims = pushed.claims ?? pushed.failed?.claims;
-    throw new ConvexError({
-      [Transport.REFUSED]: {
-        counter: pushed.counter,
-        failed: { error: refusal, ...(claims === undefined ? {} : { claims }) },
-      },
-    });
+    if (limit !== undefined && at > 0) return { kind: "overtaken" };
+    return { kind: "refused", error: await Runs.refusal(this.ctx, error, limit) };
   }
 
   static #passes(this: void, error: unknown): boolean {
     const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
-    return (
-      data?.[Transport.REFUSED] !== undefined ||
-      data?.[Transport.REKEY] === true ||
-      Unpushed.decode(error) !== undefined
-    );
+    return data?.[Transport.REKEY] === true || Unpushed.decode(error) !== undefined;
   }
 
   /** {@link SeatedLaw} */
@@ -1109,7 +1111,7 @@ export class Cross {
   }
 
   /** {@link Hold} */
-  async #wait(pushed: Sent): Promise<"end"> {
+  async #wait(pushed: Sent): Promise<0 | "end"> {
     const rows = new Map<string, { table: string; rowId: string }>();
     for (const { table, rowId } of pushed.held ?? [])
       if (!this.#inserted.has(key({ table, rowId })))
@@ -1139,17 +1141,17 @@ export class Cross {
       throw hostedError("EMBEDDED_INVARIANT", "a held record named no row of its own");
     const waited = this.args.waited;
     Transport.why("held", pushed.counter, backlog, waited?.rows ?? -1);
-    if (waited?.counter === pushed.counter && backlog >= waited.rows)
-      throw new ConvexError({
-        [Transport.REFUSED]: {
-          counter: pushed.counter,
-          failed: {
-            error: Runs.limited(
-              `its held rows' backlog of ${backlog} rows did not shrink below ${waited.rows} since it was held`,
-            ),
-          },
-        },
-      });
+    if (waited?.counter === pushed.counter && backlog >= waited.rows) {
+      await this.#heads?.unrun(pushed);
+      await this.#refuse(
+        pushed,
+        Runs.limited(
+          `its held rows' backlog of ${backlog} rows did not shrink below ${waited.rows} since it was held`,
+        ),
+        [],
+      );
+      return 0;
+    }
     this.#answer({
       outcome: "held",
       readyThrough: this.#through ?? -1,

@@ -1,4 +1,3 @@
-import { ConvexError } from "convex/values";
 import type { Value } from "convex/values";
 import {
   createFunctionHandle,
@@ -44,7 +43,6 @@ import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
 import type { Installation } from "./installation";
 import { Lineages } from "./lineage";
-import { Overtaken } from "./overtaken";
 import { Paged } from "./paged";
 import { Principal } from "./principal";
 import { ensureReplicated } from "./query";
@@ -116,47 +114,10 @@ export class Call {
       rows: Paged.encode(await this.#handed(records)),
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
     };
-    const crossed = await this.#cross(args);
+    const crossed = await ctx.runMutation(this.installation.component.fields.push, args);
     await this.#enter(crossed.final);
     await new Settles(ctx.scheduler).rows(Paged.decode(crossed.final.woken));
     return await this.#answers(crossed);
-  }
-
-  /** {@link Hold} */
-  async #cross(args: CrossingArgs): Promise<CrossAnswer> {
-    const { ctx, installation } = this;
-    let records = args.records;
-    for (;;) {
-      try {
-        return await ctx.runMutation(installation.component.fields.push, { ...args, records });
-      } catch (error) {
-        const refused = Call.#refusedBy(error);
-        if (refused !== undefined) {
-          const at = records.findIndex(({ pushed }) => pushed.counter === refused.counter);
-          const entry = records[at];
-          if (entry === undefined || entry.unrun !== undefined)
-            throw hostedError("EMBEDDED_INVARIANT", "a push refused a record it did not step");
-          const unrun = {
-            error: refused.error,
-            gone: await this.#gone(
-              (entry.pushed.failed?.gone ?? []).filter(({ table }) =>
-                installation.kinds.has(table),
-              ),
-            ),
-          };
-          records = records.map((each, index) => (index === at ? { ...each, unrun } : each));
-          continue;
-        }
-        const at = Overtaken.decode(error);
-        if (at !== undefined) {
-          if (at < 1 || at >= records.length)
-            throw hostedError("EMBEDDED_INVARIANT", "a push overtaken past its records");
-          records = records.slice(0, at);
-          continue;
-        }
-        throw error;
-      }
-    }
   }
 
   /** {@link Stub}, {@link Untyped} */
@@ -552,25 +513,6 @@ export class Call {
       case "limitExceeded":
         return Runs.limited(reason);
     }
-  }
-
-  static #refusedBy(this: void, error: unknown): { counter: number; error: Refused } | undefined {
-    if (!(error instanceof ConvexError)) return undefined;
-    const refused = recordOf(recordOf(error.data)?.[Transport.REFUSED]);
-    const failed = recordOf(recordOf(refused?.failed)?.error);
-    if (refused === undefined || failed === undefined || typeof refused.counter !== "number")
-      return undefined;
-    const { code, refusal, reason, data } = failed;
-    if (code !== "EMBEDDED_REJECTED" && code !== "EMBEDDED_INADMISSIBLE") return undefined;
-    return {
-      counter: refused.counter,
-      error: {
-        code,
-        ...(refusal === "limitExceeded" ? { refusal } : {}),
-        ...(typeof reason === "string" ? { reason } : {}),
-        ...(data === undefined ? {} : { data }),
-      },
-    };
   }
 
   static #members(this: void, members: readonly string[]): void {
