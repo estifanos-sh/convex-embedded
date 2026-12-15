@@ -1,4 +1,4 @@
-import { fileUrl, type Blocks } from "../../../lib/blocks";
+import type { Blocks } from "../../../lib/blocks";
 import type { Failure } from "../../../lib/failure";
 import { Signal } from "../../../lib/signal";
 import { upload } from "./client";
@@ -29,9 +29,9 @@ export class Upload {
     readonly height: number,
   ) {}
 
-  /** The address the image block will name. */
-  get url(): string {
-    return fileUrl(this.token);
+  /** Lets the picked file's address go once the upload is no longer shown. */
+  release(): void {
+    if (this.preview !== undefined) URL.revokeObjectURL(this.preview);
   }
 
   /**

@@ -15,19 +15,13 @@ import type { Props } from "../../../lib/kinds";
 import { decodeTable } from "../../../lib/table";
 
 /**
- * Where `url` is read: the picked file while this device shows it, else what `files:resolve`
- * answers (the device's own copy while the bytes are only here, else storage's), `undefined`
- * while it loads.
+ * Where `url` is read: what `files:resolve` answers (the device's own copy while the bytes are only
+ * here, else storage's), `undefined` while it loads.
  */
 function useAddress(url: string): string | undefined {
-  const { body } = useEditor();
-  const preview = body.preview(url);
   const token = decodeFileToken(url);
-  const resolved = useQuery(
-    api.files.resolve,
-    preview !== undefined || token === undefined ? "skip" : { token },
-  );
-  return preview ?? (token === undefined ? url : (resolved ?? undefined));
+  const resolved = useQuery(api.files.resolve, token === undefined ? "skip" : { token });
+  return token === undefined ? url : (resolved ?? undefined);
 }
 
 function size(props: Props): { width: number; height: number } | undefined {

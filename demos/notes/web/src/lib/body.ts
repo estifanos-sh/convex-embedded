@@ -45,8 +45,6 @@ export class Body extends Editor<Block> {
   readonly uploads = new Signal<readonly Upload[]>([]);
   /** The formatting bar asks for a link's address. */
   readonly linking = new Signal(false);
-  /** The picked images this device stored, by the address their blocks name. */
-  readonly #previews = new Map<string, string>();
 
   constructor(
     client: ConvexEmbeddedClient,
@@ -71,18 +69,12 @@ export class Body extends Editor<Block> {
   async close(): Promise<void> {
     await this.flush();
     super.close();
-    for (const url of this.#previews.values()) URL.revokeObjectURL(url);
-    this.#previews.clear();
+    for (const upload of this.uploads.get()) upload.release();
   }
 
   /** The input of `block` changed with the caret at `caret`: its text is written and read for a shortcut or a slash. */
   input(block: Block, caret: Caret): void {
     this.typed(block, block.input(), caret);
-  }
-
-  /** The picked file an image block's `url` names, while this device shows it. */
-  preview(url: string): string | undefined {
-    return this.#previews.get(url);
   }
 
   /**
@@ -170,7 +162,6 @@ export class Body extends Editor<Block> {
         }
       }
       const upload = new Upload(this, file, parent, previous, preview, width, height);
-      if (preview !== undefined) this.#previews.set(upload.url, preview);
       this.uploads.write([...this.uploads.get(), upload]);
       if ((await this.store(upload)) !== undefined) previous = upload.token;
     }
@@ -186,14 +177,13 @@ export class Body extends Editor<Block> {
     }
     this.notify({ fileName: upload.file.name, phase: "local", token: upload.token });
     this.uploads.write(this.uploads.get().filter((held) => held !== upload));
+    upload.release();
     return id;
   }
 
   /** Gives up on a refused upload: the picked file is let go. */
   discard(upload: Upload): void {
     this.uploads.write(this.uploads.get().filter((held) => held !== upload));
-    if (upload.preview === undefined) return;
-    this.#previews.delete(upload.url);
-    URL.revokeObjectURL(upload.preview);
+    upload.release();
   }
 }
