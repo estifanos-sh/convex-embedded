@@ -446,6 +446,9 @@ const { values } = parseArgs({
      * go offline: a placed patch never takes a row `b` showed out of its reads
      * (docs/spec/sync/peers.yaml, Placed; Principle 4). */
     nudged: { type: "boolean", default: false },
+    /** Once linked, `b` closes its session and opens another, and the run passes only once that
+     * session links again and both ways cross (docs/spec/sync/peers.yaml, Gated; Principle 3). */
+    reshared: { type: "boolean", default: false },
   },
 });
 /** What a host is handed: what the run built once, and where it keeps scratch files. */
@@ -1024,6 +1027,7 @@ try {
         link,
         ...unstood(side, false),
         ...(!values.nudged ? [] : side === "a" ? [`retype:${own}`] : ["heard:1"]),
+        ...(!values.reshared || side === "a" ? [] : ["reshare", "relinked"]),
         ...(!values.minted
           ? []
           : side === "a"
@@ -1053,6 +1057,7 @@ try {
       const roomed = await Promise.all([done(a, link, marks.a), done(b, link, marks.b)]);
       if (values.unstood) await done(b, `unstood:${mine.a}`, marks.b);
       if (values.nudged) await done(b, "heard:1", marks.b);
+      if (values.reshared) await done(b, "relinked", marks.b);
       if (values.minted) {
         await cut(true, "a");
         await Promise.all([

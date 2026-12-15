@@ -276,6 +276,8 @@ class Device {
         this.session = await Session.open(this.client);
         this.session.subscribeToState((state) => this.print(`session ${JSON.stringify(state)}`));
         break;
+      // docs/spec/sync/peers.yaml, Gated: the session `reshare` opened holds a link again.
+      case "relinked":
       case "linked":
         await new Promise<void>((resolve) => {
           const linked = () => {
