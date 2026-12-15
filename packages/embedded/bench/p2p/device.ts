@@ -21,6 +21,8 @@ const LETTERS = "abcdefghijklmnopqrstuvwxyz";
 const ALL = { numItems: 200, cursor: null };
 /** A page's blocks as the editor holds them (`demos/notes/swift/Notes/Blocks.swift`, `Body`). */
 const HELD = { numItems: 64, cursor: null };
+/** The icon `write:patch` sets. */
+const ICON = "pin";
 /** The one space every host's pages are in, as `bench/p2p.ts` names it. */
 const SPACE = "P2P";
 
@@ -465,6 +467,49 @@ class Device {
         });
         break;
       }
+      // The harness's word `rest`, a line `!rest` on stdin, which no step queue holds back.
+      case "told":
+        await told(rest);
+        break;
+      // docs/spec/sync/peers.yaml, Placed: on the page titled by the second part, an `insert` of a
+      // block after its first, a `patch` of the page row, or `both`.
+      case "write": {
+        const [kind = "", title = ""] = parts;
+        const found = await this.find(title);
+        if (kind !== "patch") {
+          const first = await this.until(
+            "pages:blocks",
+            { id: found.page, paginationOpts: HELD },
+            Device.first,
+          );
+          await this.mutation("blocks:insert", {
+            space: found.space,
+            page: found.page,
+            parent: null,
+            after: first.key,
+            key: crypto.randomUUID(),
+            type: "paragraph",
+            props: {},
+            text: "landed",
+          });
+        }
+        if (kind !== "insert") await this.mutation("pages:update", { id: found.page, icon: ICON });
+        break;
+      }
+      // docs/spec/sync/peers.yaml, Placed: the page titled by the first part once its held reads
+      // show at least the second part's blocks and, where the third is not `-`, that icon.
+      case "shows": {
+        const [title = "", rows = "1", icon = "-"] = parts;
+        const found = await this.find(title);
+        await this.until("pages:blocks", { id: found.page, paginationOpts: HELD }, (answer) =>
+          Device.rows(answer).length >= Number(rows) ? true : undefined,
+        );
+        if (icon !== "-")
+          await this.until("pages:get", { id: found.page }, (answer) =>
+            text(record(record(answer)?.page)?.icon) === icon ? true : undefined,
+          );
+        break;
+      }
       case "exchange":
         await this.exchange(parts);
         break;
@@ -616,12 +661,21 @@ if (
   origin === undefined
 )
   throw new Error("usage: device.ts <application> <store> <url> <name> <passkey> <origin> <steps>");
+const heard = new Map<string, PromiseWithResolvers<void>>();
+const words = (word: string): PromiseWithResolvers<void> => {
+  const held = heard.get(word) ?? Promise.withResolvers<void>();
+  heard.set(word, held);
+  return held;
+};
+const told = (word: string): Promise<void> => words(word).promise;
 const device = await Device.open(application, store, url, name, new Passkey(passkey, origin));
 const run = async (line: string): Promise<void> => {
   for (const step of line.split(",").filter((one) => one !== "")) await device.step(step);
 };
-// Later steps arrive a line each on stdin, run in order, as a relaunch hands the iOS app its next.
+// Later steps arrive a line each on stdin, run in order, as a relaunch hands the iOS app its next;
+// a line `!word` is the harness's word, which a `told:word` step waits on.
 let queue = run(steps ?? "");
 createInterface({ input: process.stdin }).on("line", (line) => {
+  if (line.startsWith("!")) return words(line.slice(1)).resolve();
   queue = queue.then(() => run(line));
 });

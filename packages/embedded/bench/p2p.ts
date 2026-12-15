@@ -120,9 +120,10 @@ const judged = (
 /**
  * A host's answers of the other device's page since `from` that show a row other than once under
  * its author's `_creationTime` (docs/spec/sync/peers.yaml, Placed): a row whose `_creationTime` is 0,
- * an id twice, or more rows than the page holds blocks, one before line `split` and two from it.
+ * an id twice, or more rows than the page holds blocks, one before line `split` and two from it,
+ * and `added` more where the run wrote blocks there.
  */
-const doubled = (lines: readonly Line[], from: number, split: number): number =>
+const doubled = (lines: readonly Line[], from: number, split: number, added = 0): number =>
   lines.filter((line, at) => {
     if (at < from || !line.message.startsWith("drill rows ")) return false;
     const rows: Array<{ id: string; creationTime: number }> = JSON.parse(
@@ -131,7 +132,7 @@ const doubled = (lines: readonly Line[], from: number, split: number): number =>
     return (
       rows.some((row) => row.creationTime === 0) ||
       new Set(rows.map((row) => row.id)).size < rows.length ||
-      rows.length > (at < split ? 1 : 2)
+      rows.length > (at < split ? 1 : 2) + added
     );
   }).length;
 
@@ -449,6 +450,12 @@ const { values } = parseArgs({
     /** Once linked, `b` closes its session and opens another, and the run passes only once that
      * session links again and both ways cross (docs/spec/sync/peers.yaml, Gated; Principle 3). */
     reshared: { type: "boolean", default: false },
+    /** Once linked, with `b`'s page held and answered online, `a` writes `insert` (a block, which
+     * patches the page's order row `a` minted and `b` holds under its hosted id), `patch` (the page
+     * row) or `both` on its page; `b` holds the frames online, its socket is cut, and the run
+     * passes only while its answers then still show them (docs/spec/sync/peers.yaml, Placed;
+     * docs/spec/storage/ids.md, First; Principle 4). */
+    landed: { type: "string" },
   },
 });
 /** What a host is handed: what the run built once, and where it keeps scratch files. */
@@ -1020,6 +1027,12 @@ try {
       // start in its first edit.
       const unstood = (side: "a" | "b", after: boolean) =>
         !values.unstood || side === "a" ? [] : after ? ["unstood-check"] : [`unstood:${mine.a}`];
+      const shows = (theirs: string) => `shows:${theirs}|${wrote.rows}|${wrote.icon}`;
+      const wrote = {
+        rows: values.landed === "patch" ? 1 : 2,
+        icon: values.landed === "insert" ? "-" : "pin",
+        frames: values.landed === "both" ? 2 : 1,
+      };
       const tail = (own: string, theirs: string, side: "a" | "b") => [
         `open:${own}`,
         `open:${theirs}`,
@@ -1028,6 +1041,11 @@ try {
         ...unstood(side, false),
         ...(!values.nudged ? [] : side === "a" ? [`retype:${own}`] : ["heard:1"]),
         ...(!values.reshared || side === "a" ? [] : ["reshare", "relinked"]),
+        ...(values.landed === undefined
+          ? []
+          : side === "a"
+            ? ["told:go", `write:${values.landed}|${own}`]
+            : [`heard:${wrote.frames}`, "offline", shows(theirs), "online"]),
         ...(!values.minted
           ? []
           : side === "a"
@@ -1058,6 +1076,24 @@ try {
       if (values.unstood) await done(b, `unstood:${mine.a}`, marks.b);
       if (values.nudged) await done(b, "heard:1", marks.b);
       if (values.reshared) await done(b, "relinked", marks.b);
+      if (values.landed !== undefined) {
+        // `b` holds `a`'s frames online over the page it answered, then loses its own socket.
+        await a.launch(["!go"]);
+        await done(b, `heard:${wrote.frames}`, marks.b);
+        await cut(true, "b");
+        await done(b, "offline", marks.b);
+        const told = Date.now();
+        const [shown] = await Promise.allSettled([done(b, shows(mine.a), b.lines.all.length)]);
+        const held = b.lines.all.length;
+        await cut(false, "b");
+        await done(b, "online", held);
+        result.placed = {
+          kind: values.landed,
+          shown: shown.status === "fulfilled",
+          ms: shown.status === "fulfilled" ? shown.value.at - told : undefined,
+        };
+        marks.b = b.lines.all.length;
+      }
       if (values.minted) {
         await cut(true, "a");
         await Promise.all([
@@ -1189,7 +1225,7 @@ try {
       result.wrong = wrong;
       const twice = {
         a: doubled(a.lines.all, marks.a, Number.POSITIVE_INFINITY),
-        b: doubled(b.lines.all, marks.b, split.b),
+        b: doubled(b.lines.all, marks.b, split.b, values.landed === undefined ? 0 : wrote.rows - 1),
       };
       result.doubled = twice;
       const landed = { a: dumped(a, settled.a), b: dumped(b, settled.b) };
@@ -1210,6 +1246,7 @@ try {
       if (values.unstood) result.unstood = { answered, fewest };
       result.pass =
         (!values.minted || !JSON.stringify(result.minted).includes("stalled")) &&
+        (values.landed === undefined || (result.placed as { shown: boolean }).shown) &&
         (!values.unstood || fewest >= 1) &&
         roles === true &&
         ab.length === writes &&
