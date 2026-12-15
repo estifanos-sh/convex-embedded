@@ -517,13 +517,17 @@ const LeadField = memo(function LeadField({ body, editable }: { body: Body; edit
         onBlur={() => lead.focused(false)}
         onChangeText={(next) => lead.change(next)}
         onFocus={() => lead.focused(true)}
-        onSelectionChange={({ nativeEvent }) => lead.select(nativeEvent.selection.start)}
+        onSelectionChange={({ nativeEvent }) =>
+          lead.select(nativeEvent.selection.start, nativeEvent.selection.end)
+        }
+        onSubmitEditing={() => lead.enter()}
         placeholder="Untitled"
         placeholderTextColor={colors.content.secondary}
         ref={attach}
         scrollEnabled={false}
         {...caret(colors)}
         style={[text.page, styles.title]}
+        submitBehavior="submit"
         underlineColorAndroid="transparent"
       >
         <Text style={[text.page, styles.ink]}>{shown === null ? title : `${title}\n`}</Text>

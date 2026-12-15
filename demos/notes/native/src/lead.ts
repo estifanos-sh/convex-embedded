@@ -4,7 +4,7 @@ import type { TextInput } from "react-native";
 import type { Block, BlockId, Body } from "./body";
 import { client } from "./client";
 
-import { mapped, rebased, type Rich } from "../../lib/rich";
+import { mapped, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { PageTitle } from "../../lib/titles";
 
@@ -72,13 +72,9 @@ export class Lead {
   #changing = false;
   /** The text the field shows, as it last reported or was last given. */
   #shown = "";
-  /**
-   * The text the field last reported, which a keystroke it makes over a text it refused derives
-   * from: a structural write that leaves the lines as they stood (Return in the title opening a
-   * head) gives the field nothing new, so it keeps the Return's text and types over it.
-   */
-  #reported: string | undefined;
   #caret = 0;
+  /** The end of the field's selection, from `#caret`. */
+  #end = 0;
   #head: Block | undefined;
   #unview: () => void = () => undefined;
   #state: LeadState = { kind: "head" };
@@ -129,6 +125,7 @@ export class Lead {
     const shift = this.title.draft.length + 1;
     const caret = { start: start + shift, end: end + shift };
     this.#caret = caret.start;
+    this.#end = caret.end;
     this.#placing = caret;
     if (this.#input === null) {
       this.#focusing = caret;
@@ -144,8 +141,9 @@ export class Lead {
     else this.#placing = undefined;
   }
 
-  select(start: number): void {
+  select(start: number, end: number): void {
     this.#caret = start;
+    this.#end = end;
   }
 
   /** Lays the caret where a read that changed the text under it moved it. */
@@ -162,13 +160,21 @@ export class Lead {
   }
 
   /** The field now shows `next`. */
-  change(reported: string): void {
+  change(next: string): void {
+    this.#shown = next;
+    this.#write(this.text, next);
+  }
+
+  /**
+   * Return, which the field hands the lead rather than typing it (`submitBehavior`), so the field
+   * holds only a text the lead gave it: a line break over the selection.
+   */
+  enter(): void {
     const before = this.text;
-    const kept = rebased(before, this.#reported ?? before, reported);
-    this.#reported = reported;
-    this.#shown = reported;
-    const next = kept?.text ?? reported;
-    if (kept !== undefined) this.#caret = Math.max(0, kept.caret - (next.length - before.length));
+    this.#write(before, before.slice(0, this.#caret) + "\n" + before.slice(this.#end));
+  }
+
+  #write(before: string, next: string): void {
     if (next === before) return;
     this.#changing = true;
     try {
@@ -182,6 +188,7 @@ export class Lead {
   #changed(before: string, next: string): void {
     const { from, to, inserted } = spliced(before, next, this.#caret);
     this.#caret = from + inserted.length;
+    this.#end = this.#caret;
     const { title, line } = this.lines.get();
     if (line === undefined || to <= title.length) {
       const [first = "", ...rest] = next
@@ -286,6 +293,7 @@ export class Lead {
     if (this.#placing !== undefined || (this.#focused && text !== this.#shown)) {
       const caret = mapped(text, this.#shown, this.#caret);
       this.#caret = caret;
+      this.#end = caret;
       this.#placing = { start: caret, end: caret };
     }
     this.#shown = text;

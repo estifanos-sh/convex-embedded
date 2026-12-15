@@ -616,8 +616,9 @@ async function entered(lead: Lead, text: string): Promise<void> {
   for (const key of ["\n", ...Array.from(text)]) {
     const shown = lead.text;
     const at = key === "\n" ? lead.lines.get().title.length : shown.length;
-    lead.select(at);
-    lead.change(shown.slice(0, at) + key + shown.slice(at));
+    lead.select(at, at);
+    if (key === "\n") lead.enter();
+    else lead.change(shown.slice(0, at) + key + shown.slice(at));
     await new Promise<number>((resolve) => requestAnimationFrame(resolve));
   }
 }
@@ -629,9 +630,8 @@ async function entered(lead: Lead, text: string): Promise<void> {
 async function merged(body: Body, at: number): Promise<void> {
   const { lead } = body;
   const caret = lead.lines.get().title.length + 1 + at;
-  const shown = lead.text;
-  lead.select(caret);
-  lead.change(`${shown.slice(0, caret)}\n${shown.slice(caret)}`);
+  lead.select(caret, caret);
+  lead.enter();
   await until(body.focused, (id) => id !== null && !lead.holds(id));
   const block = body.focusedBlock();
   if (block !== undefined) body.backspace(block);
