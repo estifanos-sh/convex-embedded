@@ -219,6 +219,12 @@ struct SavedBlock: Decodable, Equatable, Identifiable {
   var props: [String: JSON] { keptProps.or([:]) }
 }
 
+/// A write of a space's members the deployment refused, as `members:refused` answers it.
+struct RefusedMember: Decodable, Equatable {
+  let member: DocumentID<MemberRow>
+  let revision: Revision
+}
+
 /// A page's revision as `rev:list` answers it: a savepoint, or a write the deployment refused.
 struct Revision: Decodable, Equatable, Identifiable, Hashable {
   let revId: String

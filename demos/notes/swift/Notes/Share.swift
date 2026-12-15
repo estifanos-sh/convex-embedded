@@ -13,6 +13,9 @@ struct ShareSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var members: Live<[MemberRow]>?
   @State private var links: Pages<InviteRow>?
+  /// A role change or removal the deployment refused, kept on this device as a `rejected` revision
+  /// of the member's row and never through its call (docs/spec/mutations/revisions.yaml, Origin).
+  @State private var refused: Live<RefusedMember?>?
   @State private var shown = Shown.sheet
 
   /// What the sheet presents over itself: nothing, the in-person verify card, or the ask to end
@@ -53,6 +56,20 @@ struct ShareSheet: View {
             Footer("These pages are sealed: they open only on members' own devices, so verify each member in person.")
           }
         }
+        if let kept = refused?.value.flatMap({ $0 }) {
+          Section {
+            Notice(
+              title: "Your change wasn't saved", detail: kept.revision.why, unread: true,
+              code: kept.revision.unexplained)
+            Button("OK") {
+              Task {
+                await workspace.run("members:dismiss", ["id": kept.member, "revId": kept.revision.revId])
+              }
+            }
+          }
+        } else if let failure = refused?.failed {
+          Section { FailureRow(failure: failure) { refused?.reopen() } }
+        }
         if let failure = workspace.failure {
           Section { FailureRow(failure: failure) { workspace.failure = nil } }
         }
@@ -80,12 +97,16 @@ struct ShareSheet: View {
       if members == nil {
         members = Live(workspace.client, "members:list", ["space": space.id])
       }
+      if refused == nil {
+        refused = Live(workspace.client, "members:refused", ["space": space.id])
+      }
       if links == nil, space.role == .owner {
         links = Pages(workspace.client, "invites:list", ["space": space.id], numItems: 16)
       }
     }
     .onDisappear {
       members?.close()
+      refused?.close()
       links?.close()
     }
   }
