@@ -4,9 +4,8 @@ import type { TextInput } from "react-native";
 import type { Block, BlockId, Body } from "./body";
 import { client } from "./client";
 
-import { mapped, type Mark, type Rich } from "../../lib/rich";
+import { mapped, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
-import { Title } from "../../lib/title";
 import { PageTitle } from "../../lib/titles";
 
 type Input = ComponentRef<typeof TextInput>;
@@ -16,24 +15,10 @@ type Caret = { start: number; end: number };
 export type Lines = { readonly title: string; readonly line: Rich | undefined };
 
 /**
- * A head this field inserted (Enter in the title) under `key`: the keys typed on its line are
- * written to it, each as its own call, until its row is the head's.
+ * The field's second line: the body's head, or the head joined to the title, shown in neither place
+ * until its removal lands.
  */
-type Inserted = {
-  readonly key: string;
-  readonly writer: Title;
-};
-
-/**
- * The field's second line: the body's head, a head inserted and still to become it, or the head
- * joined to the title, shown in neither place until its removal lands.
- */
-type LeadState =
-  | { readonly kind: "head" }
-  | { readonly kind: "inserted"; readonly inserted: Inserted }
-  | { readonly kind: "joined"; readonly gone: Block };
-
-const UNMARKED: Mark[] = [];
+type LeadState = { readonly kind: "head" } | { readonly kind: "joined"; readonly gone: Block };
 
 /**
  * The UTF-16 units `from` to `to` of `before` replaced by `inserted` to make `next`. A pure
@@ -168,8 +153,6 @@ export class Lead {
   retry(): void {
     this.failed.write(false);
     this.#watch(this.title.type(this.title.draft));
-    const writer = this.#state.kind === "inserted" ? this.#state.inserted.writer : undefined;
-    if (writer !== undefined) this.#watch(writer.type(writer.draft));
   }
 
   /** The field now shows `next`. */
@@ -210,47 +193,32 @@ export class Lead {
 
   /** A change to the head's line, which `next` it now shows: `inserted` at `at` over `removed` units. */
   #line(next: string, at: number, inserted: string, removed: number): void {
-    const pending = this.#state.kind === "inserted" ? this.#state.inserted : undefined;
     const head = this.#head;
+    if (head === undefined) return;
     if (!next.includes("\n")) {
-      if (pending !== undefined) this.#watch(pending.writer.type(next));
-      else if (head !== undefined) this.body.key(head, next, at + inserted.length);
+      this.body.key(head, next, at + inserted.length);
       return;
     }
-    if (pending === undefined && head !== undefined && inserted === "\n" && removed === 0) {
+    if (inserted === "\n" && removed === 0) {
       head.selection = { start: at, end: at };
       this.body.enter(head, head.selection);
       return;
     }
-    const [first = "", ...rest] = next.split("\n");
-    if (pending !== undefined) {
-      this.#watch(pending.writer.type(first));
-      const [head = "", ...more] = rest;
-      this.body.place(pending.key, head, more, true);
-    } else if (head !== undefined) this.body.changed(head, next);
+    this.body.changed(head, next);
   }
 
-  /** New paragraphs of `texts` at the top of the page, the first the head. */
+  /**
+   * New paragraphs of `texts` at the top of the page, the first the head: each insert lays its row
+   * as it is called (lib/laid.ts), so the body's head is the first before this returns.
+   */
   #open(texts: readonly string[]): void {
     const [first = "", ...rest] = texts;
-    const key = this.body.place(null, first, rest, rest.length > 0);
-    const inserted: Inserted = {
-      key,
-      writer: new Title(({ base, next }) => this.body.blocks.type(key, base, next), first),
-    };
-    this.#state = { kind: "inserted", inserted };
-    inserted.writer.subscribe(() => this.#update());
-    this.#update();
+    this.body.place(null, first, rest, rest.length > 0);
   }
 
   /** Backspace at the start of the head's line: its text joins the title's end. */
   #join(): void {
-    const state = this.#state;
     this.#state = { kind: "head" };
-    if (state.kind === "inserted") {
-      this.body.discard(state.inserted.key);
-      return;
-    }
     const head = this.#head;
     if (head === undefined) return;
     this.#state = { kind: "joined", gone: head };
@@ -281,38 +249,12 @@ export class Lead {
     this.#update();
   }
 
-  /** The line the field shows under the title, and the inserted head, until its row is the head's. */
-  #line2(): Rich | undefined {
-    const state = this.#state;
-    if (state.kind === "inserted") {
-      const pending = state.inserted;
-      const block = this.body.keyed(pending.key);
-      if (
-        block === undefined ||
-        pending.writer.pending ||
-        pending.writer.failed ||
-        block.text !== pending.writer.draft ||
-        block !== this.#head
-      )
-        return { text: pending.writer.draft, marks: UNMARKED };
-      this.#state = { kind: "head" };
-    }
-    if (state.kind === "joined") return undefined;
-    return this.#head?.rich;
-  }
-
   #update(): void {
     if (this.#changing) return;
-    const line = this.#line2();
-    const title = this.title.draft;
     const state = this.#state;
-    this.hides.write(
-      state.kind === "joined"
-        ? state.gone.id
-        : state.kind === "head"
-          ? this.#head?.id
-          : this.body.keyed(state.inserted.key)?.id,
-    );
+    const line = state.kind === "joined" ? undefined : this.#head?.rich;
+    const title = this.title.draft;
+    this.hides.write(state.kind === "joined" ? state.gone.id : this.#head?.id);
     const was = this.lines.get();
     if (was.title === title && same(was.line, line)) return;
     const text = line === undefined ? title : `${title}\n${line.text}`;

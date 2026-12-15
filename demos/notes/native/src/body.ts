@@ -483,15 +483,13 @@ export class Body extends Editor<Block> {
 
   /**
    * New top-level paragraphs of `first` and then `rest` after the block keyed `after` (first when
-   * null), each shown as its insert is called, the caret at the start of the last when `aim`: the
-   * first's key.
+   * null), each shown as its insert is called, the caret at the start of the last when `aim`.
    */
-  place(after: string | null, first: string, rest: readonly string[], aim: boolean): string {
-    const head = crypto.randomUUID();
+  place(after: string | null, first: string, rest: readonly string[], aim: boolean): void {
     let previous = after;
     const written: Promise<BlockId>[] = [];
-    for (const [index, text] of [first, ...rest].entries()) {
-      const key = index === 0 ? head : crypto.randomUUID();
+    for (const text of [first, ...rest]) {
+      const key = crypto.randomUUID();
       written.push(
         this.blocks.insert({ parent: null, after: previous }, key, "paragraph", paragraph, text),
       );
@@ -499,12 +497,6 @@ export class Body extends Editor<Block> {
     }
     if (aim && previous !== null) this.aim(previous, { start: 0, end: 0 });
     void this.run(() => Promise.all(written));
-    return head;
-  }
-
-  /** Deletes the block keyed `key`, which this device inserted and nothing else holds yet. */
-  discard(key: string): void {
-    void this.run(() => this.blocks.remove([key]));
   }
 
   /**
