@@ -1137,7 +1137,9 @@ impl Chars {
 
     /// docs/spec/mutations/revisions.yaml, Archive
     pub fn refuse(&mut self, counters: &[i64]) -> Result<(), StorageError> {
-        self.refuse_where(counters, &|_, _| true)
+        let gone = self.refuse_where(counters, &|_, _| true)?;
+        self.vacated(&gone);
+        Ok(())
     }
 
     /// docs/spec/fields/held.yaml, Anchored
@@ -1145,7 +1147,7 @@ impl Chars {
         &mut self,
         counters: &[i64],
         leaves: &dyn Fn(&Self, &Record) -> bool,
-    ) -> Result<(), StorageError> {
+    ) -> Result<FxHashSet<Handle>, StorageError> {
         let mut leaving = counters.to_vec();
         leaving.sort_unstable();
         leaving.dedup();
@@ -1164,10 +1166,10 @@ impl Chars {
             }
             self.vacate(counter, &mut gone)?;
         }
-        match first {
-            Some(first) => self.follow(&gone, first),
-            None => Ok(()),
+        if let Some(first) = first {
+            self.follow(&gone, first)?;
         }
+        Ok(gone)
     }
 
     /// docs/spec/fields/held.yaml, Anchored
@@ -1199,6 +1201,7 @@ impl Chars {
                 if last > handle {
                     self.view.remove(handle, cells(last - handle)?)?;
                     self.work.removed += u64::from(last - handle);
+                    gone.extend(handle..last);
                 }
                 if self.view.local_follows(last)? {
                     self.view.change(last, 1, &mut |piece| {
@@ -1208,6 +1211,7 @@ impl Chars {
                 } else {
                     self.view.remove(last, 1)?;
                     self.work.removed += 1;
+                    gone.insert(last);
                 }
                 handle = last + 1;
             }

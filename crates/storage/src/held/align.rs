@@ -376,7 +376,8 @@ impl Chars {
                         .piece(insert.handle)
                         .is_ok_and(|(piece, _)| !piece.keyed())
                 })
-        })
+        })?;
+        Ok(())
     }
 
     /// docs/spec/fields/held.yaml, Anchored
@@ -396,13 +397,29 @@ impl Chars {
         if let Some((at, len)) = first {
             self.view.remove(at, len)?;
         }
+        self.vacated(gone);
+        self.follow(gone, i64::MIN)
+    }
+
+    /// docs/spec/fields/held.yaml, Cells, Anchored: a cell that left the view with a refused record
+    /// or an unheld seed is hidden by no pending delete, so each delete of it, and each landing or
+    /// dead stretch naming it, goes. A folded record's local cells leave too (`unlanded`), but
+    /// the deployment holds them, so a later delete of one still stands.
+    pub(super) fn vacated(&mut self, gone: &FxHashSet<Handle>) {
         self.dead.retain(&mut |cell| !gone.contains(cell));
         for landed in self.retained.values_mut() {
             landed
                 .inserted
                 .retain(|(cell, len)| !(*cell..*cell + *len).any(|cell| gone.contains(&cell)));
         }
-        for record in self.records.values_mut() {
+        let mut changed = Vec::new();
+        for (counter, record) in self.records.iter_mut() {
+            let names = |delete: &Delete| {
+                (delete.handle..delete.handle + delete.len).any(|cell| gone.contains(&cell))
+            };
+            if !record.deletes().iter().any(names) {
+                continue;
+            }
             let mut kept = Vec::with_capacity(record.deletes().len());
             for delete in record.deletes() {
                 let mut from = None;
@@ -421,8 +438,11 @@ impl Chars {
                 }
             }
             record.set_deletes(kept);
+            changed.push(counter);
         }
-        self.follow(gone, i64::MIN)
+        for counter in changed {
+            self.unsaved.record(counter);
+        }
     }
 }
 
