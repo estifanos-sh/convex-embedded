@@ -265,6 +265,7 @@ impl Peer {
             op,
             secret: self.slots.get(name).cloned(),
             failure: None,
+            marker: true,
         }
     }
 

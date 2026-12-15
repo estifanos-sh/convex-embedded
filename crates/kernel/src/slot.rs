@@ -168,6 +168,8 @@ pub(crate) struct Slot {
     pub(crate) sealed: bool,
     /// docs/spec/runtime/kernel.yaml, Slotted
     store: String,
+    /// docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker
+    marked: bool,
 }
 
 impl Slot {
@@ -290,7 +292,7 @@ impl Slot {
     pub(crate) fn slotted(
         &mut self,
         op: u32,
-        (secret, failure): (Option<Vec<u8>>, Option<HostFailure>),
+        (secret, failure, marker): (Option<Vec<u8>>, Option<HostFailure>, bool),
         sealing: &mut Entropy,
         outbox: &mut Outbox,
     ) {
@@ -310,6 +312,7 @@ impl Slot {
                 return;
             }
         };
+        self.marked = marker;
         match (secret, failure) {
             (secret, Some(failure)) => {
                 drop(secret.and_then(Seed::take));
@@ -681,10 +684,12 @@ impl Slot {
         }
     }
 
-    /// docs/spec/storage/durability.md, Marker
+    /// docs/spec/storage/durability.md, Marker; docs/spec/sync/keys.yaml, Slot
     pub(crate) fn marker(&self, store: &EmbeddedStore) -> Option<String> {
         match &self.state {
-            State::Held { owner, .. } if self.stands(owner, store) => Some(owner.device()),
+            State::Held { owner, .. } if self.marked && self.stands(owner, store) => {
+                Some(owner.device())
+            }
             _ => None,
         }
     }

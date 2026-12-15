@@ -821,7 +821,8 @@ Slot:
     of the deployment and partition it stands in answers (runtime/kernel.yaml, Loaded), so no record
     it mints after a restore takes a counter the store before it may have spent. On Node, Bun and the browser
     nothing lies outside what a backup or a copy of the store's directory or profile brings back, so
-    their slots hold no marker and a restore there carries the key: the store resumes its room
+    their slots hold no marker, each host saying in its answer to a slot's read whether it keeps
+    one, and a restore there carries the key: the store resumes its room
     authors at the turns it held. Where no peer holds a later turn of them it is the device it was;
     where one does, its next room frame at that turn is a fork that convicts it (sync/peers.yaml,
     Checked, Forked), a device of its account removes it (Leave), and it unlocks as a new device,

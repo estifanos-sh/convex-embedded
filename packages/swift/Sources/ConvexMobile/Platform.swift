@@ -83,9 +83,9 @@ final class Platform {
       let input: Wire.CoreInput
       do {
         let slot = Slot(group: group, synced: synced, store: store)
-        input = .slotted(op: op, secret: try count.map { try slot.device(name, count: $0) } ?? slot.read(name))
+        input = .slotted(op: op, secret: try count.map { try slot.device(name, count: $0) } ?? slot.read(name), marker: true)
       } catch {
-        input = .slotted(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
+        input = .slotted(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"), marker: true)
       }
       guard let owner else { return Self.wipe(input) }
       owner.run {
@@ -143,7 +143,7 @@ final class Platform {
 
   /// docs/spec/runtime/swift.yaml, Keychain
   private static func wipe(_ input: Wire.CoreInput) {
-    if case .slotted(_, let secret?, _) = input { Slot.wipe(secret) }
+    if case .slotted(_, let secret?, _, _) = input { Slot.wipe(secret) }
   }
 
   /// docs/spec/runtime/calls.yaml, Exchange

@@ -417,11 +417,17 @@ export class Performer {
   private async slot(op: number, name: string): Promise<void> {
     try {
       const secret = await this.held().read(name);
-      this.give({ kind: "slotted", op, ...(secret === undefined ? {} : { secret }) });
+      this.give({
+        kind: "slotted",
+        op,
+        marker: false,
+        ...(secret === undefined ? {} : { secret }),
+      });
     } catch (error) {
       this.give({
         kind: "slotted",
         op,
+        marker: false,
         failure: { kind: "refused", message: errorMessage(error) },
       });
     }

@@ -328,6 +328,7 @@ impl Device {
                         op,
                         secret: Some(vec![5; 32]),
                         failure: None,
+                        marker: true,
                     }),
                     CoreEffect::Mark { op, .. } => {
                         inputs.push(CoreInput::Marked { op, failure: None });

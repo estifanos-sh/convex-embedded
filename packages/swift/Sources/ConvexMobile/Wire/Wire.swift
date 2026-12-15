@@ -1110,7 +1110,7 @@ extension Wire {
     case writable(link: UInt32, channel: UInt32)
     case channeled(link: UInt32, channel: UInt32? = nil, opened: Bool)
     case unlinked(link: UInt32, ended: String)
-    case slotted(op: UInt32, secret: [UInt8]? = nil, failure: HostFailure? = nil)
+    case slotted(op: UInt32, secret: [UInt8]? = nil, failure: HostFailure? = nil, marker: Bool)
     case filled(op: UInt32, failure: HostFailure? = nil)
     case emptied(op: UInt32, failure: HostFailure? = nil)
     case marked(op: UInt32, failure: HostFailure? = nil)
@@ -3049,11 +3049,12 @@ extension Wire {
       out.u32(45)
       out.u32(f_link)
       out.str(f_ended)
-      case .slotted(let f_op, let f_secret, let f_failure):
+      case .slotted(let f_op, let f_secret, let f_failure, let f_marker):
       out.u32(46)
       out.u32(f_op)
       try out.option(f_secret) { o0 in out.bytes(o0) }
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
+      out.bool(f_marker)
       case .filled(let f_op, let f_failure):
       out.u32(47)
       out.u32(f_op)
@@ -3282,7 +3283,8 @@ extension Wire {
       let f_op = try input.u32()
       let f_secret = try input.option { try input.bytes() }
       let f_failure = try input.option { try Wire.readHostFailure(input) }
-      return .slotted(op: f_op, secret: f_secret, failure: f_failure)
+      let f_marker = try input.bool()
+      return .slotted(op: f_op, secret: f_secret, failure: f_failure, marker: f_marker)
       case 47:
       let f_op = try input.u32()
       let f_failure = try input.option { try Wire.readHostFailure(input) }

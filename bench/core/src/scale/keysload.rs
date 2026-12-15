@@ -311,6 +311,7 @@ impl Device {
                             op,
                             secret: (!recovery).then(|| vec![5; 32]),
                             failure: None,
+                            marker: true,
                         });
                     }
                     CoreEffect::Fill { op, .. } if self.through => {

@@ -1234,6 +1234,7 @@ pub(super) fn answer(
             op,
             secret: slots.get(&name).cloned(),
             failure: None,
+            marker: true,
         },
         CoreEffect::Fill {
             op, name, secret, ..

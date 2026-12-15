@@ -103,9 +103,9 @@ internal class Platform(private val owner: Owner, private val context: Context, 
           count != null -> slot.device(name, count)
           else -> slot.read(name)
         }
-        CoreInput.Slotted(op, secret = secret)
+        CoreInput.Slotted(op, secret = secret, marker = true)
       } catch (error: Exception) {
-        CoreInput.Slotted(op, failure = refused(error))
+        CoreInput.Slotted(op, failure = refused(error), marker = true)
       }
       try {
         withContext(owner.host) { owner.give(input) }

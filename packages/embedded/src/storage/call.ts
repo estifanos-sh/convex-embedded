@@ -565,7 +565,7 @@ export type CoreInput =
   | { kind: "writable"; link: number; channel: number }
   | { kind: "channeled"; link: number; channel?: number; opened: boolean }
   | { kind: "unlinked"; link: number; ended: string }
-  | { kind: "slotted"; op: number; secret?: Uint8Array; failure?: HostFailure }
+  | { kind: "slotted"; op: number; secret?: Uint8Array; failure?: HostFailure; marker: boolean }
   | { kind: "filled"; op: number; failure?: HostFailure }
   | { kind: "emptied"; op: number; failure?: HostFailure }
   | { kind: "marked"; op: number; failure?: HostFailure }
@@ -2342,6 +2342,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         out.byte(1);
         writeHostFailure(out, value.failure);
       }
+      out.bool(value.marker);
       return;
     case "filled":
       out.u32(47);

@@ -112,7 +112,7 @@ final class Core: Wire.Transport, Sendable {
     let number = encoded.withUnsafeBufferPointer {
       cem_give(handle, $0.baseAddress, UInt($0.count), &error)
     }
-    if inputs.contains(where: { if case .slotted(_, .some, _) = $0 { true } else { false } }) {
+    if inputs.contains(where: { if case .slotted(_, .some, _, _) = $0 { true } else { false } }) {
       Slot.wipe(encoded)
     }
     if error.len > 0 { throw failure(error) }

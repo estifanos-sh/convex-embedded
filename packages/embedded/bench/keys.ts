@@ -50,6 +50,7 @@ export class Keyer {
           inputs.push({
             kind: "slotted",
             op: effect.op,
+            marker: false,
             ...(secret === undefined ? {} : { secret }),
           });
         } else if (effect.kind === "fill") {

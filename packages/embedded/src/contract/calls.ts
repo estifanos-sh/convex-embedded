@@ -587,7 +587,7 @@ export const BINDING_DECLARATION = {
         channeled: { link: "u32", channel: "u32?", opened: "bool" },
         unlinked: { link: "u32", ended: "str" },
         // docs/spec/runtime/calls.yaml, Slots
-        slotted: { op: "u32", secret: "bytes?", failure: "HostFailure?" },
+        slotted: { op: "u32", secret: "bytes?", failure: "HostFailure?", marker: "bool" },
         filled: { op: "u32", failure: "HostFailure?" },
         emptied: { op: "u32", failure: "HostFailure?" },
         marked: { op: "u32", failure: "HostFailure?" },

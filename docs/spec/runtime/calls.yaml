@@ -389,7 +389,8 @@ Session:
 Slots:
   rule: >-
     `slotted`: The host's secret slots (sync/keys.yaml, Slot): `slotted`, what the slot the `slot`
-    effect `op` named holds, none for an empty slot; `filled`, the `fill` effect `op` wrote it;
+    effect `op` named holds, none for an empty slot, and `marker`, whether its host keeps the
+    slot's marker; `filled`, the `fill` effect `op` wrote it;
     `emptied`, the `empty` effect `op` removed it; `marked`, `mark`'s. `slot`: The host's secret
     slots, each `name`d (sync/keys.yaml, Slot, Recovery): `slot` reads one, answered `slotted`;
     `fill` writes the 32-byte secret `secret` to a slot that held none, answered `filled`, released

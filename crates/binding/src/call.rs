@@ -3593,6 +3593,7 @@ pub enum CoreInput<'a> {
         op: u32,
         secret: Option<Vec<u8>>,
         failure: Option<HostFailure>,
+        marker: bool,
     },
     Filled {
         op: u32,
@@ -4263,6 +4264,7 @@ impl<'a> CoreInput<'a> {
             op,
             secret,
             failure,
+            marker,
         } = self
         else {
             return;
@@ -4275,6 +4277,7 @@ impl<'a> CoreInput<'a> {
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
+        out.bool(*marker);
     }
 
     #[inline(never)]
@@ -4770,6 +4773,7 @@ impl<'a> CoreInput<'a> {
             op: input.u32()?,
             secret: input.option(&mut |input| input.bytes())?,
             failure: input.option(&mut |input| HostFailure::decode(input))?,
+            marker: input.bool()?,
         })
     }
 
@@ -4992,10 +4996,12 @@ impl<'a> CoreInput<'a> {
                 op,
                 secret,
                 failure,
+                marker,
             } => CoreInput::Slotted {
                 op,
                 secret,
                 failure,
+                marker,
             },
             Self::Filled { op, failure } => CoreInput::Filled { op, failure },
             Self::Emptied { op, failure } => CoreInput::Emptied { op, failure },

@@ -68,6 +68,7 @@ impl Device {
                             op,
                             secret: first.then(|| self.seed.clone()),
                             failure: None,
+                            marker: true,
                         });
                     }
                     CoreEffect::Fill { op, .. } => {

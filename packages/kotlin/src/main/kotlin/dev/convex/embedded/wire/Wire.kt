@@ -395,7 +395,7 @@ sealed interface CoreInput {
   data class Writable(val link: Long, val channel: Long) : CoreInput
   data class Channeled(val link: Long, val opened: Boolean, val channel: Long? = null) : CoreInput
   data class Unlinked(val link: Long, val ended: String) : CoreInput
-  data class Slotted(val op: Long, val secret: ByteArray? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
+  data class Slotted(val op: Long, val marker: Boolean, val secret: ByteArray? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Filled(val op: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Emptied(val op: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Marked(val op: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
@@ -2442,6 +2442,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(value.op)
       out.option(value.secret) { o0 -> out.bytes(o0) }
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
+      out.bool(value.marker)
     }
     is CoreInput.Filled -> {
       out.u32(47L)
@@ -2723,7 +2724,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_op = input.u32()
       val f_secret = input.option { input.bytes() }
       val f_failure = input.option { readHostFailure(input) }
-      CoreInput.Slotted(op = f_op, secret = f_secret, failure = f_failure)
+      val f_marker = input.bool()
+      CoreInput.Slotted(op = f_op, secret = f_secret, failure = f_failure, marker = f_marker)
     }
     47 -> {
       val f_op = input.u32()

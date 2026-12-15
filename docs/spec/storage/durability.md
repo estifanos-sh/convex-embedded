@@ -83,7 +83,8 @@ it wait for it in turn. A refused write is the device's own fact, not a link's: 
 it and nothing it holds is dropped, since a link ended and dialed again would send the frames past
 no fresh fence. What waited for it waits on, and the write is asked again with the next burst's
 write or the next link message, whichever comes first, so no frame leaves past a marker that does
-not count it. A host that keeps no marker answers the write at once.
+not count it. A host that keeps no marker says so in its answer to the slot's read
+(sync/keys.yaml, Slot), and the store asks it no write: its frames wait on no marker.
 
 ## Edges
 
