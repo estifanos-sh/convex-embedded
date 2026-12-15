@@ -289,6 +289,10 @@ data class Inside(val user: UserId, val name: String)
 @Serializable
 data class DeviceRow(val device: DeviceKey, val name: String, val current: Boolean)
 
+/** A write of a space's members the deployment refused, as `members:refused` answers it. */
+@Serializable
+data class RefusedMember(val member: MemberId, val revision: Revision)
+
 @Serializable
 data class Revision(
     val revId: RevisionId,

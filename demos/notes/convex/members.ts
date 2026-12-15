@@ -1,6 +1,7 @@
-import { ConvexError, type GenericId, v } from "convex/values";
+import { revisionValidator } from "@estifanos-sh/convex-embedded/values";
+import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
-import { replicated, type MutationCtx } from "./_embedded/members";
+import { replicated, revisions, type MutationCtx } from "./_embedded/members";
 import { caller, member } from "./lib/access";
 import { memberRow } from "./lib/rows";
 import { roleValidator } from "./schema";
@@ -15,6 +16,46 @@ export const list = replicated.query({
       .query("members")
       .withIndex("by_space_and_user", (q) => q.eq("space", space))
       .collect();
+  },
+});
+
+const history = revisions("members");
+
+/**
+ * A write of this space's members the deployment refused, while it needs you: each member row's
+ * newest revision, the newest of those while it is `rejected`, null otherwise. The device keeps a
+ * refused write as that revision alone, never through its call (docs/spec/mutations/revisions.yaml,
+ * Archive, Origin), so this is how the Members sheet learns a role change or removal was turned
+ * away; `dismiss` removes it once seen.
+ */
+export const refused = replicated.query({
+  args: { space: v.id("spaces") },
+  returns: v.union(v.object({ member: v.id("members"), revision: revisionValidator }), v.null()),
+  handler: async (ctx, { space }) => {
+    await member(ctx, space, "viewer");
+    const one = { cursor: null, numItems: 1 };
+    let newest: { member: GenericId<"members">; revision: Infer<typeof revisionValidator> } | null =
+      null;
+    for await (const row of ctx.db
+      .query("members")
+      .withIndex("by_space_and_user", (q) => q.eq("space", space))) {
+      const held = (await history.list(ctx, row._id, one)).page[0];
+      if (held !== undefined && (newest === null || held.createdAt > newest.revision.createdAt))
+        newest = { member: row._id, revision: held };
+    }
+    return newest?.revision.origin === "rejected" ? newest : null;
+  },
+});
+
+/** Removes the refused write `refused` answers, once its device has shown it (Kept). */
+export const dismiss = replicated.mutation({
+  args: { id: v.id("members"), revId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id, revId }) => {
+    const target = await ctx.db.get(id);
+    if (target === null) throw new ConvexError({ code: "NOT_FOUND", id });
+    await member(ctx, target.space, "viewer");
+    return await history.remove(ctx, id, revId);
   },
 });
 

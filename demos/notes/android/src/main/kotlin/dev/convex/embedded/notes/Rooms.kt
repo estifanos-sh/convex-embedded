@@ -68,13 +68,12 @@ import kotlinx.coroutines.launch
 
 private val LINK = BuildConfig.LINK_ORIGIN.substringAfter("://")
 
-private fun shareRefusal(error: Throwable): Failure =
+private fun shareRefusal(error: Throwable): Minted =
     when (codeOf(error)) {
-        EmbeddedErrorCode.UNHELD, EmbeddedErrorCode.OFFLINE ->
-            Failure.Said("You’re offline. Share a link once you’re back online.")
+        EmbeddedErrorCode.UNHELD, EmbeddedErrorCode.OFFLINE -> Minted.Offline
         EmbeddedErrorCode.INVALID_ARGUMENT ->
-            Failure.Said("Sample spaces don’t carry invite keys. Create a space with New space to share.")
-        else -> explain(error)
+            Minted.Failed(Failure.Said("Sample spaces don’t carry invite keys. Create a space with New space to share."))
+        else -> Minted.Failed(explain(error))
     }
 
 private fun joinRefusal(error: Throwable): Failure =
@@ -98,6 +97,9 @@ private sealed interface Minted {
     data object Asked : Minted
 
     data class Shown(val link: String, val role: MemberRole) : Minted
+
+    /** Refused for want of the deployment: said while the device is offline, gone once it is back. */
+    data object Offline : Minted
 
     data class Failed(val failure: Failure) : Minted
 }
@@ -123,6 +125,14 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
     }
     DisposableEffect(members) { onDispose { members.close() } }
     val membersState by members.state.collectAsStateWithLifecycle()
+    val refused = remember(space) {
+        workspace.client.live<RefusedMember?>(workspace.scope, "members:refused", mapOf("space" to space.raw))
+    }
+    DisposableEffect(refused) { onDispose { refused.close() } }
+    val refusedState by refused.state.collectAsStateWithLifecycle()
+    val offline by remember(workspace) {
+        workspace.sync.map { it.isOffline }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = workspace.sync.value.isOffline)
 
     val links = remember(space, owner) {
         if (owner) {
@@ -168,7 +178,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
-                            Minted.Failed(shareRefusal(error))
+                            shareRefusal(error)
                         }
                         val now = subscreen
                         if (now is ShareSubscreen.Members) subscreen = now.copy(minted = result)
@@ -186,6 +196,28 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                         contentPadding = PaddingValues(bottom = 24.dp),
                     ) {
                         item(key = "members-header") { SectionLabel("Members") }
+                        (refusedState as? QueryState.Failed)?.let { failed ->
+                            item(key = "refused-failed") {
+                                Empty("Refused changes didn’t load", failed.failure, action = "Try again" to refused::reopen)
+                            }
+                        }
+                        refusedState.valueOrNull?.let { kept ->
+                            item(key = "refused") {
+                                NoticeCard(
+                                    title = "Your change wasn’t saved",
+                                    line = kept.revision.reason(),
+                                    code = kept.revision.unexplained(),
+                                    action = "OK" to {
+                                        scope.launch {
+                                            workspace.run(
+                                                "members:dismiss",
+                                                mapOf("id" to kept.member.raw, "revId" to kept.revision.revId.raw),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
                         if (membersState is QueryState.Asked) {
                             item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
                         } else if (membersState.valueOrNull.orEmpty().isNotEmpty()) {
@@ -276,9 +308,15 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                             Modifier.fillMaxWidth(),
                                             enabled = current.minted != Minted.Asked && LINK.isNotEmpty(),
                                         )
-                                        val failed = current.minted as? Minted.Failed
-                                        if (failed != null) {
-                                            ErrorText(failed.failure, Modifier.padding(top = 12.dp))
+                                        when (val minted = current.minted) {
+                                            is Minted.Failed -> ErrorText(minted.failure, Modifier.padding(top = 12.dp))
+                                            Minted.Offline -> if (offline) {
+                                                ErrorText(
+                                                    Failure.Said("You’re offline. Share a link once you’re back online."),
+                                                    Modifier.padding(top = 12.dp),
+                                                )
+                                            }
+                                            Minted.None, Minted.Asked, is Minted.Shown -> Unit
                                         }
                                     }
                                 }

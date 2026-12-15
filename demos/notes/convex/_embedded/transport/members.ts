@@ -9,11 +9,13 @@ export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "members").register([
   "create",
+  "dismiss",
   "list",
+  "refused",
   "remove",
   "update",
 ]);
 
-export const { create, list, remove, update } = $transports;
+export const { create, dismiss, list, refused, remove, update } = $transports;
 
 export const embeddedRun = new Transports($app, "members").runs();

@@ -805,12 +805,13 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
             keyboard = KeyboardType.Number,
             refusal = told,
             busy = check == Check.Busy,
+            edited = { if (told != null) check = Check.Idle },
             submit = verify,
         )
     }
 }
 
-/** Where the verify card's check of a code stands; a refusal shows on the card, over which no notice draws. */
+/** Where the verify card's check of a code stands: a refusal shows on the card until the code is edited or the dialog cancelled. */
 private sealed interface Check {
     data object Idle : Check
 

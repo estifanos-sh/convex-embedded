@@ -21,6 +21,13 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   contexts,
   manifest: {
-    members: { create: "mutation", list: "query", remove: "mutation", update: "mutation" },
+    members: {
+      create: "mutation",
+      dismiss: "mutation",
+      list: "query",
+      refused: "query",
+      remove: "mutation",
+      update: "mutation",
+    },
   },
 });

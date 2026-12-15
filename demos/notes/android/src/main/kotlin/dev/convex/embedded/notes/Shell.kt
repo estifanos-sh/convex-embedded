@@ -456,6 +456,7 @@ fun CodeDialog(
     keyboard: KeyboardType = KeyboardType.Text,
     refusal: String? = null,
     busy: Boolean = false,
+    edited: () -> Unit = {},
     submit: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
@@ -468,7 +469,10 @@ fun CodeDialog(
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = {
+                        text = it
+                        edited()
+                    },
                     placeholder = { Text(placeholder) },
                     isError = refusal != null,
                     supportingText = refusal?.let { { Text(it) } },
