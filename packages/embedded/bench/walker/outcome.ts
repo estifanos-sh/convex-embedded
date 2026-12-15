@@ -18,7 +18,6 @@ import {
   type Event,
   Outcome,
   type Ran,
-  type Refusal,
   type State,
   type Verdict,
 } from "../../src/component/outcome";
@@ -52,9 +51,6 @@ const decodeVerdict = (name: string): Verdict | undefined =>
 
 const decodeSettled = (name: string): Settled | undefined =>
   decodeVerdict(name) ?? (name === "rejected" || name === "limitExceeded" ? name : undefined);
-
-const decodeRefusal = (name: string): Refusal =>
-  name === "rejected" || name === "limitExceeded" ? name : broken(`no refusal ${name}`);
 
 const decodeAdmit = (name: string): Admit => {
   const outcome = decodeSettled(name);
@@ -100,8 +96,6 @@ const decodeEvent = (op: readonly Json[], plain: boolean): Event => {
     case "fail":
     case "close":
       return { kind, alone: flag(op[2]) };
-    case "refused":
-      return { kind, refusal: decodeRefusal(text(op[2])) };
     case "send":
     case "ask":
     case "past":

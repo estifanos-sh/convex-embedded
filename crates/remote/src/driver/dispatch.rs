@@ -467,15 +467,6 @@ impl Failed {
         self.stub(front.counter, Refusal::Rejected, rejected(reason), carries);
     }
 
-    /// docs/spec/sync/push.yaml, Refused
-    fn refused(&mut self, counter: u64, refusal: Refusal, failed: value::Value) {
-        let carries = match self {
-            Self::None => CARRIES,
-            Self::Halved { carries, .. } | Self::Refuse { carries, .. } => *carries,
-        };
-        self.stub(counter, refusal, failed, carries);
-    }
-
     fn stub(&mut self, counter: u64, refusal: Refusal, failed: value::Value, carries: usize) {
         let through = match self {
             Self::None => counter,
@@ -1525,24 +1516,6 @@ impl PushLane {
             told(tick, self.held_answer(session, true, Answer::Rekeyed)?);
             return Ok(false);
         }
-        if let Some((counter, refusal, value)) = refusal_named(failed)? {
-            let Some(at) = call.sent.iter().position(|sent| sent.counter == counter) else {
-                return Err(refused(failed));
-            };
-            let Some(&entry) = call.went.get(at) else {
-                return Err(refused(failed));
-            };
-            let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Refused(refusal));
-            for effect in effects.iter() {
-                match effect {
-                    Effect::Stubbed => self.failure.state.refused(counter, refusal, value.clone()),
-                    _ => return Err(refused(failed)),
-                }
-            }
-            self.call = None;
-            told(tick, self.held_answer(session, carried, Answer::Kept)?);
-            return Ok(false);
-        }
         // docs/spec/sync/push.yaml, Untyped
         let Some(&entry) = call.went.front() else {
             return Err(refused(failed));
@@ -2285,38 +2258,6 @@ pub(super) fn hosted_id_of(
         Some(id) => store.id().resolve(table, id)?.hosted(),
         None => None,
     })
-}
-
-/// docs/spec/sync/push.yaml, Refused
-fn refusal_named(failed: &FunctionResult) -> RemoteResult<Option<(u64, Refusal, value::Value)>> {
-    let FunctionResult::ConvexError(thrown) = failed else {
-        return Ok(None);
-    };
-    let Some(named) = thrown.data.get("embeddedRefused") else {
-        return Ok(None);
-    };
-    let counter = match named.get("counter") {
-        Some(value::Value::Float64(number)) => {
-            crate::codec::Number::decode(*number).and_then(|counter| u64::try_from(counter).ok())
-        }
-        Some(value::Value::Int64(counter)) => u64::try_from(*counter).ok(),
-        _ => None,
-    };
-    let stub = named.get("failed");
-    let refusal = match stub
-        .and_then(|stub| stub.get("error"))
-        .and_then(|error| error.get("code"))
-        .and_then(value::Value::as_str)
-    {
-        Some("EMBEDDED_REJECTED") => Some(Refusal::Rejected),
-        Some("EMBEDDED_INADMISSIBLE") => Some(Refusal::LimitExceeded),
-        _ => None,
-    };
-    counter
-        .zip(refusal)
-        .zip(stub)
-        .map(|((counter, refusal), stub)| Some((counter, refusal, stub.clone())))
-        .ok_or_else(|| refused(failed))
 }
 
 /// docs/spec/sync/push.yaml, Untyped

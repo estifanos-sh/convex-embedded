@@ -79,8 +79,7 @@ export type Event<R extends Receipted = Receipted> =
   | { readonly kind: "admit"; readonly admit: Admit<R> }
   | { readonly kind: "ran"; readonly ran: Ran }
   | { readonly kind: "deliver"; readonly gap: boolean }
-  | { readonly kind: "fail" | "close"; readonly alone: boolean }
-  | { readonly kind: "refused"; readonly refusal: Refusal };
+  | { readonly kind: "fail" | "close"; readonly alone: boolean };
 
 /** {@link Stub}, {@link Untyped}, {@link RefusedLaw}, {@link Asked} */
 export type Entry =
@@ -273,9 +272,7 @@ export class Outcome {
   #wire<R extends Receipted>(entry: Entry, wire: Wire, event: Event<R>): Stepped<R> {
     switch (event.kind) {
       case "fail":
-        return Outcome.#failed(entry, event.alone ? "rejected" : undefined);
-      case "refused":
-        return Outcome.#failed(entry, event.refusal);
+        return Outcome.#failed(entry, event.alone);
       case "close":
         return Outcome.#closed(entry, event.alone);
       case "replay":
@@ -330,18 +327,14 @@ export class Outcome {
   }
 
   /** {@link Untyped}, {@link RefusedLaw} */
-  static #failed<R extends Receipted>(
-    this: void,
-    entry: Entry,
-    refusal: Refusal | undefined,
-  ): Stepped<R> {
+  static #failed<R extends Receipted>(this: void, entry: Entry, alone: boolean): Stepped<R> {
     switch (entry.kind) {
       case "stub":
         return Outcome.#to({ kind: "ended" }, "end");
       default:
-        return refusal === undefined
-          ? Outcome.#to(QUEUED, "halve")
-          : Outcome.#to({ kind: "stub", refusal }, "stub");
+        return alone
+          ? Outcome.#to({ kind: "stub", refusal: "rejected" }, "stub")
+          : Outcome.#to(QUEUED, "halve");
     }
   }
 

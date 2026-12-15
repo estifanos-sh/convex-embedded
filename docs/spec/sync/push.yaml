@@ -167,21 +167,15 @@ Stub:
 
 Refused:
   rule: >-
-    A record refused after its handler ran commits nothing in the transaction that ran it, as Convex
-    commits nothing for a mutation that throws: the call fails with `ConvexError` data
-    `embeddedRefused` naming the record's counter, its refusal (`EMBEDDED_REJECTED` with the
-    error's reason and data, or `EMBEDDED_INADMISSIBLE` `limitExceeded`) and the rows of its fields
-    its push found gone, and every record of the call before it goes again in a call that ends
-    before it. The device sends it next as its stub carrying that refusal, which the deployment
-    refuses unrun with it, spending its counter and filing its receipt in a call that runs no handler
-    and reads of its rows only the gone ones its stub names, which it collects (fields/log.yaml,
-    Collected); so a refusal's receipt holds none of its handler's reads, and no other writer's run
-    conflicts with it where plain Convex's failed mutation conflicts none. A refusal decided before
-    any handler of the record ran, or once a run rolled back every effect its handler made (its
-    admission, a stub, a stray row, or its held fields' `refused` from the push's step,
-    fields/log.yaml, Hold), is filed in the call that decided it. A
-    stub's refusal is the device's word, as an untyped failure's reason is (Untyped): a device that
-    alters it refuses only its own record.
+    A record refused after its handler ran commits nothing of its handler's, as Convex commits
+    nothing for a mutation that throws: its step, nested in the push's call, rolls back every
+    effect its handler made, and the call files the refusal, its first error (`EMBEDDED_REJECTED`
+    with the error's reason and data, or `EMBEDDED_INADMISSIBLE` `limitExceeded`), spending its
+    counter, and goes on past it (mutations/replay.yaml, Runs). A refusal decided before any
+    handler of the record ran (its admission, a stub, a stray row, or its held fields' `refused`
+    from the push's step, fields/log.yaml, Hold) is filed in the call that decided it too, so no
+    refusal leaves the call or sends it again. A stub's refusal is the device's word, as an
+    untyped failure's reason is (Untyped): a device that alters it refuses only its own record.
   from: [Stub, Untyped, principles.Convex, principles.NoLoss, principles.Typed]
 
 Settles:

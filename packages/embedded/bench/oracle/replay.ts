@@ -5959,7 +5959,6 @@ export class Replay {
     records: readonly Sent[],
     replica = REPLICA,
     at?: number,
-    stubs: ReadonlyMap<number, Value> = new Map(),
     whole = false,
   ): Promise<{ answered: number; unstarted: Map<string, string> }> {
     const held = records.some(
@@ -5981,19 +5980,6 @@ export class Replay {
       ...(this.#epoch === undefined ? {} : { epoch: this.#epoch }),
       ...(held ? { held: { writer, forget: [], members: [], whole } } : {}),
       records: records.map((record) => {
-        const stub = stubs.get(record.counter);
-        if (stub !== undefined)
-          return {
-            n: `notes:${record.name}`,
-            a: {},
-            c: record.counter,
-            k: record.clock ?? record.counter,
-            ...(record.minted === undefined ? {} : { m: record.minted }),
-            s: "0".repeat(32),
-            t: EPOCH + record.counter,
-            p: new ArrayBuffer(8),
-            x: stub,
-          };
         const inserts = record.local === undefined ? [] : [record.local];
         return {
           n: `notes:${record.name}`,
@@ -6024,40 +6010,10 @@ export class Replay {
       (answer) => ({ answer }),
       (error: unknown) => {
         if (!whole && Push.unread(error)) return { unread: true as const };
-        const named =
-          error instanceof ConvexError
-            ? valueField(Registry.value(error.data), "embeddedRefused")
-            : undefined;
-        if (named === undefined) throw error;
-        return { named };
+        throw error;
       },
     );
-    if ("unread" in pushed) return await this.#push(records, replica, at, stubs, true);
-    if ("named" in pushed) {
-      // docs/spec/sync/push.yaml, Refused
-      const counter = valueField(pushed.named, "counter");
-      const failed = valueField(pushed.named, "failed");
-      const k = records.findIndex((record) => record.counter === counter);
-      if (k < 0 || failed === undefined)
-        this.#fail("threw", "a push named a refused record it did not send");
-      const first = await this.#push(
-        records.slice(0, k + 1),
-        replica,
-        undefined,
-        new Map([...stubs, [records[k].counter, failed]]),
-      );
-      if (first.answered < k + 1 || k + 1 === records.length) return first;
-      const rest = await this.#push(
-        await this.#rekey(records.slice(k + 1), first.unstarted),
-        replica,
-        undefined,
-        stubs,
-      );
-      return {
-        answered: first.answered + rest.answered,
-        unstarted: new Map([...first.unstarted, ...rest.unstarted]),
-      };
-    }
+    if ("unread" in pushed) return await this.#push(records, replica, at, true);
     const { answer } = pushed;
     this.#cost(records);
     const answers = valueItems(valueField(Registry.value(answer), "answers"));
@@ -6093,8 +6049,6 @@ export class Replay {
     const rest = await this.#push(
       await this.#rekey(records.slice(answers.length), unstarted),
       replica,
-      undefined,
-      stubs,
     );
     return {
       answered: answers.length + rest.answered,

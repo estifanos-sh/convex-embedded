@@ -69,7 +69,6 @@ fn event_of(op: &[Json], plain: bool) -> Option<Event> {
         "deliver" => Event::Deliver { gap: flag(2)? },
         "lose" => Event::Lose,
         "fail" => Event::Fail { alone: flag(2)? },
-        "refused" => Event::Refused(refusal_of(text(2)?)?),
         "close" => Event::Close { alone: flag(2)? },
         "replay" => Event::Replay,
         "rotate" => Event::Rotate,
@@ -83,14 +82,6 @@ const fn verdict_json(verdict: Verdict) -> &'static str {
         Verdict::Head => "head",
         Verdict::None => "none",
     }
-}
-
-fn refusal_of(refusal: &str) -> Option<Refusal> {
-    Some(match refusal {
-        "rejected" => Refusal::Rejected,
-        "limitExceeded" => Refusal::LimitExceeded,
-        _ => return None,
-    })
 }
 
 const fn refusal_json(refusal: Refusal) -> &'static str {

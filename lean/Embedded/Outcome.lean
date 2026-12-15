@@ -127,8 +127,6 @@ inductive Event where
   | lose
   /-- Its call failed untyped: whether it was the call's only record. -/
   | fail (alone : Bool)
-  /-- Its call failed naming it refused `r` after its run (sync/push.yaml, Refused). -/
-  | refused (r : Refusal)
   /-- Its socket closed before the answer: whether it was the call's only record. -/
   | close (alone : Bool)
   /-- Its store was emptied and the outbox queues it again. -/
@@ -278,9 +276,8 @@ def step : State → Event → State × List Effect
   | .wire entry .live, .hold => (.wire entry (.answered .held), [.answer .held])
   | .wire entry (.answered a), .deliver gap => delivered gap entry a
   | .wire entry (.answered _), .lose => (.wire entry .sent, [])
-  | .wire (.stub _) _, .fail _ | .wire (.stub _) _, .refused _ => (.ended, [.end_])
+  | .wire (.stub _) _, .fail _ => (.ended, [.end_])
   | .wire _ _, .fail true => (.stub .rejected, [.stubbed])
-  | .wire _ _, .refused r => (.stub r, [.stubbed])
   | .wire _ _, .fail false => (.queued, [.halve])
   | .wire (.stub r) _, .close _ => (.stub r, [])
   | .wire _ _, .close false => (.queued, [.halve])
@@ -325,21 +322,18 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
         simp only [step, hw, State.final] at h'
         cases h'
       | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
-      | refused r => cases entry <;> simp_all [step, State.final]
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | past => cases entry <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | live =>
       cases e with
       | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
-      | refused r => cases entry <;> simp_all [step, State.final]
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | answered a =>
       cases e with
       | deliver gap => exact ⟨entry, a, gap, rfl, rfl⟩
       | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
-      | refused r => cases entry <;> simp_all [step, State.final]
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
 
@@ -392,13 +386,11 @@ theorem resend_answers_first (r : Ran) (entry : Entry) :
   cases entry <;> cases r <;> rfl
 
 /-- A record fails alone at most twice before its replication ends typed: once as itself, its
-stub taking its place, once as its stub; a refusal its call names goes as its stub with its
-code. -/
-theorem fail_bounded (w w' : Wire) (alone : Bool) (r r' : Refusal) :
+stub taking its place, once as its stub. -/
+theorem fail_bounded (w w' : Wire) (alone : Bool) (r' : Refusal) :
     step (.wire .pushed w) (.fail true) = (.stub .rejected, [.stubbed]) ∧
-      step (.wire .pushed w) (.refused r) = (.stub r, [.stubbed]) ∧
       step (.wire (.stub r') w') (.fail alone) = (.ended, [.end_]) := by
-  refine ⟨?_, ?_, ?_⟩ <;> cases w <;> cases w' <;> cases alone <;> rfl
+  refine ⟨?_, ?_⟩ <;> cases w <;> cases w' <;> cases alone <;> rfl
 
 /-- An ended record goes again only when its store replays it or its replica rotates. -/
 theorem ended_rests (e : Event) (h : e ≠ .replay) (h' : e ≠ .rotate) : step .ended e = (.ended, []) := by

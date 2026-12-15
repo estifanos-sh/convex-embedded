@@ -108,8 +108,6 @@ pub enum Event {
     Fail {
         alone: bool,
     },
-    /// docs/spec/sync/push.yaml, Refused
-    Refused(Refusal),
     Close {
         alone: bool,
     },
@@ -277,14 +275,11 @@ impl State {
             (Self::Wire(entry, Wire::Answered(_)), Event::Lose) => {
                 (Self::Wire(entry, Wire::Sent), Effects::default())
             }
-            (Self::Wire(Entry::Stub(_), _), Event::Fail { .. } | Event::Refused(_)) => {
+            (Self::Wire(Entry::Stub(_), _), Event::Fail { .. }) => {
                 (Self::Ended, Effects::one(Effect::End))
             }
             (Self::Wire(_, _), Event::Fail { alone: true }) => {
                 (Self::Stub(Refusal::Rejected), Effects::one(Effect::Stubbed))
-            }
-            (Self::Wire(_, _), Event::Refused(refusal)) => {
-                (Self::Stub(refusal), Effects::one(Effect::Stubbed))
             }
             (Self::Wire(Entry::Stub(refusal), _), Event::Close { .. }) => {
                 (Self::Stub(refusal), Effects::default())
@@ -325,7 +320,6 @@ impl State {
                 | Event::Deliver { .. }
                 | Event::Lose
                 | Event::Fail { .. }
-                | Event::Refused(_)
                 | Event::Close { .. }
                 | Event::Replay
                 | Event::Rotate,

@@ -95,11 +95,6 @@ def effectJson : Effect → Json
   | .renamed => "rename"
   | .owe => "owe"
 
-def refusalOf : String → Except String Refusal
-  | "rejected" => .ok .rejected
-  | "limitExceeded" => .ok .limitExceeded
-  | x => .error s!"no refusal {x}"
-
 def admitName : Admit → String
   | .unbound => "unbound"
   | .after => "after"
@@ -161,7 +156,6 @@ def opJson (r : Nat) : Event → Json
   | .deliver g => Json.arr #["deliver", toJson r, toJson g]
   | .lose => Json.arr #["lose", toJson r]
   | .fail alone => Json.arr #["fail", toJson r, toJson alone]
-  | .refused x => Json.arr #["refused", toJson r, refusalJson x]
   | .close alone => Json.arr #["close", toJson r, toJson alone]
   | .replay => Json.arr #["replay", toJson r]
   | .rotate => Json.arr #["rotate", toJson r]
@@ -183,7 +177,6 @@ def opOf (j : Json) : Except String (Nat × Event) := do
     | "deliver" => do let g ← flag 2; pure (Event.deliver g)
     | "lose" => pure Event.lose
     | "fail" => do let x ← flag 2; pure (Event.fail x)
-    | "refused" => do let x ← refusalOf (← (at_ 2).getStr?); pure (Event.refused x)
     | "close" => do let x ← flag 2; pure (Event.close x)
     | "replay" => pure Event.replay
     | "rotate" => pure Event.rotate
@@ -222,15 +215,13 @@ def runs : Array Ran :=
   #[.wrote .merge, .wrote .merge, .wrote .merge, .wrote .head, .wrote .head, .wrote .none,
     .wrote .none, .threw, .threw, .oversized, .limit, .limit]
 
-def refusals : Array Refusal := #[.rejected, .rejected, .limitExceeded]
-
 def Gen.admit (g : Gen) : Gen × Event :=
   let (g, a) := g.pick admissions .next
   (g, .admit a)
 
 /-- Any event, for a state that may not take it. -/
 def Gen.any (g : Gen) : Gen × Event :=
-  let (d, k) := g.d.next 14
+  let (d, k) := g.d.next 13
   let g := { g with d }
   let (g, b) := g.bool 50
   match k with
@@ -246,7 +237,6 @@ def Gen.any (g : Gen) : Gen × Event :=
   | 9 => (g, .replay)
   | 10 => (g, .hold)
   | 11 => (g, .pass)
-  | 12 => let (g, c) := g.pick refusals .rejected; (g, .refused c)
   | _ => (g, .rotate)
 
 /-- An event drawn for `s`, now and then one it does not take. -/
@@ -262,13 +252,11 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
   | .wire _ .sent =>
     if r < 11 then (g, .past)
     else if r < 82 then g.admit
-    else if r < 86 then let (g, c) := g.pick refusals .rejected; (g, .refused c)
     else if r < 90 then let (g, a) := g.bool 50; (g, .fail a)
     else if r < 97 then let (g, a) := g.bool 50; (g, .close a)
     else (g, .replay)
   | .wire _ .live =>
     if r < 76 then let (g, x) := g.pick runs (.wrote .merge); (g, .ran x)
-    else if r < 82 then let (g, c) := g.pick refusals .rejected; (g, .refused c)
     else if r < 88 then (g, .hold)
     else if r < 94 then let (g, a) := g.bool 50; (g, .fail a)
     else let (g, a) := g.bool 50; (g, .close a)
