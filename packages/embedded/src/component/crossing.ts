@@ -909,8 +909,8 @@ export class Cross {
     if (last) {
       await this.#room.close();
       await admissions.file();
+      await admissions.close();
     }
-    await admissions.close();
     this.#spent.add("log", logging);
     for (const { pending: each, logged: answered } of answers) await this.#settled(each, answered);
     if (folded !== undefined)
@@ -1106,7 +1106,6 @@ export class Cross {
     const writer = new Writer(new Uint8Array(this.#writer)).hex;
     await rooms.release(writer, pushed.counter);
     await rooms.pass(writer, pushed.claims ?? pushed.failed?.claims ?? []);
-    await admissions.close();
     this.#answer({ ...settled, rows: [] });
     if (settled.outcome === Cross.#unbound().outcome) this.#unbounded = true;
     if (Outcome.cuts(settled.outcome, { kind: "pushed" }))

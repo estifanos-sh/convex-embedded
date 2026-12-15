@@ -21,19 +21,5 @@
     "gate": "a patch of 3968 rows applies where plain Convex patches 4000 in one mutation",
     "owner": "wpushone",
     "cause": "batch push on 3968-row patch runs 132 index range reads (120 deployment + 12 cloud LOAD_INDEX_RANGES); max rows fitting in one push is 3963 (LDG-2512)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | push read admissions",
-    "seed": 1,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | push written admissions",
-    "seed": 1,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
   }
 ]

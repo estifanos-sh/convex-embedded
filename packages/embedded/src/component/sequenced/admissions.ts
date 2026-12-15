@@ -39,7 +39,6 @@ export class Admissions implements Admitted<Logged> {
   #replicas: Replicas | undefined;
   #from = 0;
   #row: Row | undefined;
-  readonly #ids = new Map<string, Id<"admissions">>();
   #capabilities: Promise<Capabilities> | undefined;
   readonly #receipts = new Map<string, Receipts>();
 
@@ -48,10 +47,9 @@ export class Admissions implements Admitted<Logged> {
     private readonly held: Admission | undefined,
     private readonly viewed?: Doc<"admissions"> | null,
   ) {
-    if (held !== undefined && held !== null) {
-      this.#ids.set(held.writer, held._id);
+    if (held !== undefined && held !== null)
       this.#row = { kind: "handed", id: held._id, writer: held.writer, owed: {} };
-    } else if (viewed !== undefined && viewed !== null) this.found(viewed);
+    else if (viewed !== undefined && viewed !== null) this.found(viewed);
   }
 
   async next(claimed: Claimed): Promise<Replicas> {
@@ -88,20 +86,16 @@ export class Admissions implements Admitted<Logged> {
   }
 
   /** {@link Held}, {@link Behind} */
-  get admission(): Admission {
-    if (this.#replicas !== undefined) return this.stored(this.#replicas.admission);
-    if (this.held !== undefined) return this.stored(this.held);
+  get admission(): Settled | null {
+    if (this.#replicas !== undefined) return this.#replicas.admission;
+    if (this.held !== undefined) {
+      if (this.held === null) return null;
+      const { _id: _, ...row } = this.held;
+      return row;
+    }
     if (this.viewed === undefined || this.viewed === null) return null;
     const { _id: _, _creationTime: __, ...row } = this.viewed;
-    return this.stored(row);
-  }
-
-  /** {@link Held} */
-  stored(settled: Settled | null): Admission {
-    if (settled === null) return null;
-    const id = this.#ids.get(settled.writer);
-    if (id === undefined) throw hostedError("EMBEDDED_INVARIANT", "an admission row unstored");
-    return { ...settled, _id: id };
+    return row;
   }
 
   capabilities(): Promise<Capabilities> {
@@ -120,7 +114,6 @@ export class Admissions implements Admitted<Logged> {
   /** {@link Behind} */
   found(doc: Doc<"admissions">): void {
     const { _id, _creationTime: _, ...row } = doc;
-    this.#ids.set(row.writer, _id);
     this.#row = { kind: "whole", id: _id, row, owed: {} };
   }
 
@@ -192,7 +185,6 @@ export class Admissions implements Admitted<Logged> {
     const row = this.#row;
     if (row?.kind === "new") {
       const id = await this.ctx.db.insert("admissions", row.row);
-      this.#ids.set(row.row.writer, id);
       this.#row = { kind: "whole", id, row: row.row, owed: {} };
     } else if (row !== undefined && Object.keys(row.owed).length > 0) {
       await this.ctx.db.patch("admissions", row.id, row.owed);
