@@ -4570,6 +4570,18 @@ impl Pair {
         owner: Option<&str>,
         counter: u64,
     ) -> Result<sequence::room::Reference, String> {
+        let reference = self.framing((m, other), owner, counter)?;
+        self.carry(store)?;
+        Ok(reference)
+    }
+
+    /// `placing_in`'s frame, signed by account 2 and not yet carried to the device.
+    fn framing(
+        &mut self,
+        (m, other): (&str, &str),
+        owner: Option<&str>,
+        counter: u64,
+    ) -> Result<sequence::room::Reference, String> {
         let owning = |mut object: value::Object| {
             if let Some(owner) = owner {
                 object.insert("owner", value::Value::String(owner.to_owned()));
@@ -4613,7 +4625,6 @@ impl Pair {
             )
             .map_err(|error| error.to_string())?
             .ok_or("the peer framed nothing")?;
-        self.carry(store)?;
         Ok(frame.header.reference())
     }
 
@@ -4961,6 +4972,105 @@ fn paired_first(dir: &Path) -> Result<String, String> {
     } else {
         Err(said)
     }
+}
+
+/// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First: a page lands `h` whose unit
+/// names account 2's frame inserting the row under the id `m` its author minted, before the
+/// frame reaches the device; the frame then arrives. The device holds the row once, under `h`,
+/// the frame's writes over its base, and `m` reaches `h`.
+fn paired_late(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-paired-late");
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let m = bench_trace::fixture::minted("notes", 0);
+    let other = bench_trace::fixture::minted("notes", 1);
+    let h = bench_trace::fixture::convex_id(0);
+    let mut pairing = Pair::open(&store)?;
+    let source = pairing.framing((&m, &other), None, 1)?;
+    let (landed, units) = sourced(&h, source);
+    paged(&store, &h, based(), landed)?;
+    pairing
+        .device
+        .land(&store, &units)
+        .map_err(|error| error.to_string())?;
+    pairing.show(&store, false)?;
+    let before = format!("h {}; m {}", rowed(&store, &h), rowed(&store, &m));
+    pairing.carry(&store)?;
+    pairing.show(&store, false)?;
+    let said = format!(
+        "landed: {before}; arrived: h {}; m {}; m resolves {}; ref {}",
+        rowed(&store, &h),
+        rowed(&store, &m),
+        resolved(&store, &m),
+        field(&store, &other, "ref"),
+    );
+    let gone = "title no row note no row count no row created no row";
+    let expected = format!(
+        "landed: h {LANDED}; m {gone}; arrived: h {FOLDED}; m {gone}; m resolves hosted {h}; \
+         ref Some(String(\"{h}\"))"
+    );
+    let (released, unlanded) = paired_released(dir)?;
+    let said = format!("{said}; {released}");
+    if said == format!("{expected}; {unlanded}") {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// `paired_late`, the landed row `h` released by a page that no longer lists it before the frame
+/// arrives: the frame's arrival lands nothing again, so `h` stays gone, and the frame's insert
+/// places `m` as it does on a device no page brought the row to (`inserted`).
+fn paired_released(dir: &Path) -> Result<(String, String), String> {
+    let home = dir.join("rooms-paired-released");
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let m = bench_trace::fixture::minted("notes", 0);
+    let other = bench_trace::fixture::minted("notes", 1);
+    let h = bench_trace::fixture::convex_id(0);
+    let mut pairing = Pair::open(&store)?;
+    let source = pairing.framing((&m, &other), None, 1)?;
+    let (landed, units) = sourced(&h, source);
+    paged(&store, &h, based(), landed)?;
+    pairing
+        .device
+        .land(&store, &units)
+        .map_err(|error| error.to_string())?;
+    pairing.show(&store, false)?;
+    store
+        .remote()
+        .page()
+        .write(storage::RemotePageWrite {
+            withheld: Vec::new(),
+            subscription: "s1".to_owned(),
+            members: storage::Membership::Whole(Vec::new()),
+            projections: Vec::new(),
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 2,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+            tails: Vec::new(),
+            landed: Vec::new(),
+        })
+        .map_err(|error| error.to_string())?;
+    let left = format!("h {}", rowed(&store, &h));
+    pairing.carry(&store)?;
+    pairing.show(&store, false)?;
+    let said = format!(
+        "released: {left}; arrived: h {}; m {}; m resolves {}",
+        rowed(&store, &h),
+        rowed(&store, &m),
+        resolved(&store, &m),
+    );
+    let gone = "title no row note no row count no row created no row";
+    Ok((
+        said,
+        format!("released: h {gone}; arrived: h {gone}; m {PLACED}; m resolves unbound"),
+    ))
 }
 
 /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md,
@@ -6180,6 +6290,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "paired" => vec![
             ("paired", paired(dir)),
             ("paired_first", paired_first(dir)),
+            ("paired_late", paired_late(dir)),
             ("paired_restarted", paired_restarted(dir)),
             ("paired_again", paired_again(dir)),
             ("paired_carried", paired_carried(dir)),

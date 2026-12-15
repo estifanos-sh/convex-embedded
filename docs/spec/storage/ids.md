@@ -23,7 +23,9 @@ placed copy into the landed row: in the pair's commit the placed copy's document
 the frame's writes render onto the landed row as its cells, and the minted id reaches the landed
 row as a lineage pair (docs/spec/fields/lineage.yaml, Pair). The pair is filed by the insert's
 settlement, a resolve's answer, a feed's pair, or the page's unit landing that names the frame
-which placed the row as a cell's source (docs/spec/sync/pages.yaml, Echo). Either id
+which placed the row as a cell's source (docs/spec/sync/pages.yaml, Echo), whichever of the
+landing and the frame reaches the device last: a frame arriving after a landing that names it
+files the pair in the commit that takes it, so the row is never held twice for it. Either id
 reaches the row from anywhere (Reached, `paired_reaches`), and the wire names the row by its hosted id: a push
 binds its ids at dispatch (Bound), and a landing row is localized once. A held field's chunks name
 each row as the write that placed it did (docs/spec/fields/lineage.yaml, Held), so its view may

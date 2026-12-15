@@ -203,6 +203,11 @@ a page write's resolve reads the rows of its tables there (docs/spec/sync/pages.
 render that places the row writes it, and the render that lets the row go or the pair's filing
 deletes it, each in its own commit.
 
+A landed row whose unit names, as a cell's source, a room frame the device does not hold is
+indexed `[Sourced][identity][frame digest][table][hosted id]` → empty: the landing writes it,
+and the frame's arrival reads it, lands the row again and deletes it in the commit that takes the
+frame (docs/spec/sync/pages.yaml, Echo).
+
 ## Marks
 
 Per-identity high marks the store raises on commit, each `[MARKS][mark][identity]` → a

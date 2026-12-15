@@ -33,6 +33,22 @@ impl Order<'_, '_> {
         self.filed(&paired)
     }
 
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    pub fn sourced(&mut self, reference: &Reference) -> Vec<(String, String)> {
+        let mut paired = Vec::new();
+        for (table, row) in self.facts.sourced(&reference.digest) {
+            if self
+                .facts
+                .landed(&table, &row, "")
+                .is_some_and(|kept| kept.ts.is_some())
+            {
+                paired.extend(self.landing((&table, &row, ""), &[], Marks::default(), None));
+            }
+            self.facts.source(&reference.digest, (&table, &row), false);
+        }
+        self.filed(&paired)
+    }
+
     /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, Carried
     pub fn filed(&mut self, pairs: &[RemoteIdMap]) -> Vec<(String, String)> {
         let rows = self.facts.paired(pairs);
@@ -82,6 +98,17 @@ impl Order<'_, '_> {
                 (name.clone(), source)
             })
             .collect();
+        if !own {
+            let unheld: BTreeSet<[u8; 32]> = cells
+                .iter()
+                .filter_map(|(_, source)| source.as_ref())
+                .filter(|(reference, _)| self.room.cells(reference).is_none())
+                .map(|(reference, _)| reference.digest)
+                .collect();
+            for digest in &unheld {
+                self.facts.source(digest, (table, row), true);
+            }
+        }
         let minted: BTreeSet<String> = if own {
             BTreeSet::new()
         } else {

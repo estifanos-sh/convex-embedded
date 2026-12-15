@@ -146,6 +146,27 @@ impl Facts<'_, '_> {
         rows
     }
 
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    pub fn source(&self, digest: &[u8; 32], row: (&str, &str), landed: bool) {
+        let identity = self.txn.identity_key.read();
+        let done = self
+            .txn
+            .driver
+            .keys(&mut |keys| keys.sourced_write(&identity, digest, row, landed));
+        self.held(done);
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    #[must_use]
+    pub fn sourced(&self, digest: &[u8; 32]) -> Vec<(String, String)> {
+        let identity = self.txn.identity_key.read();
+        let done = self
+            .txn
+            .driver
+            .keys(&mut |keys| keys.sourced(&identity, digest));
+        self.held(done).unwrap_or_default()
+    }
+
     #[must_use]
     pub fn failed(&self) -> bool {
         self.failed.borrow().is_some()

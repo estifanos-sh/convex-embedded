@@ -1,6 +1,6 @@
 //! docs/spec/sync/peers.yaml, Link, Forked, Released
 
-use storage::room::{Keep, Motion, Order, Place, Room, Verdict};
+use storage::room::{Keep, Motion, Order, Place, Room, Taken, Verdict};
 
 use super::reading::{Draft, Effect};
 use super::types::{Message, Principal, paired_statement, statement};
@@ -653,6 +653,12 @@ impl Draft<'_> {
             motions,
             values,
         };
-        self.taking(order, Some(link), &frame);
+        if matches!(
+            self.taking(order, Some(link), &frame),
+            Taken::Placed | Taken::Waits
+        ) {
+            let rows = order.sourced(&frame.header.reference());
+            self.renamed.extend(rows);
+        }
     }
 }

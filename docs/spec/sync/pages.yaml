@@ -540,7 +540,9 @@ Echo:
     landing names, as a cell's source, a frame the device holds and verified, whose body inserted
     the row under its author's minted id: that landing files the pair in its own commit and folds
     the placed copy into the landed row (sync/peers.yaml, Placed; storage/ids.md, First), and the
-    device asks nothing for it. Once a page write holds a row
+    device asks nothing for it; a landing naming a frame the device does not hold yet is kept by
+    that frame's digest, and the frame's arrival lands the row again, filing the pair in the
+    commit that takes the frame, so the placed copy never stands beside the landed row. Once a page write holds a row
     no id mapping names, of a table into which a record that may have committed inserted (one of the
     call on the wire, of a call a socket that closed before its answer took, or, while the replay
     fence holds pushes, any queued record, which a call before a crash may have taken), or holding

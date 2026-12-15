@@ -1032,6 +1032,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
             .text(),
         )?,
+        Table::Sourced => keys.sourced_write(IDENTITY, &[6; 32], (TABLE, ROW), true)?,
         Table::Unpaired => keys.unpaired_write(
             IDENTITY,
             TABLE,

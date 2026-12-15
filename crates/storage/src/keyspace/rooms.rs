@@ -269,4 +269,54 @@ impl Keys<'_> {
         }
         Ok(())
     }
+
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    fn sourced_key(
+        &self,
+        identity: &str,
+        digest: &[u8; 32],
+        (table, row): (&str, &str),
+    ) -> Result<Key, StorageError> {
+        let key = self.scoped(Table::Sourced, identity)?.fixed(digest);
+        Ok(self.table_named(key, table)?.packed(row))
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    pub(crate) fn sourced_write(
+        &mut self,
+        identity: &str,
+        digest: &[u8; 32],
+        row: (&str, &str),
+        landed: bool,
+    ) -> Result<(), StorageError> {
+        let key = self.sourced_key(identity, digest, row)?;
+        if landed {
+            self.write(key, Vec::new());
+        } else {
+            self.delete(key);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    pub(crate) fn sourced(
+        &mut self,
+        identity: &str,
+        digest: &[u8; 32],
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let prefix = self.scoped(Table::Sourced, identity)?.fixed(digest);
+        let keys = &*self;
+        let mut rows = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                rows.push((keys.table_of(&mut fields)?, fields.packed()?));
+                Ok(true)
+            },
+        )?;
+        Ok(rows)
+    }
 }
