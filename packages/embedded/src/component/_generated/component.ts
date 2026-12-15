@@ -1068,6 +1068,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       digest: string;
                       version?: { counter: number; nonce: string };
                     };
+                    value?: any;
                   }
                 | {
                     chunks: Array<{ chunk: ArrayBuffer; inc: number }>;

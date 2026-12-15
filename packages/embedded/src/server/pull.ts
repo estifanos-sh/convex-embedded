@@ -44,7 +44,14 @@ import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
-import type { Collected, Hold, Owed, Spent, Wedged } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Collected,
+  Hold,
+  Owed,
+  Spent,
+  Unlanded,
+  Wedged,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
   Denied,
@@ -104,6 +111,7 @@ const pullRequestValidator = () =>
           version: v.optional(versionValidator()),
           cap: v.optional(v.string()),
           upTo: v.optional(v.int64()),
+          seed: v.optional(v.string()),
         }),
       ),
     }),
@@ -333,7 +341,7 @@ export class Pull {
     return { named: await ctx.runQuery(component.fields.named, { rows: args.rows }) };
   }
 
-  /** {@link Follow} */
+  /** {@link Follow}, {@link Unlanded} */
   private async follow(
     ctx: GenericQueryCtx<GenericDataModel>,
     args: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "follow" }>,
@@ -371,7 +379,13 @@ export class Pull {
           ...(asked?.entry === undefined ? {} : { version: asked.entry }),
           digest: digest(asked?.value),
         };
-        if (answer.kind === "unstarted") return { kind: "unstarted" as const, row: version };
+        const seed = args.fields[at]?.seed;
+        if (answer.kind === "unstarted")
+          return {
+            kind: "unstarted" as const,
+            row: version,
+            ...(seed === undefined || seed === version.digest ? {} : { value: asked?.value }),
+          };
         if (answer.kind === "followed")
           return {
             kind: "followed" as const,

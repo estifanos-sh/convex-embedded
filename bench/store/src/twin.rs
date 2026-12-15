@@ -2053,6 +2053,7 @@ impl<'a> System<'a> {
             let answer = Chunks::Unstarted {
                 page: self.deployment.page(),
                 own: Some(whom.0),
+                value: None,
             };
             let counters = call.records.iter().map(|(_, counter, _)| *counter);
             self.deployment.born = Some((tie, counters.collect(), answer.clone()));

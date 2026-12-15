@@ -2431,7 +2431,11 @@ Unlanded:
     (fields/merge.yaml, Born); one naming another digest, a plain write having moved the row
     since, beside a page answer that named the value of that digest, while the field holds no
     record, takes that value's seed as the head, its digest the one later records carry, for a
-    seed's keys and ids are its value's positions. The push judges it in its transaction: a
+    seed's keys and ids are its value's positions. A follow names the digest of the value the
+    field's seed was taken from, and the deployment's unstarted answer carries the row's value
+    whenever its digest is another, so the head takes it though no page answer names the row again
+    (one that answers it unchanged, a store reopened, a page that landed before the answer): a
+    field never stands on a seed the row has left while nothing is owed to move it. The push judges it in its transaction: a
     field whose first state is not the seed of that value (a plain write replaced it after the
     answer and before the push commits, or another push started the field from another value) runs
     the record at head, as Convex runs a mutation on whatever the row holds (fields/merge.yaml,

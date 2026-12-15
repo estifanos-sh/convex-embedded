@@ -50,6 +50,8 @@ pub enum Chunks {
         page: Page,
         /// docs/spec/fields/log.yaml, Born
         own: Option<u32>,
+        /// docs/spec/fields/log.yaml, Unlanded
+        value: Option<Arc<Value>>,
     },
     Started {
         control: Version,
@@ -1533,7 +1535,7 @@ impl Held {
         let at = self.seen;
         for (name, chunks) in chunks {
             mark(&mut self.dirty, &name);
-            if let (Chunks::Unstarted { page, own }, Some(holding)) =
+            if let (Chunks::Unstarted { page, own, .. }, Some(holding)) =
                 (&chunks, self.fields.get_mut(&name))
             {
                 let (folded, unkeyed) = bare(
@@ -2100,9 +2102,7 @@ fn land(
 ) -> Out<Vec<Unkeyed>> {
     let mut unkeyed = Vec::new();
     match chunks {
-        Chunks::Unstarted { page, .. } => {
-            holding.answered = Some((None, page));
-        }
+        Chunks::Unstarted { page, value, .. } => unstarted(holding, field, page, value),
         Chunks::Started {
             control,
             seed,
@@ -2194,6 +2194,17 @@ fn land(
         }
     }
     Ok(unkeyed)
+}
+
+/// docs/spec/fields/log.yaml, Unlanded
+fn unstarted(holding: &mut Hold, field: &Field, page: Page, value: Option<Arc<Value>>) {
+    // docs/spec/fields/sealed.yaml, Unindexed
+    if let Some(value) = value.filter(|value| !matches!(**value, Value::Bytes(_)))
+        && field.origin().is_some_and(|origin| origin != page.digest)
+    {
+        holding.row = Some((page.digest, value, None));
+    }
+    holding.answered = Some((None, page));
 }
 
 /// docs/spec/fields/log.yaml, Unlanded

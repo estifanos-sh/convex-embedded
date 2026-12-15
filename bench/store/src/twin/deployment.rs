@@ -409,6 +409,7 @@ impl Deployment {
             return Ok(Chunks::Unstarted {
                 page: self.page(),
                 own: None,
+                value: None,
             });
         }
         if let Some(folds) = self.reached(since) {

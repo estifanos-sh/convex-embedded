@@ -1286,6 +1286,10 @@ impl Watch {
             if let Some(version) = version {
                 asked = asked.value("version", crate::push::version(*version));
             }
+            // docs/spec/fields/log.yaml, Unlanded
+            if let Some(seed) = origin {
+                asked = asked.text("seed", &format!("{seed:032x}"));
+            }
             if let Some((cap, up_to)) = &grant {
                 asked = asked.text("cap", cap).value("upTo", Value::Int64(*up_to));
             }
@@ -1358,6 +1362,7 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
             "status",
             "raw",
             "folds",
+            "value",
         ],
     )?;
     let page = page(wire.required("row")?)?;
@@ -1367,7 +1372,11 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
         .transpose()?;
     let kind = wire.string("kind")?;
     match kind.as_str() {
-        "unstarted" => Ok(Chunks::Unstarted { page, own }),
+        "unstarted" => Ok(Chunks::Unstarted {
+            page,
+            own,
+            value: unstarted(&wire)?,
+        }),
         "followed" => Ok(Chunks::Started {
             control: version(wire.required("control")?)?,
             seed: u128::from_str_radix(&wire.string("seed")?, 16).map_err(|_| undecoded("seed"))?,
@@ -1433,6 +1442,17 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
             "embedded:pull chunks answered neither unstarted, started nor followed",
         )),
     }
+}
+
+/// docs/spec/fields/log.yaml, Unlanded
+fn unstarted(wire: &Spans<'_>) -> RemoteResult<Option<std::sync::Arc<Value>>> {
+    wire.present("value")
+        .map(|value| {
+            Value::decode(value)
+                .map(std::sync::Arc::new)
+                .map_err(|_| undecoded("value"))
+        })
+        .transpose()
 }
 
 /// docs/spec/fields/log.yaml, Follow

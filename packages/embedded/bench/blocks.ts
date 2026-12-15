@@ -35,6 +35,11 @@ type Page = { page: Block[]; isDone: boolean };
 const shown = (order: readonly string[], blocks: readonly Block[]): (string | null)[] =>
   order.map((id) => blocks.find((block) => block._id === id)?.content.text ?? null);
 
+/** Whether a block shows its text apart from the `stamp` the write of it set ({@link Cut}). */
+const apart = (block: Block): boolean =>
+  block.stamp !== undefined &&
+  (block.seen?.stamp !== block.stamp || stamp(block.content) !== block.stamp);
+
 /**
  * The `blocks` product check: Principles 1, 4 and 5 for the notes demo's block editor
  * (`linear/convex/papers.ts`, shaped as `demos/notes/convex/blocks.ts`). Two devices on the addon
@@ -93,9 +98,7 @@ export class BlocksCheck {
     let torn = 0;
     let parted: string | undefined;
     a.watch(page, { paper, paginationOpts: { numItems: 100, cursor: null } }, (answer: Page) => {
-      for (const block of answer.page) {
-        if (block.stamp === undefined) continue;
-        if (block.seen?.stamp === block.stamp && stamp(block.content) === block.stamp) continue;
+      for (const block of answer.page.filter(apart)) {
         torn += 1;
         parted ??= `${stage}: ${JSON.stringify(block.content.text)} under stamp ${block.stamp}, seen ${JSON.stringify(block.seen)}`;
       }
@@ -197,6 +200,11 @@ export class BlocksCheck {
       ] as const)
         if (wrong(shows, expected) > 0)
           failures.push(`${stage}: ${side} shows ${brief(shows)}, not ${brief(expected)}`);
+      const held = deviceA.blocks.filter(apart);
+      if (held.length > 0)
+        failures.push(
+          `${stage}: A reads idle holding ${held.length} block(s) apart from their stamps, first ${JSON.stringify(held[0])}`,
+        );
       if (JSON.stringify(there.shown) !== JSON.stringify(deviceA.shown))
         failures.push(
           `${stage}: A reads idle while the deployment holds ${brief(there.shown)} and A shows ${brief(deviceA.shown)}`,

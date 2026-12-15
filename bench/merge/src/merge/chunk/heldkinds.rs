@@ -1533,6 +1533,7 @@ fn counted(landing: Arrival) -> Out<Value> {
                     digest: 0,
                 },
                 own: None,
+                value: None,
             },
         )],
         ..Transition::default()
@@ -1622,6 +1623,7 @@ fn rawed() -> Out<Value> {
             digest: 0,
         },
         own: None,
+        value: None,
     };
     device
         .land(
@@ -1887,6 +1889,7 @@ fn large(name: &str, kind: &Kind, value: &value::Value, added: &value::Value) ->
             digest: 0,
         },
         own: None,
+        value: None,
     };
     device
         .land(
@@ -2589,6 +2592,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
                 Chunks::Unstarted {
                     page: unstarted,
                     own: None,
+                    value: None,
                 },
             )],
             ..Transition::default()
@@ -3257,6 +3261,7 @@ fn retracted_bare() -> Out<Value> {
                     Chunks::Unstarted {
                         page: seed,
                         own: None,
+                        value: None,
                     },
                 )],
                 ..Transition::default()
@@ -3298,6 +3303,7 @@ fn retracted_bare() -> Out<Value> {
                 Chunks::Unstarted {
                     page: ran,
                     own: None,
+                    value: None,
                 },
             )],
         },
