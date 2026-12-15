@@ -47,7 +47,7 @@ object Drill {
             app.create(rest, activity)
             val current = app.auth.value
             if (current is AuthPhase.SignInFailed) {
-                Log.i(TAG, "drill signin ${current.failure.message}")
+                Log.i(TAG, "drill signin ${current.failure.told}")
             }
             return
         }
