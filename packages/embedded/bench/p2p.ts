@@ -442,6 +442,10 @@ const { values } = parseArgs({
      * through the page's id online and again with its own socket cut (docs/spec/storage/ids.md,
      * First; docs/spec/sync/pages.yaml, Echo). */
     minted: { type: "boolean", default: false },
+    /** Once linked, `a` types its block to the text it holds, and `b` holds that frame before both
+     * go offline: a placed patch never takes a row `b` showed out of its reads
+     * (docs/spec/sync/peers.yaml, Placed; Principle 4). */
+    nudged: { type: "boolean", default: false },
   },
 });
 /** What a host is handed: what the run built once, and where it keeps scratch files. */
@@ -1019,6 +1023,7 @@ try {
         "idle",
         link,
         ...unstood(side, false),
+        ...(!values.nudged ? [] : side === "a" ? [`retype:${own}`] : ["heard:1"]),
         ...(!values.minted
           ? []
           : side === "a"
@@ -1047,6 +1052,7 @@ try {
       const idled = await Promise.all([done(a, "idle", marks.a), done(b, "idle", marks.b)]);
       const roomed = await Promise.all([done(a, link, marks.a), done(b, link, marks.b)]);
       if (values.unstood) await done(b, `unstood:${mine.a}`, marks.b);
+      if (values.nudged) await done(b, "heard:1", marks.b);
       if (values.minted) {
         await cut(true, "a");
         await Promise.all([

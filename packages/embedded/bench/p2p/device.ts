@@ -446,6 +446,23 @@ class Device {
         }
         break;
       }
+      // docs/spec/sync/peers.yaml, Placed: the first block of the page titled `rest` typed to the
+      // text it holds, one frame patching a row the far end holds under its hosted id.
+      case "retype": {
+        const found = await this.find(rest);
+        const block = await this.until(
+          "pages:blocks",
+          { id: found.page, paginationOpts: HELD },
+          Device.first,
+        );
+        await this.mutation("blocks:type", {
+          space: found.space,
+          block: block.key,
+          text: block.text,
+          base: block.text,
+        });
+        break;
+      }
       case "exchange":
         await this.exchange(parts);
         break;
