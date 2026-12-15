@@ -456,6 +456,7 @@ export class Replays {
     // docs/spec/fields/log.yaml, Collected
     const dropped = capture.dropped.splice(0);
     await run.close();
+    if (step.last === true) await capture.flush();
     const beyond = Replays.#beyond(capture, run);
     const rendering =
       this.#rendering(capture, verdicts, pushed.held ?? [], run, joined, beyond) ||

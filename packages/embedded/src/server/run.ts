@@ -254,7 +254,6 @@ export class Run {
   /** {@link Seated} */
   async close(): Promise<void> {
     await this.capture.seat([], true);
-    await this.capture.flush();
     await this.#collect();
     this.#refuse();
   }
