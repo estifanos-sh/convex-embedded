@@ -470,6 +470,8 @@ export class Cross {
   /** {@link Hold} */
   readonly #shown = new Map<string, string>();
   readonly #gone = new Map<string, { table: string; rowId: string }>();
+  /** {@link Collected} */
+  readonly #dropped = new Map<string, Dropped>();
   readonly #bornRows = new Map<string, { table: string; rowId: string }>();
   readonly #spelled = new Map<string, string>();
   readonly #removed = new Set<string>();
@@ -841,6 +843,7 @@ export class Cross {
         this.#inserted.add(key({ table, rowId: id }));
     }
     for (const { field, job } of ran.woken) this.#woken.set(field, job);
+    for (const row of ran.dropped) this.#dropped.set(key(row), row);
     for (const { field } of pushed.held ?? []) this.#holds.add(field);
     for (const owed of ran.owed) {
       const row = { table: owed.table, rowId: owed.id };
@@ -1084,7 +1087,7 @@ export class Cross {
   ): Promise<void> {
     await this.#flush(false);
     const { ctx } = this;
-    await new Collect(ctx).start(new Pass(ctx), [...gone]);
+    for (const row of gone) this.#dropped.set(key(row), row);
     const admissions = this.#admissions;
     const replicas = await admissions.next(await this.#claimed(pushed));
     const told = replicas.answer();
@@ -1164,6 +1167,7 @@ export class Cross {
   /** {@link Hold}, {@link Born} */
   async #finish(): Promise<CrossAnswer> {
     const folded = await this.#flush(true);
+    await new Collect(this.ctx).start(new Pass(this.ctx), [...this.#dropped.values()]);
     await this.#fences.close();
     if (this.#born.size > 0) await this.#birth();
     const { rendered } = this.#patch();

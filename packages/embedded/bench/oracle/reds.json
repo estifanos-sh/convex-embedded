@@ -31,13 +31,6 @@
   },
   {
     "side": "deployment",
-    "class": "calls cost crossed | push crosses the component",
-    "seed": 2,
-    "owner": "wfollow",
-    "cause": "Call.#cross (server/call.ts) calls fields:push again with the records before one a step refused or overtook, a second app-to-component call an operation (owner 11-09)"
-  },
-  {
-    "side": "deployment",
     "class": "calls cost touched | push read admissions",
     "seed": 1,
     "owner": "wfollow",

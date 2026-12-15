@@ -445,6 +445,8 @@ export class Replays {
         unnamedValue(kind, value),
     );
     const joined = run.joined;
+    // docs/spec/fields/log.yaml, Collected
+    const dropped = capture.dropped.splice(0);
     await run.close();
     const beyond = Replays.#beyond(capture, run);
     const rendering =
@@ -654,7 +656,7 @@ export class Replays {
       numbers: capture.lineages.numbers,
       unmetered: run.unmetered,
       contexts: opened.count,
-      dropped: capture.dropped,
+      dropped,
       ...(held === undefined ? {} : { held }),
       owed: capture.release().flatMap(({ table, id, plain }) => {
         const own = Object.entries(plain).filter(
