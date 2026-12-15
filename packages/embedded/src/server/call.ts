@@ -353,10 +353,14 @@ export class Call {
       const read = this.#rows.get(key);
       const row = read === undefined || read === null ? await db.get(table, id) : read;
       if (row === null) continue;
+      // {@link Versioned}
       const embedded =
         Object.keys(versions).length === 0
           ? undefined
-          : decodeValue({ ...recordOf(row.embedded), ...versions });
+          : decodeValue({
+              ...recordOf(Object.hasOwn(patch, "embedded") ? patch.embedded : row.embedded),
+              ...versions,
+            });
       await db.patch(table, id, {
         ...patch,
         ...(embedded === undefined ? {} : { embedded }),
