@@ -26,35 +26,39 @@ public class ConvexClient {
   }
 
   /// docs/spec/runtime/swift.yaml, Routed, Thrown
-  public func mutation<T: Decodable>(_ name: String, with args: [String: ConvexEncodable?]? = nil)
+  nonisolated(nonsending) public func mutation<T: Decodable>(
+    _ name: String, with args: [String: ConvexEncodable?]? = nil
+  )
     async throws -> T
   {
     try await callForResult(name: name, args: args, remoteCall: { try await self.ffiClient.run(.mutation, $0, $1) })
   }
 
   /// docs/spec/runtime/swift.yaml, Routed, Thrown
-  public func mutation(_ name: String, with args: [String: ConvexEncodable?]? = nil)
+  nonisolated(nonsending) public func mutation(_ name: String, with args: [String: ConvexEncodable?]? = nil)
     async throws
   {
     let _: String? = try await mutation(name, with: args)
   }
 
   /// docs/spec/runtime/swift.yaml, Routed, Thrown
-  public func action<T: Decodable>(_ name: String, with args: [String: ConvexEncodable?]? = nil)
+  nonisolated(nonsending) public func action<T: Decodable>(
+    _ name: String, with args: [String: ConvexEncodable?]? = nil
+  )
     async throws -> T
   {
     return try await callForResult(name: name, args: args, remoteCall: { try await self.ffiClient.run(.action, $0, $1) })
   }
 
   /// docs/spec/runtime/swift.yaml, Routed, Thrown
-  public func action(_ name: String, with args: [String: ConvexEncodable?]? = nil)
+  nonisolated(nonsending) public func action(_ name: String, with args: [String: ConvexEncodable?]? = nil)
     async throws
   {
     let _: String? = try await action(name, with: args)
   }
 
   /// docs/spec/runtime/swift.yaml, Shape
-  func callForResult<T: Decodable>(
+  nonisolated(nonsending) func callForResult<T: Decodable>(
     name: String, args: [String: ConvexEncodable?]? = nil, remoteCall: RemoteCall
   )
     async throws -> T
@@ -67,7 +71,7 @@ public class ConvexClient {
     return try result.decode(T.self)
   }
 
-  typealias RemoteCall = (String, [String: String]) async throws -> Node
+  typealias RemoteCall = nonisolated(nonsending) (String, [String: String]) async throws -> Node
 
   /// docs/spec/runtime/swift.yaml, Flushed, Started
   public func flush() async throws {

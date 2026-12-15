@@ -137,8 +137,8 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// docs/spec/runtime/swift.yaml, Tree, Decoded
-  func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws -> Node {
+  /// docs/spec/runtime/swift.yaml, Tree, Decoded, Routed
+  nonisolated(nonsending) func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws -> Node {
     let landed = kind == .mutation ? taken.make() : nil
     let device: Host
     let request: Wire.CallRequest

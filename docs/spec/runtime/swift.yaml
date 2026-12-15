@@ -28,8 +28,11 @@ Routed:
     memory for the deployment's answer and is not kept across a restart; a Convex action runs on the
     deployment once, never queued, and fails `EMBEDDED_OFFLINE` while the deployment cannot be
     reached. An empty `deploymentUrl` is a device with no deployment: only its device-only
-    functions run, and every other call fails `EMBEDDED_OFFLINE`.
-  from: [Shape, sync/hosted.Session, principles.Convex, principles.NoLoss]
+    functions run, and every other call fails `EMBEDDED_OFFLINE`. A call runs on its caller's actor
+    until it first suspends, and a mutation is counted in the client's hold there
+    (queries/watches.yaml, Taken), so no answer already queued on that actor lands before the
+    mutation is made.
+  from: [Shape, sync/hosted.Session, queries/watches.Taken, principles.Convex, principles.NoLoss]
 
 Thrown:
   rule: >-

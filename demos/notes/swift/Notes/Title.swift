@@ -33,9 +33,9 @@ final class Title {
   @ObservationIgnored private var serial = 0
   /// Ends once every write handed over so far has resolved.
   @ObservationIgnored private var written: Task<Void, Never>?
-  @ObservationIgnored private let edit: (_ base: String?, _ next: String) async throws -> Void
+  @ObservationIgnored private let edit: @MainActor (_ base: String?, _ next: String) async throws -> Void
 
-  init(edit: @escaping (_ base: String?, _ next: String) async throws -> Void) {
+  init(edit: @escaping @MainActor (_ base: String?, _ next: String) async throws -> Void) {
     self.edit = edit
   }
 
@@ -47,9 +47,13 @@ final class Title {
     send(next, base: base)
   }
 
-  /// A read of the title, shown unless a typed value is still to be written.
+  /// A read of the title, taken as the draft unless a write failed: every read is handed after the
+  /// writes already made, each keystroke's call made before `type` returns
+  /// (docs/spec/queries/watches.yaml, Taken), and a failed draft is kept until written again
+  /// (docs/spec/principles.yaml, NoLoss).
   func read(_ title: String) {
-    guard write == .settled, title != draft else { return }
+    if case .failed = write { return }
+    guard title != draft else { return }
     draft = title
     changed?()
   }
@@ -81,7 +85,9 @@ final class Title {
       (from, since) = (failed, at)
     }
     let started = ContinuousClock.now
-    let call = Task { [edit] in try await edit(from, next) }
+    // The call is made before `send` returns, as Kotlin's `UNDISPATCHED` launch makes it
+    // (docs/spec/runtime/swift.yaml, Routed).
+    let call = Task.immediate { [edit] in try await edit(from, next) }
     let before = written
     written = Task { [weak self] in
       let outcome = await call.result
