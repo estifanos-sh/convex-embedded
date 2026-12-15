@@ -296,7 +296,7 @@ fun BlockItem(
     }.collectAsStateWithLifecycle(initialValue = body.dragging.value == entry.id)
 
     val focusTarget by remember(body, block) {
-        body.focusTarget.map { (it as? FocusTarget.BlockAt)?.takeIf { target -> target.id == block.id } }.distinctUntilChanged()
+        body.focusTarget.map { (it as? FocusTarget.BlockAt)?.takeIf { target -> target.key == block.key } }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
 
     val heldFocus by remember(body, block) {
@@ -553,7 +553,7 @@ private fun keyed(
             val previous = body.previous(block.id)
             if (first) {
                 if (previous != null) {
-                    body.requestFocus(FocusTarget.BlockAt(previous.id, TextRange(previous.field.text.length)))
+                    body.requestFocus(FocusTarget.BlockAt(previous.key, TextRange(previous.field.text.length)))
                 } else {
                     body.requestFocus(FocusTarget.TitleAt(Int.MAX_VALUE))
                 }
@@ -568,14 +568,14 @@ private fun keyed(
             val last = layout?.let { it.getLineForOffset(selection.end) == it.lineCount - 1 } ?: true
             val next = body.following(block.id)
             if (last && next != null) {
-                body.requestFocus(FocusTarget.BlockAt(next.id, TextRange(0)))
+                body.requestFocus(FocusTarget.BlockAt(next.key, TextRange(0)))
                 return true
             }
         }
         Key.DirectionLeft -> if (selection == TextRange(0)) {
             val previous = body.previous(block.id)
             if (previous != null) {
-                body.requestFocus(FocusTarget.BlockAt(previous.id, TextRange(previous.field.text.length)))
+                body.requestFocus(FocusTarget.BlockAt(previous.key, TextRange(previous.field.text.length)))
             } else {
                 body.requestFocus(FocusTarget.TitleAt(Int.MAX_VALUE))
             }
@@ -586,7 +586,7 @@ private fun keyed(
         }
         Key.DirectionRight -> if (selection == TextRange(block.field.text.length)) {
             body.following(block.id)?.let {
-                body.requestFocus(FocusTarget.BlockAt(it.id, TextRange(0)))
+                body.requestFocus(FocusTarget.BlockAt(it.key, TextRange(0)))
                 return true
             }
         } else if (lagging) {

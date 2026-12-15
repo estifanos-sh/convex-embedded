@@ -82,7 +82,7 @@ object Drill {
                 val block = page.body.entries.value.firstNotNullOfOrNull { entry ->
                     page.body.block(entry.id)?.takeIf { it.isText && it.type == "paragraph" }
                 } ?: return
-                page.body.requestFocus(FocusTarget.BlockAt(block.id, TextRange(block.field.text.length)))
+                page.body.requestFocus(FocusTarget.BlockAt(block.key, TextRange(block.field.text.length)))
                 page.body.focus.first { it.block == block.id }
                 page.body.openSlash(Body.Slash(block.id, block.field.text.length, ""))
             }
@@ -90,7 +90,7 @@ object Drill {
                 val block = page.body.entries.value.firstNotNullOfOrNull { entry ->
                     page.body.block(entry.id)?.takeIf { it.isText && it.field.text.length > 12 }
                 } ?: return
-                page.body.requestFocus(FocusTarget.BlockAt(block.id, TextRange(0, 9)))
+                page.body.requestFocus(FocusTarget.BlockAt(block.key, TextRange(0, 9)))
             }
             "share" -> currentPage(workspace)?.openOverlay(PageOverlay.Share)
             "history" -> currentPage(workspace)?.let { page ->
@@ -133,7 +133,7 @@ object Drill {
                 val block = body.entries.value.asReversed().firstNotNullOfOrNull { entry ->
                     body.block(entry.id)?.takeIf { it.isText }
                 } ?: return
-                body.requestFocus(FocusTarget.BlockAt(block.id, TextRange(block.field.text.length)))
+                body.requestFocus(FocusTarget.BlockAt(block.key, TextRange(block.field.text.length)))
                 body.focus.first { it.block == block.id }
             }
             "title" -> currentPage(workspace)?.let { page ->

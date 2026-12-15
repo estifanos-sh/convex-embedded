@@ -532,7 +532,7 @@ private fun Editor(
     LaunchedEffect(focusTarget) {
         val target = focusTarget
         if (target is FocusTarget.BlockAt) {
-            val at = entries.indexOfFirst { it.id == target.id }
+            val at = entries.indexOfFirst { body.block(it.id)?.key == target.key }
             if (at >= 0) reveal(list, at + headCount)
         } else if (target is FocusTarget.TitleAt) {
             if (list.firstVisibleItemIndex > 0) list.scrollToItem(0)

@@ -54,7 +54,8 @@ sealed interface Focus {
 sealed interface FocusTarget {
     data class TitleAt(val offset: Int) : FocusTarget
 
-    data class BlockAt(val id: BlockId, val selection: TextRange) : FocusTarget
+    /** The block made under `key`, which names it across every id its row moves through. */
+    data class BlockAt(val key: String, val selection: TextRange) : FocusTarget
 }
 
 /**
@@ -172,7 +173,7 @@ class Body(
         _focusTarget.value = target
         caret = when (target) {
             is FocusTarget.TitleAt -> null
-            is FocusTarget.BlockAt -> blocks[target.id]?.also { it.place(target.selection) }
+            is FocusTarget.BlockAt -> keyed[target.key]?.also { it.place(target.selection) }
         }
     }
 
@@ -192,7 +193,8 @@ class Body(
         if (focused) {
             _focus.value = Focus.InBlock(id)
             val aimed = _focusTarget.value
-            if (aimed == null || (aimed as? FocusTarget.BlockAt)?.id == id) blocks[id]?.let { caret = it }
+            val block = blocks[id]
+            if (aimed == null || (aimed as? FocusTarget.BlockAt)?.key == block?.key) block?.let { caret = it }
         } else if (_focus.value.block == id) {
             _focus.value = Focus.Away
         }
@@ -488,7 +490,7 @@ class Body(
             val was = rows.put(row.id, row)
             val waiting = aim
             if (waiting != null && waiting.key == row.key) {
-                aimed = FocusTarget.BlockAt(row.id, waiting.selection)
+                aimed = FocusTarget.BlockAt(row.key, waiting.selection)
                 aim = null
             }
             if (row.id in holes || (row.id in seen && (was == null || was.type != row.type || was.props["start"] != row.props["start"]))) {
@@ -616,7 +618,6 @@ class Body(
         if (_focus.value.block == was) _focus.value = Focus.InBlock(id)
         if (_heldFocus.value == was) _heldFocus.value = id
         _slash.value?.let { if (it.id == was) _slash.value = it.copy(id = id) }
-        (_focusTarget.value as? FocusTarget.BlockAt)?.let { if (it.id == was) _focusTarget.value = it.copy(id = id) }
         if (was in _selected.value) _selected.update { it - was + id }
         return block
     }
@@ -658,7 +659,7 @@ class Body(
     fun splitFromTitle(tail: String) {
         val head = _entries.value.firstOrNull { it.depth == 0 }?.let { blocks[it.id] }
         if (head != null && head.type == "paragraph" && head.field.text.isEmpty()) {
-            requestFocus(FocusTarget.BlockAt(head.id, TextRange(0)))
+            requestFocus(FocusTarget.BlockAt(head.key, TextRange(0)))
             if (tail.isNotEmpty()) {
                 head.put(0, tail)
                 head.place(TextRange(0))
@@ -690,7 +691,7 @@ class Body(
         keyed[key] = made
         splits[key] = Split(block.key, made)
         publish()
-        requestFocus(FocusTarget.BlockAt(made.id, TextRange(0)))
+        requestFocus(FocusTarget.BlockAt(made.key, TextRange(0)))
         send(
             "blocks:split",
             mapOf(
@@ -733,7 +734,7 @@ class Body(
         val at = into.field.text.length
         send("blocks:merge", mapOf("block" to block.key, "into" to into.key))
         unsplit(block.key)
-        requestFocus(FocusTarget.BlockAt(into.id, TextRange(at)))
+        requestFocus(FocusTarget.BlockAt(into.key, TextRange(at)))
     }
 
     fun indent(id: BlockId) {
@@ -836,7 +837,7 @@ class Body(
             }
             if (type == "image") return
             send("blocks:insert", inserted(named(entry(block.id)?.parent), block.key, minted(), "divider", emptyMap(), ""))
-            requestFocus(FocusTarget.BlockAt(block.id, TextRange(from)))
+            requestFocus(FocusTarget.BlockAt(block.key, TextRange(from)))
             return
         }
         if (open.start == 0) return convert(block.id, type, props, strip)
@@ -874,7 +875,7 @@ class Body(
         val last = currentEntries.lastOrNull { it.parent == null }
         val lastBlock = last?.let { blocks[it.id] }
         if (type == "paragraph" && lastBlock != null && lastBlock.type == "paragraph" && lastBlock.field.text.isEmpty()) {
-            requestFocus(FocusTarget.BlockAt(lastBlock.id, TextRange(0)))
+            requestFocus(FocusTarget.BlockAt(lastBlock.key, TextRange(0)))
             return
         }
         val key = minted()
