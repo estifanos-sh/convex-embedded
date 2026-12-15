@@ -18,6 +18,7 @@ import {
   type Kind,
   type Props,
 } from "./kinds.ts";
+import { Held } from "./held.ts";
 import { Opener, type Row } from "./opener.ts";
 import { chosen, dropped, Outline } from "./outline.ts";
 import { Pages } from "./pages.ts";
@@ -152,9 +153,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
   /** The page's first top-level block while it is a paragraph, the line the title field shows. */
   readonly head = new Signal<B | undefined>(undefined);
 
-  #blocks = new Map<BlockId, B>();
-  /** Every block by its key, so a block keeps its input while its row's id lands. */
-  readonly #keyed = new Map<string, B>();
+  readonly #blocks = new Held<B>();
   #outline: Outline | undefined;
   #read: readonly (readonly Row[])[] | undefined;
   #laid: Laid | undefined;
@@ -216,7 +215,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
 
   /** The block made under `key`, from its optimistic row on. */
   keyed(key: string): B | undefined {
-    return this.#keyed.get(key);
+    return this.#blocks.keyed(key);
   }
 
   /** The block the list shows under the id `id` names, read off the page. */
@@ -310,8 +309,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
   #unload(): undefined {
     this.#read = undefined;
     this.#laid = undefined;
-    this.#blocks = new Map();
-    this.#keyed.clear();
+    this.#blocks.clear();
     this.#index = new Map();
     if (this.entries.get().length > 0) this.entries.write([]);
     if (this.head.get() !== undefined) this.head.write(undefined);
@@ -325,9 +323,8 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     let landed = false;
     for (let at = from; at < pages.length; at++)
       for (const row of pages[at] ?? []) {
-        if (this.#blocks.get(row._id) === undefined)
-          landed ||= this.#laid?.skipped.has(row._id) === true;
-        this.#blocks.set(row._id, this.#made(row));
+        if (!this.#blocks.has(row._id)) landed ||= this.#laid?.skipped.has(row._id) === true;
+        this.#made(row);
       }
     return landed;
   }
@@ -339,28 +336,26 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
   #renew(): undefined {
     const pages = this.#read;
     if (this.#outline === undefined || pages === undefined) return;
-    const next = new Map<BlockId, B>();
-    for (const page of pages) for (const row of page) next.set(row._id, this.#made(row));
-    const keys = new Set([...next.values()].map((block) => block.key));
-    for (const key of this.#keyed.keys()) if (!keys.has(key)) this.#keyed.delete(key);
-    this.#blocks = next;
+    for (const page of pages) for (const row of page) this.#made(row);
+    this.#blocks.keep(pages.flat());
     this.#walk();
     const selected = this.selected.get();
-    if ([...selected].some((id) => !next.has(id)))
-      this.selected.write(new Set([...selected].filter((id) => next.has(id))));
+    if ([...selected].some((id) => !this.#blocks.has(id)))
+      this.selected.write(new Set([...selected].filter((id) => this.#blocks.has(id))));
     return undefined;
   }
 
   /** The block keyed as `row` is, made the first time a row of it is read, reading `row`. */
   #made(row: Row): B {
-    const block = this.#keyed.get(row.key);
-    if (block !== undefined) {
-      block.read(row);
-      return block;
+    const block = this.#blocks.keyed(row.key);
+    if (block === undefined) {
+      const made = this.make(row);
+      this.#blocks.hold(made, row);
+      return made;
     }
-    const made = this.make(row);
-    this.#keyed.set(row.key, made);
-    return made;
+    this.#blocks.hold(block, row);
+    block.read(row);
+    return block;
   }
 
   #walk(): void {
@@ -475,7 +470,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
       if (this.head.get() !== head) this.head.write(head);
     }
     const focus = this.#focus;
-    const aimed = focus === undefined ? undefined : this.#keyed.get(focus.key);
+    const aimed = focus === undefined ? undefined : this.#blocks.keyed(focus.key);
     if (focus !== undefined && aimed !== undefined && this.reach(aimed, focus.caret))
       this.#focus = undefined;
   }
@@ -500,7 +495,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
 
   /** Puts the caret at `caret` of the block keyed `key` now, or once its input can take it. */
   #aim(key: string, caret: Caret): void {
-    const block = this.#keyed.get(key);
+    const block = this.#blocks.keyed(key);
     if (block !== undefined && this.reach(block, caret)) {
       this.#focus = undefined;
       return;
