@@ -669,6 +669,13 @@ export class Room {
       audience.succeeds === undefined ? undefined : Room.#op(await this.#entry(audience._id, 1));
     const successions = stated?.op === "succeeds" ? stated.successions : 0;
     let removals = 0;
+    if (audience.user !== undefined) {
+      for await (const entry of this.ctx.db
+        .query("entries")
+        .withIndex("by_keyring_and_at", (q) => q.eq("keyring", audience._id).lt("at", anchor)))
+        if (Room.#op(new Uint8Array(entry.bytes))?.op === "remove") removals += 1;
+      return { successions, removals };
+    }
     const runs = new Map<string, number | undefined>();
     for await (const entry of this.ctx.db
       .query("entries")
