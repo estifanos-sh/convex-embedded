@@ -77,6 +77,16 @@ export type Lock =
       readonly unverified: ReadonlyMap<string, Unverified>;
     };
 
+/**
+ * The text a locked device shows for one of the account's other devices to approve: `keys.state`'s
+ * `request` (arch tap-approval §6), `null` while unlocked or on a device whose keys answer none.
+ */
+export function decodeRequest(keys: Keys | undefined): string | null {
+  if (keys === undefined || !("request" in keys)) return null;
+  const request: unknown = keys.request;
+  return typeof request === "string" ? request : null;
+}
+
 /** The lock state a screen renders from `keys.state`'s answer, `undefined` while it loads. */
 export function decodeLock(keys: Keys | undefined): Lock {
   if (keys === undefined) return { kind: "unloaded" };

@@ -11,7 +11,7 @@ import {
 import { api } from "~convex/_generated/api";
 import { devices, remove, state, unlock } from "~convex/_embedded/keys";
 
-import { decodeLock, decodeScanned, ordered, type Keys, type Lock } from "../../lib/devices";
+import { decodeLock, decodeRequest, decodeScanned, ordered, type Lock } from "../../lib/devices";
 import { Mark } from "../../lib/mark";
 import { ChevronLeft, ChevronRight, Copy, ShieldCheck } from "lucide-react";
 
@@ -41,15 +41,6 @@ import { failures } from "./lib/client";
 /** This device's lock as the Devices screen and the locked canvas read it. */
 export function useLock(): Lock {
   return decodeLock(useQuery(state, {}));
-}
-
-/**
- * The text a locked device shows for its account's other device to scan, once the device answers
- * it (arch/tap-approval.md: `keys.state` gains `request`); `null` before then, or unlocked.
- */
-function decodeRequest(keys: Keys | undefined): string | null {
-  if (keys === undefined || !("request" in keys)) return null;
-  return typeof keys.request === "string" ? keys.request : null;
 }
 
 /** `text` cut into groups of `size`, as a code is read aloud. */
