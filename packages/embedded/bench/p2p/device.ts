@@ -331,6 +331,37 @@ class Device {
       case "unstood-check":
         this.print(`unstood ${this.unstood.length} ${Math.min(...this.unstood)}`);
         break;
+      // docs/spec/sync/peers.yaml, Placed: the far end's frames held, at least `rest` turns of one
+      // route.
+      case "heard": {
+        const want = Number(rest || "1");
+        const handle = Reflect.get(this.client, Symbol.for("convex-embedded.handle"));
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const stop = handle?.peers?.subscribe((report: unknown) => {
+            const routes = record(report)?.routes;
+            const held =
+              Array.isArray(routes) && routes.some((route) => Number(record(route)?.held) >= want);
+            if (!held || done) return;
+            done = true;
+            queueMicrotask(() => stop?.());
+            resolve();
+          });
+        });
+        break;
+      }
+      // docs/spec/storage/ids.md, First; docs/spec/sync/pages.yaml, Echo: the page titled `rest`
+      // under the id that reached this device first, and its first block read through that id.
+      case "titled": {
+        const found = await this.find(rest);
+        this.print(`titled ${found.page}`);
+        this.hold("pages:blocks", { id: found.page, paginationOpts: HELD });
+        await this.until("pages:blocks", { id: found.page, paginationOpts: HELD }, (answer) => {
+          this.print(`rows ${JSON.stringify(Device.rows(answer))}`);
+          return Device.first(answer);
+        });
+        break;
+      }
       // docs/spec/sync/peers.yaml, Scope, Homes: two users' devices link through the room they
       // share, which a session's links never count.
       case "roomed":

@@ -68,6 +68,8 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const TARGET = join(ROOT, "target/p2p");
 const CONVEX = join(ROOT, "node_modules/.bin/convex");
 const SPACE = "P2P";
+/** The page `--minted` has `a` write with its own socket cut. */
+const MINTED = "D notes";
 const IOS_HOP = 39210;
 /**
  * The relying party every device of a run signs in to: `127.0.0.1.nip.io` resolves to loopback
@@ -435,6 +437,11 @@ const { values } = parseArgs({
     /** `b` holds `a`'s page to its sealed end with no stand; the run passes only while no answer
      * that page is handed offline is empty (docs/spec/queries/watches.yaml, Holds). */
     unstood: { type: "boolean", default: false },
+    /** `a`, its own socket cut, writes a page and its block, so its frames name the page by its
+     * minted id; `b` holds them, `a` reconnects, and the run passes only once `b` reads the block
+     * through the page's id online and again with its own socket cut (docs/spec/storage/ids.md,
+     * First; docs/spec/sync/pages.yaml, Echo). */
+    minted: { type: "boolean", default: false },
   },
 });
 /** What a host is handed: what the run built once, and where it keeps scratch files. */
@@ -1012,6 +1019,11 @@ try {
         "idle",
         link,
         ...unstood(side, false),
+        ...(!values.minted
+          ? []
+          : side === "a"
+            ? ["offline", `page:${SPACE}|${MINTED}|-`, "online", "idle"]
+            : ["heard:2", `titled:${MINTED}`, "offline", `titled:${MINTED}`, "online"]),
         "offline",
         exchange(own, theirs),
         ...unstood(side, true),
@@ -1035,6 +1047,31 @@ try {
       const idled = await Promise.all([done(a, "idle", marks.a), done(b, "idle", marks.b)]);
       const roomed = await Promise.all([done(a, link, marks.a), done(b, link, marks.b)]);
       if (values.unstood) await done(b, `unstood:${mine.a}`, marks.b);
+      if (values.minted) {
+        await cut(true, "a");
+        await Promise.all([
+          done(a, `page:${SPACE}|${MINTED}|-`, marks.a),
+          done(b, "heard:2", marks.b),
+        ]);
+        const written = a.lines.all.length;
+        await cut(false, "a");
+        const reopened = Date.now();
+        const online = await Promise.allSettled([
+          done(a, "idle", written),
+          done(b, `titled:${MINTED}`, marks.b),
+        ]);
+        const shown = b.lines.all.length;
+        await cut(true, "b");
+        const offline = await Promise.allSettled([done(b, `titled:${MINTED}`, shown)]);
+        await cut(false, "b");
+        await done(b, "online", shown);
+        result.minted = {
+          online: online[1].status === "fulfilled" ? online[1].value.at - reopened : "stalled",
+          offline: offline[0].status === "fulfilled" ? "read" : "stalled",
+        };
+        marks.a = a.lines.all.length;
+        marks.b = b.lines.all.length;
+      }
       // The link from both hosts idle on their open pages to both seated: never the relaunch and
       // page opens before it, which `harness.relaunchMs` counts.
       const ready = Math.max(...idled.map((line) => line.at));
@@ -1161,6 +1198,7 @@ try {
         .map(Number);
       if (values.unstood) result.unstood = { answered, fewest };
       result.pass =
+        (!values.minted || !JSON.stringify(result.minted).includes("stalled")) &&
         (!values.unstood || fewest >= 1) &&
         roles === true &&
         ab.length === writes &&
