@@ -30,6 +30,9 @@
 //!   rows no row of it covers, played against a deployment the gate answers for, reruns as the
 //!   device writes one of its rows: past the same rerun reading the store alone, it asks the store
 //!   what it did at `n` rows, and allocates one decode of the rows and what it did at `n` past it.
+//! - `unpaired reruns`, `unpaired walk` (`localized.rs`): a retained answer naming `n` hosted ids
+//!   the device holds no row of runs again on none of their rows' landings under their own ids, so
+//!   the ids it walks a landed row stay none (docs/spec/runtime/dispatch.yaml, Localized).
 //! - `watch fan` (`fan_laws`): one query watched by `n` and `10n` subscribers: a commit that
 //!   changes its answer runs it once and encodes the answer once, publishing it to every
 //!   subscriber with the edits from the answer they hold.
@@ -1491,6 +1494,26 @@ fn retained_laws(pack: &str, dir: &Path) -> Result<bool, String> {
         refiled(1_000),
         refiled(10_000),
     );
+    let (small, large) = (
+        super::localized::landed(pack, dir, rows)?,
+        super::localized::landed(pack, dir, 10 * rows)?,
+    );
+    pass &= super::none(
+        "D30",
+        "unpaired reruns",
+        "reruns of a retained answer as the rows it names land under their own hosted ids",
+        u64::from(rows),
+        small.reruns,
+        large.reruns,
+    );
+    pass &= super::flat(
+        "D31",
+        "unpaired walk",
+        "hosted ids a retained answer walks a row landed under its own hosted id",
+        u64::from(rows),
+        small.walked,
+        large.walked,
+    );
     Ok(pass)
 }
 
@@ -1528,7 +1551,7 @@ fn point_results(pack: &str, dir: &Path, cards: u32) -> Result<u64, String> {
         .sum())
 }
 
-/// `retained <pack> [dir]`: the retained rerun's laws alone (D16 to D20).
+/// `retained <pack> [dir]`: the retained rerun's laws alone (D16 to D20, D30, D31).
 pub(crate) fn retained(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!("usage: bench-core scale retained <pack> [dir]");

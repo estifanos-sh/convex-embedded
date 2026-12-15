@@ -577,6 +577,8 @@ impl<'a> Retained<'a> {
         }
         let walks: Vec<&Walk> = returns.into_iter().collect();
         let mut pointer = String::new();
+        #[cfg(feature = "counters")]
+        let _localizing = storage::Phase::enter("retained localize");
         self.localize(&mut spliced, &entry.skeleton, &walks, &mut pointer)?;
         Ok(Some(spliced))
     }
@@ -745,6 +747,8 @@ impl<'a> Retained<'a> {
         let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
             return Ok(None);
         };
+        #[cfg(feature = "counters")]
+        let _walked = storage::Phase::enter("retained id");
         let table = if let Some(table) = typed {
             table.to_owned()
         } else {

@@ -218,6 +218,7 @@ mod keysload;
 mod keystroke;
 mod keystrokes;
 mod lazy;
+mod localized;
 mod masked;
 mod members;
 mod mixed;
