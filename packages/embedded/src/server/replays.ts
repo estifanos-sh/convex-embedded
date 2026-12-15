@@ -428,6 +428,7 @@ export class Replays {
       }
       (found !== null && equalValues(value, fieldValue(found, field)) ? kept : unheld).push(entry);
     }
+    const headed = unheld.some(({ inserted }) => !inserted);
     if (kept.length > 0) {
       const lagging = await ctx.runQuery(component.chunks.unfolded, {
         fields: kept.map(({ ref }) => ref),
@@ -454,11 +455,13 @@ export class Replays {
     if (rendering) await capture.again(named);
     const started = await this.#started(verdicts, run);
     const written = verdicts.flatMap((verdict) => (verdict.verdict === "refused" ? [] : [verdict]));
-    const outcome = written.some(({ verdict }) => verdict === "head")
-      ? "head"
-      : written.length > 0 || (pushed.held?.length ?? 0) > 0
-        ? "merge"
-        : "none";
+    // docs/spec/fields/merge.yaml, Head; docs/spec/fields/log.yaml, Unlanded, Born
+    const outcome =
+      headed || written.some(({ verdict }) => verdict === "head")
+        ? "head"
+        : written.length > 0 || (pushed.held?.length ?? 0) > 0
+          ? "merge"
+          : "none";
     const merged = new Map<string, Merged>();
     const viewed = await this.#viewed(rendering, verdicts, run);
     const fresh = new Map<string, string>();
