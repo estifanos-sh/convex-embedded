@@ -704,7 +704,20 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
     val context = LocalContext.current
     var scanning by remember { mutableStateOf(false) }
     var typing by remember { mutableStateOf(false) }
-    val verify: (String) -> Unit = { text -> scope.launch { if (workspace.unlock(text)) done() } }
+    var check by remember { mutableStateOf<Check>(Check.Idle) }
+    val verify: (String) -> Unit = { text ->
+        check = Check.Busy
+        scope.launch {
+            when (val refused = workspace.unlocked(text)) {
+                null -> done()
+                else -> check = Check.Told(refused.told)
+            }
+        }
+    }
+    val told = when (val now = check) {
+        is Check.Told -> now.message
+        Check.Idle, Check.Busy -> null
+    }
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
     val fingerprint = keysState.valueOrNull?.fingerprint
     val locked = keysState.valueOrNull?.locked == true
@@ -757,11 +770,23 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
                 Spacer(Modifier.height(24.dp))
                 Primary(
                     "Scan their code",
-                    { scan(context, verify) { workspace.showNotice(it) } },
+                    { scan(context, verify) { check = it?.let { told -> Check.Told(told.message) } ?: Check.Idle } },
                     Modifier.fillMaxWidth(),
                 )
-                TextButton(onClick = { typing = true }) {
+                TextButton(onClick = {
+                    check = Check.Idle
+                    typing = true
+                }) {
                     Text("Type the code instead", style = MaterialTheme.typography.labelLarge)
+                }
+                if (told != null && !typing) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        told,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
         }
@@ -772,10 +797,24 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
             title = "Type their code",
             hint = "Type the 40 digits under the code on their phone. It shows you're sharing with them, not someone posing as them.",
             action = "Verify",
-            close = { typing = false },
+            close = {
+                typing = false
+                check = Check.Idle
+            },
             placeholder = "40 digits",
             keyboard = KeyboardType.Number,
+            refusal = told,
+            busy = check == Check.Busy,
             submit = verify,
         )
     }
+}
+
+/** Where the verify card's check of a code stands; a refusal shows on the card, over which no notice draws. */
+private sealed interface Check {
+    data object Idle : Check
+
+    data object Busy : Check
+
+    data class Told(val message: String) : Check
 }

@@ -410,6 +410,8 @@ fun CodeDialog(
     close: () -> Unit,
     placeholder: String = "Code",
     keyboard: KeyboardType = KeyboardType.Text,
+    refusal: String? = null,
+    busy: Boolean = false,
     submit: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
@@ -424,6 +426,8 @@ fun CodeDialog(
                     value = text,
                     onValueChange = { text = it },
                     placeholder = { Text(placeholder) },
+                    isError = refusal != null,
+                    supportingText = refusal?.let { { Text(it) } },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     keyboardOptions = KeyboardOptions(
@@ -431,13 +435,13 @@ fun CodeDialog(
                         keyboardType = keyboard,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank()) submit(text) }),
+                    keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank() && !busy) submit(text) }),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = { submit(text) }, enabled = text.isNotBlank()) { Text(action) }
+            TextButton(onClick = { submit(text) }, enabled = text.isNotBlank() && !busy) { Text(action) }
         },
         dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
     )

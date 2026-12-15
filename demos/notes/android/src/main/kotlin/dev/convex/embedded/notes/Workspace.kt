@@ -387,6 +387,10 @@ class Workspace(
     suspend fun unlock(value: String): Boolean =
         run("_embedded/keys:unlock", mapOf("value" to value.trim()), ::unlocking)
 
+    /** [unlock] for a screen over the shell, whose notice would draw behind it: answers the refusal. */
+    suspend fun unlocked(value: String): Failure? =
+        attempt("_embedded/keys:unlock", mapOf("value" to value.trim()), ::unlocking)
+
     suspend fun removeDevice(device: DeviceKey) =
         run("_embedded/keys:remove", mapOf("device" to device.raw))
 
@@ -445,14 +449,17 @@ class Workspace(
 
     /** Runs the mutation `name`, whatever it returns: Convex's void `mutation` reads only a null answer. */
     suspend fun run(name: String, args: Map<String, Any?>, refusal: (Throwable) -> Failure = ::explain): Boolean =
+        attempt(name, args, refusal)?.let { showNotice(Notice(it.told)); false } ?: true
+
+    /** Runs the mutation `name` as [run] does, answering its failure instead of showing it, null once it succeeds. */
+    suspend fun attempt(name: String, args: Map<String, Any?>, refusal: (Throwable) -> Failure = ::explain): Failure? =
         try {
             client.mutation<JsonElement>(name, args)
-            true
+            null
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            showNotice(Notice(refusal(error).told))
-            false
+            refusal(error)
         }
 
     suspend inline fun <reified T> call(name: String, args: Map<String, Any?>): T? =
