@@ -48,6 +48,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Reply, Stand, WatchEdit};
 use kernel::{Core, Time};
@@ -102,8 +103,26 @@ pub(super) fn schema(placed: &kernel::Placed) -> Result<storage::StoreSchema, St
 
 pub(super) const WALL_MS: f64 = 1_792_238_400_000.0;
 
+/// docs/spec/runtime/host.yaml, Synced: the host's sync thread, counting the fences handed to it.
+struct Counted {
+    thread: ::host::SyncThread,
+    handed: Arc<AtomicU64>,
+}
+
+impl kernel::Syncer for Counted {
+    fn sync(&self, fence: storage::Fence) {
+        self.handed.fetch_add(1, Ordering::AcqRel);
+        self.thread.sync(fence);
+    }
+}
+
 pub(super) struct Driven {
     pub(super) core: Core,
+    /// docs/spec/runtime/host.yaml, Synced: the fences handed to the sync thread, its wakes, and
+    /// how many of them the harness took.
+    handed: Arc<AtomicU64>,
+    woken: mpsc::Receiver<()>,
+    taken: u64,
     pub(super) step: u32,
     call: u32,
     answers: Vec<(u32, CoreAnswer)>,
@@ -409,6 +428,13 @@ impl Driven {
         seed: [u8; 32],
         step: u32,
     ) -> Result<Self, String> {
+        let (wake, woken) = mpsc::channel();
+        let handed = Arc::new(AtomicU64::new(0));
+        let thread = ::host::SyncThread::open(move || {
+            #[expect(clippy::unused_result_ok, reason = "a harness gone takes no wake")]
+            wake.send(()).ok();
+        })
+        .map_err(|_| "the store's sync thread could not start".to_owned())?;
         let core = Core::open(
             db,
             "",
@@ -416,14 +442,17 @@ impl Driven {
             seed,
             crate::KEY,
             now(step),
-            std::sync::Arc::new(
-                ::host::SyncThread::open(|| {})
-                    .map_err(|_| "the store's sync thread could not start".to_owned())?,
-            ),
+            Arc::new(Counted {
+                thread,
+                handed: Arc::clone(&handed),
+            }),
         )
         .map_err(|error| error.to_string())?;
         Ok(Self {
             core,
+            handed,
+            woken,
+            taken: 0,
             step,
             call: 0,
             answers: Vec::new(),
@@ -473,6 +502,20 @@ impl Driven {
         }
     }
 
+    /// docs/spec/runtime/host.yaml, Synced: waits for the sync thread's wake of each fence still
+    /// out, as a host's store thread is woken through its inbox: whether one was.
+    fn settle(&mut self) -> bool {
+        let mut woke = false;
+        while self.taken < self.handed.load(Ordering::Acquire) {
+            if self.woken.recv().is_err() {
+                break;
+            }
+            self.taken += 1;
+            woke = true;
+        }
+        woke
+    }
+
     pub(super) const fn next_call(&mut self) -> u32 {
         self.call += 1;
         self.call
@@ -487,7 +530,7 @@ impl Driven {
             bench_trace::phases::enter("harness read");
             let busy = self.read(&reply);
             bench_trace::phases::leave();
-            if !busy? && self.owed.is_empty() {
+            if !busy? && self.owed.is_empty() && !self.settle() {
                 return Ok(());
             }
         }
@@ -496,6 +539,7 @@ impl Driven {
 
     /// Hands the core `inputs` in one turn: whether it owes another.
     pub(super) fn once(&mut self, mut inputs: Vec<CoreInput>) -> Result<bool, String> {
+        self.settle();
         self.step += 1;
         inputs.extend(std::mem::take(&mut self.owed));
         let reply = self.core.run(now(self.step), inputs);

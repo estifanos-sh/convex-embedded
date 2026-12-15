@@ -38,6 +38,8 @@ pub(crate) enum Event {
     /// docs/spec/storage/owner.yaml, Suspended
     Suspend(Settled<()>),
     Resume(Settled<()>),
+    /// docs/spec/runtime/host.yaml, Synced
+    Synced,
 }
 
 /// docs/spec/runtime/host.yaml, Loop
@@ -329,6 +331,7 @@ impl Runner {
                 State::Fenced(_) | State::Stopped { .. } => answer.send(Err(closed())),
             },
             Event::Resume(answer) => answer.send(Ok(())),
+            Event::Synced => {}
             #[cfg(feature = "endpoint")]
             Event::Resolved(addresses) => self.peer.resolved(self.wait.poll.registry(), addresses),
         }

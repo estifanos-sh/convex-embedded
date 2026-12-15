@@ -2962,6 +2962,7 @@ pub(crate) enum Handoff {
         number: u64,
         epoch: u64,
         done: Arc<std::sync::OnceLock<Result<(), lsm::Error>>>,
+        again: bool,
     },
 }
 
@@ -5993,6 +5994,7 @@ pub fn emptied(n: usize) -> Result<(u64, u64), StorageError> {
         number: 1,
         epoch: outbox.epoch,
         done: Arc::clone(&done),
+        again: false,
     };
     let before = truncates();
     for at in 1..=n {

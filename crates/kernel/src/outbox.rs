@@ -27,17 +27,28 @@ pub(crate) enum On {
 /// docs/spec/storage/durability.md, Marker
 struct Mark {
     op: u32,
-    name: String,
+    name: Option<String>,
     count: u32,
+    fence: u64,
+    answered: bool,
 }
 
 impl Mark {
-    fn effect(&self) -> CoreEffect {
-        CoreEffect::Mark {
-            op: self.op,
-            name: self.name.clone(),
-            count: self.count,
+    fn ask(&self, out: &mut Writer<'static>) {
+        if let Some(name) = &self.name {
+            sized(
+                &CoreEffect::Mark {
+                    op: self.op,
+                    name: name.clone(),
+                    count: self.count,
+                },
+                out,
+            );
         }
+    }
+
+    const fn ready(&self, fences: u64) -> bool {
+        self.answered && self.fence <= fences
     }
 }
 
@@ -115,6 +126,8 @@ pub struct Outbox {
     marker: Option<String>,
     /// docs/spec/storage/durability.md, Marker
     marks: u32,
+    /// docs/spec/storage/durability.md, Asked, Marker
+    fences: u64,
 }
 
 impl Outbox {
@@ -354,19 +367,21 @@ impl Outbox {
     }
 
     /// docs/spec/storage/durability.md, Marker
-    pub(crate) fn mark(&mut self, sends: u32) {
-        let Some(name) = &self.marker else {
+    pub(crate) fn mark(&mut self, sends: u32, fence: u64) {
+        if self.marker.is_none() && fence <= self.fences {
             return;
-        };
+        }
         self.marks = self.marks.wrapping_add(1);
         let mark = Mark {
             op: self.marks,
-            name: name.clone(),
+            name: self.marker.clone(),
             count: sends,
+            fence,
+            answered: self.marker.is_none(),
         };
         self.hold = match std::mem::take(&mut self.hold) {
             Hold::Free(held) | Hold::Failed { held, .. } => {
-                sized(&mark.effect(), &mut self.released);
+                mark.ask(&mut self.released);
                 Hold::Asked { asked: mark, held }
             }
             Hold::Asked { asked, held } => Hold::Behind {
@@ -384,6 +399,36 @@ impl Outbox {
                 after,
             },
         };
+        self.advance();
+    }
+
+    /// docs/spec/storage/durability.md, Asked, Marker
+    pub(crate) fn fenced(&mut self, fences: u64) {
+        self.fences = self.fences.max(fences);
+        self.advance();
+    }
+
+    /// docs/spec/storage/durability.md, Asked, Marker
+    fn advance(&mut self) {
+        while matches!(
+            &self.hold,
+            Hold::Asked { asked, .. } | Hold::Behind { asked, .. } if asked.ready(self.fences)
+        ) {
+            self.hold = match std::mem::take(&mut self.hold) {
+                Hold::Asked { held, .. } => Hold::Free(held),
+                Hold::Behind {
+                    held, next, after, ..
+                } => {
+                    self.released.raw(&(*held).finish());
+                    next.ask(&mut self.released);
+                    Hold::Asked {
+                        asked: next,
+                        held: after,
+                    }
+                }
+                hold @ (Hold::Free(_) | Hold::Failed { .. }) => hold,
+            };
+        }
     }
 
     /// docs/spec/storage/durability.md, Marker
@@ -427,7 +472,7 @@ impl Outbox {
             }
             Hold::Failed { failed, mut held } => {
                 sized(effect, &mut held);
-                sized(&failed.effect(), &mut self.released);
+                failed.ask(&mut self.released);
                 Hold::Asked {
                     asked: failed,
                     held,
@@ -464,27 +509,17 @@ impl Outbox {
                     ..
                 } => {
                     held.raw(&(*after).finish());
-                    sized(&next.effect(), &mut self.released);
+                    next.ask(&mut self.released);
                     Hold::Asked { asked: next, held }
                 }
                 hold @ (Hold::Free(_) | Hold::Failed { .. }) => hold,
             };
             return;
         }
-        self.hold = match std::mem::take(&mut self.hold) {
-            Hold::Asked { held, .. } => Hold::Free(held),
-            Hold::Behind {
-                held, next, after, ..
-            } => {
-                self.released.raw(&(*held).finish());
-                sized(&next.effect(), &mut self.released);
-                Hold::Asked {
-                    asked: next,
-                    held: after,
-                }
-            }
-            hold @ (Hold::Free(_) | Hold::Failed { .. }) => hold,
-        };
+        if let Hold::Asked { asked, .. } | Hold::Behind { asked, .. } = &mut self.hold {
+            asked.answered = true;
+        }
+        self.advance();
     }
 
     /// docs/spec/runtime/kernel.yaml, Released

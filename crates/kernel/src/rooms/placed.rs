@@ -260,8 +260,8 @@ impl Rooms {
                 }
             }
         }
-        if let Some(sends) = self.fenced.take() {
-            outbox.mark(sends);
+        if let Some((sends, fence)) = self.fenced.take() {
+            outbox.mark(sends, fence);
         }
         for effect in self.effects.drain(..) {
             if let CoreEffect::Unlink {

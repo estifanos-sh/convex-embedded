@@ -18,8 +18,10 @@ Synced:
   rule: >-
     A fence the core asks (storage/durability.md, Asked) is handed, as its turn ends, to one sync
     thread the store's thread starts with the store and ends with it, which syncs the file,
-    leaves the completion for the core's next run and wakes the store's thread through its inbox's
-    waker; the store's thread never waits on it.
+    leaves the completion for the core's next run and sends the store's thread a synced event
+    through its inbox, so the run that takes the completion follows the sync and the link messages
+    waiting on that fence (storage/durability.md, Marker) leave in it; the store's thread never
+    waits on it.
   from: [Loop, storage/durability.Asked, principles.Events]
 
 Named:

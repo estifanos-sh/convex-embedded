@@ -203,7 +203,7 @@ pub(crate) struct Rooms {
     next: u32,
     effects: Vec<CoreEffect>,
     /// docs/spec/storage/durability.md, Marker
-    fenced: Option<u32>,
+    fenced: Option<(u32, u64)>,
     seed: Option<seal::Seed>,
     /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) unsent: u64,
@@ -508,13 +508,13 @@ impl Rooms {
         store: &storage::Step<'_>,
         stream: &mut Stream,
         carried: &BTreeMap<u32, Carried>,
-        (effects, fenced): (&mut Vec<CoreEffect>, &mut Option<u32>),
+        (effects, fenced): (&mut Vec<CoreEffect>, &mut Option<(u32, u64)>),
         unsent: &mut u64,
     ) -> Result<Vec<[u8; 32]>, StorageError> {
         let mut dials = Vec::new();
         if stream.fencing() {
-            store.replica().fence()?;
-            *fenced = Some(store.replica().sends()?);
+            let fence = store.wal().fence_after()?;
+            *fenced = Some((store.replica().sends()?, fence));
         }
         let outs: Vec<Out> = stream.effects().collect();
         for out in outs {

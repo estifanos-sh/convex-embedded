@@ -456,6 +456,12 @@ impl Bench {
         let (rooms, outbox) = (&mut self.rooms, &mut self.outbox);
         let moved = crate::broken::stepped(store, |step| rooms.drain(step, endpoint, outbox))?;
         self.moved.join(moved);
+        // docs/spec/storage/durability.md, Asked
+        if let Some(fence) = store.fence_hand() {
+            fence.sync();
+            store.fence_take()?;
+        }
+        self.outbox.fenced(store.fences());
         let released = self.outbox.release();
         let mut input = Reader::new(&released);
         let mut effects = Vec::new();

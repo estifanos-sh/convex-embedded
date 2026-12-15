@@ -133,6 +133,7 @@ impl Core {
         self.outbox.spans.at(now);
         #[expect(clippy::unused_result_ok, reason = "docs/spec/storage/end.md, Turn")]
         self.store.fence_take().ok();
+        self.outbox.fenced(self.store.fences());
         self.spare();
         if let Some(failure) = self.broken.answer(false) {
             return Reply::failed(&failure);
@@ -164,9 +165,6 @@ impl Core {
         };
         // docs/spec/runtime/kernel.yaml, Owes
         let step = if self.notice() { Step::Busy } else { step };
-        if let Some(fence) = self.store.fence_hand() {
-            self.syncer.sync(fence);
-        }
         self.reply(now, step)
     }
 
@@ -641,6 +639,13 @@ impl Core {
                 failure: unread,
             });
             step = Step::Busy;
+        }
+        // docs/spec/storage/durability.md, Asked
+        if let Some(fence) = self.store.fence_hand() {
+            self.syncer.sync(fence);
+            #[expect(clippy::unused_result_ok, reason = "docs/spec/storage/end.md, Turn")]
+            self.store.fence_take().ok();
+            self.outbox.fenced(self.store.fences());
         }
         #[cfg(feature = "counters")]
         let released = storage::Phase::enter("reply release");

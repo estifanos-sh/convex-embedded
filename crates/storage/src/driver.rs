@@ -716,8 +716,10 @@ impl Driver {
     pub(crate) fn fence_ask(&self) -> Result<(), StorageError> {
         self.live()?;
         let mut outbox = self.outbox.lock();
-        if matches!(outbox.fencing, Handoff::Idle) {
-            outbox.fencing = Handoff::Asked;
+        match &mut outbox.fencing {
+            Handoff::Idle => outbox.fencing = Handoff::Asked,
+            Handoff::Handed { again, .. } => *again = true,
+            Handoff::Asked => {}
         }
         Ok(())
     }
@@ -737,6 +739,7 @@ impl Driver {
             number: self.begun.fetch_add(1, Ordering::AcqRel) + 1,
             epoch,
             done: Arc::clone(&fence.done),
+            again: false,
         };
         Some(fence)
     }
@@ -753,6 +756,7 @@ impl Driver {
             number,
             epoch,
             done,
+            again,
         } = &outbox.fencing
         else {
             return Ok(());
@@ -760,8 +764,8 @@ impl Driver {
         let Some(synced) = done.get() else {
             return Ok(());
         };
-        let (number, epoch, synced) = (*number, *epoch, synced.clone());
-        outbox.fencing = Handoff::Idle;
+        let (number, epoch, synced, again) = (*number, *epoch, synced.clone(), *again);
+        outbox.fencing = if again { Handoff::Asked } else { Handoff::Idle };
         drop(outbox);
         synced.map_err(|error| self.failed(error))?;
         self.outbox.lock().fence_kept(epoch);

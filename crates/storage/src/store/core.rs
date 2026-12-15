@@ -241,6 +241,12 @@ impl EmbeddedStore {
         self.driver.fence_take()
     }
 
+    /// docs/spec/storage/durability.md, Asked
+    #[must_use]
+    pub fn fences(&self) -> u64 {
+        self.driver.fences()
+    }
+
     pub fn close_step(&self) -> Result<bool, StorageError> {
         let txn = self.lock();
         match self.driver.life() {

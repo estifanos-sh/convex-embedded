@@ -270,7 +270,7 @@ impl Slot {
             };
             if sends > count {
                 outbox.marker(self.marker(store));
-                outbox.mark(sends);
+                outbox.mark(sends, 0);
             }
             if let State::Held { unmarked, .. } = &mut self.state {
                 *unmarked = None;

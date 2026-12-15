@@ -16,10 +16,14 @@ flushes the device's cache once.
 A fence the core asks syncs off its thread: asking numbers it after every fence begun and takes
 the log's file as it stands, a sync of that file alone, which the host runs on a thread of its
 own (runtime/host.yaml, Synced) and which changes nothing else the store holds, and the core takes
-its completion at its next run. One is asked at a time; a sync that fails ends the store, as a
-fence's does (storage/end.md, Turn). A fence returned covers every write before it began, so the
-store counts the fences begun and the highest number returned, by either kind; nothing waits on an
-asked fence, whose only reader is a later call (sync/push.yaml, Durable).
+its completion at its next run, or in the same turn where the host syncs inline. One is handed at
+a time: an ask while one is out asks the next, handed once it returns, so the number an ask waits
+for is the one after every fence begun. A sync that fails ends the store, as a fence's does
+(storage/end.md, Turn). A fence returned covers every write before it began, so the store counts
+the fences begun and the highest number returned, by either kind. The store's thread never waits
+on an asked fence: its readers are a later call (sync/push.yaml, Durable) and the link messages of
+a send burst that carries a room frame, which wait for it in the core's outbox (Marker), so a
+frame another end sent lands while this store's own fence syncs.
 
 ## Commit
 
@@ -50,8 +54,8 @@ sends, and one more before a call that names a retired writer sealed (sync/recla
 a record on the wire at an edge stays queued, and the next send arms again. A room frame goes only
 in a send burst whose fence holds it: each send burst, the frames and pushes one turn of the
 replication driver sends from what was committed when the turn began, that carries a room frame
-its store wrote and no earlier fence holds follows one fence that syncs it however many it carries,
-none in a burst that carries none (a relayed frame is another store's, whose own fence holds it),
+its store wrote and no earlier fence holds asks one fence (Asked) that syncs it however many it
+carries, and its link messages leave once that fence returned, none in a burst that carries none (a relayed frame is another store's, whose own fence holds it),
 so a cut never takes back a room frame another end holds and the store's room author continues its
 turns across its writers (sync/peers.yaml, Forked). Every frame a room holds, its own and every
 other end's it took, is kept in the store's room frames in the transaction of the event that took
@@ -68,15 +72,20 @@ them, one point read a unit, so the room's order, its conviction index and its o
 as they stood, it reads what the room holds and never its history, and nothing that decides a
 frame's fate lives only in memory. On Apple and Android each fence that counts a send, a
 stretch's first send (a push, a carried batch or a frame) and each burst that carries a room frame,
-writes after it the count of sends the store has fenced into its slot's marker, a file no backup
+writes the count of sends the store has fenced into its slot's marker, after the fence for a push
+and beside the burst's asked fence for a frame, the two syncing at once, a file no backup
 holds (sync/keys.yaml, Slot): one atomic write and sync each, none for a later push of a stretch
 already armed, so a store rolled back behind any send it made counts fewer than its marker. The
 count is the store's, kept in the commit that sets the marker and in the commit of each own room
 frame's write, every partition's together, and no clear takes it back; a send fenced before the
 store held its device key is written into the marker once it does. A push goes beside its write,
-asked before it, never waiting for its answer. Every link message of the turn whose burst writes the marker, and of each turn after it until the
-write is answered, waits for it, in its order, so a record's custody never leaves ahead of its
-frame. One write is asked at a time and a host performs one slot's writes in the order asked, so
+asked before it, never waiting for its answer. Every link message of the turn whose burst writes
+the marker or asks a fence, and of each turn after it until both returned, waits for the write's
+answer and the fence's return, in its order, so a record's custody never leaves ahead of its frame
+and no frame leaves ahead of a durable marker that counts it. A marker written beside its fence may
+count a send a cut then takes back with the fence's frames: the store's count stands below its
+marker, so it opens under a fresh writer, which never takes a counter it used, and nothing the
+cut took left the device. One write is asked at a time and a host performs one slot's writes in the order asked, so
 the count that stands is the last asked: a burst's write while an earlier one is unanswered waits
 for that answer, the latest such write standing for every one before it, and the messages after
 it wait for it in turn. A refused write is the device's own fact, not a link's: no link ends for
@@ -84,7 +93,7 @@ it and nothing it holds is dropped, since a link ended and dialed again would se
 no fresh fence. What waited for it waits on, and the write is asked again with the next burst's
 write or the next link message, whichever comes first, so no frame leaves past a marker that does
 not count it. A host that keeps no marker says so in its answer to the slot's read
-(sync/keys.yaml, Slot), and the store asks it no write: its frames wait on no marker.
+(sync/keys.yaml, Slot), and the store asks it no write: its frames wait on the fence alone.
 
 ## Edges
 

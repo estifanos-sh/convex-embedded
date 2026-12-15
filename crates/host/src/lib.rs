@@ -103,15 +103,19 @@ impl Host {
         std::thread::Builder::new()
             .name("convex-embedded-host".to_owned())
             .spawn(move || {
+                let (inbox, events) = mpsc::channel();
                 let core = Clock::open().and_then(|(clock, entropy)| {
                     let (poll, waker) = Wait::open()?;
                     let woken = Arc::clone(&waker);
+                    let told = inbox.clone();
                     let syncer = SyncThread::open(move || {
-                        #[expect(
-                            clippy::unused_result_ok,
-                            reason = "docs/spec/runtime/host.yaml, Synced"
-                        )]
-                        woken.wake().ok();
+                        if told.send(Event::Synced).is_ok() {
+                            #[expect(
+                                clippy::unused_result_ok,
+                                reason = "docs/spec/runtime/host.yaml, Synced"
+                            )]
+                            woken.wake().ok();
+                        }
                     })?;
                     Core::open(
                         &path,
@@ -127,7 +131,6 @@ impl Host {
                 });
                 match core {
                     Ok((core, clock, wait, waker)) => {
-                        let (inbox, events) = mpsc::channel();
                         #[cfg(feature = "endpoint")]
                         let peer = peer::Peer::new(inbox.clone(), Arc::clone(&waker));
                         let named = Named(NAMED.fetch_add(1, Ordering::Relaxed));
