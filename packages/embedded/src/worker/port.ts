@@ -813,27 +813,30 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     }
   }
 
-  /** {@link Receipt} {@link TransitionLaw} {@link Plain} */
+  /** {@link Receipt} {@link TransitionLaw} {@link Plain} {@link Taken} */
   private turn(link: L, frames: readonly WorkerResponse[]): void {
     const heard: Heard[] = [];
     const settlements: Turn["settlements"][number][] = [];
+    const took: WorkerResponse[] = [];
     for (const frame of frames) {
       if (frame.op === "landed" || frame.op === "watches") heard.push(frame);
+      else if (frame.op === "taken") took.push(frame);
       else if (frame.op !== "result") this.receive(link, frame);
       else {
-        const decided = this.settle(link, frame.id, frame.error, frame.result, settlements);
+        const decided = this.settle(frame.id, frame.error, frame.result, settlements);
         if (decided !== undefined && this.acknowledges) (link.acknowledged ??= []).push(decided);
       }
     }
-    if (heard.length === 0 && settlements.length === 0) return;
-    const turn: Turn = { heard, settlements };
-    if (this.awaits(link)) this.behind.push({ link, turn });
-    else this.heard([turn]);
+    if (heard.length > 0 || settlements.length > 0) {
+      const turn: Turn = { heard, settlements };
+      this.behind.push({ link, turn });
+    }
+    this.catchUp(link);
+    for (const frame of took) this.receive(link, frame);
   }
 
   /** {@link Stranded} {@link Receipt} {@link Plain} */
   private settle(
-    link: L,
     id: number,
     error: SerializedError | undefined,
     result: unknown,
@@ -843,7 +846,6 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     if (!pending) return undefined;
     this.pending.delete(id);
     this.untaken.delete(pending);
-    this.catchUp(link);
     const failure = error === undefined ? undefined : deserializeError(error);
     const decided = pending.mutationId !== undefined && PortRunner.decides(failure);
     if (decided && pending.mutationId !== undefined) this.unstage(pending.mutationId);
