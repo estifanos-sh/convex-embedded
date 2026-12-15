@@ -22,6 +22,9 @@ import { Mosaic as Tiles } from "../../lib/mosaic";
 import { decodeCode, explain, type Refused } from "../../lib/passkey";
 import { Passkeys, type Signed } from "../../lib/passkeys";
 
+/** Where a sign-in stands: not asked, its passkey sheet open, or refused with why. */
+type Phase = { kind: "idle" } | { kind: "asking" } | { kind: "failed"; refused: Refused };
+
 /**
  * The first screen: passkey sign-in (`convex/auth.ts`) beside the mosaic on a screen wider than
  * tall, under it on a phone, low within a thumb's reach. Sign in with passkey opens the system
@@ -39,17 +42,16 @@ export function SignInScreen() {
   const [passkeys] = useState(() => new Passkeys(convex, ceremonies));
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
-  const [failed, setFailed] = useState<Refused | null>(null);
-  const [pending, setPending] = useState(false);
+  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const pending = phase.kind === "asking";
+  const failed = phase.kind === "failed" ? phase.refused : null;
   const refused = failed === null ? null : explain(failed);
   useEffect(() => {
     const ask = (signed: Promise<Signed>) => {
-      setFailed(null);
-      setPending(true);
+      setPhase({ kind: "asking" });
       void signed.then(async (result) => {
         if (result.status === "complete") return setSession(result.tokens);
-        setFailed(result.userError);
-        setPending(false);
+        setPhase({ kind: "failed", refused: result.userError });
       });
     };
     account.state.write({
@@ -108,7 +110,7 @@ export function SignInScreen() {
         label={creating ? "I have a passkey" : "Create account"}
         onPress={() => {
           setCreating(!creating);
-          setFailed(null);
+          setPhase({ kind: "idle" });
         }}
       />
     </View>
