@@ -895,8 +895,13 @@ if (meet !== undefined)
       meet.route(request, response),
     ),
   );
-const cut = async (closed: boolean): Promise<void> => {
+const cut = async (closed: boolean, side?: "a" | "b"): Promise<void> => {
   if (meet !== undefined) return meet.cut(closed);
+  if (side !== undefined) {
+    const at = ports.indexOf(HOSTS[pair[side === "a" ? 0 : 1] ?? ""]?.port(side));
+    if (at < 0 || ports.length < 2) throw new Error(`no hop of ${side}'s own to cut`);
+    return hops[at]?.close(closed);
+  }
   for (const hop of hops) hop.close(closed);
 };
 try {
