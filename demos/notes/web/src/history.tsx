@@ -1,5 +1,5 @@
 import type { EmbeddedRevision } from "@estifanos-sh/convex-embedded/browser";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { X } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
 
@@ -90,6 +90,9 @@ function described(revision: EmbeddedRevision): { what: string; why: string; ver
  * it is; restoring writes its values back as an ordinary replicated mutation, so every device
  * converges on it. No API names the device that wrote a revision, so its tick carries no colour.
  */
+/** How many revisions a page of the history reads. */
+const PAGE = 64;
+
 export function History(props: {
   page: Id<"pages">;
   sealed: boolean;
@@ -99,10 +102,12 @@ export function History(props: {
   onRestored: () => void;
   onClose: () => void;
 }): ReactElement {
-  const listed = useQuery(api.rev.list, {
-    id: props.page,
-    paginationOpts: { cursor: null, numItems: 64 },
-  });
+  const listed = usePaginatedQuery(api.rev.list, { id: props.page }, { initialNumItems: PAGE });
+  const loading = listed.status === "LoadingFirstPage";
+  const { status, loadMore } = listed;
+  useEffect(() => {
+    if (status === "CanLoadMore") loadMore(PAGE);
+  }, [status, loadMore]);
   const save = useMutation(api.rev.create);
   const restore = useMutation(api.rev.restore);
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
@@ -115,7 +120,7 @@ export function History(props: {
       setAttempt({ kind: "failed", failure: failures.decode(error) });
     }
   };
-  const revisions = (listed?.page ?? [])
+  const revisions = listed.results
     .filter((revision) => revision.status === "retained")
     .sort((left, right) => left.createdAt - right.createdAt);
   const { selected, now, onClose } = props;
@@ -136,7 +141,7 @@ export function History(props: {
           <p className="scrubWhat">{shown?.what ?? "History"}</p>
           <p className="scrubWhy">
             {shown?.why ??
-              (listed === undefined
+              (loading
                 ? ""
                 : revisions.length === 0
                   ? "Save a version to come back to. An edit that can't be saved is kept here too."
@@ -147,7 +152,7 @@ export function History(props: {
           <X />
         </Button>
       </header>
-      {listed === undefined ? (
+      {loading ? (
         <Loading />
       ) : revisions.length === 0 ? null : (
         <>
