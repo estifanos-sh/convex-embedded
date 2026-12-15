@@ -114,6 +114,10 @@ pub struct Outbox {
     /// docs/spec/runtime/kernel.yaml, Released
     tracked: BTreeSet<u32>,
     ended: Vec<u32>,
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
+    settled: Vec<u32>,
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/kernel.yaml, Released
+    settling: BTreeMap<Option<Client>, Vec<u32>>,
     joined: BTreeMap<u32, Vec<(u32, CallRequest)>>,
     unjoined: Vec<(u32, CallRequest)>,
     /// docs/spec/runtime/kernel.yaml, Released
@@ -154,7 +158,12 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
     fn hand(&mut self, effect: &CoreEffect, client: Option<Client>, answers: bool) {
+        let settles = match effect {
+            CoreEffect::Settle { call, .. } => Some(*call),
+            _ => None,
+        };
         if self.over {
+            self.settled.extend(settles);
             sized(effect, &mut self.released);
             return;
         }
@@ -167,12 +176,14 @@ impl Outbox {
             None => !self.waiting.is_empty(),
         };
         if waits {
+            self.settling.entry(client).or_default().extend(settles);
             sized(effect, self.waiting.entry(client).or_default());
             return;
         }
         if let Some(at) = client.and_then(|client| self.stamps.get(&client).copied()) {
             self.lead(at);
         }
+        self.settled.extend(settles);
         sized(effect, &mut self.released);
     }
 
@@ -246,6 +257,9 @@ impl Outbox {
         let waited = waiting.finish();
         self.released.reserve(waited.len());
         self.released.raw(&waited);
+        if let Some(settled) = self.settling.remove(&client) {
+            self.settled.extend(settled);
+        }
         let found: Vec<u32> = self
             .found
             .iter()
@@ -315,6 +329,11 @@ impl Outbox {
         }
         let client = self.callers.remove(&call);
         self.hand(&CoreEffect::Settle { call, answer }, client, false);
+    }
+
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
+    pub(crate) fn settled(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.settled)
     }
 
     pub(crate) fn join(&mut self, original: u32, call: u32, request: CallRequest) {

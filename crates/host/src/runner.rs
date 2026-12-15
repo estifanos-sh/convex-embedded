@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
+use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
 use kernel::Core;
 
 use crate::Settled;
@@ -349,7 +349,6 @@ impl Runner {
         #[cfg(feature = "endpoint")]
         self.peer.turn(self.wait.poll.registry(), &mut self.inputs);
         let inputs = std::mem::take(&mut self.inputs);
-        let writes = inputs.iter().filter(|input| mutation(input)).count();
         let reply = self.core.run(self.clock.last, inputs);
         let mut turn = match Turn::read(reply) {
             Ok(turn) => turn,
@@ -359,7 +358,8 @@ impl Runner {
             }
         };
         turn.sealed = self.core.sealed();
-        if let Ok(writes @ 1..) = u32::try_from(writes) {
+        let writes = self.core.took();
+        if writes > 0 {
             turn.took(writes);
         }
         let mut wake = match (turn.busy, turn.at) {
@@ -470,20 +470,6 @@ impl Runner {
             State::Open | State::Failed(_) => {}
         }
     }
-}
-
-/// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/host.yaml, Performed
-const fn mutation(input: &CoreInput<'_>) -> bool {
-    matches!(
-        input,
-        CoreInput::Call {
-            request: CallRequest {
-                kind: CallKind::Mutation,
-                ..
-            },
-            ..
-        }
-    )
 }
 
 #[cold]

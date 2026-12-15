@@ -1,6 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Gated
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use storage::EmbeddedStore;
@@ -128,6 +128,8 @@ pub(crate) struct Calls {
     deferred: BTreeMap<u32, Ticket>,
     /// docs/spec/runtime/kernel.yaml, Loaded
     landed: bool,
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
+    untaken: BTreeSet<u32>,
     /// docs/spec/runtime/kernel.yaml, Gated
     arrivals: u64,
     /// docs/spec/runtime/kernel.yaml, Gauged
@@ -150,6 +152,7 @@ impl Calls {
             loading: VecDeque::new(),
             deferred: BTreeMap::new(),
             landed: false,
+            untaken: BTreeSet::new(),
             arrivals: 0,
             #[cfg(feature = "counters")]
             visits: 0,
@@ -166,6 +169,11 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        if let CoreInput::Call { call, request } = &input
+            && request.kind == CallKind::Mutation
+        {
+            self.untaken.insert(*call);
+        }
         match input {
             CoreInput::Call { call, request } => match refused {
                 None => {
@@ -245,6 +253,19 @@ impl Calls {
                 .map(|waiting| (waiting.call, waiting.request))
                 .collect(),
         }
+    }
+
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
+    pub(crate) fn took(&mut self, settled: &[u32]) -> u32 {
+        let (blocked, loading, deferred) = (&self.blocked, &self.loading, &self.deferred);
+        let before = self.untaken.len();
+        self.untaken.retain(|call| {
+            !settled.contains(call)
+                && !blocked.places.contains_key(call)
+                && !loading.iter().any(|waiting| waiting.call == *call)
+                && !deferred.contains_key(call)
+        });
+        u32::try_from(before - self.untaken.len()).unwrap_or(u32::MAX)
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated

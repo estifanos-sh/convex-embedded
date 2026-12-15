@@ -306,7 +306,8 @@ Taken:
     released them, counts the mutations it makes where it makes them in its client's one hold in
     the host library, which holds every turn's answers while one is untaken; the host loop, whose
     inbox orders every call before the turn that takes it, tells after each turn's answers how
-    many mutation calls the turn took (`took`), and the application lands each turn through the
+    many mutation calls the core took in it (runtime/calls.yaml, Took), never one whose write its
+    answers do not yet hold, and the application lands each turn through the
     hold, which lets what it held go with the turn that takes its last, each subscriber hearing
     only its last answer. A mutation that never reached the core is counted back.
   from: [OwnWrites, Landed, fields/base.Device, principles.NoLoss]

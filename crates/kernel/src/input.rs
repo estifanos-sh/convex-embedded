@@ -322,7 +322,10 @@ impl Core {
                 }
             }
         }
-        self.run(now, decoded)
+        let reply = self.run(now, decoded);
+        // docs/spec/queries/watches.yaml, Taken
+        self.took();
+        reply
     }
 }
 

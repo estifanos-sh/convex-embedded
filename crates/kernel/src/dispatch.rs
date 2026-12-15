@@ -443,6 +443,12 @@ impl Core {
         self.land(now);
     }
 
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
+    pub fn took(&mut self) -> u32 {
+        let settled = self.outbox.settled();
+        self.calls.took(&settled)
+    }
+
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/lifecycle.yaml, Stepped
     pub(crate) fn land(&mut self, now: Time) {
         while let Some(Tail { settles, commit }) = self.landings.pop_front() {
