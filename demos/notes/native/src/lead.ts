@@ -1,4 +1,3 @@
-import { api } from "$convex/_generated/api";
 import type { ComponentRef } from "react";
 import type { TextInput } from "react-native";
 
@@ -8,6 +7,7 @@ import { client } from "./client";
 import { mapped, type Mark, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
+import { PageTitle } from "../../lib/titles";
 
 type Input = ComponentRef<typeof TextInput>;
 type Caret = { start: number; end: number };
@@ -74,7 +74,7 @@ function spliced(before: string, next: string, caret: number) {
  * keystroke, or a structural edit of the blocks (a new head, a split, the head joined to the title).
  */
 export class Lead {
-  readonly title: Title;
+  readonly title: PageTitle;
   readonly lines: Signal<Lines>;
   /** The block whose row the field shows, which the block list leaves out. */
   readonly hides = new Signal<BlockId | undefined>(undefined);
@@ -94,14 +94,7 @@ export class Lead {
   readonly #stops: (() => void)[] = [];
 
   constructor(private readonly body: Body) {
-    this.title = new Title(({ base, next }) =>
-      client.mutation(api.pages.editTitle, {
-        space: body.space,
-        id: body.page,
-        title: next,
-        ...(base === undefined ? {} : { base }),
-      }),
-    );
+    this.title = new PageTitle(client, body.space, body.page);
     this.lines = new Signal<Lines>({ title: "", line: undefined });
     this.#stops.push(
       this.title.subscribe(() => this.#update()),
@@ -120,11 +113,6 @@ export class Lead {
   get text(): string {
     const { title, line } = this.lines.get();
     return line === undefined ? title : `${title}\n${line.text}`;
-  }
-
-  /** A read of the page's title. */
-  read(title: string): void {
-    this.title.read(title);
   }
 
   /** Whether the field shows the block `id` on its second line. */

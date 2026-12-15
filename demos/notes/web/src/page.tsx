@@ -60,7 +60,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 
 import { ancestors, spaceName, title as named, unsealed, type Space } from "../../lib/workspace";
-import type { Title } from "../../lib/title";
+import type { PageTitle } from "../../lib/titles";
 import { Comments } from "./comments";
 // Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
 // parent in the same flush as its own update drops that update.
@@ -277,7 +277,7 @@ const Opened = memo(function Opened(props: {
   trashed: boolean;
   meta: Meta;
   space: Space;
-  title: Title;
+  title: PageTitle;
 }): ReactElement {
   const { id, meta, space, title } = props;
   const shell = useShell();
@@ -345,7 +345,7 @@ const Opened = memo(function Opened(props: {
             ) : null}
             <Refusal page={id} />
             <PageIcon id={id} icon={props.icon} />
-            <TitleField id={id} title={title} onEnter={enter} />
+            <TitleField title={title} onEnter={enter} />
             <Properties
               id={id}
               meta={meta}
@@ -653,13 +653,12 @@ function PageIcon(props: { id: Id<"pages">; icon: string | undefined }): ReactEl
 
 /** The title as its binding drafts it: a keystroke renders this field alone. */
 const TitleField = memo(function TitleField(props: {
-  id: Id<"pages">;
-  title: Title;
+  title: PageTitle;
   onEnter: () => void;
 }): ReactElement {
   const shell = useShell();
-  const { id, title } = props;
-  useEffect(() => titles.watch(id, title), [id, title]);
+  const { title } = props;
+  useEffect(() => title.follow(), [title]);
   const subscribe = useCallback((notify: () => void) => title.subscribe(notify), [title]);
   const draft = useSyncExternalStore(subscribe, () => title.draft);
   return (

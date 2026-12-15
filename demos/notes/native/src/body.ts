@@ -1,5 +1,4 @@
 import type { Id } from "$convex/_generated/dataModel";
-import { api } from "$convex/_generated/api";
 import { ConvexError } from "convex/values";
 import type { ComponentRef } from "react";
 import type { TextInput } from "react-native";
@@ -21,7 +20,6 @@ import type { Row } from "../../lib/opener";
 import { mapped, typed, type MarkValue, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
-import { unsealed } from "../../lib/workspace";
 import { client, failures, upload } from "./client";
 import { device, type Picked } from "./device";
 import { Lead } from "./lead";
@@ -322,22 +320,11 @@ export class Body extends Editor<Block> {
 
   static open(space: Id<"spaces">, page: Id<"pages">): Body {
     const body = new Body(space, page);
-    const row = client.watchQuery(api.pages.get, { id: page });
-    const readTitle = (): void => {
-      try {
-        const read = row.localQueryResult();
-        const title = read ? unsealed<string>(read.page.title) : undefined;
-        if (title !== undefined) body.lead.read(title);
-      } catch {
-        return;
-      }
-    };
     body.#stops.push(
-      row.onUpdate(readTitle),
+      body.lead.title.follow(),
       body.entries.subscribe(() => body.#listed()),
     );
     body.open();
-    readTitle();
     return body;
   }
 
