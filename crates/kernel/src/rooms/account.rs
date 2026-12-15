@@ -91,10 +91,9 @@ impl super::Rooms {
             self.custodied = None;
         }
         if !up {
-            let replica = remote::link::wire::Replica {
-                id: store.replica().id()?,
-                root: store.replica().root()?,
-            };
+            let (current, origin) = (store.replica().id()?, store.replica().root()?);
+            // docs/spec/sync/reclaim.yaml, Fresh, Owners
+            let retired = store.replica().retired()?;
             let envelope = store.remote().envelope();
             while let Some(queued) = envelope.whole(
                 self.custodied
@@ -102,6 +101,13 @@ impl super::Rooms {
                     .map(|(seq, mutation)| (*seq, mutation.as_str())),
             )? {
                 let push = queued.push;
+                let replica = remote::link::wire::Replica {
+                    id: retired
+                        .iter()
+                        .find(|(_, through)| push.commit_seq <= *through)
+                        .map_or(current, |(id, _)| *id),
+                    root: origin,
+                };
                 if !push.held.is_empty()
                     || !queued.sealed.is_empty()
                     || !push.files.is_empty()

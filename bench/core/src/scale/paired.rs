@@ -63,6 +63,9 @@
 //! - `carried`: a second device of Alice's, approved by its request, takes her first device's
 //!   offline write by custody and pushes it carried, its room frame as `y`, which is admitted
 //!   (docs/spec/sync/peers.yaml, Carried).
+//! - `custodied`: Alice's core crashes while the deployment owes her an answer, so her store takes a
+//!   fresh writer; her second device carries the record queued under the retired one under the
+//!   writer that minted it, and it never runs again (docs/spec/sync/peers.yaml, Carried).
 //! - `halfopen`: the link between Alice's two devices ends idle at the end that dialed it while
 //!   the end that accepted it still counts it, as QUIC's idle deadline can pass at one end first:
 //!   the dialer dials again and the acceptor takes the new link over the one it still counts, so
@@ -857,6 +860,24 @@ impl World {
         online: bool,
         between: &dyn Fn(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.restart(at, online, &mut |mut driven| {
+            driven.relaunch_between(true, between)?;
+            Ok(driven)
+        })
+    }
+
+    /// As [`Self::restart_between`], device `at`'s core ended with no close, as a power cut ends
+    /// it, so its store opens with its marker set.
+    fn crash(&mut self, at: usize, online: bool) -> Result<(), String> {
+        self.restart(at, online, &mut |driven| driven.relaunch_crashed(true))
+    }
+
+    fn restart(
+        &mut self,
+        at: usize,
+        online: bool,
+        relaunch: &mut dyn FnMut(Driven) -> Result<Driven, String>,
+    ) -> Result<(), String> {
         let ended: Vec<((usize, u32), (usize, u32))> = self
             .links
             .iter()
@@ -873,10 +894,14 @@ impl World {
                 });
             }
         }
-        let peer = self.peers.get_mut(at).ok_or("no such device")?;
-        peer.driven.relaunch_between(true, between)?;
+        if at >= self.peers.len() {
+            return Err("no such device".to_owned());
+        }
+        let mut peer = self.peers.remove(at);
+        peer.driven = relaunch(peer.driven)?;
         peer.online = online;
         peer.boot()?;
+        self.peers.insert(at, peer);
         self.settle()
     }
 
@@ -1557,6 +1582,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     carried(&mut world, pack, dir, &vault, judged)?;
     unloaded(&mut world, pack, dir, &vault, judged)?;
     accounted(&mut world, judged)?;
+    custodied(&mut world, judged)?;
     halfopen(&mut world, &vault, judged)?;
     reset(&mut world, &vault, judged)?;
     let unsent = world.call(
@@ -2182,6 +2208,74 @@ fn accounted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "her second device renamed a plain sheet 3 times, answered late, then alice renamed it {typed:?} offline: {}; {carries} carried push(es); the deployment's name {landed:?} after the carry, the carrier's {shown:?}, {reconnected:?} after her reconnect ({want:?} is the law)",
             wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `custodied`: alice renames the `accounted` sheet online while the deployment runs her push but
+/// answers late, its record her writer's first, since her core crashed before it; her second device
+/// renames it after her; then her core crashes again, so her store opens with its marker set and
+/// takes a fresh writer, the record queued under the retired one (docs/spec/sync/reclaim.yaml,
+/// Fresh). Offline, she hands it to her second device by custody, which pushes it under the writer
+/// that minted it, so the deployment answers it from its receipt and her rename never runs over
+/// her second device's again (docs/spec/sync/peers.yaml, Carried; docs/spec/mutations/admission.yaml,
+/// Resend).
+fn custodied(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    const RUN: &str = "accounted";
+    let named = |world: &mut World| -> Result<Option<String>, String> {
+        Ok(world
+            .socket
+            .rows("sheets")?
+            .iter()
+            .find(|row| row["run"] == RUN)
+            .and_then(|row| row["name"].as_str().map(str::to_owned)))
+    };
+    let rename = |world: &mut World, at: usize, name: &str| {
+        world.call(
+            at,
+            CallKind::Mutation,
+            "structured:rename",
+            &object(&[
+                ("run", Value::String(RUN.to_owned())),
+                ("name", Value::String(name.to_owned())),
+            ]),
+        )
+    };
+    world.crash(0, true)?;
+    world.late = Some((0, Vec::new()));
+    let first = rename(world, 0, "custodied").map(drop);
+    let second = first.and_then(|()| rename(world, 2, "kept").map(drop));
+    let before = named(world)?;
+    world.crash(0, true)?;
+    world.late = Some((0, Vec::new()));
+    world.socket.heard = Some(Vec::new());
+    world.network(0, false)?;
+    world.late = None;
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let carries = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| {
+            frame["type"] == "Mutation"
+                && frame["udfPath"] == "embedded:push"
+                && frame["args"][0]["request"]["carried"] == true
+        })
+        .count();
+    let handed = named(world)?;
+    world.network(0, true)?;
+    let reconnected = named(world)?;
+    let want = Some("kept".to_owned());
+    judged.check(
+        "custodied",
+        second.is_ok()
+            && carries > 0
+            && before == want
+            && handed == want
+            && reconnected == want,
+        format!(
+            "alice renamed the sheet, answered late, then her second device renamed it {want:?}: {}; the deployment's name {before:?}; her core crashed and she went offline: {carries} carried push(es), the name {handed:?} after the carry, {reconnected:?} after her reconnect ({want:?} is the law)",
+            second.as_ref().map_or_else(Clone::clone, |()| "renamed".to_owned()),
         ),
     );
     Ok(())

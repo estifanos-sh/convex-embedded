@@ -272,13 +272,32 @@ impl Driven {
             .map_err(|error| error.to_string())?;
         between(Path::new(&self.db))?;
         let host = std::mem::take(&mut self.host);
-        let mut fresh = Self::drawing(host, &self.db, self.plays, entropy(), self.step + 2)?;
+        *self = Self::relaunched(host, &self.db, (self.plays, self.step), root, online)?;
+        Ok(())
+    }
+
+    /// As [`Self::relaunch_between`], the core ended with no close, as a host's crash or a power
+    /// cut ends it, so its store keeps its marker (docs/spec/storage/durability.md, Marker).
+    pub(super) fn relaunch_crashed(self, online: bool) -> Result<Self, String> {
+        let root = self.root.clone().ok_or("a core that installed no root")?;
+        self.core.crash();
+        let (db, plays, step) = (self.db.clone(), self.plays, self.step);
+        Self::relaunched(self.ended(), &db, (plays, step), root, online)
+    }
+
+    fn relaunched(
+        host: Host,
+        db: &str,
+        (plays, step): (bool, u32),
+        root: String,
+        online: bool,
+    ) -> Result<Self, String> {
+        let mut fresh = Self::drawing(host, db, plays, entropy(), step + 2)?;
         fresh.heard = Some(Vec::new());
         fresh.peered = Some(Vec::new());
         fresh.others = Some(Vec::new());
         fresh.published = Some(Vec::new());
-        *self = fresh.begun(root, Vec::new(), online)?;
-        Ok(())
+        fresh.begun(root, Vec::new(), online)
     }
 
     /// A core over `pack` at `path` keeping its sockets, its store laid out and its core opened on

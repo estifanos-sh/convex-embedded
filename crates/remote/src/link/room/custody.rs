@@ -89,7 +89,11 @@ impl Stream {
         let Some(link) = taker else {
             return false;
         };
-        if self.handed.insert(push.counter, link).is_none() {
+        if self
+            .handed
+            .insert((replica.id, push.counter), link)
+            .is_none()
+        {
             self.out.push(Out::Send {
                 link,
                 message: Box::new(Message::Carried {

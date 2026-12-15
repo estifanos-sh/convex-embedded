@@ -186,7 +186,7 @@ pub struct Stream {
     lane: bool,
     carrying: Vec<(wire::Replica, Push)>,
     /// docs/spec/sync/peers.yaml, Carried
-    handed: BTreeMap<u64, u32>,
+    handed: BTreeMap<([u8; 16], u64), u32>,
     unhanded: bool,
 }
 
