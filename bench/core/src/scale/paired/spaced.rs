@@ -57,9 +57,17 @@ const HELD: u64 = 3;
 /// table, each `a n + b f + c` as `[a, b, c]`, by the rule that names them; none of any other.
 /// Each push's records write one block, whose units (its plain cells and each held field) a push
 /// renders once however many of its records write them (sync/peers.yaml, Ranked), and each record's
-/// sealed arguments check their space once (fields/sealed.yaml, Audience).
+/// sealed arguments check their space once (fields/sealed.yaml, Audience). Each record reads its
+/// block once and each write reads the row it rewrites, as Convex's patch does, and the push reads
+/// each row its records name once before any record runs, its `S`: the one block row here, `r` = 1
+/// (fields/log.yaml, Behind; mutations/nested.yaml, Snapshot).
 const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
-    ("blocks", [2, 0, 0], [1, 0, 0], "principles.yaml, Convex"),
+    (
+        "blocks",
+        [2, 0, 1],
+        [1, 0, 0],
+        "principles.yaml, Convex; fields/log.yaml, Behind; mutations/nested.yaml, Snapshot",
+    ),
     ("members", [1, 0, 0], [0, 0, 0], "principles.yaml, Convex"),
     ("meta", [1, 0, 0], [0, 0, 0], "principles.yaml, Convex"),
     (
