@@ -70,13 +70,14 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.changedToUp
@@ -265,6 +266,7 @@ fun proseOf(row: BlockRow?): TextStyle {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun BlockItem(
     body: Body,
@@ -434,7 +436,7 @@ fun BlockItem(
                         modifier = place
                             .focusRequester(requester)
                             .onFocusChanged { state -> body.onBlockFocus(entry.id, state.isFocused) }
-                            .onPreviewKeyEvent { event ->
+                            .onInterceptKeyBeforeSoftKeyboard { event ->
                                 editable && event.type == KeyEventType.KeyDown && keyed(body, block, event, layout)
                             }
                             .semantics { contentDescription = "Block ${currentRow.type}" },
@@ -500,9 +502,11 @@ private fun placeholder(row: BlockRow): String? =
     }
 
 /**
- * A key pressed in `own`'s field, carried out on the block holding the caret ([Body.routed]), never
- * left to the field: a character, Enter or Backspace is put at the caret's block, which focus may
- * not have followed yet, and then `own`'s layout says nothing of it.
+ * A hardware key pressed in `own`'s field, carried out on the block holding the caret
+ * ([Body.routed]), never left to the field: a character, Enter or Backspace is put at the caret's
+ * block, which focus may not have followed yet, and then `own`'s layout says nothing of it. It is
+ * taken before the soft keyboard, on the UI thread as the key arrives: through the keyboard it
+ * would reach a field's input session, and one a split's focus move is closing drops it.
  */
 private fun keyed(
     body: Body,
