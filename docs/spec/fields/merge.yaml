@@ -135,7 +135,7 @@ Cut:
     Convex runs a mutation on what the last one committed. A row's held fields land at one bound, its settle and its
     hold folding them together (fields/log.yaml, Slice, Hold).
   from: [principles.Convex, principles.Deterministic, Record, Frontier, fields/log.Cursor]
-  checked: [torn, pending, row]
+  checked: [torn, pending, row, cutfold]
 
 Named:
   rule: >-

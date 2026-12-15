@@ -197,6 +197,7 @@ const CHECKS = [
   "raw",
   "reread",
   "refile",
+  "cutfold",
   "readlag",
   "lineage",
   "swapped",

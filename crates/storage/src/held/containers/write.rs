@@ -3,7 +3,7 @@
 use crate::error::StorageError;
 use crate::held::fine::Lookup;
 use crate::held::flush::{Doc, relaid};
-use crate::held::record::{Mutation, Phase, Version};
+use crate::held::record::{Mutation, Pair, Phase, Version};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
@@ -276,7 +276,7 @@ impl Containers {
         let unsent: Vec<i64> = self
             .records
             .values()
-            .filter(|record| record.stage.phase() == Phase::Local || record.pair.replaced(seeded))
+            .filter(|record| record.stage.phase() != Phase::Sent || record.pair.replaced(seeded))
             .map(|record| record.counter)
             .collect();
         if unsent.is_empty() {
@@ -348,7 +348,7 @@ impl Containers {
             let record = taken.get(at).ok_or_else(|| lost("record"))?;
             let refusal = match &broke {
                 Some(first) => Some(again(first)),
-                None => self.lay(record.keyed(edits))?,
+                None => self.lay(unminted(record.keyed(edits)))?,
             };
             if let Some(refusal) = refusal {
                 broke.get_or_insert_with(|| again(&refusal));
@@ -1211,4 +1211,13 @@ fn respell(op: &mut Op, run: &dyn Fn(&mut Run), id: &dyn Fn(&mut ItemId)) {
         Op::Ahead(inner) => respell(inner, run, id),
         _ => {}
     }
+}
+
+/// docs/spec/fields/log.yaml, Reseeded; docs/spec/fields/held.yaml, Released
+fn unminted(mut record: Draft) -> Draft {
+    if record.stage.phase() == Phase::Minted {
+        record.stage.release();
+        record.pair = Pair::default();
+    }
+    record
 }

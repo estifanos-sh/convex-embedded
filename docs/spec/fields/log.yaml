@@ -530,7 +530,9 @@ Reseeded:
     it, so a device's record keyed against a state the re-seed replaced whose push answered it
     applied is in that value already: it lands as applied, its chars and items the head's the
     device's realignment finds in the re-seeded value, never keyed or sent again; one no answer
-    applied is re-keyed (Rekeyed).
+    applied is re-keyed (Rekeyed), a record minted into a call not yet sent among them: it is keyed
+    again and minted again on the new head, its pair naming that head, and only a record on the wire
+    keeps the row it was sent with.
   from: [Named, Hold, Unlanded, principles.Convex, principles.OnePath, principles.Deterministic]
 
 Rekeyed:
