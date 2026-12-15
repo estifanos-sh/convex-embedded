@@ -31,6 +31,7 @@ const MEMBERS: u32 = 29;
 const PAGE: u32 = 30;
 const NEWEST: u32 = 31;
 const LISTED: u32 = 32;
+const SPACES: u32 = 33;
 
 /// Alice's shared space and its page, holding one block of hers where she `viewed` it, with Bob an
 /// editor by link.
@@ -220,6 +221,14 @@ enum Flow {
     Home,
     /// Home's card and the page's history alone, on a device that never opened the page.
     Unopened,
+    /// The React Native app's sequence: Alice opens the page she made (`pages:get`), closes it,
+    /// trashes it and purges it from Trash offline, and once back opens it again, `pages:get` and
+    /// Home's card's `rev:newest` subscribed in one turn.
+    Rn,
+    /// As `Rn`, but Home's card subscribes `rev:newest` once Alice is back, before she reopens the
+    /// page, and she returns to Home after: `pages:get` subscribed while the card is held, then
+    /// released.
+    RnHome,
 }
 
 impl Flow {
@@ -229,6 +238,8 @@ impl Flow {
             Self::Trash => "trash",
             Self::Home => "home",
             Self::Unopened => "unopened",
+            Self::Rn => "rn",
+            Self::RnHome => "rn-home",
         }
     }
 }
@@ -262,22 +273,14 @@ fn purge(pack: &str, program: &str, dir: &Path, flow: Flow) -> Result<Vec<String
         pack,
         program,
         &dir.join(flow.name()),
-        flow != Flow::Unopened,
+        !matches!(flow, Flow::Unopened | Flow::Rn | Flow::RnHome),
     )?;
     let at = object(&[("id", page.clone())]);
-    let viewed = view(&page);
-    if open {
-        watch(&mut world, 0, &viewed)?;
-    } else if flow != Flow::Unopened {
-        let alice = world.peers.first_mut().ok_or("no such device")?;
-        alice.driven.drive(
-            viewed
-                .iter()
-                .map(|(watch, ..)| CoreInput::Unwatch { watch: *watch })
-                .collect(),
-        )?;
-        world.settle()?;
-    }
+    let viewed: Vec<_> = view(&page)
+        .into_iter()
+        .filter(|(watch, ..)| !matches!(flow, Flow::Rn | Flow::RnHome) || *watch == PAGE)
+        .collect();
+    visit(&mut world, &page, flow, &viewed)?;
     // The trash's `expire` waits out the retention, which the socket's scheduler would run at once.
     world.socket.hold()?;
     world.call(0, CallKind::Mutation, "pages:trash", &at)?;
@@ -288,14 +291,7 @@ fn purge(pack: &str, program: &str, dir: &Path, flow: Flow) -> Result<Vec<String
     world.settle()?;
     world.network(0, true)?;
     if !open {
-        let alice = world.peers.first_mut().ok_or("no such device")?;
-        alice.driven.published = Some(Vec::new());
-        let reopened: Vec<_> = viewed
-            .iter()
-            .filter(|(watch, ..)| flow == Flow::Trash || [NEWEST, LISTED].contains(watch))
-            .cloned()
-            .collect();
-        watch(&mut world, 0, &reopened)?;
+        reopen(&mut world, &page, flow, &viewed)?;
     }
     let mut failures = Vec::new();
     let standing = world
@@ -322,15 +318,17 @@ fn purge(pack: &str, program: &str, dir: &Path, flow: Flow) -> Result<Vec<String
         Some(Value::Array(page)) => page.iter().filter_map(rejected).collect(),
         _ => Vec::new(),
     };
-    if listed_codes.is_empty() {
+    if listed_codes.is_empty() && !matches!(flow, Flow::Rn | Flow::RnHome) {
         failures.push(format!(
             "{}: rev:list shows {listed:?}, holding no rejected revision",
             flow.name()
         ));
     }
+    let (trashed, recent) = restored(&mut world, &page, flow, &mut failures)?;
     // Whether the device kept the revision: a page returning the row whole holds it, so the same
     // reads then run on the device (docs/spec/mutations/revisions.yaml, Own).
     let mut kept = None;
+    let answered = answered(&world);
     if flow == Flow::Unopened {
         let held: Vec<_> = view(&page)
             .into_iter()
@@ -356,10 +354,164 @@ fn purge(pack: &str, program: &str, dir: &Path, flow: Flow) -> Result<Vec<String
             "page standing": standing,
             "rev:newest rejected": newest_code,
             "rev:list rejected": listed_codes,
+            "pages:get shows it trashed": trashed,
             "once the page is held": kept,
+            "rev:newest answers since the reopen": answered,
+            "recent lists the page": recent,
         })
     );
     Ok(failures)
+}
+
+/// Alice opens the page as `flow`'s screens do, then leaves it before she trashes it, but in `open`.
+fn visit(
+    world: &mut World,
+    page: &Value,
+    flow: Flow,
+    viewed: &[(u32, &str, Value)],
+) -> Result<(), String> {
+    if matches!(flow, Flow::Rn | Flow::RnHome) {
+        // Home stays mounted under the page and holds the spaces Recent reads each visit's space in.
+        watch(world, 0, &[(SPACES, "spaces:list", object(&[]))])?;
+        watch(world, 0, viewed)?;
+        // The page view records the visit Home's Recent, and so its card, lists the page by.
+        world.call(
+            0,
+            CallKind::Mutation,
+            "local/recent:visit",
+            &object(&[("page", page.clone()), ("at", Value::Float64(1.0))]),
+        )?;
+    }
+    if flow == Flow::Open {
+        watch(world, 0, viewed)?;
+    } else if flow != Flow::Unopened {
+        let alice = world.peers.first_mut().ok_or("no such device")?;
+        alice.driven.drive(
+            viewed
+                .iter()
+                .map(|(watch, ..)| CoreInput::Unwatch { watch: *watch })
+                .collect(),
+        )?;
+        world.settle()?;
+    }
+    Ok(())
+}
+
+/// Alice, back online, opens the page again as `flow`'s screens do, Home's card's `rev:newest`
+/// among them; every publication from here on is the reopen's.
+fn reopen(
+    world: &mut World,
+    page: &Value,
+    flow: Flow,
+    viewed: &[(u32, &str, Value)],
+) -> Result<(), String> {
+    if flow == Flow::RnHome {
+        let alice = world.peers.first_mut().ok_or("no such device")?;
+        alice.driven.published = Some(Vec::new());
+        let card = [(NEWEST, "rev:newest", object(&[("id", page.clone())]))];
+        watch(world, 0, &card)?;
+        watch(world, 0, viewed)?;
+        let alice = world.peers.first_mut().ok_or("no such device")?;
+        alice
+            .driven
+            .drive(vec![CoreInput::Unwatch { watch: PAGE }])?;
+        world.settle()?;
+    } else {
+        let alice = world.peers.first_mut().ok_or("no such device")?;
+        alice.driven.published = Some(Vec::new());
+        let reopened: Vec<_> = viewed
+            .iter()
+            .filter(|(watch, ..)| {
+                matches!(flow, Flow::Trash | Flow::Rn) || [NEWEST, LISTED].contains(watch)
+            })
+            .cloned()
+            .chain(
+                (flow == Flow::Rn).then(|| (NEWEST, "rev:newest", object(&[("id", page.clone())]))),
+            )
+            .collect();
+        watch(world, 0, &reopened)?;
+    }
+    Ok(())
+}
+
+/// Whether Alice's `pages:get` still shows her trash Bob restored, and, for the app's flows, whether
+/// Home's Recent lists the page.
+fn restored(
+    world: &mut World,
+    page: &Value,
+    flow: Flow,
+    failures: &mut Vec<String>,
+) -> Result<(bool, Option<bool>), String> {
+    // Online a query answers the deployment's copy (docs/spec/sync/pages.yaml, CatchUp): Bob's
+    // restore, whatever Alice's store kept of her own trash while no query of hers was held.
+    let trashed = world
+        .call(
+            0,
+            CallKind::Query,
+            "pages:get",
+            &object(&[("id", page.clone())]),
+        )?
+        .get("page")
+        .is_some_and(|row| row.get("trashedAt").is_some());
+    if trashed {
+        failures.push(format!(
+            "{}: pages:get shows the page trashed, where the deployment holds it restored",
+            flow.name()
+        ));
+    }
+    let recent = if matches!(flow, Flow::Rn | Flow::RnHome) {
+        let (lists, listed) = recent(world, page)?;
+        if !lists {
+            failures.push(format!(
+                "{}: local/recent:list answers {listed}, without the page, so Home draws no card",
+                flow.name()
+            ));
+        }
+        Some(lists)
+    } else {
+        None
+    };
+    Ok((trashed, recent))
+}
+
+/// Whether Home's Recent lists `page`, the list its `Refused` card mounts from, and what it answered.
+fn recent(world: &mut World, page: &Value) -> Result<(bool, String), String> {
+    let listed = world.call(
+        0,
+        CallKind::Query,
+        "local/recent:list",
+        &object(&[(
+            "paginationOpts",
+            object(&[("numItems", Value::Float64(8.0)), ("cursor", Value::Null)]),
+        )]),
+    )?;
+    let lists = matches!(
+        listed.get("page"),
+        Some(Value::Array(visits)) if visits.iter().any(|visit| {
+            visit.get("page").and_then(|row| row.get("_id")) == Some(page)
+        })
+    );
+    Ok((lists, format!("{listed:?}")))
+}
+
+/// Every answer Alice's `rev:newest` was handed since the reopen, oldest first.
+fn answered(world: &World) -> Vec<String> {
+    world
+        .peers
+        .first()
+        .and_then(|alice| alice.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .filter(|publication| publication.subscribers.contains(&NEWEST))
+        .map(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => match Value::decode(value) {
+                Ok(Value::Null) => "null".to_owned(),
+                Ok(revision) => rejected(&revision).unwrap_or_else(|| "a revision".to_owned()),
+                Err(_) => "undecodable".to_owned(),
+            },
+            other => format!("{other:?}"),
+        })
+        .collect()
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
@@ -372,7 +524,14 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let mut failures = Vec::new();
-    for flow in [Flow::Open, Flow::Trash, Flow::Home, Flow::Unopened] {
+    for flow in [
+        Flow::Open,
+        Flow::Trash,
+        Flow::Home,
+        Flow::Unopened,
+        Flow::Rn,
+        Flow::RnHome,
+    ] {
         match purge(pack, program, &dir, flow) {
             Ok(mut found) => failures.append(&mut found),
             Err(error) => failures.push(format!("purge: {error}")),
