@@ -5,6 +5,8 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Minted } from "../src/lib/minted";
+import { record, text } from "../src/lib/record";
+import { Session, type SessionState } from "../src/peer/session";
 import { type Rich, stamp } from "../../../demos/notes/lib/rich";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
@@ -27,6 +29,11 @@ const merge = makeFunctionReference<"mutation">("papers:merge");
 const outline = makeFunctionReference<"query">("papers:outline");
 const get = makeFunctionReference<"query">("papers:get");
 const page = makeFunctionReference<"query">("papers:page");
+const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
+const signIn = makeFunctionReference<"mutation">("accounts:signInWithUsernamePassword");
+const keysState = makeFunctionReference<"query">("_embedded/keys:state");
+const keysUnlock = makeFunctionReference<"mutation">("_embedded/keys:unlock");
+const refresh = makeFunctionReference<"mutation">("accounts:refreshSession");
 
 type Block = { _id: string; content: Rich; stamp?: number; seen?: { stamp?: number } };
 type Page = { page: Block[]; isDone: boolean };
@@ -367,6 +374,228 @@ export class BlocksCheck {
     ]);
     const dropped = await a.tamper(null);
     if (dropped !== 1) failures.push(`${stage}: ${dropped} push answers lost, not 1`);
+
+    stage = "cold";
+    const coldStart = async (
+      name: string,
+      block: string,
+      from: string,
+      timing: "online" | "landed" | "released",
+      opened?: Replica,
+    ): Promise<{ device: Replica; expected: string[] }> => {
+      const device = opened ?? new Replica(join(stores, `blocks-${run}`, `${name}.db`), url);
+      if (opened === undefined) await device.open(true);
+      const written = new Map<string, string[]>();
+      const behind: string[] = [];
+      device.watch(get, { paper }, () => {});
+      device.watch(outline, { paper }, () => {});
+      device.watch(
+        page,
+        { paper, paginationOpts: { numItems: 100, cursor: null } },
+        (answer: Page) => {
+          for (const shown of answer.page) {
+            const texts = written.get(shown._id);
+            if (texts === undefined || texts.length === 0) continue;
+            const at = texts.lastIndexOf(shown.content.text);
+            if (at >= 0 && at < texts.length - 1 && !behind.includes(shown._id))
+              behind.push(shown._id);
+            if (shown.stamp !== undefined && apart(shown))
+              failures.push(
+                `${stage} ${name}: its watch answered ${JSON.stringify(shown)} apart from its stamps`,
+              );
+          }
+        },
+      );
+      await device.until(
+        page,
+        { paper, paginationOpts: { numItems: 100, cursor: null } },
+        (held) => (held as Page | undefined)?.page.some(({ _id }) => _id === block) === true,
+      );
+      await device.until(get, { paper }, (held) => held !== null && held !== undefined);
+      if (timing === "released") device.network.cut();
+      const wrote = async (id: string, text: string): Promise<void> => {
+        const local = (await device.query(page, {
+          paper,
+          paginationOpts: { numItems: 100, cursor: null },
+        } as never)) as Page;
+        const held = local.page.find(({ _id }) => _id === id);
+        if (held?.content.text !== text)
+          failures.push(
+            `${stage} ${name}: after writing ${JSON.stringify(text)} it reads ${JSON.stringify(held?.content.text)}`,
+          );
+        else if (held.stamp !== undefined && apart(held))
+          failures.push(
+            `${stage} ${name}: after writing ${JSON.stringify(text)} it holds ${JSON.stringify(held)} apart from its stamps`,
+          );
+      };
+      /** Enter at `at`; a refusal of the device's own run is a failure, and the block stays whole. */
+      const enter = async (id: string, at: number, base: string): Promise<string | undefined> => {
+        const listed = (await device.query(outline, { paper } as never)) as string[];
+        if (!listed.includes(id))
+          failures.push(
+            `${stage} ${name}: its outline ${JSON.stringify(listed)} lists no ${id} as it splits it`,
+          );
+        try {
+          return String(await device.mutation(split, { id, at, base }));
+        } catch (error) {
+          failures.push(
+            `${stage} ${name}: its split of ${JSON.stringify(base)} at ${at} threw ${String(error)}`,
+          );
+          return undefined;
+        }
+      };
+      const keys = async (id: string, start: string, typed: string): Promise<string> => {
+        let text = start;
+        for (const scalar of typed) {
+          const base = text;
+          text += scalar;
+          written.set(id, [...(written.get(id) ?? []), text]);
+          await device.mutation(type, { id, text, base });
+          await wrote(id, text);
+        }
+        return text;
+      };
+      // As the cold Gboard run typed: "one" and Enter at its end, "two" into the block that
+      // answered and Enter at its end, Enter at the empty block's start, "four" into the block
+      // that answered and Enter at its end, then "five".
+      const typed = await keys(block, from, "one");
+      const expected = [typed];
+      const made = await enter(block, typed.length, typed);
+      if (made !== undefined) {
+        written.set(made, [""]);
+        const two = await keys(made, "", "two");
+        // The first split's answer and the order row naming its block by the hosted id land
+        // between this Enter and its run, the app still naming the block by the id it minted.
+        if (timing === "released") device.network.raise();
+        if (timing !== "online") await device.idle();
+        const again = await enter(made, 3, two);
+        expected.push(two);
+        if (again !== undefined) {
+          written.set(again, [""]);
+          const blank = await enter(again, 0, "");
+          expected.push("");
+          if (blank !== undefined) {
+            written.set(blank, [""]);
+            const four = await keys(blank, "", "four");
+            const last = await enter(blank, 4, four);
+            expected.push(four);
+            if (last !== undefined) {
+              written.set(last, [""]);
+              expected.push(await keys(last, "", "five"));
+              ids.push(last);
+            }
+            ids.push(blank);
+          }
+          ids.push(again);
+        }
+        ids.push(made);
+      }
+      await device.idle();
+      if (behind.length > 0)
+        failures.push(
+          `${stage} ${name}: its watch answered ${behind.length} block(s) older than its own write`,
+        );
+      const refusals = device.settled.filter(({ outcome }) => outcome !== "applied");
+      for (const { function: fn, outcome, code } of refusals)
+        failures.push(`${stage} ${name}: ${String(fn)} settled ${String(outcome)} ${String(code)}`);
+      if (device.unclaimed > 0)
+        failures.push(
+          `${stage} ${name}: ${device.unclaimed} write(s) settled and were then refused`,
+        );
+      return { device, expected };
+    };
+    const order = (await hosted.query(outline, { paper })) as string[];
+    const texts = shown(
+      order,
+      (
+        (await hosted.query(page, {
+          paper,
+          paginationOpts: { numItems: 100, cursor: null },
+        })) as Page
+      ).page,
+    );
+    if (order.length < 4) failures.push(`${stage}: the paper holds ${order.length} blocks, not 4`);
+    const c = await coldStart("c", order[0] ?? "", texts[0] ?? "", "online");
+    const d = await coldStart("d", order[1] ?? "", texts[1] ?? "", "released");
+    const e = await coldStart("e", order[2] ?? "", texts[2] ?? "", "landed");
+    // As the apps run: a peer Session open at launch, linked to a second device of the account
+    // that holds the paper, so a room stands while F splits the blocks it minted.
+    const username = `blocks-${run}`;
+    const password = `blocks-${crypto.randomUUID()}`;
+    const signed = [await hosted.mutation(signUp, { username, password })];
+    signed.push(await hosted.mutation(signIn, { username, password }));
+    const [f, g] = ["f", "g"].map(
+      (label) => new Replica(join(stores, `blocks-${run}`, `${label}.db`), url),
+    );
+    if (f === undefined || g === undefined) throw new Error("two paired devices");
+    for (const [at, device] of [f, g].entries()) {
+      await device.open(true);
+      const tokens = record(record(signed[at])?.tokens);
+      let current = { access: text(tokens?.accessToken), refresh: text(tokens?.refreshToken) };
+      let reads = 0;
+      const admitted = await new Promise<boolean>((resolve) =>
+        device.auth(async () => {
+          if (reads++ === 0) return current.access ?? "";
+          const rotated = record(
+            record(await hosted.mutation(refresh, { refreshToken: current.refresh ?? "" }))?.tokens,
+          );
+          current = { access: text(rotated?.accessToken), refresh: text(rotated?.refreshToken) };
+          return current.access ?? "";
+        }, resolve),
+      );
+      if (!admitted) failures.push(`${stage}: device ${at} of the pair was not admitted`);
+    }
+    const link = text(record(await f.query(keysState, {}))?.link);
+    if (link === undefined) failures.push(`${stage}: f reads no link code`);
+    await g.mutation(keysUnlock, { value: link ?? "" });
+    g.watch(outline, { paper }, () => {});
+    g.watch(page, { paper, paginationOpts: { numItems: 100, cursor: null } }, () => {});
+    await g.until(
+      page,
+      { paper, paginationOpts: { numItems: 100, cursor: null } },
+      (held) => (held as Page | undefined)?.page.some(({ _id }) => _id === order[3]) === true,
+    );
+    const sessions = await Promise.all([Session.open(f.embedded), Session.open(g.embedded)]);
+    await Promise.all(
+      sessions.map(
+        (session) =>
+          new Promise<SessionState>((resolve) => {
+            const meshed = (state: SessionState): boolean =>
+              state.kind === "open" && state.links === 1;
+            if (meshed(session.state())) return resolve(session.state());
+            const stop = session.subscribeToState((state) => {
+              if (!meshed(state)) return;
+              stop();
+              resolve(state);
+            });
+          }),
+      ),
+    );
+    const paired = await coldStart("f", order[3] ?? "", texts[3] ?? "", "landed", f);
+    await g.idle();
+    const cold = await read((query, args) => hosted.query(query, args as never));
+    const want = [
+      ...c.expected,
+      ...d.expected,
+      ...e.expected,
+      ...paired.expected,
+      ...texts.slice(4),
+    ];
+    for (const [side, shows] of [
+      ["the deployment", cold.shown],
+      ["device C", (await read((query, args) => c.device.query(query, args as never))).shown],
+      ["device D", (await read((query, args) => d.device.query(query, args as never))).shown],
+      ["device E", (await read((query, args) => e.device.query(query, args as never))).shown],
+      ["device F", (await read((query, args) => f.query(query, args as never))).shown],
+      ["device G", (await read((query, args) => g.query(query, args as never))).shown],
+    ] as const)
+      if (JSON.stringify(shows) !== JSON.stringify(want))
+        failures.push(
+          `${stage}: ${side} shows ${JSON.stringify(shows)}, not ${JSON.stringify(want)}`,
+        );
+    for (const session of sessions) await session.close();
+    await Promise.all([c.device.destroy(), d.device.destroy(), e.device.destroy()]);
+    await Promise.all([f.destroy(), g.destroy()]);
 
     stage = "unheld";
     const other = String(await hosted.mutation(create, { run }));
