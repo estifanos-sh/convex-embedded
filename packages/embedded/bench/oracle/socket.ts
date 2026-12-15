@@ -128,11 +128,14 @@ import * as notesBlocks from "../../../../demos/notes/convex/blocks";
 import * as notesInvites from "../../../../demos/notes/convex/invites";
 import * as notesMembers from "../../../../demos/notes/convex/members";
 import * as notesPages from "../../../../demos/notes/convex/pages";
+import * as notesPeople from "../../../../demos/notes/convex/people";
 import * as notesSpaces from "../../../../demos/notes/convex/spaces";
 import * as notesBlocksTransport from "../../../../demos/notes/convex/_embedded/transport/blocks";
 import * as notesInvitesTransport from "../../../../demos/notes/convex/_embedded/transport/invites";
 import * as notesMembersTransport from "../../../../demos/notes/convex/_embedded/transport/members";
 import * as notesPagesTransport from "../../../../demos/notes/convex/_embedded/transport/pages";
+import * as notesPeopleTransport from "../../../../demos/notes/convex/_embedded/transport/people";
+import * as notesRevTransport from "../../../../demos/notes/convex/_embedded/transport/rev";
 import * as notesSpacesTransport from "../../../../demos/notes/convex/_embedded/transport/spaces";
 import * as notesSettled from "../../../../demos/notes/convex/_embedded/transport/_settle";
 import * as notesKeyrings from "../../../../demos/notes/convex/_embedded/keyrings";
@@ -227,7 +230,8 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
     ],
   },
   // The notes demo's own functions (`demos/notes/convex`): its spaces, their members, invites,
-  // pages and blocks, which every page table names the space's audience of.
+  // pages and blocks, which every page table names the space's audience of, its people and the
+  // pages' revisions.
   notes: {
     convexDir: fileURLToPath(new URL("../../../../../demos/notes/convex", import.meta.url)),
     manifest: notesManifest,
@@ -239,11 +243,15 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["invites", notesInvites, notesInvitesTransport],
       ["members", notesMembers, notesMembersTransport],
       ["pages", notesPages, notesPagesTransport],
+      ["people", notesPeople, notesPeopleTransport],
       ["spaces", notesSpaces, notesSpacesTransport],
     ],
     others: [
       ["_embedded/transport/_settle", notesSettled],
       ["_embedded/keyrings", notesKeyrings],
+      // The application's `rev` module shares its name with the component's, which one registry
+      // names alike: only its transports, which a device's hosted reads and pushes call.
+      ["_embedded/transport/rev", notesRevTransport],
     ],
   },
 };

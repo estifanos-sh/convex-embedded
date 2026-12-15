@@ -323,7 +323,7 @@ fn components(into: &mut BTreeMap<String, u64>, called: &serde_json::Value) -> u
     total
 }
 
-fn id(socket: &mut Socket, table: &str, at: usize) -> Result<Value, String> {
+pub(super) fn id(socket: &mut Socket, table: &str, at: usize) -> Result<Value, String> {
     socket
         .rows(table)?
         .get(at)
