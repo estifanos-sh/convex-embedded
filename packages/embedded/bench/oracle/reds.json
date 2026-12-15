@@ -10,13 +10,6 @@
   },
   {
     "side": "scale",
-    "harness": "core pushed keystroke",
-    "gate": "a keystroke reads and writes within 1.6x a plain Convex patch's documents and its record's own at depths 1, 19 and 1000",
-    "owner": "wpushtrace",
-    "cause": "a plain patch reads 1 and writes 1; a keystroke push reads 4.0 and writes 7.0 a keystroke at depth 1, 0.3 and 0.4 at 19, 0.1 and 0.1 at 1000: the admission, receipt, log and settle documents a lone record touches"
-  },
-  {
-    "side": "scale",
     "harness": "core spaced keystroke",
     "gate": "a keystroke push reads and writes within 1.6x a plain Convex patch of the rows it touches plus the documents the spec names (principles.Cost)",
     "owner": "wfollow / P3",
