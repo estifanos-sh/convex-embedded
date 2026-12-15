@@ -21,6 +21,17 @@ export const toggle = local.mutation({
   },
 });
 
+/** Whether this device pinned `page`. */
+export const holds = local.query({
+  args: { page: v.id("pages") },
+  returns: v.boolean(),
+  handler: async (ctx, { page }) =>
+    (await ctx.db
+      .query("pins")
+      .withIndex("by_page", (q) => q.eq("page", page))
+      .unique()) !== null,
+});
+
 /** This device's pinned pages that still stand, a page at a time. */
 export const pinned = local.query({
   args: { paginationOpts: paginationOptsValidator },

@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { pinned, toggle } from "$local/pins";
+import { holds, toggle } from "$local/pins";
 import { useQuery } from "convex/react";
 import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -79,7 +79,6 @@ function Opened({ screen, space }: { screen: string; space: Space }) {
 function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure) => void }) {
   const wide = useWide();
   const pages = useQuery(api.pages.list, { space: space.space._id });
-  const pins = useQuery(pinned, { paginationOpts: { numItems: 64, cursor: null } });
   const [folded, setFolded] = useState<ReadonlySet<Id<"pages">>>(new Set());
   const tree = useMemo(
     () =>
@@ -98,13 +97,14 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
     if (to === undefined) return;
     client.mutation(api.pages.move, { id: row.page, ...to }).catch(fail);
   };
-  const actions = (row: TreeRow) => {
+  const actions = (row: TreeRow) =>
+    void client.query(holds, { page: row.page }).then((favorite) => menu(row, favorite), fail);
+  const menu = (row: TreeRow, favorite: boolean) => {
     const siblings = tree.rows.filter((other) => other.parent === row.parent);
     const index = siblings.findIndex((other) => other.page === row.page);
     const before = siblings[index - 1];
     const after = siblings[index + 1];
     const page = row.row;
-    const favorite = pins?.page.some((each) => each._id === row.page) === true;
     menus.show(page === undefined ? undefined : named(page), [
       {
         label: favorite ? "Remove from favorites" : "Add to favorites",

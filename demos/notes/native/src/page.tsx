@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { pinned, toggle } from "$local/pins";
+import { holds, toggle } from "$local/pins";
 import { visit } from "$local/recent";
 import { useMutation, useQuery } from "convex/react";
 import {
@@ -313,8 +313,7 @@ function fail(error: unknown): void {
  */
 function More({ page: id, space: home }: { page: Id<"pages">; space: Id<"spaces"> }) {
   const held = useHeld(home, id);
-  const pins = useQuery(pinned, { paginationOpts: { numItems: 64, cursor: null } });
-  const favorite = pins?.page.some((row) => row._id === id) === true;
+  const favorite = useQuery(holds, { page: id }) === true;
   if (held === undefined || held.read === null) return null;
   const { read, space } = held;
   const { page, meta } = read;

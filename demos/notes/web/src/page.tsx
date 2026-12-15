@@ -29,7 +29,7 @@ import {
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
-import { pinned, toggle } from "~local/pins";
+import { holds, toggle } from "~local/pins";
 import { list as recentList, visit } from "~local/recent";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
@@ -515,8 +515,7 @@ function PageActions(props: {
 }): ReactElement {
   const shell = useShell();
   const { id, meta } = props;
-  const pins = usePaginatedQuery(pinned, {}, { initialNumItems: 64 });
-  const favorite = pins.results.some((pin) => pin._id === id);
+  const favorite = useQuery(holds, { page: id }) === true;
   const pin = useMutation(toggle);
   const lock = useMutation(api.pages.lock);
   const trash = useMutation(api.pages.trash);
