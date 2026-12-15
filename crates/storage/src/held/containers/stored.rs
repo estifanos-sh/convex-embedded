@@ -513,6 +513,11 @@ impl Containers {
         }
         for sequence in std::mem::take(&mut self.unsaved_landings) {
             let Some(landing) = self.retained.get(&sequence) else {
+                if self.stored_landings.remove(&sequence) {
+                    flush
+                        .docs
+                        .push((0, Doc::Landed, landing_number(sequence)?, None));
+                }
                 continue;
             };
             if first.is_some_and(|first| sequence > first) {

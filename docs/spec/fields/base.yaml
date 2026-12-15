@@ -30,7 +30,12 @@ Device:
     (fields/log.yaml, Unrendered). A base folds again only
     its window: each container a landing past `V` changed, or a record a landing past `V` folded
     or the call did not see edits, closed under the records the call saw that edit one, over the
-    head with those landings taken back; every other container is the view's, which a fold of
+    head with those landings taken back, newest first, a landing that replaced a container whole
+    standing in for every later one's ops in it; a landing that keyed the device's records again
+    (fields/log.yaml, Rekeyed) is taken back by none, nor any landing before it, for the records
+    after it are keyed in its keys alone and no take-back puts them in the keys it replaced, so a
+    call naming a landing before it is diffed against the head from it on, as one naming none
+    would be; every other container is the view's, which a fold of
     every record leaves alike (`lean/Embedded/Rebase.lean`, `rebase_window`, `rebase_empty`). A
     client's base is kept for its next call past the same `V` and takes the records written since,
     each folded once over it, while none widens its window or ranks below one it folded; a

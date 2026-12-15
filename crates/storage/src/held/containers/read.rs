@@ -307,6 +307,7 @@ impl Containers {
         for (_, landing) in landings().rev() {
             for (at, docs) in &landing.replaced {
                 merge(base.over.entry(*at).or_default(), docs);
+                undo.remove(at);
             }
             for each in &landing.undo {
                 let kind = self.containers.get(&each.at).map(|held| &held.kind);

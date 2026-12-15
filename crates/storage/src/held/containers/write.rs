@@ -341,6 +341,9 @@ impl Containers {
         #[cfg(feature = "counters")]
         let _jumping = crate::Phase::enter("reseed: jump");
         self.replace(heads, own, true)?;
+        let after = self.retained.split_off(&(self.sequence + 1));
+        let behind = std::mem::replace(&mut self.retained, after);
+        self.unsaved_landings.extend(behind.into_keys());
         #[cfg(feature = "counters")]
         let _laying = crate::Phase::enter("reseed: lay");
         let mut broke: Option<StorageError> = None;
