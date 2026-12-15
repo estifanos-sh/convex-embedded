@@ -62,13 +62,13 @@ sealed interface Failure {
 
     data class Unsaid(val code: String?) : Failure {
         override val message: String
-            get() = "That didn’t work"
+            get() = Sentences.UNSAID
     }
 
     val told: String
         get() = when (this) {
             is Said -> message
-            is Unsaid -> "That didn’t work. Code: ${code ?: "none"}"
+            is Unsaid -> "${Sentences.UNSAID}. Code: ${code ?: "none"}"
         }
 }
 
@@ -100,26 +100,22 @@ fun appCode(error: Throwable): String? {
     return runCatching { Json.parseToJsonElement(data) }.getOrNull().stringField("code")
 }
 
-fun explain(error: Throwable): Failure =
-    when (appCode(error)) {
-        "LOCKED" -> Failure.Said("This page is locked. Unlock it from its menu to edit it.")
-        "FORBIDDEN" -> Failure.Said("You can only read this space. Ask an owner to make you an editor.")
-        "NOT_FOUND" -> Failure.Said("This was deleted on another device.")
-        "ALREADY_MEMBER" -> Failure.Said("They’re already a member of this space.")
-        "LAST_OWNER" -> Failure.Said("A space needs an owner. Make someone else an owner first.")
-        "INVALID_TAG" -> Failure.Said("A tag is 1 to 32 characters. Shorten it and try again.")
-        "INVALID_NAME" -> Failure.Said("Type a name.")
-        "INVALID_CODE" -> Failure.Said("That link couldn’t be made. Try again.")
-        "UNAUTHENTICATED" -> Failure.Said("You’re signed out. Sign in again to continue.")
-        else -> when (codeOf(error)) {
-            EmbeddedErrorCode.UNHELD -> Failure.Said("This needs the internet. It works once you’re back online.")
-            EmbeddedErrorCode.OFFLINE -> Failure.Said("You’re offline. Try again once you’re back online.")
-            EmbeddedErrorCode.INVALID_ARGUMENT -> Failure.Said("That code isn’t for this account. Check it and try again.")
-            EmbeddedErrorCode.REJECTED -> Failure.Said("The server checked it again when it arrived and turned it down.")
-            EmbeddedErrorCode.INADMISSIBLE -> Failure.Said("It was larger than one save can hold.")
-            EmbeddedErrorCode.REPLAY_RECLAIMED -> Failure.Said("It waited offline longer than the server keeps its place.")
-            else -> Failure.Unsaid(appCode(error) ?: codeOf(error)?.code)
-        }
+/**
+ * A thrown value as the screen says it: the application's own code, else the store's, in the words
+ * `Sentences.failed` has for it (demos/notes/lib/sentences.ts), and a code it has none for only
+ * under Details.
+ */
+fun explain(error: Throwable): Failure {
+    val code = appCode(error) ?: codeOf(error)?.code
+    return code?.let(Sentences.failed::get)?.let(Failure::Said) ?: Failure.Unsaid(code)
+}
+
+/** A failure of `keys.unlock`: a code it doesn't take is one for another account, or mistyped. */
+fun unlocking(error: Throwable): Failure =
+    if (codeOf(error) == EmbeddedErrorCode.INVALID_ARGUMENT) {
+        Failure.Said("That code isn’t for this account. Check it and try again.")
+    } else {
+        explain(error)
     }
 
 private fun handlerMessage(message: String): String {

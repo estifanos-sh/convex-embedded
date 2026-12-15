@@ -561,17 +561,9 @@ extension Revision {
   /// threw one, else the refusal's (demos/notes/lib/refused.ts).
   var why: String { Self.explain(data?["code"]?.shown ?? code) }
 
-  /// The sentence for a refusal's code, the handler's own or Embedded's.
+  /// The sentence for a refusal's code, the handler's own or Embedded's (demos/notes/lib/sentences.ts).
   static func explain(_ code: String?) -> String {
-    switch code {
-    case "LOCKED": "Someone locked the page before it arrived."
-    case "MOVED": "Someone moved or changed this block first."
-    case "FORBIDDEN": "You could no longer edit this space when it arrived."
-    case "NOT_FOUND": "What it changed was deleted on another device first."
-    case EmbeddedErrorCode.inadmissible.rawValue: "It was larger than one save can hold."
-    case EmbeddedErrorCode.replayReclaimed.rawValue: "It waited offline longer than the server keeps its place."
-    default: "The server didn't accept it."
-    }
+    code.flatMap { Sentences.refused[$0] } ?? Sentences.refusedOther
   }
 }
 

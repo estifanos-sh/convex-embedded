@@ -69,8 +69,8 @@ struct PageResult<Item: Decodable & Equatable>: Decodable, Equatable {
   let continueCursor: String
 }
 
-/// A failure as a screen shows it: the demo's own sentence for a refusal it names (`said`), or, for
-/// any other, "That didn't work" with its typed code under Details (`unsaid`). A library's message
+/// A failure as a screen shows it: the sentence `Sentences.failed` has for its code (`said`), or,
+/// for any other, `Sentences.unsaid` with its typed code under Details (`unsaid`). A library's message
 /// is never shown; `describe` keeps it for the drill's log.
 enum Failure: Equatable, Error {
   case said(String, code: String?)
@@ -104,14 +104,14 @@ enum Failure: Equatable, Error {
 
   /// A typed code as its failure: said where the demo has copy for it, unsaid otherwise.
   static func refused(_ code: String) -> Failure {
-    sentence(code).map { .said($0, code: code) } ?? .unsaid(code: code)
+    Sentences.failed[code].map { .said($0, code: code) } ?? .unsaid(code: code)
   }
 
   /// The line a screen shows.
   var message: String {
     switch self {
     case .said(let message, _): message
-    case .unsaid: "That didn't work"
+    case .unsaid: Sentences.unsaid
     }
   }
 
@@ -131,25 +131,6 @@ enum Failure: Equatable, Error {
   var thrown: String? {
     switch self {
     case .said(_, let code), .unsaid(let code): code.flatMap { EmbeddedErrorCode(rawValue: $0) == nil ? $0 : nil }
-    }
-  }
-
-  /// The demo's refusal codes, and the store's codes for a write the deployment turned down, said
-  /// as the person would read them (the web app's `sentence`).
-  private static func sentence(_ code: String) -> String? {
-    switch code {
-    case "LOCKED": "This page is locked."
-    case "FORBIDDEN": "Your role in this space doesn't allow that."
-    case "NOT_FOUND": "It's no longer here."
-    case "ALREADY_MEMBER": "They're already a member."
-    case "LAST_OWNER": "A space keeps at least one owner."
-    case "INVALID_TAG": "A tag is 1 to 32 characters."
-    case "INVALID_NAME": "Type a name."
-    case "INVALID_CODE": "That link couldn't be made. Try again."
-    case EmbeddedErrorCode.rejected.rawValue: "The server checked it again when it arrived and turned it down."
-    case EmbeddedErrorCode.inadmissible.rawValue: "It was larger than one save can hold."
-    case EmbeddedErrorCode.replayReclaimed.rawValue: "It waited offline longer than the server keeps its place."
-    default: nil
     }
   }
 }
