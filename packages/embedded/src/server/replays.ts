@@ -480,11 +480,13 @@ export class Replays {
       writer,
       ...(identity === undefined ? {} : { identity }),
       root: replay.replicaRoot,
-      envelope: new Envelopes(replay.replicaId, contractId).encode({
-        ...pushed,
-        args: capture.lineages.claimed(authored),
-        functionName,
-      } satisfies Pushed),
+      envelope: await capture.lineages.claimed(
+        new Envelopes(replay.replicaId, contractId).encode({
+          ...pushed,
+          args: authored,
+          functionName,
+        } satisfies Pushed),
+      ),
       clock: pushed.clock,
       minted: pushed.minted,
       ...(replay.from === undefined ? {} : { from: replay.from }),

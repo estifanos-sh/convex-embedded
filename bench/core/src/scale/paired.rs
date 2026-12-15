@@ -69,6 +69,8 @@
 //! - `resent`: Alice's second device carries a record of hers the deployment already admitted, its
 //!   answer lost: the resend is answered from its receipt, never `reclaimed`, however its binder
 //!   spells the ids it names (docs/spec/sync/push.yaml, Lost).
+//! - `kept`: as `resent`, the carried record a revision checkpoint of a memo Alice minted, which
+//!   its binder may spell either way (docs/spec/mutations/admission.yaml, Claim).
 //! - `halfopen`: the link between Alice's two devices ends idle at the end that dialed it while
 //!   the end that accepted it still counts it, as QUIC's idle deadline can pass at one end first:
 //!   the dialer dials again and the acceptor takes the new link over the one it still counts, so
@@ -1588,6 +1590,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     accounted(&mut world, judged)?;
     custodied(&mut world, judged)?;
     resent(&mut world, &vault, judged)?;
+    kept(&mut world, &vault, judged)?;
     halfopen(&mut world, &vault, judged)?;
     reset(&mut world, &vault, judged)?;
     let unsent = world.call(
@@ -2349,6 +2352,86 @@ fn resent(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), S
         format!(
             "alice wrote 12 online, answered late: {}; her core restarted and she went offline: {carries} carried push(es), answered {outcomes:?}; 12 ran {ran} time(s) after her reconnect (from its receipt, once, is the law)",
             wrote.as_ref().map_or_else(Clone::clone, |()| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `kept`: alice notes memo 13 offline, so her application holds the id her device minted, then
+/// online saves a revision of it while the deployment runs her push but answers late; her core restarts and she goes offline, so her
+/// second device carries the record the deployment already admitted. Its revision checkpoint names
+/// the memo as the deployment's id or as alice minted it, whichever its binder holds, and the
+/// resend is answered from its receipt either way, never `reclaimed` (docs/spec/sync/push.yaml,
+/// Lost; docs/spec/mutations/admission.yaml, Claim).
+fn kept(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, false)?;
+    let memo = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:note",
+        &object(&[
+            ("vault", vault.clone()),
+            ("n", Value::Float64(13.0)),
+            ("memo", Value::String("kept".to_owned())),
+        ]),
+    )?;
+    world.network(0, true)?;
+    world.late = Some((0, Vec::new()));
+    let saved = world
+        .call(
+            0,
+            CallKind::Mutation,
+            "vaults:keep",
+            &object(&[("memo", memo)]),
+        )
+        .map(drop);
+    world.restart_between(0, true, &|_| Ok(()))?;
+    world.late = Some((0, Vec::new()));
+    world.socket.heard = Some(Vec::new());
+    world.network(0, false)?;
+    world.late = None;
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let parsed: Vec<serde_json::Value> = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .collect();
+    let checkpoints = parsed
+        .iter()
+        .filter(|frame| {
+            frame["type"] == "Mutation"
+                && frame["udfPath"] == "embedded:push"
+                && frame["args"][0]["request"]["carried"] == true
+        })
+        .flat_map(|frame| {
+            frame["args"][0]["request"]["records"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|record| record["n"] == "vaults:keep")
+        .count();
+    let outcomes: Vec<String> = parsed
+        .iter()
+        .filter(|frame| frame["type"] == "MutationResponse")
+        .flat_map(|frame| {
+            frame["result"]["answers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|answer| answer["outcome"].as_str().unwrap_or("uncoded").to_owned())
+        .collect();
+    world.network(0, true)?;
+    judged.check(
+        "kept",
+        saved.is_ok()
+            && checkpoints > 0
+            && !outcomes
+                .iter()
+                .any(|outcome| outcome == "reclaimed" || outcome == "taken"),
+        format!(
+            "alice saved a revision of memo 13, answered late: {}; her core restarted and she went offline: {checkpoints} carried keep record(s), answered {outcomes:?} (from its receipt is the law)",
+            saved.as_ref().map_or_else(Clone::clone, |()| "saved".to_owned()),
         ),
     );
     Ok(())

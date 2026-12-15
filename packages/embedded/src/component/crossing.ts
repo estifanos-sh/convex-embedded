@@ -32,8 +32,7 @@ import {
   type Committed,
   type Refused,
 } from "./sequenced/answers";
-import { claimedRows, keptRows } from "./sequenced/claim";
-import { Mentions } from "./sequenced/mentions";
+import { claimedEnvelope, claimedMints, claimedRows, keptRows } from "./sequenced/claim";
 import { Collect, type Dropped } from "./sequenced/collect";
 import { type Cut, applyCuts, cutValidator } from "./sequenced/cut";
 import { Field } from "./sequenced/field";
@@ -1019,8 +1018,8 @@ export class Cross {
   /** {@link ClaimLaw} {@link Lost} */
   async #claimed(pushed: Sent) {
     const { args } = this;
-    const spelling = new Mentions(pushed.args);
-    const minted = [...spelling.minted].map(([lineage, table]) => ({ table, lineage }));
+    const envelope = new Envelopes(args.replicaId, args.contractId).encode(pushed);
+    const minted = [...claimedMints(envelope)].map(([lineage, table]) => ({ table, lineage }));
     const found = minted.length === 0 ? [] : await new Lineage(this.ctx.db).hosted(minted);
     const hosted = new Map<string, string>();
     for (const [at, { lineage }] of minted.entries()) {
@@ -1031,10 +1030,7 @@ export class Cross {
       writer: this.#writer,
       ...(args.identity === undefined ? {} : { identity: args.identity }),
       root: args.replicaRoot,
-      envelope: new Envelopes(args.replicaId, args.contractId).encode({
-        ...pushed,
-        args: spelling.respell(hosted),
-      }),
+      envelope: claimedEnvelope(envelope, hosted),
       clock: pushed.clock,
       minted: pushed.minted,
       ...(args.from === undefined ? {} : { from: args.from }),

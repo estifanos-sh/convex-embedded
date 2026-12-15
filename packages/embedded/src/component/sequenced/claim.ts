@@ -4,6 +4,7 @@ import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { Writer } from "../../lib/writer";
 import { u64 } from "./bytes";
+import { Mentions } from "./mentions";
 import { Paged } from "../../server/paged";
 import type { Keyed } from "./answers";
 import type {
@@ -28,6 +29,23 @@ export const envelopeValidator = () =>
     inserts: v.string(),
   });
 export type Envelope = Infer<ReturnType<typeof envelopeValidator>>;
+
+/** {@link ClaimLaw} */
+export function claimedMints(envelope: Envelope): Map<string, string> {
+  return new Map([
+    ...new Mentions(envelope.args).minted,
+    ...new Mentions(envelope.revisionCheckpoints).minted,
+  ]);
+}
+
+/** {@link ClaimLaw} */
+export function claimedEnvelope(envelope: Envelope, hosted: ReadonlyMap<string, string>): Envelope {
+  return {
+    ...envelope,
+    args: new Mentions(envelope.args).respell(hosted),
+    revisionCheckpoints: new Mentions(envelope.revisionCheckpoints).respell(hosted),
+  };
+}
 
 /** {@link ClaimLaw} */
 export function claimedRows(pushed: {

@@ -7,6 +7,7 @@ import type { Behind } from "../../../../../docs/spec/storage/ids.md";
 export class Mentions {
   constructor(private readonly value: unknown) {}
 
+  /** {@link Behind} */
   get minted(): Map<string, string> {
     const out = new Map<string, string>();
     const note = (text: string): void => {
@@ -26,6 +27,7 @@ export class Mentions {
     return out;
   }
 
+  /** {@link Claim} */
   respell(hosted: ReadonlyMap<string, string>): unknown {
     if (hosted.size === 0) return this.value;
     const rewrite = (held: unknown): unknown => {
