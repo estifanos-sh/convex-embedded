@@ -1171,6 +1171,12 @@ try {
         result.logs = join(logs, `${String(process.pid)}-${String(at)}-*.log`);
       }
       await Promise.all([a.close(), b.close()]);
+      // A run that threw between its stop and its restart leaves the shared deployment down and
+      // the network cut, and every later run's sign-in fails on them.
+      if (backend.stopped) {
+        await backend.restart();
+        await cut(false);
+      }
     }
     const line = JSON.stringify(result);
     process.stdout.write(`${line}\n`);

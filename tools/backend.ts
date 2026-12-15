@@ -225,6 +225,11 @@ export class Backend {
     await this.#ready();
   }
 
+  /** Whether `stop` ended it and no `restart` has started it again. */
+  get stopped(): boolean {
+    return this.#state.kind === "stopped";
+  }
+
   /** Stop the backend, keeping what it persisted until `close`. */
   async stop(): Promise<void> {
     if (this.#state.kind !== "started" && this.#state.kind !== "ready") return;
