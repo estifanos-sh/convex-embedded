@@ -1,5 +1,4 @@
 import { api } from "$convex/_generated/api";
-import type { Id } from "$convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import { useState } from "react";
 
@@ -7,8 +6,8 @@ import { menus, failures } from "./client";
 import { type Failure } from "../../lib/failure";
 import { Pushed } from "./screens";
 import { named, spaceTitle } from "./commands";
-import { Report, useTally, type Answer } from "./tally";
-import { Banner, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
+import { counted, none, Told, type Tally } from "./tally";
+import { Banner, Group, IconButton, Loading, Row, Section } from "./ui";
 import { ago, useNow } from "./when";
 
 import { type Space } from "../../lib/workspace";
@@ -19,56 +18,71 @@ import { type Space } from "../../lib/workspace";
  */
 export function TrashScreen({ screen }: { screen: string }) {
   const spaces = useQuery(api.spaces.list, {});
-  const { tally, report } = useTally(spaces?.map((each) => each.space._id));
   const [failure, setFailure] = useState<Failure | null>(null);
   return (
     <Pushed screen={screen} title="Trash">
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
-      {tally.kind === "loading" ? <Loading /> : null}
-      {tally.kind === "empty" ? (
-        <Empty
-          body="Pages you move to Trash stay here for 30 days, then are deleted for good."
-          title="Trash is empty"
-        />
-      ) : null}
-      {(spaces ?? []).map((space) => (
+      {spaces === undefined ? (
+        <Loading />
+      ) : (
         <Trashed
-          key={space.space._id}
           onFailed={(error) => setFailure(failures.decode(error))}
-          report={report}
-          space={space}
+          spaces={spaces}
+          tally={none}
         />
-      ))}
+      )}
     </Pushed>
   );
 }
 
-function Trashed({
-  space,
-  report,
-  onFailed,
-}: {
-  space: Space;
-  report: (space: Id<"spaces">, answer: Answer) => void;
+type Spaces = {
+  spaces: readonly Space[];
+  tally: Tally;
   onFailed: (error: unknown) => void;
-}) {
+};
+
+/** Each space's trashed pages in turn, each carrying what those before it showed to the next. */
+function Trashed({ spaces, tally, onFailed }: Spaces) {
+  const [space, ...rest] = spaces;
+  if (space === undefined) {
+    return (
+      <Told
+        empty={{
+          title: "Trash is empty",
+          body: "Pages you move to Trash stay here for 30 days, then are deleted for good.",
+        }}
+        tally={tally}
+      />
+    );
+  }
+  return (
+    <SpaceTrash
+      key={space.space._id}
+      onFailed={onFailed}
+      space={space}
+      spaces={rest}
+      tally={tally}
+    />
+  );
+}
+
+/** One space's trashed pages, then the spaces after it (`spaces`). */
+function SpaceTrash({ space, spaces, tally, onFailed }: Spaces & { space: Space }) {
   const id = space.space._id;
   const pages = useQuery(api.pages.trashed, { space: id });
   const restore = useMutation(api.pages.restore);
   const purge = useMutation(api.pages.purge);
   const name = spaceTitle(space);
   const now = useNow();
-  if (pages === undefined) return null;
-  const answer = (
-    <Report answer={{ kind: "counted", count: pages.length }} report={report} space={id} />
+  const after = (
+    <Trashed onFailed={onFailed} spaces={spaces} tally={counted(tally, pages?.length)} />
   );
-  if (pages.length === 0) return answer;
+  if (pages === undefined || pages.length === 0) return after;
   const editor = space.member.role !== "viewer";
   return (
     <>
-      {answer}
       <Section title={name ?? ""} />
       <Group>
         {pages.map((page) => (
@@ -113,6 +127,7 @@ function Trashed({
           />
         ))}
       </Group>
+      {after}
     </>
   );
 }
