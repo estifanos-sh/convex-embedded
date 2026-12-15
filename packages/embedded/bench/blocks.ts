@@ -23,6 +23,7 @@ const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
 const type = makeFunctionReference<"mutation">("papers:type");
 const split = makeFunctionReference<"mutation">("papers:split");
+const merge = makeFunctionReference<"mutation">("papers:merge");
 const outline = makeFunctionReference<"query">("papers:outline");
 const get = makeFunctionReference<"query">("papers:get");
 const page = makeFunctionReference<"query">("papers:page");
@@ -55,8 +56,8 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
  * deployment's state is stamped with another contract while both stand open, and A, its network cut
  * so that it learns of the stamp only after them, types on into new blocks: its reset ran under the
  * store, which must replay those writes and converge again ({@link Epoch}), though the first
- * answer Heading a replayed record is lost with its socket (`tamper.ts`, `answer`): the resend's
- * answer from the receipt must hold A's idle until each field it waits in brings its entry
+ * answer of a replayed push is lost with its socket (`tamper.ts`, `answer`): the resend's answer
+ * from the receipt must hold A's idle until each field it waits in brings its entry
  * ({@link Settles}). No answer
  * of B's watch names a block by an id A minted ({@link Named}). Last, A inserts into a paper it
  * holds nothing of and types into the block the deployment answered before any page delivers it
@@ -177,6 +178,15 @@ export class BlocksCheck {
       Math.max(shows.length, expected.length) -
       expected.filter((text, at) => shows[at] === text).length;
     /** A idle, then the deployment, A and B's watch each showing exactly the blocks `expected`. */
+    /** What a side shows, each text past 120 scalars cut to its ends and its length. */
+    const brief = (shows: readonly (string | null)[]): string =>
+      JSON.stringify(
+        shows.map((text) =>
+          text !== null && text.length > 120
+            ? `${text.slice(0, 40)}…(${text.length})…${text.slice(-40)}`
+            : text,
+        ),
+      );
     const converged = async (expected: readonly string[]) => {
       await a.idle();
       const deviceA = await read((query, args) => a.query(query, args as never));
@@ -186,12 +196,10 @@ export class BlocksCheck {
         ["the deployment", there.shown],
       ] as const)
         if (wrong(shows, expected) > 0)
-          failures.push(
-            `${stage}: ${side} shows ${JSON.stringify(shows)}, not ${JSON.stringify(expected)}`,
-          );
+          failures.push(`${stage}: ${side} shows ${brief(shows)}, not ${brief(expected)}`);
       if (JSON.stringify(there.shown) !== JSON.stringify(deviceA.shown))
         failures.push(
-          `${stage}: A reads idle while the deployment holds ${JSON.stringify(there.shown)} and A shows ${JSON.stringify(deviceA.shown)}`,
+          `${stage}: A reads idle while the deployment holds ${brief(there.shown)} and A shows ${brief(deviceA.shown)}`,
         );
       const want = JSON.stringify(there.shown);
       await new Promise<void>((resolve) => {
@@ -203,7 +211,7 @@ export class BlocksCheck {
       const deviceB = shown(watched.order, watched.blocks);
       if (JSON.stringify(deviceB) !== want)
         failures.push(
-          `${stage}: B's watch answers ${JSON.stringify(deviceB)}, the deployment ${want}`,
+          `${stage}: B's watch answers ${brief(deviceB)}, the deployment ${brief(there.shown)}`,
         );
       return {
         deviceA: deviceA.shown,
@@ -225,6 +233,108 @@ export class BlocksCheck {
       ...entered,
     ]);
 
+    stage = "messy";
+    const erasing = async (id: string, from: string, count: number): Promise<string> => {
+      let text = from;
+      for (let at = 0; at < count; at++) {
+        const base = text;
+        text = Array.from(text).slice(0, -1).join("");
+        await a.mutation(type, { id, text, base });
+        writes += 1;
+      }
+      return text;
+    };
+    stage = "emptied";
+    const above = String(await a.mutation(insert, { paper, after: null, text: "" }));
+    let shownAbove = await typing(above, "", "rfive");
+    const slash = String(await a.mutation(split, { id: above, at: 5, base: shownAbove }));
+    await typing(slash, "", "/ima");
+    await a.idle();
+    await a.mutation(type, { id: slash, text: "", base: "/ima" });
+    writes += 2;
+    await a.idle();
+    await a.mutation(merge, { id: slash, into: above });
+    writes += 1;
+    shownAbove = await typing(above, shownAbove, "a");
+    const emptied = await converged([
+      shownAbove,
+      "This is someone typing",
+      "I am king",
+      "",
+      "this is not actually syncing",
+      ...entered,
+    ]);
+
+    stage = "messy";
+    const five = String(await a.mutation(insert, { paper, after: null, text: "" }));
+    let kept = await typing(five, "", "five");
+    const ve = String(await a.mutation(split, { id: five, at: 2, base: kept }));
+    await a.mutation(merge, { id: ve, into: five });
+    writes += 3;
+    for (let round = 0; round < 4; round++) {
+      const line = String(await a.mutation(split, { id: five, at: kept.length, base: kept }));
+      let typed = await typing(line, "", "/image");
+      if (round === 1) a.network.cut();
+      if (round === 3) await a.idle();
+      typed = await erasing(line, typed, 6);
+      if (round === 1) a.network.raise();
+      typed = await typing(line, typed, "/");
+      typed = await erasing(line, typed, 1);
+      typed = await typing(line, typed, "image/");
+      typed = await erasing(line, typed, typed.length);
+      if (round === 2) await a.idle();
+      await a.mutation(merge, { id: line, into: five });
+      writes += 2;
+      kept = await typing(five, kept, "/image");
+    }
+    const messy = await converged([
+      kept,
+      shownAbove,
+      "This is someone typing",
+      "I am king",
+      "",
+      "this is not actually syncing",
+      ...entered,
+    ]);
+
+    stage = "rekeyed";
+    const prose = (length: number, salt: number): string =>
+      Array.from({ length }, (_, at) => String.fromCharCode(97 + ((at * 7 + salt) % 26))).join("");
+    const big = String(await a.mutation(insert, { paper, after: null, text: "" }));
+    let whole = prose(20_000, 1);
+    await a.mutation(type, { id: big, text: whole, base: "" });
+    writes += 2;
+    for (let round = 0; round < 4; round++) {
+      const at = Math.floor(Array.from(whole).length / 2);
+      const tail = String(await a.mutation(split, { id: big, at, base: whole }));
+      let rest = Array.from(whole).slice(at).join("");
+      whole = Array.from(whole).slice(0, at).join("");
+      if (round === 1) await a.idle();
+      rest = await typing(tail, rest, "xy");
+      rest = await erasing(tail, rest, 1);
+      if (round === 2) await a.idle();
+      await a.mutation(merge, { id: tail, into: big });
+      writes += 2;
+      whole += rest;
+      whole = await typing(big, whole, "ok");
+      const pasted = whole + prose(14_000, round + 2);
+      await a.mutation(type, { id: big, text: pasted, base: whole });
+      writes += 1;
+      whole = pasted;
+      if (round === 3) await a.idle();
+      whole = await erasing(big, whole, 2);
+    }
+    const rekeyed = await converged([
+      whole,
+      kept,
+      shownAbove,
+      "This is someone typing",
+      "I am king",
+      "",
+      "this is not actually syncing",
+      ...entered,
+    ]);
+
     stage = "reset";
     await a.tamper("answer");
     a.network.cut();
@@ -238,6 +348,9 @@ export class BlocksCheck {
     const reset = await converged([
       "after the reset",
       "and still typing",
+      whole,
+      kept,
+      shownAbove,
       "This is someone typing",
       "I am king",
       "",
@@ -245,7 +358,7 @@ export class BlocksCheck {
       ...entered,
     ]);
     const dropped = await a.tamper(null);
-    if (dropped !== 1) failures.push(`${stage}: ${dropped} Head'ed answers lost, not 1`);
+    if (dropped !== 1) failures.push(`${stage}: ${dropped} push answers lost, not 1`);
 
     stage = "unheld";
     const other = String(await hosted.mutation(create, { run }));
@@ -275,7 +388,14 @@ export class BlocksCheck {
     const flipped = a.unclaimed;
     if (flipped > 0)
       failures.push(`${flipped} of A's writes settled and were then refused by a held field`);
-    const lost = refused.length + flipped + settled.wrong + reset.wrong;
+    const lost =
+      refused.length +
+      flipped +
+      settled.wrong +
+      emptied.wrong +
+      messy.wrong +
+      rekeyed.wrong +
+      reset.wrong;
     for (const at of new Set(minted))
       failures.push(
         `${at}: B's watch answered ${minted.filter((was) => was === at).length} outlines naming a minted id`,
@@ -293,6 +413,14 @@ export class BlocksCheck {
       scale,
       ids,
       settled,
+      emptied,
+      messy,
+      rekeyed: {
+        ...rekeyed,
+        deviceA: rekeyed.deviceA.slice(1),
+        hosted: rekeyed.hosted.slice(1),
+        deviceB: rekeyed.deviceB.slice(1),
+      },
       reset,
       dropped,
       unheld,

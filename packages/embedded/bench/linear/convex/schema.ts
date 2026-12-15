@@ -350,6 +350,8 @@ export default defineEmbeddedSchema({
   paragraphs: replicatedTable({
     paper: v.id("papers"),
     content: e.rich(),
+    // The copy of `content.text` the notes demo's blocks keep beside it, written with it.
+    text: e.text(),
     seen: e.object(v.object({ stamp: v.optional(v.number()) })),
     stamp: v.optional(v.number()),
   }).index("by_paper", ["paper"]),
