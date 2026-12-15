@@ -5,12 +5,13 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Minted } from "../src/lib/minted";
+import { type Rich, stamp } from "../../../demos/notes/lib/rich";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Venue } from "./search";
-import type { Born } from "../../../docs/spec/fields/merge.yaml";
+import type { Born, Cut } from "../../../docs/spec/fields/merge.yaml";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 import type { NoLoss } from "../../../docs/spec/principles.yaml";
 import type { Named } from "../../../docs/spec/storage/ids.md";
@@ -26,7 +27,7 @@ const outline = makeFunctionReference<"query">("papers:outline");
 const get = makeFunctionReference<"query">("papers:get");
 const page = makeFunctionReference<"query">("papers:page");
 
-type Block = { _id: string; content: { text: string }; stamp?: number };
+type Block = { _id: string; content: Rich; stamp?: number; seen?: { stamp?: number } };
 type Page = { page: Block[]; isDone: boolean };
 
 /** What one side shows of the paper: each block's text in the body's order. */
@@ -49,7 +50,8 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
  * inserted, before its insert settled or before the field landed ({@link Born}). Once A reads `online` and `idle`, A, the deployment and B's watch must each show
  * exactly the blocks typed, in the body's order and with every keystroke, each ending on its event,
  * and no write of A's settles refused ({@link NoLoss}): its `lost` counts the refused writes and
- * the blocks any side shows wrong. Then the
+ * the blocks any side shows wrong. No answer of A's own watch shows a block's text apart from the
+ * `stamp` and `seen.stamp` the write of it set, for one record wrote all three ({@link Cut}). Then the
  * deployment's state is stamped with another contract while both stand open, and A, its network cut
  * so that it learns of the stamp only after them, types on into new blocks: its reset ran under the
  * store, which must replay those writes and converge again ({@link Epoch}), though the first
@@ -87,7 +89,16 @@ export class BlocksCheck {
     a.watch(get, { paper }, () => {});
     await a.until(get, { paper }, (held) => held !== null);
     a.watch(outline, { paper }, () => {});
-    a.watch(page, { paper, paginationOpts: { numItems: 100, cursor: null } }, () => {});
+    let torn = 0;
+    let parted: string | undefined;
+    a.watch(page, { paper, paginationOpts: { numItems: 100, cursor: null } }, (answer: Page) => {
+      for (const block of answer.page) {
+        if (block.stamp === undefined) continue;
+        if (block.seen?.stamp === block.stamp && stamp(block.content) === block.stamp) continue;
+        torn += 1;
+        parted ??= `${stage}: ${JSON.stringify(block.content.text)} under stamp ${block.stamp}, seen ${JSON.stringify(block.seen)}`;
+      }
+    });
     await a.until(outline, { paper }, () => true);
     let watched: { order: string[]; blocks: Block[] } = { order: [], blocks: [] };
     const answers: string[] = [];
@@ -259,6 +270,8 @@ export class BlocksCheck {
       failures.push(
         `${String(name)} ${String(mutation)} settled ${String(outcome)} ${String(code)}: ${String(cause)}`,
       );
+    if (torn > 0)
+      failures.push(`A's watch answered ${torn} block(s) apart from their stamps, first ${parted}`);
     const flipped = a.unclaimed;
     if (flipped > 0)
       failures.push(`${flipped} of A's writes settled and were then refused by a held field`);
