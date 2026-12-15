@@ -57,6 +57,15 @@ export type Menu =
     }
   | { readonly mode: "turn"; readonly ids: readonly BlockId[] };
 
+/**
+ * Where the body's reads stand: asked, refused by the deployment (which the page shows in place
+ * of its body), or shown, whole once every page has loaded and the list is no longer a prefix.
+ */
+export type Phase =
+  | { readonly kind: "asked" }
+  | { readonly kind: "refused"; readonly error: unknown }
+  | { readonly kind: "shown"; readonly whole: boolean };
+
 /** Where the body's writes stand: all answered, `running` still owed, or one refused. */
 export type Save =
   | { readonly kind: "saved" }
@@ -116,6 +125,9 @@ type Laid = {
 
 const PAGE = 64;
 const saved: Save = { kind: "saved" };
+const asked: Phase = { kind: "asked" };
+const partial: Phase = { kind: "shown", whole: false };
+const complete: Phase = { kind: "shown", whole: true };
 const none: ReadonlySet<BlockId> = new Set();
 
 function standing(left: Row, right: Row): boolean {
@@ -132,12 +144,8 @@ function standing(left: Row, right: Row): boolean {
  */
 export abstract class Editor<B extends Shown> implements Holder<B> {
   readonly entries = new Signal<readonly Entry[]>([]);
-  readonly loaded = new Signal(false);
-  /** Every page of the body has loaded: the list is no longer a prefix. */
-  readonly whole = new Signal(false);
+  readonly phase = new Signal<Phase>(asked);
   readonly save = new Signal<Save>(saved);
-  /** A read the deployment refused, which the page shows in place of its body. */
-  readonly refused = new Signal<unknown>(undefined);
   readonly menu = new Signal<Menu | null>(null);
   readonly selected = new Signal<ReadonlySet<BlockId>>(none);
   readonly folded = new Signal<ReadonlySet<BlockId>>(none);
@@ -232,29 +240,44 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     return id === null ? null : (this.#blocks.get(id)?.key ?? null);
   }
 
+  /** The reads taken, and the phase they leave the body in. */
   #sync(): void {
+    const refusal = this.#take();
+    const now = this.phase.get();
+    if (refusal !== undefined) {
+      if (now.kind !== "refused" || now.error !== refusal.error)
+        this.phase.write({ kind: "refused", error: refusal.error });
+      return;
+    }
+    this.phase.write(this.#read === undefined ? asked : this.#whole ? complete : partial);
+  }
+
+  /** Whether every page of the body has loaded: the list is no longer a prefix. */
+  get #whole(): boolean {
+    return this.#pages.snapshot.status === "Exhausted";
+  }
+
+  /** Takes the outline's and the pages' latest answers: a refusal either answered instead. */
+  #take(): { readonly error: unknown } | undefined {
     while (this.#pages.snapshot.status === "CanLoadMore" && this.#pages.loadMore()) {}
     let rows: readonly OrderRow[] | undefined;
     try {
       rows = this.#outlineWatch.localQueryResult();
     } catch (error) {
-      this.refused.write(error);
-      return;
+      return { error };
     }
     const outlineMoved = rows !== this.#outline?.rows;
     if (outlineMoved) this.#outline = rows === undefined ? undefined : new Outline(rows);
     const snapshot = this.#pages.snapshot;
-    if (snapshot.status === "Failed") return this.refused.write(snapshot.error);
-    if (this.refused.get() !== undefined) this.refused.write(undefined);
+    if (snapshot.status === "Failed") return { error: snapshot.error };
     const { pages, status } = snapshot;
     if (rows === undefined || status === "LoadingFirstPage") return this.#unload();
-    this.whole.write(status === "Exhausted");
     const before = this.#read;
     const pagesMoved =
       before === undefined ||
       before.length !== pages.length ||
       pages.some((page, at) => page !== before[at]);
-    if (!outlineMoved && !pagesMoved) return;
+    if (!outlineMoved && !pagesMoved) return undefined;
     this.#read = pages;
     if (
       outlineMoved ||
@@ -262,17 +285,17 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
       this.#outline === undefined ||
       pages.length < before.length
     )
-      return this.#whole();
+      return this.#renew();
     let placed = false;
     for (const [at, was] of before.entries()) {
       const page = pages[at];
       if (page === was) continue;
-      if (page === undefined || page.length !== was.length) return this.#whole();
+      if (page === undefined || page.length !== was.length) return this.#renew();
       for (const [index, row] of page.entries())
-        if (row._id !== was[index]?._id) return this.#whole();
+        if (row._id !== was[index]?._id) return this.#renew();
       for (const row of page) {
         const block = this.#blocks.get(row._id);
-        if (block === undefined) return this.#whole();
+        if (block === undefined) return this.#renew();
         if (block.row === row) continue;
         if (!standing(block.row, row)) placed = true;
         block.read(row);
@@ -281,9 +304,10 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     const laid = this.#laid;
     if (this.#grow(pages, before.length) || placed || laid === undefined) this.#walk();
     else this.#resume(laid);
+    return undefined;
   }
 
-  #unload(): void {
+  #unload(): undefined {
     this.#read = undefined;
     this.#laid = undefined;
     this.#blocks = new Map();
@@ -293,8 +317,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     if (this.head.get() !== undefined) this.head.write(undefined);
     if (this.selected.get().size > 0) this.selected.write(none);
     if (this.menu.get() !== null) this.menu.write(null);
-    if (this.whole.get()) this.whole.write(false);
-    if (this.loaded.get()) this.loaded.write(false);
+    return undefined;
   }
 
   /** Reads the pages after the first `from`: whether a block the list stopped at landed. */
@@ -313,7 +336,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
    * The rows as the editor shows them, taken once both reads answered: each from the pages' latest
    * answer, never a copy kept from an earlier one, which the writes since would have outdated.
    */
-  #whole(): void {
+  #renew(): undefined {
     const pages = this.#read;
     if (this.#outline === undefined || pages === undefined) return;
     const next = new Map<BlockId, B>();
@@ -325,7 +348,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     const selected = this.selected.get();
     if ([...selected].some((id) => !next.has(id)))
       this.selected.write(new Set([...selected].filter((id) => next.has(id))));
-    this.loaded.write(true);
+    return undefined;
   }
 
   /** The block keyed as `row` is, made the first time a row of it is read, reading `row`. */
@@ -393,7 +416,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     last: BlockId | undefined,
     previous?: ReadonlyMap<string, Entry>,
   ): number | undefined {
-    const whole = this.whole.get();
+    const whole = this.#whole;
     const folded = this.folded.get();
     const { frames, seen } = laid;
     let passed = last === undefined;

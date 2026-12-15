@@ -318,7 +318,7 @@ export class Drill {
     if (space === undefined || page === undefined) return;
     if (verb === "enter") this.navigator.open(space.space._id, page, wide());
     const body = bodies.open(space.space._id, page);
-    await until(body.loaded, (loaded) => loaded);
+    await until(body.phase, (phase) => phase.kind === "shown");
     if (verb === "burst") {
       const block = last(body);
       if (block !== undefined) await keys(body, () => block, text);

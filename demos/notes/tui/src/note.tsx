@@ -69,8 +69,7 @@ function Page(props: {
     if (heading !== undefined) body.titled(heading);
   }, [body, heading]);
   const entries = useSignal(body.entries);
-  const loaded = useSignal(body.loaded);
-  const refused = useSignal(body.refused);
+  const phase = useSignal(body.phase);
   const save = useSignal(body.save);
   const menu = useSignal(body.menu);
   const caret = useSignal(body.caret);
@@ -176,9 +175,9 @@ function Page(props: {
     <scrollbox ref={scroll} flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1}>
       <TitleLine body={body} caret={active && caret.kind === "title" ? caret.at : null} />
       <box height={1} />
-      {refused !== undefined ? (
-        <text fg={tone.refused}>{said(refused)}</text>
-      ) : !loaded ? (
+      {phase.kind === "refused" ? (
+        <text fg={tone.refused}>{said(phase.error)}</text>
+      ) : phase.kind === "asked" ? (
         <Quiet>…</Quiet>
       ) : entries.length === 0 ? (
         <Quiet>{editable && active ? "⏎ to start writing" : ""}</Quiet>

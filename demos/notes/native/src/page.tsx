@@ -399,20 +399,16 @@ function Canvas({ held, wide }: { held: Held; wide: boolean }) {
 }
 
 function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
-  const loaded = useSyncExternalStore(body.loaded.subscribe, body.loaded.get);
-  const refused = useSyncExternalStore(body.refused.subscribe, body.refused.get);
+  const phase = useSyncExternalStore(body.phase.subscribe, body.phase.get);
   // The header keeps its identity while the space does, so a title's keystroke, which answers
   // `pages:get` anew, leaves the list unrendered: the head reads the page itself.
   const header = useMemo(() => <Head body={body} space={held.space} />, [body, held.space]);
-  if (refused !== undefined) {
-    if (
-      failures.code(refused) !== "EMBEDDED_SEALED" &&
-      failures.code(refused) !== "EMBEDDED_UNHELD"
-    )
-      throw refused;
-    return <Sealed forged={failures.code(refused) === "EMBEDDED_SEALED"} />;
+  if (phase.kind === "refused") {
+    const code = failures.code(phase.error);
+    if (code !== "EMBEDDED_SEALED" && code !== "EMBEDDED_UNHELD") throw phase.error;
+    return <Sealed forged={code === "EMBEDDED_SEALED"} />;
   }
-  if (!loaded) return <Loading />;
+  if (phase.kind === "asked") return <Loading />;
   return <BlockList body={body} header={header} wide={wide} />;
 }
 

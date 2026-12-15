@@ -122,7 +122,7 @@ const EditorPane = memo(
       return () => document.removeEventListener("pointerdown", away);
     }, [body]);
 
-    const loaded = useSignal(body.loaded);
+    const phase = useSignal(body.phase);
     const entries = useSignal(body.entries);
     const uploads = useSignal(body.uploads);
     // The error alone: every keystroke flips `saving`, and a render of the pane walks every block.
@@ -163,12 +163,13 @@ const EditorPane = memo(
       [body, editor],
     );
 
-    if (!loaded) {
-      if (failure === null) return props.empty;
+    if (phase.kind !== "shown") {
+      const failed = phase.kind === "refused" ? body.refusal(phase.error) : failure;
+      if (failed === null) return props.empty;
       return (
         <div className="editorLoadError" role="alert">
           <strong>This document could not be opened.</strong>
-          <Details code={failure.code} />
+          <Details code={failed.code} />
           <button className="textButton" type="button" onClick={props.onReopen}>
             Retry opening
           </button>

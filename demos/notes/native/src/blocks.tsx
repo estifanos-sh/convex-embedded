@@ -1126,7 +1126,10 @@ export const BlockList = memo(function BlockList({
     () => (hidden === undefined ? listed : listed.filter((entry) => entry.id !== hidden)),
     [listed, hidden],
   );
-  const whole = useSignal(body.whole);
+  const whole = useSyncExternalStore(body.phase.subscribe, () => {
+    const phase = body.phase.get();
+    return phase.kind === "shown" && phase.whole;
+  });
   const held = useSyncExternalStore(body.drag.subscribe, () => body.drag.get() !== null);
   const list = useRef<FlatList<Entry>>(null);
   useEffect(() => {
