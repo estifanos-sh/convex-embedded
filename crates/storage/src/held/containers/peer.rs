@@ -107,7 +107,7 @@ impl Containers {
             }
             self.refile(dot, rank);
             self.unsaved_records.push(dot);
-            moved.push((dot, framed));
+            moved.push((dot, framed, was));
         }
         self.reranked(&moved)
     }

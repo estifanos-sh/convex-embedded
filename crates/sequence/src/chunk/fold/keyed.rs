@@ -45,6 +45,8 @@ impl Fold<'_> {
         };
         if admitted {
             self.act(plan, rank, &mut docs)?;
+        } else {
+            self.blocked += 1;
         }
         self.tally(&mut docs);
         self.docs = docs;

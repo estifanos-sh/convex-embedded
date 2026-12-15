@@ -65,6 +65,21 @@ pub enum Op {
 }
 
 impl Op {
+    /// docs/spec/fields/held.yaml, Reranked
+    #[must_use]
+    pub fn unranked(&self) -> bool {
+        match self {
+            Self::Insert { .. }
+            | Self::Delete { .. }
+            | Self::Mark { .. }
+            | Self::Put { .. }
+            | Self::Drop { .. }
+            | Self::Nest { .. } => true,
+            Self::Move { .. } | Self::Set { .. } | Self::Hang { .. } | Self::Keyed { .. } => false,
+            Self::Ahead(op) => matches!(**op, Self::Delete { .. }),
+        }
+    }
+
     #[must_use]
     pub fn spans(&self) -> &[Span] {
         match self {

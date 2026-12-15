@@ -544,6 +544,10 @@ pub struct Folds {
     pub tightened: u64,
     pub summed: u64,
     pub reranked: u64,
+    /// docs/spec/fields/held.yaml, Reranked
+    pub unpassed: u64,
+    /// docs/spec/fields/held.yaml, Reranked
+    pub reframed: u64,
     pub unwritten: u64,
     pub named: u64,
     /// docs/spec/sync/reclaim.yaml, Owners
@@ -594,10 +598,13 @@ struct Traces {
     moved: FxHashSet<Read>,
     scratch: Scratch,
     spelling: Vec<u8>,
+    /// docs/spec/fields/held.yaml, Reranked
+    blocked: usize,
 }
 
 impl Traces {
     fn empty(&mut self) {
+        self.blocked = 0;
         self.docs.clear();
         self.spans.clear();
         self.names.clear();
@@ -605,6 +612,7 @@ impl Traces {
     }
 
     fn add(&mut self, dot: Dot, at: usize, fold: &mut Fold<'_>) {
+        self.blocked += fold.take_blocked();
         let (docs, names) = fold.traced();
         self.docs.extend(docs.map(|doc| (dot, at, doc)));
         if !names.is_empty() {

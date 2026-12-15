@@ -257,6 +257,7 @@ impl Fold<'_> {
                 None => None,
             };
             if rank.is_some_and(|rank| !rank.admits(floor.as_ref())) {
+                self.blocked += 1;
                 return Ok(());
             }
             if let Some(rank) = rank.filter(|rank| rank.moves(floor.as_ref())) {

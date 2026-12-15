@@ -126,6 +126,11 @@ pub(super) enum Step {
     Restore {
         d: usize,
     },
+    /// The device's newest record takes its room rank, its room frame a turn past its last
+    /// (docs/spec/sync/peers.yaml, Ranked).
+    Ranked {
+        d: usize,
+    },
     /// The device's host has no other work: it takes the steps the store's idle wakes hand out
     /// until the machine asks for none (docs/spec/storage/maintenance.md, Unit).
     Idle {
@@ -156,6 +161,7 @@ impl Step {
             | Self::Fly { d }
             | Self::Restore { d }
             | Self::Idle { d }
+            | Self::Ranked { d }
             | Self::Flip { d, .. } => Some(*d),
             Self::Hosted { .. } | Self::Plain { .. } | Self::Move { .. } | Self::Settle => None,
         }
@@ -176,6 +182,7 @@ impl Step {
             Self::Fly { .. } => Self::Fly { d },
             Self::Restore { .. } => Self::Restore { d },
             Self::Idle { .. } => Self::Idle { d },
+            Self::Ranked { .. } => Self::Ranked { d },
             Self::Flip { pick, at, .. } => Self::Flip { d, pick, at },
             Self::Hosted { pick, at, stale } => Self::Hosted { pick, at, stale },
             Self::Plain { pick, at } => Self::Plain { pick, at },
@@ -220,6 +227,7 @@ impl Step {
             Self::Fly { d } => format!("fly d{}", d + 1),
             Self::Restore { d } => format!("restore d{}", d + 1),
             Self::Idle { d } => format!("idle d{}", d + 1),
+            Self::Ranked { d } => format!("ranked d{}", d + 1),
             Self::Flip { d, pick, at } => {
                 format!("flip d{} pick={} at={}", d + 1, f(*pick), f(*at))
             }
@@ -249,6 +257,7 @@ impl Step {
             Self::Fly { d } => json!({"t": "fly", "d": d}),
             Self::Restore { d } => json!({"t": "restore", "d": d}),
             Self::Idle { d } => json!({"t": "idle", "d": d}),
+            Self::Ranked { d } => json!({"t": "ranked", "d": d}),
             Self::Flip { d, pick, at } => json!({"t": "flip", "d": d, "pick": pick, "at": at}),
         }
     }
@@ -285,6 +294,7 @@ impl Step {
             "fly" => Self::Fly { d },
             "restore" => Self::Restore { d },
             "idle" => Self::Idle { d },
+            "ranked" => Self::Ranked { d },
             "flip" => Self::Flip { d, pick, at },
             _ => return None,
         })

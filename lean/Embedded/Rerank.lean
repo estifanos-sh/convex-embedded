@@ -314,4 +314,86 @@ example :
     fold [at' 1 1] s ≠ fold [at' 9 1] s := by
   decide
 
+/-! ## Unpassed -/
+
+/-- The pending records `rs` with `x` placed among them by `k`, its rank: those ranked below it,
+then `x`, then the rest, in their order. -/
+def place (lt : Rank → Rank → Bool) (key : Record V → Rank) (k : Rank) (x : Record V)
+    (rs : List (Record V)) : List (Record V) :=
+  rs.filter (fun y => lt (key y) k) ++ x :: rs.filter (fun y => !lt (key y) k)
+
+/-- A record re-ranked from `k` to `k'` that passes no pending record, each of them below `k`
+exactly when below `k'`, stands at the same place in the order. -/
+theorem place_unpassed (lt : Rank → Rank → Bool) (key : Record V → Rank) (k k' : Rank)
+    (rs : List (Record V))
+    (hpass : ∀ y ∈ rs, lt (key y) k = lt (key y) k') :
+    rs.filter (fun y => lt (key y) k) = rs.filter (fun y => lt (key y) k') ∧
+      rs.filter (fun y => !lt (key y) k) = rs.filter (fun y => !lt (key y) k') := by
+  constructor
+  · exact List.filter_congr fun y hy => hpass y hy
+  · exact List.filter_congr fun y hy => by rw [hpass y hy]
+
+/-- **Re-ranked unpassed.** A pending record re-ranked from `k` to `k'` as `x'`, passing no other
+pending record, and whose ops the fold reads alike at both ranks (`x'.at = x.at`), leaves the
+view as it stood: the fold of every record in the new order is the fold in the old, so nothing
+folds again. -/
+theorem rerank_unpassed (h : State V) (lt : Rank → Rank → Bool) (key : Record V → Rank)
+    (k k' : Rank) (x x' : Record V) (rs : List (Record V))
+    (hpass : ∀ y ∈ rs, lt (key y) k = lt (key y) k')
+    (hread : ∀ n, x'.at n = x.at n) :
+    run (place lt key k' x' rs) h = run (place lt key k x rs) h := by
+  obtain ⟨hb, ha⟩ := place_unpassed lt key k k' rs hpass
+  funext n
+  rw [State.at_fold, State.at_fold]
+  simp [place, List.flatMap_append, hb, ha, hread n]
+
+/-! ## Reframed -/
+
+theorem step_plain_floor (s : Slot V) (a : Act V) (src : Nat) :
+    (step s ⟨.plain, a, src⟩).floor = s.floor := by
+  cases a <;> simp [step, blocks, Who.moves]
+
+/-- Plain ops never move the floor. -/
+theorem fold_plain_floor : ∀ (l : List (Eff V)) (s : Slot V), (∀ e ∈ l, e.who = .plain) →
+    (fold l s).floor = s.floor
+  | [], _, _ => rfl
+  | ⟨w, a, src⟩ :: l, s, h => by
+    have hw : w = .plain := h ⟨w, a, src⟩ (by simp)
+    subst hw
+    simp only [fold_cons]
+    rw [fold_plain_floor l _ (fun x hx => h x (by simp [hx])), step_plain_floor]
+
+/-- A reset its floor admits leaves the slot its floor alone decides. -/
+theorem step_reset_floor (s t : Slot V) (e : Eff V) (c : Content V) (hc : e.act = .reset c)
+    (hf : s.floor = t.floor) (hb : blocks s.floor e.who = false) : step s e = step t e := by
+  rcases e with ⟨w, a, src⟩
+  simp only at hc
+  subst hc
+  have hb' : blocks t.floor w = false := by rw [← hf]; exact hb
+  simp [step, hb, hb', hf]
+
+/-- **Reframed at the top.** A record that held no frame folded its ops plain at a name, above
+every other pending record (`below`). Framed now and still above them, its ops leave the name as
+they alone leave the slot it folded over, when the first is a reset the floor there admits:
+plain, they moved no floor, and the admitted reset overwrites what they left. So the record
+folds again alone over the view at its new rank. -/
+theorem reframe_top (s : Slot V) (below plain : List (Eff V)) (e : Eff V) (l : List (Eff V))
+    (c : Content V) (hp : ∀ x ∈ plain, x.who = .plain) (hc : e.act = .reset c)
+    (hb : blocks (fold below s).floor e.who = false) :
+    fold (e :: l) (fold (below ++ plain) s) = fold (below ++ e :: l) s := by
+  rw [fold_append, fold_append]
+  have hf := fold_plain_floor plain (fold below s) hp
+  simp only [fold_cons]
+  rw [step_reset_floor _ _ e c hc hf (by rw [hf]; exact hb)]
+
+/-- A reset the floor skips at its new rank leaves what it wrote plain, so the port folds every
+record again. -/
+example :
+    let s : Slot Nat := { floor := some (0, ⟨2, 0, 0⟩) }
+    let plain : Eff Nat := ⟨.plain, .reset (.val 1), 7⟩
+    let framed : Eff Nat := ⟨.framed 0 ⟨1, 0, 0⟩, .reset (.val 1), 7⟩
+    fold [framed] (fold [plain] s) ≠ fold [framed] s := by
+  decide
+
+
 end Embedded

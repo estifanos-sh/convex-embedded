@@ -8,21 +8,33 @@ use sequence::chunk::fold::Content;
 use sequence::chunk::keyed::{self, Slot};
 use sequence::chunk::op::Op;
 use sequence::chunk::rank::Rank as Framed;
+use std::ops::Bound;
 use std::sync::Arc;
 
-use super::{Containers, Draft, Layer, rejoin};
+use super::{Containers, Draft, Layer, Rank, rejoin};
 
 type Named = (usize, Arc<[u8]>);
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Ranked
-    pub(super) fn reranked(&mut self, moved: &[(Dot, Option<Framed>)]) -> Result<(), StorageError> {
+    pub(super) fn reranked(
+        &mut self,
+        moved: &[(Dot, Option<Framed>, Rank)],
+    ) -> Result<(), StorageError> {
         if moved.is_empty() {
             return Ok(());
         }
         self.unkeep();
         let mut rest = Vec::new();
-        for &(dot, was) in moved {
+        for &(dot, was, from) in moved {
+            if self.unpassed(dot, from) {
+                self.folds.unpassed += 1;
+                continue;
+            }
+            if was.is_none() && self.reframe(dot)? {
+                self.folds.reframed += 1;
+                continue;
+            }
             if !self.rerank(dot, was)? {
                 rest.push(dot);
             }
@@ -32,6 +44,108 @@ impl Containers {
         }
         self.folds.items.tighten.extend(rest);
         self.fresh()
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    fn unpassed(&self, dot: Dot, from: Rank) -> bool {
+        let Some(record) = self.pending(dot) else {
+            return false;
+        };
+        let to = record.rank();
+        if !self.quiet() {
+            return false;
+        }
+        let (low, high) = if from < to { (from, to) } else { (to, from) };
+        let passed = low != high
+            && self
+                .ranks
+                .range((Bound::Excluded(low), Bound::Excluded(high)))
+                .next()
+                .is_some();
+        !passed
+            && record
+                .edits
+                .iter()
+                .flat_map(|edited| &edited.ops)
+                .all(Op::unranked)
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    fn quiet(&self) -> bool {
+        self.landed.is_empty()
+            && self.replaced.is_empty()
+            && self.added.is_empty()
+            && self.retired.is_empty()
+            && self.reshaped.is_empty()
+            && self.was.is_empty()
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    fn reframe(&mut self, dot: Dot) -> Result<bool, StorageError> {
+        let Some(record) = self.pending(dot) else {
+            return Ok(false);
+        };
+        let to = record.rank();
+        if record.framing().is_none()
+            || !self.quiet()
+            || self.refold.stale()
+            || self
+                .ranks
+                .range((Bound::Excluded(to), Bound::Unbounded))
+                .next()
+                .is_some()
+        {
+            return Ok(false);
+        }
+        for edited in &record.edits {
+            let Some(at) = self.slot(&edited.address) else {
+                return Ok(false);
+            };
+            let held = self.at(at)?;
+            for op in &edited.ops {
+                let reset = match op {
+                    Op::Set { .. } => true,
+                    Op::Keyed {
+                        item: None,
+                        path,
+                        edit,
+                    } => {
+                        held.content == Content::Keyed
+                            && matches!(
+                                keyed::resets(&held.kind, path, edit)
+                                    .map_err(crate::fields::engine)?,
+                                Some((_, false))
+                            )
+                    }
+                    _ => false,
+                };
+                if !reset {
+                    return Ok(false);
+                }
+            }
+        }
+        self.unnote(dot);
+        let mut view = std::mem::take(&mut self.view);
+        let mut traced = self.traces.take().unwrap_or_default();
+        traced.empty();
+        let folded = match self.pending(dot) {
+            Some(record) => self.fold_into(
+                &Layer::new(),
+                &Layer::new(),
+                &mut view,
+                &[record],
+                &mut traced,
+            ),
+            None => Ok(None),
+        };
+        self.view = view;
+        self.refold.mark(folded.is_err() || traced.blocked > 0);
+        folded?;
+        self.folds.records += 1;
+        self.note(&traced);
+        let blocked = traced.blocked > 0;
+        self.recycle(traced);
+        Ok(!blocked)
     }
 
     /// docs/spec/fields/held.yaml, Reranked

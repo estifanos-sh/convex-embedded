@@ -556,6 +556,8 @@ pub struct Fold<'a> {
     met: usize,
     /// docs/spec/fields/conflicts.yaml, Framed
     rank: Option<Rank>,
+    /// docs/spec/fields/held.yaml, Reranked
+    blocked: usize,
     op: u32,
     docs: Touched,
     read: ChosenSet<Inc>,
@@ -611,6 +613,7 @@ impl<'a> Fold<'a> {
             kept: 0,
             met: 0,
             rank: None,
+            blocked: 0,
             op: 0,
             docs: Touched::default(),
             read: ChosenSet::default(),
@@ -722,6 +725,11 @@ impl<'a> Fold<'a> {
         self.named.dedup(from);
         self.marked = self.named.end();
         (self.trace.drain(), from..self.marked)
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    pub const fn take_blocked(&mut self) -> usize {
+        std::mem::replace(&mut self.blocked, 0)
     }
 
     pub fn take_names(&mut self) -> Names {

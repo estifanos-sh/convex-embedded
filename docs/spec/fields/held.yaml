@@ -133,9 +133,19 @@ Reranked:
     with every name a record touching one of them touches, and those records alone fold again over
     the view in rank order, the one reset at the top of a name deciding it. A record the fine index
     does not hold at a name folded nothing there, for the head's floor skipped it or a reset ranked
-    above it overwrote it. Where a record reaches a container that is not a keyed one, strips a
-    prefix, or ranks no higher than it did, nothing moves by name and the view folds every record
-    again.
+    above it overwrote it. A record whose new rank passes no pending record, every one below it at
+    its new rank exactly where below it at its old, and whose every op is one the fold reads no rank
+    for (a text's insert, delete or mark, a list's or a tree's put, drop or nest, a deferred delete)
+    folds where it folded and as it folded, so the view stands and nothing folds again, whatever
+    container it reaches: one range of the pending records' ranks, logarithmic in their number, as
+    a fresh write's record does once its room frame ranks it below the top it held unframed. A
+    record that held no frame, framed now below no pending record, whose every op is a reset (a
+    set on an item, or a put or take at a keyed name) folds again alone over the view at its new
+    rank: folded plain it moved no floor, so each reset the floor admits leaves its name as the
+    whole fold would, at the cost of its own ops; where the floor skips one, the view folds every
+    record again. Where a record that passed one reaches a container that is not a keyed one,
+    strips a prefix, or ranks no higher than it did, nothing moves by name and the view folds
+    every record again.
   from: [fields/log.Viewed, sync/peers.Ranked]
   lean:
     - Embedded.rerank_sums
@@ -144,6 +154,8 @@ Reranked:
     - Embedded.depart_names
     - Embedded.fold_stuck
     - Embedded.refold_names
+    - Embedded.rerank_unpassed
+    - Embedded.reframe_top
 
 Flushed:
   rule: >-

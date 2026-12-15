@@ -1,6 +1,7 @@
 //! `bench-store twin growth [kind] [axis]`: the growth sweep's device side, the quadratic gate
 //! (AGENTS.md, Principle 7), over the histories `packages/embedded/bench/oracle/growth.ts` builds,
-//! word for word, with the twin's `reopen` in each probe round. Each size axis grows from `s` to
+//! word for word, with the twin's `reopen` in each probe round and its room rank after each of the
+//! held device's writes, which the deployment's stand-in never gives. Each size axis grows from `s` to
 //! `10s` alone: the items of the field, the operations already applied (history), the records one
 //! push carries, the records a device holds unsent (pending), and the writers the field's
 //! dictionary names. Every probed operation's product work (the held field's write, mint, call,
@@ -363,8 +364,9 @@ impl Built {
     }
 }
 
-/// `growth.ts`, `Growth.history`: the same steps, with an idle turn of each device and a `reopen`
-/// of the held device ending each probe round.
+/// `growth.ts`, `Growth.history`: the same steps, with an idle turn of each device, a `reopen` of
+/// the held device ending each probe round, and the room rank `held_room_ranked` gives each of its
+/// writes (docs/spec/sync/peers.yaml, Ranked).
 fn history(
     kind: Kind,
     axis: Axis,
@@ -405,6 +407,7 @@ fn history(
     }
     for _ in 0..pending {
         built.write(1, None);
+        built.take(Step::Ranked { d: 1 }, None);
     }
     for _ in 0..rounds {
         for _ in 1..records {
@@ -422,6 +425,7 @@ fn history(
         built.take(Step::Refuse { d: 0, pick, at }, Some("refuse"));
         built.take(Step::Idle { d: 0 }, None);
         built.write(1, Some("write:held"));
+        built.take(Step::Ranked { d: 1 }, Some("rank:held"));
         built.take(Step::Idle { d: 1 }, None);
         built.take(Step::Sync { d: 1 }, Some("sync:held"));
         built.take(Step::Reopen { d: 1 }, Some("reopen:held"));

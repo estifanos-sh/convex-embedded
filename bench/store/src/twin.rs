@@ -1403,7 +1403,42 @@ impl<'a> System<'a> {
             Step::Restore { d } => self.restore(d),
             Step::Idle { d } => self.guard(self.devices.get(d).map_or(Ok(()), Device::idle)),
             Step::Fly { d } => self.launch(d),
+            Step::Ranked { d } => self.ranked(d),
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the device's newest record ranked by its room frame,
+    /// one turn and one depth past its last, as `held_room_ranked` ranks a burst's records.
+    fn ranked(&mut self, d: usize) -> Result<(), Failure> {
+        let step = self.step;
+        let device = self.device(d)?;
+        let Some(counter) = device.records.last().map(|kept| kept.counter) else {
+            return Ok(());
+        };
+        let probe = growth::Probe::now(device.store.as_ref());
+        let account = device.index;
+        let ranked: Out<()> = (|| {
+            let turn = u32::try_from(counter).map_err(|_| "a counter past a turn".to_owned())?;
+            let rank = sequence::room::Rank {
+                era: sequence::room::Era {
+                    successions: 0,
+                    removals: 0,
+                },
+                depth: u64::from(turn),
+                author: sequence::room::Author { account, device: 1 },
+                turn,
+                op: 0,
+            };
+            let principal = sequence::chunk::rank::Rank::roomed(NAME);
+            device
+                .field()?
+                .room_ranked(&[counter], (principal, rank))
+                .map_err(held)?;
+            device.persist()
+        })();
+        probe.add(device.store.as_ref());
+        ranked.map_err(|error| Failure::of(step, format!("d{account}'s rank: {error}")))?;
+        self.hold(d, "own view after its rank")
     }
 
     fn device(&mut self, d: usize) -> Result<&mut Device, Failure> {
