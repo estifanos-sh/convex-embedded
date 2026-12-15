@@ -314,6 +314,7 @@ dependencies = [
 name = "bench-peer"
 version = "0.0.0"
 dependencies = [
+ "bench-driver",
  "bench-trace",
  "binding",
  "bytes",

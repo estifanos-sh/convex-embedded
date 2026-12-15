@@ -278,6 +278,9 @@ impl Txn<'_> {
         } else {
             self.origin_standing_write((table, id), projection, standing)?;
         }
+        if before.rowed.is_some() != standing.rowed.is_some() {
+            self.id_unpaired(table, id, standing.rowed.is_some())?;
+        }
         if !layered && !self.row_has_pending_edit(table, id)? {
             self.origin_base_forget(table, id)?;
         }

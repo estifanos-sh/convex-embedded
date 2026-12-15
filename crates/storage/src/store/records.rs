@@ -1032,6 +1032,16 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
             .text(),
         )?,
+        Table::Unpaired => keys.unpaired_write(
+            IDENTITY,
+            TABLE,
+            &value::Minted {
+                table: TABLE,
+                bits: [0; 16],
+            }
+            .text(),
+            true,
+        )?,
         Table::Uploads => {
             for upload in uploads() {
                 keys.upload_write(IDENTITY, &upload)?;

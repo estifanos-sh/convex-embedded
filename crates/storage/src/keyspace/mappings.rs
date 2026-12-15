@@ -605,4 +605,47 @@ impl Keys<'_> {
             (None, indexed) => indexed,
         })
     }
+
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
+    fn unpaired_key(&self, identity: &str, table: &str, id: &str) -> Result<Key, StorageError> {
+        Ok(self.tabled(Table::Unpaired, identity, table)?.packed(id))
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
+    pub(crate) fn unpaired_write(
+        &mut self,
+        identity: &str,
+        table: &str,
+        id: &str,
+        placed: bool,
+    ) -> Result<(), StorageError> {
+        let key = self.unpaired_key(identity, table, id)?;
+        if placed {
+            self.write(key, Vec::new());
+        } else {
+            self.delete(key);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
+    pub(crate) fn unpaired(
+        &mut self,
+        identity: &str,
+        table: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self.tabled(Table::Unpaired, identity, table)?;
+        let mut ids = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                ids.push(fields.packed()?);
+                Ok(true)
+            },
+        )?;
+        Ok(ids)
+    }
 }

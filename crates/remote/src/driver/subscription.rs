@@ -173,23 +173,19 @@ impl WriteQueue {
 /// docs/spec/sync/pages.yaml, Echo
 #[derive(Default)]
 struct Resolve {
-    asked: Option<(u64, Vec<(String, String)>)>,
+    asked: Option<(u64, Minted)>,
     answered: Option<(u64, BTreeMap<String, String>)>,
     refused: Option<u64>,
     queued: Option<BTreeSet<(String, String)>>,
     /// docs/spec/sync/peers.yaml, Placed
-    placed: BTreeMap<(String, String), Filed>,
+    fresh: BTreeSet<(String, String)>,
     /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     sent: (u64, u64),
 }
 
-/// docs/spec/sync/pages.yaml, Echo
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Filed {
-    Fresh,
-    Beside,
-}
+/// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
+type Minted = BTreeMap<(String, String), bool>;
 
 #[derive(Default)]
 pub(crate) struct PullLane {
@@ -212,7 +208,7 @@ impl PullLane {
     pub(crate) fn place(&mut self, rows: Vec<(String, String)>) -> bool {
         let mut armed = false;
         for row in rows {
-            armed |= self.resolve.placed.insert(row, Filed::Fresh) != Some(Filed::Fresh);
+            armed |= self.resolve.fresh.insert(row);
         }
         armed
     }
@@ -340,7 +336,7 @@ impl PullLane {
         session: &Session,
         write: &RemoteWrite,
         echo: Echo<'_>,
-    ) -> RemoteResult<Vec<(String, String)>> {
+    ) -> RemoteResult<Minted> {
         if !echo.fenced() {
             resolve.queued = None;
         } else if resolve.queued.is_none() {
@@ -377,16 +373,23 @@ impl PullLane {
             Ok(unmapped)
         })?;
         if !unmapped {
-            return Ok(Vec::new());
+            return Ok(Minted::new());
         }
-        let minted: BTreeSet<(String, String)> = echo
+        let mut minted: Minted = echo
             .minted()
             .chain(resolve.queued.iter().flatten())
-            .chain(resolve.placed.keys())
             .filter(|(table, _)| tables.contains(table.as_str()))
-            .cloned()
+            .map(|row| (row.clone(), false))
             .collect();
-        Ok(minted.into_iter().collect())
+        session.store.step(Partition, |store| {
+            for table in &tables {
+                for id in store.id().unpaired(table)? {
+                    minted.insert(((*table).to_owned(), id), true);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(minted)
     }
 
     /// docs/spec/sync/pages.yaml, Echo
@@ -394,7 +397,7 @@ impl PullLane {
         &mut self,
         session: &mut Session,
         generation: u64,
-        minted: Vec<(String, String)>,
+        minted: Minted,
     ) -> RemoteResult<bool> {
         if self
             .resolve
@@ -416,12 +419,12 @@ impl PullLane {
     }
 
     /// docs/spec/sync/pages.yaml, Echo
-    fn ask(&mut self, session: &mut Session, minted: Vec<(String, String)>) -> RemoteResult<()> {
+    fn ask(&mut self, session: &mut Session, minted: Minted) -> RemoteResult<()> {
         if minted.is_empty() {
             return Ok(());
         }
         let rows = minted
-            .iter()
+            .keys()
             .map(|(table, lineage)| {
                 Object::default()
                     .text("table", table)
@@ -439,6 +442,9 @@ impl PullLane {
         {
             self.resolve.sent.0 += 1;
             self.resolve.sent.1 += u64::try_from(minted.len()).unwrap_or(u64::MAX);
+        }
+        for row in minted.keys() {
+            self.resolve.fresh.remove(row);
         }
         self.resolve.asked = Some((self.writes.generation, minted));
         Ok(())
@@ -460,9 +466,6 @@ impl PullLane {
             }
             tick.diagnostic(function_result_error(storage::WIRE_ENDPOINT_PULL, &result).cause());
             self.resolve.refused = Some(through);
-            for placing in self.resolve.placed.values_mut() {
-                *placing = Filed::Beside;
-            }
             return Ok(());
         };
         let hosted = Spans::exact(value.bytes(), "resolve answer", &["named"])?.array("named")?;
@@ -473,11 +476,11 @@ impl PullLane {
         }
         let mut named = BTreeMap::new();
         let mut paired = Vec::new();
-        for (row, hosted) in asked.into_iter().zip(hosted) {
+        for ((row, placed), hosted) in asked.into_iter().zip(hosted) {
             let decoded = Value::decode(hosted);
             match decoded {
                 Ok(Value::String(hosted)) => {
-                    if self.resolve.placed.remove(&row).is_some() {
+                    if placed {
                         paired.push(storage::RemoteIdMap {
                             table: row.0,
                             server_document_id: hosted.clone(),
@@ -486,11 +489,7 @@ impl PullLane {
                     }
                     named.insert(hosted, row.1);
                 }
-                Ok(Value::Null) => {
-                    if let Some(placing) = self.resolve.placed.get_mut(&row) {
-                        *placing = Filed::Beside;
-                    }
-                }
+                Ok(Value::Null) => {}
                 _ => return Err(RemoteError::protocol("a resolve answer names a non-id")),
             }
         }
@@ -528,12 +527,11 @@ impl PullLane {
             return Ok(None);
         }
         let Some((generation, front)) = self.writes.front() else {
-            let alone: Vec<(String, String)> = self
+            let alone: Minted = self
                 .resolve
-                .placed
+                .fresh
                 .iter()
-                .filter(|(_, placing)| **placing == Filed::Fresh)
-                .map(|(row, _)| row.clone())
+                .map(|row| (row.clone(), true))
                 .collect();
             self.ask(session, alone)?;
             return Ok(None);
@@ -591,7 +589,7 @@ impl PullLane {
     ) -> RemoteResult<Option<Written>> {
         let mut keys = Vec::new();
         let mut through = generation;
-        let mut all = BTreeSet::new();
+        let mut all = Minted::new();
         for (key, staged) in &self.writes.order {
             let Some((_, pending)) = self
                 .writes
@@ -613,9 +611,8 @@ impl PullLane {
             )?);
             keys.push(key.clone());
         }
-        let minted: Vec<(String, String)> = all.into_iter().collect();
-        if !minted.is_empty() {
-            if !self.resolved(session, through, minted)? {
+        if !all.is_empty() {
+            if !self.resolved(session, through, all)? {
                 return Ok(None);
             }
             if let Some((_, named)) = &self.resolve.answered {

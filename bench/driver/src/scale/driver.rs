@@ -1673,6 +1673,12 @@ impl Deployment {
         ))
     }
 
+    /// The rows a room placed that no pair names, handed to the driver as the core hands it a
+    /// render's (docs/spec/sync/peers.yaml, Placed).
+    pub fn unpaired(&mut self, rows: Vec<(String, String)>) {
+        self.driver.unpaired(value::Time::ZERO, rows);
+    }
+
     /// The keyring reads `reads` handed to the driver as the core's keys want them, `reloaded`
     /// when those keys were loaded afresh since they last asked.
     pub fn keyrings(&mut self, reads: BTreeMap<String, remote::KeyringRead>, reloaded: bool) {

@@ -32,6 +32,11 @@ impl Id<'_> {
         self.store.snapshot(|txn| txn.id_mapping(table, id))
     }
 
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
+    pub fn unpaired(&self, table: &str) -> Result<Vec<String>, StorageError> {
+        self.store.snapshot(|txn| txn.id_unpaired_read(table))
+    }
+
     pub fn owner(&self, id: value::RowId<'_>) -> Result<Option<String>, StorageError> {
         match id {
             value::RowId::Minted { table, .. } => Ok(Some(table.to_owned())),

@@ -193,7 +193,10 @@
 //!   (docs/spec/storage/ids.md, First, Reached; docs/spec/sync/pages.yaml, Echo). `paired_first`
 //!   beside it: the frame places `m` and a resolve's answer files the pair before any page, so
 //!   the page lands onto the placed row and the hosted id reaches `m` (docs/spec/sync/peers.yaml,
-//!   Placed).
+//!   Placed). `paired_restarted`: the frame places `m`, the replication driver is told it and its
+//!   resolve answered `null`, then a page lands `h` with no unit naming the frame: with the driver
+//!   kept, and replaced on the same store as a replication client's restart replaces it, the page's
+//!   resolve names `m` and `h` lands onto it, one row (docs/spec/sync/pages.yaml, Echo).
 //! - `released`: a page lands row `x` with a unit landing, then a page that no longer lists it
 //!   lets `x` leave the device: no projection record and no count of rows a render stands on stay
 //!   (docs/spec/sync/peers.yaml, Released). `vacated` beside it: the room meets `x` through
@@ -4960,6 +4963,70 @@ fn paired_first(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md,
+/// First: account 2's frame places `m` before any page and the replication driver is told it, as
+/// the core tells it a placed row no pair names; the deployment answers its resolve `null`, the
+/// author's record not yet committed. Once it commits, a page lands `h`, the deployment's copy of
+/// `m`, its unit naming no frame: with the driver kept, and with it replaced by a fresh one on the
+/// same store as a replication client's restart replaces it, the page's resolve names `m`, `h`
+/// lands onto it and the device holds one row, never `m` beside `h`.
+fn paired_restarted(dir: &Path) -> Result<String, String> {
+    let fault = |error: StorageError| error.to_string();
+    let mut said = Vec::new();
+    let mut held = true;
+    for (restarted, label) in [(false, "kept"), (true, "restarted")] {
+        let home = dir.join(format!("rooms-paired-restarted-{label}"));
+        std::fs::remove_dir_all(&home).ok();
+        let store = tabled(&home)?;
+        store
+            .deployment()
+            .epoch_write(&storage::Epoch::Before)
+            .map_err(fault)?;
+        let m = bench_trace::fixture::minted("notes", 0);
+        let other = bench_trace::fixture::minted("notes", 1);
+        let h = bench_trace::fixture::convex_id(0);
+        let mut pairing = Pair::open(&store)?;
+        pairing.placing(&store, (&m, &other), 1)?;
+        pairing.show(&store, true)?;
+        let mut deployment = bench_driver::scale::driver::entered(
+            Arc::clone(&store),
+            value::Entropy::new([7; 32]),
+            1,
+        )?;
+        deployment.drain()?;
+        deployment.moved()?;
+        deployment.unpaired(vec![("notes".to_owned(), m.clone())]);
+        deployment.drain()?;
+        if restarted {
+            let (reopened, pages) = deployment.close();
+            deployment =
+                bench_driver::scale::driver::entered(reopened, value::Entropy::new([8; 32]), 1)?
+                    .holding(pages);
+            deployment.drain()?;
+            deployment.moved()?;
+        }
+        deployment.mints.insert(m.clone(), h.clone());
+        let query = deployment.watch("pg0").ok_or("no watch of the page")?;
+        let page = format!(
+            r#"{{"pageId":"pg0","removed":[],"changes":[[{{"table":"notes","rowId":"{h}","fields":{{"_creationTime":1,"team":"{NAME}","title":"orig"}}}}]],"files":[]}}"#
+        );
+        deployment.transition(deployment.version.0, &[(query, page)]);
+        deployment.drain()?;
+        let one = field(&store, &h, "title") == "no row"
+            && field(&store, &m, "title") != "no row"
+            && resolved(&store, &h) == format!("minted {m}");
+        held &= one;
+        said.push(format!(
+            "{label}: m {}; h {}; h resolves {}",
+            field(&store, &m, "title"),
+            field(&store, &h, "title"),
+            resolved(&store, &h),
+        ));
+    }
+    let said = said.join("; ");
+    if held { Ok(said) } else { Err(said) }
+}
+
 /// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed: the landed row `h` of
 /// `paired`, its placed copy `m` folded into it, is landed again by later pages, as a device
 /// whose transitions each return the row sees: every landing lands onto `h`, `m` never gets a
@@ -6113,6 +6180,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "paired" => vec![
             ("paired", paired(dir)),
             ("paired_first", paired_first(dir)),
+            ("paired_restarted", paired_restarted(dir)),
             ("paired_again", paired_again(dir)),
             ("paired_carried", paired_carried(dir)),
         ],
