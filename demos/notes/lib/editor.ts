@@ -157,7 +157,6 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
   #anchor: BlockId | undefined;
   /** Every write and intent still to settle. */
   readonly #intents = new Set<Promise<unknown>>();
-  #running = 0;
   /** The failure shown: a block's, until that block writes again, or an intent's, until the next intent. */
   #failure: { failure: Failure; block: string | undefined } | undefined;
   readonly #outlineWatch: {
@@ -521,9 +520,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
   }
 
   #track<T>(write: Promise<T>, block?: string): Promise<T | undefined> {
-    this.#running++;
     if (this.#failure !== undefined && this.#failure.block === block) this.#failure = undefined;
-    this.#status();
     const run = write.then(
       (value) => {
         if (block !== undefined && this.#failure?.block === block) this.#failure = undefined;
@@ -535,11 +532,11 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
       },
     );
     const settled = run.finally(() => {
-      this.#running--;
       this.#intents.delete(settled);
       this.#status();
     });
     this.#intents.add(settled);
+    this.#status();
     return settled;
   }
 
@@ -563,7 +560,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
 
   #status(): void {
     const failed = this.#failure;
-    const running = this.#running;
+    const running = this.#intents.size;
     const next: Save =
       failed !== undefined
         ? { kind: "failed", failure: failed.failure, running }
