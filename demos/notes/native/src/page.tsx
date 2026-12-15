@@ -209,7 +209,7 @@ export function PageScreen({
   const insets = useSafeAreaInsets();
   const record = useMutation(visit);
   useEffect(() => {
-    void record({ page, at: Date.now() }).catch(() => undefined);
+    record({ page, at: Date.now() }).catch(fail);
   }, [page, record]);
   const actions = (
     <>
@@ -301,6 +301,11 @@ function CrumbName({ space }: { space: Parameters<typeof spaceTitle>[0] }) {
   );
 }
 
+/** A write the screen asked for was refused: says why. */
+function fail(error: unknown): void {
+  menus.confirm("That didn’t work", detail(failures.decode(error)), "OK", () => undefined);
+}
+
 /**
  * The page's more menu, actions on this page alone: favorite, comments, icon, tags, the lock, then
  * Trash. It reads the page and the favorites itself, so a title keystroke, which answers both
@@ -314,14 +319,12 @@ function More({ page: id, space: home }: { page: Id<"pages">; space: Id<"spaces"
   const { read, space } = held;
   const { page, meta } = read;
   const editor = space.member.role !== "viewer";
-  const fail = (error: unknown) =>
-    menus.confirm("That didn’t work", detail(failures.decode(error)), "OK", () => undefined);
   const open = () =>
     menus.show(named(page), [
       {
         label: favorite ? "Remove from favorites" : "Add to favorites",
         glyph: favorite ? "favorited" : "favorite",
-        run: () => void client.mutation(toggle, { page: page._id }),
+        run: () => void client.mutation(toggle, { page: page._id }).catch(fail),
       },
       {
         label: "Comments",

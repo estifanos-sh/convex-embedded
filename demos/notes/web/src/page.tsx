@@ -294,8 +294,8 @@ const Opened = memo(function Opened(props: {
   const editor = useRef<EditorPaneHandle | null>(null);
   const record = useMutation(visit);
   useEffect(() => {
-    record({ page: id, at: Date.now() }).catch(() => undefined);
-  }, [id, record]);
+    record({ page: id, at: Date.now() }).catch(shell.report);
+  }, [id, record, shell]);
   const now = useSignal(clock.now);
   const crumbs = useCrumbs(id, space);
   const home = space.space._id;
