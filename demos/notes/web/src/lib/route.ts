@@ -1,9 +1,10 @@
 import type { Id, TableNames } from "~convex/_generated/dataModel";
 
+import { decodeInvite, type Invite } from "../../../lib/invite";
+
 /**
  * What the canvas shows: nothing chosen, a space's pages, a page, the trash, settings, or an
- * invite link opened, its `text` the fragment no server receives
- * (docs/spec/sync/keys.yaml, Invited).
+ * invite link opened.
  */
 export type Route =
   | { readonly kind: "home" }
@@ -11,7 +12,7 @@ export type Route =
   | { readonly kind: "page"; readonly id: Id<"pages"> }
   | { readonly kind: "trash" }
   | { readonly kind: "settings" }
-  | { readonly kind: "join"; readonly text: string };
+  | { readonly kind: "join"; readonly invite: Invite };
 
 const HOME: Route = { kind: "home" };
 
@@ -27,9 +28,10 @@ function named<T extends TableNames>(text: string): text is Id<T> {
  * The route an address names: an invite link's `/join#<text>`, else its hash's `#/space/<id>`,
  * `#/page/<id>`, `#/trash` or `#/settings`.
  */
-export function decodeRoute(path: string, hash: string): Route {
-  if (/^\/join\/?$/.test(path)) return { kind: "join", text: hash.slice(1) };
-  const [kind, id] = hash.replace(/^#\/?/, "").split("/");
+export function decodeRoute(address: { readonly href: string; readonly hash: string }): Route {
+  const invite = decodeInvite(address.href);
+  if (invite !== undefined) return { kind: "join", invite };
+  const [kind, id] = address.hash.replace(/^#\/?/, "").split("/");
   if (kind === "trash") return { kind: "trash" };
   if (kind === "settings") return { kind: "settings" };
   const decoded = decodeURIComponent(id ?? "");
@@ -48,7 +50,7 @@ function encodeRoute(route: Exclude<Route, { kind: "join" }>): string {
 
 /** Where the app is, kept in the address so back and forward move through it. */
 export class Router {
-  #route: Route = decodeRoute(location.pathname, location.hash);
+  #route: Route = decodeRoute(location);
   readonly #listeners = new Set<() => void>();
 
   get route(): Route {
@@ -75,7 +77,7 @@ export class Router {
     };
   };
 
-  readonly #changed = (): void => this.#write(decodeRoute(location.pathname, location.hash));
+  readonly #changed = (): void => this.#write(decodeRoute(location));
 
   #write(route: Route): void {
     const now = this.#route;
@@ -83,10 +85,16 @@ export class Router {
       now.kind === route.kind &&
       (now.kind !== "page" || route.kind !== "page" || now.id === route.id) &&
       (now.kind !== "space" || route.kind !== "space" || now.id === route.id) &&
-      (now.kind !== "join" || route.kind !== "join" || now.text === route.text)
+      (now.kind !== "join" || route.kind !== "join" || sameInvite(now.invite, route.invite))
     )
       return;
     this.#route = route;
     for (const listener of this.#listeners) listener();
   }
+}
+
+function sameInvite(one: Invite, other: Invite): boolean {
+  return one.kind === "whole"
+    ? other.kind === "whole" && one.text === other.text
+    : other.kind === "cut";
 }

@@ -27,7 +27,7 @@ import { Spinner } from "@/components/ui/spinner";
 
 import { Viewfinder } from "./keys";
 import { router, failures } from "./lib/client";
-import { decodeRoute } from "./lib/route";
+import { decodeInvite, type Invite } from "../../lib/invite";
 import { Person } from "./mark";
 import { type Failure } from "../../lib/failure";
 import { Banner, Empty, Loading } from "./ui";
@@ -52,17 +52,18 @@ const NOT_AN_INVITE: Failure = {
  * read by that token: who invited, who is in the space, and one button, which runs the
  * application's own join (`spaces.join`), whose membership row admits it.
  */
-export function Join(props: { text: string }): ReactElement {
+export function Join(props: { invite: Invite }): ReactElement {
   const file = useMutation(unlock);
   const [opening, setOpening] = useState<OpenState>({ kind: "idle" });
-  if (props.text === "")
+  const invite = props.invite;
+  if (invite.kind === "cut")
     return (
       <Empty title="This link is missing its last part" body="Open the whole link you were sent." />
     );
   if (opening.kind === "opened") return <Invited token={opening.token} />;
   const open = (): void => {
     setOpening({ kind: "asked" });
-    file({ value: props.text }).then(
+    file({ value: invite.text }).then(
       (answer) =>
         setOpening(
           answer === null
@@ -226,14 +227,6 @@ function among(names: readonly string[], whole: boolean): string {
   return ` ${said} ${listed.length === 1 && whole ? "is" : "are"} in it.`;
 }
 
-/** The text of an invite link `<site>/join#<text>`, from whichever site minted it. */
-function decodeInvite(link: string): string | undefined {
-  const url = URL.parse(link.trim());
-  if (url === null) return undefined;
-  const route = decodeRoute(url.pathname, url.hash);
-  return route.kind === "join" && route.text !== "" ? route.text : undefined;
-}
-
 /**
  * Scan to join: the camera reads an invite link's code, or the link is pasted, and this browser
  * opens it as it opens the link itself (docs/spec/sync/keys.yaml, Invited).
@@ -262,13 +255,13 @@ function ScanEntry(props: { onClose: () => void }): ReactElement {
   const [scan, setScan] = useState<Scan>({ kind: "scan" });
   const mode = scan.kind === "wrong" ? scan.mode : scan;
   const read = (link: string): void => {
-    const text = decodeInvite(link);
-    if (text === undefined) {
+    const invite = decodeInvite(link);
+    if (invite?.kind !== "whole") {
       setScan({ kind: "wrong", mode });
       return;
     }
     props.onClose();
-    location.assign(`${location.origin}/join#${text}`);
+    location.assign(`${location.origin}/join#${invite.text}`);
   };
   return (
     <>

@@ -21,6 +21,7 @@ import type { Peers } from "../../lib/peers";
 import type { Navigator } from "./navigator";
 import { wideWidth } from "./theme";
 
+import { decodeInvite } from "../../lib/invite";
 import { solid } from "../../lib/kinds";
 import { Signal } from "../../lib/signal";
 import { body, readable, spaceName, title, type Space } from "../../lib/workspace";
@@ -116,8 +117,10 @@ export class Drill {
       return;
     }
     if (verb === "join") {
-      if (id !== "") this.joins.open(id);
-      this.navigator.reset([{ kind: "join", text: id }]);
+      const invite = decodeInvite(`convex-embedded-demo://join#${id}`);
+      if (invite === undefined) return;
+      if (invite.kind === "whole") this.joins.open(invite.text);
+      this.navigator.reset([{ kind: "join", invite }]);
       return;
     }
     if (verb === "invite") {

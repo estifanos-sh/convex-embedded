@@ -8,7 +8,7 @@ import { ScreenStackItem } from "react-native-screens";
 
 import { joins, navigator, failures } from "./client";
 import { said, type Failure } from "../../lib/failure";
-import { decodeInvite } from "./links";
+import { decodeInvite, type Invite } from "../../lib/invite";
 import { Scanner } from "./scanner";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, ios, type Palette } from "./theme";
@@ -25,13 +25,13 @@ type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failur
  * is in the space, and Join, which runs the application's own `spaces.join`. An app link lands
  * here directly, with no browser page in between.
  */
-export function JoinScreen({ screen, text: invite }: { screen: string; text: string }) {
+export function JoinScreen({ screen, invite }: { screen: string; invite: Invite }) {
   const joining = useSyncExternalStore(joins.state.subscribe, joins.state.get);
   const close = () => navigator.dismissed(screen);
-  const mine = joining.kind !== "idle" && joining.text === invite;
+  const mine = invite.kind === "whole" && joining.kind !== "idle" && joining.text === invite.text;
   return (
     <Frame screen={screen}>
-      {invite === "" ? (
+      {invite.kind === "cut" ? (
         <Empty body="Open the whole link you were sent." title="This link is missing its last part">
           <Button label="Go to Home" onPress={close} />
         </Empty>
@@ -43,7 +43,7 @@ export function JoinScreen({ screen, text: invite }: { screen: string; text: str
           failure={joining.failure}
           title="This invite didn’t open"
         >
-          <Button label="Try again" onPress={() => joins.open(invite)} />
+          <Button label="Try again" onPress={() => joins.open(invite.text)} />
           <Button kind="plain" label="Not now" onPress={close} />
         </Empty>
       ) : (
@@ -215,13 +215,13 @@ export function ScanJoinScreen({ screen }: { screen: string }) {
       }
       onClose={() => navigator.dismissed(screen)}
       onScanned={(read) => {
-        const text = decodeInvite(read.trim());
-        if (text === undefined || text === "") {
+        const invite = decodeInvite(read);
+        if (invite?.kind !== "whole") {
           setWrong(true);
           return;
         }
-        joins.open(text);
-        navigator.reset([{ kind: "join", text }]);
+        joins.open(invite.text);
+        navigator.reset([{ kind: "join", invite }]);
       }}
       title="Scan to join"
     />

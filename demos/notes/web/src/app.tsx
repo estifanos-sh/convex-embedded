@@ -172,7 +172,7 @@ function Frame(props: { me: Doc<"people"> }): ReactElement {
             <div className="min-h-0 flex-1 overflow-auto">
               {route.kind === "join" ? (
                 <Region>
-                  <Join text={route.text} />
+                  <Join invite={route.invite} />
                 </Region>
               ) : route.kind === "trash" ? (
                 <Trash />

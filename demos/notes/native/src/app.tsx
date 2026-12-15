@@ -251,7 +251,7 @@ function Routed({ screen }: { screen: Screen }) {
     case "share":
       return <ShareSheet screen={key} space={route.space} />;
     case "join":
-      return <JoinScreen screen={key} text={route.text} />;
+      return <JoinScreen invite={route.invite} screen={key} />;
     case "scan":
       return <ScanJoinScreen screen={key} />;
     case "history":

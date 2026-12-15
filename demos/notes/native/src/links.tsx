@@ -8,6 +8,7 @@ import { drill, joins, navigator } from "./client";
 import type { Route } from "./navigator";
 import { useWide } from "./theme";
 
+import { decodeInvite } from "../../lib/invite";
 import type { Space } from "../../lib/workspace";
 
 /** The space and page a link names, found among the spaces this device holds. */
@@ -20,14 +21,6 @@ function decodePage(spaces: readonly Space[], text: string | undefined) {
 
 function decodeSpace(spaces: readonly Space[], text: string | undefined) {
   return spaces.find((space) => space.space._id === text)?.space._id;
-}
-
-/**
- * An invite link's text, from `<origin>/join#<text>` or `convex-embedded-demo://join#<text>`: what
- * `keys.invite` handed the share, the text in the fragment no server receives.
- */
-export function decodeInvite(url: string): string | undefined {
-  return /^[a-z-]+:\/\/(?:[^/?#]+\/)?join\/?#(.*)$/.exec(url)?.[1];
 }
 
 /**
@@ -88,8 +81,8 @@ export function Links() {
       if (url == null) return;
       const invite = decodeInvite(url);
       if (invite === undefined) return;
-      if (invite !== "") joins.open(invite);
-      navigator.reset([{ kind: "join", text: invite }]);
+      if (invite.kind === "whole") joins.open(invite.text);
+      navigator.reset([{ kind: "join", invite }]);
     };
     if (!launched.current) {
       launched.current = true;

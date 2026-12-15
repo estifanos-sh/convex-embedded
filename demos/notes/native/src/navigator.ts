@@ -1,5 +1,6 @@
 import type { Id } from "$convex/_generated/dataModel";
 
+import type { Invite } from "../../lib/invite";
 import { Signal } from "../../lib/signal";
 
 /** Where a screen of the app stands. */
@@ -15,7 +16,7 @@ export type Route =
   | { readonly kind: "recovery" }
   | { readonly kind: "unlock" }
   | { readonly kind: "share"; readonly space: Id<"spaces"> }
-  | { readonly kind: "join"; readonly text: string }
+  | { readonly kind: "join"; readonly invite: Invite }
   | { readonly kind: "scan" }
   | { readonly kind: "history"; readonly space: Id<"spaces">; readonly page: Id<"pages"> }
   | { readonly kind: "comments"; readonly space: Id<"spaces">; readonly page: Id<"pages"> }
