@@ -2557,6 +2557,7 @@ pub(super) fn run() -> bool {
         failed.extend(grown(&dir)?);
         failed.extend(firstclaim()?);
         failed.extend(reranked()?);
+        failed.extend(rerank_growth()?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));
@@ -3744,6 +3745,118 @@ fn reranked() -> Ran<Vec<String>> {
         &format!("read {ranked_both:?}, then {read:?} reopened; want {both:?} both times"),
     );
     Ok(failed)
+}
+
+/// `rerank growth`: the quadratic gate (AGENTS.md, Principle 7) over a held device's own writes
+/// each room-ranked as a send burst ranks them, a co-member's frame over the same names placed
+/// between each write and its rank, and every other rank naming two counters: the counted
+/// allocations a step (write, place, rank) at 20 and 200 records pending, red where a count, a
+/// map or a rich text's marks grows more than twofold (docs/spec/fields/held.yaml, Reranked;
+/// docs/spec/sync/peers.yaml, Ranked, Placed).
+fn rerank_growth() -> Ran<Vec<String>> {
+    let mut failed = Vec::new();
+    for name in ["tally", "props", "body"] {
+        let [small, big] = [20, 200].map(|pending| reranked_steps(name, pending));
+        let (small, big) = (
+            small.map_err(|error| format!("{name}: {error}"))?,
+            big.map_err(|error| format!("{name}: {error}"))?,
+        );
+        #[expect(clippy::cast_precision_loss, reason = "allocations, far below 2^52")]
+        let growth = big as f64 / small.max(1) as f64;
+        expect_true(
+            &mut failed,
+            &format!("rerank growth {name}"),
+            growth <= 2.0,
+            &format!("{small} -> {big} allocations a step at 20 -> 200 pending ({growth:.2}x)"),
+        );
+    }
+    Ok(failed)
+}
+
+/// [`rerank_growth`]'s allocations a step over its last ten steps, `pending` steps in all.
+fn reranked_steps(name: &'static str, pending: u32) -> Ran<u64> {
+    const MEASURED: u32 = 10;
+    let principal = sequence::chunk::rank::Rank::roomed(NAME);
+    let value = |by: i64, at: u32| -> Value {
+        let at = i64::from(at);
+        match name {
+            "tally" => Value::Null,
+            "props" => Value::Object(Object::from([(
+                format!("k{}", at % 4),
+                Value::Int64(by * 1000 + at),
+            )])),
+            _ => {
+                let mut mark = Object::with_capacity(4);
+                mark.insert("from", Value::Float64(0.0));
+                mark.insert("key", Value::String("b".to_owned()));
+                mark.insert("to", Value::Float64(5.0));
+                mark.insert(
+                    "value",
+                    Value::Float64(f64::from(i32::try_from(by * 1000 + at).unwrap_or(i32::MAX))),
+                );
+                Value::Object(Object::from([
+                    ("marks".to_owned(), Value::Array(vec![Value::Object(mark)])),
+                    ("text".to_owned(), Value::String("hello".to_owned())),
+                ]))
+            }
+        }
+    };
+    let seed = if name == "body" {
+        rich("hello")
+    } else {
+        held_empty(name)
+    };
+    let mut reading = Authored::seeded(name, 0, &seed)?;
+    let mut other = Authored::seeded(name, 2, &seed)?;
+    let mut held = None;
+    let mut spent = 0;
+    for at in 0..pending {
+        let next = |field: &mut Authored, by: i64| -> Ran<Value> {
+            if name != "tally" {
+                return Ok(value(by, at));
+            }
+            Ok(Value::Float64(
+                tallied(Some(&field.read()?)).unwrap_or(0.0) + 1.0,
+            ))
+        };
+        let theirs = next(&mut other, 2)?;
+        let (theirs, rows) = other.write(&theirs)?;
+        let mine = next(&mut reading, 1)?;
+        let began = bench_trace::HEAP.thread();
+        let (mine, _) = reading.write(&mine)?;
+        reading
+            .field
+            .place_room(
+                other.writer,
+                theirs,
+                (principal, ranked(2, 1, u64::from(2 * at + 1), at)),
+                (&rows, None),
+            )
+            .map_err(held_error)?;
+        let counters: Vec<i64> = held.take().into_iter().chain([mine]).collect();
+        if at % 2 == 0 {
+            held = counters.last().copied();
+        } else {
+            reading
+                .field
+                .room_ranked(
+                    &counters,
+                    (principal, ranked(1, 1, u64::from(2 * at + 2), at)),
+                )
+                .map_err(held_error)?;
+        }
+        if at >= pending - MEASURED {
+            spent += bench_trace::HEAP
+                .thread()
+                .blocks
+                .saturating_sub(began.blocks);
+        }
+    }
+    Ok(spent / u64::from(MEASURED))
+}
+
+fn held_error(error: storage::StorageError) -> String {
+    held(error)
 }
 
 /// `field` as its flush stores it, opened again: its view stale until a read folds it.
