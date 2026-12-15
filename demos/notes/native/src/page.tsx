@@ -31,6 +31,7 @@ import { QueryBoundary } from "./boundary";
 import { client, menus, navigator, failures } from "./client";
 import { named, spaceTitle } from "./commands";
 import { said, saying, type Failure } from "../../lib/failure";
+import { refusal, unexplained, why } from "../../lib/refused";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
 import { TRASHED } from "./space";
@@ -46,7 +47,7 @@ import {
   useScheme,
   type Palette,
 } from "./theme";
-import { Banner, Button, Empty, Field, Group, IconButton, Loading, Row } from "./ui";
+import { Banner, Button, Details, Empty, Field, Group, IconButton, Loading, Row } from "./ui";
 import { Together } from "./together";
 import { useNow } from "./when";
 import { ago } from "../../lib/when";
@@ -449,11 +450,34 @@ function Head({ body, space }: { body: Body; space: Held["space"] }) {
       <LeadField body={body} editable={editor} />
       <Meta page={read} space={space} />
       <Together me={space.member.user} space={space.space._id} />
+      <Refusal page={body.page} space={space.space._id} />
       {failure === null ? null : (
         <View style={styles.failure}>
           <Banner action="Try again" failure={failure} onPress={() => body.retry()} />
         </View>
       )}
+    </View>
+  );
+}
+
+/**
+ * The page's write the deployment refused, while it needs you ({@link refusal}), with History one
+ * tap away, where the device keeps it as a `rejected` revision: as the web, Swift and Android
+ * pages show it.
+ */
+function Refusal({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
+  const styles = sheets[useScheme()];
+  const refused = refusal(useQuery(api.rev.newest, { id: page }));
+  if (refused === undefined) return null;
+  const code = unexplained(refused);
+  return (
+    <View style={styles.failure}>
+      <Banner
+        action="Review"
+        failure={saying(`Your edit wasn’t saved. ${why(refused)} It’s kept in the page’s history.`)}
+        onPress={() => navigator.push({ kind: "history", space, page })}
+      />
+      {code === undefined ? null : <Details code={code} />}
     </View>
   );
 }
