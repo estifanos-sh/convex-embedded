@@ -432,6 +432,9 @@ const { values } = parseArgs({
     /** `<url>`: run this machine's one device for the meeting point at that URL. */
     agent: { type: "string" },
     side: { type: "string", default: "a" },
+    /** `b` holds `a`'s page to its sealed end with no stand; the run passes only while no answer
+     * that page is handed offline is empty (docs/spec/queries/watches.yaml, Holds). */
+    unstood: { type: "boolean", default: false },
   },
 });
 /** What a host is handed: what the run built once, and where it keeps scratch files. */
@@ -996,29 +999,37 @@ try {
       // The exchange rides the launch that opened the pages and waits at `offline` for the cut, so no
       // host relaunches while a run counts: a relaunch would drop the held reads and count a cold
       // start in its first edit.
-      const tail = (own: string, theirs: string) => [
+      const unstood = (side: "a" | "b", after: boolean) =>
+        !values.unstood || side === "a" ? [] : after ? ["unstood-check"] : [`unstood:${mine.a}`];
+      const tail = (own: string, theirs: string, side: "a" | "b") => [
         `open:${own}`,
         `open:${theirs}`,
         "idle",
         link,
+        ...unstood(side, false),
         "offline",
         exchange(own, theirs),
+        ...unstood(side, true),
         "online",
         "idle",
       ];
       if (invited) {
-        await Promise.all([a.launch(tail(mine.a, mine.b)), b.launch(tail(mine.b, mine.a))]);
+        await Promise.all([
+          a.launch(tail(mine.a, mine.b, "a")),
+          b.launch(tail(mine.b, mine.a, "b")),
+        ]);
       } else {
-        await a.launch([`unlock:${request}`, ...tail(mine.a, mine.b)]);
+        await a.launch([`unlock:${request}`, ...tail(mine.a, mine.b, "a")]);
         result.unlock = await said(a, "unlock", marks.a);
         const approved = Date.now();
-        await b.launch(["unlocked", ...tail(mine.b, mine.a)]);
+        await b.launch(["unlocked", ...tail(mine.b, mine.a, "b")]);
         await done(b, "unlocked", marks.b);
         result.approveMs = Date.now() - approved;
       }
       const linkedAt = Date.now();
       const idled = await Promise.all([done(a, "idle", marks.a), done(b, "idle", marks.b)]);
       const roomed = await Promise.all([done(a, link, marks.a), done(b, link, marks.b)]);
+      if (values.unstood) await done(b, `unstood:${mine.a}`, marks.b);
       // The link from both hosts idle on their open pages to both seated: never the relaunch and
       // page opens before it, which `harness.relaunchMs` counts.
       const ready = Math.max(...idled.map((line) => line.at));
@@ -1139,7 +1150,13 @@ try {
           ? await reroled(a, b, { a: `${user}a`, b: `${user}b` })
           : true;
       result.roles = roles;
+      const stood = b.lines.all.findLast((line) => line.message.startsWith("drill unstood "));
+      const [answered = 0, fewest = 0] = (stood?.message.slice("drill unstood ".length) ?? "")
+        .split(" ")
+        .map(Number);
+      if (values.unstood) result.unstood = { answered, fewest };
       result.pass =
+        (!values.unstood || fewest >= 1) &&
         roles === true &&
         ab.length === writes &&
         ba.length === writes &&

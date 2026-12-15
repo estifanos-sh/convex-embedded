@@ -93,6 +93,9 @@ class Device {
     return this.client.mutation(makeFunctionReference<"mutation">(name), args);
   }
 
+  /** The rows of each answer the `unstood` step's page was handed offline. */
+  private readonly unstood: number[] = [];
+
   /** The watches held for as long as the device runs, by query and arguments. */
   private readonly held = new Set<string>();
 
@@ -295,6 +298,38 @@ class Device {
             resolve();
           });
         });
+        break;
+      // docs/spec/sync/pages.yaml, Stand: the page held to the deployment's end with its stand
+      // taken off, its sealed cursor alone, answered online; each answer kept with the socket's state.
+      case "unstood": {
+        const found = await this.find(rest);
+        const cut = await this.until(
+          "pages:blocks",
+          { id: found.page, paginationOpts: { numItems: 1, cursor: null } },
+          // The deployment's end, sealed (`"e"`), never the store's own before its copy lands.
+          (answer) => {
+            const next = record(answer);
+            if (next?.isDone !== false) return undefined;
+            const body = record(
+              JSON.parse(Buffer.from(text(next.continueCursor) ?? "", "base64url").toString()),
+            );
+            return typeof body?.e === "string" ? body : undefined;
+          },
+        );
+        const { k: _stand, ...sealed } = cut;
+        const endCursor = Buffer.from(JSON.stringify(sealed)).toString("base64url");
+        const args = { id: found.page, paginationOpts: { numItems: 1, cursor: null, endCursor } };
+        this.client.onUpdate(makeFunctionReference<"query">("pages:blocks"), args, (answer) => {
+          if (this.client.connectionState().isWebSocketConnected) return;
+          this.unstood.push(Device.rows(answer).length);
+        });
+        await this.until("pages:blocks", args, Device.first);
+        break;
+      }
+      // The held page's answers while offline, the far end's frames running it again: how many,
+      // and the fewest rows one held (docs/spec/queries/watches.yaml, Holds).
+      case "unstood-check":
+        this.print(`unstood ${this.unstood.length} ${Math.min(...this.unstood)}`);
         break;
       // docs/spec/sync/peers.yaml, Scope, Homes: two users' devices link through the room they
       // share, which a session's links never count.
