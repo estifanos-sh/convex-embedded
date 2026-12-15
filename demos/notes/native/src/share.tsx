@@ -201,20 +201,6 @@ function Ending({ space: entry, onFailed }: { space: Space; onFailed: (error: un
   );
 }
 
-/** A refusal of an invite link as the person reads it. */
-function refusal(error: unknown): Failure {
-  switch (failures.code(error)) {
-    case "EMBEDDED_UNHELD":
-      return saying("You’re offline. Share a link once you’re back online.");
-    case "EMBEDDED_INVALID_ARGUMENT":
-      return saying(
-        "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can.",
-      );
-    default:
-      return failures.decode(error);
-  }
-}
-
 /**
  * The invite section: the role whoever opens the link joins as, one button that hands a fresh link
  * to the platform's share sheet (the package presents it) and then shows the `link` the mint
@@ -239,7 +225,7 @@ function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (failure: F
       })
       .catch((error: unknown) => {
         setMinted({ kind: "none" });
-        onFailed(refusal(error));
+        onFailed(failures.sharing(error));
       });
   };
   const now = useNow();

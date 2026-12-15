@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackItem } from "react-native-screens";
 
 import { joins, navigator, failures } from "./client";
-import { said, saying, type Failure } from "../../lib/failure";
+import { said, type Failure } from "../../lib/failure";
 import { decodeInvite } from "./links";
 import { Scanner } from "./scanner";
 import { Person } from "./mark";
@@ -18,20 +18,6 @@ import { Banner, Button, Empty, Loading } from "./ui";
 const GONE = "Someone else joined with this link, or it was turned off. Ask for a new one.";
 
 type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failure: Failure };
-
-/** A refusal of `spaces.join` as the person reads it. */
-function refusal(error: unknown): Failure {
-  const failure = failures.decode(error);
-  switch (failure.code) {
-    case "EMBEDDED_UNHELD":
-      return saying("You’re offline. Join once you’re back online.");
-    case "EMBEDDED_INVALID_ARGUMENT":
-    case "NOT_FOUND":
-      return saying(GONE);
-    default:
-      return failure;
-  }
-}
 
 /**
  * An invite link opened (docs/spec/sync/keys.yaml, Invited), over everything: the link's arrival
@@ -139,7 +125,7 @@ function Invitation(props: {
   const run = () => {
     setJoining({ kind: "asked" });
     join({ token: props.token }).then(enter, (error: unknown) =>
-      setJoining({ kind: "failed", failure: refusal(error) }),
+      setJoining({ kind: "failed", failure: failures.joining(error) }),
     );
   };
   const named = props.title === null || props.title === "" ? "A sealed space" : props.title;

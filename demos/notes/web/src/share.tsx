@@ -60,28 +60,6 @@ function label(role: Role): string {
   return ROLES.find((each) => each.role === role)?.label ?? role;
 }
 
-/** A refusal of an invite link as the person reads it. */
-function refusal(error: unknown): Failure {
-  const failure = failures.decode(error);
-  switch (failure.code) {
-    case "EMBEDDED_UNHELD":
-      return {
-        kind: "said",
-        code: failure.code,
-        message: "You're offline. Share a link once you're back online.",
-      };
-    case "EMBEDDED_INVALID_ARGUMENT":
-      return {
-        kind: "said",
-        code: failure.code,
-        message:
-          "This space has no keys of its own yet, so it can't take an invite link. Spaces you make with New space can.",
-      };
-    default:
-      return failure;
-  }
-}
-
 /**
  * Sharing a space: each member with their role, and an invite link. A link goes out through the
  * platform's share, its text in the fragment no server receives, and whoever opens it first
@@ -202,7 +180,7 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
         await create({ space: props.space, token, role });
         setMinted({ kind: "shown", link, role });
       })
-      .catch((error: unknown) => setMinted({ kind: "failed", failure: refusal(error) }));
+      .catch((error: unknown) => setMinted({ kind: "failed", failure: failures.sharing(error) }));
   };
   return (
     <>

@@ -74,6 +74,50 @@ export class Failures {
     return error instanceof this.#embedded ? error.code : undefined;
   }
 
+  /** A failure of `spaces.join`: a link someone else used or turned off reads as gone. */
+  joining(error: unknown): Failure {
+    const failure = this.decode(error);
+    switch (failure.code) {
+      case "EMBEDDED_UNHELD":
+        return {
+          ...failure,
+          kind: "said",
+          message: "You’re offline. Join once you’re back online.",
+        };
+      case "EMBEDDED_INVALID_ARGUMENT":
+      case "NOT_FOUND":
+        return {
+          ...failure,
+          kind: "said",
+          message: "Someone else joined with this link, or it was turned off. Ask for a new one.",
+        };
+      default:
+        return failure;
+    }
+  }
+
+  /** A failure to mint an invite link: a space with no keys of its own takes none. */
+  sharing(error: unknown): Failure {
+    const failure = this.decode(error);
+    switch (failure.code) {
+      case "EMBEDDED_UNHELD":
+        return {
+          ...failure,
+          kind: "said",
+          message: "You’re offline. Share a link once you’re back online.",
+        };
+      case "EMBEDDED_INVALID_ARGUMENT":
+        return {
+          ...failure,
+          kind: "said",
+          message:
+            "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can.",
+        };
+      default:
+        return failure;
+    }
+  }
+
   /** A failure of `keys.unlock`: a code it doesn't take is one for another account, or mistyped. */
   unlocking(error: unknown): Failure {
     const failure = this.decode(error);

@@ -40,28 +40,6 @@ type OpenState =
 
 type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failure: Failure };
 
-/** A refusal of a join as the person reads it. */
-function refusal(error: unknown): Failure {
-  const failure = failures.decode(error);
-  switch (failure.code) {
-    case "EMBEDDED_UNHELD":
-      return {
-        kind: "said",
-        code: failure.code,
-        message: "You're offline. Join once you're back online.",
-      };
-    case "EMBEDDED_INVALID_ARGUMENT":
-    case "NOT_FOUND":
-      return {
-        kind: "said",
-        code: failure.code,
-        message: "Someone else joined with this link, or it was turned off. Ask for a new one.",
-      };
-    default:
-      return failure;
-  }
-}
-
 const NOT_AN_INVITE: Failure = {
   kind: "said",
   code: undefined,
@@ -91,7 +69,7 @@ export function Join(props: { text: string }): ReactElement {
             ? { kind: "failed", failure: NOT_AN_INVITE }
             : { kind: "opened", token: answer.token },
         ),
-      (error: unknown) => setOpening({ kind: "failed", failure: refusal(error) }),
+      (error: unknown) => setOpening({ kind: "failed", failure: failures.joining(error) }),
     );
   };
   return (
@@ -195,7 +173,7 @@ function Invitation(props: {
   const run = (): void => {
     setJoining({ kind: "asked" });
     join({ token: props.token }).then(open, (error: unknown) =>
-      setJoining({ kind: "failed", failure: refusal(error) }),
+      setJoining({ kind: "failed", failure: failures.joining(error) }),
     );
   };
   const named = props.title === null || props.title === "" ? "A sealed space" : props.title;
