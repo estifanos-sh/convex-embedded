@@ -1883,9 +1883,9 @@ unsafe extern "C" fn date(
             return text;
         }
         if count == 0 {
-            return sys::JS_CallConstructor2(ctx, state.date, state.date, 1, &raw const now);
+            return sys::JS_CallConstructor2(ctx, state.date, new_target, 1, &raw const now);
         }
-        sys::JS_CallConstructor2(ctx, state.date, state.date, count, values)
+        sys::JS_CallConstructor2(ctx, state.date, new_target, count, values)
     }
 }
 

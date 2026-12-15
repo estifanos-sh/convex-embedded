@@ -26,6 +26,9 @@ const INTEGER_ARRAYS = [
 
 const METHOD = { enumerable: true, configurable: true, writable: true };
 
+/** {@link Keyed} */
+const ENTROPY = 65_536;
+
 /** {@link Keyed} {@link Uncaught} */
 export class Cryptography {
   constructor(readonly globals: Globals) {}
@@ -159,6 +162,12 @@ export class Cryptography {
     });
     const subtle: object = Object.create(SubtleCrypto.prototype);
 
+    class QuotaExceededError extends DOMException {
+      constructor(message = "") {
+        super(message, "QuotaExceededError");
+      }
+    }
+
     class Crypto {
       constructor() {
         uncatchable.fail("Illegal constructor: Crypto");
@@ -170,6 +179,11 @@ export class Cryptography {
           throw new DOMException(
             "The provided ArrayBufferView is not an integer array type",
             "TypeMismatchError",
+          );
+        }
+        if (typedArray.byteLength > ENTROPY) {
+          throw new QuotaExceededError(
+            `Byte length (${typedArray.byteLength}) exceeds the number of bytes of entropy available via this API (${ENTROPY})`,
           );
         }
         const values = new Uint8Array(random.bytes(typedArray.byteLength));
@@ -212,6 +226,12 @@ export class Cryptography {
     Object.defineProperty(global, "Crypto", {
       value: Crypto,
       enumerable: false,
+      configurable: true,
+    });
+    Object.defineProperty(global, "QuotaExceededError", {
+      value: QuotaExceededError,
+      enumerable: false,
+      writable: true,
       configurable: true,
     });
     Object.defineProperty(global, "SubtleCrypto", {

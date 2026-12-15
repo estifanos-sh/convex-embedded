@@ -112,7 +112,7 @@ export class Context {
         },
       };
     }
-    return {
+    const surface = {
       db: new Writer(turn, this.commitTs).surface(),
       auth: { getUserIdentity: parts.getUserIdentity, signJwt: parts.signJwt },
       storage: new StorageWriter(turn).surface(),
@@ -121,8 +121,11 @@ export class Context {
       runQuery,
       runMutation: (reference: unknown, args?: unknown, options?: NestedOptions) =>
         this.nested(turn, "mutation", reference, args, options),
-      open: async (inputs: unknown, compute: unknown) => await open(turn, inputs, compute),
     };
+    return Object.defineProperty(surface, "open", {
+      value: async (inputs: unknown, compute: unknown) => await open(turn, inputs, compute),
+      enumerable: false,
+    });
   }
 
   /** {@link Nested} {@link Principal} {@link Random} {@link Serial} */

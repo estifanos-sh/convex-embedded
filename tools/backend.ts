@@ -4,12 +4,18 @@
 // outlives it.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createWriteStream, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const BINARIES = join(homedir(), ".cache/convex/binaries");
+/**
+ * The one Convex backend release every check compares against, so a gate's verdict names a known
+ * Convex and moves only when this line does.
+ */
+const RELEASE = "precompiled-2026-11-30-e48d3c8";
+const PINNED = join(BINARIES, RELEASE, "convex-local-backend");
 /** The line the backend logs once its HTTP port is bound. */
 const LISTENING = /\bbackend listening on /;
 
@@ -24,14 +30,6 @@ const port = (): Promise<number> =>
       );
     });
   });
-
-const cached = (): string[] =>
-  existsSync(BINARIES)
-    ? readdirSync(BINARIES)
-        .sort()
-        .map((release) => join(BINARIES, release, "convex-local-backend"))
-        .filter((path) => existsSync(path))
-    : [];
 
 /**
  * `started` until the backend logs its port bound and answers `/version`, or exits; `stopped` once
@@ -83,7 +81,7 @@ export class Backend {
     ports?: readonly [number, number],
     signal?: AbortSignal,
   ): Promise<Backend> {
-    const binary = cached().at(-1) ?? (await Backend.download(convex, cwd));
+    const binary = existsSync(PINNED) ? PINNED : await Backend.download(convex, cwd);
     const secret = randomBytes(32).toString("hex");
     const key = execFileSync(binary, [
       "keygen",
@@ -136,7 +134,7 @@ export class Backend {
     return backend;
   }
 
-  /** Have the CLI fetch the binary: one anonymous local deployment's push, on free ports. */
+  /** Have the CLI fetch the pinned release: one anonymous local deployment's push, on free ports. */
   static async download(convex: string, cwd: string): Promise<string> {
     const scaffold = join(cwd, "convex/tsconfig.json");
     const present = existsSync(scaffold);
@@ -154,15 +152,17 @@ export class Backend {
           String(await port()),
           "--local-site-port",
           String(await port()),
+          "--local-backend-version",
+          RELEASE,
         ],
         { cwd, env, stdio: "inherit" },
       );
     } finally {
       if (!present) rmSync(scaffold, { force: true });
     }
-    const found = cached().at(-1);
-    if (found === undefined) throw new Error(`no convex-local-backend under ${BINARIES}`);
-    return found;
+    if (!existsSync(PINNED))
+      throw new Error(`no convex-local-backend ${RELEASE} under ${BINARIES}`);
+    return PINNED;
   }
 
   /** Ends on the backend's line that it listens and its first `/version` answer, or on its exit

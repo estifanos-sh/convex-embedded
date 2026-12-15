@@ -360,6 +360,13 @@ const engineAnswer = (settled: Record<string, unknown>): Answer => {
   return { error: `${name === "" || name === "Error" ? "" : `${name}: `}${message}${data}`, logs };
 };
 
+/**
+ * An answer with the binding a minifier named in a thrown "is not a function" message set aside:
+ * each runtime's own bundle picks its short names, which no application reads.
+ */
+const comparable = (answer: string): string =>
+  answer.replaceAll(/(?<![\w$.])[A-Za-z_$][\w$]?(\.[\w$]+ is not a function)/g, "_$1");
+
 /** The rows' verdicts, printed; the rows that differ. */
 export const verdicts = (
   rows: Row[],
@@ -370,7 +377,7 @@ export const verdicts = (
   for (const row of rows) {
     const expected = canonical(convex.get(row.name) ?? {});
     const answered = canonical(device.get(row.name) ?? {});
-    const passed = expected === answered;
+    const passed = comparable(expected) === comparable(answered);
     if (!passed) differ.push(row);
     console.log(`${passed ? "pass" : "FAIL"}  ${row.name}`);
     if (!passed) {
