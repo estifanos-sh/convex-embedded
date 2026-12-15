@@ -43,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -55,13 +56,17 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
@@ -101,73 +106,112 @@ fun NotesScreen(viewModel: NotesViewModel) {
 fun Shell(workspace: Workspace) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val windows = remember { NoticeWindows(snackbar) }
     val stack by workspace.stack.collectAsStateWithLifecycle()
     val route by workspace.route.collectAsStateWithLifecycle()
     val notice by workspace.notice.collectAsStateWithLifecycle()
     val overlay by workspace.overlay.collectAsStateWithLifecycle()
 
-    LaunchedEffect(notice?.id) {
+    LaunchedEffect(notice?.id, windows.top) {
         val current = notice ?: return@LaunchedEffect
         val duration = when {
             current.lasting -> SnackbarDuration.Indefinite
             current.action != null -> SnackbarDuration.Long
             else -> SnackbarDuration.Short
         }
-        val result = snackbar.showSnackbar(current.message, actionLabel = current.action?.label, duration = duration)
+        val result = windows.top.showSnackbar(current.message, actionLabel = current.action?.label, duration = duration)
         if (result == SnackbarResult.ActionPerformed) current.action?.run?.invoke()
         workspace.dismissNotice(current.id)
     }
 
     BackHandler(enabled = stack.isNotEmpty()) { workspace.back() }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth >= 840.dp) {
-            Row(Modifier.fillMaxSize()) {
-                Box(Modifier.width(380.dp).fillMaxHeight()) { HomeScreen(workspace) }
-                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    if (route != Route.Home) Screen(workspace, route)
+    CompositionLocalProvider(LocalNoticeWindows provides windows) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (maxWidth >= 840.dp) {
+                Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.width(380.dp).fillMaxHeight()) { HomeScreen(workspace) }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        if (route != Route.Home) Screen(workspace, route)
+                    }
                 }
+            } else {
+                AnimatedContent(
+                    targetState = route,
+                    transitionSpec = { fadeIn(tween(Theme.motionStandard)) togetherWith fadeOut(tween(Theme.motionQuick)) },
+                    label = "route",
+                ) { current -> Screen(workspace, current) }
             }
-        } else {
-            AnimatedContent(
-                targetState = route,
-                transitionSpec = { fadeIn(tween(Theme.motionStandard)) togetherWith fadeOut(tween(Theme.motionQuick)) },
-                label = "route",
-            ) { current -> Screen(workspace, current) }
+            val clear = if (route is Route.Home || route is Route.Space) 88.dp else 16.dp
+            SnackbarHost(
+                snackbar,
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding()
+                    .padding(bottom = clear),
+            ) { data -> NoticeBar(data) }
         }
-        val clear = if (route is Route.Home || route is Route.Space) 88.dp else 16.dp
-        SnackbarHost(
-            snackbar,
-            Modifier
-                .align(Alignment.BottomCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .imePadding()
-                .padding(bottom = clear),
-        ) { data ->
-            Snackbar(data, actionColor = MaterialTheme.colorScheme.inversePrimary)
+
+        when (val modal = overlay) {
+            WorkspaceOverlay.None -> Unit
+            is WorkspaceOverlay.NewSpace -> NewSpaceDialog(workspace, modal)
+            is WorkspaceOverlay.ShareSpace -> ShareDialog(workspace, modal.space) { workspace.closeOverlay() }
+            is WorkspaceOverlay.ConfirmDeleteSpace -> AlertDialog(
+                onDismissRequest = workspace::closeOverlay,
+                title = { Text("Delete ${modal.name}?") },
+                text = { Text("Every page in this space will be deleted for all members. This can’t be undone.") },
+                confirmButton = {
+                    TextButton(onClick = { scope.launch { workspace.deleteSpace(modal.space) } }) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = { TextButton(onClick = workspace::closeOverlay) { Text("Cancel") } },
+            )
+            WorkspaceOverlay.AddDevice -> AddDeviceSheet(workspace) { workspace.closeOverlay() }
+            is WorkspaceOverlay.ApproveDevice -> ApproveSheet(workspace, modal.request) { workspace.closeOverlay() }
+            is WorkspaceOverlay.SyncStopped -> StoppedDialog(modal.failure, modal.unsent) { workspace.closeOverlay() }
         }
+    }
+}
+
+/**
+ * The snackbar hosts a notice can draw in, the shell's first: a dialog's own window draws over the
+ * shell's, so a notice draws in the topmost window open, never beneath it.
+ */
+class NoticeWindows(shell: SnackbarHostState) {
+    private val hosts = mutableStateListOf(shell)
+
+    val top: SnackbarHostState
+        get() = hosts.last()
+
+    fun open(host: SnackbarHostState) {
+        hosts.add(host)
     }
 
-    when (val modal = overlay) {
-        WorkspaceOverlay.None -> Unit
-        is WorkspaceOverlay.NewSpace -> NewSpaceDialog(workspace, modal)
-        is WorkspaceOverlay.ShareSpace -> ShareDialog(workspace, modal.space) { workspace.closeOverlay() }
-        is WorkspaceOverlay.ConfirmDeleteSpace -> AlertDialog(
-            onDismissRequest = workspace::closeOverlay,
-            title = { Text("Delete ${modal.name}?") },
-            text = { Text("Every page in this space will be deleted for all members. This can’t be undone.") },
-            confirmButton = {
-                TextButton(onClick = { scope.launch { workspace.deleteSpace(modal.space) } }) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = workspace::closeOverlay) { Text("Cancel") } },
-        )
-        WorkspaceOverlay.AddDevice -> AddDeviceSheet(workspace) { workspace.closeOverlay() }
-        is WorkspaceOverlay.ApproveDevice -> ApproveSheet(workspace, modal.request) { workspace.closeOverlay() }
-        is WorkspaceOverlay.SyncStopped -> StoppedDialog(modal.failure, modal.unsent) { workspace.closeOverlay() }
+    fun close(host: SnackbarHostState) {
+        hosts.remove(host)
     }
+}
+
+private val LocalNoticeWindows = staticCompositionLocalOf<NoticeWindows?> { null }
+
+/** The workspace's notices, drawn in the window this is composed in while it is open (NoticeWindows). */
+@Composable
+fun NoticeHost(modifier: Modifier = Modifier) {
+    val host = remember { SnackbarHostState() }
+    val windows = LocalNoticeWindows.current
+    DisposableEffect(windows, host) {
+        windows?.open(host)
+        onDispose { windows?.close(host) }
+    }
+    SnackbarHost(host, modifier) { data -> NoticeBar(data) }
+}
+
+@Composable
+private fun NoticeBar(data: SnackbarData) {
+    Snackbar(data, actionColor = MaterialTheme.colorScheme.inversePrimary)
 }
 
 @Composable

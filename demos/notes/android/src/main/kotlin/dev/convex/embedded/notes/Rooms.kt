@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -149,182 +150,94 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
         onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
-            val current = when (val view = subscreen) {
-                is ShareSubscreen.VerifyCodes -> {
-                    Verify(workspace) { subscreen = ShareSubscreen.Members() }
-                    return@Surface
-                }
-                is ShareSubscreen.Members -> view
-            }
-            val shareLink = {
-                val chosenRole = current.role
-                subscreen = current.copy(minted = Minted.Asked)
-                scope.launch {
-                    val result = try {
-                        Minted.Shown(workspace.invite(space, chosenRole), chosenRole)
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Exception) {
-                        Minted.Failed(shareRefusal(error))
+        Box(Modifier.fillMaxSize()) {
+            Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+                val current = when (val view = subscreen) {
+                    is ShareSubscreen.VerifyCodes -> {
+                        Verify(workspace) { subscreen = ShareSubscreen.Members() }
+                        return@Surface
                     }
-                    val now = subscreen
-                    if (now is ShareSubscreen.Members) subscreen = now.copy(minted = result)
+                    is ShareSubscreen.Members -> view
                 }
-                Unit
-            }
+                val shareLink = {
+                    val chosenRole = current.role
+                    subscreen = current.copy(minted = Minted.Asked)
+                    scope.launch {
+                        val result = try {
+                            Minted.Shown(workspace.invite(space, chosenRole), chosenRole)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            Minted.Failed(shareRefusal(error))
+                        }
+                        val now = subscreen
+                        if (now is ShareSubscreen.Members) subscreen = now.copy(minted = result)
+                    }
+                    Unit
+                }
 
-            Column(Modifier.fillMaxSize()) {
-                AppTopBar(
-                    navigation = { Close(close) },
-                    title = entry?.let(workspace::name)?.ifEmpty { null } ?: "Members",
-                )
-                LazyColumn(
-                    Modifier.weight(1f).windowInsetsPadding(WindowInsets.navigationBars),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                ) {
-                    item(key = "members-header") { SectionLabel("Members") }
-                    if (membersState is QueryState.Asked) {
-                        item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
-                    } else if (membersState.valueOrNull.orEmpty().isNotEmpty()) {
-                        item(key = "members-card") {
-                            SectionCard {
-                                membersState.valueOrNull.orEmpty().forEachIndexed { index, member ->
-                                    if (index > 0) {
-                                        HorizontalDivider(
-                                            Modifier.padding(start = 68.dp, end = 16.dp),
-                                            thickness = 0.5.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                        )
-                                    }
-                                    val you = member.user == workspace.user
-                                    val notVerified = if (isPrivate && !you) unverified[member.user] else null
-                                    ListItem(
-                                        content = {
-                                            Text(
-                                                if (you) "You" else member.name,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        },
-                                        supportingContent = {
-                                            Text(
-                                                when (notVerified) {
-                                                    UnverifiedKind.Unpinned -> "Not verified yet · check codes"
-                                                    UnverifiedKind.Changed -> "Key changed · check codes again"
-                                                    null -> member.role.label
-                                                },
-                                                color = if (notVerified != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        },
-                                        leadingContent = { PersonMark(member.user, member.name, 38.dp) },
-                                        trailingContent = if (owner && !you) {
-                                            {
-                                                RoleMenu(
-                                                    role = member.role,
-                                                    roles = MemberRole.entries,
-                                                    remove = {
-                                                        scope.launch {
-                                                            workspace.run("members:remove", mapOf("id" to member.id.raw))
-                                                        }
-                                                    },
-                                                ) { next ->
-                                                    scope.launch {
-                                                        workspace.run("members:update", mapOf("id" to member.id.raw, "role" to next.wire))
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        colors = itemColors,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (isPrivate) {
-                        item(key = "verify") {
-                            TextButton(
-                                onClick = { subscreen = ShareSubscreen.VerifyCodes },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            ) {
-                                Text("Check codes in person")
-                            }
-                        }
-                    }
-                    if (links != null) {
-                        item(key = "invite-header") { SectionLabel("Invite link") }
-                        item(key = "invite-card") {
-                            SectionCard {
-                                ListItem(
-                                    content = { Text("Joins as") },
-                                    supportingContent = if (LINK.isEmpty()) null else ({ Text("$LINK/join", maxLines = 1, overflow = TextOverflow.Ellipsis) }),
-                                    trailingContent = {
-                                        RoleMenu(current.role, MemberRole.inviteRoles) { chosen ->
-                                            subscreen = current.copy(role = chosen)
-                                        }
-                                    },
-                                    colors = itemColors,
-                                )
-                                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                    Primary(
-                                        "Share one-time link",
-                                        shareLink,
-                                        Modifier.fillMaxWidth(),
-                                        enabled = current.minted != Minted.Asked && LINK.isNotEmpty(),
-                                    )
-                                    val failed = current.minted as? Minted.Failed
-                                    if (failed != null) {
-                                        ErrorText(failed.failure, Modifier.padding(top = 12.dp))
-                                    }
-                                }
-                            }
-                        }
-                        val shown = current.minted as? Minted.Shown
-                        if (shown != null) {
-                            item(key = "scan") {
-                                SectionLabel("Scan to join")
-                                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                    Qr(shown.link, size = 220.dp)
-                                }
-                            }
-                        }
-                        val activeLinks = linksState?.items.orEmpty()
-                        if (activeLinks.isNotEmpty()) {
-                            item(key = "open-header") { SectionLabel("Active links") }
-                            item(key = "open-card") {
+                Column(Modifier.fillMaxSize()) {
+                    AppTopBar(
+                        navigation = { Close(close) },
+                        title = entry?.let(workspace::name)?.ifEmpty { null } ?: "Members",
+                    )
+                    LazyColumn(
+                        Modifier.weight(1f).windowInsetsPadding(WindowInsets.navigationBars),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                    ) {
+                        item(key = "members-header") { SectionLabel("Members") }
+                        if (membersState is QueryState.Asked) {
+                            item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
+                        } else if (membersState.valueOrNull.orEmpty().isNotEmpty()) {
+                            item(key = "members-card") {
                                 SectionCard {
-                                    activeLinks.forEachIndexed { index, link ->
+                                    membersState.valueOrNull.orEmpty().forEachIndexed { index, member ->
                                         if (index > 0) {
                                             HorizontalDivider(
-                                                Modifier.padding(horizontal = 16.dp),
+                                                Modifier.padding(start = 68.dp, end = 16.dp),
                                                 thickness = 0.5.dp,
                                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                             )
                                         }
+                                        val you = member.user == workspace.user
+                                        val notVerified = if (isPrivate && !you) unverified[member.user] else null
                                         ListItem(
-                                            content = { Text("${link.role.label} link") },
-                                            supportingContent = { Text("Created ${relative(link.created)}") },
-                                            trailingContent = {
-                                                TextButton(
-                                                    onClick = {
-                                                        scope.launch {
-                                                            try {
-                                                                workspace.client.mutation("invites:remove", mapOf("id" to link.id.raw))
-                                                            } catch (error: CancellationException) {
-                                                                throw error
-                                                            } catch (error: Exception) {
-                                                                val now = subscreen
-                                                                if (now is ShareSubscreen.Members) {
-                                                                    subscreen = now.copy(minted = Minted.Failed(explain(error)))
-                                                                }
-                                                            }
-                                                        }
+                                            content = {
+                                                Text(
+                                                    if (you) "You" else member.name,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                            supportingContent = {
+                                                Text(
+                                                    when (notVerified) {
+                                                        UnverifiedKind.Unpinned -> "Not verified yet · check codes"
+                                                        UnverifiedKind.Changed -> "Key changed · check codes again"
+                                                        null -> member.role.label
                                                     },
-                                                ) {
-                                                    Text("Revoke")
+                                                    color = if (notVerified != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            },
+                                            leadingContent = { PersonMark(member.user, member.name, 38.dp) },
+                                            trailingContent = if (owner && !you) {
+                                                {
+                                                    RoleMenu(
+                                                        role = member.role,
+                                                        roles = MemberRole.entries,
+                                                        remove = {
+                                                            scope.launch {
+                                                                workspace.run("members:remove", mapOf("id" to member.id.raw))
+                                                            }
+                                                        },
+                                                    ) { next ->
+                                                        scope.launch {
+                                                            workspace.run("members:update", mapOf("id" to member.id.raw, "role" to next.wire))
+                                                        }
+                                                    }
                                                 }
+                                            } else {
+                                                null
                                             },
                                             colors = itemColors,
                                         )
@@ -332,9 +245,106 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                 }
                             }
                         }
+                        if (isPrivate) {
+                            item(key = "verify") {
+                                TextButton(
+                                    onClick = { subscreen = ShareSubscreen.VerifyCodes },
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                ) {
+                                    Text("Check codes in person")
+                                }
+                            }
+                        }
+                        if (links != null) {
+                            item(key = "invite-header") { SectionLabel("Invite link") }
+                            item(key = "invite-card") {
+                                SectionCard {
+                                    ListItem(
+                                        content = { Text("Joins as") },
+                                        supportingContent = if (LINK.isEmpty()) null else ({ Text("$LINK/join", maxLines = 1, overflow = TextOverflow.Ellipsis) }),
+                                        trailingContent = {
+                                            RoleMenu(current.role, MemberRole.inviteRoles) { chosen ->
+                                                subscreen = current.copy(role = chosen)
+                                            }
+                                        },
+                                        colors = itemColors,
+                                    )
+                                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                        Primary(
+                                            "Share one-time link",
+                                            shareLink,
+                                            Modifier.fillMaxWidth(),
+                                            enabled = current.minted != Minted.Asked && LINK.isNotEmpty(),
+                                        )
+                                        val failed = current.minted as? Minted.Failed
+                                        if (failed != null) {
+                                            ErrorText(failed.failure, Modifier.padding(top = 12.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            val shown = current.minted as? Minted.Shown
+                            if (shown != null) {
+                                item(key = "scan") {
+                                    SectionLabel("Scan to join")
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                        Qr(shown.link, size = 220.dp)
+                                    }
+                                }
+                            }
+                            val activeLinks = linksState?.items.orEmpty()
+                            if (activeLinks.isNotEmpty()) {
+                                item(key = "open-header") { SectionLabel("Active links") }
+                                item(key = "open-card") {
+                                    SectionCard {
+                                        activeLinks.forEachIndexed { index, link ->
+                                            if (index > 0) {
+                                                HorizontalDivider(
+                                                    Modifier.padding(horizontal = 16.dp),
+                                                    thickness = 0.5.dp,
+                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                                )
+                                            }
+                                            ListItem(
+                                                content = { Text("${link.role.label} link") },
+                                                supportingContent = { Text("Created ${relative(link.created)}") },
+                                                trailingContent = {
+                                                    TextButton(
+                                                        onClick = {
+                                                            scope.launch {
+                                                                try {
+                                                                    workspace.client.mutation("invites:remove", mapOf("id" to link.id.raw))
+                                                                } catch (error: CancellationException) {
+                                                                    throw error
+                                                                } catch (error: Exception) {
+                                                                    val now = subscreen
+                                                                    if (now is ShareSubscreen.Members) {
+                                                                        subscreen = now.copy(minted = Minted.Failed(explain(error)))
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    ) {
+                                                        Text("Revoke")
+                                                    }
+                                                },
+                                                colors = itemColors,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
+            NoticeHost(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding()
+                    .padding(bottom = 16.dp),
+            )
         }
     }
 }
