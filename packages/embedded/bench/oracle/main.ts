@@ -830,16 +830,24 @@ const reskip = async (): Promise<boolean> => {
 };
 
 /** `removed`: the live `removed` check's last stage through the whole push path, the device's
- * write pushed before a hosted run removes the field ({@link Replay.removed}). */
+ * write pushed before a hosted run removes the field ({@link Replay.removed}); then a device's
+ * write emptying the field, alone and beside a second device's insert ({@link Replay.emptied}). */
 const removed = async (): Promise<boolean> => {
-  const replay = new Replay(1);
-  const left = await replay.removed();
-  process.stdout.write(
-    `removed: the row's key ${left.key}, the field renders ${left.render}: ${left.failure === undefined ? "held" : `${left.failure.check}: ${left.failure.message}`}\n`,
-  );
-  if (left.failure !== undefined)
-    for (const line of replay.lines) process.stdout.write(`${line}\n`);
-  return left.failure === undefined;
+  let held = true;
+  for (const shape of ["removed", "emptied", "emptied beside"] as const) {
+    const replay = new Replay(1);
+    const left =
+      shape === "removed"
+        ? await replay.removed()
+        : await replay.emptied(shape === "emptied beside");
+    held &&= left.failure === undefined;
+    process.stdout.write(
+      `${shape}: the row's key ${left.key}, the field renders ${left.render}: ${left.failure === undefined ? "held" : `${left.failure.check}: ${left.failure.message}`}\n`,
+    );
+    if (left.failure !== undefined)
+      for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  }
+  return held;
 };
 
 /** `split`: an editor's Enter, a block inserted and appended to another's held order by the id its

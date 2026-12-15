@@ -70,6 +70,7 @@ import type {
   Lowered,
   Prepared as Carried,
   Reads as Needed,
+  Removed,
   Rendered,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
@@ -704,8 +705,8 @@ export class Replays {
     return hosted;
   }
 
-  /** {@link Carried}, {@link Respelled}: what the handler left of a held field it names, as
-   * `fields:push` judges it: its value only where its digests match none the fold expected. */
+  /** {@link Carried}, {@link Respelled}, {@link Removed}: what the handler left of a held field it
+   * names, as `fields:push` judges it: its value only where its digests match none expected. */
   async #left(
     capture: Capture,
     place: { table: string; rowId: string; name: string },
@@ -716,15 +717,13 @@ export class Replays {
     const { table, rowId, name } = place;
     const held = (await capture.ledger.left(table, rowId, name))?.value;
     const left = held === null && emptied !== true ? this.#empty(table, name) : held;
-    if (
-      left === null ||
-      (emptied === true && left !== undefined && equalValues(left, this.#empty(table, name)))
-    )
-      return { kind: "removed" };
+    if (left === null) return { kind: "removed" };
     if (left === undefined)
       return capture.lifted(table, rowId, name)
         ? { kind: "unwritten", lifted: true }
         : { kind: "unwritten" };
+    if (emptied === true && head !== undefined && equalValues(left, this.#empty(table, name)))
+      return { kind: "wrote", digest: head.digest };
     const { spelling, minted } = unspelling();
     const minting = spelling.written(left);
     const wrote = {

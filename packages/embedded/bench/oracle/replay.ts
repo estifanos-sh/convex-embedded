@@ -64,7 +64,7 @@ import { Row as Chunk } from "../../src/sequence/chunk/op";
 import { Fold } from "../../src/sequence/fold/field";
 import { Row as LogRow } from "../../src/sequence/fold/row";
 import { PENDING as UNLANDED } from "../../src/sequence/fold/rows";
-import type { Kind } from "../../src/sequence/schema";
+import { emptyValue, type Kind } from "../../src/sequence/schema";
 import {
   compareStrings,
   equalValues,
@@ -242,6 +242,8 @@ interface HeldSent {
   readonly rows: { address: string[]; row: ArrayBuffer }[];
   readonly argument?: string;
   readonly pair: Record<string, unknown>;
+  /** docs/spec/fields/log.yaml, Removed */
+  readonly emptied?: true;
 }
 
 /** A field as the device holds it while it builds a call: its view, and the index its ops go
@@ -974,26 +976,7 @@ export class Replay {
   async removed(): Promise<Removal> {
     return await this.#quiet(async () => {
       const key = this.#key();
-      const left = async (): Promise<{ key: string; render: string }> => {
-        const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
-        const ref = Lineage.ref(App.TABLE, this.#ids.get(key) ?? "", NOTE);
-        const render = await this.#store.read(this.#store.now, async (ctx) => {
-          const field = await Field.open(
-            queried(ctx),
-            ref,
-            this.#kind(NOTE),
-            doc === undefined
-              ? { kind: "stored" }
-              : { kind: "value", value: Registry.value(doc[NOTE] ?? null) },
-          );
-          return field === undefined ? "unstarted" : JSON.stringify(await field.render());
-        });
-        return {
-          key:
-            doc === undefined || !Object.hasOwn(doc, NOTE) ? "absent" : JSON.stringify(doc[NOTE]),
-          render,
-        };
-      };
+      const left = () => this.#note(key);
       try {
         await this.#guard(async () => {
           await this.#registry.mutation("notes:note", { key, value: "written", insert: true });
@@ -1040,6 +1023,104 @@ export class Replay {
         throw error;
       }
     });
+  }
+
+  /**
+   * A device's write emptying a held text (a select-all and Backspace, a cleared slash query) over
+   * the whole push path: a row a hosted run inserted holding an optional held text, settled, which
+   * the device writes `""` over its view, its record marked `emptied` as a device marks it. Its
+   * handler writes `""`, so it ran the record's write as authored with the key the handler left
+   * standing: the row holds `""`, and the field renders it on the deployment and on a second
+   * device (docs/spec/fields/log.yaml, Removed; principles.NoLoss). Where `beside`, a second
+   * device's insert the record never read lands first and the record declares no argument, so its
+   * handler writes `""` itself rather than the fold's render: it still ran the record's write as
+   * authored, so what that insert left stands, what the emptying deleted staying deleted.
+   */
+  async emptied(beside: boolean): Promise<Removal> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const wants = beside ? "x" : "";
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:note", { key, value: "/div", insert: true });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          this.#ids.set(key, String(doc._id));
+          this.#model.set(key, { ...EMPTY, key });
+          await this.#settle();
+          this.#counter += 1;
+          const viewed = await this.#view(key, NOTE, new Map(), new Map());
+          const held = [await this.#held(viewed, NOTE, "", this.#counter, beside)];
+          if (beside) {
+            const other = await this.#view(key, NOTE, new Map(), new Map(), OTHER);
+            const value = `${valueText(await other.field.render())}x`;
+            const inserted = [await this.#held(other, NOTE, value, 0)];
+            await this.#push(
+              [this.#sent("note", { key, value }, 0, key, false, inserted, undefined, () => {})],
+              OTHER,
+            );
+            await this.#settle();
+          }
+          let sent = [
+            this.#sent(
+              "note",
+              { key, value: "" },
+              this.#counter,
+              key,
+              false,
+              held,
+              undefined,
+              () => {},
+            ),
+          ];
+          for (let pushes = 0; sent.length > 0; pushes += 1) {
+            if (pushes >= 8) this.#fail("threw", "the device's write never answered");
+            const { answered, unstarted } = await this.#push(sent);
+            sent = await this.#rekey(sent.slice(answered), unstarted);
+          }
+          await this.#settle();
+          this.#say(
+            `device emptied ${key}'s note${beside ? " beside a second device's insert" : ""}`,
+          );
+          const { key: stood, render } = await this.#note(key);
+          const second = JSON.stringify(
+            await (await this.#view(key, NOTE, new Map(), new Map(), OTHER)).field.render(),
+          );
+          const want = JSON.stringify(wants);
+          if (stood !== want || render !== want || second !== want)
+            this.#fail(
+              "lost",
+              `the device's emptying of ${key}'s note${beside ? " beside a second device's insert" : ""}: the row holds ${stood}, the field renders ${render} and ${second} on a second device, not ${want}`,
+            );
+        });
+        return await this.#note(key);
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, ...(await this.#note(key)) };
+        throw error;
+      }
+    });
+  }
+
+  /** `key`'s note as the deployment holds it: the row's key, `absent` where it holds none, and the
+   * field's render, `unstarted` where no write started it. */
+  async #note(key: string): Promise<{ key: string; render: string }> {
+    const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+    const ref = Lineage.ref(App.TABLE, this.#ids.get(key) ?? "", NOTE);
+    const render = await this.#store.read(this.#store.now, async (ctx) => {
+      const field = await Field.open(
+        queried(ctx),
+        ref,
+        this.#kind(NOTE),
+        doc === undefined
+          ? { kind: "stored" }
+          : { kind: "value", value: Registry.value(doc[NOTE] ?? null) },
+      );
+      return field === undefined ? "unstarted" : JSON.stringify(await field.render());
+    });
+    return {
+      key: doc === undefined || !Object.hasOwn(doc, NOTE) ? "absent" : JSON.stringify(doc[NOTE]),
+      render,
+    };
   }
 
   /**
@@ -6555,6 +6636,7 @@ export class Replay {
       })),
       ...(bare ? {} : { argument: "value" }),
       pair,
+      ...(equalValues(value, emptyValue(opened.kind) ?? null) ? { emptied: true as const } : {}),
     };
   }
 
