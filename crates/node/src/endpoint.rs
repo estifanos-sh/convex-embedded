@@ -324,7 +324,10 @@ impl Thread {
                     Order::Resolved(resolved) => self.station.resolved(registry, now, resolved),
                     #[cfg(feature = "heap")]
                     Order::Panic => panic_now(),
-                    Order::Stop => return,
+                    Order::Stop => {
+                        self.station.stop(registry, now);
+                        return;
+                    }
                 }
             }
             if network {

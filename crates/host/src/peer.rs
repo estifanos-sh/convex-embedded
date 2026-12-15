@@ -123,7 +123,8 @@ impl Peer {
                 inputs.push(self.listen(registry, seed, protocol, relay, platform));
             }
             CoreEffect::Unlisten => {
-                if let Some(station) = self.station.take() {
+                if let Some(mut station) = self.station.take() {
+                    station.stop(registry, now);
                     if !station.discovers() {
                         platform.push(CoreEffect::Unlisten);
                     }

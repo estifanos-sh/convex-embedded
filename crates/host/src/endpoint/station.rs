@@ -157,6 +157,12 @@ impl Station {
         });
     }
 
+    /// docs/spec/sync/peers.yaml, Connection
+    pub fn stop(&mut self, registry: &Registry, now: Instant) {
+        self.net.endpoint().close_all(now);
+        self.turn(registry, now).for_each(drop);
+    }
+
     pub fn close(&mut self, now: Instant, link: u32) {
         self.net.endpoint().close(now, Link(link));
     }

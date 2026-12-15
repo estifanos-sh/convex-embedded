@@ -166,7 +166,7 @@ impl Url {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Gated
+/// docs/spec/sync/peers.yaml, Connection
 pub struct Protocol {
     pub contract: String,
     pub schema: String,
@@ -850,6 +850,29 @@ impl Endpoint {
         self.counts.copied_send += written as u64;
         *refused |= written < bytes.len();
         written
+    }
+
+    /// docs/spec/sync/peers.yaml, Connection
+    pub fn close_all(&mut self, now: Instant) {
+        let held: Vec<u32> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| {
+                slot.as_ref().is_some_and(|slot| {
+                    matches!(
+                        slot.role,
+                        Role::Peer(
+                            State::Handshake { .. } | State::Withheld { .. } | State::Opened { .. }
+                        )
+                    )
+                })
+            })
+            .filter_map(|(at, _)| u32::try_from(at).ok())
+            .collect();
+        for at in held {
+            self.close(now, Link(at));
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Room

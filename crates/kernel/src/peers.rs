@@ -152,6 +152,9 @@ impl Peers {
         self.opened |= open;
         if open {
             self.rooms.reach();
+        } else {
+            // docs/spec/sync/peers.yaml, Connection
+            self.rooms.closed();
         }
         self.heard = Relay::Unheard;
         self.endpoint = match (std::mem::take(&mut self.endpoint), open) {

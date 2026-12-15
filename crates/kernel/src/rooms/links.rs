@@ -318,6 +318,14 @@ impl Rooms {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Connection
+    pub(crate) fn closed(&mut self) {
+        let links: Vec<u32> = self.links.keys().copied().collect();
+        for link in links {
+            self.unlinked(link, "closed");
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) fn unlinked(&mut self, link: u32, ended: &str) {
         self.reported = None;

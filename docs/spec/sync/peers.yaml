@@ -2124,7 +2124,10 @@ Connection:
     drains (RFC 9000 10.2.1). That end tells the core of neither the dial its link ended nor one that
     closes as it opens: the link standing to the key answered that dial. No idle deadline ends a link and no
     keep-alive keeps one: a silent link stays open, and a far end that vanished leaves it standing
-    until one of these events.
+    until one of these events. An endpoint that stops (its session's last handle closed, or its
+    relay moved) closes every link it holds before it goes, in the turn that stops it, so each far
+    end hears the close; and its core takes the stop as every link's end, so a session opened again
+    dials anew and no link outlives the endpoint that held it.
   from: [Gated, Dialed, Room, principles.Events, principles.Explicit, principles.OnePath]
   source:
     - name: RFC 9000, 10.1 Idle Timeout and 10.3 Stateless Reset
