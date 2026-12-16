@@ -176,8 +176,24 @@ export class Endpoint implements NativeEndpoint {
     this.state = { kind: "closed" };
     state.unlisten();
     if (state.wake !== undefined) clearTimeout(state.wake);
+    const answer = this.instance.reply(
+      this.instance.exports.endpoint_close(this.handle, getTimerTime()),
+    );
+    reply(answer, (input) => {
+      input.bool();
+      if (input.bool()) {
+        input.u32();
+        input.str();
+        input.str();
+      }
+      for (let events = input.count(); events > 0; events--) Endpoint.event(input);
+      for (let messages = input.count(); messages > 0; messages--) {
+        const message = input.bytes();
+        if (state.socket?.readyState === WebSocket.OPEN) state.socket.send(message);
+      }
+      if (input.bool()) input.f64();
+    });
     if (state.socket !== undefined) Endpoint.release(state.socket);
-    this.instance.reply(this.instance.exports.endpoint_close(this.handle));
   }
 
   /** {@link Relayed} */

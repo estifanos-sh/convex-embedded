@@ -71,8 +71,18 @@ Relayed:
     any event of the exchange, never after the link's end), the room streams it opened, and the
     endpoint's events; its counts are read by a host that observes its session (sync/peers.yaml,
     Observed). Every instant is an offset of the worker's monotonic clock at a base, and the event
-    list is kept across exchanges, so an answer allocates none.
-  from: [runtime/calls.Relay, runtime/calls.Socket, sync/peers.Observed, principles.Events]
+    list is kept across exchanges, so an answer allocates none. Its close closes every link it holds
+    and answers as an exchange does, its last: the worker hands the relay's socket the close each
+    link wrote before it lets the socket go, so the far end hears it as every host's does
+    (sync/peers.yaml, Connection).
+  from:
+    [
+      runtime/calls.Relay,
+      runtime/calls.Socket,
+      sync/peers.Observed,
+      sync/peers.Connection,
+      principles.Events,
+    ]
 
 Verified:
   rule: >-

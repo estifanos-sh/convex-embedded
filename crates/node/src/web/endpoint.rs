@@ -439,15 +439,23 @@ pub extern "C" fn endpoint_counts(handle: u32) -> *mut u8 {
     memory::reply(out.message())
 }
 
-/// docs/spec/runtime/addon.yaml, Module
+/// docs/spec/runtime/addon.yaml, Module; docs/spec/sync/peers.yaml, Connection
 #[unsafe(no_mangle)]
-pub extern "C" fn endpoint_close(handle: u32) -> *mut u8 {
-    ENDPOINTS.with_borrow_mut(|endpoints| {
-        if let Some(slot) = slot(endpoints, handle) {
-            *slot = None;
-        }
+pub extern "C" fn endpoint_close(handle: u32, mono_ms: f64) -> *mut u8 {
+    let answered = mono(mono_ms).and_then(|mono_ms| {
+        let mut peer = ENDPOINTS
+            .with_borrow_mut(|endpoints| slot(endpoints, handle).and_then(Option::take))
+            .ok_or_else(|| {
+                Failure::coded("EMBEDDED_CLOSED", "no endpoint is open under this handle")
+            })?;
+        let now = peer.at(mono_ms);
+        peer.endpoint.close_all(now);
+        Ok(peer.answer(now, Exchanged::default()).message())
     });
-    memory::reply(Reply::done(Ok(())))
+    memory::reply(match answered {
+        Ok(message) => message,
+        Err(failure) => Reply::failed(&failure).into(),
+    })
 }
 
 fn slot(endpoints: &mut [Option<Peer>], handle: u32) -> Option<&mut Option<Peer>> {

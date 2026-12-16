@@ -304,6 +304,23 @@ export class NearbyCheck {
     return opened;
   }
 
+  /** `closer`'s endpoint closes; each device it linked hears its link end closed, not lost. */
+  private async closed(closer: Device, linked: readonly Device[]): Promise<boolean> {
+    closer.order({ kind: "close" });
+    let pass = true;
+    for (const device of linked) {
+      const ended = await device.take(`${closer.name}'s close`, (report) => {
+        return report.kind === "ended";
+      });
+      const heard = ended.ended === "closed";
+      console.log(
+        `gate nearby ${closer.name} closes, ${device.name} hears it: ${heard ? "pass" : "FAIL"} (${ended.ended ?? ""})`,
+      );
+      pass &&= heard;
+    }
+    return pass;
+  }
+
   /**
    * `links` stock iroh peers dial the browser's endpoint by key through the relay and echo
    * `frames` 64-byte frames off it in all; the module's allocations a frame relayed, read off its
@@ -455,6 +472,7 @@ export class NearbyCheck {
         const linked = await this.link(dialer, acceptor);
         pass &&= linked;
       }
+      pass &&= await this.closed(inWebkit, [b, inChromium]);
       const heap = await Origin.open(page, counted);
       origins.push(heap);
       const counting = await tab("chromium heap", first, heap);
