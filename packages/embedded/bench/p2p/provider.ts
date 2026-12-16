@@ -134,8 +134,16 @@ export class Provider {
     return new Provider(server, derived, file("ca.pem"));
   }
 
-  /** Readies a fresh simulator: the authority trusted, the provider installed and on. */
-  async prepare(udid: string): Promise<void> {
+  /**
+   * Readies a fresh simulator: the authority trusted, the provider installed and on. One simulator
+   * at a time, behind every UI test and install queued before it: two simulators readied at once
+   * (iOS 27.3) left CoreSimulator answering neither, nor any later `simctl` call.
+   */
+  prepare(udid: string): Promise<void> {
+    return this.queued(() => this.ready(udid));
+  }
+
+  private async ready(udid: string): Promise<void> {
     await exec("xcrun", ["simctl", "keychain", udid, "add-root-cert", this.authority]);
     await exec("xcrun", [
       "simctl",
@@ -292,7 +300,12 @@ export class Provider {
    * request before that fails (`ASAuthorizationError` 1004). swcd's table is read again at each
    * line swcd logs, the event of its work.
    */
-  async install(udid: string, app: string): Promise<void> {
+  install(udid: string, app: string): Promise<void> {
+    return this.queued(() => this.associate(udid, app));
+  }
+
+  /** {@link install}, one simulator at a time as {@link prepare} is. */
+  private async associate(udid: string, app: string): Promise<void> {
     const bundle = (
       await exec("plutil", ["-extract", "CFBundleIdentifier", "raw", join(app, "Info.plist")])
     ).trim();
