@@ -1,4 +1,3 @@
-import type { EmbeddedRevision } from "@estifanos-sh/convex-embedded/browser";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   FileText,
@@ -286,7 +285,6 @@ const Opened = memo(function Opened(props: {
     return title.subscribe(show);
   }, [title]);
   const sealed = space.space.kind === "private";
-  const [viewing, setViewing] = useState<EmbeddedRevision | null>(null);
   const [reopen, setReopen] = useState(0);
   const editor = useRef<EditorPaneHandle | null>(null);
   const record = useMutation(visit);
@@ -363,17 +361,7 @@ const Opened = memo(function Opened(props: {
           </article>
         </div>
         {shell.inspector === "history" ? (
-          <HistoryPanel
-            page={id}
-            sealed={sealed}
-            now={now}
-            selected={viewing}
-            onSelect={setViewing}
-            onClose={() => {
-              setViewing(null);
-              shell.inspect(null);
-            }}
-          />
+          <HistoryPanel page={id} sealed={sealed} now={now} onClose={() => shell.inspect(null)} />
         ) : null}
       </div>
       {shell.inspector === "comments" ? (

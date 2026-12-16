@@ -1,6 +1,7 @@
 const day = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" });
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const short = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 /**
  * A time as a sentence says it against `now`: "just now", "12 minutes ago", "3 hours ago",
@@ -18,4 +19,12 @@ export function ago(at: number, now: number): string {
   if (at >= midnight - 86_400_000) return `yesterday at ${clock.format(at)}`;
   if (at >= midnight - 6 * 86_400_000) return weekday.format(at);
   return day.format(at);
+}
+
+/** A day as the history strip labels its oldest end: today, yesterday, a weekday this week, else a short date. */
+export function dayOf(at: number, now: number): string {
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  if (at >= midnight) return "Today";
+  if (at >= midnight - 86_400_000) return "Yesterday";
+  return at >= midnight - 6 * 86_400_000 ? weekday.format(at) : short.format(at);
 }

@@ -9,10 +9,11 @@ import type { Id } from "~convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 
 import { numbers } from "../../lib/kinds";
-import { body, LOCKED } from "../../lib/workspace";
+import { body } from "../../lib/workspace";
+import { dayOf } from "../../lib/when";
 
 import { type Attempt } from "../../lib/failure";
-import { unexplained, why } from "../../lib/refused";
+import { keptTitle, strip, unexplained, why } from "../../lib/refused";
 import { Banner, Details, Loading, when } from "./ui";
 import { failures } from "./lib/client";
 
@@ -50,14 +51,6 @@ function Kept(props: { page: Id<"pages">; revId: string }): ReactElement {
   );
 }
 
-const day = new Intl.DateTimeFormat(undefined, { weekday: "long" });
-const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-
-/** The strip's end label for `at`: the weekday within the last week, else the date. */
-function label(at: number, now: number): string {
-  return now - at < 6 * 86_400_000 ? day.format(at) : date.format(at);
-}
-
 /** What the panel says of one revision: a line naming it, and a line on what restoring does. */
 function described(revision: EmbeddedRevision): { what: string; why: string; verb: string } {
   if (revision.origin === "rejected")
@@ -72,13 +65,10 @@ function described(revision: EmbeddedRevision): { what: string; why: string; ver
       why: "Restoring brings the page back.",
       verb: "Restore this version",
     };
-  const value: unknown = revision.value;
-  const kept =
-    typeof value === "object" && value !== null && "title" in value ? value.title : undefined;
-  const title = kept instanceof ArrayBuffer ? LOCKED : typeof kept === "string" ? kept : "";
+  const title = keptTitle(revision);
   return {
     what: `Version saved ${when(revision.createdAt)}`,
-    why: `Titled ${title === "" ? "Untitled" : `“${title}”`}. Restoring puts back the title and every block as they were.`,
+    why: `Titled ${title === undefined ? "Untitled" : `“${title}”`}. Restoring puts back the title and every block as they were.`,
     verb: "Restore this version",
   };
 }
@@ -96,16 +86,11 @@ export function History(props: {
   page: Id<"pages">;
   sealed: boolean;
   now: number;
-  selected: EmbeddedRevision | null;
-  onSelect: (revision: EmbeddedRevision | null) => void;
   onClose: () => void;
 }): ReactElement {
   const listed = usePaginatedQuery(api.rev.list, { id: props.page }, { initialNumItems: PAGE });
   const loading = listed.status === "LoadingFirstPage";
-  const { status, loadMore } = listed;
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(PAGE);
-  }, [status, loadMore]);
+  const [chosen, setChosen] = useState<string | null>(null);
   const save = useMutation(api.rev.create);
   const restore = useMutation(api.rev.restore);
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
@@ -118,10 +103,9 @@ export function History(props: {
       setAttempt({ kind: "failed", failure: failures.decode(error) });
     }
   };
-  const revisions = listed.results
-    .filter((revision) => revision.status === "retained")
-    .sort((left, right) => left.createdAt - right.createdAt);
-  const { selected, now, onClose } = props;
+  const revisions = strip(listed.results);
+  const selected = revisions.find((revision) => revision.revId === chosen) ?? null;
+  const { now, onClose } = props;
   useEffect(() => {
     const close = (event: KeyboardEvent): void => {
       if (event.key === "Escape" && !event.defaultPrevented) onClose();
@@ -168,12 +152,20 @@ export function History(props: {
                 aria-label={described(revision).what}
                 title={described(revision).what}
                 style={{ left: `${((revision.createdAt - first) / span) * 100}%` }}
-                onClick={() => props.onSelect(selected?.revId === revision.revId ? null : revision)}
+                onClick={() =>
+                  setChosen(selected?.revId === revision.revId ? null : revision.revId)
+                }
               />
             ))}
           </div>
           <div className="tickLabels">
-            <span>{label(first, now)}</span>
+            {listed.status === "CanLoadMore" ? (
+              <button type="button" className="underline" onClick={() => listed.loadMore(PAGE)}>
+                Earlier
+              </button>
+            ) : (
+              <span>{dayOf(first, now)}</span>
+            )}
             <span>Now</span>
           </div>
         </>
@@ -189,7 +181,7 @@ export function History(props: {
         <Button
           variant="secondary"
           disabled={attempt.kind === "asked"}
-          onClick={() => void run(async () => props.onSelect(await save({ id: props.page })))}
+          onClick={() => void run(async () => setChosen((await save({ id: props.page })).revId))}
         >
           Save a version
         </Button>
@@ -199,7 +191,7 @@ export function History(props: {
             onClick={() =>
               void run(async () => {
                 await restore({ id: props.page, revId: selected.revId });
-                props.onSelect(null);
+                setChosen(null);
               })
             }
           >

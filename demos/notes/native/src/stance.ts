@@ -1,4 +1,3 @@
-import {} from "react";
 import { Alert } from "react-native";
 
 import { edits, linkedTo, stanceWord, waiting, type Stance } from "../../lib/stance";

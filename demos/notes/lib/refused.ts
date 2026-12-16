@@ -2,6 +2,7 @@ import type { FunctionReturnType } from "convex/server";
 
 import type { api } from "../convex/_generated/api.ts";
 import { REFUSED, REFUSED_OTHER } from "./sentences.ts";
+import { LOCKED } from "./workspace.ts";
 
 /** The pages of Home's Recent, and so the pages whose newest write Home checks for a refusal. */
 export const RECENT = 8;
@@ -48,4 +49,21 @@ export function why(revision: Pick<Revision, "code" | "data">): string {
 export function unexplained(revision: Pick<Revision, "code" | "data">): string | undefined {
   const code = codeOf(revision);
   return code !== undefined && Object.hasOwn(REFUSED, code) ? undefined : (code ?? "No code");
+}
+
+/**
+ * The revisions a history strip lays out, oldest first, of the pages `rev:list` loaded so far: the
+ * retained ones, each a version kept or a write refused, never the active one that is the page now.
+ */
+export function strip<R extends Pick<Revision, "status">>(listed: readonly R[]): R[] {
+  return listed.filter((revision) => revision.status === "retained").reverse();
+}
+
+/** The title a revision kept, when its value names one in words; a sealed one's reads locked. */
+export function keptTitle(revision: Pick<Revision, "value">): string | undefined {
+  const value: unknown = revision.value;
+  if (typeof value !== "object" || value === null) return undefined;
+  const title = "title" in value ? value.title : undefined;
+  if (title instanceof ArrayBuffer) return LOCKED;
+  return typeof title === "string" && title !== "" ? title : undefined;
 }

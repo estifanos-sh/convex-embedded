@@ -8,29 +8,21 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { named } from "./commands";
 import { navigator, failures } from "./client";
-import { type Failure } from "../../lib/failure";
-import { unexplained, why, type Revision } from "../../lib/refused";
+import type { Attempt } from "../../lib/failure";
+import { keptTitle, strip, unexplained, why, type Revision } from "../../lib/refused";
 import { what } from "./refusal";
 import { Sheet } from "./screens";
 import { corner, ios, palettes, space, text, useScheme, type Palette } from "./theme";
 import { Kept } from "./blocks";
 import { Banner, Button, Details, Empty, Loading } from "./ui";
-import { dayOf, opening, useNow } from "./when";
-import { ago } from "../../lib/when";
+import { opening, useNow } from "./when";
+import { ago, dayOf } from "../../lib/when";
 
 import { numbers } from "../../lib/kinds";
-import { body, LOCKED } from "../../lib/workspace";
+import { body } from "../../lib/workspace";
 
-type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; failure: Failure };
-
-/** The title a revision kept, when its value names one in words. */
-function titled(revision: Revision): string | undefined {
-  const value: unknown = revision.value;
-  if (typeof value !== "object" || value === null) return undefined;
-  const title = "title" in value ? value.title : undefined;
-  if (title instanceof ArrayBuffer) return LOCKED;
-  return typeof title === "string" && title !== "" ? title : undefined;
-}
+/** How many revisions a page of the history reads. */
+const PAGE = 32;
 
 /**
  * A page's history (§8.2 History): the page as each revision kept it, and a strip of its
@@ -50,16 +42,16 @@ export function HistorySheet({
   const styles = sheets[useScheme()];
   const held = useQuery(api.spaces.get, { id: space });
   const read = useQuery(api.pages.get, { id: page });
-  const revisions = usePaginatedQuery(api.rev.list, { id: page }, { initialNumItems: 32 });
+  const revisions = usePaginatedQuery(api.rev.list, { id: page }, { initialNumItems: PAGE });
   const save = useMutation(api.rev.create);
   const restore = useMutation(api.rev.restore);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [step, setStep] = useState<Step>({ kind: "idle" });
+  const [step, setStep] = useState<Attempt>({ kind: "idle" });
   const editor = held !== undefined && held.member.role !== "viewer";
-  const oldest = [...revisions.results].reverse();
+  const oldest = strip(revisions.results);
   const shown = oldest.find((revision) => revision.revId === chosen) ?? oldest.at(-1);
   const run = (work: Promise<unknown>, after?: () => void) => {
-    setStep({ kind: "busy" });
+    setStep({ kind: "asked" });
     work.then(
       () => {
         setStep({ kind: "idle" });
@@ -73,11 +65,12 @@ export function HistorySheet({
   const footer =
     revisions.status === "LoadingFirstPage" || shown === undefined ? null : (
       <Strip
-        busy={step.kind === "busy"}
+        busy={step.kind === "asked"}
         chosen={shown}
         editor={editor}
         now={now}
         onChoose={(revision) => setChosen(revision.revId)}
+        onEarlier={revisions.status === "CanLoadMore" ? () => revisions.loadMore(PAGE) : undefined}
         onRestore={() =>
           run(restore({ id: page, revId: shown.revId }), () => navigator.dismissed(screen))
         }
@@ -96,7 +89,7 @@ export function HistorySheet({
         >
           {editor ? (
             <Button
-              busy={step.kind === "busy"}
+              busy={step.kind === "asked"}
               label="Save a version"
               onPress={() => run(save({ id: page }))}
             />
@@ -105,7 +98,7 @@ export function HistorySheet({
       ) : (
         <View style={styles.page}>
           <Text style={[text.page, styles.ink]}>
-            {shown.deleted ? current : (titled(shown) ?? current)}
+            {shown.deleted ? current : (keptTitle(shown) ?? current)}
           </Text>
           <Text style={[text.footnote, styles.muted, styles.meta]}>
             {opening(ago(shown.createdAt, now))}
@@ -113,7 +106,7 @@ export function HistorySheet({
           {editor ? (
             <View style={styles.save}>
               <Button
-                busy={step.kind === "busy"}
+                busy={step.kind === "asked"}
                 kind={ios ? "secondary" : "tonal"}
                 label="Save a version now"
                 onPress={() => run(save({ id: page }))}
@@ -157,6 +150,7 @@ function Strip({
   busy,
   now,
   onChoose,
+  onEarlier,
   onRestore,
 }: {
   revisions: readonly Revision[];
@@ -165,6 +159,8 @@ function Strip({
   busy: boolean;
   now: number;
   onChoose: (revision: Revision) => void;
+  /** Loads the page of revisions before the oldest shown, while `rev:list` holds more. */
+  onEarlier: (() => void) | undefined;
   onRestore: () => void;
 }) {
   const styles = sheets[useScheme()];
@@ -210,9 +206,15 @@ function Strip({
         })}
       </View>
       <View style={styles.labels}>
-        <Text style={[text.footnote, styles.muted]}>
-          {first === undefined ? "" : dayOf(first.createdAt, now)}
-        </Text>
+        {onEarlier === undefined ? (
+          <Text style={[text.footnote, styles.muted]}>
+            {first === undefined ? "" : dayOf(first.createdAt, now)}
+          </Text>
+        ) : (
+          <Text accessibilityRole="button" onPress={onEarlier} style={[text.footnote, styles.ink]}>
+            Earlier
+          </Text>
+        )}
         <Text style={[text.footnote, styles.muted]}>Now</Text>
       </View>
       {editor ? (
