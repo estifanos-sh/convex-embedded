@@ -3,6 +3,7 @@ package dev.convex.embedded.notes
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -655,11 +656,16 @@ class TrashModel(private val workspace: Workspace) {
         }
     }
 
-    /** Opens a read for each space the list newly names, and closes the reads of spaces it dropped. */
+    /**
+     * Opens a read for each space the list newly names, and closes the reads of spaces it dropped.
+     * A new read's watch starts once `held` names it: a state flow hands its current value at once,
+     * so a watch started before would refresh over the spaces held without it.
+     */
     private fun follow() {
+        val opened = ArrayList<Held>()
         val next = workspace.spaces.value.orEmpty().associate { entry ->
             val kept = held[entry.space.id]
-            entry.space.id to if (kept == null) open(entry) else Held(entry, kept.pages, kept.watch)
+            entry.space.id to if (kept == null) open(entry).also(opened::add) else Held(entry, kept.pages, kept.watch)
         }
         for ((id, gone) in held) {
             if (id in next) continue
@@ -667,6 +673,7 @@ class TrashModel(private val workspace: Workspace) {
             gone.pages.close()
         }
         held = next
+        opened.forEach { it.watch.start() }
     }
 
     private fun open(entry: SpaceEntry): Held {
@@ -675,7 +682,7 @@ class TrashModel(private val workspace: Workspace) {
             "pages:trashed",
             mapOf("space" to entry.space.id.raw),
         )
-        return Held(entry, pages, workspace.scope.launch { pages.state.collect { refresh() } })
+        return Held(entry, pages, workspace.scope.launch(start = CoroutineStart.LAZY) { pages.state.collect { refresh() } })
     }
 
     private fun refresh() {

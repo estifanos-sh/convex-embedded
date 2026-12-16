@@ -358,7 +358,9 @@ fun BlockItem(
                 .then(
                     if (editable) {
                         Modifier
-                            .pointerInput(entry.id) {
+                            // Keyed by the block's key: landed() moving its id mid-drag must not
+                            // restart the gesture and strand the drag.
+                            .pointerInput(entry.key) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     val held = awaitLongPressOrCancellation(down.id)
@@ -373,12 +375,19 @@ fun BlockItem(
                                     }
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     lifting(entry.key, true, if (held == null) (last.position - down.position).y else 0f)
-                                    drag((held ?: last).id) { change ->
-                                        lifting(entry.key, false, change.positionChange().y)
-                                        change.consume()
+                                    var dropped = false
+                                    try {
+                                        drag((held ?: last).id) { change ->
+                                            lifting(entry.key, false, change.positionChange().y)
+                                            change.consume()
+                                        }
+                                        currentEvent.changes.forEach { it.consume() }
+                                        dropping(entry.key)
+                                        dropped = true
+                                    } finally {
+                                        // A gesture cancelled mid-drag puts the block back where it was.
+                                        if (!dropped) body.endDrag()
                                     }
-                                    currentEvent.changes.forEach { it.consume() }
-                                    dropping(entry.key)
                                 }
                             }
                             .semantics {
