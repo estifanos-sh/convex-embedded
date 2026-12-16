@@ -39,6 +39,8 @@ export interface Host {
   launch(steps: string[]): Promise<void>;
   /** How long the first launch's passkey sheet took to answer, on a host that shows one. */
   readonly passkeyMs?: number;
+  /** When that sheet's sign-up completed, on this machine's clock. */
+  readonly signedUp?: number;
   /** Puts the times of the lines it logs next on this machine's clock, where its own drifts. */
   clock?(): Promise<void>;
   close(): Promise<void>;

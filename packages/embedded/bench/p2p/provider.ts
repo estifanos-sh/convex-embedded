@@ -309,16 +309,17 @@ export class Provider {
 
   /**
    * Answers the passkey sheet `bundle` raises on `udid` until the provider has completed the
-   * sign-up (`passkeys registered`), after every UI test queued before it; started before the app
+   * sign-up (`passkeys registered`), and answers when the provider logged it, on this machine's
+   * clock, after every UI test queued before it; started before the app
    * is launched, so no sheet comes before the test is looking. The provider's `passkeys refused`,
    * the test ending by itself, the stream ending, `cancel` or the guard fails it. The queue goes
    * on only once the test's process group has closed: two test sessions over one derived data
    * directory block each other.
    */
-  answer(udid: string, bundle: string, cancel: AbortSignal): Promise<void> {
+  answer(udid: string, bundle: string, cancel: AbortSignal): Promise<number> {
     return this.queued(
       () =>
-        new Promise<void>((resolve, reject) => {
+        new Promise<number>((resolve, reject) => {
           const failed = (why: string) => new Error(`Sheets/testAnswer on ${udid}: ${why}`);
           if (cancel.aborted) return reject(failed("cancelled"));
           const stream = spawn(
@@ -345,19 +346,20 @@ export class Provider {
           type State =
             | { kind: "unattached" }
             | { kind: "asked"; run: ChildProcess }
-            | { kind: "answered"; run: ChildProcess }
+            | { kind: "answered"; run: ChildProcess; at: number }
             | { kind: "failed"; run: ChildProcess; error: Error }
             | { kind: "settled" };
           let state: State = { kind: "unattached" };
           const settle = (error: Error | undefined): void => {
             if (state.kind === "settled") return;
+            const at = state.kind === "answered" ? state.at : 0;
             state = { kind: "settled" };
             clearTimeout(guard);
             cancel.removeEventListener("abort", cancelled);
             out.close();
             err.close();
             stream.kill();
-            if (error === undefined) resolve();
+            if (error === undefined) resolve(at);
             else reject(error);
           };
           // The test runs as a process group of its own: xcodebuild cancels a run on SIGINT, as a
@@ -413,7 +415,10 @@ export class Provider {
             if (state.kind === "unattached" && line.includes("Filtering the log data")) begin();
             else if (state.kind !== "asked") return;
             else if (line.includes("passkeys registered")) {
-              state = { kind: "answered", run: state.run };
+              const at = logged(line);
+              if (at === undefined)
+                return fail(failed(`no time in the line ${line.slice(0, 120)}`));
+              state = { kind: "answered", run: state.run, at };
               signal(state.run, "SIGINT");
             } else if (line.includes("passkeys refused"))
               fail(failed(`the provider refused the sign-up: ${line.slice(-200)}`));
@@ -448,3 +453,12 @@ export class Provider {
     return next;
   }
 }
+
+/**
+ * When a `log stream --style compact` line was logged, on this machine's clock: a simulator logs
+ * in its host's time zone, as `Date.parse` reads a time with none.
+ */
+const logged = (line: string): number | undefined => {
+  const parts = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d+)/.exec(line);
+  return parts === null ? undefined : Date.parse(`${parts[1]}T${parts[2]?.slice(0, 12)}`);
+};

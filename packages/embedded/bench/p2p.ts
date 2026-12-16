@@ -163,6 +163,7 @@ class IosHost implements Host {
   /** Whether the app has been launched: its first launch signs up through the passkey sheet. */
   private launched: "never" | "once" = "never";
   passkeyMs: number | undefined;
+  signedUp: number | undefined;
 
   private constructor(
     name: string,
@@ -302,9 +303,11 @@ class IosHost implements Host {
     // The sheet shows once the app runs: its span starts where the launch's ends.
     const launched = Date.now();
     process.stderr.write(`ios ${this.name} ${this.udid}: sign-up sheet\n`);
-    await answered;
+    // The sign-up ends as the provider completes it, not as the test that answered it closes,
+    // which the app's next steps never wait on.
+    this.signedUp = await answered;
     process.stderr.write(`ios ${this.name} ${this.udid}: signed up\n`);
-    this.passkeyMs = Date.now() - launched;
+    this.passkeyMs = this.signedUp - launched;
   }
 
   /** Ends the simulator and deletes it, after every setup, UI test and teardown queued before. */
@@ -1117,9 +1120,9 @@ try {
         );
         const joined = Date.now();
         await b.launch([`accept:${text}`]);
-        // The launch spans the simulator's launch and the passkey sheet a UI test answers; the
-        // join is what the app spends after it to accept.
-        const launched = Date.now();
+        // The launch spans the simulator's launch and the passkey sheet a UI test answers, up to
+        // the sign-up the provider completed; the join is what the app spends after it to accept.
+        const launched = b.signedUp ?? Date.now();
         const accepted = await done(b, `accept:${text}`, 0);
         result.accept = await said(b, "accept", 0);
         harness.launchMs = launched - joined - (b.passkeyMs ?? 0);
