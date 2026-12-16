@@ -52,11 +52,24 @@ enum Passkeys {
     try JSONEncoder().encode(held).write(to: directory.appending(path: "\(held.name).json"), options: .atomic)
   }
 
-  /// Every held passkey listed in the system's identity store, so the passkey sheet offers it.
-  static func publish() async throws -> Int {
-    let identities = all().compactMap(\.identity)
-    try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities)
-    return identities.count
+  /// Every held passkey listed in the system's identity store, so the passkey sheet offers it; `nil`
+  /// on a simulator, which runs no identity store service: a call there waits for good, and the
+  /// sheet lists the provider under "Other accounts" without it (`UITests/Sheets.swift`).
+  static func publish() async throws -> Int? {
+    #if targetEnvironment(simulator)
+      return nil
+    #else
+      let identities = all().compactMap(\.identity)
+      try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities)
+      return identities.count
+    #endif
+  }
+
+  /// `held` listed in the system's identity store, where the host runs one (`publish`).
+  static func list(_ held: Held) {
+    #if !targetEnvironment(simulator)
+      if let listed = held.identity { ASCredentialIdentityStore.shared.saveCredentialIdentities([listed]) }
+    #endif
   }
 }
 

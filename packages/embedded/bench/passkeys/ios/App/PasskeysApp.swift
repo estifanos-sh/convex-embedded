@@ -27,12 +27,14 @@ struct PasskeysApp: App {
             return log.error("passkeys provider off")
           }
         }
-        // On once elected: the listing below needs the identity store, which a simulator lacks,
-        // so its answer can never come there, and the sheet lists the provider without it.
+        // On once elected; the listing after it is skipped on a simulator (`Passkeys.publish`).
         said = "on"
         log.notice("passkeys on")
         do {
-          let count = try await Passkeys.publish()
+          guard let count = try await Passkeys.publish() else {
+            said = "on, unlisted"
+            return log.notice("passkeys unlisted: no identity store on a simulator")
+          }
           said = "on, listed \(count)"
           log.notice("passkeys listed \(count, privacy: .public)")
         } catch {

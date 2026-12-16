@@ -31,7 +31,7 @@ final class Provider: ASCredentialProviderViewController {
         x: Base64URL.encode(point.prefix(32)), y: Base64URL.encode(point.suffix(32)),
         d: Base64URL.encode(key.rawRepresentation)))
     do { try Passkeys.write(held) } catch { return refuse(.failed) }
-    if let listed = held.identity { ASCredentialIdentityStore.shared.saveCredentialIdentities([listed]) }
+    Passkeys.list(held)
     let cose = CBOR.map([
       (.int(1), .int(2)), (.int(3), .int(-7)), (.int(-1), .int(1)),
       (.int(-2), .bytes(point.prefix(32))), (.int(-3), .bytes(point.suffix(32))),
