@@ -197,7 +197,12 @@ class IosHost implements Host {
     );
     createInterface({ input: this.stream.stdout ?? process.stdin }).on("line", (raw) => {
       const line = IosHost.stamped(raw);
-      if (line !== undefined) this.lines.push(line);
+      if (line === undefined) return;
+      // Each drill step as it ends, the first write, and every refusal, so a run that waits names
+      // the app's last step.
+      if (/^drill (.* done$|signin |wrote 1\b|.*(failed|refused))/.test(line.message))
+        process.stderr.write(`ios ${name} ${udid}: ${line.message.slice(0, 200)}\n`);
+      this.lines.push(line);
     });
   }
 
@@ -1383,6 +1388,7 @@ try {
       result.pass = false;
       result.error = error instanceof Error ? error.message : String(error);
       result.tail = tails(a, b);
+      process.stderr.write(`p2p run ${String(at)} failed: ${String(result.error)}\n`);
     } finally {
       if (result.pass !== true || values.logs) {
         const logs = join(TARGET, "logs");
@@ -1398,6 +1404,12 @@ try {
         );
         result.logs = join(logs, `${String(process.pid)}-${String(at)}-*.log`);
       }
+      // The result before the hosts close: a simulator's shutdown that never ends holds no answer.
+      const line = JSON.stringify(result);
+      process.stdout.write(`${line}\n`);
+      appendFileSync(report, `${line}\n`);
+      if (result.pass !== true) process.exitCode = 1;
+      process.stderr.write(`p2p run ${String(at)}: teardown\n`);
       await Promise.all([a.close(), b.close()]);
       // A run that threw between its stop and its restart leaves the shared deployment down and
       // the network cut, and every later run's sign-in fails on them.
@@ -1406,10 +1418,6 @@ try {
         await cut(false);
       }
     }
-    const line = JSON.stringify(result);
-    process.stdout.write(`${line}\n`);
-    appendFileSync(report, `${line}\n`);
-    if (result.pass !== true) process.exitCode = 1;
   }
 } finally {
   await meet?.end();
