@@ -649,7 +649,7 @@ impl Field {
     /// docs/spec/fields/held.yaml, Moved
     pub fn moved(&mut self, since: u64) -> Result<bool, StorageError> {
         match self {
-            Self::Text(chars) => Ok(chars.view.moved() | (chars.view.total().shown == 0)),
+            Self::Text(chars) => Ok(chars.view.moved()),
             Self::Kinds(containers) => Ok(containers.moved()? || containers.sequence != since),
         }
     }
