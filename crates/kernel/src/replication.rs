@@ -512,10 +512,15 @@ impl Core {
         if !row.fields.is_empty() {
             return;
         }
+        self.roomed(now, &row.table, &row.id);
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Frame
+    fn roomed(&mut self, now: Time, table: &str, id: &str) {
         let online = matches!(&self.client, ClientState::Active(client) if client.connected());
         let moved = self
             .peers
-            .landed(&self.store, &row.table, &row.id, online, &mut self.broken);
+            .landed(&self.store, table, id, online, &mut self.broken);
         self.rendered(now, moved);
     }
 
@@ -544,6 +549,8 @@ impl Core {
                         self.changed(now, row);
                         self.calls.landed();
                     }
+                    // docs/spec/sync/pages.yaml, Applied
+                    TickEvent::Kept(row) => self.roomed(now, &row.table, &row.document_id),
                     TickEvent::Settlement(settlement) => {
                         self.shared(now, settlement);
                         self.authors.remove(&settlement.mutation_id);

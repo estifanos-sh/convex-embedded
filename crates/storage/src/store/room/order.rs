@@ -1408,6 +1408,38 @@ impl Room {
                     .map(|(_, author, turn, op)| (*author, *turn, *op)),
             );
         }
+        self.settle(decided);
+        if let Some(held) = self.units.get_mut(unit) {
+            *held = marks;
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Frame; docs/spec/sync/pages.yaml, Applied
+    pub fn released(&mut self, table: u32, row: &RowKey) {
+        let from = UnitKey {
+            table,
+            row: row.clone(),
+            field: None,
+        };
+        let me = self.me;
+        let decided: Vec<(Author, u32, u32)> = self
+            .index
+            .range((from, Author::default(), 0, 0)..)
+            .take_while(|(unit, ..)| unit.table == table && unit.row == *row)
+            .filter(|(_, author, turn, _)| {
+                *author == me
+                    && self.frames.get(&(*author, *turn)).is_some_and(|held| {
+                        held.principal == Principal::Named
+                            && matches!(held.stage, Stage::Placed { .. })
+                    })
+            })
+            .map(|(_, author, turn, op)| (*author, *turn, *op))
+            .collect();
+        self.settle(decided);
+    }
+
+    /// docs/spec/sync/peers.yaml, Frame
+    fn settle(&mut self, decided: Vec<(Author, u32, u32)>) {
         count(UNPLACED, decided.len());
         for key in decided {
             let Some(held) = self.frames.get_mut(&(key.0, key.1)) else {
@@ -1424,9 +1456,6 @@ impl Room {
                 continue;
             };
             self.out(&cell, key);
-        }
-        if let Some(held) = self.units.get_mut(unit) {
-            *held = marks;
         }
     }
 

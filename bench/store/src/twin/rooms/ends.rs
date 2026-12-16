@@ -675,6 +675,11 @@ impl End for Product {
         for (cell, content, _) in &answer.cells {
             self.landed.insert(*cell, *content);
         }
+        drop(
+            self.room
+                .released(TABLE, &answer.row.to_string())
+                .expect("room event"),
+        );
     }
 
     fn bodied(&self, record: usize) -> Option<bool> {

@@ -171,6 +171,14 @@ impl Rooms {
         let Some(id) = filed(store, table, row)? else {
             return Ok(Moved::default());
         };
+        // docs/spec/sync/pages.yaml, Applied
+        let released = match value::RowId::decode(row) {
+            Some(at) => match store.id().resolve(table, at)?.hosted() {
+                Some(hosted) => store.remote().settled().at(table, &hosted)?.is_none(),
+                None => false,
+            },
+            None => false,
+        };
         let rows = BTreeSet::from([
             (table.to_owned(), row.to_owned()),
             (table.to_owned(), id.clone()),
@@ -201,6 +209,11 @@ impl Rooms {
                 ..Moved::default()
             };
             for (_, stream) in streams.iter_mut() {
+                if released {
+                    for (table, row) in &rows {
+                        moved.join(stream.released_in(event, table, row)?);
+                    }
+                }
                 let (held, shown) = stream.holds_in(event, table, row)?;
                 holds |= held;
                 moved.join(shown);

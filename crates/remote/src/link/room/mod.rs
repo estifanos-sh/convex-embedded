@@ -616,6 +616,18 @@ impl Draft<'_> {
         })
     }
 
+    /// docs/spec/sync/peers.yaml, Frame; docs/spec/sync/pages.yaml, Applied
+    pub fn released_in(
+        &mut self,
+        event: &Event<'_, '_>,
+        table: &str,
+        row: &str,
+    ) -> Result<Moved, StorageError> {
+        Ok(self
+            .lend_in(event, |_, order| order.released(table, row))?
+            .1)
+    }
+
     /// docs/spec/sync/peers.yaml, Room, Released
     pub fn unseat_in(&mut self, event: &Event<'_, '_>) -> Result<Moved, StorageError> {
         let (met, mut moved) = self.lend_in(event, |_, order| order.met())?;
@@ -640,6 +652,11 @@ impl Stream {
                 shown
             })?
             .0)
+    }
+
+    /// docs/spec/sync/peers.yaml, Frame; docs/spec/sync/pages.yaml, Applied
+    pub fn released(&mut self, table: &str, row: &str) -> Result<Moved, StorageError> {
+        Ok(self.lend(|_, order| order.released(table, row))?.1)
     }
 
     /// docs/spec/sync/peers.yaml, Released

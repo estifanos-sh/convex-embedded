@@ -33,6 +33,13 @@ impl Order<'_, '_> {
         self.filed(&paired)
     }
 
+    /// docs/spec/sync/peers.yaml, Frame; docs/spec/sync/pages.yaml, Applied
+    pub fn released(&mut self, table: &str, row: &str) {
+        if let Some(unit) = self.facts.unit(table, row, None, false) {
+            self.room.released(unit.table, &unit.row);
+        }
+    }
+
     /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
     pub fn sourced(&mut self, reference: &Reference) -> Paired {
         let mut paired = Vec::new();

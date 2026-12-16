@@ -2165,11 +2165,14 @@ Frame:
   rule: >-
     Where a held room frame stands: its signed header alone, its body awaited, or anchored past the
     log this end holds; its body held but anchored past that log; placed, its body checked, holding
-    how many of its writes a landing's marks decided, all of them settling it; cut, its body held
+    how many of its writes are decided, each by a landing's marks or, of its own frame whose push
+    the deployment answered, by the release of the row it wrote (sync/pages.yaml, Applied), the one
+    event a row the answer withholds ever has (mutations/settlement.yaml, Written), whichever comes
+    first, never by the answer alone, all of them settling it; cut, its body held
     past its author's cut, its writes let go; or kept, decided and let go to its header, a body
     never taken again. A landing past its anchor places a body that waited and returns any other
     frame to its header.
-  from: [Projected, Room, Forked]
+  from: [Projected, Room, Forked, sync/pages.Applied, mutations/settlement.Written]
   machine:
     states:
       Header: {}
@@ -2178,12 +2181,12 @@ Frame:
       Placed: { holds: { settled: u32 } }
       Cut: {}
       Kept: {}
-    inputs: { Ahead: {}, Body: {}, Landed: {}, Settled: {}, Cut: {}, Decided: {} }
+    inputs: { Ahead: {}, Body: {}, Landed: {}, Settled: {}, Released: {}, Cut: {}, Decided: {} }
     transitions:
       Header: { Ahead: HeaderAhead, Body: [Placed, Cut], Landed: Header, Cut: Cut, Decided: Kept }
       HeaderAhead: { Body: [BodyAhead, Cut], Landed: Header, Cut: Cut }
       BodyAhead: { Landed: Placed, Cut: Cut }
-      Placed: { Settled: Placed, Landed: Header, Cut: Cut, Decided: Kept }
+      Placed: { Settled: Placed, Released: Placed, Landed: Header, Cut: Cut, Decided: Kept }
       Cut: { Landed: Header, Decided: Kept }
       Kept: { Landed: Header }
 

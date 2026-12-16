@@ -16,6 +16,7 @@ inductive Input where
   | Body
   | Landed
   | Settled
+  | Released
   | Cut
   | Decided
   deriving DecidableEq, Repr
@@ -47,6 +48,8 @@ inductive Step : State → Input → State → Prop where
       Step .BodyAhead .Cut .Cut
   | Placed_Settled_Placed {s_settled : Nat} {t_settled : Nat} :
       Step (.Placed s_settled) .Settled (.Placed t_settled)
+  | Placed_Released_Placed {s_settled : Nat} {t_settled : Nat} :
+      Step (.Placed s_settled) .Released (.Placed t_settled)
   | Placed_Landed_Header {s_settled : Nat} :
       Step (.Placed s_settled) .Landed .Header
   | Placed_Cut_Cut {s_settled : Nat} :
