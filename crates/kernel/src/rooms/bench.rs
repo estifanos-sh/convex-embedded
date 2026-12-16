@@ -445,6 +445,11 @@ impl Bench {
         self.rooms.unlinked(link, ended);
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Connection
+    pub fn closed(&mut self) {
+        self.rooms.closed();
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
     pub fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
         let moved = self.rooms.streamed(link, stream, opened);

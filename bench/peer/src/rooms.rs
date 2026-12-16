@@ -35,8 +35,9 @@
 //!   2 through it, and the link that comes up carries the room's stream, its id written first.
 //! - `redial`: account 1's dial of account 2 begins a link whose handshake ends before it opens
 //!   (`idle`, then `lost`): the dial is over, so account 2 is dialed again; a link refused
-//!   `identity` leaves it undialed until the logs move, and the move dials it again
-//!   (docs/spec/sync/peers.yaml, Dialed).
+//!   `identity` leaves it undialed until the logs move, and the move dials it again; an endpoint
+//!   that stops while that dial is in its handshake ends the dial, so the endpoint opened again
+//!   dials account 2 anew (docs/spec/sync/peers.yaml, Dialed, Connection).
 //! - `seatdial`: a device added to account 2 dials account 1 before account 1's logs seat it, so
 //!   account 1 refuses the link `identity` and the dialer waits for its own logs to move, which
 //!   moved before it dialed; once account 1's logs seat the device, account 1 dials it
@@ -1441,12 +1442,16 @@ fn redial(dir: &Path) -> Result<String, String> {
         )
         .map_err(|error| error.to_string())?;
     dials.push(turn(&mut device)?);
+    device.dialed(&far, Some(0));
+    device.closed();
+    device.reach();
+    dials.push(turn(&mut device)?);
     let said = format!(
-        "dials of account 2: {} at first, then after a link the dial began ended before it opened {} (idle), {} (lost), {} (identity), then {} once the logs moved",
-        dials[0], dials[1], dials[2], dials[3], dials[4]
+        "dials of account 2: {} at first, then after a link the dial began ended before it opened {} (idle), {} (lost), {} (identity), then {} once the logs moved, and {} once the endpoint stopped mid-handshake and opened again",
+        dials[0], dials[1], dials[2], dials[3], dials[4], dials[5]
     );
-    if dials != [1, 1, 1, 0, 1] {
-        return Err(format!("{said} (want 1, 1, 1, 0, 1)"));
+    if dials != [1, 1, 1, 0, 1, 1] {
+        return Err(format!("{said} (want 1, 1, 1, 0, 1, 1)"));
     }
     Ok(said)
 }

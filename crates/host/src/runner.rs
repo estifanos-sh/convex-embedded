@@ -445,7 +445,7 @@ impl Runner {
                 return None;
             }
         };
-        self.frames.clear();
+        self.release();
         let closed = match catch_unwind(AssertUnwindSafe(|| self.core.close(self.clock.last))) {
             Ok(closed) => closed.map_err(Failure::from),
             Err(_) => Err(panicked()),
@@ -453,11 +453,18 @@ impl Runner {
         Some((answer, closed.and(result)))
     }
 
+    /// docs/spec/sync/peers.yaml, Connection
+    fn release(&mut self) {
+        self.frames.clear();
+        #[cfg(feature = "endpoint")]
+        drop(self.peer.stop(self.wait.poll.registry()));
+    }
+
     fn fail(&mut self, failure: Failure) {
         if !matches!(self.state, State::Failed(_)) {
             self.performer.failed(&failure);
         }
-        self.frames.clear();
+        self.release();
         self.inputs.clear();
         let state = std::mem::replace(&mut self.state, State::Failed(failure.clone()));
         match state {

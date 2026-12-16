@@ -1416,25 +1416,37 @@ impl Room {
 
     /// docs/spec/sync/peers.yaml, Frame; docs/spec/sync/pages.yaml, Applied
     pub fn released(&mut self, table: u32, row: &RowKey) {
-        let from = UnitKey {
+        let me = self.me;
+        let last = Author {
+            account: u32::MAX,
+            device: u32::MAX,
+        };
+        let mut decided = Vec::new();
+        let mut unit = UnitKey {
             table,
             row: row.clone(),
             field: None,
         };
-        let me = self.me;
-        let decided: Vec<(Author, u32, u32)> = self
-            .index
-            .range((from, Author::default(), 0, 0)..)
-            .take_while(|(unit, ..)| unit.table == table && unit.row == *row)
-            .filter(|(_, author, turn, _)| {
-                *author == me
-                    && self.frames.get(&(*author, *turn)).is_some_and(|held| {
-                        held.principal == Principal::Named
-                            && matches!(held.stage, Stage::Placed { .. })
+        loop {
+            decided.extend(
+                self.index
+                    .range((unit.clone(), me, 0, 0)..=(unit.clone(), me, u32::MAX, u32::MAX))
+                    .filter(|(_, author, turn, _)| {
+                        self.frames.get(&(*author, *turn)).is_some_and(|held| {
+                            held.principal == Principal::Named
+                                && matches!(held.stage, Stage::Placed { .. })
+                        })
                     })
-            })
-            .map(|(_, author, turn, op)| (*author, *turn, *op))
-            .collect();
+                    .map(|(_, author, turn, op)| (*author, *turn, *op)),
+            );
+            let past = (unit, last, u32::MAX, u32::MAX);
+            match self.index.range((Excluded(past), Unbounded)).next() {
+                Some((next, ..)) if next.table == table && next.row == *row => {
+                    unit = next.clone();
+                }
+                _ => break,
+            }
+        }
         self.settle(decided);
     }
 

@@ -123,8 +123,7 @@ impl Peer {
                 inputs.push(self.listen(registry, seed, protocol, relay, platform));
             }
             CoreEffect::Unlisten => {
-                if let Some(mut station) = self.station.take() {
-                    station.stop(registry, now);
+                if let Some(station) = self.stop(registry) {
                     if !station.discovers() {
                         platform.push(CoreEffect::Unlisten);
                     }
@@ -187,6 +186,13 @@ impl Peer {
             }
             _ => {}
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Connection
+    pub(crate) fn stop(&mut self, registry: &Registry) -> Option<Station> {
+        let mut station = self.station.take()?;
+        station.stop(registry, Instant::now());
+        Some(station)
     }
 
     /// docs/spec/runtime/host.yaml, Station, Apart

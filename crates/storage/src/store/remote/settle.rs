@@ -343,10 +343,22 @@ impl Txn<'_> {
         (at, now_ms): (i64, i64),
         born: bool,
     ) -> Result<bool, StorageError> {
-        if self
-            .dirty_updated(table, local_id)?
-            .is_none_or(|updated| updated != expected_commit_seq)
-        {
+        let Some(updated) = self.dirty_updated(table, local_id)? else {
+            return Ok(false);
+        };
+        if updated != expected_commit_seq {
+            // docs/spec/sync/pages.yaml, Applied
+            let hosted = match self.remote_doc_read(table, local_id)? {
+                Some(head) => Some(head.server_document_id),
+                None => self
+                    .id_read(table, local_id)?
+                    .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
+            };
+            if let Some(hosted) = hosted {
+                let identity = self.identity_key.read();
+                self.driver
+                    .keys(&mut |keys| keys.settled_write(&identity, at, table, &hosted))?;
+            }
             return Ok(false);
         }
         // docs/spec/sync/pages.yaml, Release

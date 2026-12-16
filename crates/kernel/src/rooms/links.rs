@@ -324,6 +324,15 @@ impl Rooms {
         for link in links {
             self.unlinked(link, "closed");
         }
+        // docs/spec/sync/peers.yaml, Connection
+        self.wanted.retain(|_, dial| match *dial {
+            Dial::Dialed(_) => {
+                *dial = Dial::Asked;
+                true
+            }
+            Dial::Unasked(_) => false,
+            Dial::Asked | Dial::Refused => true,
+        });
     }
 
     /// docs/spec/sync/peers.yaml, Dialed
