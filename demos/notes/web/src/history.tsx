@@ -104,6 +104,9 @@ export function History(props: {
     }
   };
   const revisions = strip(listed.results);
+  // Only an exhausted list is the whole history: a first page holding only the active revision
+  // may still have earlier ones behind it.
+  const empty = listed.status === "Exhausted" && revisions.length === 0;
   const selected = revisions.find((revision) => revision.revId === chosen) ?? null;
   const { now, onClose } = props;
   useEffect(() => {
@@ -125,9 +128,11 @@ export function History(props: {
             {shown?.why ??
               (loading
                 ? ""
-                : revisions.length === 0
+                : empty
                   ? "Save a version to come back to. An edit that can't be saved is kept here too."
-                  : "Choose a mark on the line to see what it holds.")}
+                  : revisions.length === 0
+                    ? "Earlier versions are kept further back."
+                    : "Choose a mark on the line to see what it holds.")}
           </p>
           {selected?.origin === "rejected" && unexplained(selected) !== undefined ? (
             <Details code={unexplained(selected)} />
@@ -139,7 +144,7 @@ export function History(props: {
       </header>
       {loading ? (
         <Loading />
-      ) : revisions.length === 0 ? null : (
+      ) : empty ? null : (
         <>
           <div className="ticks" role="group" aria-label="Versions">
             {revisions.map((revision) => (
@@ -159,12 +164,18 @@ export function History(props: {
             ))}
           </div>
           <div className="tickLabels">
-            {listed.status === "CanLoadMore" ? (
-              <button type="button" className="underline" onClick={() => listed.loadMore(PAGE)}>
+            {listed.status === "Exhausted" ? (
+              <span>{dayOf(first, now)}</span>
+            ) : (
+              <button
+                type="button"
+                className="underline"
+                disabled={listed.status !== "CanLoadMore"}
+                aria-busy={listed.status === "LoadingMore"}
+                onClick={() => listed.loadMore(PAGE)}
+              >
                 Earlier
               </button>
-            ) : (
-              <span>{dayOf(first, now)}</span>
             )}
             <span>Now</span>
           </div>

@@ -1,7 +1,7 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import * as Haptics from "expo-haptics";
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery, type PaginationStatus } from "convex/react";
 import { useState } from "react";
 import { StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -70,7 +70,8 @@ export function HistorySheet({
         editor={editor}
         now={now}
         onChoose={(revision) => setChosen(revision.revId)}
-        onEarlier={revisions.status === "CanLoadMore" ? () => revisions.loadMore(PAGE) : undefined}
+        more={revisions.status}
+        onEarlier={() => revisions.loadMore(PAGE)}
         onRestore={() =>
           run(restore({ id: page, revId: shown.revId }), () => navigator.dismissed(screen))
         }
@@ -82,6 +83,16 @@ export function HistorySheet({
       {step.kind === "failed" ? <Banner failure={step.failure} /> : null}
       {revisions.status === "LoadingFirstPage" ? (
         <Loading />
+      ) : shown === undefined && revisions.status !== "Exhausted" ? (
+        // A first page holding only the active revision: earlier ones may still be behind it.
+        <View style={styles.page}>
+          <Button
+            busy={revisions.status === "LoadingMore"}
+            kind={ios ? "secondary" : "tonal"}
+            label="Show earlier versions"
+            onPress={() => revisions.loadMore(PAGE)}
+          />
+        </View>
       ) : shown === undefined ? (
         <Empty
           body="A saved version keeps the page as it is now. Any edit the server doesn’t accept is kept here too."
@@ -150,6 +161,7 @@ function Strip({
   busy,
   now,
   onChoose,
+  more,
   onEarlier,
   onRestore,
 }: {
@@ -159,8 +171,10 @@ function Strip({
   busy: boolean;
   now: number;
   onChoose: (revision: Revision) => void;
-  /** Loads the page of revisions before the oldest shown, while `rev:list` holds more. */
-  onEarlier: (() => void) | undefined;
+  /** Where `rev:list` stands: Earlier shows until it is exhausted, loading while a page loads. */
+  more: PaginationStatus;
+  /** Loads the page of revisions before the oldest shown. */
+  onEarlier: () => void;
   onRestore: () => void;
 }) {
   const styles = sheets[useScheme()];
@@ -206,12 +220,17 @@ function Strip({
         })}
       </View>
       <View style={styles.labels}>
-        {onEarlier === undefined ? (
+        {more === "Exhausted" ? (
           <Text style={[text.footnote, styles.muted]}>
             {first === undefined ? "" : dayOf(first.createdAt, now)}
           </Text>
         ) : (
-          <Text accessibilityRole="button" onPress={onEarlier} style={[text.footnote, styles.ink]}>
+          <Text
+            accessibilityRole="button"
+            accessibilityState={{ busy: more === "LoadingMore", disabled: more !== "CanLoadMore" }}
+            onPress={more === "CanLoadMore" ? onEarlier : undefined}
+            style={[text.footnote, more === "CanLoadMore" ? styles.ink : styles.muted]}
+          >
             Earlier
           </Text>
         )}

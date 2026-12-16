@@ -31,7 +31,7 @@ import { QueryBoundary } from "./boundary";
 import { client, menus, navigator, failures } from "./client";
 import { named } from "./commands";
 import { spaceTitle, type Space } from "../../lib/workspace";
-import { detail, said, saying, type Failure } from "../../lib/failure";
+import { detail, saying, type Failure } from "../../lib/failure";
 import { refusal, refusedLine, unexplained } from "../../lib/refused";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
@@ -307,8 +307,7 @@ function CrumbName({ space }: { space: Space | undefined }) {
 
 /** A write the screen asked for was refused: says why. */
 function fail(error: unknown): void {
-  const failure = failures.decode(error);
-  menus.confirm(said(failure), detail(failure), "OK", () => undefined);
+  menus.confirm("That didn’t go through", detail(failures.decode(error)), "OK", () => undefined);
 }
 
 /**
