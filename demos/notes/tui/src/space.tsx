@@ -1,14 +1,14 @@
 import type { KeyEvent } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import { useQuery } from "convex/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
 import { pageTitle, title, type Space } from "../../lib/workspace.ts";
 import { client } from "./lib/client.ts";
 import { Note } from "./note.tsx";
-import { Quiet, Row, tone } from "./ui.tsx";
+import { Boundary, Quiet, Row, tone } from "./ui.tsx";
 
 /** Which pane the keys drive. */
 export type Focus = "spaces" | "pages" | "note";
@@ -21,7 +21,7 @@ export const FIRST = { kind: "first" } as const;
 /**
  * The open space: its pages, the last edited first, and the selected one open beside them. It
  * takes the keys while its pages or its note have focus. A page chosen by an id that settles
- * (docs/spec/storage/ids.md, Settled) is found by the id `pages:get` answers for it.
+ * (docs/spec/storage/ids.md, Settled) is found by the id `pages:get` answers for it ({@link Settles}).
  */
 export function SpaceView(props: {
   space: Space;
@@ -35,12 +35,8 @@ export function SpaceView(props: {
   const editable = space.member.role !== "viewer";
   const pages = useQuery(api.pages.list, { space: id });
   const [selection, setSelection] = useState<Selection<Id<"pages">>>(FIRST);
-  const got = useQuery(api.pages.get, selection.kind === "chosen" ? { id: selection.id } : "skip");
   const rows = pages ?? [];
-  const page =
-    selection.kind === "first"
-      ? rows[0]
-      : rows.find((row) => row._id === selection.id || row._id === got?.page._id);
+  const page = selection.kind === "first" ? rows[0] : rows.find((row) => row._id === selection.id);
   // The note pane holds the keys only while a page is open in it.
   const focus: Focus = props.focus === "note" && page === undefined ? "pages" : props.focus;
 
@@ -121,6 +117,14 @@ export function SpaceView(props: {
         )}
       </box>
       <box flexGrow={1} flexDirection="column">
+        {selection.kind === "chosen" && pages !== undefined && page === undefined ? (
+          <Boundary fallback={() => null}>
+            <Settles
+              id={selection.id}
+              onSettled={(settled) => setSelection({ kind: "chosen", id: settled })}
+            />
+          </Boundary>
+        ) : null}
         {page === undefined ? null : (
           <Note
             space={space}
@@ -132,4 +136,18 @@ export function SpaceView(props: {
       </box>
     </>
   );
+}
+
+/**
+ * A chosen page the list does not hold by `id`: `pages:get` answers the id it settled at, which the
+ * selection moves to. Its refusal (the space left, or offline and unheld) lands in the boundary
+ * around it, and nothing is open.
+ */
+function Settles(props: { id: Id<"pages">; onSettled: (settled: Id<"pages">) => void }): ReactNode {
+  const { id, onSettled } = props;
+  const settled = useQuery(api.pages.get, { id })?.page._id;
+  useEffect(() => {
+    if (settled !== undefined && settled !== id) onSettled(settled);
+  }, [id, settled, onSettled]);
+  return null;
 }

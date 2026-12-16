@@ -40,10 +40,10 @@ export class Body extends Editor<Block> implements Place {
 
   open(): void {
     super.open();
-    this.#stops.push(
-      this.title.follow(),
-      this.title.subscribe(() => this.#titled()),
-    );
+    this.#stops.push(this.title.follow());
+    // follow() reads at once: the caret maps from the title as it then stands.
+    this.#drawn = this.title.draft;
+    this.#stops.push(this.title.subscribe(() => this.#titled()));
   }
 
   close(): void {
