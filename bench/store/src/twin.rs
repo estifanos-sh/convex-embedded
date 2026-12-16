@@ -2,7 +2,7 @@
 //! `twin growth [kind] [axis]`, `twin tails [kind] [rounds]` (the tail gate's rule, `twin/growth.rs`),
 //! `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs`, `twin rekey` and `twin repointed`: the
-//! hand-built re-keys of `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin raw`: a held field raw and back after a re-key, `twin/raw.rs`; `twin followed`: an `_id` a read gave
+//! hand-built re-keys of `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin reborn`: a held text's seed and view once its last record leaves, `twin/reborn.rs`; `twin raw`: a held field raw and back after a re-key, `twin/raw.rs`; `twin followed`: an `_id` a read gave
 //! written after a rename of its writer, `twin/followed.rs`; `twin declared`: the argument a push names
 //! for each field a call declaring one wrote, `twin/declared.rs`; `twin settled`: a held field
 //! refiled with its row when the row's insert settles, `twin/settled.rs`; `twin archived`: a refused
@@ -69,6 +69,7 @@ mod note;
 mod pairs;
 mod raw;
 mod read;
+mod reborn;
 mod removed;
 mod restart;
 mod retired;
@@ -2919,6 +2920,13 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("reborn") {
+        return if reborn::reborn() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("removed") {
         return if removed::removed() {
             ExitCode::SUCCESS
@@ -3203,6 +3211,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let refiled = settled::settled();
     let renamed = followed::followed();
     let unraw = raw::raw();
+    let unborn = reborn::reborn();
     let scans = scanned::scanned();
     let gapped = gaps::gaps();
     let unwalked = walked::walked_rows();
@@ -3227,6 +3236,7 @@ pub fn run(args: &[String]) -> ExitCode {
         && refiled
         && renamed
         && unraw
+        && unborn
         && scans
         && gapped
         && unwalked

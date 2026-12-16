@@ -435,25 +435,14 @@ impl Holds {
             .collect()
     }
 
-    fn moved(
-        &mut self,
-        before: &BTreeMap<String, u64>,
-        pass: Pass,
-    ) -> Result<Vec<Moved>, StorageError> {
+    fn moved(&mut self, before: &BTreeMap<String, u64>) -> Result<Vec<Moved>, StorageError> {
         let mut moved = Vec::new();
         for (name, sequence) in before {
             let (Some(field), Some(place)) = (self.fields.get_mut(name), self.places.get(name))
             else {
                 continue;
             };
-            let shows = match pass {
-                Pass::Untaken => field.moved(*sequence)?,
-                // docs/spec/fields/base.yaml, Device
-                Pass::Taken { .. } => {
-                    field.moved(*sequence)? && (field.holding() || field.origin().is_none())
-                }
-            };
-            if shows {
+            if field.moved(*sequence)? {
                 moved.push(Moved {
                     field: name.clone(),
                     place: place.clone(),
@@ -885,7 +874,7 @@ impl Txn<'_> {
         self.held_landed(&mut holds, &before, true)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         let answered = answering(&before, shown);
-        let moved = holds.moved(&answered, pass)?;
+        let moved = holds.moved(&answered)?;
         if let Pass::Taken { .. } = pass {
             holds.follow(names);
         }

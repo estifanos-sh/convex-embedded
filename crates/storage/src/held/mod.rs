@@ -1071,6 +1071,7 @@ impl Chars {
         let Some(record) = self.records.remove(&counter) else {
             return Ok(());
         };
+        self.emptied_left(&record);
         self.images.remove(&counter);
         self.unsaved.left(counter);
         for delete in record.deletes() {
@@ -1081,6 +1082,13 @@ impl Chars {
             );
         }
         self.unhide(&record)
+    }
+
+    /// docs/spec/fields/log.yaml, Removed; docs/spec/fields/held.yaml, Moved
+    fn emptied_left(&self, record: &Record) {
+        if record.emptied != record::Emptied::No {
+            self.view.stale();
+        }
     }
 
     fn unhide(&mut self, record: &Record) -> Result<(), StorageError> {
@@ -1178,6 +1186,7 @@ impl Chars {
         let Some(record) = self.records.remove(&counter) else {
             return Ok(());
         };
+        self.emptied_left(&record);
         self.unarrive();
         self.unsaved.left(counter);
         self.unhide(&record)?;

@@ -1512,7 +1512,6 @@ impl Held {
                 continue;
             };
             if !self.deferred.contains_key(&name) {
-                rebirth(holding, field(fields, &name)?)?;
                 settled.extend(forget_folded(&name, holding, field(fields, &name)?)?);
             }
         }
@@ -1566,8 +1565,7 @@ impl Held {
                 }
                 settled.extend(self.unkeyed(&name, unkeyed));
             }
-            if let Some(holding) = self.fields.get_mut(&name) {
-                rebirth(holding, field(fields, &name)?)?;
+            if self.fields.contains_key(&name) {
                 done.insert(name);
             }
         }
@@ -1894,7 +1892,6 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            rebirth(holding, field(fields, name)?)?;
             let pending = holding.pending.len();
             settled.extend(forget_folded(name, holding, field(fields, name)?)?);
             if holding.pending.len() != pending {
@@ -2486,7 +2483,7 @@ fn folds(status: Option<&Status>, counter: i64) -> bool {
     })
 }
 
-/// docs/spec/sync/link.yaml, Folded
+/// docs/spec/sync/link.yaml, Folded; docs/spec/fields/log.yaml, Unlanded
 fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Settled>> {
     let done: Vec<Dot> = holding
         .pending
@@ -2516,6 +2513,7 @@ fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Se
         }
     }
     forget_left(holding, held)?;
+    rebirth(holding, held)?;
     Ok(settled)
 }
 
