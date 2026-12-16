@@ -6,7 +6,7 @@ import XCTest
 final class Sheets: XCTestCase {
   private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
   /// The labels of the buttons that accept a prompt, in every place iOS has put them.
-  private let accepts = ["Turn On", "Allow", "Continue", "Save", "Sign In", "Use Passkey", "Add Passkey"]
+  private let accepts = ["Allow", "Continue", "Save", "Sign In", "Use Passkey", "Add Passkey"]
 
   override func setUp() { continueAfterFailure = false }
 
@@ -28,16 +28,19 @@ final class Sheets: XCTestCase {
     app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
   }
 
-  /// Taps what any of `apps` shows to go on: the sheet's row for this provider while it shows, which
-  /// a sign-in on a simulator lists under "Other accounts", else the first accepting button.
+  /// Taps what any of `apps` shows to go on: an accepting button where one shows, else the sheet's
+  /// row for this provider, which a sign-up on a simulator lists under "Other accounts". A row that
+  /// stays beside the button it opened never holds the button back.
   private func tap(in apps: [XCUIApplication]) {
     let provider = NSPredicate(format: "label BEGINSWITH 'More from Passkeys'")
     let accepting = NSPredicate(format: "label IN %@", accepts)
     for app in apps {
-      let row = app.descendants(matching: .any).matching(provider).firstMatch
-      if row.exists, row.isHittable { return press(row, in: app) }
       let button = app.descendants(matching: .button).matching(accepting).firstMatch
       if button.waitForExistence(timeout: 0.5), button.isHittable { return press(button, in: app) }
+    }
+    for app in apps {
+      let row = app.descendants(matching: .any).matching(provider).firstMatch
+      if row.exists, row.isHittable { return press(row, in: app) }
     }
   }
 }

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// The bench's synced passkeys (`packages/embedded/bench/p2p/passkey.ts`): a file a username in
@@ -22,21 +21,6 @@ enum Passkeys {
     let name: String
     let rpId: String
     let key: Key
-
-    var signing: P256.Signing.PrivateKey? {
-      Base64URL.decode(key.d).flatMap { try? P256.Signing.PrivateKey(rawRepresentation: $0) }
-    }
-  }
-
-  static func all() -> [Held] {
-    let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-    return files.filter { $0.pathExtension == "json" }.compactMap { file in
-      (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Held.self, from: $0) }
-    }
-  }
-
-  static func find(_ credential: Data) -> Held? {
-    all().first { $0.id == Base64URL.encode(credential) }
   }
 
   static func write(_ held: Held) throws {
@@ -49,11 +33,5 @@ enum Base64URL {
   static func encode(_ data: Data) -> String {
     data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
       .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-  }
-
-  static func decode(_ text: String) -> Data? {
-    var base = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-    base += String(repeating: "=", count: (4 - base.count % 4) % 4)
-    return Data(base64Encoded: base)
   }
 }

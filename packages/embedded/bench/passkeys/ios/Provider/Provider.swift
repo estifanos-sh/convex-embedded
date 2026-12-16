@@ -3,13 +3,14 @@ import CryptoKit
 import Foundation
 import os
 
-/// The bench's credential provider: the system passkey sheet hands it a registration or an
-/// assertion for the notes app, and it answers from the shared passkey files (`Passkeys`), with no
-/// interface of its own. The notes app's ceremony code is the shipped code throughout.
+/// The bench's credential provider: the system passkey sheet hands it the notes app's registration,
+/// and it writes the passkey to the shared passkey files (`Passkeys`), with no interface of its
+/// own. No simulator asserts a passkey (`bench/p2p.ts`): a relaunch signs in from the session the
+/// app holds. The notes app's ceremony code is the shipped code throughout.
 final class Provider: ASCredentialProviderViewController {
-  /// User present, user verified, backup eligible and backed up: a synced passkey's flags.
-  private static let synced: UInt8 = 0x01 | 0x04 | 0x08 | 0x10
-  private static let attested: UInt8 = 0x40
+  /// User present, user verified, backup eligible and backed up, and attested credential data: a
+  /// synced passkey's registration flags.
+  private static let registered: UInt8 = 0x01 | 0x04 | 0x08 | 0x10 | 0x40
   private let log = Logger(subsystem: "dev.convex.embedded.passkeys", category: "provider")
 
   override func prepareInterface(forPasskeyRegistration registrationRequest: ASCredentialRequest) {
@@ -39,7 +40,7 @@ final class Provider: ASCredentialProviderViewController {
     attestedData.append(contentsOf: [UInt8(credential.count >> 8), UInt8(credential.count & 0xff)])
     attestedData.append(credential)
     attestedData.append(cose.encoded)
-    let authData = Self.authData(held.rpId, Self.synced | Self.attested) + attestedData
+    let authData = Self.authData(held.rpId, Self.registered) + attestedData
     let attestation = CBOR.map([
       (.text("fmt"), .text("none")), (.text("attStmt"), .map([])), (.text("authData"), .bytes(authData)),
     ])
@@ -49,58 +50,6 @@ final class Provider: ASCredentialProviderViewController {
         attestationObject: attestation.encoded))
     // `bench/p2p/provider.ts` ends the sign-up sheet's answer on this line.
     log.notice("passkeys registered \(held.name, privacy: .public)")
-  }
-
-  override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
-    log.notice("passkeys provide")
-    assert(credentialRequest)
-  }
-
-  override func provideCredentialWithoutUserInteraction(for credentialRequest: ASCredentialRequest) {
-    log.notice("passkeys provide quietly")
-    assert(credentialRequest)
-  }
-
-  override func prepareCredentialList(
-    for serviceIdentifiers: [ASCredentialServiceIdentifier],
-    requestParameters: ASPasskeyCredentialRequestParameters
-  ) {
-    log.notice("passkeys list \(requestParameters.relyingPartyIdentifier, privacy: .public) allowing \(requestParameters.allowedCredentials.count, privacy: .public)")
-    let allowed = Set(requestParameters.allowedCredentials.map(Base64URL.encode))
-    let held = Passkeys.all().first {
-      $0.rpId == requestParameters.relyingPartyIdentifier && (allowed.isEmpty || allowed.contains($0.id))
-    }
-    guard let held, let signing = held.signing, let credential = Base64URL.decode(held.id),
-      let handle = Base64URL.decode(held.user)
-    else { return refuse(.credentialIdentityNotFound) }
-    complete(held, signing, credential, handle, requestParameters.clientDataHash)
-  }
-
-  private func assert(_ credentialRequest: ASCredentialRequest) {
-    guard let request = credentialRequest as? ASPasskeyCredentialRequest,
-      let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity,
-      let held = Passkeys.find(identity.credentialID), let signing = held.signing,
-      let handle = Base64URL.decode(held.user)
-    else { return refuse(.credentialIdentityNotFound) }
-    complete(held, signing, identity.credentialID, handle, request.clientDataHash)
-  }
-
-  private func complete(
-    _ held: Passkeys.Held, _ signing: P256.Signing.PrivateKey, _ credential: Data, _ handle: Data,
-    _ clientDataHash: Data
-  ) {
-    let authData = Self.authData(held.rpId, Self.synced)
-    guard let signature = try? signing.signature(for: authData + clientDataHash) else { return refuse(.failed) }
-    log.notice("passkeys asserted \(held.name, privacy: .public)")
-    extensionContext.completeAssertionRequest(
-      using: ASPasskeyAssertionCredential(
-        userHandle: handle, relyingParty: held.rpId, signature: signature.derRepresentation,
-        clientDataHash: clientDataHash, authenticatorData: authData, credentialID: credential))
-  }
-
-  override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-    log.notice("passkeys list without a request")
-    refuse(.credentialIdentityNotFound)
   }
 
   private func refuse(_ code: ASExtensionError.Code) {

@@ -51,12 +51,13 @@ export interface Host {
 export const exec = async (
   command: string,
   args: string[],
-  options: { cwd?: string; env?: Record<string, string> } = {},
+  options: { cwd?: string; env?: Record<string, string>; signal?: AbortSignal } = {},
 ): Promise<string> => {
   const ran = await promisify(execFile)(command, args, {
     cwd: options.cwd ?? ROOT,
     env: { ...process.env, ...options.env },
     maxBuffer: 1 << 28,
+    signal: options.signal,
   });
   return ran.stdout;
 };

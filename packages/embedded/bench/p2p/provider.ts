@@ -164,25 +164,31 @@ export class Provider {
     stage("pluginkit -e use");
     await this.follow(udid, 'process == "pkd"', "PlugInKit never held the provider elected", {
       ms: ENABLE_MS,
-      start: () =>
-        exec("xcrun", ["simctl", "spawn", udid, "pluginkit", "-e", "use", "-i", PROVIDER]),
-      held: () => this.elected(udid),
+      start: (signal) =>
+        exec("xcrun", ["simctl", "spawn", udid, "pluginkit", "-e", "use", "-i", PROVIDER], {
+          signal,
+        }),
+      held: (signal) => this.elected(udid, signal),
     });
     stage("elected");
   }
 
   /**
    * Follows the lines `predicate` picks on `udid` until `held` answers true, as the event of the
-   * work those lines log. Once `log stream` names its filter (on stderr) `start` runs, so no line
-   * of its work is missed; then `held` is read, and read again after any line that came while a
-   * read ran or once it ended. Fails, naming `failure` and its last lines, past `ms` or as the
-   * stream ends; once settled, a read still running starts nothing.
+   * work those lines log. Once `log stream` names its filter `start` runs, so no line of its work
+   * is missed; then `held` is read, and read again after any line that came while a read ran or
+   * once it ended. Fails, naming `failure` and its last lines, past `ms` or as the stream ends;
+   * once settled, every call still running is killed and a read that answers starts nothing.
    */
   private async follow(
     udid: string,
     predicate: string,
     failure: string,
-    step: { ms: number; start: () => Promise<unknown>; held: () => Promise<boolean> },
+    step: {
+      ms: number;
+      start: (signal: AbortSignal) => Promise<unknown>;
+      held: (signal: AbortSignal) => Promise<boolean>;
+    },
   ): Promise<void> {
     const stream = spawn(
       "xcrun",
@@ -191,8 +197,11 @@ export class Provider {
     );
     const out = createInterface({ input: stream.stdout ?? process.stdin });
     const err = createInterface({ input: stream.stderr ?? process.stdin });
-    type State = "attaching" | "starting" | "reading" | "again" | "idle" | "settled";
-    let state: State = "attaching";
+    // `unattached` until the stream names its filter, `started` while `start` runs, `read` while
+    // `held` runs, `stale` when a line came during that read, `quiet` between lines.
+    type State = "unattached" | "started" | "read" | "stale" | "quiet" | "settled";
+    let state: State = "unattached";
+    const calls = new AbortController();
     let guard: ReturnType<typeof setTimeout> | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
@@ -200,41 +209,48 @@ export class Provider {
         const settle = (error?: Error): void => {
           if (state === "settled") return;
           state = "settled";
+          calls.abort();
           if (error === undefined) resolve();
           else reject(error);
         };
-        const fail = (why: unknown): void =>
+        const fail = (why: unknown): void => {
+          if (state === "settled") return;
           settle(
             new Error(
               `${failure} on ${udid}: ${why instanceof Error ? why.message : String(why)} (${state}; last lines: ${seen.join(" / ")})`,
             ),
           );
+        };
         const read = (): void => {
-          state = "reading";
-          step.held().then((held) => {
+          state = "read";
+          step.held(calls.signal).then((held) => {
             if (state === "settled") return;
             if (held) settle();
-            else if (state === "again") read();
-            else state = "idle";
+            else if (state === "stale") read();
+            else state = "quiet";
           }, fail);
         };
         const heard = (line: string): void => {
           if (state === "settled") return;
           seen.push(line.slice(-160));
           if (seen.length > 8) seen.shift();
-          if (state === "attaching" && line.includes("Filtering the log data")) {
-            state = "starting";
-            step.start().then(() => state === "starting" && read(), fail);
-          } else if (state === "reading") state = "again";
-          else if (state === "idle") read();
+          if (state === "unattached" && line.includes("Filtering the log data")) {
+            state = "started";
+            step.start(calls.signal).then(() => {
+              if (state === "started") read();
+            }, fail);
+          } else if (state === "read") state = "stale";
+          else if (state === "quiet") read();
         };
         out.on("line", heard);
         err.on("line", heard);
+        stream.once("error", fail);
         stream.once("close", () => fail("the log stream ended"));
         guard = setTimeout(() => fail(`not within ${step.ms} ms`), step.ms);
       });
     } finally {
       clearTimeout(guard);
+      calls.abort();
       out.close();
       err.close();
       stream.kill();
@@ -242,8 +258,12 @@ export class Provider {
   }
 
   /** Whether PlugInKit on `udid` holds the provider extension elected for use (`+`). */
-  private async elected(udid: string): Promise<boolean> {
-    const shown = await exec("xcrun", ["simctl", "spawn", udid, "pluginkit", "-m", "-i", PROVIDER]);
+  private async elected(udid: string, signal: AbortSignal): Promise<boolean> {
+    const shown = await exec(
+      "xcrun",
+      ["simctl", "spawn", udid, "pluginkit", "-m", "-i", PROVIDER],
+      { signal },
+    );
     return /^\s*\+/m.test(shown);
   }
 
@@ -258,13 +278,13 @@ export class Provider {
     ).trim();
     await this.follow(udid, 'process == "swcd"', `swcd never held ${bundle}'s association`, {
       ms: STEP_MS,
-      start: () => exec("xcrun", ["simctl", "install", udid, app]),
-      held: () => this.associated(udid, bundle),
+      start: (signal) => exec("xcrun", ["simctl", "install", udid, app], { signal }),
+      held: (signal) => this.associated(udid, bundle, signal),
     });
   }
 
   /** Whether swcd's table on `udid` holds `bundle`'s webcredentials association, checked. */
-  private async associated(udid: string, bundle: string): Promise<boolean> {
+  private async associated(udid: string, bundle: string, signal: AbortSignal): Promise<boolean> {
     // A path with no leading `/` resolves inside the simulator; the host's own swcutil does not run there.
     const shown = await exec(
       "xcrun",
@@ -275,7 +295,7 @@ export class Provider {
         `System/Library/PrivateFrameworks/SharedWebCredentials.framework/Support/swcutil`,
         "show",
       ],
-      { cwd: tmpdir() },
+      { cwd: tmpdir(), signal },
     );
     return shown
       .split(/^-+$/m)
@@ -291,14 +311,16 @@ export class Provider {
    * Answers the passkey sheet `bundle` raises on `udid` until the provider has completed the
    * sign-up (`passkeys registered`), after every UI test queued before it; started before the app
    * is launched, so no sheet comes before the test is looking. The provider's `passkeys refused`,
-   * the test ending by itself, the stream ending, `cancel` or the guard fails it, and the queue goes on only
-   * once the test's process has closed: two test sessions over one derived data directory block
-   * each other.
+   * the test ending by itself, the stream ending, `cancel` or the guard fails it. The queue goes
+   * on only once the test's process group has closed: two test sessions over one derived data
+   * directory block each other.
    */
   answer(udid: string, bundle: string, cancel: AbortSignal): Promise<void> {
     return this.queued(
       () =>
         new Promise<void>((resolve, reject) => {
+          const failed = (why: string) => new Error(`Sheets/testAnswer on ${udid}: ${why}`);
+          if (cancel.aborted) return reject(failed("cancelled"));
           const stream = spawn(
             "xcrun",
             [
@@ -318,34 +340,44 @@ export class Provider {
           const err = createInterface({ input: stream.stderr ?? process.stdin });
           const output: Buffer[] = [];
           const told = () => Buffer.concat(output).toString().slice(-2000);
+          // Once `answered` or `failed`, the test is ending and only its close settles; the guard
+          // alone escalates.
           type State =
             | { kind: "unattached" }
             | { kind: "asked"; run: ChildProcess }
-            | { kind: "stopped"; run: ChildProcess; failure: Error | undefined }
+            | { kind: "answered"; run: ChildProcess }
+            | { kind: "failed"; run: ChildProcess; error: Error }
             | { kind: "settled" };
           let state: State = { kind: "unattached" };
-          const settle = (failure: Error | undefined): void => {
+          const settle = (error: Error | undefined): void => {
             if (state.kind === "settled") return;
             state = { kind: "settled" };
             clearTimeout(guard);
+            cancel.removeEventListener("abort", cancelled);
             out.close();
             err.close();
             stream.kill();
-            if (failure === undefined) resolve();
-            else reject(failure);
+            if (error === undefined) resolve();
+            else reject(error);
           };
-          // Ends the test: once it has closed, `failure` (none for a sign-up held) settles the answer.
-          const stop = (failure: Error | undefined, signal: NodeJS.Signals): void => {
+          // The test runs as a process group of its own: xcodebuild cancels a run on SIGINT, as a
+          // terminal's Ctrl-C sends it to the whole group, and SIGKILL leaves no child holding the
+          // pipes its close waits on.
+          const signal = (run: ChildProcess, sent: NodeJS.Signals): void => {
+            if (run.pid === undefined) return;
+            try {
+              process.kill(-run.pid, sent);
+            } catch {
+              // The group has already exited; its close settles.
+            }
+          };
+          const fail = (error: Error): void => {
             if (state.kind === "asked") {
-              state = { kind: "stopped", run: state.run, failure };
-              // xcodebuild cancels a test run on SIGINT, ending its session on the simulator.
-              state.run.kill(signal);
-            } else if (state.kind === "stopped") {
-              state = { ...state, failure: state.failure ?? failure };
-              state.run.kill(signal);
-            } else settle(failure);
+              state = { kind: "failed", run: state.run, error };
+              signal(state.run, "SIGINT");
+            } else if (state.kind === "unattached") settle(error);
           };
-          const failed = (why: string) => new Error(`Sheets/testAnswer on ${udid}: ${why}`);
+          const cancelled = (): void => fail(failed("cancelled"));
           const begin = (): void => {
             const run = spawn(
               "xcodebuild",
@@ -364,12 +396,15 @@ export class Provider {
               {
                 env: { ...process.env, TEST_RUNNER_NOTES_BUNDLE: bundle },
                 stdio: ["ignore", "pipe", "pipe"],
+                detached: true,
               },
             );
             run.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
             run.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
+            run.once("error", (error) => settle(failed(`did not start: ${error.message}`)));
             run.once("close", () => {
-              if (state.kind === "stopped") settle(state.failure);
+              if (state.kind === "answered") settle(undefined);
+              else if (state.kind === "failed") settle(state.error);
               else settle(failed(`ended unanswered: ${told()}`));
             });
             state = { kind: "asked", run };
@@ -377,20 +412,24 @@ export class Provider {
           const heard = (line: string): void => {
             if (state.kind === "unattached" && line.includes("Filtering the log data")) begin();
             else if (state.kind !== "asked") return;
-            else if (line.includes("passkeys registered")) stop(undefined, "SIGINT");
-            else if (line.includes("passkeys refused"))
-              stop(failed(`the provider refused the sign-up: ${line.slice(-200)}`), "SIGINT");
+            else if (line.includes("passkeys registered")) {
+              state = { kind: "answered", run: state.run };
+              signal(state.run, "SIGINT");
+            } else if (line.includes("passkeys refused"))
+              fail(failed(`the provider refused the sign-up: ${line.slice(-200)}`));
           };
           out.on("line", heard);
           err.on("line", heard);
-          stream.once("close", () => stop(failed("the log stream ended"), "SIGINT"));
-          cancel.addEventListener("abort", () => stop(failed("cancelled"), "SIGINT"), {
-            once: true,
-          });
-          const guard = setTimeout(
-            () => stop(failed(`not within ${STEP_MS} ms: ${told()}`), "SIGKILL"),
-            STEP_MS,
-          );
+          stream.once("error", (error) => fail(failed(`its log stream: ${error.message}`)));
+          stream.once("close", () => fail(failed("the log stream ended")));
+          cancel.addEventListener("abort", cancelled, { once: true });
+          const guard = setTimeout(() => {
+            const timedOut = failed(`not within ${STEP_MS} ms: ${told()}`);
+            if (state.kind === "unattached") return settle(timedOut);
+            if (state.kind === "settled") return;
+            if (state.kind === "asked") state = { kind: "failed", run: state.run, error: timedOut };
+            signal(state.run, "SIGKILL");
+          }, STEP_MS);
         }),
     );
   }

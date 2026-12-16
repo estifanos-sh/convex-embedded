@@ -17,7 +17,7 @@ targets:
   Passkeys:
     type: application
     platform: iOS
-    sources: [App, Shared]
+    sources: [App]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.convex.embedded.passkeys

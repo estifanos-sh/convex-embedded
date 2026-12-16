@@ -216,6 +216,9 @@ class IosHost implements Host {
     // Each step of a simulator's setup named as it starts, so a run that waits names its step;
     // one simulator's whole setup, from its creation, before or after the other's
     // (`Provider.alone`), and a setup that fails deletes the simulator it created.
+    const bundle = (
+      await exec("plutil", ["-extract", "CFBundleIdentifier", "raw", join(app, "Info.plist")])
+    ).trim();
     process.stderr.write(`ios ${name}: queued\n`);
     const udid = await provider.alone(async () => {
       const runtimes = JSON.parse(await simctl("list", "runtimes", "-j")).runtimes as Array<{
@@ -247,13 +250,13 @@ class IosHost implements Host {
         stage("ready");
         return made;
       } catch (error) {
-        await IosHost.remove(name, made);
+        // The setup's own failure is the run's: one in the removal after it is only printed.
+        await IosHost.remove(name, made).catch((removal: unknown) =>
+          process.stderr.write(`ios ${name} ${made}: removal failed: ${String(removal)}\n`),
+        );
         throw error;
       }
     });
-    const bundle = (
-      await exec("plutil", ["-extract", "CFBundleIdentifier", "raw", join(app, "Info.plist")])
-    ).trim();
     return new IosHost(name, udid, bundle, user, drill, provider);
   }
 
@@ -278,6 +281,8 @@ class IosHost implements Host {
       this.launched === "never"
         ? this.provider.answer(this.udid, this.bundle, cancel.signal)
         : undefined;
+    // Its failure is read where it is awaited below; until then a rejection must not end the run.
+    answered?.catch(() => undefined);
     this.launched = "once";
     try {
       await simctl(
@@ -769,6 +774,16 @@ const within = <T>(what: string, waiting: Promise<T>): Promise<T> => {
   ]).finally(() => clearTimeout(timer));
 };
 
+/**
+ * Closes every one of `hosts`, one failing never leaving another open, within the phase guard; the
+ * first failure is thrown once all have ended.
+ */
+const closed = async (what: string, hosts: Host[]): Promise<void> => {
+  const ended = await within(what, Promise.allSettled(hosts.map((host) => host.close())));
+  const failure = ended.find((one) => one.status === "rejected");
+  if (failure !== undefined) throw failure.reason;
+};
+
 /** The step's `done` line, or a throw at once when the host logs that it could not sign in. */
 /**
  * The `roles` stage: `a`, the space's owner, makes `b` an owner, then `b` makes `a` an editor;
@@ -1055,11 +1070,9 @@ try {
     );
     const failed = opened.find((one) => one.status === "rejected");
     if (failed !== undefined) {
-      await within(
+      await closed(
         `run ${String(at)}'s teardown`,
-        Promise.all(
-          opened.flatMap((one) => (one.status === "fulfilled" ? [one.value.close()] : [])),
-        ),
+        opened.flatMap((one) => (one.status === "fulfilled" ? [one.value] : [])),
       );
       throw failed.reason;
     }
@@ -1454,7 +1467,7 @@ try {
       // A simulator's `simctl` call that never ends (iOS 27.3) holds every later one: the run ends
       // on it, its step line the last that host printed, and the provider, hops and deployment
       // still close.
-      await within(`run ${String(at)}'s teardown`, Promise.all([a.close(), b.close()]));
+      await closed(`run ${String(at)}'s teardown`, [a, b]);
       // A run that threw between its stop and its restart leaves the shared deployment down and
       // the network cut, and every later run's sign-in fails on them.
       if (backend.stopped) {
