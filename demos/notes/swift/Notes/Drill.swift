@@ -309,7 +309,9 @@ final class Drill {
     await until { page.body.loaded && page.body.editor != nil }
     let before = page.title.moves
     for character in parts[1] {
-      Thread.sleep(forTimeInterval: 0.03)
+      // Held on main, never yielded: the answers to the keys before must queue behind this one.
+      let busy = ContinuousClock.now + .milliseconds(30)
+      while ContinuousClock.now < busy {}
       page.type(page.title.draft + String(character))
       await turn()
     }
