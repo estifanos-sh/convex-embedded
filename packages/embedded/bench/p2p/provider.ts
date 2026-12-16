@@ -17,7 +17,6 @@ import { exec, ROOT } from "./host.ts";
 const PROJECT = join(ROOT, "packages/embedded/bench/passkeys/ios");
 /** The provider's container app, which also names the subsystem it logs under. */
 const CONTAINER = "dev.convex.embedded.passkeys";
-const RELAUNCH_MS = 15_000;
 const ENABLE_MS = 600_000;
 
 export class Provider {
@@ -157,12 +156,11 @@ export class Provider {
   }
 
   /**
-   * Launches the container app until it logs that the provider is on. iOS offers no event for
-   * the setting: `ASSettingsHelper` posts no notification when it changes, the first launch after
-   * `pluginkit -e use` can hang without answering, and the one other reader, the credential
-   * identity store's `state()`, has no service on a simulator (error 0). A later launch answers
-   * once iOS has settled the setting, so a launch that has not answered in `RELAUNCH_MS` is
-   * replaced, within a hang guard. Bench only.
+   * Launches the container app once PlugInKit holds the provider elected, and returns once the app
+   * logs that it is on. iOS posts no notification for the setting, and a launch before the election
+   * settles can hang without answering, so pkd's lines are the event of its work: at each one the
+   * election is read again (`pluginkit -m`), as `install` reads swcd's table, and the app is launched
+   * once, never on a timer, so no launch stacks on one that hangs. Bench only.
    */
   private async on(udid: string): Promise<void> {
     const stream = spawn(
@@ -176,39 +174,59 @@ export class Provider {
         "--style",
         "compact",
         "--predicate",
-        `subsystem == "${CONTAINER}"`,
+        `process == "pkd" OR subsystem == "${CONTAINER}"`,
       ],
       { stdio: ["ignore", "pipe", "ignore"] },
     );
     const lines = createInterface({ input: stream.stdout ?? process.stdin });
-    let relaunch: ReturnType<typeof setInterval> | undefined;
+    let guard: ReturnType<typeof setTimeout> | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
-        const launch = () =>
-          exec("xcrun", ["simctl", "launch", "--terminate-running-process", udid, CONTAINER]).catch(
-            reject,
-          );
-        const guard = Date.now() + ENABLE_MS;
+        let state: "electing" | "reading" | "again" | "launched" = "electing";
+        const read = (): void => {
+          state = "reading";
+          this.elected(udid).then((elected) => {
+            if (elected) {
+              state = "launched";
+              exec("xcrun", ["simctl", "launch", udid, CONTAINER]).catch(reject);
+            } else if (state === "again") read();
+            else state = "electing";
+          }, reject);
+        };
+        guard = setTimeout(
+          () => reject(new Error(`the provider never turned on on ${udid} (${state})`)),
+          ENABLE_MS,
+        );
         lines.on("line", (line) => {
-          // `log stream` names its filter first, once it reads the log.
-          if (relaunch === undefined) {
-            void launch();
-            relaunch = setInterval(() => {
-              if (Date.now() > guard) reject(new Error(`the provider never turned on on ${udid}`));
-              else void launch();
-            }, RELAUNCH_MS);
-          }
-          if (line.includes("passkeys on")) resolve();
+          if (line.includes("passkeys on")) return resolve();
           if (line.includes("passkeys provider off"))
-            reject(new Error(`the provider is off on ${udid}`));
+            return reject(new Error(`the provider is off on ${udid}`));
+          // `log stream` names its filter first, once it reads the log; every later pkd line is
+          // pkd's work, which may have settled the election.
+          if (state === "electing") read();
+          else if (state === "reading") state = "again";
         });
         stream.once("exit", () => reject(new Error(`the log stream of ${udid} ended`)));
       });
     } finally {
-      clearInterval(relaunch);
+      clearTimeout(guard);
       lines.close();
       stream.kill();
     }
+  }
+
+  /** Whether PlugInKit on `udid` holds the provider extension elected for use (`+`). */
+  private async elected(udid: string): Promise<boolean> {
+    const shown = await exec("xcrun", [
+      "simctl",
+      "spawn",
+      udid,
+      "pluginkit",
+      "-m",
+      "-i",
+      `${CONTAINER}.provider`,
+    ]);
+    return /^\s*\+/m.test(shown);
   }
 
   /**
