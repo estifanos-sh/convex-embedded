@@ -287,6 +287,9 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
   @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
   @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
   @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []
+  /// The ids `results` lists: a page may repeat a row the page before it listed
+  /// (docs/spec/queries/pagination.yaml, Resumed), which the list keeps once, where it first stood.
+  @ObservationIgnored private var seen = Set<Item.ID>()
   /// The first index of `results` a read rewrote since the last `take()`, nil while none did.
   @ObservationIgnored private var rewrote: Int?
 
@@ -358,6 +361,7 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
       kept += taken[first].given
       first += 1
     }
+    for item in results[kept...] { seen.remove(item.id) }
     taken.removeSubrange(first...)
     var items: [Item] = []
     var loading = false
@@ -368,8 +372,9 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
         failed = page.failed
         break
       }
-      items.append(contentsOf: result.page)
-      taken.append((page.answers, result.page.count))
+      let before = items.count
+      for item in result.page where seen.insert(item.id).inserted { items.append(item) }
+      taken.append((page.answers, items.count - before))
     }
     let atStart = pages.first?.value == nil
     let next: State =
@@ -435,7 +440,7 @@ final class Connection {
   private(set) var link: Link
   /// The client's latest reports, which the stance is read from.
   @ObservationIgnored private var reported: Reported
-  /// One loop over each of the client's reports, for the app's life.
+  /// One loop over each of the client's reports, while this connection lives.
   @ObservationIgnored private var watches: [Task<Void, Never>] = []
 
   private struct Reported {
@@ -460,10 +465,14 @@ final class Connection {
     reported = first
     link = first.link
     stance = first.stance
+    // Each loop holds the client and this connection weakly, ends once it is gone, and is
+    // cancelled when it goes.
     watches = [
-      Task { [weak self] in
-        for await state in client.watchConnectionState().values {
-          self?.report { reported in
+      Task { [weak self, weak client] in
+        guard let states = client?.watchConnectionState().values else { return }
+        for await state in states {
+          guard let self else { return }
+          self.report { reported in
             reported.link =
               state.isWebSocketConnected
               ? .online
@@ -472,16 +481,32 @@ final class Connection {
           }
         }
       },
-      Task { [weak self] in
-        for await state in client.watchProtocol().values { self?.report { $0.outdated = state == .mismatched } }
+      Task { [weak self, weak client] in
+        guard let states = client?.watchProtocol().values else { return }
+        for await state in states {
+          guard let self else { return }
+          self.report { $0.outdated = state == .mismatched }
+        }
       },
-      Task { [weak self] in
-        for await paused in client.watchPaused().values { self?.report { $0.paused = paused } }
+      Task { [weak self, weak client] in
+        guard let states = client?.watchPaused().values else { return }
+        for await paused in states {
+          guard let self else { return }
+          self.report { $0.paused = paused }
+        }
       },
-      Task { [weak self] in
-        for await failure in client.watchFailure().values { self?.report { $0.failure = failure } }
+      Task { [weak self, weak client] in
+        guard let states = client?.watchFailure().values else { return }
+        for await failure in states {
+          guard let self else { return }
+          self.report { $0.failure = failure }
+        }
       },
     ]
+  }
+
+  deinit {
+    for watch in watches { watch.cancel() }
   }
 
   private func report(_ change: (inout Reported) -> Void) {
