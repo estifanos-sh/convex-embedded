@@ -10,9 +10,13 @@ struct PasskeysApp: App {
   @State private var said = "turning on"
   private let log = Logger(subsystem: "dev.convex.embedded.passkeys", category: "app")
 
+  /// The process started: `bench/p2p/provider.ts` reads how far a launch got.
+  init() { log.notice("passkeys started") }
+
   var body: some Scene {
     WindowGroup {
       Text(said).accessibilityIdentifier("state").task {
+        log.notice("passkeys asking")
         // A simulator has no identity store service, so its `state()` reads off whatever the
         // setting; the request's own answer says whether the provider is on.
         guard await ASSettingsHelper.requestToTurnOnCredentialProviderExtension() else {

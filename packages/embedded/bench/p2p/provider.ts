@@ -18,6 +18,8 @@ const PROJECT = join(ROOT, "packages/embedded/bench/passkeys/ios");
 /** The provider's container app, which also names the subsystem it logs under. */
 const CONTAINER = "dev.convex.embedded.passkeys";
 const ENABLE_MS = 600_000;
+/** Launches of the provider app that may end unanswered before the run gives up. */
+const LAUNCHES = 5;
 
 export class Provider {
   private readonly server: Server;
@@ -157,10 +159,13 @@ export class Provider {
 
   /**
    * Launches the container app once PlugInKit holds the provider elected, and returns once the app
-   * logs that it is on. iOS posts no notification for the setting, and a launch before the election
-   * settles can hang without answering, so pkd's lines are the event of its work: at each one the
-   * election is read again (`pluginkit -m`), as `install` reads swcd's table, and the app is launched
-   * once, never on a timer, so no launch stacks on one that hangs. Bench only.
+   * logs that it is on. iOS posts no notification for the setting, so pkd's lines are the event of
+   * its work: at each one the election is read again (`pluginkit -m`), as `install` reads swcd's
+   * table. The app is launched attached to its console, so the launch ending is the event of the
+   * app ending: an app that ends without answering (a first launch after the election can) is
+   * launched again, at most `LAUNCHES` times, never on a timer, and no launch stacks on another.
+   * The app logs `started` as its process starts and `asking` as its window asks, so a guard names
+   * how far each launch got. Bench only.
    */
   private async on(udid: string): Promise<void> {
     const stream = spawn(
@@ -180,36 +185,64 @@ export class Provider {
     );
     const lines = createInterface({ input: stream.stdout ?? process.stdin });
     let guard: ReturnType<typeof setTimeout> | undefined;
+    let running: ReturnType<typeof spawn> | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
-        let state: "electing" | "reading" | "again" | "launched" = "electing";
+        type State = "electing" | "reading" | "again" | "launched" | "started" | "asking";
+        let state: State = "electing";
+        const launches: string[] = [];
+        const seen: string[] = [];
+        const said = () =>
+          `${state}; launches: ${launches.join(" | ") || "none"}; last lines: ${seen.join(" / ")}`;
+        const fail = (why: string) => reject(new Error(`${why} on ${udid} (${said()})`));
+        const launch = (): void => {
+          state = "launched";
+          const output: Buffer[] = [];
+          const app = spawn(
+            "xcrun",
+            ["simctl", "launch", "--console", "--terminate-running-process", udid, CONTAINER],
+            { stdio: ["ignore", "pipe", "pipe"] },
+          );
+          running = app;
+          app.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
+          app.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
+          app.once("exit", (code, signal) => {
+            if (running !== app) return;
+            running = undefined;
+            const text = Buffer.concat(output).toString().trim().replaceAll(/\s+/g, " ");
+            launches.push(`exit ${code ?? signal} after ${state}: ${text.slice(-300)}`);
+            if (launches.length >= LAUNCHES) fail("the provider app ended unanswered");
+            else launch();
+          });
+        };
         const read = (): void => {
           state = "reading";
           this.elected(udid).then((elected) => {
-            if (elected) {
-              state = "launched";
-              exec("xcrun", ["simctl", "launch", udid, CONTAINER]).catch(reject);
-            } else if (state === "again") read();
+            if (elected) launch();
+            else if (state === "again") read();
             else state = "electing";
           }, reject);
         };
-        guard = setTimeout(
-          () => reject(new Error(`the provider never turned on on ${udid} (${state})`)),
-          ENABLE_MS,
-        );
+        guard = setTimeout(() => fail("the provider never turned on"), ENABLE_MS);
         lines.on("line", (line) => {
+          seen.push(line.slice(-160));
+          if (seen.length > 8) seen.shift();
           if (line.includes("passkeys on")) return resolve();
-          if (line.includes("passkeys provider off"))
-            return reject(new Error(`the provider is off on ${udid}`));
+          if (line.includes("passkeys provider off")) return fail("the provider is off");
+          if (line.includes("passkeys started")) state = "started";
+          else if (line.includes("passkeys asking")) state = "asking";
           // `log stream` names its filter first, once it reads the log; every later pkd line is
           // pkd's work, which may have settled the election.
-          if (state === "electing") read();
+          else if (state === "electing") read();
           else if (state === "reading") state = "again";
         });
-        stream.once("exit", () => reject(new Error(`the log stream of ${udid} ended`)));
+        stream.once("exit", () => fail("the log stream ended"));
       });
     } finally {
       clearTimeout(guard);
+      const app = running;
+      running = undefined;
+      app?.kill();
       lines.close();
       stream.kill();
     }
