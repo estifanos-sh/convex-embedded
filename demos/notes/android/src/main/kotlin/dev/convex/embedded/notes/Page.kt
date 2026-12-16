@@ -482,8 +482,8 @@ private fun Editor(
 
     val lift by remember(entries, draggingId, list, headCount) {
         derivedStateOf(structuralEqualityPolicy()) {
-            val id = draggingId ?: return@derivedStateOf null
-            val from = entries.indexOfFirst { it.id == id }
+            val key = draggingId ?: return@derivedStateOf null
+            val from = entries.indexOfFirst { it.key == key }
             if (from < 0) return@derivedStateOf null
             val items = list.layoutInfo.visibleItemsInfo
             val held = items.firstOrNull { it.index == headCount + from } ?: return@derivedStateOf null
@@ -498,9 +498,9 @@ private fun Editor(
     }
 
     val lifting = remember(body) {
-        { id: BlockId, first: Boolean, delta: Float ->
+        { key: String, first: Boolean, delta: Float ->
             if (first) {
-                body.startDrag(id)
+                body.startDrag(key)
                 dragged.floatValue = delta
             } else {
                 dragged.floatValue += delta
@@ -509,10 +509,11 @@ private fun Editor(
     }
 
     val dropping = remember(body, entries) {
-        { id: BlockId ->
+        { key: String ->
             lift?.let { currentLift ->
-                if (body.dragging.value == id && currentLift.above != currentLift.from - 1) {
-                    body.move(id, entries.getOrNull(currentLift.above), entries.getOrNull(currentLift.above + 1))
+                val moved = entries.getOrNull(currentLift.from)
+                if (body.dragging.value == key && moved?.key == key && currentLift.above != currentLift.from - 1) {
+                    body.move(moved.id, entries.getOrNull(currentLift.above), entries.getOrNull(currentLift.above + 1))
                 }
             }
             body.endDrag()
@@ -559,12 +560,12 @@ private fun Editor(
             }
             itemsIndexed(
                 entries,
-                key = { _, entry -> body.block(entry.id)?.key ?: entry.id.raw },
+                key = { _, entry -> entry.key },
                 contentType = { _, entry ->
                     body.block(entry.id)?.row?.let { row -> if (row.line) "text" else row.type } ?: "text"
                 },
             ) { index, entry ->
-                val moving = draggingId == entry.id
+                val moving = draggingId == entry.key
                 val shift = lift?.let { currentLift ->
                     when {
                         index > currentLift.from && index <= currentLift.above -> -currentLift.size
@@ -1033,11 +1034,12 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
 private sealed interface ToolbarPopover {
     data object None : ToolbarPopover
 
-    data class TurnBlock(val block: BlockId) : ToolbarPopover
+    /** Open over the block keyed `key`, which names it while its id moves. */
+    data class TurnBlock(val key: String) : ToolbarPopover
 
     data object TurnSelection : ToolbarPopover
 
-    data class LinkDialog(val block: BlockId) : ToolbarPopover
+    data class LinkDialog(val key: String) : ToolbarPopover
 }
 
 @Composable
@@ -1126,7 +1128,7 @@ private fun EditorToolbar(body: Body, images: Images) {
                             }
                             IconButton(
                                 onClick = {
-                                    val after = entries.lastOrNull { it.id in selected }?.id
+                                    val after = entries.lastOrNull { it.key in selected }?.id
                                     body.clearSelection()
                                     scope.launch {
                                         body.paste(after, clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString())
@@ -1141,11 +1143,11 @@ private fun EditorToolbar(body: Body, images: Images) {
                         }
                         block != null -> {
                             Box {
-                                IconButton(onClick = { popover = ToolbarPopover.TurnBlock(block.id) }) {
+                                IconButton(onClick = { popover = ToolbarPopover.TurnBlock(block.key) }) {
                                     Glyph(Icon.text, description = "Turn into")
                                 }
                                 TurnMenu(
-                                    open = popover == ToolbarPopover.TurnBlock(block.id),
+                                    open = popover == ToolbarPopover.TurnBlock(block.key),
                                     close = { popover = ToolbarPopover.None },
                                 ) { kind -> body.set(block.id, kind.type, kind.props) }
                             }
@@ -1161,7 +1163,7 @@ private fun EditorToolbar(body: Body, images: Images) {
                                 Glyph(R.drawable.ic_checklist, description = "Checklist")
                             }
                             VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                            MarkTools(body, block) { popover = ToolbarPopover.LinkDialog(block.id) }
+                            MarkTools(body, block) { popover = ToolbarPopover.LinkDialog(block.key) }
                             VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp), color = MaterialTheme.colorScheme.outlineVariant)
                             IconButton(onClick = { body.outdent(block.id) }) {
                                 Glyph(R.drawable.ic_format_indent_decrease, description = "Outdent")
@@ -1213,7 +1215,7 @@ private fun EditorToolbar(body: Body, images: Images) {
     }
 
     val linkTarget = popover as? ToolbarPopover.LinkDialog
-    val linkBlock = linkTarget?.let { body.block(it.block) }
+    val linkBlock = linkTarget?.let { body.block(it.key) }
     if (linkBlock != null) {
         var address by remember { mutableStateOf("https://") }
         AlertDialog(

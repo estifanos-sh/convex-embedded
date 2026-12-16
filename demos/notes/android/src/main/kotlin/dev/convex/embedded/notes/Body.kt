@@ -45,10 +45,11 @@ sealed interface Focus {
 
     data object Title : Focus
 
-    data class InBlock(val id: BlockId) : Focus
+    /** The block keyed `key`, which names it across every id its row moves through. */
+    data class InBlock(val key: String) : Focus
 
-    val block: BlockId?
-        get() = (this as? InBlock)?.id
+    val block: String?
+        get() = (this as? InBlock)?.key
 }
 
 sealed interface FocusTarget {
@@ -71,9 +72,10 @@ class Body(
     private val space: SpaceId,
     private val onMergeIntoTitle: (String) -> Int,
 ) {
-    data class Entry(val id: BlockId, val parent: BlockId?, val depth: Int, val number: Int)
+    data class Entry(val id: BlockId, val key: String, val parent: BlockId?, val depth: Int, val number: Int)
 
-    data class Slash(val id: BlockId, val start: Int, val query: String)
+    /** The slash menu open in the block keyed `key`. */
+    data class Slash(val key: String, val start: Int, val query: String)
 
     private enum class Loaded { None, Prefix, Whole }
 
@@ -101,17 +103,21 @@ class Body(
     private val _focus = MutableStateFlow<Focus>(Focus.Away)
     val focus: StateFlow<Focus> = _focus.asStateFlow()
 
-    private val _heldFocus = MutableStateFlow<BlockId?>(null)
-    val heldFocus: StateFlow<BlockId?> = _heldFocus.asStateFlow()
+    /**
+     * The view's per-block state names each block by its key, which stays while its id moves
+     * (docs/spec/storage/ids.md, Settled), so a row landing at a new id leaves it where it was.
+     */
+    private val _heldFocus = MutableStateFlow<String?>(null)
+    val heldFocus: StateFlow<String?> = _heldFocus.asStateFlow()
 
     private val _slash = MutableStateFlow<Slash?>(null)
     val slash: StateFlow<Slash?> = _slash.asStateFlow()
 
-    private val _dragging = MutableStateFlow<BlockId?>(null)
-    val dragging: StateFlow<BlockId?> = _dragging.asStateFlow()
+    private val _dragging = MutableStateFlow<String?>(null)
+    val dragging: StateFlow<String?> = _dragging.asStateFlow()
 
-    private val _selected = MutableStateFlow<Set<BlockId>>(emptySet())
-    val selected: StateFlow<Set<BlockId>> = _selected.asStateFlow()
+    private val _selected = MutableStateFlow<Set<String>>(emptySet())
+    val selected: StateFlow<Set<String>> = _selected.asStateFlow()
 
     private val _collapsed = MutableStateFlow<Set<BlockId>>(emptySet())
     val collapsed: StateFlow<Set<BlockId>> = _collapsed.asStateFlow()
@@ -152,6 +158,8 @@ class Body(
 
     fun block(id: BlockId): Block? = blocks[id]
 
+    fun block(key: String): Block? = keyed[key]
+
     /**
      * The block the person's keys go to, the body's own, never the focused field's: Enter moves it
      * to the block it made at once, while focus follows a frame later, so a key the field still
@@ -179,21 +187,20 @@ class Body(
         if (_focusTarget.value == target) _focusTarget.value = null
     }
 
-    fun consumeHeldFocus(id: BlockId) {
-        if (_heldFocus.value == id) _heldFocus.value = null
+    fun consumeHeldFocus(key: String) {
+        if (_heldFocus.value == key) _heldFocus.value = null
     }
 
     /**
      * A field took focus: the caret moves there when the person put it there, never when the view
      * is still following an intent a later one has passed (a focus aimed elsewhere is pending).
      */
-    fun onBlockFocus(id: BlockId, focused: Boolean) {
+    fun onBlockFocus(key: String, focused: Boolean) {
         if (focused) {
-            _focus.value = Focus.InBlock(id)
+            _focus.value = Focus.InBlock(key)
             val aimed = _focusTarget.value
-            val block = blocks[id]
-            if (aimed == null || (aimed as? FocusTarget.BlockAt)?.key == block?.key) block?.let { caret = it }
-        } else if (_focus.value.block == id) {
+            if (aimed == null || (aimed as? FocusTarget.BlockAt)?.key == key) keyed[key]?.let { caret = it }
+        } else if (_focus.value.block == key) {
             _focus.value = Focus.Away
         }
     }
@@ -217,27 +224,27 @@ class Body(
         _slash.value = null
     }
 
-    fun startDrag(id: BlockId) {
-        _dragging.value = id
+    fun startDrag(key: String) {
+        _dragging.value = key
     }
 
     fun endDrag() {
         _dragging.value = null
     }
 
-    fun toggleSelect(id: BlockId) {
-        _selected.update { current -> if (id in current) current - id else current + id }
+    fun toggleSelect(key: String) {
+        _selected.update { current -> if (key in current) current - key else current + key }
     }
 
     fun clearSelection() {
         _selected.value = emptySet()
     }
 
-    fun extendSelection(id: BlockId, down: Boolean) {
-        val at = index(id) + if (down) 1 else -1
-        val neighbor = _entries.value.getOrNull(at)?.id
+    fun extendSelection(key: String, down: Boolean) {
+        val at = _entries.value.indexOfFirst { it.key == key } + if (down) 1 else -1
+        val neighbor = _entries.value.getOrNull(at)?.key
         _selected.update { current ->
-            if (neighbor != null) current + id + neighbor else current + id
+            if (neighbor != null) current + key + neighbor else current + key
         }
     }
 
@@ -365,7 +372,7 @@ class Body(
                 return
             }
             type(next)
-            slashed(this@Block.id, next, cursor)
+            slashed(this@Block.key, next, cursor)
         }
 
         fun type(next: String) {
@@ -509,9 +516,9 @@ class Body(
             blocks[id]?.takeIf { it.id == id }?.let {
                 blocks.remove(id)
                 keyed.remove(it.key)
+                if (it.key in _selected.value) _selected.update { selected -> selected - it.key }
                 it.close()
             }
-            if (id in _selected.value) _selected.update { it - id }
             reshaped = true
         }
         taken = results
@@ -571,7 +578,7 @@ class Body(
             } else {
                 0
             }
-            next.add(Entry(id, frame.parent, frame.depth, frame.number))
+            next.add(Entry(id, row.key, frame.parent, frame.depth, frame.number))
             if (id !in _collapsed.value) walk.add(Frame(children(id), id, frame.depth + 1))
         }
         frames = walk
@@ -598,26 +605,20 @@ class Body(
             var at = anchor + 1
             while (at < all.size && all[at].depth > from.depth) at++
             val number = if (split.block.type == "numberedListItem") from.number + 1 else 0
-            all.add(at, Entry(split.block.id, from.parent, from.depth, number))
+            all.add(at, Entry(split.block.id, split.block.key, from.parent, from.depth, number))
         }
         if (all != _entries.value) _entries.value = all
     }
 
     /**
      * The block keyed as `block` is read at `id`: a split's block once its row lands, or any row
-     * whose id the deployment's copy settled (docs/spec/storage/ids.md, Settled). What named it by
-     * its old id names it by `id`, and it keeps its field, its caret and its focus.
+     * whose id the deployment's copy settled (docs/spec/storage/ids.md, Settled). It keeps its
+     * field, its caret and its focus, which name it by its key.
      */
     private fun landed(block: Block, id: BlockId): Block {
-        val was = block.id
-        blocks.remove(was)
+        blocks.remove(block.id)
         blocks[id] = block
         block.landed(id)
-        if (_focus.value.block == was) _focus.value = Focus.InBlock(id)
-        if (_heldFocus.value == was) _heldFocus.value = id
-        if (_dragging.value == was) _dragging.value = id
-        _slash.value?.let { if (it.id == was) _slash.value = it.copy(id = id) }
-        if (was in _selected.value) _selected.update { it - was + id }
         return block
     }
 
@@ -788,7 +789,7 @@ class Body(
     fun set(id: BlockId, type: String, props: Map<String, Any?>) {
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
-        if (_focus.value.block == id) _heldFocus.value = id
+        if (_focus.value.block == row.key) _heldFocus.value = row.key
         val next = defaults(type) + kept + props
         send("blocks:set", mapOf("block" to row.key, "type" to type, "props" to next))
     }
@@ -799,12 +800,12 @@ class Body(
         set(id, row.type, mapOf("checked" to !checked))
     }
 
-    private fun slashed(id: BlockId, text: String, cursor: Int) {
+    private fun slashed(key: String, text: String, cursor: Int) {
         val before = text.substring(0, minOf(cursor, text.length))
         val start = before.lastIndexOf('/')
         val query = if (start >= 0) before.substring(start + 1) else null
         _slash.value = if (query != null && (start == 0 || before[start - 1].isWhitespace()) && query.none { it.isWhitespace() }) {
-            Slash(id, start, query)
+            Slash(key, start, query)
         } else {
             null
         }
@@ -813,7 +814,7 @@ class Body(
     private fun convert(id: BlockId, type: String, props: Map<String, Any?>, strip: String) {
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
-        if (_focus.value.block == id) _heldFocus.value = id
+        if (_focus.value.block == row.key) _heldFocus.value = row.key
         val next = defaults(type) + kept + props
         send(
             "blocks:convert",
@@ -824,7 +825,7 @@ class Body(
     fun choose(type: String, props: Map<String, Any?>) {
         val open = _slash.value ?: return
         _slash.value = null
-        val block = blocks[open.id] ?: return
+        val block = keyed[open.key] ?: return
         val typed = block.field.text.toString()
         val end = minOf(block.field.selection.end, typed.length)
         val strip = if (open.start < end) typed.substring(open.start, end) else ""
@@ -899,7 +900,8 @@ class Body(
             val picked = _selected.value
             return _entries.value
                 .filter { entry ->
-                    entry.id in picked && generateSequence(entry.parent) { parent -> entry(parent)?.parent }.none { it in picked }
+                    entry.key in picked &&
+                        generateSequence(entry.parent) { parent -> entry(parent)?.parent }.none { blocks[it]?.key in picked }
                 }
                 .map { it.id }
         }
@@ -1041,7 +1043,8 @@ class Body(
     val previews = HashMap<String, ImageBitmap>()
 
     fun image(bytes: ByteArray, preview: ImageBitmap, name: String, contentType: String) {
-        val at = _focus.value.block?.let(::entry) ?: _entries.value.lastOrNull { it.parent == null }
+        val at = _focus.value.block?.let { key -> _entries.value.firstOrNull { it.key == key } }
+            ?: _entries.value.lastOrNull { it.parent == null }
         val upload = Upload(at?.id, named(at?.parent), named(at?.id), preview, name, contentType, bytes)
         _uploads.update { it + upload }
         upload.store()

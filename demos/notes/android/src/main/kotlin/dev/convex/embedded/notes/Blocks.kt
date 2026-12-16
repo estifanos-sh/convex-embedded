@@ -272,8 +272,8 @@ fun BlockItem(
     body: Body,
     entry: Body.Entry,
     editable: Boolean,
-    lift: (id: BlockId, first: Boolean, delta: Float) -> Unit,
-    drop: (id: BlockId) -> Unit,
+    lift: (key: String, first: Boolean, delta: Float) -> Unit,
+    drop: (key: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val lifting by rememberUpdatedState(lift)
@@ -285,24 +285,24 @@ fun BlockItem(
     val colors = MaterialTheme.colorScheme
     val currentPalette = palette
 
-    val selected by remember(body, entry.id) {
-        body.selected.map { entry.id in it }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = entry.id in body.selected.value)
+    val selected by remember(body, entry.key) {
+        body.selected.map { entry.key in it }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = entry.key in body.selected.value)
 
-    val focused by remember(body, entry.id) {
-        body.focus.map { it.block == entry.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = body.focus.value.block == entry.id)
+    val focused by remember(body, entry.key) {
+        body.focus.map { it.block == entry.key }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = body.focus.value.block == entry.key)
 
-    val dragged by remember(body, entry.id) {
-        body.dragging.map { it == entry.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = body.dragging.value == entry.id)
+    val dragged by remember(body, entry.key) {
+        body.dragging.map { it == entry.key }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = body.dragging.value == entry.key)
 
     val focusTarget by remember(body, block) {
         body.focusTarget.map { (it as? FocusTarget.BlockAt)?.takeIf { target -> target.key == block.key } }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
 
     val heldFocus by remember(body, block) {
-        body.heldFocus.map { it == block.id }.distinctUntilChanged()
+        body.heldFocus.map { it == block.key }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
 
     val requester = remember { FocusRequester() }
@@ -317,7 +317,7 @@ fun BlockItem(
     LaunchedEffect(currentRow.type, heldFocus) {
         if (!heldFocus) return@LaunchedEffect
         requester.requestFocus()
-        body.consumeHeldFocus(block.id)
+        body.consumeHeldFocus(block.key)
     }
 
     val runs = remember(currentPalette, currentRow.content) {
@@ -367,24 +367,24 @@ fun BlockItem(
                                     if (held == null && !(last.pressed && elapsed)) {
                                         if (last.changedToUp() && !last.isConsumed && !elapsed) {
                                             last.consume()
-                                            body.toggleSelect(entry.id)
+                                            body.toggleSelect(entry.key)
                                         }
                                         return@awaitEachGesture
                                     }
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    lifting(entry.id, true, if (held == null) (last.position - down.position).y else 0f)
+                                    lifting(entry.key, true, if (held == null) (last.position - down.position).y else 0f)
                                     drag((held ?: last).id) { change ->
-                                        lifting(entry.id, false, change.positionChange().y)
+                                        lifting(entry.key, false, change.positionChange().y)
                                         change.consume()
                                     }
                                     currentEvent.changes.forEach { it.consume() }
-                                    dropping(entry.id)
+                                    dropping(entry.key)
                                 }
                             }
                             .semantics {
                                 contentDescription = "Move or select block"
                                 onClick("Select block") {
-                                    body.toggleSelect(entry.id)
+                                    body.toggleSelect(entry.key)
                                     true
                                 }
                             }
@@ -435,7 +435,7 @@ fun BlockItem(
                         },
                         modifier = place
                             .focusRequester(requester)
-                            .onFocusChanged { state -> body.onBlockFocus(entry.id, state.isFocused) }
+                            .onFocusChanged { state -> body.onBlockFocus(entry.key, state.isFocused) }
                             .onInterceptKeyBeforeSoftKeyboard { event ->
                                 editable && event.type == KeyEventType.KeyDown && keyed(body, block, event, layout)
                             }
@@ -550,7 +550,7 @@ private fun keyed(
         }
         Key.DirectionUp -> {
             if (event.isShiftPressed) {
-                body.extendSelection(block.id, down = false)
+                body.extendSelection(block.key, down = false)
                 return true
             }
             val first = layout?.let { it.getLineForOffset(selection.start) == 0 } ?: true
@@ -566,7 +566,7 @@ private fun keyed(
         }
         Key.DirectionDown -> {
             if (event.isShiftPressed) {
-                body.extendSelection(block.id, down = true)
+                body.extendSelection(block.key, down = true)
                 return true
             }
             val last = layout?.let { it.getLineForOffset(selection.end) == it.lineCount - 1 } ?: true
