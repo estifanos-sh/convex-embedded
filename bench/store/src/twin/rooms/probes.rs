@@ -1,6 +1,7 @@
 //! The review probes as rooms histories (review 4 P2, P3, P4; review 5
 //! Q1, Q6; review 6 S1, S2, S3, S6, F8; a removed member's frames anchored before
-//! its removal; a landed source over a lower placed reset; a deferred `+1` a later push renders),
+//! its removal; a landed source over a lower placed reset; a deferred `+1` a later push renders; a
+//! write whose row is released with no landing's marks),
 //! each in a room (`two`: the probe's accounts) and
 //! among one account's devices (`one`: every account the probe does not need apart made one).
 
@@ -425,9 +426,27 @@ fn taken(two: bool) -> History {
     )
 }
 
+/// A reset of `s` whose push the deployment commits, its row released with no landing's marks, as
+/// a row its answer withholds is (docs/spec/mutations/settlement.yaml, Written): the release
+/// settles the write, so its author keeps the frame's header alone (docs/spec/sync/peers.yaml,
+/// Frame).
+fn released(two: bool) -> History {
+    probe(
+        "released-kept",
+        two,
+        &[1, 2],
+        vec![
+            write(0, S),
+            Step::Push { e: 0 },
+            Step::Release { e: 0, row: 1 },
+            Step::Kept { e: 0, record: 0 },
+        ],
+    )
+}
+
 pub(super) fn all() -> Vec<History> {
-    let made: [fn(bool) -> History; 14] = [
-        s1, s2, s3, p4, q1, q6, p2, p3, f8, s6, r1, bound, floor, taken,
+    let made: [fn(bool) -> History; 15] = [
+        s1, s2, s3, p4, q1, q6, p2, p3, f8, s6, r1, bound, floor, taken, released,
     ];
     made.iter()
         .flat_map(|make| [make(true), make(false)])

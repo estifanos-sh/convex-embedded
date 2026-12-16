@@ -50,6 +50,10 @@ pub(super) trait End {
     fn send(&mut self, _frame: &Frame) {}
     /// One row's answer, landed whole.
     fn land(&mut self, answer: &Answer<'_>);
+    /// The answer's row released (docs/spec/sync/pages.yaml, Applied): its cells taken, no marks.
+    fn release(&mut self, answer: &Answer<'_>);
+    /// Whether the end holds `record`'s frame with its body; `None` where it holds no frame of it.
+    fn bodied(&self, record: usize) -> Option<bool>;
     /// The deployment's answer to this end's own push of `record`: where refused, the `rejected`
     /// verdict its device key signed, for the links to carry (docs/spec/sync/peers.yaml, Released).
     fn verdict(&mut self, record: usize, refused: bool) -> Option<[u8; 64]>;
@@ -665,6 +669,23 @@ impl End for Product {
                 .collect();
             drop(self.room.land(&lands).expect("room event"));
         }
+    }
+
+    fn release(&mut self, answer: &Answer<'_>) {
+        for (cell, content, _) in &answer.cells {
+            self.landed.insert(*cell, *content);
+        }
+    }
+
+    fn bodied(&self, record: usize) -> Option<bool> {
+        let (author, turn) = self
+            .records
+            .iter()
+            .find(|(_, held)| held.id == record)
+            .map(|(key, _)| *key)?;
+        self.room
+            .room(|room| room.held(author, turn).map(|(.., body)| body.is_some()))
+            .flatten()
     }
 
     /// As `kernel::Rooms::settled` answers it: the frame no longer owed, and where refused, the

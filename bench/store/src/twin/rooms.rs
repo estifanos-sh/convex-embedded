@@ -27,6 +27,8 @@
 //!   the same row (`agree`; `answers_split` allows a difference only where landings differ);
 //! - **floor**: where a probe states it, a cell whose landed source outranks every reset placed there
 //!   shows the source's value, the lower resets absorbed (docs/spec/sync/peers.yaml, Ranked);
+//! - **kept**: where a probe states it, an end whose push is decided and whose rows are released
+//!   holds that frame as its header alone, never its body (docs/spec/sync/peers.yaml, Frame);
 //! - **unconvicted** and **blamed**: no honest author is convicted or named by `deepest` (review 4
 //!   P2, review 5 Q6);
 //! - **fault**: an end's store refuses nothing it keeps at an input's end or takes again at a
@@ -506,6 +508,18 @@ pub(super) enum Step {
         cell: usize,
         record: usize,
     },
+    /// Device `e`'s row `row` is released (docs/spec/sync/pages.yaml, Applied): it takes the
+    /// deployment's last answer with no landing's marks, as a row the answer withheld does.
+    Release {
+        e: usize,
+        row: usize,
+    },
+    /// Device `e` must hold record `record`'s frame as its header alone (**kept**): its push
+    /// decided and its rows released, the frame settled (docs/spec/sync/peers.yaml, Frame).
+    Kept {
+        e: usize,
+        record: usize,
+    },
     /// A liar's write: a `+1`-free reset of `s` naming a fabricated reference at `depth`.
     Forge {
         e: usize,
@@ -551,6 +565,8 @@ impl Step {
                 "d{e} must show #{record} at {}",
                 NAMES.get(cell).unwrap_or(&"?")
             ),
+            Self::Release { e, row } => format!("d{e}'s row {row} is released"),
+            Self::Kept { e, record } => format!("d{e} must hold #{record}'s header alone"),
             Self::Forge { e, depth } => {
                 format!("d{e} forges s naming a reference at depth {depth}")
             }
@@ -657,6 +673,9 @@ struct World {
     /// A probe's expectation the next check holds (**floor**): a device, a cell and the record whose
     /// reset it must show there.
     shows: Option<(usize, usize, usize)>,
+    /// A probe's expectation the next check holds (**kept**): a device and the record whose frame
+    /// it must hold as its header alone.
+    kept: Option<(usize, usize)>,
     /// Records whose frame states a split log, and the devices that wrote them: no other end has
     /// evidence of one from its frame, and its author's log is not the others' (e).
     splits: BTreeSet<usize>,
@@ -741,6 +760,7 @@ impl World {
             liars: BTreeSet::new(),
             forgers: BTreeSet::new(),
             shows: None,
+            kept: None,
             splits: BTreeSet::new(),
             split: BTreeSet::new(),
             log: log.then(Vec::new),
@@ -1128,6 +1148,15 @@ impl World {
                     .push((self.deployment.version, principal));
             }
             Step::Shows { e, cell, record } => self.shows = Some((e, cell, record)),
+            Step::Release { e, row } => {
+                if self.devices.get(e).is_some_and(|device| device.online) {
+                    let answer = self.deployment.answer(&self.records, row);
+                    if let Some(end) = self.ends.get_mut(e) {
+                        end.release(&answer);
+                    }
+                }
+            }
+            Step::Kept { e, record } => self.kept = Some((e, record)),
             Step::Succeed => {
                 self.deployment.version += 1;
                 self.deployment.successions += 1;
@@ -1292,18 +1321,8 @@ impl World {
         Ok(())
     }
 
-    fn check(&mut self) -> Result<(), (&'static str, String)> {
-        if let Some((e, fault)) = self
-            .ends
-            .iter()
-            .enumerate()
-            .find_map(|(e, end)| end.fault().map(|fault| (e, fault.to_owned())))
-        {
-            return Err(("fault", format!("d{e}: {fault}")));
-        }
-        let rendered: Vec<[Content; CELLS]> =
-            self.ends.iter().map(|end| shown(end.as_ref())).collect();
-        self.counted.checks += 1;
+    /// The expectations a probe states (**floor**, **kept**), each checked once.
+    fn stated(&mut self, rendered: &[[Content; CELLS]]) -> Result<(), (&'static str, String)> {
         if let Some((e, cell, record)) = self.shows.take() {
             let expected = Content::Val(Record::value(record, cell));
             let shown = rendered
@@ -1322,6 +1341,35 @@ impl World {
                 ));
             }
         }
+        if let Some((e, record)) = self.kept.take()
+            && self
+                .ends
+                .get(e)
+                .is_none_or(|end| end.bodied(record) != Some(false))
+        {
+            return Err((
+                "kept",
+                format!(
+                    "d{e} holds #{record}'s frame with its body, its push decided and its row released"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check(&mut self) -> Result<(), (&'static str, String)> {
+        if let Some((e, fault)) = self
+            .ends
+            .iter()
+            .enumerate()
+            .find_map(|(e, end)| end.fault().map(|fault| (e, fault.to_owned())))
+        {
+            return Err(("fault", format!("d{e}: {fault}")));
+        }
+        let rendered: Vec<[Content; CELLS]> =
+            self.ends.iter().map(|end| shown(end.as_ref())).collect();
+        self.counted.checks += 1;
+        self.stated(&rendered)?;
         for (e, cells) in rendered.iter().enumerate() {
             if self.forgers.contains(&e) {
                 continue;
