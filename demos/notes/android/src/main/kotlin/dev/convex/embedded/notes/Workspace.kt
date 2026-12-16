@@ -235,12 +235,10 @@ class Workspace(
     fun go(next: Route, replace: Boolean = false) {
         if (next is Route.Page) {
             scope.launch {
-                quiet {
-                    client.mutation(
-                        "local/recent:visit",
-                        mapOf("page" to next.id.raw, "at" to System.currentTimeMillis().toDouble()),
-                    )
-                }
+                call<JsonElement>(
+                    "local/recent:visit",
+                    mapOf("page" to next.id.raw, "at" to System.currentTimeMillis().toDouble()),
+                )
             }
         }
         if (next is Route.Space) space(next.id)
@@ -469,15 +467,6 @@ class Workspace(
             showNotice(Notice(explain(error).told))
             null
         }
-
-    private suspend fun quiet(block: suspend () -> Unit) {
-        try {
-            block()
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-        }
-    }
 }
 
 class SpaceModel(private val workspace: Workspace, val id: SpaceId) {

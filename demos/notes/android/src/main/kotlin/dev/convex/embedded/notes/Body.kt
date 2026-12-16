@@ -949,12 +949,29 @@ class Body(
     private fun token(url: String): String? =
         url.substringAfter(FILES, missingDelimiterValue = "").takeIf { url.contains(FILES) }
 
-    fun resolve(url: String): Flow<String?> {
-        val token = token(url) ?: return flowOf(url.takeIf { it.isNotEmpty() })
+    /**
+     * Where an attachment's file is read from: `files:resolve` of the token its address names, asked
+     * while it answers none (its bytes not on this device yet), or the read's refusal.
+     */
+    fun resolve(url: String): Flow<Address> {
+        val token = token(url) ?: return flowOf(if (url.isEmpty()) Address.Asked else Address.At(url))
         return flow {
             client.subscribe<String?>("files:resolve", mapOf("token" to Uri.decode(token)))
-                .collect { result -> result.onSuccess { emit(it?.takeIf { address -> address.isNotEmpty() }) } }
+                .collect { result ->
+                    result.fold(
+                        { emit(it?.takeIf { address -> address.isNotEmpty() }?.let(Address::At) ?: Address.Asked) },
+                        { emit(Address.Failed(explain(it))) },
+                    )
+                }
         }
+    }
+
+    sealed interface Address {
+        data object Asked : Address
+
+        data class At(val url: String) : Address
+
+        data class Failed(val failure: Failure) : Address
     }
 
     sealed interface UploadState {

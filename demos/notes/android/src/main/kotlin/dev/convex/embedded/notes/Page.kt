@@ -139,6 +139,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
         if (uri != null) {
             scope.launch {
                 picked(context, uri)?.let { page.body.image(it.bytes, it.preview, it.name, it.type) }
+                    ?: workspace.showNotice(Notice(UNREADABLE))
             }
         }
     }
@@ -148,7 +149,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
             scope.launch {
                 picked(context, photo)?.let {
                     page.body.image(it.bytes, it.preview, "Photo ${STAMP.format(Date())}.jpg", it.type)
-                }
+                } ?: workspace.showNotice(Notice(UNREADABLE))
             }
         }
     }
@@ -1273,6 +1274,8 @@ private fun TurnMenu(open: Boolean, close: () -> Unit, choose: (Kind) -> Unit) {
 }
 
 private class Images(val pick: () -> Unit, val shoot: () -> Unit, val enabled: Boolean)
+
+private const val UNREADABLE = "That image couldn’t be opened."
 
 private class Picked(val bytes: ByteArray, val preview: ImageBitmap, val name: String, val type: String)
 

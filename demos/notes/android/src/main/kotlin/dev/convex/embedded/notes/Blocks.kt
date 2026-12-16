@@ -790,11 +790,18 @@ private fun cellText(cell: JsonElement): String {
 }
 
 @Composable
-private fun resolvedAddress(body: Body, row: BlockRow): String? {
+private fun resolvedAddress(body: Body, row: BlockRow): Body.Address {
     val url = row.text("url").orEmpty()
     val flow = remember(body, url) { body.resolve(url) }
-    val address by flow.collectAsStateWithLifecycle(initialValue = null)
+    val address by flow.collectAsStateWithLifecycle(initialValue = Body.Address.Asked)
     return address
+}
+
+/** A picture's bytes: drawn, or refused by the read or the decoder. */
+private sealed interface Fetched {
+    data class Drawn(val image: ImageBitmap) : Fetched
+
+    data object Failed : Fetched
 }
 
 @Composable
@@ -802,12 +809,20 @@ private fun Picture(body: Body, row: BlockRow, modifier: Modifier) {
     val url = row.text("url").orEmpty()
     val held = body.previews[url]
     val address = if (held == null) resolvedAddress(body, row) else null
-    val image by produceState(initialValue = held, key1 = held, key2 = address) {
-        if (value == null && address != null) {
-            value = withContext(Dispatchers.IO) {
-                runCatching { URL(address).openStream().use { it.readBytes() } }.getOrNull()?.let(::decode)
+    val fetched by produceState<Fetched?>(initialValue = held?.let(Fetched::Drawn), key1 = held, key2 = address) {
+        when (address) {
+            null, Body.Address.Asked -> Unit
+            is Body.Address.Failed -> value = Fetched.Failed
+            is Body.Address.At -> if (value == null) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching { URL(address.url).openStream().use { it.readBytes() } }.getOrNull()?.let(::decode)
+                }?.let(Fetched::Drawn) ?: Fetched.Failed
             }
         }
+    }
+    val image = when (val now = fetched) {
+        is Fetched.Drawn -> now.image
+        Fetched.Failed, null -> null
     }
     var viewing by remember { mutableStateOf(false) }
 
@@ -834,11 +849,19 @@ private fun Picture(body: Body, row: BlockRow, modifier: Modifier) {
             )
         } else {
             Box(frame.background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                Icon(
-                    painterResource(R.drawable.ic_image),
-                    contentDescription = row.text("name"),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (fetched == Fetched.Failed) {
+                    Text(
+                        "This image couldn’t be read.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Icon(
+                        painterResource(R.drawable.ic_image),
+                        contentDescription = row.text("name"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         row.text("caption")?.takeIf { it.isNotEmpty() }?.let {
@@ -851,7 +874,9 @@ private fun Picture(body: Body, row: BlockRow, modifier: Modifier) {
         }
     }
     val open = image
-    if (viewing && open != null) Viewer(open, row.text("name").orEmpty(), address) { viewing = false }
+    if (viewing && open != null) {
+        Viewer(open, row.text("name").orEmpty(), (address as? Body.Address.At)?.url) { viewing = false }
+    }
 }
 
 private fun decode(bytes: ByteArray): ImageBitmap? =
@@ -959,8 +984,10 @@ private fun FileCard(
     val context = LocalContext.current
     val address = resolvedAddress(body, row)
     OutlinedCard(
-        onClick = { address?.let { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) } },
-        enabled = address != null,
+        onClick = {
+            if (address is Body.Address.At) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address.url)))
+        },
+        enabled = address is Body.Address.At,
         shape = MaterialTheme.shapes.medium,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -972,7 +999,11 @@ private fun FileCard(
                     row.text("name")?.ifEmpty { null } ?: row.type.replaceFirstChar { it.uppercase() },
                     style = MaterialTheme.typography.titleSmall,
                 )
-                Text(row.type, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (address is Body.Address.Failed) address.failure.told else row.type,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

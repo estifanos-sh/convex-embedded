@@ -3,6 +3,7 @@ package dev.convex.embedded.notes
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -171,7 +172,8 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
                 Session.open(client).stateFlow.collect { _session.value = it }
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w("Notes", "The peer session did not open; sharing stays off: ${explain(error).told}")
             }
         }
         val initial = _auth.value

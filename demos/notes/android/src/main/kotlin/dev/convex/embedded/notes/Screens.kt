@@ -702,15 +702,18 @@ fun listed(names: List<String>): String =
 fun Verify(workspace: Workspace, done: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var scanning by remember { mutableStateOf(false) }
-    var typing by remember { mutableStateOf(false) }
-    var check by remember { mutableStateOf<Check>(Check.Idle) }
+    var mode by remember { mutableStateOf<VerifyTab>(VerifyTab.Mine) }
+    val check = when (val now = mode) {
+        VerifyTab.Mine -> Check.Idle
+        is VerifyTab.Camera -> now.check
+        is VerifyTab.Keyboard -> now.check
+    }
     val verify: (String) -> Unit = { text ->
-        check = Check.Busy
+        mode = mode.with(Check.Busy)
         scope.launch {
             when (val refused = workspace.unlocked(text)) {
                 null -> done()
-                else -> check = Check.Told(refused.told)
+                else -> mode = mode.with(Check.Told(refused.told))
             }
         }
     }
@@ -733,22 +736,22 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
         ) {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 SegmentedButton(
-                    selected = !scanning,
-                    onClick = { scanning = false },
+                    selected = mode == VerifyTab.Mine,
+                    onClick = { mode = VerifyTab.Mine },
                     shape = SegmentedButtonDefaults.itemShape(0, 2),
                 ) {
                     Text("My code")
                 }
                 SegmentedButton(
-                    selected = scanning,
-                    onClick = { scanning = true },
+                    selected = mode != VerifyTab.Mine,
+                    onClick = { if (mode == VerifyTab.Mine) mode = VerifyTab.Camera(Check.Idle) },
                     shape = SegmentedButtonDefaults.itemShape(1, 2),
                 ) {
                     Text("Scan theirs")
                 }
             }
             Spacer(Modifier.height(32.dp))
-            if (!scanning) {
+            if (mode == VerifyTab.Mine) {
                 if (fingerprint == null) {
                     SealedRow(kind = if (locked) SealedKind.LockedDevice else SealedKind.WaitingForKey)
                 } else {
@@ -770,16 +773,13 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
                 Spacer(Modifier.height(24.dp))
                 Primary(
                     "Scan their code",
-                    { scan(context, verify) { check = it?.let { told -> Check.Told(told.message) } ?: Check.Idle } },
+                    { scan(context, verify) { mode = mode.with(it?.let { told -> Check.Told(told.message) } ?: Check.Idle) } },
                     Modifier.fillMaxWidth(),
                 )
-                TextButton(onClick = {
-                    check = Check.Idle
-                    typing = true
-                }) {
+                TextButton(onClick = { mode = VerifyTab.Keyboard(Check.Idle) }) {
                     Text("Type the code instead", style = MaterialTheme.typography.labelLarge)
                 }
-                if (told != null && !typing) {
+                if (told != null && mode is VerifyTab.Camera) {
                     Spacer(Modifier.height(12.dp))
                     Text(
                         told,
@@ -792,22 +792,38 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
         }
     }
 
-    if (typing) {
+    if (mode is VerifyTab.Keyboard) {
         CodeDialog(
             title = "Type their code",
             hint = "Type the 40 digits under the code on their phone. It shows you're sharing with them, not someone posing as them.",
             action = "Verify",
-            close = {
-                typing = false
-                check = Check.Idle
-            },
+            close = { mode = VerifyTab.Camera(Check.Idle) },
             placeholder = "40 digits",
             keyboard = KeyboardType.Number,
             refusal = told,
             busy = check == Check.Busy,
-            edited = { if (told != null) check = Check.Idle },
+            edited = { if (told != null) mode = mode.with(Check.Idle) },
             submit = verify,
         )
+    }
+}
+
+/**
+ * The verify card's one state: showing this account's code, or checking theirs by scanning or by
+ * typing it, each holding where its check stands.
+ */
+private sealed interface VerifyTab {
+    data object Mine : VerifyTab
+
+    data class Camera(val check: Check) : VerifyTab
+
+    data class Keyboard(val check: Check) : VerifyTab
+
+    /** The same way of checking, its check moved to `check`. */
+    fun with(check: Check): VerifyTab = when (this) {
+        Mine -> Mine
+        is Camera -> Camera(check)
+        is Keyboard -> Keyboard(check)
     }
 }
 
