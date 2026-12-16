@@ -222,10 +222,17 @@ class IosHost implements Host {
     const udid = (
       await simctl("create", `p2p-${name}-${process.pid}`, type.identifier, runtime.identifier)
     ).trim();
+    // Each step of a simulator's setup named as it starts, so a run that waits names its step.
+    const stage = (what: string) => process.stderr.write(`ios ${name} ${udid}: ${what}\n`);
+    stage("boot");
     await simctl("boot", udid);
+    stage("bootstatus");
     await simctl("bootstatus", udid);
+    stage("prepare");
     await provider.prepare(udid);
+    stage("install");
     await provider.install(udid, app);
+    stage("ready");
     const bundle = (
       await exec("plutil", ["-extract", "CFBundleIdentifier", "raw", join(app, "Info.plist")])
     ).trim();
@@ -261,7 +268,9 @@ class IosHost implements Host {
     if (answered === undefined) return;
     // The sheet shows once the app runs: its span starts where the launch's ends.
     const launched = Date.now();
+    process.stderr.write(`ios ${this.name} ${this.udid}: sign-up sheet\n`);
     await answered;
+    process.stderr.write(`ios ${this.name} ${this.udid}: signed up\n`);
     this.passkeyMs = Date.now() - launched;
   }
 

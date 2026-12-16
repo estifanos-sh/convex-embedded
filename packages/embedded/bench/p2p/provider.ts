@@ -20,6 +20,8 @@ const CONTAINER = "dev.convex.embedded.passkeys";
 const ENABLE_MS = 600_000;
 /** Launches of the provider app that may end unanswered before the run gives up. */
 const LAUNCHES = 5;
+/** The hang guard of swcd's association and of one UI test, which answers within 120 s itself. */
+const STEP_MS = 300_000;
 
 export class Provider {
   private readonly server: Server;
@@ -310,9 +312,20 @@ export class Provider {
       { stdio: ["ignore", "pipe", "ignore"] },
     );
     const lines = createInterface({ input: stream.stdout ?? process.stdin });
+    let guard: ReturnType<typeof setTimeout> | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
         let state: "installing" | "reading" | "again" | "idle" = "installing";
+        const seen: string[] = [];
+        guard = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `swcd never held ${bundle}'s association on ${udid} (${state}; last lines: ${seen.join(" / ")})`,
+              ),
+            ),
+          STEP_MS,
+        );
         const read = (): void => {
           state = "reading";
           this.associated(udid, bundle).then((held) => {
@@ -321,7 +334,9 @@ export class Provider {
             state = "idle";
           }, reject);
         };
-        lines.on("line", () => {
+        lines.on("line", (line) => {
+          seen.push(line.slice(-160));
+          if (seen.length > 8) seen.shift();
           if (state === "idle") read();
           else if (state === "reading") state = "again";
         });
@@ -329,6 +344,7 @@ export class Provider {
         exec("xcrun", ["simctl", "install", udid, app]).then(read, reject);
       });
     } finally {
+      clearTimeout(guard);
       lines.close();
       stream.kill();
     }
@@ -404,16 +420,17 @@ export class Provider {
     const output: Buffer[] = [];
     run.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
     run.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
-    return new Promise((resolve, reject) =>
-      run.once("exit", (code) =>
-        code === 0
-          ? resolve()
-          : reject(
-              new Error(
-                `Sheets/${test} on ${udid}: ${Buffer.concat(output).toString().slice(-2000)}`,
-              ),
-            ),
-      ),
-    );
+    const told = () => Buffer.concat(output).toString().slice(-2000);
+    return new Promise((resolve, reject) => {
+      const guard = setTimeout(() => {
+        run.kill();
+        reject(new Error(`Sheets/${test} on ${udid} never ended: ${told()}`));
+      }, STEP_MS);
+      run.once("exit", (code) => {
+        clearTimeout(guard);
+        if (code === 0) resolve();
+        else reject(new Error(`Sheets/${test} on ${udid}: ${told()}`));
+      });
+    });
   }
 }
