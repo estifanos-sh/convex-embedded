@@ -1,13 +1,14 @@
 import { api } from "$convex/_generated/api";
-import type { Doc, Id } from "$convex/_generated/dataModel";
+import type { Id } from "$convex/_generated/dataModel";
+import { LINKED, ROLES, roleName, type Linked, type Minted, type Role } from "../../lib/invites";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { joinUrl, menus, navigator, failures } from "./client";
+import { invites, menus, navigator, failures } from "./client";
 import { saying, type Failure } from "../../lib/failure";
 import { Icon } from "./icon";
-import { invite as mint, state as keysState, unlock } from "./keys";
+import { state as keysState, unlock } from "./keys";
 import { Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
@@ -20,21 +21,6 @@ import { ago } from "../../lib/when";
 
 import { decodeScanned, unverifiedOf } from "../../lib/devices";
 import type { Space } from "../../lib/workspace";
-
-type Role = "owner" | "editor" | "viewer";
-
-type Linked = Doc<"invites">["role"];
-
-/** The invite section's last mint: none, one asked and not yet answered, or its code shown. */
-type Minted = { kind: "none" } | { kind: "asked" } | { kind: "shown"; link: string; role: Linked };
-
-const ROLES: readonly Role[] = ["owner", "editor", "viewer"];
-
-const LINKED: readonly Linked[] = ["editor", "viewer"];
-
-function roleName(role: Role): string {
-  return role === "owner" ? "Owner" : role === "editor" ? "Editor" : "Viewer";
-}
 
 /** A role a press opens a menu on: graphite with the platform's up-down or drop-down mark. */
 function RoleMenu({ role, onPress, label }: { role: Role; onPress?: () => void; label: string }) {
@@ -212,22 +198,16 @@ function Ending({ space: entry, onFailed }: { space: Space; onFailed: (error: un
 function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (failure: Failure) => void }) {
   const styles = sheets[useScheme()];
   const open = usePaginatedQuery(api.invites.list, { space }, { initialNumItems: 16 });
-  const share = useMutation(mint);
-  const create = useMutation(api.invites.create);
   const remove = useMutation(api.invites.remove);
   const [role, setRole] = useState<Linked>("editor");
   const [minted, setMinted] = useState<Minted>({ kind: "none" });
   const send = () => {
     setMinted({ kind: "asked" });
-    share({ audience: space, url: joinUrl })
-      .then(async ({ token, link }) => {
-        await create({ space, token, role });
-        setMinted({ kind: "shown", link, role });
-      })
-      .catch((error: unknown) => {
-        setMinted({ kind: "none" });
-        onFailed(failures.sharing(error));
-      });
+    void invites.mint(space, role).then((minted) => {
+      if (minted.kind !== "failed") return setMinted(minted);
+      setMinted({ kind: "none" });
+      onFailed(minted.failure);
+    });
   };
   const now = useNow();
   return (

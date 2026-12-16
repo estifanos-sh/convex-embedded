@@ -4,7 +4,7 @@ import { useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Doc, Id } from "~convex/_generated/dataModel";
-import { invite as mint, state } from "~convex/_embedded/keys";
+import { state } from "~convex/_embedded/keys";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -24,8 +24,18 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
+import { Spinner } from "@/components/ui/spinner";
 
 import { unverifiedOf, type Unverified } from "../../lib/devices";
+import {
+  LINKED,
+  ROLES,
+  roleLine,
+  roleName,
+  type Linked,
+  type Minted,
+  type Role,
+} from "../../lib/invites";
 import { spaceName } from "../../lib/workspace";
 
 import { Group } from "./group";
@@ -34,31 +44,7 @@ import { Person } from "./mark";
 import { QrCode } from "./qr-code";
 import { type Failure } from "../../lib/failure";
 import { Banner, Loading, Region, when } from "./ui";
-import { failures } from "./lib/client";
-
-type Role = Doc<"members">["role"];
-
-type Linked = Doc<"invites">["role"];
-
-/** The last link this section minted: none yet, its code shown, or the refusal it met. */
-type Minted =
-  | { kind: "none" }
-  | { kind: "shown"; link: string; role: Linked }
-  | { kind: "failed"; failure: Failure };
-
-const ROLES: readonly { role: Role; label: string; body: string }[] = [
-  { role: "owner", label: "Owner", body: "Writes pages and manages members" },
-  { role: "editor", label: "Editor", body: "Writes pages" },
-  { role: "viewer", label: "Viewer", body: "Reads pages" },
-];
-
-const LINKED: readonly { role: Linked; label: string; body: string }[] = ROLES.flatMap((each) =>
-  each.role === "owner" ? [] : [{ ...each, role: each.role }],
-);
-
-function label(role: Role): string {
-  return ROLES.find((each) => each.role === role)?.label ?? role;
-}
+import { failures, invites } from "./lib/client";
 
 /**
  * Sharing a space: each member with their role, and an invite link. A link goes out through the
@@ -168,19 +154,12 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
  */
 function Links(props: { space: Id<"spaces"> }): ReactElement {
   const open = usePaginatedQuery(api.invites.list, { space: props.space }, { initialNumItems: 16 });
-  const create = useMutation(api.invites.create);
   const remove = useMutation(api.invites.remove);
-  const share = useMutation(mint);
   const [role, setRole] = useState<Linked>("editor");
   const [minted, setMinted] = useState<Minted>({ kind: "none" });
   const invite = (): void => {
-    setMinted({ kind: "none" });
-    share({ audience: props.space, url: `${location.origin}/join` })
-      .then(async ({ token, link }) => {
-        await create({ space: props.space, token, role });
-        setMinted({ kind: "shown", link, role });
-      })
-      .catch((error: unknown) => setMinted({ kind: "failed", failure: failures.sharing(error) }));
+    setMinted({ kind: "asked" });
+    void invites.mint(props.space, role).then(setMinted);
   };
   return (
     <>
@@ -199,16 +178,16 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
         ]}
       />
       {minted.kind === "failed" ? <Banner failure={minted.failure} /> : null}
-      <Button className="w-full" onClick={invite}>
-        <Link2 />
+      <Button className="w-full" disabled={minted.kind === "asked"} onClick={invite}>
+        {minted.kind === "asked" ? <Spinner /> : <Link2 />}
         Share link
       </Button>
       {minted.kind === "shown" ? (
         <section className="flex flex-col items-center gap-2 rounded-lg border p-4 text-center">
           <QrCode text={minted.link} size={200} label="The link you just shared" />
           <p className="text-xs text-muted-foreground">
-            Someone beside you can scan this to join as {label(minted.role)}. It's the link you just
-            shared, so it adds one person too.
+            Someone beside you can scan this to join as {roleName(minted.role)}. It's the link you
+            just shared, so it adds one person too.
           </p>
         </section>
       ) : null}
@@ -219,7 +198,7 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
           rows={open.results.map((each) => (
             <Item key={each._id} size="sm">
               <ItemContent>
-                <ItemTitle>Joins as {label(each.role)}</ItemTitle>
+                <ItemTitle>Joins as {roleName(each.role)}</ItemTitle>
                 <ItemDescription>Made {when(each._creationTime)}</ItemDescription>
               </ItemContent>
               <ItemActions>
@@ -282,7 +261,7 @@ function Member(props: {
             onRemove={() => remove({ id: member._id }).catch(props.onFailure)}
           />
         ) : (
-          <span className="text-sm text-muted-foreground">{label(member.role)}</span>
+          <span className="text-sm text-muted-foreground">{roleName(member.role)}</span>
         )}
       </ItemActions>
     </Item>
@@ -291,7 +270,7 @@ function Member(props: {
 
 /** A role picker: the role on its trigger, each role with what it may do, and Remove for a member. */
 function RoleMenu<R extends Role>(props: {
-  roles: readonly { role: R; label: string; body: string }[];
+  roles: readonly R[];
   role: R;
   onChange: (role: R) => void;
   onRemove?: () => void;
@@ -299,22 +278,22 @@ function RoleMenu<R extends Role>(props: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
-        {label(props.role)}
+        {roleName(props.role)}
         <ChevronDown />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
         <DropdownMenuRadioGroup
           value={props.role}
           onValueChange={(value) => {
-            const picked = props.roles.find((each) => each.role === value);
-            if (picked !== undefined) props.onChange(picked.role);
+            const picked = props.roles.find((each) => each === value);
+            if (picked !== undefined) props.onChange(picked);
           }}
         >
           {props.roles.map((each) => (
-            <DropdownMenuRadioItem key={each.role} value={each.role}>
+            <DropdownMenuRadioItem key={each} value={each}>
               <span className="flex flex-col">
-                {each.label}
-                <span className="text-xs text-muted-foreground">{each.body}</span>
+                {roleName(each)}
+                <span className="text-xs text-muted-foreground">{roleLine(each)}</span>
               </span>
             </DropdownMenuRadioItem>
           ))}

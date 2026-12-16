@@ -6,10 +6,11 @@ import { useMemo, useState, type ReactNode } from "react";
 
 import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
-import { devices, invite as mint, state, unlock } from "../../convex/_embedded/keys.ts";
+import { devices, state, unlock } from "../../convex/_embedded/keys.ts";
+import { roleName, type Minted, type Role } from "../../lib/invites.ts";
 import { detail, saying, type Attempt, type Failure } from "../../lib/failure.ts";
 import { decodeInvite, GONE, NOT_AN_INVITE } from "../../lib/invite.ts";
-import { failures, joins, site } from "./lib/client.ts";
+import { failures, invites, joins } from "./lib/client.ts";
 import { decodeLock, decodeScanned, ordered } from "../../lib/devices.ts";
 import { Qr } from "../../lib/qr.ts";
 import { spaceName, type Space } from "../../lib/workspace.ts";
@@ -69,14 +70,8 @@ function Code(props: { text: string }): ReactNode {
   );
 }
 
-type Role = "owner" | "editor" | "viewer";
-const ROLES: readonly Role[] = ["viewer", "editor", "owner"];
-
-/** The last link this sheet minted: none yet, asked, or shown. */
-type Minted =
-  | { readonly kind: "none" }
-  | { readonly kind: "asked" }
-  | { readonly kind: "shown"; readonly link: string; readonly role: "editor" | "viewer" };
+/** The order `r` steps a member's role through. */
+const CYCLE: readonly Role[] = ["viewer", "editor", "owner"];
 
 /**
  * Verifying a member in person: this account's fingerprint shown, their 40 digits typed and
@@ -108,8 +103,6 @@ export function Share(props: {
   const open = usePaginatedQuery(api.invites.list, owner ? { space: id } : "skip", {
     initialNumItems: 16,
   });
-  const share = useMutation(mint);
-  const create = useMutation(api.invites.create);
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
   const pin = useMutation(unlock);
@@ -137,15 +130,7 @@ export function Share(props: {
 
   const invite = (role: "editor" | "viewer"): void => {
     setMinted({ kind: "asked" });
-    share({ audience: id, url: new URL("/join", site).href })
-      .then(async ({ token, link }) => {
-        await create({ space: id, token, role });
-        setMinted({ kind: "shown", link, role });
-      })
-      .catch((error: unknown) => {
-        setMinted({ kind: "none" });
-        report(error);
-      });
+    void invites.mint(id, role).then(setMinted);
   };
 
   useKeyboard((key: KeyEvent) => {
@@ -163,7 +148,7 @@ export function Share(props: {
     if (key.name === "v") return invite("viewer");
     if (chosen === undefined) return;
     if (key.name === "r") {
-      const next = ROLES[(ROLES.indexOf(chosen.role) + 1) % ROLES.length] ?? "viewer";
+      const next = CYCLE[(CYCLE.indexOf(chosen.role) + 1) % CYCLE.length] ?? "viewer";
       update({ id: chosen._id, role: next }).catch(report);
     } else if (key.name === "x" && chosen.user !== props.me)
       remove({ id: chosen._id }).catch(report);
@@ -204,7 +189,7 @@ export function Share(props: {
               {member.user === props.me ? <span fg={tone.muted}> (you)</span> : null}
               <span fg={tone.muted}>
                 {"  "}
-                {member.role}
+                {roleName(member.role)}
               </span>
               {sealed && member.user !== props.me && unverified?.has(member.user) ? (
                 <span fg={tone.away}>
@@ -242,9 +227,12 @@ export function Share(props: {
         </text>
       ) : null}
       {minted.kind === "asked" ? <Quiet>…</Quiet> : null}
+      {minted.kind === "failed" ? <text fg={tone.refused}>{detail(minted.failure)}</text> : null}
       {minted.kind === "shown" ? (
         <box flexDirection="column" gap={1} flexShrink={0}>
-          <text fg={tone.muted}>Adds one person as {minted.role}. Scan, or send the link:</text>
+          <text fg={tone.muted}>
+            Adds one person as {roleName(minted.role)}. Scan, or send the link:
+          </text>
           <text wrapMode="char" fg={tone.accent}>
             {minted.link}
           </text>

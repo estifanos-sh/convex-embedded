@@ -7,6 +7,7 @@ import { AppState, Platform } from "react-native";
 
 import { Clock } from "../../lib/clock";
 import { Failures } from "../../lib/failure";
+import { Invites } from "../../lib/invites";
 import { Joins } from "../../lib/joins";
 import { Peers } from "../../lib/peers";
 import { Signal } from "../../lib/signal";
@@ -65,6 +66,7 @@ class Composition {
   readonly menus = new Menus();
   readonly clock = new Clock();
   readonly joins = new Joins(this.client, this.failures);
+  readonly invites = new Invites(this.client, this.failures, joinUrl);
   /**
    * The drill harness, held only in a bench build (`EXPO_PUBLIC_DRILL=1`, which the p2p harness
    * alone sets, `packages/embedded/bench/p2p/mobile.ts`): any other build folds the guard below
@@ -110,5 +112,6 @@ export const {
   clock,
   drill,
   joins,
+  invites,
 } = composed;
 export { joinUrl };

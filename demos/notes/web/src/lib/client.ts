@@ -6,6 +6,7 @@ import {
 
 import { Clock } from "../../../lib/clock";
 import { Failures } from "../../../lib/failure";
+import { Invites } from "../../../lib/invites";
 import { Joins } from "../../../lib/joins";
 import { Peers } from "../../../lib/peers";
 import { Status } from "../../../lib/stance";
@@ -25,6 +26,8 @@ export const failures = new Failures(EmbeddedError);
 export const titles = new Titles(client);
 
 export const joins = new Joins(client, failures);
+
+export const invites = new Invites(client, failures, `${location.origin}/join`);
 
 export const router = new Router();
 

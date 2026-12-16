@@ -3,6 +3,7 @@ import { ConvexEmbeddedClient, EmbeddedError } from "@estifanos-sh/convex-embedd
 import { Callback } from "./callback.ts";
 import { Home } from "./home.ts";
 import { Failures } from "../../../lib/failure.ts";
+import { Invites } from "../../../lib/invites.ts";
 import { Joins } from "../../../lib/joins.ts";
 import { Peers } from "../../../lib/peers.ts";
 import { FileTokens } from "./tokens.ts";
@@ -31,3 +32,5 @@ export const peers = new Peers(client);
 export const failures = new Failures(EmbeddedError);
 
 export const joins = new Joins(client, failures);
+
+export const invites = new Invites(client, failures, new URL("/join", site).href);
