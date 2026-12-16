@@ -53,6 +53,7 @@ import { useNow } from "./when";
 import { ago } from "../../lib/when";
 
 import { unsealed } from "../../lib/workspace";
+import { useSignal } from "./signal";
 
 type Held = NonNullable<ReturnType<typeof useHeld>>;
 
@@ -401,7 +402,7 @@ function Canvas({ held, wide }: { held: Held; wide: boolean }) {
 }
 
 function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
-  const phase = useSyncExternalStore(body.phase.subscribe, body.phase.get);
+  const phase = useSignal(body.phase);
   // The header keeps its identity while the space does, so a title's keystroke, which answers
   // `pages:get` anew, leaves the list unrendered: the head reads the page itself.
   const header = useMemo(() => <Head body={body} space={held.space} />, [body, held.space]);
@@ -522,8 +523,8 @@ const LeadField = memo(function LeadField({ body, editable }: { body: Body; edit
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const { lead } = body;
-  const lines = useSyncExternalStore(lead.lines.subscribe, lead.lines.get);
-  const failed = useSyncExternalStore(lead.failed.subscribe, lead.failed.get);
+  const lines = useSignal(lead.lines);
+  const failed = useSignal(lead.failed);
   const attach = useCallback(
     (input: ComponentRef<typeof TextInput> | null) => lead.attach(input),
     [lead],

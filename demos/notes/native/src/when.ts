@@ -1,6 +1,7 @@
-import { useSyncExternalStore } from "react";
+import {} from "react";
 
 import { clock as wall } from "./client";
+import { useSignal } from "./signal";
 
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
 const short = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
@@ -20,5 +21,5 @@ export function opening(phrase: string): string {
 
 /** The time a screen says "12 minutes ago" against, rendering again each minute. */
 export function useNow(): number {
-  return useSyncExternalStore(wall.now.subscribe, wall.now.get);
+  return useSignal(wall.now);
 }

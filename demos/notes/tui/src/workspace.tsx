@@ -12,6 +12,7 @@ import { client, peers } from "./lib/client.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
 import { SpaceView, type Focus } from "./space.tsx";
 import { Boundary, Hints, INVERSE, Quiet, Row, said, tone, type Hint } from "./ui.tsx";
+import { useSignal } from "./ui";
 
 /** The one sheet over the panes, or a one-line prompt in the status bar. */
 type Overlay =
@@ -364,7 +365,7 @@ const reach = () => client.peers();
 function Connection(props: { space: Space | undefined }): ReactNode {
   const up = useSyncExternalStore(watch, online);
   const report = useSyncExternalStore(rooms, reach);
-  const session = useSyncExternalStore(peers.state.subscribe, peers.state.get);
+  const session = useSignal(peers.state);
   const room = report?.find((each) => each.audience === props.space?.space._id);
   const me = props.space?.member.user;
   const direct = room?.members.filter((member) => member.via !== null) ?? [];

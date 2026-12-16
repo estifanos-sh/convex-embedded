@@ -81,7 +81,7 @@ import { matching, solid } from "../../lib/kinds";
 import { utf16, type Rich } from "../../lib/rich";
 import { decodeTable } from "../../lib/table";
 import { decodeColor } from "../../lib/theme";
-import type { Signal } from "../../lib/signal";
+import { useSignal } from "./signal";
 
 type Glyph = Extract<SymbolViewProps["name"], { ios?: unknown }>;
 const INDENT = 22;
@@ -90,10 +90,6 @@ const GUTTER = 20;
 
 type BlockEntry = Extract<Entry, { kind: "block" }>;
 type UploadEntry = Extract<Entry, { kind: "upload" }>;
-
-function useSignal<T>(signal: Signal<T>): T {
-  return useSyncExternalStore(signal.subscribe, signal.get);
-}
 
 function markStyle(colors: Palette, marks: ReadonlyMap<string, unknown>): TextStyle {
   const link = typeof marks.get("link") === "string";
@@ -289,7 +285,7 @@ function Shown({
   first: boolean;
 }) {
   const styles = sheets[useScheme()];
-  const view = useSyncExternalStore(block.view.subscribe, block.view.get);
+  const view = useSignal(block.view);
   const selected = useSyncExternalStore(body.selected.subscribe, () =>
     body.selected.get().has(block.id),
   );
@@ -840,7 +836,7 @@ const MARKS: readonly { key: string; label: string; symbol: Glyph }[] = [
 ];
 
 function MarkTools({ body, block, onLink }: { body: Body; block: Block; onLink: () => void }) {
-  useSyncExternalStore(block.view.subscribe, block.view.get);
+  useSignal(block.view);
   return (
     <>
       {MARKS.map((mark) => (

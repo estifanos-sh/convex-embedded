@@ -10,6 +10,7 @@ import { Person } from "./mark";
 import { corner, palettes, space, text, useScheme, type Palette } from "./theme";
 
 import { gathered, listed } from "../../lib/together";
+import { useSignal } from "./signal";
 
 const subscribe = (listener: () => void): (() => void) => client.subscribeToPeers(listener);
 const read = (): readonly PeerRoom[] | undefined => client.peers();
@@ -23,7 +24,7 @@ const read = (): readonly PeerRoom[] | undefined => client.peers();
  */
 export function Together({ space: audience, me }: { space: Id<"spaces">; me: string }) {
   const styles = sheets[useScheme()];
-  const offline = useSyncExternalStore(standing.away.subscribe, standing.away.get);
+  const offline = useSignal(standing.away);
   const rooms = useSyncExternalStore(subscribe, read);
   const members = useQuery(api.members.list, { space: audience });
   const room = rooms?.find((each) => each.audience === audience);

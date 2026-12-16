@@ -4,7 +4,7 @@ import type { Blocks } from "../../../lib/blocks";
 import type { Holder, Shown } from "../../../lib/editor";
 import type { Props } from "../../../lib/kinds";
 import type { Row } from "../../../lib/opener";
-import type { Rich } from "../../../lib/rich";
+import { mapped, type Rich } from "../../../lib/rich";
 import { Signal } from "../../../lib/signal";
 import { Title } from "../../../lib/title";
 import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
@@ -15,26 +15,6 @@ export type Look = {
   readonly props: Props;
   readonly table: unknown;
 };
-
-/** Where `caret` lands once the text `was` became `now`: past the change it moves with it. */
-function mapped(was: string, now: string, caret: Caret): Caret {
-  let prefix = 0;
-  while (prefix < was.length && prefix < now.length && was[prefix] === now[prefix]) prefix++;
-  let suffix = 0;
-  while (
-    suffix + prefix < was.length &&
-    suffix + prefix < now.length &&
-    was[was.length - 1 - suffix] === now[now.length - 1 - suffix]
-  )
-    suffix++;
-  const at = (offset: number) =>
-    offset <= prefix
-      ? offset
-      : offset >= was.length - suffix
-        ? offset + now.length - was.length
-        : now.length - suffix;
-  return { start: at(caret.start), end: at(caret.end) };
-}
 
 function looks(left: Look, right: Row): boolean {
   return (
@@ -206,6 +186,10 @@ export class Block implements Shown {
     const was = textOf(element);
     const caret = document.activeElement === element ? caretOf(element) : undefined;
     lay(element, content);
-    if (caret !== undefined) place(element, mapped(was, content.text, caret));
+    if (caret !== undefined)
+      place(element, {
+        start: mapped(content.text, was, caret.start),
+        end: mapped(content.text, was, caret.end),
+      });
   }
 }

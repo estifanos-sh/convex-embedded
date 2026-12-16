@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -7,13 +7,14 @@ import { Icon } from "./icon";
 import type { Question } from "./menus";
 import { corner, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Field } from "./ui";
+import { useSignal } from "./signal";
 
 /** Android's menus and questions: a Material modal bottom sheet of actions, a dialog with a field. */
 export function MenuHost() {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
-  const shown = useSyncExternalStore(menus.shown.subscribe, menus.shown.get);
+  const shown = useSignal(menus.shown);
   if (shown === null) return null;
   const glyphs =
     shown.kind === "menu" && shown.choices.some((choice) => choice.glyph !== undefined);

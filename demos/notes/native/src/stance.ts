@@ -1,15 +1,16 @@
-import { useSyncExternalStore } from "react";
+import {} from "react";
 import { Alert } from "react-native";
 
 import type { Stance } from "../../lib/stance";
 
 import { standing } from "./client";
+import { useSignal } from "./signal";
 
 export type { Stance };
 
 /** Where this device's writes stand (§8.7 Offline, Syncing, Linked), said in words, never a colour. */
 export function useStanding(): Stance {
-  return useSyncExternalStore(standing.state.subscribe, standing.state.get);
+  return useSignal(standing.state);
 }
 
 /** How many edits wait here, as a phrase: "3 edits", "1 edit". */

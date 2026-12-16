@@ -1,7 +1,7 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackItem } from "react-native-screens";
@@ -14,6 +14,7 @@ import { Person } from "./mark";
 import { palettes, space, text, useScheme, ios, type Palette } from "./theme";
 import { listed } from "../../lib/together";
 import { Banner, Button, Empty, Loading } from "./ui";
+import { useSignal } from "./signal";
 
 const GONE = "Someone else joined with this link, or it was turned off. Ask for a new one.";
 
@@ -26,7 +27,7 @@ type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failur
  * here directly, with no browser page in between.
  */
 export function JoinScreen({ screen, invite }: { screen: string; invite: Invite }) {
-  const joining = useSyncExternalStore(joins.state.subscribe, joins.state.get);
+  const joining = useSignal(joins.state);
   const close = () => navigator.dismissed(screen);
   const mine = invite.kind === "whole" && joining.kind !== "idle" && joining.text === invite.text;
   return (

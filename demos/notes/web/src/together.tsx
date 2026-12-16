@@ -7,6 +7,7 @@ import type { Id } from "~convex/_generated/dataModel";
 import { gathered, listed } from "../../lib/together";
 import { client, standing } from "./lib/client";
 import { Person } from "./mark";
+import { useSignal } from "./lib/signal";
 
 const subscribe = (listener: () => void): (() => void) => client.subscribeToPeers(listener);
 const read = () => client.peers();
@@ -18,7 +19,7 @@ const read = () => client.peers();
  * `members` row for that user.
  */
 export function Together(props: { space: Id<"spaces"> }): ReactElement | null {
-  const away = useSyncExternalStore(standing.away.subscribe, standing.away.get);
+  const away = useSignal(standing.away);
   const rooms = useSyncExternalStore(subscribe, read);
   const space = useQuery(api.spaces.get, { id: props.space });
   const members = useQuery(api.members.list, { space: props.space });

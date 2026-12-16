@@ -2,10 +2,11 @@ import { spawn } from "node:child_process";
 
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useKeyboard, useTerminalDimensions } from "@opentui/react";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { callback, site } from "./lib/client.ts";
 import { BOLD, Hints, said, tone } from "./ui.tsx";
+import { useSignal } from "./ui";
 
 /** The adoption of the session the browser sent: none yet, or the refusal it met. */
 type Adopted = { readonly kind: "none" } | { readonly kind: "failed"; readonly said: string };
@@ -17,7 +18,7 @@ type Adopted = { readonly kind: "none" } | { readonly kind: "failed"; readonly s
  */
 export function SignIn(): ReactNode {
   const { setSession } = useAuthActions();
-  const state = useSyncExternalStore(callback.state.subscribe, callback.state.get);
+  const state = useSignal(callback.state);
   const [adopted, setAdopted] = useState<Adopted>({ kind: "none" });
   const { width } = useTerminalDimensions();
 

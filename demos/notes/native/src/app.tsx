@@ -3,7 +3,7 @@ import { ConvexAuthProvider, useAuthActions } from "@convex-dev/auth/react";
 import { useConvexAuth, useQuery } from "convex/react";
 import * as SecureStore from "expo-secure-store";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 import { BackHandler, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -46,6 +46,7 @@ import {
   type Palette,
 } from "./theme";
 import { Banner, Button, Empty } from "./ui";
+import { useSignal } from "./signal";
 
 export function App() {
   return (
@@ -135,8 +136,8 @@ function Shell() {
   const styles = sheets[useScheme()];
   const wide = useWide();
   const insets = useSafeAreaInsets();
-  const screens = useSyncExternalStore(navigator.screens.subscribe, navigator.screens.get);
-  const beside = useSyncExternalStore(navigator.beside.subscribe, navigator.beside.get);
+  const screens = useSignal(navigator.screens);
+  const beside = useSignal(navigator.beside);
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       if (navigator.screens.get().length === 0) return false;

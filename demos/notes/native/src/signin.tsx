@@ -1,6 +1,6 @@
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvex } from "convex/react";
-import { useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useState } from "react";
 import {
   KeyboardAvoidingView,
   Linking,
@@ -21,6 +21,7 @@ import { Button, Details, Field } from "./ui";
 import { Mosaic as Tiles } from "../../lib/mosaic";
 import { decodeCode, explain, type Refused } from "../../lib/passkey";
 import { Passkeys, type Signed } from "../../lib/passkeys";
+import { useSignal } from "./signal";
 
 /** Where a sign-in stands: not asked, its passkey sheet open, or refused with why. */
 type Phase = { kind: "idle" } | { kind: "asking" } | { kind: "failed"; refused: Refused };
@@ -64,7 +65,7 @@ export function SignInScreen() {
   }, [pending, refused, passkeys, setSession]);
   const submit = () => (creating ? account.create(name) : account.signIn());
   const bodies = useContext(Shelf);
-  const drilled = useSyncExternalStore(drill.subscribe, drill.get);
+  const drilled = useSignal(drill);
   useEffect(() => {
     if (drilled === undefined) return;
     drilled.launch(bodies);

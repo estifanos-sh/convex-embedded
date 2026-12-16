@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import { useQuery } from "convex/react";
-import { useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef } from "react";
 import { Linking } from "react-native";
 
 import { Shelf } from "./bodies";
@@ -10,6 +10,7 @@ import { useWide } from "./theme";
 
 import { decodeInvite } from "../../lib/invite";
 import type { Space } from "../../lib/workspace";
+import { useSignal } from "./signal";
 
 /** The space and page a link names, found among the spaces this device holds. */
 function decodePage(spaces: readonly Space[], text: string | undefined) {
@@ -72,7 +73,7 @@ export function Links() {
   const wide = useWide();
   const held = useQuery(api.spaces.list, {});
   const bodies = useContext(Shelf);
-  const drilled = useSyncExternalStore(drill.subscribe, drill.get);
+  const drilled = useSignal(drill);
   const launched = useRef(false);
   const opened = useRef(false);
   useEffect(() => {

@@ -6,12 +6,13 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import { useSyncExternalStore, type ReactElement } from "react";
+import { type ReactElement } from "react";
 
 import { Button } from "@/components/ui/button";
 
 import type { Stance } from "../../lib/stance";
 import { router, standing } from "./lib/client";
+import { useSignal } from "./lib/signal";
 
 /** Every stance kind, the badge's slot sized to the widest phrase among them. */
 const kinds = [
@@ -26,7 +27,7 @@ const kinds = [
 
 /** Where sync stands: the device's {@link Stance}, rendering again only when it changes. */
 export function useSync(): Stance {
-  return useSyncExternalStore(standing.state.subscribe, standing.state.get);
+  return useSignal(standing.state);
 }
 
 /**
