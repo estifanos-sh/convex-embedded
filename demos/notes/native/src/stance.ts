@@ -1,7 +1,7 @@
 import {} from "react";
 import { Alert } from "react-native";
 
-import type { Stance } from "../../lib/stance";
+import { edits, linkedTo, stanceWord, waiting, type Stance } from "../../lib/stance";
 
 import { standing } from "./client";
 import { useSignal } from "./signal";
@@ -13,35 +13,23 @@ export function useStanding(): Stance {
   return useSignal(standing.state);
 }
 
-/** How many edits wait here, as a phrase: "3 edits", "1 edit". */
-export function edits(count: number): string {
-  return count === 1 ? "1 edit" : `${count} edits`;
-}
-
 /**
  * The standing as the one line a screen sets under its title, or `null` while there is nothing to
  * say: synced, sending, or still connecting are quiet.
  */
 export function sentence(state: Stance): string | null {
-  const linkedTo =
-    state.links === 0
-      ? null
-      : `Linked to ${state.links === 1 ? "1 of your devices" : `${state.links} of your devices`}.`;
-  const waiting = (unsent: number): string =>
-    unsent === 0
-      ? "Your edits are saved on this device."
-      : `${edits(unsent)} ${unsent === 1 ? "is" : "are"} waiting to send.`;
+  const linked = linkedTo(state.links);
   switch (state.kind) {
     case "outdated":
       return "Update to keep syncing. Your edits are saved on this device.";
     case "stopped":
-      return `Syncing stopped. ${waiting(state.unsent)}`;
+      return `Syncing stopped. ${waiting(state.unsent, "device")}`;
     case "offline":
-      return [`Offline. ${waiting(state.unsent)}`, linkedTo]
+      return [`Offline. ${waiting(state.unsent, "device")}`, linked]
         .filter((part) => part !== null)
         .join(" ");
     default:
-      return linkedTo;
+      return linked;
   }
 }
 
@@ -51,15 +39,7 @@ export function sentence(state: Stance): string | null {
  * linked at a glance.
  */
 export function badge(state: Stance): string {
-  const named = {
-    synced: "Up to date",
-    unsettled: "Sending",
-    unsigned: "Waiting to sign in",
-    dialed: "Connecting",
-    offline: "Offline",
-    stopped: "Stopped",
-    outdated: "Needs an update",
-  }[state.kind];
+  const named = stanceWord(state.kind, "device");
   const phase =
     state.kind === "unsettled"
       ? `Sending ${edits(state.unsent)}`

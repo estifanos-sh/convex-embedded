@@ -13,7 +13,8 @@ import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Pushed, Sheet } from "./screens";
 import { spaceTitle } from "./commands";
-import { edits, explain, sentence, useStanding, type Stance } from "./stance";
+import { edits, stanceWord } from "../../lib/stance";
+import { explain, sentence, useStanding } from "./stance";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Gap, Group, Loading, Prose, Row } from "./ui";
 
@@ -25,26 +26,6 @@ const LISTED = 28;
 
 function useName(): string {
   return useSyncExternalStore(account.state.subscribe, () => account.name);
-}
-
-/** Where sync stands, in one word or two, as the Settings row's title. */
-function standingWord(state: Stance): string {
-  switch (state.kind) {
-    case "synced":
-      return "Up to date";
-    case "unsettled":
-      return "Sending";
-    case "unsigned":
-      return "Waiting to sign in";
-    case "dialed":
-      return "Connecting";
-    case "offline":
-      return "Offline";
-    case "stopped":
-      return "Stopped";
-    case "outdated":
-      return "Needs an update";
-  }
 }
 
 /** Settings: who this device is signed in as, which opens the account's devices; Trash; where its writes stand. */
@@ -75,7 +56,7 @@ export function SettingsScreen({ screen }: { screen: string }) {
         <Row
           onPress={state.kind === "stopped" ? () => explain(state) : undefined}
           title="Sync"
-          value={standingWord(state)}
+          value={stanceWord(state.kind, "device")}
         />
       </Group>
       {line === null ? null : <Footnote>{line}</Footnote>}

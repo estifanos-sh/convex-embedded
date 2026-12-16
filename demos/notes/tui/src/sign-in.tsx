@@ -5,8 +5,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { callback, site } from "./lib/client.ts";
-import { BOLD, Hints, said, tone } from "./ui.tsx";
-import { useSignal } from "./ui";
+import { BOLD, Hints, said, tone, useSignal } from "./ui.tsx";
 
 /** The adoption of the session the browser sent: none yet, or the refusal it met. */
 type Adopted = { readonly kind: "none" } | { readonly kind: "failed"; readonly said: string };

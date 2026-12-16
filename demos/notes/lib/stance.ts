@@ -99,3 +99,44 @@ export class Status {
     return true;
   }
 }
+
+/** The host a stance is said on: a browser reloads to catch up, an app updates. */
+export type Host = "browser" | "device";
+
+/** Where sync stands in a word or two, the state alone and never a count: "Up to date". */
+export function stanceWord(kind: Stance["kind"], host: Host): string {
+  switch (kind) {
+    case "synced":
+      return "Up to date";
+    case "unsettled":
+      return "Sending";
+    case "unsigned":
+      return "Waiting to sign in";
+    case "dialed":
+      return "Connecting";
+    case "offline":
+      return "Offline";
+    case "stopped":
+      return "Stopped";
+    case "outdated":
+      return host === "browser" ? "Needs a reload" : "Needs an update";
+  }
+}
+
+/** How many edits wait here, as a phrase: "3 edits", "1 edit". */
+export function edits(count: number): string {
+  return count === 1 ? "1 edit" : `${count} edits`;
+}
+
+/** Where this host's unsent edits are: "Your edits are saved on this browser.", "1 edit is waiting to send." */
+export function waiting(unsent: number, host: Host): string {
+  return unsent === 0
+    ? `Your edits are saved on this ${host}.`
+    : `${edits(unsent)} ${unsent === 1 ? "is" : "are"} waiting to send.`;
+}
+
+/** The devices this one is linked to directly, in a sentence, or `null` for none. */
+export function linkedTo(links: number): string | null {
+  if (links === 0) return null;
+  return `Linked to ${links === 1 ? "1 of your devices" : `${links} of your devices`} directly.`;
+}

@@ -10,7 +10,7 @@ import { type ReactElement } from "react";
 
 import { Button } from "@/components/ui/button";
 
-import type { Stance } from "../../lib/stance";
+import { linkedTo, stanceWord, waiting, type Stance } from "../../lib/stance";
 import { router, standing } from "./lib/client";
 import { useSignal } from "./lib/signal";
 
@@ -91,30 +91,14 @@ function glyph(sync: Stance): LucideIcon {
  * it).
  */
 export function phrase(sync: Pick<Stance, "kind" | "links">): string {
-  const phase = short[sync.kind];
+  const phase = stanceWord(sync.kind, "browser");
   if (sync.links === 0) return phase;
   return sync.kind === "synced" ? "Linked directly" : `${phase} · linked`;
 }
 
-const short = {
-  synced: "Up to date",
-  unsettled: "Sending",
-  unsigned: "Waiting to sign in",
-  offline: "Offline",
-  dialed: "Connecting",
-  outdated: "Needs a reload",
-  stopped: "Stopped",
-} satisfies Record<Stance["kind"], string>;
-
 /** What the phrase leaves out, in a sentence or two; null while all is well. */
 export function sentences(sync: Stance): string | null {
-  const unsent = "unsent" in sync ? sync.unsent : 0;
-  const here =
-    unsent === 0
-      ? "Your edits are saved on this browser."
-      : unsent === 1
-        ? "1 edit is waiting to send."
-        : `${unsent} edits are waiting to send.`;
+  const here = waiting("unsent" in sync ? sync.unsent : 0, "browser");
   const said =
     sync.kind === "offline"
       ? `Offline. ${here}`
@@ -123,13 +107,7 @@ export function sentences(sync: Stance): string | null {
         : sync.kind === "stopped"
           ? `Syncing stopped. ${here} It starts again when this page reloads.`
           : null;
-  const linked =
-    sync.links === 0
-      ? null
-      : sync.links === 1
-        ? "Linked to 1 of your devices directly."
-        : `Linked to ${sync.links} of your devices directly.`;
-  const joined = [said, linked].filter((part) => part !== null).join(" ");
+  const joined = [said, linkedTo(sync.links)].filter((part) => part !== null).join(" ");
   return joined === "" ? null : joined;
 }
 

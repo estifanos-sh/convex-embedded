@@ -8,11 +8,11 @@ import { api } from "../../convex/_generated/api.ts";
 import type { Doc, Id } from "../../convex/_generated/dataModel.ts";
 import { decodeLock } from "../../lib/devices.ts";
 import { spaceName, unsealed, type Space } from "../../lib/workspace.ts";
-import { client, peers } from "./lib/client.ts";
+import { client, peers, standing } from "./lib/client.ts";
+import { stanceWord } from "../../lib/stance.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
 import { SpaceView, type Focus } from "./space.tsx";
-import { Boundary, Hints, INVERSE, Quiet, Row, said, tone, type Hint } from "./ui.tsx";
-import { useSignal } from "./ui";
+import { Boundary, Hints, INVERSE, Quiet, Row, said, tone, type Hint, useSignal } from "./ui.tsx";
 
 /** The one sheet over the panes, or a one-line prompt in the status bar. */
 type Overlay =
@@ -353,25 +353,23 @@ function Unprompted(props: { error: unknown; onClose: () => void }): ReactNode {
   );
 }
 
-const watch = (listener: () => void): (() => void) => client.subscribeToConnectionState(listener);
-const online = (): boolean => client.connectionState().isWebSocketConnected;
 const rooms = (listener: () => void): (() => void) => client.subscribeToPeers(listener);
 const reach = () => client.peers();
 
 /**
- * Online or not, and who this machine is linked to directly (`client.peers()`,
+ * Where sync stands (lib/stance.ts), and who this machine is linked to directly (`client.peers()`,
  * docs/spec/sync/peers.yaml, Observed): its own other devices and the open space's members.
  */
 function Connection(props: { space: Space | undefined }): ReactNode {
-  const up = useSyncExternalStore(watch, online);
+  const stance = useSignal(standing.state);
   const report = useSyncExternalStore(rooms, reach);
-  const session = useSignal(peers.state);
   const room = report?.find((each) => each.audience === props.space?.space._id);
   const me = props.space?.member.user;
   const direct = room?.members.filter((member) => member.via !== null) ?? [];
   const others = direct.filter((member) => member.user !== me).length;
   const mine = direct.some((member) => member.user === me);
-  const linked = session.kind === "open" ? session.links : 0;
+  const linked = stance.links;
+  const up = stance.kind === "synced" || stance.kind === "unsettled";
   const near = [mine ? "your device" : "", others === 0 ? "" : `${others} nearby`]
     .filter((part) => part !== "")
     .join(", ");
@@ -383,8 +381,8 @@ function Connection(props: { space: Space | undefined }): ReactNode {
           {"  "}
         </span>
       )}
-      <span fg={up ? tone.live : tone.away}>●</span>
-      <span fg={tone.muted}> {up ? "online" : "offline"}</span>
+      <span fg={up ? tone.live : stance.kind === "stopped" ? tone.refused : tone.away}>●</span>
+      <span fg={tone.muted}> {stanceWord(stance.kind, "device")}</span>
     </text>
   );
 }
