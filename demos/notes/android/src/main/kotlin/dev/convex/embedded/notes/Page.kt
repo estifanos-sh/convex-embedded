@@ -263,31 +263,21 @@ private fun Centered(content: @Composable () -> Unit) {
 /**
  * Scrolls the item at `index` into view by the distance it lies outside the viewport, and not at
  * all while it is wholly in it: a block Enter made below the last line lands at the bottom, never
- * at the top. A scroll remeasures the list at once, so each step reads where the rows now lie; a
- * step below the last row laid out scrolls that row's overflow, or one pixel, until the item is
- * laid out, and stops when the list consumes nothing.
+ * at the top. An item not laid out is first scrolled to (which lays it out at the top), then moved
+ * down to the bottom when it lay below the rows shown.
  */
 private suspend fun reveal(list: LazyListState, index: Int) {
-    while (true) {
-        val info = list.layoutInfo
-        val top = info.viewportStartOffset + info.beforeContentPadding
-        val bottom = info.viewportEndOffset - info.afterContentPadding
-        val shown = info.visibleItemsInfo
-        val item = shown.firstOrNull { it.index == index }
-        if (item != null) {
-            val below = item.offset + item.size - bottom
-            val above = top - item.offset
-            when {
-                above > 0 -> list.scrollBy(-above.toFloat())
-                below > 0 -> list.scrollBy(minOf(below, item.offset - top).toFloat())
-            }
-            return
-        }
-        val first = shown.firstOrNull() ?: return
-        val last = shown.last()
-        if (index < first.index) return list.scrollToItem(index)
-        val step = maxOf(last.offset + last.size - bottom, 1)
-        if (list.scrollBy(step.toFloat()) == 0f) return
+    val shown = list.layoutInfo.visibleItemsInfo
+    val below = shown.isNotEmpty() && index > shown.last().index
+    if (shown.none { it.index == index }) list.scrollToItem(index)
+    val info = list.layoutInfo
+    val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return
+    val top = info.viewportStartOffset + info.beforeContentPadding
+    val bottom = info.viewportEndOffset - info.afterContentPadding
+    val end = item.offset + item.size
+    when {
+        below || end > bottom -> list.scrollBy(minOf(end - bottom, item.offset - top).toFloat())
+        item.offset < top -> list.scrollBy((item.offset - top).toFloat())
     }
 }
 
