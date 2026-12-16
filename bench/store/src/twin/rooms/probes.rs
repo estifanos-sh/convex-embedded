@@ -1,7 +1,8 @@
 //! The review probes as rooms histories (review 4 P2, P3, P4; review 5
 //! Q1, Q6; review 6 S1, S2, S3, S6, F8; a removed member's frames anchored before
 //! its removal; a landed source over a lower placed reset; a deferred `+1` a later push renders; a
-//! write whose row is released with no landing's marks),
+//! write whose row is released with no landing's marks; a refused record over two rows, one
+//! landed),
 //! each in a room (`two`: the probe's accounts) and
 //! among one account's devices (`one`: every account the probe does not need apart made one).
 
@@ -22,6 +23,7 @@ const S: u8 = 1;
 const T: u8 = 2;
 const ST: u8 = 3;
 const ADD_S: u8 = 4;
+const ADD_ST: u8 = 5;
 
 fn probe(name: &str, two: bool, principals: &[u32], steps: Vec<Step>) -> History {
     History {
@@ -444,9 +446,39 @@ fn released(two: bool) -> History {
     )
 }
 
+/// A refused record over two rows: Bob's `+1` at row 0 with resets of `s` and `t` at row 1, which
+/// the deployment refuses, then a reset of `t` it applies; Alice holds the first's frame and lands
+/// row 1 alone. Its marks decide Bob's turn at row 1's cells, so `s` and `t` show the landing; row
+/// 0 landed no snapshot that decides it, so the counter adds the `+1` once over its content until
+/// row 0 lands (seed 2096; docs/spec/sync/peers.yaml, Ranked).
+fn split(two: bool) -> History {
+    probe(
+        "split-landing",
+        two,
+        &[1, 2],
+        vec![
+            Step::Write {
+                e: 1,
+                shape: ADD_ST,
+                deferred: false,
+                refused: true,
+            },
+            write(1, T),
+            Step::Deliver {
+                from: 1,
+                to: 0,
+                pick: 0.0,
+            },
+            Step::Push { e: 1 },
+            Step::Land { e: 0, row: 1 },
+            Step::Land { e: 0, row: 0 },
+        ],
+    )
+}
+
 pub(super) fn all() -> Vec<History> {
-    let made: [fn(bool) -> History; 15] = [
-        s1, s2, s3, p4, q1, q6, p2, p3, f8, s6, r1, bound, floor, taken, released,
+    let made: [fn(bool) -> History; 16] = [
+        s1, s2, s3, p4, q1, q6, p2, p3, f8, s6, r1, bound, floor, taken, released, split,
     ];
     made.iter()
         .flat_map(|make| [make(true), make(false)])

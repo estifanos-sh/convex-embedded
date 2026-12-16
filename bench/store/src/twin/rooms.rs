@@ -427,9 +427,13 @@ struct Device {
     /// Every record the device holds: its own and every frame that reached it.
     held: BTreeSet<usize>,
     landed: [u32; ROWS],
-    /// Records the device holds a refusal of: its own push's answer, a landing's refusals under a
-    /// mark, or a `rejected` verdict a link brought.
+    /// Records the device holds a refusal of: its own push's answer or a `rejected` verdict a
+    /// link brought.
     refusals: BTreeSet<usize>,
+    /// Each row's refused records its landing's marks decided: decided at that row's cells alone,
+    /// each cell judged against the marks of the snapshot it landed with
+    /// (docs/spec/sync/peers.yaml, Ranked).
+    decided: [BTreeSet<usize>; ROWS],
     /// The `rejected` verdicts the device can send on: its own account's records its deployment
     /// refused, and those links brought (docs/spec/sync/peers.yaml, Released).
     verdicts: BTreeSet<usize>,
@@ -734,6 +738,7 @@ impl World {
                 held: BTreeSet::new(),
                 landed: [0; ROWS],
                 refusals: BTreeSet::new(),
+                decided: std::array::from_fn(|_| BTreeSet::new()),
                 verdicts: BTreeSet::new(),
                 removed: BTreeSet::new(),
                 restores: 0,
@@ -1068,10 +1073,14 @@ impl World {
         if let Some(slot) = device.landed.get_mut(at) {
             *slot = answer.version;
         }
+        device.removed.extend(answer.removed.iter().copied());
         // Ranked: a landing's marks decide every turn of an author below its mark at the
-        // row, a refused record's among them.
+        // row, a refused record's among them, at that row's cells alone.
         let marks = answer.marks();
-        device.refusals.extend(
+        let Some(decided) = device.decided.get_mut(at) else {
+            return;
+        };
+        decided.extend(
             answer
                 .commits
                 .iter()
@@ -1086,7 +1095,6 @@ impl World {
                     .then_some(commit.record)
                 }),
         );
-        device.removed.extend(answer.removed.iter().copied());
     }
 
     fn take(&mut self, step: &Step) {
@@ -1214,6 +1222,10 @@ impl World {
                     && self.honest(*id)
                     && (record.end == e || !self.splits.contains(id))
                     && !device.refusals.contains(id)
+                    && !device
+                        .decided
+                        .get(row(0))
+                        .is_some_and(|decided| decided.contains(id))
                     && !device.removed.contains(&principal)
             })
             .collect();
@@ -1418,7 +1430,7 @@ impl World {
                 let same = honest
                     && left.held == right.held
                     && left.landed == right.landed
-                    && left.refusals == right.refusals
+                    && (&left.refusals, &left.decided) == (&right.refusals, &right.decided)
                     && left.removed == right.removed;
                 if same && rendered.get(a) != rendered.get(b) {
                     let line = |cells: Option<&[Content; CELLS]>| {
