@@ -70,6 +70,10 @@ const CONVEX = join(ROOT, "node_modules/.bin/convex");
 const SPACE = "P2P";
 /** The page `--minted` has `a` write with its own socket cut. */
 const MINTED = "D notes";
+/** The pages `--between` has `a` write: the one `b` opens second, and the one whose frames `b`
+ * holds between its two answers. */
+const SECOND = "H notes";
+const BETWEEN = "G notes";
 const IOS_HOP = 39210;
 /**
  * The relying party every device of a run signs in to: `127.0.0.1.nip.io` resolves to loopback
@@ -340,6 +344,8 @@ class NodeHost implements Host {
 class Hop {
   private readonly live = new Set<Socket>();
   private cut = false;
+  /** The deployment's bytes to the device, kept in order while the hop holds them. */
+  private held: Array<() => void> | undefined;
   private readonly server: HttpServer;
 
   private constructor(
@@ -394,7 +400,10 @@ class Hop {
       );
       outbound.write(head);
       inbound.pipe(outbound);
-      outbound.pipe(inbound);
+      outbound.on("data", (chunk: Buffer) => {
+        if (this.held === undefined) inbound.write(chunk);
+        else this.held.push(() => inbound.write(chunk));
+      });
     });
   }
 
@@ -406,6 +415,18 @@ class Hop {
     const hop = new Hop(new URL(target), route);
     await new Promise<void>((listening) => hop.server.listen(port, "127.0.0.1", listening));
     return hop;
+  }
+
+  /** Whether the deployment's answers wait at the hop, the device's own bytes still passing: a
+   * release hands on every one kept, in order. */
+  hold(held: boolean): void {
+    if (held) {
+      this.held ??= [];
+      return;
+    }
+    const kept = this.held ?? [];
+    this.held = undefined;
+    for (const write of kept) write();
   }
 
   close(cut: boolean): void {
@@ -450,6 +471,13 @@ const { values } = parseArgs({
     /** Once linked, `b` closes its session and opens another, and the run passes only once that
      * session links again and both ways cross (docs/spec/sync/peers.yaml, Gated; Principle 3). */
     reshared: { type: "boolean", default: false },
+    /** `b` closes its session; `a` writes a page and its block while its hop holds the deployment's
+     * answers, so `a` still holds their bodied frames; `b` opens that page online, asks a second
+     * page while its own hop holds that answer, links again and holds `a`'s frames before the
+     * second page answers; its socket is then cut, and the run passes only while the first page
+     * still shows its block (docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, First;
+     * Principle 4). */
+    between: { type: "boolean", default: false },
     /** Once linked, with `b`'s page held and answered online, `a` writes `insert` (a block, which
      * patches the page's order row `a` minted and `b` holds under its hosted id), `patch` (the page
      * row) or `both` on its page; `b` holds the frames online, its socket is cut, and the run
@@ -916,6 +944,12 @@ if (meet !== undefined)
       meet.route(request, response),
     ),
   );
+/** `side`'s own hop holding the deployment's answers to it, or handing them on. */
+const hold = (held: boolean, side: "a" | "b"): void => {
+  const at = ports.indexOf(HOSTS[pair[side === "a" ? 0 : 1] ?? ""]?.port(side));
+  if (at < 0 || ports.length < 2) throw new Error(`no hop of ${side}'s own to hold`);
+  hops[at]?.hold(held);
+};
 const cut = async (closed: boolean, side?: "a" | "b"): Promise<void> => {
   if (meet !== undefined) return meet.cut(closed);
   if (side !== undefined) {
@@ -1041,6 +1075,34 @@ try {
         ...unstood(side, false),
         ...(!values.nudged ? [] : side === "a" ? [`retype:${own}`] : ["heard:1"]),
         ...(!values.reshared || side === "a" ? [] : ["reshare", "relinked"]),
+        ...(!values.between
+          ? []
+          : side === "a"
+            ? [
+                "parted",
+                `page:${SPACE}|${BETWEEN}|-`,
+                `page:${SPACE}|${SECOND}|-`,
+                `open:${BETWEEN}`,
+                "idle",
+                "told:go",
+                `write:insert|${BETWEEN}`,
+              ]
+            : [
+                "part",
+                "told:go",
+                `open:${BETWEEN}`,
+                `shows:${BETWEEN}|2|-`,
+                "told:hold",
+                `ask:${SECOND}`,
+                "share",
+                "relinked",
+                "caught",
+                "told:release",
+                `asked:${SECOND}`,
+                "offline",
+                `shows:${BETWEEN}|2|-`,
+                "online",
+              ]),
         ...(values.landed === undefined
           ? []
           : side === "a"
@@ -1076,6 +1138,40 @@ try {
       if (values.unstood) await done(b, `unstood:${mine.a}`, marks.b);
       if (values.nudged) await done(b, "heard:1", marks.b);
       if (values.reshared) await done(b, "relinked", marks.b);
+      if (values.between) {
+        // `a`'s push of the page commits while its answer waits at the hop, so its frames stay
+        // bodied; `b` lands the page online, then holds those frames while its second page's
+        // answer waits at its own hop.
+        await done(a, `open:${BETWEEN}`, marks.a);
+        const opened = a.lines.all.findIndex(
+          (line, at) => at >= marks.a && line.message.startsWith(`drill open:${BETWEEN} `),
+        );
+        await done(a, "idle", opened);
+        hold(true, "a");
+        await a.launch(["!go"]);
+        await b.launch(["!go"]);
+        await done(b, `shows:${BETWEEN}|2|-`, marks.b);
+        hold(true, "b");
+        await b.launch(["!hold"]);
+        await done(b, "caught", marks.b);
+        hold(false, "b");
+        await b.launch(["!release"]);
+        await done(b, `asked:${SECOND}`, marks.b);
+        await cut(true, "b");
+        await done(b, "offline", marks.b);
+        const told = Date.now();
+        const [shown] = await Promise.allSettled([
+          done(b, `shows:${BETWEEN}|2|-`, b.lines.all.length),
+        ]);
+        const held = b.lines.all.length;
+        hold(false, "a");
+        await cut(false, "b");
+        await done(b, "online", held);
+        result.between =
+          shown.status === "fulfilled" ? { ms: shown.value.at - told } : { stalled: true };
+        marks.a = a.lines.all.length;
+        marks.b = b.lines.all.length;
+      }
       if (values.landed !== undefined) {
         // `b` holds `a`'s frames online over the page it answered, then loses its own socket.
         await a.launch(["!go"]);
@@ -1247,6 +1343,7 @@ try {
       result.pass =
         (!values.minted || !JSON.stringify(result.minted).includes("stalled")) &&
         (values.landed === undefined || (result.placed as { shown: boolean }).shown) &&
+        (!values.between || !JSON.stringify(result.between).includes("stalled")) &&
         (!values.unstood || fewest >= 1) &&
         roles === true &&
         ab.length === writes &&

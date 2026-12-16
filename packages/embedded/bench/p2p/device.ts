@@ -273,6 +273,30 @@ class Device {
         }
         break;
       }
+      // docs/spec/sync/peers.yaml, Connection: this end's session closed, every link it held ended.
+      case "part":
+        await this.session.close();
+        break;
+      // docs/spec/sync/peers.yaml, Connection: a session again, dialing anew.
+      case "share":
+        this.session = await Session.open(this.client);
+        this.session.subscribeToState((state) => this.print(`session ${JSON.stringify(state)}`));
+        break;
+      // docs/spec/sync/peers.yaml, Connection: no link held, the far end's close heard.
+      case "parted":
+        await new Promise<void>((resolve) => {
+          const parted = () => {
+            const state = this.session.state();
+            return state.kind !== "open" || state.links === 0;
+          };
+          if (parted()) return resolve();
+          const stop = this.session.subscribeToState(() => {
+            if (!parted()) return;
+            stop();
+            resolve();
+          });
+        });
+        break;
       case "reshare":
         await this.session.close();
         this.session = await Session.open(this.client);
@@ -337,7 +361,9 @@ class Device {
         break;
       // docs/spec/sync/peers.yaml, Placed: the far end's frames held, at least `rest` turns of one
       // route.
-      case "heard": {
+      // `caught`: some route holds every turn its author's `hello` named.
+      case "heard":
+      case "caught": {
         const want = Number(rest || "1");
         const handle = Reflect.get(this.client, Symbol.for("convex-embedded.handle"));
         await new Promise<void>((resolve) => {
@@ -345,7 +371,13 @@ class Device {
           const stop = handle?.peers?.subscribe((report: unknown) => {
             const routes = record(report)?.routes;
             const held =
-              Array.isArray(routes) && routes.some((route) => Number(record(route)?.held) >= want);
+              Array.isArray(routes) &&
+              routes.some((route) => {
+                const turns = Number(record(route)?.held);
+                return verb === "caught"
+                  ? turns >= 1 && turns >= Number(record(route)?.heard)
+                  : turns >= want;
+              });
             if (!held || done) return;
             done = true;
             queueMicrotask(() => stop?.());
@@ -402,12 +434,20 @@ class Device {
           });
         });
         break;
-      case "open": {
+      // `ask` holds the page's reads and goes on before they answer; `asked` waits for that answer.
+      case "open":
+      case "ask": {
         const found = await this.find(rest);
         this.hold("pages:blocks", { id: found.page, paginationOpts: HELD });
         this.hold("pages:outline", { id: found.page });
         // The page's `meta` row, which `blocks:type` reads, reaches the device only through it.
         this.hold("pages:get", { id: found.page });
+        if (verb === "open")
+          await this.until("pages:blocks", { id: found.page, paginationOpts: HELD }, Device.first);
+        break;
+      }
+      case "asked": {
+        const found = await this.find(rest);
         await this.until("pages:blocks", { id: found.page, paginationOpts: HELD }, Device.first);
         break;
       }
