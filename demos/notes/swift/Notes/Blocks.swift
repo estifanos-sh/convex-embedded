@@ -132,15 +132,10 @@ final class Body {
   /// A nil key names a page-wide intent rather than a block's keystroke.
   private var failures: [String?: Failure] = [:]
   var failure: Failure? { failures[nil] ?? failures.keys.compactMap { $0 }.min().flatMap { failures[$0] } }
-  @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
   /// Told when the head, or the head's row, changed: the lead field shows it, and no other block.
   @ObservationIgnored var headChanged: (() -> Void)?
   /// Told each time the reads answer, with the blocks whose rows changed.
   @ObservationIgnored var answered: ((Set<String>) -> Void)?
-  /// Told each intent's function and the bytes of its arguments.
-  @ObservationIgnored var sent: ((String, Int) -> Void)?
-  /// Told when a page of rows began to be read, once the editor has shown it.
-  @ObservationIgnored var timed: ((ContinuousClock.Instant) -> Void)?
   /// Types text at the editor's caret through its text input, as a keyboard does.
   var keyboard: ((String) -> Void)?
   /// Types text into the lead field (`Lead`), as a keyboard does, `⌫` a backspace: at the UTF-16
@@ -156,7 +151,6 @@ final class Body {
   /// A slash command's kind chosen on the head as the lead field shows it: the head's id, where the
   /// command stood, the command if it is still in the text, and the text.
   @ObservationIgnored var slashHead: ((String, Kind, Int, String, String) -> Void)?
-  @ObservationIgnored var appeared: (() -> Void)?
   @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
   /// The pages' rows the last read met: a read looks up only those between the first and last that differ.
   @ObservationIgnored private var held: [BlockRow] = []
@@ -171,6 +165,8 @@ final class Body {
   /// Whether the page is in a private space, whose files this device does not store yet.
   @ObservationIgnored let sealed: Bool
   @ObservationIgnored private let client: ConvexClient
+  /// Times each keystroke to its commit and weighs each intent's arguments, in a Bench build.
+  @ObservationIgnored private let perf: Perf?
   @ObservationIgnored private let outline: Live<[OrderRow]>
   @ObservationIgnored private let blocks: Pages<BlockRow>
   @ObservationIgnored private var files: [String: (live: Live<String?>, watch: Task<Void, Never>)] = [:]
@@ -194,8 +190,9 @@ final class Body {
     let done: ((String?) -> Void)?
   }
 
-  init(client: ConvexClient, space: String, page: String, sealed: Bool) {
+  init(client: ConvexClient, space: String, page: String, sealed: Bool, perf: Perf? = nil) {
     self.client = client
+    self.perf = perf
     self.space = space
     self.page = page
     self.sealed = sealed
@@ -296,7 +293,7 @@ final class Body {
   /// Hands the keystroke `name` of `id` to the client now: its write's result is awaited after the
   /// ones handed over before it.
   private func key(_ id: String, _ name: String, _ args: [String: JSON]) {
-    sent?(name, (try? JSON.object(args).convexEncode().utf8.count) ?? 0)
+    perf?.wrote(name, (try? JSON.object(args).convexEncode().utf8.count) ?? 0)
     let since = ContinuousClock.now
     keyed[id, default: 0] += 1
     let call = Task { [client] in try await client.mutation(name, with: args) }
@@ -313,7 +310,7 @@ final class Body {
       switch outcome {
       case .success:
         if failures[id] != nil { failures[id] = nil }
-        committed?(since)
+        perf?.record(.keystroke, since: since)
       case .failure(let error):
         failures[id] = Failure(error)
       }
@@ -350,7 +347,7 @@ final class Body {
       let send = intent.args
       running = intent
       let args = JSON.object(send)
-      sent?(name, (try? args.convexEncode().utf8.count) ?? 0)
+      perf?.wrote(name, (try? args.convexEncode().utf8.count) ?? 0)
       var made: String?
       var applied = false
       do {
@@ -371,7 +368,7 @@ final class Body {
       if let block = intent.typed { settling.insert(block) }
       if applied {
         if failures[intent.typed] != nil { failures[intent.typed] = nil }
-        if intent.typed != nil { committed?(intent.since) }
+        if intent.typed != nil { perf?.record(.keystroke, since: intent.since) }
       }
       intent.done?(made)
     }
@@ -401,10 +398,8 @@ final class Body {
   private func transitioned() {
     let now = Seen(outline: outline.answers, blocks: blocks.answers)
     guard now != readAt else { return }
-    let paged = now.blocks != readAt?.blocks
     readAt = now
     read()
-    if paged { timed?(blocks.began) }
   }
 
   /// The rows as they now stand, once both reads and the first page of blocks answered, each later

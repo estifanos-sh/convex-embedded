@@ -183,11 +183,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     answer(Set(content.rows.keys))
   }
 
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    content.appeared?()
-  }
-
   enum Shape { case text, rule, media }
 
   /// A new key for a block this editor makes: every write to it names it by this key from its

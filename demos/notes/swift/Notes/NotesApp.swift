@@ -416,7 +416,7 @@ final class AppModel {
   private let provider: SignIn
   private enum Peers {
     case idle, requested
-    case watched(Session, AnyCancellable)
+    case watched(Session, Task<Void, Never>)
   }
   @ObservationIgnored private var peers = Peers.idle
   /// Holds every failed read again each time the socket opens: what failed offline may answer now.
@@ -447,14 +447,12 @@ final class AppModel {
     guard case .idle = peers else { return }
     peers = .requested
     if let opened = try? await Session.open(client) {
-      let following = opened.watchState()
-        .receive(on: DispatchQueue.main)
-        .sink { [weak self] state in
-          MainActor.assumeIsolated {
-            guard let self, self.session != state else { return }
-            self.session = state
-          }
+      let following = Task { [weak self] in
+        for await state in opened.watchState().values {
+          guard let self else { return }
+          if self.session != state { self.session = state }
         }
+      }
       peers = .watched(opened, following)
     } else {
       peers = .idle

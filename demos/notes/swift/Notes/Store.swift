@@ -287,8 +287,8 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
   @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
   @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
   @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []
-  @ObservationIgnored private var seen = Set<Item.ID>()
-  @ObservationIgnored private var rewrote = Int.max
+  /// The first index of `results` a read rewrote since the last `take()`, nil while none did.
+  @ObservationIgnored private var rewrote: Int?
 
   init(
     _ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?] = [:],
@@ -345,24 +345,19 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
     read()
   }
 
-  /// When the read under way began: what a reader of the pages times its own work from.
-  @ObservationIgnored private(set) var began: ContinuousClock.Instant = .now
-
   /// The first index of `results` a read rewrote since the last call, then none.
   func take() -> Int {
-    defer { rewrote = Int.max }
-    return min(rewrote, results.count)
+    defer { rewrote = nil }
+    return min(rewrote ?? results.count, results.count)
   }
 
   private func read() {
-    began = .now
     var first = 0
     var kept = 0
     while first < taken.count, first < pages.count, pages[first].answers == taken[first].answers {
       kept += taken[first].given
       first += 1
     }
-    for item in results[kept...] { seen.remove(item.id) }
     taken.removeSubrange(first...)
     var items: [Item] = []
     var loading = false
@@ -373,9 +368,8 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
         failed = page.failed
         break
       }
-      let before = items.count
-      for item in result.page where seen.insert(item.id).inserted { items.append(item) }
-      taken.append((page.answers, items.count - before))
+      items.append(contentsOf: result.page)
+      taken.append((page.answers, result.page.count))
     }
     let atStart = pages.first?.value == nil
     let next: State =
@@ -388,7 +382,7 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
     guard different || next != state else { return }
     if different {
       results.replaceSubrange(kept..., with: items)
-      rewrote = min(rewrote, kept)
+      rewrote = min(rewrote ?? kept, kept)
     }
     if next != state { state = next }
     answers += 1
@@ -441,7 +435,8 @@ final class Connection {
   private(set) var link: Link
   /// The client's latest reports, which the stance is read from.
   @ObservationIgnored private var reported: Reported
-  @ObservationIgnored private var subscriptions: [AnyCancellable] = []
+  /// One loop over each of the client's reports, for the app's life.
+  @ObservationIgnored private var watches: [Task<Void, Never>] = []
 
   private struct Reported {
     var link: Link
@@ -465,9 +460,9 @@ final class Connection {
     reported = first
     link = first.link
     stance = first.stance
-    subscriptions = [
-      client.watchConnectionState().receive(on: DispatchQueue.main).sink { [weak self] state in
-        MainActor.assumeIsolated {
+    watches = [
+      Task { [weak self] in
+        for await state in client.watchConnectionState().values {
           self?.report { reported in
             reported.link =
               state.isWebSocketConnected
@@ -477,14 +472,14 @@ final class Connection {
           }
         }
       },
-      client.watchProtocol().receive(on: DispatchQueue.main).sink { [weak self] state in
-        MainActor.assumeIsolated { self?.report { $0.outdated = state == .mismatched } }
+      Task { [weak self] in
+        for await state in client.watchProtocol().values { self?.report { $0.outdated = state == .mismatched } }
       },
-      client.watchPaused().receive(on: DispatchQueue.main).sink { [weak self] paused in
-        MainActor.assumeIsolated { self?.report { $0.paused = paused } }
+      Task { [weak self] in
+        for await paused in client.watchPaused().values { self?.report { $0.paused = paused } }
       },
-      client.watchFailure().receive(on: DispatchQueue.main).sink { [weak self] failure in
-        MainActor.assumeIsolated { self?.report { $0.failure = failure } }
+      Task { [weak self] in
+        for await failure in client.watchFailure().values { self?.report { $0.failure = failure } }
       },
     ]
   }

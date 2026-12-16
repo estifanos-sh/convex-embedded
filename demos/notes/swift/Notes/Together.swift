@@ -25,20 +25,20 @@ final class Together {
   let members: Live<[MemberRow]>
   @ObservationIgnored private let space: SpaceModel
   @ObservationIgnored private let user: String
-  @ObservationIgnored private var subscription: AnyCancellable?
+  /// Reads each report of the device's rooms until `close()`.
+  @ObservationIgnored private var watch: Task<Void, Never>?
 
   init(workspace: Workspace, space: SpaceModel) {
     self.space = space
     user = workspace.user
     members = Live(workspace.client, "members:list", ["space": space.id])
-    subscription = workspace.client.watchPeers()
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] rooms in
-        MainActor.assumeIsolated {
-          guard let self, self.rooms != rooms else { return }
-          self.rooms = rooms
-        }
+    let client = workspace.client
+    watch = Task { [weak self] in
+      for await rooms in client.watchPeers().values {
+        guard let self else { return }
+        if self.rooms != rooms { self.rooms = rooms }
       }
+    }
   }
 
   var line: Line? {
@@ -63,7 +63,8 @@ final class Together {
   }
 
   func close() {
-    subscription = nil
+    watch?.cancel()
+    watch = nil
     members.close()
   }
 }

@@ -113,16 +113,14 @@ final class PageModel {
     edited = Live(client, "pages:edited", ["id": id])
     newest = Live(client, "rev:newest", ["id": id])
     let spaceId = space.id
-    title = Title { base, next in
+    let perf = workspace.app?.perf
+    title = Title(perf: perf) { base, next in
       var args: [String: ConvexEncodable?] = ["space": spaceId, "id": id, "title": next]
       if let base { args["base"] = base }
       try await client.mutation("pages:editTitle", with: args)
     }
-    body = Body(client: client, space: space.id.rawValue, page: id.rawValue, sealed: space.kind == .private)
-    let perf = workspace.app?.perf
-    title.committed = { perf?.record(.keystroke, since: $0) }
-    body.committed = { perf?.record(.keystroke, since: $0) }
-    body.sent = { perf?.wrote($0, $1) }
+    body = Body(
+      client: client, space: space.id.rawValue, page: id.rawValue, sealed: space.kind == .private, perf: perf)
     let read = self.read
     watch = observing({ _ = read.state }) { [weak self] in
       guard let self else { return }

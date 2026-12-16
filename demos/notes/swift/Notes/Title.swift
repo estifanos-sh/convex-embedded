@@ -27,15 +27,17 @@ final class Title {
   var failure: Failure? {
     if case .failed(_, _, let failure, _) = write { failure } else { nil }
   }
-  @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
   /// Told when a read changed the draft.
   @ObservationIgnored var changed: (() -> Void)?
   @ObservationIgnored private var serial = 0
   /// Ends once every write handed over so far has resolved.
   @ObservationIgnored private var written: Task<Void, Never>?
   @ObservationIgnored private let edit: @MainActor (_ base: String?, _ next: String) async throws -> Void
+  /// Times each keystroke from its typing to its commit, in a Bench build.
+  @ObservationIgnored private let perf: Perf?
 
-  init(edit: @escaping @MainActor (_ base: String?, _ next: String) async throws -> Void) {
+  init(perf: Perf? = nil, edit: @escaping @MainActor (_ base: String?, _ next: String) async throws -> Void) {
+    self.perf = perf
     self.edit = edit
   }
 
@@ -96,7 +98,7 @@ final class Title {
       var error: Error?
       if case .failure(let failed) = outcome { error = failed }
       write = Title.answered(write, sent, since, from, error)
-      if error == nil { committed?(started) }
+      if error == nil { perf?.record(.keystroke, since: started) }
     }
   }
 
