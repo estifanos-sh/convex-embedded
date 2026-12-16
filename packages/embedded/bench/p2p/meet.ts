@@ -7,7 +7,7 @@
 // acknowledgment (docs/spec/principles.yaml, Events).
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { Lines, type Host, type Line } from "./host.ts";
+import { Lines, type Host, type Line, type SignedUp } from "./host.ts";
 
 /** What the orb hands an agent: open a device as `user`, launch it, re-read its clock, cut, close. */
 export type Command =
@@ -27,6 +27,8 @@ interface Queued {
 class Side {
   readonly name: string;
   host: RemoteHost | undefined;
+  /** The agent's device's sign-up, on the orb's clock, as its last acknowledgment carried it. */
+  signedUp: SignedUp | undefined;
   private readonly queued: Queued[] = [];
   private next = 1;
   private readonly polls = new Set<{ after: number; response: ServerResponse }>();
@@ -62,7 +64,8 @@ class Side {
     response.on("close", () => this.polls.delete(poll));
   }
 
-  ack(id: number, error: string | undefined): void {
+  ack(id: number, error: string | undefined, signedUp: SignedUp | undefined): void {
+    this.signedUp = signedUp ?? this.signedUp;
     const index = this.queued.findIndex((one) => one.id === id);
     if (index >= 0) this.queued.splice(index, 1);
     const ack = this.acks.get(id);
@@ -91,6 +94,10 @@ export class RemoteHost implements Host {
   constructor(side: Side) {
     this.name = side.name;
     this.side = side;
+  }
+
+  get signedUp(): SignedUp | undefined {
+    return this.side.signedUp;
   }
 
   async launch(steps: string[]): Promise<void> {
@@ -123,6 +130,7 @@ export class Meet {
     const side = this.side(name);
     const host = new RemoteHost(side);
     side.host = host;
+    side.signedUp = undefined;
     await side.send({ open: user });
     return host;
   }
@@ -162,7 +170,17 @@ export class Meet {
       if (verb === "hello" && typeof body === "string") side.said(body);
       if (verb === "ack" && typeof body === "object" && body !== null && "id" in body) {
         const error = "error" in body && typeof body.error === "string" ? body.error : undefined;
-        side.ack(Number(body.id), error);
+        const up = "signedUp" in body ? body.signedUp : undefined;
+        const signedUp =
+          typeof up === "object" &&
+          up !== null &&
+          "at" in up &&
+          typeof up.at === "number" &&
+          "passkeyMs" in up &&
+          typeof up.passkeyMs === "number"
+            ? { at: up.at, passkeyMs: up.passkeyMs }
+            : undefined;
+        side.ack(Number(body.id), error, signedUp);
       }
       if (verb === "lines" && Array.isArray(body))
         for (const line of body) side.host?.lines.push(line);
@@ -214,7 +232,10 @@ export class Agent {
         } catch (thrown) {
           error = thrown instanceof Error ? thrown.message : String(thrown);
         }
-        await this.post("ack", { id, error });
+        // The device's sign-up rides each acknowledgment, its time on the orb's clock as its lines'.
+        const up = this.host?.signedUp;
+        const signedUp = up === undefined ? undefined : { ...up, at: up.at + this.ahead };
+        await this.post("ack", { id, error, signedUp });
         after = id;
         if ("end" in command) return;
       }

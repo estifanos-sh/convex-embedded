@@ -32,15 +32,34 @@ export class Lines {
   }
 }
 
+/**
+ * When a simulator's `log` logged a line, from its timestamp (`2026-12-16 07:28:26.926412-0800`,
+ * as `log stream`'s default style starts a line and its ndjson style's `timestamp` holds it), or
+ * undefined for any other text: its own offset, never this process's time zone.
+ */
+export const logged = (text: string): number | undefined => {
+  const parts = /^(\S+) (\d\d:\d\d:\d\d)\.(\d+)([+-]\d\d)(\d\d)(?:\s|$)/.exec(text);
+  if (parts === null) return undefined;
+  const [, day, time, fraction, hours, minutes] = parts;
+  const at = Date.parse(`${day}T${time}${hours}:${minutes}`) + Number(`0.${fraction}`) * 1000;
+  return Number.isNaN(at) ? undefined : at;
+};
+
+/** A first launch's sign-up through the system passkey sheet. */
+export interface SignedUp {
+  /** When the sheet's sign-up completed, on this machine's clock. */
+  at: number;
+  /** How long the first launch's passkey sheet took to answer. */
+  passkeyMs: number;
+}
+
 /** A device the run drives: launched with steps, its lines read, ended. */
 export interface Host {
   readonly name: string;
   readonly lines: Lines;
   launch(steps: string[]): Promise<void>;
-  /** How long the first launch's passkey sheet took to answer, on a host that shows one. */
-  readonly passkeyMs?: number;
-  /** When that sheet's sign-up completed, on this machine's clock. */
-  readonly signedUp?: number;
+  /** The first launch's sign-up through the passkey sheet, on a host that shows one. */
+  readonly signedUp?: SignedUp;
   /** Puts the times of the lines it logs next on this machine's clock, where its own drifts. */
   clock?(): Promise<void>;
   close(): Promise<void>;

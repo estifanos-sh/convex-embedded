@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-import { exec, ROOT } from "./host.ts";
+import { exec, logged, ROOT } from "./host.ts";
 
 const PROJECT = join(ROOT, "packages/embedded/bench/passkeys/ios");
 /** The provider's container app, which also names the subsystem the provider logs under. */
@@ -330,8 +330,7 @@ export class Provider {
               udid,
               "log",
               "stream",
-              "--style",
-              "compact",
+              // The default style, whose lines start with their time and its offset (`logged`).
               "--predicate",
               `subsystem == "${CONTAINER}"`,
             ],
@@ -350,17 +349,17 @@ export class Provider {
             | { kind: "failed"; run: ChildProcess; error: Error }
             | { kind: "settled" };
           let state: State = { kind: "unattached" };
-          const settle = (error: Error | undefined): void => {
+          // An answer settles with when the provider completed the sign-up, a failure with its error.
+          const settle = (outcome: number | Error): void => {
             if (state.kind === "settled") return;
-            const at = state.kind === "answered" ? state.at : 0;
             state = { kind: "settled" };
             clearTimeout(guard);
             cancel.removeEventListener("abort", cancelled);
             out.close();
             err.close();
             stream.kill();
-            if (error === undefined) resolve(at);
-            else reject(error);
+            if (outcome instanceof Error) reject(outcome);
+            else resolve(outcome);
           };
           // The test runs as a process group of its own: xcodebuild cancels a run on SIGINT, as a
           // terminal's Ctrl-C sends it to the whole group, and SIGKILL leaves no child holding the
@@ -405,7 +404,7 @@ export class Provider {
             run.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
             run.once("error", (error) => settle(failed(`did not start: ${error.message}`)));
             run.once("close", () => {
-              if (state.kind === "answered") settle(undefined);
+              if (state.kind === "answered") settle(state.at);
               else if (state.kind === "failed") settle(state.error);
               else settle(failed(`ended unanswered: ${told()}`));
             });
@@ -453,12 +452,3 @@ export class Provider {
     return next;
   }
 }
-
-/**
- * When a `log stream --style compact` line was logged, on this machine's clock: a simulator logs
- * in its host's time zone, as `Date.parse` reads a time with none.
- */
-const logged = (line: string): number | undefined => {
-  const parts = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d+)/.exec(line);
-  return parts === null ? undefined : Date.parse(`${parts[1]}T${parts[2]?.slice(0, 12)}`);
-};

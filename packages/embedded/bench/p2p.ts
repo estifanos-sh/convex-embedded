@@ -58,7 +58,7 @@ import { parseArgs } from "node:util";
 
 import { Backend } from "../../../tools/backend.ts";
 import { signingKey } from "./benchkey.ts";
-import { exec, Lines, type Host, type Line } from "./p2p/host.ts";
+import { exec, Lines, logged, type Host, type Line, type SignedUp } from "./p2p/host.ts";
 import { Agent, Meet } from "./p2p/meet.ts";
 import { AndroidHost, Builds, kotlinDrill, nativeDrill, type Signer } from "./p2p/mobile.ts";
 import { PASSKEYS } from "./p2p/passkey.ts";
@@ -160,10 +160,9 @@ class IosHost implements Host {
   private readonly user: string;
   private readonly drill: Drilled;
   private readonly provider: Provider;
-  /** Whether the app has been launched: its first launch signs up through the passkey sheet. */
-  private launched: "never" | "once" = "never";
-  passkeyMs: number | undefined;
-  signedUp: number | undefined;
+  /** How far the app's launches got: its first launch signs up through the passkey sheet. */
+  private stage: { kind: "unlaunched" } | { kind: "launched" } | ({ kind: "signedUp" } & SignedUp) =
+    { kind: "unlaunched" };
 
   private constructor(
     name: string,
@@ -261,16 +260,18 @@ class IosHost implements Host {
     return new IosHost(name, udid, bundle, user, drill, provider);
   }
 
+  get signedUp(): SignedUp | undefined {
+    return this.stage.kind === "signedUp"
+      ? { at: this.stage.at, passkeyMs: this.stage.passkeyMs }
+      : undefined;
+  }
+
   static stamped(raw: string): Line | undefined {
     try {
       const event = JSON.parse(raw);
-      const parts = /^(\S+) (\S+?)\.(\d+)([+-]\d\d)(\d\d)$/.exec(event?.timestamp ?? "");
-      if (typeof event?.eventMessage !== "string" || parts === null) return undefined;
-      const [, day, time, fraction, hours, minutes] = parts;
-      return {
-        at: Date.parse(`${day}T${time}${hours}:${minutes}`) + Number(`0.${fraction}`) * 1000,
-        message: event.eventMessage,
-      };
+      const at = logged(event?.timestamp ?? "");
+      if (typeof event?.eventMessage !== "string" || at === undefined) return undefined;
+      return { at, message: event.eventMessage };
     } catch {
       return undefined;
     }
@@ -279,12 +280,12 @@ class IosHost implements Host {
   async launch(steps: string[]): Promise<void> {
     const cancel = new AbortController();
     const answered =
-      this.launched === "never"
+      this.stage.kind === "unlaunched"
         ? this.provider.answer(this.udid, this.bundle, cancel.signal)
         : undefined;
     // Its failure is read where it is awaited below; until then a rejection must not end the run.
     answered?.catch(() => undefined);
-    this.launched = "once";
+    if (this.stage.kind === "unlaunched") this.stage = { kind: "launched" };
     try {
       await simctl(
         "launch",
@@ -305,9 +306,9 @@ class IosHost implements Host {
     process.stderr.write(`ios ${this.name} ${this.udid}: sign-up sheet\n`);
     // The sign-up ends as the provider completes it, not as the test that answered it closes,
     // which the app's next steps never wait on.
-    this.signedUp = await answered;
+    const at = await answered;
     process.stderr.write(`ios ${this.name} ${this.udid}: signed up\n`);
-    this.passkeyMs = this.signedUp - launched;
+    this.stage = { kind: "signedUp", at, passkeyMs: at - launched };
   }
 
   /** Ends the simulator and deletes it, after every setup, UI test and teardown queued before. */
@@ -1072,14 +1073,15 @@ try {
       }),
     );
     const failed = opened.find((one) => one.status === "rejected");
+    const hosts = opened.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
     if (failed !== undefined) {
-      await closed(
-        `run ${String(at)}'s teardown`,
-        opened.flatMap((one) => (one.status === "fulfilled" ? [one.value] : [])),
+      // The open's failure is the run's: one closing the host that opened is only printed.
+      await closed(`run ${String(at)}'s teardown`, hosts).catch((error: unknown) =>
+        process.stderr.write(`p2p run ${String(at)}'s teardown failed: ${String(error)}\n`),
       );
       throw failed.reason;
     }
-    const [a, b] = opened.map((one) => (one as PromiseFulfilledResult<Host>).value);
+    const [a, b] = hosts;
     if (a === undefined || b === undefined) throw new Error("two hosts");
     const result: Record<string, unknown> = {
       run: at,
@@ -1122,11 +1124,11 @@ try {
         await b.launch([`accept:${text}`]);
         // The launch spans the simulator's launch and the passkey sheet a UI test answers, up to
         // the sign-up the provider completed; the join is what the app spends after it to accept.
-        const launched = b.signedUp ?? Date.now();
+        const launched = b.signedUp?.at ?? Date.now();
         const accepted = await done(b, `accept:${text}`, 0);
         result.accept = await said(b, "accept", 0);
-        harness.launchMs = launched - joined - (b.passkeyMs ?? 0);
-        if (b.passkeyMs !== undefined) harness.passkeyMs = b.passkeyMs;
+        harness.launchMs = launched - joined - (b.signedUp?.passkeyMs ?? 0);
+        if (b.signedUp !== undefined) harness.passkeyMs = b.signedUp.passkeyMs;
         result.joinMs = accepted.at - launched;
       } else {
         await a.launch([...seed, "request"]);
