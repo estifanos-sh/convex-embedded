@@ -164,8 +164,10 @@ export class Provider {
    * table. The app is launched attached to its console, so the launch ending is the event of the
    * app ending: an app that ends without answering (a first launch after the election can) is
    * launched again, at most `LAUNCHES` times, never on a timer, and no launch stacks on another.
-   * The app logs `started` as its process starts and `asking` as its window asks, so a guard names
-   * how far each launch got. Bench only.
+   * It is launched `--elected`, so it asks iOS nothing: the election read here is the event, and
+   * the request, which can wait for good on an iOS 27.3 simulator, is never made. The app logs
+   * `started` as its process starts, and the launches print as it turns on or as a guard names how
+   * far they got. Bench only.
    */
   private async on(udid: string): Promise<void> {
     const stream = spawn(
@@ -189,6 +191,7 @@ export class Provider {
     try {
       await new Promise<void>((resolve, reject) => {
         type State = "electing" | "reading" | "again" | "launched" | "started" | "asking";
+        // `asking` stays for a launch by hand, which still asks iOS.
         let state: State = "electing";
         const launches: string[] = [];
         const seen: string[] = [];
@@ -200,7 +203,15 @@ export class Provider {
           const output: Buffer[] = [];
           const app = spawn(
             "xcrun",
-            ["simctl", "launch", "--console", "--terminate-running-process", udid, CONTAINER],
+            [
+              "simctl",
+              "launch",
+              "--console",
+              "--terminate-running-process",
+              udid,
+              CONTAINER,
+              "--elected",
+            ],
             { stdio: ["ignore", "pipe", "pipe"] },
           );
           running = app;
@@ -227,7 +238,10 @@ export class Provider {
         lines.on("line", (line) => {
           seen.push(line.slice(-160));
           if (seen.length > 8) seen.shift();
-          if (line.includes("passkeys on")) return resolve();
+          if (line.includes("passkeys on")) {
+            process.stderr.write(`provider on on ${udid} (${said()})\n`);
+            return resolve();
+          }
           if (line.includes("passkeys provider off")) return fail("the provider is off");
           if (line.includes("passkeys started")) state = "started";
           else if (line.includes("passkeys asking")) state = "asking";
