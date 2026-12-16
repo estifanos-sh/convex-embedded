@@ -19,25 +19,13 @@ final class Sheets: XCTestCase {
     let notes = XCUIApplication(bundleIdentifier: bundle)
     let deadline = Date().addingTimeInterval(120)
     var answered = false
-    var shown = false
-    // The sign-in form's buttons in the Swift and React Native apps, before and during the ceremony.
-    let signIn = NSPredicate(format: "label IN %@", ["Sign in with passkey", "Create account", "I have a passkey"])
-    // A tap while the sheet still slides in is lost, so the sheet is answered until the app, in
-    // front with nothing left to answer, has left the sign-in form it showed: before the form the
-    // app shows its restore screen, which no tap ends, and a system prompt's tap answers no sheet.
+    // A tap while the sheet still slides in is lost, so the sheet is answered until the run cancels
+    // the test, once the provider logs that it holds the sign-up (`bench/p2p/provider.ts`): neither
+    // app's screens tell a sheet still showing from one answered.
     while Date() < deadline {
-      if tap(in: [springboard, notes]) {
-        answered = true
-        continue
-      }
-      if notes.descendants(matching: .any).matching(signIn).firstMatch.exists {
-        shown = true
-      } else if answered, shown, notes.state == .runningForeground {
-        return
-      }
+      if tap(in: [springboard, notes]) { answered = true }
     }
-    XCTFail(
-      !shown ? "the sign-in form never showed" : answered ? "the sign-in form stayed after the sheet" : "no passkey sheet appeared")
+    XCTFail(answered ? "the provider never held the sign-up" : "no passkey sheet appeared")
   }
 
   /// Taps `element` by the point it was at, from `app`'s root, which stays valid: an element tapped

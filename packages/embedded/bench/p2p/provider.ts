@@ -391,11 +391,56 @@ export class Provider {
   }
 
   /**
-   * Answers the passkey sheet `bundle` raises on `udid` until its sign-in screen leaves; started
-   * before the app is launched, so no sheet comes before the test is looking.
+   * Answers the passkey sheet `bundle` raises on `udid` until the provider holds the sign-up, after
+   * every UI test queued before it; started before the app is launched, so no sheet comes before
+   * the test is looking.
    */
   answer(udid: string, bundle: string): Promise<void> {
-    return this.sheet(udid, "testAnswer", { TEST_RUNNER_NOTES_BUNDLE: bundle });
+    return this.queued(async () => {
+      // The provider's `passkeys register`, logged as the sheet hands it the sign-up, is the event
+      // that ends the answering: the app's screens say nothing the test can tell apart.
+      const stream = spawn(
+        "xcrun",
+        [
+          "simctl",
+          "spawn",
+          udid,
+          "log",
+          "stream",
+          "--style",
+          "compact",
+          "--predicate",
+          `subsystem == "${CONTAINER}"`,
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const lines = createInterface({ input: stream.stdout ?? process.stdin });
+      const told = createInterface({ input: stream.stderr ?? process.stdin });
+      const ended = new Promise<never>((_, reject) =>
+        stream.once("exit", () => reject(new Error(`the log stream of ${udid} ended`))),
+      );
+      ended.catch(() => undefined);
+      // `log stream` names its filter on stderr as it attaches: a sheet answered before it is missed.
+      const attached = new Promise<void>((resolve) => {
+        const heard = (line: string) => line.includes("Filtering the log data") && resolve();
+        told.on("line", heard);
+        lines.on("line", heard);
+      });
+      const registered = new Promise<void>((resolve) =>
+        lines.on("line", (line) => line.includes("passkeys register") && resolve()),
+      );
+      try {
+        await Promise.race([attached, ended]);
+        await Promise.race([
+          this.test(udid, "testAnswer", { TEST_RUNNER_NOTES_BUNDLE: bundle }, registered),
+          ended,
+        ]);
+      } finally {
+        lines.close();
+        told.close();
+        stream.kill();
+      }
+    });
   }
 
   close(): void {
@@ -403,20 +448,22 @@ export class Provider {
   }
 
   /**
-   * Runs one UI test on `udid` after everything queued before it: test sessions over one derived
-   * data directory block one another, each waiting for the other to end.
+   * Runs `make` after everything queued before it: test sessions over one derived data directory
+   * block one another, each waiting for the other to end.
    */
-  private sheet(udid: string, test: string, env: Record<string, string>): Promise<void> {
-    return this.queued(() => this.test(udid, test, env));
-  }
-
   private queued(make: () => Promise<void>): Promise<void> {
     const next = this.queue.then(make);
     this.queue = next.catch(() => undefined);
     return next;
   }
 
-  private test(udid: string, test: string, env: Record<string, string>): Promise<void> {
+  /** Runs one UI test on `udid`, cancelled as `stop` resolves, which ends it as answered. */
+  private test(
+    udid: string,
+    test: string,
+    env: Record<string, string>,
+    stop: Promise<void>,
+  ): Promise<void> {
     const run = spawn(
       "xcodebuild",
       [
@@ -437,14 +484,20 @@ export class Provider {
     run.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
     run.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
     const told = () => Buffer.concat(output).toString().slice(-2000);
+    let stopped = false;
+    void stop.then(() => {
+      stopped = true;
+      // xcodebuild cancels a test run on SIGINT, ending its session on the simulator.
+      run.kill("SIGINT");
+    });
     return new Promise((resolve, reject) => {
       const guard = setTimeout(() => {
         run.kill();
         reject(new Error(`Sheets/${test} on ${udid} never ended: ${told()}`));
       }, STEP_MS);
-      run.once("exit", (code) => {
+      run.once("exit", () => {
         clearTimeout(guard);
-        if (code === 0) resolve();
+        if (stopped) resolve();
         else reject(new Error(`Sheets/${test} on ${udid}: ${told()}`));
       });
     });

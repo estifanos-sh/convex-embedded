@@ -285,8 +285,11 @@ class IosHost implements Host {
 
   async close(): Promise<void> {
     this.stream.kill();
+    process.stderr.write(`ios ${this.name} ${this.udid}: shutdown\n`);
     await simctl("shutdown", this.udid).catch(() => "");
+    process.stderr.write(`ios ${this.name} ${this.udid}: delete\n`);
     await simctl("delete", this.udid);
+    process.stderr.write(`ios ${this.name} ${this.udid}: deleted\n`);
   }
 }
 
@@ -1410,7 +1413,14 @@ try {
       appendFileSync(report, `${line}\n`);
       if (result.pass !== true) process.exitCode = 1;
       process.stderr.write(`p2p run ${String(at)}: teardown\n`);
-      await Promise.all([a.close(), b.close()]);
+      // A simulator's `simctl` call that never ends (iOS 27.3) holds every later one: the run ends
+      // on it, its step line the last that host printed, rather than wait with no answer.
+      await within(`run ${String(at)}'s teardown`, Promise.all([a.close(), b.close()])).catch(
+        (error: unknown) => {
+          process.stderr.write(`p2p ${error instanceof Error ? error.message : String(error)}\n`);
+          process.exit(1);
+        },
+      );
       // A run that threw between its stop and its restart leaves the shared deployment down and
       // the network cut, and every later run's sign-in fails on them.
       if (backend.stopped) {
