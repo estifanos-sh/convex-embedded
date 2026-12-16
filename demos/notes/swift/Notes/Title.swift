@@ -27,8 +27,8 @@ final class Title {
   var failure: Failure? {
     if case .failed(_, _, let failure, _) = write { failure } else { nil }
   }
-  /// Told when a read changed the draft.
-  @ObservationIgnored var changed: (() -> Void)?
+  /// How many reads moved the draft, which the bench's retitle drill reports.
+  @ObservationIgnored private(set) var moves = 0
   @ObservationIgnored private var serial = 0
   /// Ends once every write handed over so far has resolved.
   @ObservationIgnored private var written: Task<Void, Never>?
@@ -53,11 +53,14 @@ final class Title {
   /// writes already made, each keystroke's call made before `type` returns
   /// (docs/spec/queries/watches.yaml, Taken), and a failed draft is kept until written again
   /// (docs/spec/principles.yaml, NoLoss).
-  func read(_ title: String) {
-    if case .failed = write { return }
-    guard title != draft else { return }
+  /// Returns whether it moved the draft, which its field then shows.
+  @discardableResult
+  func read(_ title: String) -> Bool {
+    if case .failed = write { return false }
+    guard title != draft else { return false }
     draft = title
-    changed?()
+    moves += 1
+    return true
   }
 
   /// Writes the draft again after a write failed; nothing otherwise.

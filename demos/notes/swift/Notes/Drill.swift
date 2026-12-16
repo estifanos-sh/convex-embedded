@@ -167,8 +167,8 @@ final class Drill {
     case "new": workspace.sheet = .newSpace
     case "slash":
       guard let shown else { return }
-      await until { shown.body.keyboard != nil }
-      shown.body.keyboard?("/")
+      await until { shown.body.editor != nil }
+      shown.body.editor?.keyboard("/")
     default:
       if name.hasPrefix("search:") { workspace.sheet = .search(String(name.dropFirst("search:".count))) }
       if name.hasPrefix("approve:") { workspace.sheet = .approve(String(name.dropFirst("approve:".count))) }
@@ -220,9 +220,9 @@ final class Drill {
       page.type(page.title.draft + String(character))
       await page.title.settle()
     }
-    await until { page.body.keyboard != nil }
+    await until { page.body.editor != nil }
     for character in "Typed on the device, one keystroke at a time." {
-      page.body.keyboard?(String(character))
+      page.body.editor?.keyboard(String(character))
       await page.body.settle()
     }
     app.perf.report()
@@ -268,12 +268,12 @@ final class Drill {
     if let failure = page.unavailable {
       return log.notice("drill type refused: the page is unavailable, \(String(describing: failure), privacy: .public)")
     }
-    await until { page.body.loaded && page.body.keyboard != nil }
+    await until { page.body.loaded && page.body.editor != nil }
     guard page.body.rows.values.contains(where: { EditorController.shape($0) == .text }) else {
       return log.notice("drill type refused: the page holds no text block")
     }
     for character in parts[1] {
-      page.body.keyboard?(String(character))
+      page.body.editor?.keyboard(String(character))
       await page.body.settle()
     }
     log.notice("drill type typed \(parts[1].count, privacy: .public)")
@@ -288,9 +288,9 @@ final class Drill {
     let page = workspace.page(id, in: space)
     still { workspace.show(.page(id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
-    await until { page.body.loaded && page.body.keyboard != nil }
+    await until { page.body.loaded && page.body.editor != nil }
     for character in parts[1] {
-      page.body.keyboard?(String(character))
+      page.body.editor?.keyboard(String(character))
       await turn()
     }
     log.notice("drill burst typed \(parts[1].count, privacy: .public)")
@@ -306,20 +306,15 @@ final class Drill {
     let page = workspace.page(id, in: space)
     still { workspace.show(.page(id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
-    await until { page.body.loaded && page.body.lead != nil }
-    let shown = page.title.changed
-    var behind = 0
-    page.title.changed = {
-      behind += 1
-      shown?()
-    }
+    await until { page.body.loaded && page.body.editor != nil }
+    let before = page.title.moves
     for character in parts[1] {
       Thread.sleep(forTimeInterval: 0.03)
       page.type(page.title.draft + String(character))
       await turn()
     }
     await page.title.settle()
-    page.title.changed = shown
+    let behind = page.title.moves - before
     log.notice("drill retitle behind \(behind, privacy: .public) draft \(page.title.draft, privacy: .public)")
   }
 
@@ -339,10 +334,10 @@ final class Drill {
       return log.notice("drill refile refused: Write opened no page")
     }
     let page = workspace.page(id, in: space)
-    await until { page.body.loaded && page.body.lead != nil }
-    page.body.lead?("\n", nil)
+    await until { page.body.loaded && page.body.editor != nil }
+    page.body.editor?.lead.type("\n", at: nil)
     for character in parts[1] {
-      page.body.lead?(String(character), nil)
+      page.body.editor?.lead.type(String(character), at: nil)
       await turn()
     }
     await page.settle()
@@ -359,7 +354,7 @@ final class Drill {
       return log.error("drill refile write failed: \(describe(error), privacy: .public)")
     }
     while page.body.rows[block]?.props["textColor"] != .string("red") { await turn() }
-    page.body.lead?("!", nil)
+    page.body.editor?.lead.type("!", at: nil)
     await page.settle()
     let after = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"]
     guard case .array(let read)? = after, let row = read.first else { return }
@@ -378,11 +373,11 @@ final class Drill {
     let page = workspace.page(id, in: space)
     still { workspace.show(.page(id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
-    await until { page.body.loaded && page.body.lead != nil }
-    page.body.lead?("\n", nil)
+    await until { page.body.loaded && page.body.editor != nil }
+    page.body.editor?.lead.type("\n", at: nil)
     await turn()
     for character in parts[1] {
-      page.body.lead?(String(character), nil)
+      page.body.editor?.lead.type(String(character), at: nil)
       await turn()
     }
     log.notice("drill enter typed \(parts[1].count, privacy: .public)")
@@ -398,8 +393,8 @@ final class Drill {
     let page = workspace.page(id, in: space)
     still { workspace.show(.page(id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
-    await until { page.body.loaded && page.body.lead != nil }
-    page.body.lead?(parts[2].replacingOccurrences(of: "⏎", with: "\n"), at)
+    await until { page.body.loaded && page.body.editor != nil }
+    page.body.editor?.lead.type(parts[2].replacingOccurrences(of: "⏎", with: "\n"), at: at)
     await page.settle()
   }
 

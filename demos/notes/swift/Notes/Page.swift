@@ -56,7 +56,7 @@ struct PageScreen: View {
 
   private func canvas(wide: Bool) -> some View {
     let inset = wide ? Theme.spaceXxxl - Theme.spaceLg : Theme.spaceXs
-    return BlockEditor(header: PageHeader(app: app, workspace: workspace, page: page))
+    return BlockEditor(app: app, workspace: workspace, page: page)
       .padding(.horizontal, inset)
       .frame(maxWidth: Theme.layoutColumn + (wide ? 2 * Theme.spaceXxxl : 0))
       .frame(maxWidth: .infinity)
@@ -67,6 +67,7 @@ struct PageHeader: View {
   let app: AppModel
   let workspace: Workspace
   let page: PageModel
+  let lead: Lead
 
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.spaceXs) {
@@ -74,7 +75,7 @@ struct PageHeader: View {
       TogetherLine(connection: app.connection, together: page.together)
       Meta(page: page)
       if let icon = page.head?.icon, !icon.isEmpty { Text(icon).font(.title) }
-      LeadField(page: page)
+      LeadField(page: page, lead: lead)
     }
     .padding(.horizontal, Theme.spaceLg)
     .padding(.vertical, Theme.spaceXs)

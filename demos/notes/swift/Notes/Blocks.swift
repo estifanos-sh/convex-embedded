@@ -132,25 +132,15 @@ final class Body {
   /// A nil key names a page-wide intent rather than a block's keystroke.
   private var failures: [String?: Failure] = [:]
   var failure: Failure? { failures[nil] ?? failures.keys.compactMap { $0 }.min().flatMap { failures[$0] } }
-  /// Told when the head, or the head's row, changed: the lead field shows it, and no other block.
-  @ObservationIgnored var headChanged: (() -> Void)?
-  /// Told each time the reads answer, with the blocks whose rows changed.
-  @ObservationIgnored var answered: ((Set<String>) -> Void)?
-  /// Types text at the editor's caret through its text input, as a keyboard does.
-  var keyboard: ((String) -> Void)?
-  /// Types text into the lead field (`Lead`), as a keyboard does, `⌫` a backspace: at the UTF-16
-  /// offset given, else at its caret, else at the end of the title.
-  var lead: ((String, Int?) -> Void)?
-  /// Puts the caret in the lead field's second line, the head, at a UTF-16 offset, and types the
-  /// text held while it moved there.
-  @ObservationIgnored var leadCaret: ((Int, String) -> Void)?
-  /// The rich text the lead field shows for a block, if it shows it.
-  @ObservationIgnored var leadShown: ((String) -> Rich?)?
-  /// Enter at a UTF-16 offset of the head as the lead field shows it: the editor splits it there.
-  @ObservationIgnored var enterHead: ((Int, Rich) -> Void)?
-  /// A slash command's kind chosen on the head as the lead field shows it: the head's id, where the
-  /// command stood, the command if it is still in the text, and the text.
-  @ObservationIgnored var slashHead: ((String, Kind, Int, String, String) -> Void)?
+  /// The editor showing this body, told in the same turn each time the reads answer, with the
+  /// blocks whose rows changed; its lead field is told when the head, or the head's row, changed.
+  /// Observed, so a drill waits for it; held weakly, as the editor holds this body.
+  var editor: EditorController? {
+    get { shown.editor }
+    set { shown = Shown(editor: newValue) }
+  }
+  private struct Shown { weak var editor: EditorController? }
+  private var shown = Shown()
   @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
   /// The pages' rows the last read met: a read looks up only those between the first and last that differ.
   @ObservationIgnored private var held: [BlockRow] = []
@@ -255,7 +245,7 @@ final class Body {
     let watch = observing({ _ = live.state }) { [weak self] in
       guard let self else { return }
       let path = "/" + token
-      answered?(Set(rows.values.filter { $0.props["url"]?.string?.hasSuffix(path) == true }.map(\.id)))
+      editor?.answer(Set(rows.values.filter { $0.props["url"]?.string?.hasSuffix(path) == true }.map(\.id)))
     }
     files[token] = (live, watch)
     return nil
@@ -279,7 +269,7 @@ final class Body {
     if collapsed.remove(id) == nil { collapsed.insert(id) }
     frames = nil
     lay()
-    answered?([id])
+    editor?.answer([id])
   }
 
   /// Returns once every intent sent so far has landed or failed.
@@ -479,8 +469,8 @@ final class Body {
     }
     if frames == nil || !added.isEmpty || grew { lay() }
     if !loaded { coverage = .prefix }
-    answered?(moved)
-    if head != was || head.map(moved.contains) == true { headChanged?() }
+    editor?.answer(moved)
+    if head != was || head.map(moved.contains) == true { editor?.lead.render() }
   }
 
   @ObservationIgnored private var top: [String] = []

@@ -6,10 +6,10 @@ import UIKit
 /// keyboard keeps the caret and every key typed after it.
 struct LeadField: UIViewRepresentable {
   let page: PageModel
+  /// The page's editor's, which it calls directly: the field and the list are one editor.
+  let lead: Lead
 
-  func makeCoordinator() -> Lead { Lead(title: page.title, body: page.body) }
-
-  func makeUIView(context: Context) -> LeadTextView { context.coordinator.input }
+  func makeUIView(context: Context) -> LeadTextView { lead.input }
 
   func updateUIView(_ view: LeadTextView, context: Context) {
     if view.isEditable != page.editable { view.isEditable = page.editable }
@@ -56,6 +56,9 @@ final class Lead: NSObject, UITextViewDelegate {
   let input = LeadTextView()
   private let title: Title
   private let body: Body
+  /// The editor this field is the top of: Enter in the head, a slash command chosen on it, and a
+  /// key typed while a split lands go to it.
+  weak var editor: EditorController?
   /// The text the input showed before its latest change.
   private var shown = ""
   private var keystroke = Keystroke.rest
@@ -129,11 +132,6 @@ final class Lead: NSObject, UITextViewDelegate {
     }
     input.addSubview(input.hint)
     input.typingAttributes = Self.titled
-    title.changed = { [weak self] in self?.render() }
-    body.headChanged = { [weak self] in self?.render() }
-    body.leadCaret = { [weak self] at, typing in self?.caret(at, typing) }
-    body.leadShown = { [weak self] id in self?.rich(id) }
-    body.lead = { [weak self] text, at in self?.type(text, at: at) }
     render()
   }
 
@@ -196,7 +194,7 @@ final class Lead: NSObject, UITextViewDelegate {
   }
 
   /// The head's rich text as the field shows it, for a private block's write.
-  private func rich(_ id: String) -> Rich? {
+  func rich(_ id: String) -> Rich? {
     guard id == made?.id || (made == nil && id == head) else { return nil }
     let storage = input.textStorage
     let parts = Self.lines(storage.string)
@@ -216,7 +214,7 @@ final class Lead: NSObject, UITextViewDelegate {
   }
 
   /// Puts the caret at `at` in the second line and types `typed` there.
-  private func caret(_ at: Int, _ typed: String) {
+  func caret(_ at: Int, _ typed: String) {
     keystroke = .rest
     render()
     if !input.isFirstResponder { input.becomeFirstResponder() }
@@ -228,7 +226,7 @@ final class Lead: NSObject, UITextViewDelegate {
   }
 
   /// Types `text` at `at`, else at the caret, which starts at the title's end.
-  private func type(_ text: String, at: Int?) {
+  func type(_ text: String, at: Int?) {
     if !input.isFirstResponder {
       input.becomeFirstResponder()
       input.selectedRange = NSRange(location: (Self.lines(shown).title as NSString).length, length: 0)
@@ -275,7 +273,7 @@ final class Lead: NSObject, UITextViewDelegate {
   }
 
   /// A kind chosen for the head: the command leaves its text, as in a block, and the editor does
-  /// the rest (`Body.slashHead`).
+  /// the rest (`EditorController.chose(head:_:at:command:text:)`).
   private func choose(_ kind: Kind) {
     guard let at = slash.position, let id = made?.id ?? head else { return }
     let parts = Self.lines(input.text ?? "")
@@ -295,7 +293,9 @@ final class Lead: NSObject, UITextViewDelegate {
       textViewDidChange(input)
     }
     if kind.type != "paragraph" { input.resignFirstResponder() }
-    body.slashHead?(id, kind, converts ? at : removed.location - start, converts ? typed : "", Self.lines(input.text ?? "").line ?? "")
+    editor?.chose(
+      head: id, kind, at: converts ? at : removed.location - start, command: converts ? typed : "",
+      text: Self.lines(input.text ?? "").line ?? "")
   }
 
   // MARK: Typing
@@ -313,7 +313,7 @@ final class Lead: NSObject, UITextViewDelegate {
 
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
     if case .split = keystroke {
-      body.keyboard?(text)
+      editor?.keyboard(text)
       return false
     }
     if text == "\n", let kind = slash.selected {
@@ -330,7 +330,7 @@ final class Lead: NSObject, UITextViewDelegate {
       }
       guard let head, let rich = rich(head) else { return false }
       keystroke = .split
-      body.enterHead?(range.location - titleLength - 1, rich)
+      editor?.enter(head: range.location - titleLength - 1, rich)
       return false
     }
     keystroke = .changed(range: range, text: text)

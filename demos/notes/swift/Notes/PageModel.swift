@@ -127,7 +127,7 @@ final class PageModel {
       let phase = Self.phase(of: self.read.state)
       if phase != self.phase { self.phase = phase }
       guard let name = self.read.value??.page.title.opened else { return }
-      self.title.read(name)
+      if self.title.read(name) { self.body.editor?.lead.render() }
     }
   }
 

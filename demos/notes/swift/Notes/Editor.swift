@@ -6,10 +6,12 @@ import UniformTypeIdentifiers
 /// under `header`, which scrolls with them. The header carries no input that changes: each of its
 /// parts observes the page itself, so it is hosted once.
 struct BlockEditor: UIViewControllerRepresentable {
-  let header: PageHeader
+  let app: AppModel
+  let workspace: Workspace
+  let page: PageModel
 
   func makeUIViewController(context: Context) -> EditorController {
-    EditorController(header: header)
+    EditorController(app: app, workspace: workspace, page: page)
   }
 
   func updateUIViewController(_ controller: EditorController, context: Context) {}
@@ -91,18 +93,22 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// What the page shows above its blocks: the list's section header, so it scrolls with them and a
   /// focused block is scrolled into view below it.
   let header: PageHeader
+  /// The header's title and first paragraph, one input this editor and it call directly.
+  let lead: Lead
   private weak var headerView: UICollectionViewListCell?
 
   private static func hosting(_ header: PageHeader) -> UIHostingConfiguration<PageHeader, EmptyView> {
     UIHostingConfiguration { header }.margins(.all, 0)
   }
 
-  init(header: PageHeader) {
-    content = header.page.body
-    self.header = header
-    picking = header.page.selection
-    perf = header.app.perf
+  init(app: AppModel, workspace: Workspace, page: PageModel) {
+    content = page.body
+    lead = Lead(title: page.title, body: page.body)
+    header = PageHeader(app: app, workspace: workspace, page: page, lead: lead)
+    picking = page.selection
+    perf = app.perf
     super.init(nibName: nil, bundle: nil)
+    lead.editor = self
   }
 
   required init?(coder: NSCoder) { nil }
@@ -173,12 +179,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     }
     formatting.choose = { [weak self] kind in self?.choose(kind) }
     picking.act = { [weak self] act in self?.pick(act) }
-    content.answered = { [weak self] changed in self?.answer(changed) }
-    content.keyboard = { [weak self] text in self?.keyboard(text) }
-    content.enterHead = { [weak self] at, rich in self?.enter(head: at, rich) }
-    content.slashHead = { [weak self] id, kind, at, command, text in
-      self?.chose(head: id, kind, at: at, command: command, text: text)
-    }
+    content.editor = self
     watchKeystrokes()
     answer(Set(content.rows.keys))
   }
@@ -218,7 +219,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   // MARK: Rows
 
   /// The rows answered: the list takes their order, and each block whose row changed shows it again.
-  private func answer(_ changed: Set<String>) {
+  func answer(_ changed: Set<String>) {
     let head = content.head
     // The head is always the first top-level paragraph. Keep a slice so a text edit
     // doesn't copy the whole outline to omit that one line.
@@ -334,10 +335,10 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// Puts the caret where `target` asks, once its block is laid out, and types what was held.
   private func land() {
     guard case .aimed(let target, _) = hold else { return }
-    if target.id == content.head, places[target.id] == nil, let caret = content.leadCaret {
+    if target.id == content.head, places[target.id] == nil {
       guard case .aimed(_, let held) = hold else { return }
       hold = .free
-      caret(target.at, held)
+      lead.caret(target.at, held)
       return
     }
     guard let index = places[target.id] else { return }
@@ -615,7 +616,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// Types `text` at the caret of the block being edited, else at the end of the last block, the
   /// head the lead field shows when no other holds text, through its input; a key that arrives
   /// before the caret lands is held and typed there.
-  private func keyboard(_ text: String) {
+  func keyboard(_ text: String) {
     if !hold.free {
       hold = hold.plus(text)
       return
@@ -623,7 +624,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     if active == nil {
       if let last = lines.last(where: { Self.shape(row($0.id)) == .text }) {
         focus(last.id, at: Int.max)
-      } else if let head = content.head, let shown = content.leadShown?(head)?.text ?? row(head)?.content.text {
+      } else if let head = content.head, let shown = lead.rich(head)?.text ?? row(head)?.content.text {
         let end = (shown as NSString).length
         hold = .aimed(Target(id: head, at: end, x: nil, below: false), held: text)
         land()
@@ -703,7 +704,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// Enter at the UTF-16 offset `at` of the head, which the lead field shows as `rich`: the head
   /// keeps the text before it, a new paragraph after it the rest, and the caret moves there.
-  private func enter(head at: Int, _ rich: Rich) {
+  func enter(head at: Int, _ rich: Rich) {
     guard let id = content.head, let row = row(id) else { return }
     let props = Kind.all[0].props(keeping: row.props)
     let tail = Typeset.tail(rich, from: at)
@@ -750,7 +751,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     guard let index = places[id] else { return true }
     guard index > 0 else {
       guard let head = content.head, let into = self.row(head) else { return true }
-      let caret = ((content.leadShown?(head)?.text ?? into.content.text) as NSString).length
+      let caret = ((lead.rich(head)?.text ?? into.content.text) as NSString).length
       restructure { [content] in
         await content.send("blocks:merge", ["block": .string(row.key), "into": .string(into.key)])
         return (head, caret)
@@ -1008,7 +1009,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// A slash command chosen on the lead field's second line, the head (`Lead`), whose `command`
   /// stood at `at` and is still in its text when `at` is 0, as in a block. A kind other than a
   /// paragraph takes the head out of the lead field, and the caret follows it into the list.
-  private func chose(head id: String, _ kind: Kind, at: Int, command: String, text: String) {
+  func chose(head id: String, _ kind: Kind, at: Int, command: String, text: String) {
     guard let row = row(id) else { return }
     if at == 0, kind.text {
       content.post("blocks:convert", [
