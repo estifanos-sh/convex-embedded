@@ -52,7 +52,7 @@ function blend(color: string, surface: string, alpha: number): string {
 }
 
 /** A mark's hue in this scheme. */
-export function hueOf(colors: Palette, hue: number): string {
+function hueOf(colors: Palette, hue: number): string {
   return colors.device[hues[hue] ?? "fuchsia"];
 }
 

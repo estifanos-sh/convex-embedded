@@ -30,7 +30,7 @@ import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator, failures } from "./client";
 import { named, spaceTitle } from "./commands";
-import { said, saying, type Failure } from "../../lib/failure";
+import { detail, said, saying, type Failure } from "../../lib/failure";
 import { refusal, unexplained, why } from "../../lib/refused";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
@@ -307,7 +307,7 @@ function CrumbName({ space }: { space: Parameters<typeof spaceTitle>[0] }) {
 /** A write the screen asked for was refused: says why. */
 function fail(error: unknown): void {
   const failure = failures.decode(error);
-  menus.confirm(said(failure), failure.code ?? "", "OK", () => undefined);
+  menus.confirm(said(failure), detail(failure), "OK", () => undefined);
 }
 
 /**

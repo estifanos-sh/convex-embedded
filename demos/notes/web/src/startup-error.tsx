@@ -8,7 +8,7 @@ type FatalFailure = { message: string; code: string | undefined };
 
 const artifactContractMismatch = /storage artifact (?:binding|wire) contract mismatch at /i;
 
-export function startupFailureGuidance(message: string): string | null {
+function startupFailureGuidance(message: string): string | null {
   return artifactContractMismatch.test(message)
     ? "Rebuild the browser WASM storage artifact, restart the development build if needed, then reload this page. Deleting local data will not update stale code."
     : null;

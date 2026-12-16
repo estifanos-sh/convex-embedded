@@ -28,7 +28,7 @@ function named<T extends TableNames>(text: string): text is Id<T> {
  * The route an address names: an invite link's `/join#<text>`, else its hash's `#/space/<id>`,
  * `#/page/<id>`, `#/trash` or `#/settings`.
  */
-export function decodeRoute(address: { readonly href: string; readonly hash: string }): Route {
+function decodeRoute(address: { readonly href: string; readonly hash: string }): Route {
   const invite = decodeInvite(address.href);
   if (invite !== undefined) return { kind: "join", invite };
   const [kind, id] = address.hash.replace(/^#\/?/, "").split("/");

@@ -36,7 +36,8 @@ import { unsealed, type Page, type Space } from "../../lib/workspace";
 /** Spaces a page of the list asks for; the deployment serves 64. */
 const PAGE = 32;
 
-function useName(): string {
+/** The signed-in account's name, rendering again when it changes. */
+export function useName(): string {
   return useSyncExternalStore(account.state.subscribe, () => account.name);
 }
 
@@ -377,7 +378,7 @@ export function AccountButton() {
 }
 
 /** A wide window's sidebar head: the account's menu. */
-export function MoreButton() {
+function MoreButton() {
   const name = useName();
   const state = useStanding();
   const lock = useLock();

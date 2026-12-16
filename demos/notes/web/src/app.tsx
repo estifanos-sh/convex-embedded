@@ -165,10 +165,7 @@ function Frame(props: { me: Doc<"people"> }): ReactElement {
           </Region>
         ) : (
           <>
-            <TopBar
-              crumbs={[]}
-              {...(route.kind === "join" ? {} : { title: screens[route.kind] })}
-            />
+            <TopBar {...(route.kind === "join" ? {} : { title: screens[route.kind] })} />
             <div className="min-h-0 flex-1 overflow-auto">
               {route.kind === "join" ? (
                 <Region>

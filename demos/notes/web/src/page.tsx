@@ -114,7 +114,7 @@ export function PageView(props: { id: Id<"pages"> }): ReactElement {
       key={props.id}
       fallback={(failure, retry) => (
         <div className={canvas}>
-          <TopBar crumbs={[]} />
+          <TopBar />
           <div className={column}>
             {failure.code === "EMBEDDED_SEALED" ? (
               <SealedRow failure={failure} locked={false} />
@@ -138,7 +138,7 @@ function Locked(): ReactElement {
   const lock = useLock();
   return (
     <div className={canvas}>
-      <TopBar crumbs={[]} />
+      <TopBar />
       <div className={column}>
         {lock.kind === "locked" ? (
           <AddNotice text="This page is sealed. It opens here once a device that opens your sealed spaces adds this browser." />
@@ -167,7 +167,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
   if (answer === null)
     return (
       <div className={canvas}>
-        <TopBar crumbs={[]} />
+        <TopBar />
         <Empty
           title="This page isn't here"
           body="It was deleted, or you're no longer a member of its space."
@@ -181,7 +181,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
   if (answer === undefined || space === undefined || (opened !== undefined && title === undefined))
     return (
       <div className={canvas}>
-        <TopBar crumbs={[]} />
+        <TopBar />
         <Loading />
       </div>
     );
@@ -209,7 +209,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   if (answer === undefined)
     return (
       <div className={canvas}>
-        <TopBar crumbs={[]} />
+        <TopBar />
         <Loading />
       </div>
     );
@@ -219,7 +219,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   };
   return (
     <div className={canvas}>
-      <TopBar crumbs={[]} title={spaceName(answer) || "Untitled space"}>
+      <TopBar title={spaceName(answer) || "Untitled space"}>
         <>
           <Button variant="ghost" size="sm" onClick={() => shell.share(props.id)}>
             Share
@@ -402,27 +402,25 @@ function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
   );
 }
 
-type Crumb = { readonly id: Id<"pages">; readonly icon?: string; readonly title: string };
-
-type Crumbs = { space: Space | null; pages: Crumb[] };
+/** The way back up from a page: its space, and the pages above it; its own title is the title field's. */
+type Crumbs = { readonly space: Space; readonly above: readonly Id<"pages">[] };
 
 function useCrumbs(page: Id<"pages">, space: Space): Crumbs {
   const nodes = space.space.pages;
-  const chain = useMemo(() => ancestors(nodes, page), [nodes, page]);
-  // The bar shows the pages above this one; its own title is the title field's.
-  return { space, pages: [...chain.map((id) => ({ id, title: "" })), { id: page, title: "" }] };
+  const above = useMemo(() => ancestors(nodes, page), [nodes, page]);
+  return { space, above };
 }
 
 /** The bar over the canvas: the sidebar's toggle, the way back up or the screen's name, the actions. */
 function TopBar(props: {
-  crumbs: Crumbs | readonly [];
+  crumbs?: Crumbs;
   /** The screen's name, where no page is open. */
   title?: ReactNode;
   children?: ReactElement;
 }): ReactElement {
   const shell = useShell();
-  const above = "pages" in props.crumbs ? props.crumbs.pages.slice(0, -1) : [];
-  const space = "pages" in props.crumbs ? props.crumbs.space : null;
+  const above = props.crumbs?.above ?? [];
+  const space = props.crumbs?.space ?? null;
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 px-3">
       <Tooltip>
@@ -455,15 +453,15 @@ function TopBar(props: {
             </BreadcrumbItem>
           )}
           {above.map((crumb, at) => (
-            <Fragment key={crumb.id}>
+            <Fragment key={crumb}>
               {at === 0 && space === null ? null : <BreadcrumbSeparator />}
               <BreadcrumbItem className="min-w-0">
                 <BreadcrumbLink
                   className="truncate"
                   render={<button type="button" />}
-                  onClick={() => router.go({ kind: "page", id: crumb.id })}
+                  onClick={() => router.go({ kind: "page", id: crumb })}
                 >
-                  {crumb.title === "" ? <CrumbTitle id={crumb.id} /> : crumb.title}
+                  <CrumbTitle id={crumb} />
                 </BreadcrumbLink>
               </BreadcrumbItem>
             </Fragment>

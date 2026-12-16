@@ -109,7 +109,7 @@ function owns(nonce: string, given: string): boolean {
 }
 
 /** Convex Auth's token bundle, as the page posts it, or `undefined` when the field is anything else. */
-export function decodeSession(input: unknown): TokenBundle | undefined {
+function decodeSession(input: unknown): TokenBundle | undefined {
   if (typeof input !== "string") return undefined;
   let parsed: unknown;
   try {

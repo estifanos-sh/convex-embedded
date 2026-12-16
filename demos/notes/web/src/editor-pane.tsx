@@ -107,7 +107,7 @@ const EditorPane = memo(
     }, [body, report]);
 
     useEffect(() => {
-      const flush = (): void => void body.flush().catch(() => undefined);
+      const flush = (): void => void body.flush();
       window.addEventListener("pagehide", flush);
       return () => window.removeEventListener("pagehide", flush);
     }, [body]);

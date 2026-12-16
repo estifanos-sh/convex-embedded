@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import { useMutation, useQuery } from "convex/react";
-import { Fragment, useState, useSyncExternalStore } from "react";
+import { Fragment, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { account, menus, navigator, failures } from "./client";
@@ -15,6 +15,7 @@ import { Pushed, Sheet } from "./screens";
 import { spaceTitle } from "./commands";
 import { edits, stanceWord } from "../../lib/stance";
 import { explain, sentence, useStanding } from "./stance";
+import { useName } from "./home";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Gap, Group, Loading, Prose, Row } from "./ui";
 
@@ -23,10 +24,6 @@ import type { Space } from "../../lib/workspace";
 
 /** The size of a mark in the devices list: the two-ring form. */
 const LISTED = 28;
-
-function useName(): string {
-  return useSyncExternalStore(account.state.subscribe, () => account.name);
-}
 
 /** Settings: who this device is signed in as, which opens the account's devices; Trash; where its writes stand. */
 export function SettingsScreen({ screen }: { screen: string }) {
