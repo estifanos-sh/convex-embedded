@@ -653,29 +653,49 @@ class TrashModel(private val workspace: Workspace) {
     private val _confirmPurge = MutableStateFlow<PageRow?>(null)
     val confirmPurge: StateFlow<PageRow?> = _confirmPurge.asStateFlow()
 
-    private val spaceQueries = workspace.spaces.value.orEmpty().map { entry ->
-        entry to workspace.client.live<List<PageRow>>(
+    /** One space's trashed pages, read while the space is in `spaces:list`. */
+    private class Held(val entry: SpaceEntry, val pages: Live<List<PageRow>>, val watch: Job)
+
+    /** Every listed space's read, by space, following the list as spaces arrive and leave. */
+    private var held: Map<SpaceId, Held> = emptyMap()
+
+    private val watch = workspace.scope.launch {
+        workspace.spaces.state.collect {
+            follow()
+            refresh()
+        }
+    }
+
+    /** Opens a read for each space the list newly names, and closes the reads of spaces it dropped. */
+    private fun follow() {
+        val next = workspace.spaces.value.orEmpty().associate { entry ->
+            val kept = held[entry.space.id]
+            entry.space.id to if (kept == null) open(entry) else Held(entry, kept.pages, kept.watch)
+        }
+        for ((id, gone) in held) {
+            if (id in next) continue
+            gone.watch.cancel()
+            gone.pages.close()
+        }
+        held = next
+    }
+
+    private fun open(entry: SpaceEntry): Held {
+        val pages = workspace.client.live<List<PageRow>>(
             workspace.scope,
             "pages:trashed",
             mapOf("space" to entry.space.id.raw),
         )
-    }
-
-    private val watch = workspace.scope.launch {
-        merge(*spaceQueries.map { it.second.state }.toTypedArray()).collect { refresh() }
-    }
-
-    init {
-        refresh()
+        return Held(entry, pages, workspace.scope.launch { pages.state.collect { refresh() } })
     }
 
     private fun refresh() {
-        if (workspace.spaces.current is QueryState.Asked || spaceQueries.any { it.second.current is QueryState.Asked }) {
+        if (workspace.spaces.current is QueryState.Asked || held.values.any { it.pages.current is QueryState.Asked }) {
             _phase.value = Phase.Asked
             return
         }
-        val rows = spaceQueries
-            .flatMap { (entry, pages) -> pages.value.orEmpty().map { Item(entry, it) } }
+        val rows = held.values
+            .flatMap { space -> space.pages.value.orEmpty().map { Item(space.entry, it) } }
             .sortedByDescending { it.page.trashedAt ?: 0.0 }
         _phase.value = Phase.Ready(rows)
     }
@@ -688,10 +708,14 @@ class TrashModel(private val workspace: Workspace) {
         _confirmPurge.value = null
     }
 
-    fun reopen() = spaceQueries.forEach { it.second.reopen() }
+    fun reopen() = held.values.forEach { it.pages.reopen() }
 
     fun close() {
         watch.cancel()
-        spaceQueries.forEach { it.second.close() }
+        held.values.forEach {
+            it.watch.cancel()
+            it.pages.close()
+        }
+        held = emptyMap()
     }
 }
