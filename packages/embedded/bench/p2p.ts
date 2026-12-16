@@ -945,7 +945,17 @@ if (values.agent !== undefined) {
 }
 
 const relay = await relayed(values.relay?.split(","));
-const backend = await Backend.open(`p2p-${process.pid}`, CONVEX, ROOT);
+// A first fetch of the backend pushes an anonymous deployment from a project of its own, which
+// writes its `.env.local` there: the repository's is the one every mobile build bakes its URL from.
+const fetching = join(ROOT, "packages/embedded/node_modules/.cache", `p2p-fetch-${process.pid}`);
+mkdirSync(fetching, { recursive: true });
+writeFileSync(
+  join(fetching, "package.json"),
+  JSON.stringify({ private: true, dependencies: { convex: "*" } }),
+);
+const backend = await Backend.open(`p2p-${process.pid}`, CONVEX, fetching).finally(() =>
+  rmSync(fetching, { recursive: true, force: true }),
+);
 const meet = values.meet === undefined ? undefined : new Meet();
 const ports = [
   ...new Set(pair.flatMap((kind) => [HOSTS[kind]?.port("a"), HOSTS[kind]?.port("b")])),
