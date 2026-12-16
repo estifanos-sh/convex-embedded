@@ -12,7 +12,7 @@ import { DeviceMark, Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Pushed, Sheet } from "./screens";
-import { spaceTitle } from "./commands";
+import { spaceTitle } from "../../lib/workspace";
 import { edits, stanceWord } from "../../lib/stance";
 import { explain, sentence, useStanding } from "./stance";
 import { useName } from "./home";
@@ -328,7 +328,7 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
 }
 
 function Named({ space }: { space: Space }) {
-  return <>{spaceTitle(space) ?? ""}</>;
+  return <>{spaceTitle(space)}</>;
 }
 
 /**

@@ -6,7 +6,7 @@ import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { said } from "../../lib/failure";
-import { spaceName, title, type Page } from "../../lib/workspace";
+import { spaceDetail, spaceTitle, title, type Page } from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -36,11 +36,7 @@ export const SpaceList = memo(function SpaceList(props: {
   const sealed = answer.space.kind === "private";
   const editable = answer.member.role !== "viewer";
   const rows = pages ?? [];
-  const detail = [
-    sealed ? "Sealed" : "Shared",
-    ...(editable ? [] : ["View only"]),
-    ...(rows.length > 0 ? [rows.length === 1 ? "1 page" : `${rows.length} pages`] : []),
-  ].join(" · ");
+  const detail = spaceDetail(answer, rows.length);
   const add = (): void => {
     write(props.space).catch(shell.report);
   };
@@ -58,9 +54,7 @@ export const SpaceList = memo(function SpaceList(props: {
         >
           <Glyph className="text-muted-foreground" />
           <span className="grid min-w-0 text-left">
-            <span className="truncate text-[0.8125rem] font-semibold">
-              {spaceName(answer) || "Untitled space"}
-            </span>
+            <span className="truncate text-[0.8125rem] font-semibold">{spaceTitle(answer)}</span>
             <span className="truncate text-xs font-normal text-muted-foreground">{detail}</span>
           </span>
         </Button>

@@ -36,7 +36,7 @@ import {
   type Minted,
   type Role,
 } from "../../lib/invites";
-import { spaceName } from "../../lib/workspace";
+import { spaceTitle } from "../../lib/workspace";
 
 import { Group } from "./group";
 import { Verify } from "./keys";
@@ -107,7 +107,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{spaceName(space) || "Untitled space"}</DialogTitle>
+        <DialogTitle>{spaceTitle(space)}</DialogTitle>
         <DialogDescription>
           {sealed
             ? "Sealed: its pages open only on members' own devices."

@@ -58,7 +58,15 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-import { ancestors, spaceName, title as named, unsealed, type Space } from "../../lib/workspace";
+import {
+  ancestors,
+  spaceDetail,
+  spaceLocked,
+  spaceTitle,
+  title as named,
+  unsealed,
+  type Space,
+} from "../../lib/workspace";
 import type { PageTitle } from "../../lib/titles";
 import { Comments } from "./comments";
 // Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
@@ -218,7 +226,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   };
   return (
     <div className={canvas}>
-      <TopBar title={spaceName(answer) || "Untitled space"}>
+      <TopBar title={spaceTitle(answer)}>
         <>
           <Button variant="ghost" size="sm" onClick={() => shell.share(props.id)}>
             Share
@@ -444,7 +452,7 @@ function TopBar(props: {
                 render={<button type="button" />}
                 onClick={() => router.go({ kind: "space", id: space.space._id })}
               >
-                {spaceName(space) || "Untitled space"}
+                {spaceTitle(space)}
               </BreadcrumbLink>
             </BreadcrumbItem>
           )}
@@ -828,7 +836,7 @@ function Start(): ReactElement {
                     </Region>
                   </>
                 }
-                sub={space === undefined ? undefined : spaceName(space) || "Untitled space"}
+                sub={space === undefined ? undefined : spaceTitle(space)}
                 at={{ at: page.updatedAt, now }}
                 onOpen={() => router.go({ kind: "page", id: page._id })}
               />
@@ -863,24 +871,18 @@ function Start(): ReactElement {
  * only · 3 pages"); its pages one click away.
  */
 function SpaceLine(props: { space: Space }): ReactElement {
-  const { space, member } = props.space;
+  const { space } = props.space;
   const sealed = space.kind === "private";
   const lock = useLock();
-  const locked = props.space.name !== null && unsealed(props.space.name.name) === undefined;
+  const locked = spaceLocked(props.space);
   const [adding, setAdding] = useState(false);
   const pages = useQuery(api.pages.list, { space: space._id });
-  const count = pages?.length ?? 0;
-  const detail = [
-    sealed ? "Sealed" : "Shared",
-    ...(locked ? ["Locked"] : []),
-    ...(member.role === "viewer" ? ["View only"] : []),
-    ...(count > 0 ? [count === 1 ? "1 page" : `${count} pages`] : []),
-  ].join(" · ");
+  const detail = spaceDetail(props.space, pages?.length);
   return (
     <>
       <Line
         glyph={sealed ? ShieldCheck : Users}
-        title={spaceName(props.space) || "Untitled space"}
+        title={spaceTitle(props.space)}
         sub={detail}
         onOpen={() =>
           locked && lock.kind === "locked"

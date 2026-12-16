@@ -7,7 +7,7 @@ import { state } from "../../convex/_embedded/keys.ts";
 import { api } from "../../convex/_generated/api.ts";
 import type { Doc, Id } from "../../convex/_generated/dataModel.ts";
 import { decodeLock } from "../../lib/devices.ts";
-import { spaceName, unsealed, type Space } from "../../lib/workspace.ts";
+import { spaceLocked, spaceName, type Space } from "../../lib/workspace.ts";
 import { client, peers, standing } from "./lib/client.ts";
 import { stanceWord } from "../../lib/stance.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
@@ -206,7 +206,7 @@ function Pane(props: { width: number; focused: boolean; children: ReactNode }): 
  */
 function SpaceLine(props: { space: Space; current: boolean; focused: boolean }): ReactNode {
   const { space, current, focused } = props;
-  const locked = space.name !== null && unsealed(space.name.name) === undefined;
+  const locked = spaceLocked(space);
   const name = locked ? "Sealed · Locked" : (spaceName(space) ?? "");
   return (
     <Row

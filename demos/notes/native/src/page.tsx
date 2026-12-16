@@ -29,7 +29,8 @@ import { Shelf } from "./bodies";
 import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator, failures } from "./client";
-import { named, spaceTitle } from "./commands";
+import { named } from "./commands";
+import { spaceTitle, type Space } from "../../lib/workspace";
 import { detail, said, saying, type Failure } from "../../lib/failure";
 import { refusal, unexplained, why } from "../../lib/refused";
 import { Icon } from "./icon";
@@ -294,9 +295,9 @@ function Crumb({ space }: { space: Id<"spaces"> }) {
   return entry === undefined ? <View style={styles.flex} /> : <CrumbName space={entry} />;
 }
 
-function CrumbName({ space }: { space: Parameters<typeof spaceTitle>[0] }) {
+function CrumbName({ space }: { space: Space | undefined }) {
   const styles = sheets[useScheme()];
-  const name = spaceTitle(space);
+  const name = space === undefined ? undefined : spaceTitle(space);
   return (
     <Text numberOfLines={1} style={[text.subhead, styles.crumb]}>
       {name ?? ""}

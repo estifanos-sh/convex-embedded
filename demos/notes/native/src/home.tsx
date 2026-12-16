@@ -12,7 +12,8 @@ import { Icon } from "./icon";
 import { state as keysState, useLock } from "./keys";
 import { Person } from "./mark";
 import { RECENT, refusal, unexplained, why } from "../../lib/refused";
-import { createSpace, named, openMenu, spaceLabel, spaceTitle } from "./commands";
+import { createSpace, named, openMenu, spaceLabel } from "./commands";
+import { spaceTitle } from "../../lib/workspace";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
   corner,
@@ -31,7 +32,7 @@ import { Button, Details, Empty, Group, IconButton, Loading, Row, Section } from
 import { useNow } from "./when";
 import { ago } from "../../lib/when";
 
-import { unsealed, type Page, type Space } from "../../lib/workspace";
+import { spaceDetail, spaceLocked, type Page, type Space } from "../../lib/workspace";
 
 /** Spaces a page of the list asks for; the deployment serves 64. */
 const PAGE = 32;
@@ -146,16 +147,8 @@ function SpaceRow({ space }: { space: Space }) {
   const name = spaceTitle(space);
   const sealed = space.space.kind === "private";
   const keys = useQuery(keysState, {});
-  const locked = space.name !== null && unsealed(space.name.name) === undefined;
-  const count = usePageCount(space);
-  const detail = [
-    sealed ? "Sealed" : "Shared",
-    locked ? "Locked" : null,
-    space.member.role === "viewer" ? "View only" : null,
-    count === undefined || count === 0 ? null : count === 1 ? "1 page" : `${count} pages`,
-  ]
-    .filter((part) => part !== null)
-    .join(" · ");
+  const locked = spaceLocked(space);
+  const detail = spaceDetail(space, usePageCount(space));
   return (
     <Row
       chevron

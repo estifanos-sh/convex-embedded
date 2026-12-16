@@ -52,9 +52,32 @@ export function title(page: Pick<Page, "title">): string {
   return readable(page.title);
 }
 
-/** A space's name, `undefined` until its name row lands. */
+/**
+ * A space's name, `undefined` for a space with no name row. The name row comes in the same
+ * `spaces:list` and `spaces:get` answer as the space, so this never stands in while one loads.
+ */
 export function spaceName(space: Space): string | undefined {
   return space.name === null ? undefined : readable(space.name.name);
+}
+
+/** A space's name as a title shows it: an unnamed or blank one reads "Untitled space". */
+export function spaceTitle(space: Space): string {
+  return spaceName(space) || "Untitled space";
+}
+
+/** Whether a space's name is sealed under a key this device does not hold. */
+export function spaceLocked(space: Space): boolean {
+  return space.name !== null && unsealed(space.name.name) === undefined;
+}
+
+/** A space's detail line: "Sealed · Locked · View only · 3 pages", the count once it is known. */
+export function spaceDetail(space: Space, count: number | undefined): string {
+  return [
+    space.space.kind === "private" ? "Sealed" : "Shared",
+    ...(spaceLocked(space) ? ["Locked"] : []),
+    ...(space.member.role === "viewer" ? ["View only"] : []),
+    ...(count === undefined || count === 0 ? [] : [count === 1 ? "1 page" : `${count} pages`]),
+  ].join(" · ");
 }
 
 /** One visible row of a space's page tree, as the sidebar draws it. */

@@ -10,7 +10,8 @@ import {
 
 import { navigator } from "./client";
 import { Pushed } from "./screens";
-import { named, spaceTitle } from "./commands";
+import { named } from "./commands";
+import { spaceTitle } from "../../lib/workspace";
 import { counted, none, Told, type Tally } from "./tally";
 import {
   caret,

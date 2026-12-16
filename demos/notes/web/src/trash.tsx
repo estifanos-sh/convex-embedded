@@ -17,7 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
-import { spaceName, title, type Page, type Space } from "../../lib/workspace";
+import { spaceTitle, title, type Page, type Space } from "../../lib/workspace";
 import { Group } from "./group";
 import { clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
@@ -113,7 +113,7 @@ function SpaceTrash(props: {
   return (
     <div data-trashed="">
       <Group
-        label={spaceName(props.space) || "Untitled space"}
+        label={spaceTitle(props.space)}
         rows={trashed.map((page) => (
           <Item key={page._id} size="sm">
             <ItemContent>

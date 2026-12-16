@@ -6,16 +6,11 @@ import { detail } from "../../lib/failure";
 import { explain, spoken, type Stance } from "./stance";
 
 import type { Lock } from "../../lib/devices";
-import { spaceName, title, type Page, type Space } from "../../lib/workspace";
+import { title, type Page, type Space } from "../../lib/workspace";
 
 /** A page's name as every list shows it: {@link title}, locked where this device cannot open it. */
 export function named(page: Pick<Page, "title">): string {
   return title(page) || "Untitled";
-}
-
-/** A space's name as every list shows it, locked where this device cannot open it; `undefined` while the space loads. */
-export function spaceTitle(space: Space | undefined): string | undefined {
-  return space === undefined ? undefined : spaceName(space) || "Untitled space";
 }
 
 /** Opens a new page in `space` under `parent`, a private space's name sealed by the call. */

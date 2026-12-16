@@ -77,7 +77,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import {
-  spaceName,
+  spaceTitle,
   title,
   Tree,
   unsealed,
@@ -351,7 +351,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     <Collapsible open={open} onOpenChange={setOpen} render={<SidebarMenuItem />}>
       <SidebarMenuButton isActive={here} onClick={() => router.go({ kind: "space", id })}>
         <Glyph aria-label={sealed ? "Sealed" : "Shared"} />
-        <span>{spaceName(space) || "Untitled space"}</span>
+        <span>{spaceTitle(space)}</span>
       </SidebarMenuButton>
       {count > 0 ? (
         <SidebarMenuBadge className="group-focus-within/menu-item:hidden group-hover/menu-item:hidden max-md:hidden">
@@ -440,7 +440,7 @@ function SpaceMenu(props: { space: Space; onAdd: () => void; onEnd: () => void }
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {owner ? "Delete" : "Leave"} “{spaceName(props.space) || "Untitled space"}
+              {owner ? "Delete" : "Leave"} “{spaceTitle(props.space)}
               ”?
             </AlertDialogTitle>
             <AlertDialogDescription>

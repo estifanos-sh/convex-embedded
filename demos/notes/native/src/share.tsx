@@ -13,7 +13,7 @@ import { Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Sheet } from "./screens";
-import { spaceTitle } from "./commands";
+import { spaceTitle } from "../../lib/workspace";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Group, Loading, Row, Section } from "./ui";
 import { useNow } from "./when";
@@ -59,7 +59,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const held = useQuery(api.spaces.get, { id: space });
   const listed = useQuery(api.spaces.list, {});
   const entry = listed?.find((each) => each.space._id === space);
-  const name = spaceTitle(entry);
+  const name = entry === undefined ? undefined : spaceTitle(entry);
   const members = useQuery(api.members.list, { space });
   const keys = useQuery(keysState, {});
   const update = useMutation(api.members.update);
@@ -163,7 +163,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
  */
 function Ending({ space: entry, onFailed }: { space: Space; onFailed: (error: unknown) => void }) {
   const styles = sheets[useScheme()];
-  const name = spaceTitle(entry) ?? "this space";
+  const name = spaceTitle(entry);
   const remove = useMutation(api.spaces.remove);
   const leave = useMutation(api.members.remove);
   const owner = entry.member.role === "owner";

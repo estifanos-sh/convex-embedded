@@ -6,7 +6,8 @@ import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import { client, menus, navigator, failures } from "./client";
-import { createPage, named, spaceTitle } from "./commands";
+import { createPage, named } from "./commands";
+import { spaceTitle } from "../../lib/workspace";
 import { type Failure } from "../../lib/failure";
 import { Icon } from "./icon";
 import { Pushed } from "./screens";
