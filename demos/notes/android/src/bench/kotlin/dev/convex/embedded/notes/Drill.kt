@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -52,11 +53,11 @@ object Drill {
             return
         }
         if (verb == "theme") {
-            app.setThemeOverride(
+            app.setAppearance(
                 when (rest) {
-                    "dark" -> true
-                    "light" -> false
-                    else -> null
+                    "dark" -> Appearance.Dark
+                    "light" -> Appearance.Light
+                    else -> Appearance.System
                 },
             )
             return
@@ -121,7 +122,7 @@ object Drill {
             "approve" -> workspace.requestApproval(rest)
             "add" -> workspace.openOverlay(WorkspaceOverlay.AddDevice)
             "members" -> {
-                val current = workspace.route.first { it is Route.Space } as Route.Space
+                val current = workspace.route.filterIsInstance<Route.Space>().first()
                 workspace.openOverlay(WorkspaceOverlay.ShareSpace(current.id))
             }
             "locked" -> workspace.go(Route.Locked, replace = true)

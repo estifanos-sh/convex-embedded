@@ -32,11 +32,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/** The app's colours: the system's, or the one the bench drill sets (`theme:dark`, `theme:light`). */
+enum class Appearance { System, Light, Dark }
+
 class NotesActivity : ComponentActivity() {
     private val viewModel: NotesViewModel by viewModels {
-        val app = application
-        val services = if (app is NotesApplication) app.services else AppServices(applicationContext)
-        NotesViewModel.factory(services)
+        // The manifest names NotesApplication, whose services are the app's one client.
+        NotesViewModel.factory(checkNotNull(application as? NotesApplication).services)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -142,8 +144,8 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
     )
     val auth: StateFlow<AuthPhase> = _auth.asStateFlow()
 
-    private val _themeOverride = MutableStateFlow<Boolean?>(null)
-    val themeOverride: StateFlow<Boolean?> = _themeOverride.asStateFlow()
+    private val _appearance = MutableStateFlow(Appearance.System)
+    val appearance: StateFlow<Appearance> = _appearance.asStateFlow()
 
     val workspace: Workspace?
         get() = when (val now = _auth.value) {
@@ -161,7 +163,7 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
                 else -> flowOf(false)
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
         viewModelScope.launch {
@@ -300,8 +302,8 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
         }
     }
 
-    fun setThemeOverride(dark: Boolean?) {
-        _themeOverride.value = dark
+    fun setAppearance(appearance: Appearance) {
+        _appearance.value = appearance
     }
 
     fun runDrill(activity: Context, steps: String) {

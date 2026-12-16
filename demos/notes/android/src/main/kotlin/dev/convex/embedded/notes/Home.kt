@@ -248,7 +248,7 @@ fun HomeScreen(workspace: Workspace) {
                     Surface(
                         onClick = {
                             if (stopped != null) {
-                                workspace.openOverlay(WorkspaceOverlay.SyncStopped(stopped.failure, stopped.unsent))
+                                workspace.openOverlay(WorkspaceOverlay.SyncStopped)
                             }
                         },
                         enabled = stopped != null,

@@ -119,11 +119,9 @@ class Body(
     private val _uploads = MutableStateFlow<List<Upload>>(emptyList())
     val uploads: StateFlow<List<Upload>> = _uploads.asStateFlow()
 
-    private val _kids = MutableStateFlow<Map<BlockId, List<BlockId>>>(emptyMap())
+    private var kids: Map<BlockId, List<BlockId>> = emptyMap()
 
     private val running = MutableStateFlow(0)
-    val saving: Boolean
-        get() = running.value > 0 || blocks.values.any { it.title.saving }
 
     private val blocks = HashMap<BlockId, Block>()
 
@@ -427,7 +425,7 @@ class Body(
     private var top: List<OrderRow>? = null
     private var order: List<BlockId> = emptyList()
 
-    fun children(id: BlockId): List<BlockId> = _kids.value[id].orEmpty()
+    fun children(id: BlockId): List<BlockId> = kids[id].orEmpty()
 
     private class Frame(val ids: List<BlockId>, val parent: BlockId?, val depth: Int) {
         var at = 0
@@ -520,7 +518,7 @@ class Body(
         if (orders !== top) {
             top = orders
             order = orders.firstOrNull { it.parent == null }?.blocks.orEmpty()
-            _kids.value = orders.mapNotNull { row -> row.parent?.let { it to row.blocks } }.toMap()
+            kids = orders.mapNotNull { row -> row.parent?.let { it to row.blocks } }.toMap()
         }
         val first = loadedState == Loaded.None
         if (pagesState.isExhausted && loadedState != Loaded.Whole) {
@@ -617,6 +615,7 @@ class Body(
         block.landed(id)
         if (_focus.value.block == was) _focus.value = Focus.InBlock(id)
         if (_heldFocus.value == was) _heldFocus.value = id
+        if (_dragging.value == was) _dragging.value = id
         _slash.value?.let { if (it.id == was) _slash.value = it.copy(id = id) }
         if (was in _selected.value) _selected.update { it - was + id }
         return block

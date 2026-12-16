@@ -60,10 +60,8 @@ sealed interface WorkspaceOverlay {
 
     data class ApproveDevice(val request: String) : WorkspaceOverlay
 
-    data class SyncStopped(
-        val failure: dev.convex.android.ClientException.EmbeddedException,
-        val unsent: Int,
-    ) : WorkspaceOverlay
+    /** Why sync stopped, read from `sync` while it says so. */
+    data object SyncStopped : WorkspaceOverlay
 }
 
 data class Notice(

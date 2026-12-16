@@ -40,13 +40,6 @@ class Title(
     private val _failure = MutableStateFlow<Failure?>(null)
     val failure: StateFlow<Failure?> = _failure.asStateFlow()
 
-    val saving: Boolean
-        get() = when (val now = write) {
-            Write.Settled -> false
-            is Write.Sent -> true
-            is Write.Failed -> now.writes > 0
-        }
-
     private var serial = 0L
     private var last: Job? = null
 

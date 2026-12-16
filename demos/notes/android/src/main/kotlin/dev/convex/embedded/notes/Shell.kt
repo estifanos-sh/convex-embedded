@@ -85,9 +85,14 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun NotesScreen(viewModel: NotesViewModel) {
-    val themeOverride by viewModel.themeOverride.collectAsStateWithLifecycle()
+    val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     val auth by viewModel.auth.collectAsStateWithLifecycle()
-    NotesTheme(dark = themeOverride ?: isSystemInDarkTheme()) {
+    val dark = when (appearance) {
+        Appearance.System -> isSystemInDarkTheme()
+        Appearance.Light -> false
+        Appearance.Dark -> true
+    }
+    NotesTheme(dark = dark) {
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
             when (val phase = auth) {
                 is AuthPhase.SignedIn -> Shell(phase.workspace)
@@ -111,6 +116,7 @@ fun Shell(workspace: Workspace) {
     val route by workspace.route.collectAsStateWithLifecycle()
     val notice by workspace.notice.collectAsStateWithLifecycle()
     val overlay by workspace.overlay.collectAsStateWithLifecycle()
+    val sync by workspace.sync.collectAsStateWithLifecycle()
 
     LaunchedEffect(notice?.id, windows.top) {
         val current = notice ?: return@LaunchedEffect
@@ -171,7 +177,15 @@ fun Shell(workspace: Workspace) {
             )
             WorkspaceOverlay.AddDevice -> AddDeviceSheet(workspace) { workspace.closeOverlay() }
             is WorkspaceOverlay.ApproveDevice -> ApproveSheet(workspace, modal.request) { workspace.closeOverlay() }
-            is WorkspaceOverlay.SyncStopped -> StoppedDialog(modal.failure, modal.unsent) { workspace.closeOverlay() }
+            WorkspaceOverlay.SyncStopped -> {
+                // The dialog says the sync state as it is now, and goes once sync no longer stops.
+                val stopped = sync as? SyncState.Stopped
+                if (stopped == null) {
+                    LaunchedEffect(Unit) { workspace.closeOverlay() }
+                } else {
+                    StoppedDialog(stopped.failure, stopped.unsent) { workspace.closeOverlay() }
+                }
+            }
         }
     }
 }
