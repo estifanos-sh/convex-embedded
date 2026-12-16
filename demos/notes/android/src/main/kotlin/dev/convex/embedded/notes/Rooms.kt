@@ -43,7 +43,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,11 +59,16 @@ import dev.convex.android.EmbeddedErrorCode
 import dev.convex.android.PeerMember
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 
 private val LINK = BuildConfig.LINK_ORIGIN.substringAfter("://")
 
@@ -85,10 +89,105 @@ private fun joinRefusal(error: Throwable): Failure =
         else -> explain(error)
     }
 
-private sealed interface ShareSubscreen {
-    data class Members(val role: MemberRole = MemberRole.Editor, val minted: Minted = Minted.None) : ShareSubscreen
+/**
+ * The share dialog's state, owned outside composition: its space's members, refused change and
+ * invite links (read while this account owns the space), and which view the dialog shows.
+ */
+private class ShareModel(private val workspace: Workspace, val space: SpaceId) {
+    sealed interface View {
+        data class Members(val role: MemberRole = MemberRole.Editor, val minted: Minted = Minted.None) : View
 
-    data object VerifyCodes : ShareSubscreen
+        data object VerifyCodes : View
+    }
+
+    val members = workspace.client.live<List<MemberRow>>(workspace.scope, "members:list", mapOf("space" to space.raw))
+    val refused = workspace.client.live<RefusedMember?>(workspace.scope, "members:refused", mapOf("space" to space.raw))
+
+    val entry: StateFlow<SpaceEntry?> = combine(workspace.spaces.state, workspace.space(space).heldFlow(), ::entryOf)
+        .stateIn(workspace.scope, SharingStarted.Eagerly, entryOf(workspace.spaces.state.value, workspace.space(space).heldFlow().value))
+
+    private val _links = MutableStateFlow<Pages<InviteRow>?>(null)
+    val links: StateFlow<Pages<InviteRow>?> = _links.asStateFlow()
+
+    private val _view = MutableStateFlow<View>(View.Members())
+    val view: StateFlow<View> = _view.asStateFlow()
+
+    private val following = workspace.scope.launch {
+        entry.map { it?.member?.role?.isOwner == true }.distinctUntilChanged().collect { owner ->
+            _links.value?.close()
+            _links.value = if (owner) {
+                workspace.client.pages<InviteRow>(workspace.scope, "invites:list", mapOf("space" to space.raw), numItems = 16.0) { it.id.raw }
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun entryOf(spaces: QueryState<List<SpaceEntry>>, held: QueryState<SpaceEntry>): SpaceEntry? =
+        spaces.valueOrNull.orEmpty().firstOrNull { it.space.id == space } ?: held.valueOrNull
+
+    fun verify() {
+        _view.value = View.VerifyCodes
+    }
+
+    fun back() {
+        _view.value = View.Members()
+    }
+
+    fun choose(role: MemberRole) {
+        _view.update { if (it is View.Members) it.copy(role = role) else it }
+    }
+
+    fun mint() {
+        val current = _view.value as? View.Members ?: return
+        if (current.minted == Minted.Asked) return
+        val asked = current.copy(minted = Minted.Asked)
+        _view.value = asked
+        workspace.scope.launch {
+            val result = try {
+                Minted.Shown(workspace.invite(space, current.role), current.role)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                shareRefusal(error)
+            }
+            if (_view.value === asked) _view.value = asked.copy(minted = result)
+        }
+    }
+
+    fun revoke(link: InviteRow) {
+        workspace.scope.launch {
+            try {
+                workspace.client.mutation<JsonElement>("invites:remove", mapOf("id" to link.id.raw))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _view.update { if (it is View.Members) it.copy(minted = Minted.Failed(explain(error))) else it }
+            }
+        }
+    }
+
+    fun remove(member: MemberRow) {
+        workspace.scope.launch { workspace.run("members:remove", mapOf("id" to member.id.raw)) }
+    }
+
+    fun update(member: MemberRow, role: MemberRole) {
+        workspace.scope.launch { workspace.run("members:update", mapOf("id" to member.id.raw, "role" to role.wire)) }
+    }
+
+    fun dismiss(kept: RefusedMember) {
+        workspace.scope.launch {
+            workspace.run("members:dismiss", mapOf("id" to kept.member.raw, "revId" to kept.revision.revId.raw))
+        }
+    }
+
+    fun close() {
+        following.cancel()
+        members.close()
+        refused.close()
+        _links.value?.close()
+        _links.value = null
+    }
 }
 
 private sealed interface Minted {
@@ -107,49 +206,19 @@ private sealed interface Minted {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
-    val heldState by workspace.space(space).heldFlow().collectAsStateWithLifecycle()
-    val entry = remember(spacesState, heldState, space) {
-        spacesState.valueOrNull.orEmpty().firstOrNull { it.space.id == space } ?: heldState.valueOrNull
-    }
+    val share = remember(space) { ShareModel(workspace, space) }
+    DisposableEffect(share) { onDispose { share.close() } }
+    val entry by share.entry.collectAsStateWithLifecycle()
     val owner = entry?.member?.role?.isOwner == true
     val isPrivate = entry?.space?.isPrivate == true
-
-    val members = remember(space) {
-        workspace.client.live<List<MemberRow>>(
-            workspace.scope,
-            "members:list",
-            mapOf("space" to space.raw),
-        )
-    }
-    DisposableEffect(members) { onDispose { members.close() } }
-    val membersState by members.state.collectAsStateWithLifecycle()
-    val refused = remember(space) {
-        workspace.client.live<RefusedMember?>(workspace.scope, "members:refused", mapOf("space" to space.raw))
-    }
-    DisposableEffect(refused) { onDispose { refused.close() } }
-    val refusedState by refused.state.collectAsStateWithLifecycle()
+    val membersState by share.members.state.collectAsStateWithLifecycle()
+    val refusedState by share.refused.state.collectAsStateWithLifecycle()
     val offline by remember(workspace) {
         workspace.sync.map { it.isOffline }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = workspace.sync.value.isOffline)
-
-    val links = remember(space, owner) {
-        if (owner) {
-            workspace.client.pages<InviteRow>(
-                workspace.scope,
-                "invites:list",
-                mapOf("space" to space.raw),
-                numItems = 16.0,
-            ) { it.id.raw }
-        } else {
-            null
-        }
-    }
-    DisposableEffect(links) { onDispose { links?.close() } }
+    val links by share.links.collectAsStateWithLifecycle()
     val linksState = links?.state?.collectAsStateWithLifecycle()?.value
-
-    var subscreen by remember { mutableStateOf<ShareSubscreen>(ShareSubscreen.Members()) }
+    val view by share.view.collectAsStateWithLifecycle()
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
     val unverified = remember(keysState) {
         keysState.valueOrNull?.unverified?.associate { it.user to it.kind } ?: emptyMap()
@@ -162,28 +231,12 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
     ) {
         Box(Modifier.fillMaxSize()) {
             Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
-                val current = when (val view = subscreen) {
-                    is ShareSubscreen.VerifyCodes -> {
-                        Verify(workspace) { subscreen = ShareSubscreen.Members() }
+                val current = when (val now = view) {
+                    ShareModel.View.VerifyCodes -> {
+                        Verify(workspace, share::back)
                         return@Surface
                     }
-                    is ShareSubscreen.Members -> view
-                }
-                val shareLink = {
-                    val chosenRole = current.role
-                    subscreen = current.copy(minted = Minted.Asked)
-                    scope.launch {
-                        val result = try {
-                            Minted.Shown(workspace.invite(space, chosenRole), chosenRole)
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (error: Exception) {
-                            shareRefusal(error)
-                        }
-                        val now = subscreen
-                        if (now is ShareSubscreen.Members) subscreen = now.copy(minted = result)
-                    }
-                    Unit
+                    is ShareModel.View.Members -> now
                 }
 
                 Column(Modifier.fillMaxSize()) {
@@ -198,7 +251,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                         item(key = "members-header") { SectionLabel("Members") }
                         (refusedState as? QueryState.Failed)?.let { failed ->
                             item(key = "refused-failed") {
-                                Empty("Refused changes didn’t load", failed.failure, action = "Try again" to refused::reopen)
+                                Empty("Refused changes didn’t load", failed.failure, action = "Try again" to share.refused::reopen)
                             }
                         }
                         refusedState.valueOrNull?.let { kept ->
@@ -207,14 +260,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                     title = "Your change wasn’t saved",
                                     line = kept.revision.reason(),
                                     code = kept.revision.unexplained(),
-                                    action = "OK" to {
-                                        scope.launch {
-                                            workspace.run(
-                                                "members:dismiss",
-                                                mapOf("id" to kept.member.raw, "revId" to kept.revision.revId.raw),
-                                            )
-                                        }
-                                    },
+                                    action = "OK" to { share.dismiss(kept) },
                                 )
                             }
                         }
@@ -257,16 +303,8 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                                     RoleMenu(
                                                         role = member.role,
                                                         roles = MemberRole.entries,
-                                                        remove = {
-                                                            scope.launch {
-                                                                workspace.run("members:remove", mapOf("id" to member.id.raw))
-                                                            }
-                                                        },
-                                                    ) { next ->
-                                                        scope.launch {
-                                                            workspace.run("members:update", mapOf("id" to member.id.raw, "role" to next.wire))
-                                                        }
-                                                    }
+                                                        remove = { share.remove(member) },
+                                                    ) { next -> share.update(member, next) }
                                                 }
                                             } else {
                                                 null
@@ -280,14 +318,14 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                         if (isPrivate) {
                             item(key = "verify") {
                                 TextButton(
-                                    onClick = { subscreen = ShareSubscreen.VerifyCodes },
+                                    onClick = share::verify,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                                 ) {
                                     Text("Check codes in person")
                                 }
                             }
                         }
-                        if (links != null) {
+                        if (owner && links != null) {
                             item(key = "invite-header") { SectionLabel("Invite link") }
                             item(key = "invite-card") {
                                 SectionCard {
@@ -295,16 +333,14 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                         content = { Text("Joins as") },
                                         supportingContent = if (LINK.isEmpty()) null else ({ Text("$LINK/join", maxLines = 1, overflow = TextOverflow.Ellipsis) }),
                                         trailingContent = {
-                                            RoleMenu(current.role, MemberRole.inviteRoles) { chosen ->
-                                                subscreen = current.copy(role = chosen)
-                                            }
+                                            RoleMenu(current.role, MemberRole.inviteRoles, change = share::choose)
                                         },
                                         colors = itemColors,
                                     )
                                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                         Primary(
                                             "Share one-time link",
-                                            shareLink,
+                                            share::mint,
                                             Modifier.fillMaxWidth(),
                                             enabled = current.minted != Minted.Asked && LINK.isNotEmpty(),
                                         )
@@ -347,22 +383,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                                 content = { Text("${link.role.label} link") },
                                                 supportingContent = { Text("Created ${relative(link.created)}") },
                                                 trailingContent = {
-                                                    TextButton(
-                                                        onClick = {
-                                                            scope.launch {
-                                                                try {
-                                                                    workspace.client.mutation("invites:remove", mapOf("id" to link.id.raw))
-                                                                } catch (error: CancellationException) {
-                                                                    throw error
-                                                                } catch (error: Exception) {
-                                                                    val now = subscreen
-                                                                    if (now is ShareSubscreen.Members) {
-                                                                        subscreen = now.copy(minted = Minted.Failed(explain(error)))
-                                                                    }
-                                                                }
-                                                            }
-                                                        },
-                                                    ) {
+                                                    TextButton(onClick = { share.revoke(link) }) {
                                                         Text("Revoke")
                                                     }
                                                 },
