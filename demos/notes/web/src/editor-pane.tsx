@@ -19,7 +19,7 @@ import { EditorContext, type Editor } from "./editor/context";
 import styles from "./editor/editor.module.css";
 import type { Kind } from "../../lib/kinds";
 import { UploadView } from "./editor/media";
-import { Body, blocksType, type UploadNotice } from "./lib/body";
+import { Body, blocksType } from "./lib/body";
 import { client, failures } from "./lib/client";
 import { Blocks } from "../../lib/blocks";
 import { useSignal } from "./lib/signal";
@@ -38,7 +38,8 @@ interface EditorPaneProps {
   space: Id<"spaces">;
   documentId: Id<"pages">;
   empty: ReactElement;
-  onUpload: (notice: UploadNotice) => void;
+  /** Told the name of each file the device refused to store. */
+  onRefused: (name: string) => void;
   report: (error: unknown) => void;
   /** Opens the body afresh: the parent keys the pane anew, so this pane's body closes. */
   onReopen: () => void;
@@ -89,7 +90,7 @@ const EditorPane = memo(
           client,
           new Blocks(client, props.space, props.documentId),
           props.documentId,
-          props.onUpload,
+          props.onRefused,
           failures,
         ),
     );

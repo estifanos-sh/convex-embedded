@@ -270,6 +270,8 @@ import {
 
 import { Clock } from "../../../lib/clock";
 import { Failures } from "../../../lib/failure";
+import { Invites } from "../../../lib/invites";
+import { Joins } from "../../../lib/joins";
 import { Peers } from "../../../lib/peers";
 import { Status } from "../../../lib/stance";
 

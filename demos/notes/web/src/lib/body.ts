@@ -10,14 +10,7 @@ import type { Row } from "../../../lib/opener";
 import { Signal } from "../../../lib/signal";
 import { edge, textOf } from "../editor/text";
 import { Block } from "./block";
-import { Upload } from "./upload";
-
-/** What the body tells the app about a file it stores. */
-export type UploadNotice = {
-  fileName: string;
-  phase: "queued" | "local" | "failed";
-  token: string;
-};
+import { Upload, type Preview } from "./upload";
 
 /** Copied blocks on the clipboard, under this type beside their plain text. */
 export const blocksType = "application/x-convex-embedded-notes-blocks";
@@ -50,7 +43,8 @@ export class Body extends Editor<Block> {
     client: ConvexEmbeddedClient,
     blocks: Blocks,
     page: Id<"pages">,
-    private readonly notify: (notice: UploadNotice) => void,
+    /** Told the name of each file the device refused to store. */
+    private readonly refused: (name: string) => void,
     failures: Failures,
   ) {
     super(client, blocks, page, failures);
@@ -147,21 +141,18 @@ export class Body extends Editor<Block> {
     const parent = this.named(last === null ? null : (this.entry(last)?.parent ?? null));
     let previous = this.named(last);
     for (const file of files) {
-      let width = 0;
-      let height = 0;
-      let preview: string | undefined;
+      let preview: Preview | undefined;
       if (file.type.startsWith("image/")) {
         try {
           const bitmap = await createImageBitmap(file);
-          width = bitmap.width;
-          height = bitmap.height;
+          preview = { url: URL.createObjectURL(file), width: bitmap.width, height: bitmap.height };
           bitmap.close();
-          preview = URL.createObjectURL(file);
         } catch {
+          // A file the browser cannot decode as an image is stored and shown as a file.
           preview = undefined;
         }
       }
-      const upload = new Upload(this, file, parent, previous, preview, width, height);
+      const upload = new Upload(this, file, parent, previous, preview);
       this.uploads.write([...this.uploads.get(), upload]);
       if ((await this.store(upload)) !== undefined) previous = upload.token;
     }
@@ -169,13 +160,11 @@ export class Body extends Editor<Block> {
 
   /** Stores `upload` (again, after a refusal): the block takes its place once placed. */
   async store(upload: Upload): Promise<string | undefined> {
-    this.notify({ fileName: upload.file.name, phase: "queued", token: upload.token });
-    const id = await upload.store();
+    const id = await upload.store({ parent: upload.parent, after: upload.after });
     if (id === undefined) {
-      this.notify({ fileName: upload.file.name, phase: "failed", token: upload.token });
+      this.refused(upload.file.name);
       return undefined;
     }
-    this.notify({ fileName: upload.file.name, phase: "local", token: upload.token });
     this.uploads.write(this.uploads.get().filter((held) => held !== upload));
     upload.release();
     return id;

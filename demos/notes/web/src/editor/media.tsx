@@ -169,13 +169,13 @@ export function UploadView(props: { upload: Upload }): ReactElement {
   const { body } = useEditor();
   const { upload } = props;
   const state = useSignal(upload.state);
-  const pixels = upload.width > 0 && upload.height > 0 ? upload : undefined;
+  const { preview } = upload;
   return (
     <div className={styles.row} data-type="upload">
       <span className={styles.handleSpace} />
       <div className={styles.body}>
         <figure className={styles.figure} data-state={state.kind}>
-          {upload.preview === undefined ? (
+          {preview === undefined ? (
             <div className={styles.file}>
               <Icon name="file" size={18} />
               <span>{upload.file.name}</span>
@@ -183,21 +183,17 @@ export function UploadView(props: { upload: Upload }): ReactElement {
           ) : (
             <div
               className={styles.frame}
-              style={
-                pixels === undefined
-                  ? undefined
-                  : {
-                      aspectRatio: `${String(pixels.width)} / ${String(pixels.height)}`,
-                      maxWidth: pixels.width,
-                    }
-              }
+              style={{
+                aspectRatio: `${String(preview.width)} / ${String(preview.height)}`,
+                maxWidth: preview.width,
+              }}
             >
               <img
                 className={styles.image}
-                src={upload.preview}
+                src={preview.url}
                 alt={upload.file.name}
-                width={pixels?.width}
-                height={pixels?.height}
+                width={preview.width}
+                height={preview.height}
               />
             </div>
           )}

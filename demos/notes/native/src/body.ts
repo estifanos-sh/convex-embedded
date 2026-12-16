@@ -12,12 +12,12 @@ import {
   type Holder,
   type Shown,
 } from "../../lib/editor";
-import type { Failure } from "../../lib/failure";
 import { paragraph, type Kind } from "../../lib/kinds";
 import type { Row } from "../../lib/opener";
 import { mapped, rebased, typed, type MarkValue, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
+import { Upload as Stored } from "../../lib/upload";
 import { client, failures, upload } from "./client";
 import { device, type Picked } from "./device";
 import { Lead } from "./lead";
@@ -200,39 +200,31 @@ export class Block implements Shown {
   }
 }
 
-export class Upload {
-  readonly state = new Signal<{ phase: "unstored" } | { phase: "failed"; failure: Failure }>({
-    phase: "unstored",
-  });
-
+/**
+ * A picked image being stored after the block `after` (the top when null) under `parent` (the
+ * body when null), both by id while the list lays it; its keys are named as it is posted.
+ */
+export class Upload extends Stored<Uint8Array<ArrayBuffer>> {
   constructor(
-    private readonly body: Body,
+    private readonly owner: Body,
     readonly picked: Picked,
-    public after: BlockId | null,
-    public parent: BlockId | null,
-  ) {}
+    readonly after: BlockId | null,
+    readonly parent: BlockId | null,
+  ) {
+    const { token, name, contentType, width, height } = picked;
+    super(owner, upload, { token, name, contentType, width, height }, () =>
+      device.bytes(picked.path),
+    );
+  }
 
-  async store(): Promise<void> {
-    this.state.write({ phase: "unstored" });
-    const { picked } = this;
-    try {
-      await this.body.blocks.attach(
-        upload,
-        device.bytes(picked.path),
-        { parent: this.body.named(this.parent), after: this.body.named(this.after) },
-        {
-          token: picked.token,
-          name: picked.name,
-          contentType: picked.contentType,
-          width: picked.width,
-          height: picked.height,
-        },
-      );
-    } catch (error) {
-      this.state.write({ phase: "failed", failure: this.body.refusal(error) });
-      return;
-    }
-    this.body.stored(this);
+  /** Stores the image (again, after a refusal); the block takes its place once placed. */
+  async place(): Promise<void> {
+    const { owner } = this;
+    const id = await this.store({
+      parent: owner.named(this.parent),
+      after: owner.named(this.after),
+    });
+    if (id !== undefined) owner.stored(this);
   }
 }
 
@@ -545,7 +537,7 @@ export class Body extends Editor<Block> {
     const upload = new Upload(this, picked, after, parent);
     this.#uploads.push(upload);
     this.#listed();
-    void upload.store();
+    void upload.place();
   }
 
   stored(upload: Upload): void {

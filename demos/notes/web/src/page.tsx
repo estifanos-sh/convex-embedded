@@ -67,7 +67,6 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel } from "./history";
 import { RECENT, refusal, unexplained, why } from "../../lib/refused";
 import { AddNotice, AddSheet, useLock } from "./keys";
-import type { UploadNotice } from "./lib/body";
 import { clock, router, titles } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { Line } from "./line";
@@ -294,11 +293,8 @@ const Opened = memo(function Opened(props: {
   const now = useSignal(clock.now);
   const crumbs = useCrumbs(id, space);
   const home = space.space._id;
-  const onUpload = useCallback(
-    (notice: UploadNotice) => {
-      if (notice.phase === "failed")
-        shell.toast({ text: `${notice.fileName} could not be stored.`, tone: "refused" });
-    },
+  const onRefused = useCallback(
+    (name: string) => shell.toast({ text: `${name} could not be stored.`, tone: "refused" }),
     [shell],
   );
   const reopened = useCallback(() => setReopen((at) => at + 1), []);
@@ -356,7 +352,7 @@ const Opened = memo(function Opened(props: {
               empty={loading}
               report={shell.report}
               onReopen={reopened}
-              onUpload={onUpload}
+              onRefused={onRefused}
             />
           </article>
         </div>

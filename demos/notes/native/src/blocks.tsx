@@ -657,7 +657,7 @@ const UploadRow = memo(function UploadRow({ entry }: { entry: UploadEntry }) {
             source={{ uri: upload.picked.uri }}
             style={[StyleSheet.absoluteFill, styles.storing]}
           />
-          {state.phase === "unstored" ? (
+          {state.kind === "unstored" ? (
             <View style={styles.badge}>
               <ActivityIndicator color={colors.content.primary} size="small" />
               <Text style={styles.badgeText}>Saving to this device</Text>
@@ -665,7 +665,7 @@ const UploadRow = memo(function UploadRow({ entry }: { entry: UploadEntry }) {
           ) : (
             <Pressable
               accessibilityRole="button"
-              onPress={() => void upload.store()}
+              onPress={() => void upload.place()}
               style={[styles.badge, styles.failed]}
             >
               <Text style={styles.badgeText}>
