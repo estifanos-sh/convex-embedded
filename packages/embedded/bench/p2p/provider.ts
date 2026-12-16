@@ -4,7 +4,7 @@
 // each simulator the run's certificate authority trusted, the provider turned on, and the passkey
 // sheet answered by the bench's UI test. A simulator reads a `?mode=developer` associated domain
 // from the domain itself, with no switch: its `swcutil` has no `developer-mode` command. Never shipped: `bench/` alone imports it.
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { createServer, type Server } from "node:https";
@@ -15,12 +15,12 @@ import { createInterface } from "node:readline";
 import { exec, ROOT } from "./host.ts";
 
 const PROJECT = join(ROOT, "packages/embedded/bench/passkeys/ios");
-/** The provider's container app, which also names the subsystem it logs under. */
+/** The provider's container app, which also names the subsystem the provider logs under. */
 const CONTAINER = "dev.convex.embedded.passkeys";
+const PROVIDER = `${CONTAINER}.provider`;
+/** The hang guard of the provider's election. */
 const ENABLE_MS = 600_000;
-/** Launches of the provider app that may end unanswered before the run gives up. */
-const LAUNCHES = 5;
-/** The hang guard of swcd's association and of one UI test, which answers within 120 s itself. */
+/** The hang guard of swcd's association and of one sign-up sheet's answer. */
 const STEP_MS = 300_000;
 
 export class Provider {
@@ -135,16 +135,16 @@ export class Provider {
   }
 
   /**
-   * Runs `setup`, a simulator's whole setup, after every setup and UI test queued before it, none
-   * beside it: two simulators readied at once (iOS 27.3) left CoreSimulator answering neither,
-   * nor any later `simctl` call. {@link prepare} and {@link install} run inside it.
+   * Runs `setup`, a simulator's whole setup or teardown, after every one and UI test queued before
+   * it, none beside it: two simulators readied at once (iOS 27.3) left CoreSimulator answering
+   * neither, nor any later `simctl` call. {@link prepare} and {@link install} run inside it.
    */
-  alone(setup: () => Promise<void>): Promise<void> {
+  alone<T>(setup: () => Promise<T>): Promise<T> {
     return this.queued(setup);
   }
 
   /**
-   * Readies a fresh simulator: the authority trusted, the provider installed and on, each call
+   * Readies a fresh simulator: the authority trusted, the provider installed and elected, each call
    * named to `stage` as it starts. Run inside {@link alone}.
    */
   async prepare(udid: string, stage: (what: string) => void): Promise<void> {
@@ -159,211 +159,108 @@ export class Provider {
     ]);
     // Elects the credential provider extension directly through PlugInKit: iOS 27.0/27.1
     // simulators return false from `requestToTurnOnCredentialProviderExtension()` without raising
-    // a prompt, whereas `pluginkit -e use` turns the extension on headlessly.
+    // a prompt, whereas `pluginkit -e use` turns the extension on headlessly. The election is the
+    // setting: the passkey sheet offers an elected provider with no launch of its container app.
     stage("pluginkit -e use");
-    await exec("xcrun", [
-      "simctl",
-      "spawn",
-      udid,
-      "pluginkit",
-      "-e",
-      "use",
-      "-i",
-      `${CONTAINER}.provider`,
-    ]);
-    stage("provider on");
-    await this.on(udid);
+    await this.follow(udid, 'process == "pkd"', "PlugInKit never held the provider elected", {
+      ms: ENABLE_MS,
+      start: () =>
+        exec("xcrun", ["simctl", "spawn", udid, "pluginkit", "-e", "use", "-i", PROVIDER]),
+      held: () => this.elected(udid),
+    });
+    stage("elected");
   }
 
   /**
-   * Launches the container app once PlugInKit holds the provider elected, and returns once the app
-   * logs that it is on. iOS posts no notification for the setting, so pkd's lines are the event of
-   * its work: at each one the election is read again (`pluginkit -m`), as `install` reads swcd's
-   * table. The app is launched attached to its console, so the launch ending is the event of the
-   * app ending: an app that ends without answering (a first launch after the election can) is
-   * launched again, at most `LAUNCHES` times, never on a timer, and no launch stacks on another.
-   * It is launched `--elected`, so it asks iOS nothing: the election read here is the event, and
-   * the request, which can wait for good on an iOS 27.3 simulator, is never made. The app logs
-   * `started` as its process starts, and the launches print as it turns on or as a guard names how
-   * far they got. Bench only.
+   * Follows the lines `predicate` picks on `udid` until `held` answers true, as the event of the
+   * work those lines log. Once `log stream` names its filter (on stderr) `start` runs, so no line
+   * of its work is missed; then `held` is read, and read again after any line that came while a
+   * read ran or once it ended. Fails, naming `failure` and its last lines, past `ms` or as the
+   * stream ends; once settled, a read still running starts nothing.
    */
-  private async on(udid: string): Promise<void> {
+  private async follow(
+    udid: string,
+    predicate: string,
+    failure: string,
+    step: { ms: number; start: () => Promise<unknown>; held: () => Promise<boolean> },
+  ): Promise<void> {
     const stream = spawn(
       "xcrun",
-      [
-        "simctl",
-        "spawn",
-        udid,
-        "log",
-        "stream",
-        "--style",
-        "compact",
-        "--predicate",
-        `process == "pkd" OR subsystem == "${CONTAINER}"`,
-      ],
+      ["simctl", "spawn", udid, "log", "stream", "--style", "compact", "--predicate", predicate],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
-    const lines = createInterface({ input: stream.stdout ?? process.stdin });
-    // `log stream` names its filter on stderr as it attaches: a line like any other.
-    const told = createInterface({ input: stream.stderr ?? process.stdin });
+    const out = createInterface({ input: stream.stdout ?? process.stdin });
+    const err = createInterface({ input: stream.stderr ?? process.stdin });
+    type State = "attaching" | "starting" | "reading" | "again" | "idle" | "settled";
+    let state: State = "attaching";
     let guard: ReturnType<typeof setTimeout> | undefined;
-    let running: ReturnType<typeof spawn> | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
-        type State = "electing" | "reading" | "again" | "launched" | "started" | "asking";
-        // `asking` stays for a launch by hand, which still asks iOS.
-        let state: State = "electing";
-        const launches: string[] = [];
         const seen: string[] = [];
-        const said = () =>
-          `${state}; launches: ${launches.join(" | ") || "none"}; last lines: ${seen.join(" / ")}`;
-        const fail = (why: string) => reject(new Error(`${why} on ${udid} (${said()})`));
-        const launch = (): void => {
-          state = "launched";
-          const output: Buffer[] = [];
-          const app = spawn(
-            "xcrun",
-            [
-              "simctl",
-              "launch",
-              "--console",
-              "--terminate-running-process",
-              udid,
-              CONTAINER,
-              "--elected",
-            ],
-            { stdio: ["ignore", "pipe", "pipe"] },
-          );
-          running = app;
-          app.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
-          app.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
-          app.once("exit", (code, signal) => {
-            if (running !== app) return;
-            running = undefined;
-            const text = Buffer.concat(output).toString().trim().replaceAll(/\s+/g, " ");
-            launches.push(`exit ${code ?? signal} after ${state}: ${text.slice(-300)}`);
-            if (launches.length >= LAUNCHES) fail("the provider app ended unanswered");
-            else launch();
-          });
+        const settle = (error?: Error): void => {
+          if (state === "settled") return;
+          state = "settled";
+          if (error === undefined) resolve();
+          else reject(error);
         };
+        const fail = (why: unknown): void =>
+          settle(
+            new Error(
+              `${failure} on ${udid}: ${why instanceof Error ? why.message : String(why)} (${state}; last lines: ${seen.join(" / ")})`,
+            ),
+          );
         const read = (): void => {
           state = "reading";
-          this.elected(udid).then((elected) => {
-            if (elected) launch();
+          step.held().then((held) => {
+            if (state === "settled") return;
+            if (held) settle();
             else if (state === "again") read();
-            else state = "electing";
-          }, reject);
+            else state = "idle";
+          }, fail);
         };
-        guard = setTimeout(() => fail("the provider never turned on"), ENABLE_MS);
         const heard = (line: string): void => {
+          if (state === "settled") return;
           seen.push(line.slice(-160));
           if (seen.length > 8) seen.shift();
-          if (line.includes("passkeys on")) {
-            process.stderr.write(`provider on on ${udid} (${said()})\n`);
-            return resolve();
-          }
-          if (line.includes("passkeys provider off")) return fail("the provider is off");
-          if (line.includes("passkeys started")) state = "started";
-          else if (line.includes("passkeys asking")) state = "asking";
-          // `log stream` names its filter first, once it reads the log; every later pkd line is
-          // pkd's work, which may have settled the election.
-          else if (state === "electing") read();
-          else if (state === "reading") state = "again";
+          if (state === "attaching" && line.includes("Filtering the log data")) {
+            state = "starting";
+            step.start().then(() => state === "starting" && read(), fail);
+          } else if (state === "reading") state = "again";
+          else if (state === "idle") read();
         };
-        lines.on("line", heard);
-        told.on("line", heard);
-        stream.once("exit", () => fail("the log stream ended"));
-        // pkd may have settled the election `pluginkit -e use` asked for before the stream
-        // attached, logging nothing after it: the election as it stands is the first state.
-        read();
+        out.on("line", heard);
+        err.on("line", heard);
+        stream.once("close", () => fail("the log stream ended"));
+        guard = setTimeout(() => fail(`not within ${step.ms} ms`), step.ms);
       });
     } finally {
       clearTimeout(guard);
-      const app = running;
-      running = undefined;
-      app?.kill();
-      lines.close();
-      told.close();
+      out.close();
+      err.close();
       stream.kill();
     }
   }
 
   /** Whether PlugInKit on `udid` holds the provider extension elected for use (`+`). */
   private async elected(udid: string): Promise<boolean> {
-    const shown = await exec("xcrun", [
-      "simctl",
-      "spawn",
-      udid,
-      "pluginkit",
-      "-m",
-      "-i",
-      `${CONTAINER}.provider`,
-    ]);
+    const shown = await exec("xcrun", ["simctl", "spawn", udid, "pluginkit", "-m", "-i", PROVIDER]);
     return /^\s*\+/m.test(shown);
   }
 
   /**
    * Installs `app` on `udid` and returns once the simulator's swcd holds the app's webcredentials
    * association with the relying party checked, which it makes only after the install; a passkey
-   * request before that fails (`ASAuthorizationError` 1004). swcd's table is read again at each
-   * line swcd logs, the event of its work.
+   * request before that fails (`ASAuthorizationError` 1004). swcd's lines are the event of its work.
    */
   async install(udid: string, app: string): Promise<void> {
     const bundle = (
       await exec("plutil", ["-extract", "CFBundleIdentifier", "raw", join(app, "Info.plist")])
     ).trim();
-    const stream = spawn(
-      "xcrun",
-      [
-        "simctl",
-        "spawn",
-        udid,
-        "log",
-        "stream",
-        "--style",
-        "compact",
-        "--predicate",
-        'process == "swcd"',
-      ],
-      { stdio: ["ignore", "pipe", "ignore"] },
-    );
-    const lines = createInterface({ input: stream.stdout ?? process.stdin });
-    let guard: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await new Promise<void>((resolve, reject) => {
-        let state: "installing" | "reading" | "again" | "idle" = "installing";
-        const seen: string[] = [];
-        guard = setTimeout(
-          () =>
-            reject(
-              new Error(
-                `swcd never held ${bundle}'s association on ${udid} (${state}; last lines: ${seen.join(" / ")})`,
-              ),
-            ),
-          STEP_MS,
-        );
-        const read = (): void => {
-          state = "reading";
-          this.associated(udid, bundle).then((held) => {
-            if (held) return resolve();
-            if (state === "again") return read();
-            state = "idle";
-          }, reject);
-        };
-        lines.on("line", (line) => {
-          seen.push(line.slice(-160));
-          if (seen.length > 8) seen.shift();
-          if (state === "idle") read();
-          else if (state === "reading") state = "again";
-        });
-        stream.once("exit", () => reject(new Error(`the log stream of ${udid} ended`)));
-        exec("xcrun", ["simctl", "install", udid, app]).then(read, reject);
-      });
-    } finally {
-      clearTimeout(guard);
-      lines.close();
-      stream.kill();
-    }
+    await this.follow(udid, 'process == "swcd"', `swcd never held ${bundle}'s association`, {
+      ms: STEP_MS,
+      start: () => exec("xcrun", ["simctl", "install", udid, app]),
+      held: () => this.associated(udid, bundle),
+    });
   }
 
   /** Whether swcd's table on `udid` holds `bundle`'s webcredentials association, checked. */
@@ -391,56 +288,111 @@ export class Provider {
   }
 
   /**
-   * Answers the passkey sheet `bundle` raises on `udid` until the provider holds the sign-up, after
-   * every UI test queued before it; started before the app is launched, so no sheet comes before
-   * the test is looking.
+   * Answers the passkey sheet `bundle` raises on `udid` until the provider has completed the
+   * sign-up (`passkeys registered`), after every UI test queued before it; started before the app
+   * is launched, so no sheet comes before the test is looking. The provider's `passkeys refused`,
+   * the test ending by itself, the stream ending, `cancel` or the guard fails it, and the queue goes on only
+   * once the test's process has closed: two test sessions over one derived data directory block
+   * each other.
    */
-  answer(udid: string, bundle: string): Promise<void> {
-    return this.queued(async () => {
-      // The provider's `passkeys register`, logged as the sheet hands it the sign-up, is the event
-      // that ends the answering: the app's screens say nothing the test can tell apart.
-      const stream = spawn(
-        "xcrun",
-        [
-          "simctl",
-          "spawn",
-          udid,
-          "log",
-          "stream",
-          "--style",
-          "compact",
-          "--predicate",
-          `subsystem == "${CONTAINER}"`,
-        ],
-        { stdio: ["ignore", "pipe", "pipe"] },
-      );
-      const lines = createInterface({ input: stream.stdout ?? process.stdin });
-      const told = createInterface({ input: stream.stderr ?? process.stdin });
-      const ended = new Promise<never>((_, reject) =>
-        stream.once("exit", () => reject(new Error(`the log stream of ${udid} ended`))),
-      );
-      ended.catch(() => undefined);
-      // `log stream` names its filter on stderr as it attaches: a sheet answered before it is missed.
-      const attached = new Promise<void>((resolve) => {
-        const heard = (line: string) => line.includes("Filtering the log data") && resolve();
-        told.on("line", heard);
-        lines.on("line", heard);
-      });
-      const registered = new Promise<void>((resolve) =>
-        lines.on("line", (line) => line.includes("passkeys register") && resolve()),
-      );
-      try {
-        await Promise.race([attached, ended]);
-        await Promise.race([
-          this.test(udid, "testAnswer", { TEST_RUNNER_NOTES_BUNDLE: bundle }, registered),
-          ended,
-        ]);
-      } finally {
-        lines.close();
-        told.close();
-        stream.kill();
-      }
-    });
+  answer(udid: string, bundle: string, cancel: AbortSignal): Promise<void> {
+    return this.queued(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const stream = spawn(
+            "xcrun",
+            [
+              "simctl",
+              "spawn",
+              udid,
+              "log",
+              "stream",
+              "--style",
+              "compact",
+              "--predicate",
+              `subsystem == "${CONTAINER}"`,
+            ],
+            { stdio: ["ignore", "pipe", "pipe"] },
+          );
+          const out = createInterface({ input: stream.stdout ?? process.stdin });
+          const err = createInterface({ input: stream.stderr ?? process.stdin });
+          const output: Buffer[] = [];
+          const told = () => Buffer.concat(output).toString().slice(-2000);
+          type State =
+            | { kind: "unattached" }
+            | { kind: "asked"; run: ChildProcess }
+            | { kind: "stopped"; run: ChildProcess; failure: Error | undefined }
+            | { kind: "settled" };
+          let state: State = { kind: "unattached" };
+          const settle = (failure: Error | undefined): void => {
+            if (state.kind === "settled") return;
+            state = { kind: "settled" };
+            clearTimeout(guard);
+            out.close();
+            err.close();
+            stream.kill();
+            if (failure === undefined) resolve();
+            else reject(failure);
+          };
+          // Ends the test: once it has closed, `failure` (none for a sign-up held) settles the answer.
+          const stop = (failure: Error | undefined, signal: NodeJS.Signals): void => {
+            if (state.kind === "asked") {
+              state = { kind: "stopped", run: state.run, failure };
+              // xcodebuild cancels a test run on SIGINT, ending its session on the simulator.
+              state.run.kill(signal);
+            } else if (state.kind === "stopped") {
+              state = { ...state, failure: state.failure ?? failure };
+              state.run.kill(signal);
+            } else settle(failure);
+          };
+          const failed = (why: string) => new Error(`Sheets/testAnswer on ${udid}: ${why}`);
+          const begin = (): void => {
+            const run = spawn(
+              "xcodebuild",
+              [
+                "test-without-building",
+                "-project",
+                join(PROJECT, "Passkeys.xcodeproj"),
+                "-scheme",
+                "Passkeys",
+                "-destination",
+                `id=${udid}`,
+                "-derivedDataPath",
+                this.derived,
+                "-only-testing:PasskeysUITests/Sheets/testAnswer",
+              ],
+              {
+                env: { ...process.env, TEST_RUNNER_NOTES_BUNDLE: bundle },
+                stdio: ["ignore", "pipe", "pipe"],
+              },
+            );
+            run.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
+            run.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
+            run.once("close", () => {
+              if (state.kind === "stopped") settle(state.failure);
+              else settle(failed(`ended unanswered: ${told()}`));
+            });
+            state = { kind: "asked", run };
+          };
+          const heard = (line: string): void => {
+            if (state.kind === "unattached" && line.includes("Filtering the log data")) begin();
+            else if (state.kind !== "asked") return;
+            else if (line.includes("passkeys registered")) stop(undefined, "SIGINT");
+            else if (line.includes("passkeys refused"))
+              stop(failed(`the provider refused the sign-up: ${line.slice(-200)}`), "SIGINT");
+          };
+          out.on("line", heard);
+          err.on("line", heard);
+          stream.once("close", () => stop(failed("the log stream ended"), "SIGINT"));
+          cancel.addEventListener("abort", () => stop(failed("cancelled"), "SIGINT"), {
+            once: true,
+          });
+          const guard = setTimeout(
+            () => stop(failed(`not within ${STEP_MS} ms: ${told()}`), "SIGKILL"),
+            STEP_MS,
+          );
+        }),
+    );
   }
 
   close(): void {
@@ -451,55 +403,9 @@ export class Provider {
    * Runs `make` after everything queued before it: test sessions over one derived data directory
    * block one another, each waiting for the other to end.
    */
-  private queued(make: () => Promise<void>): Promise<void> {
+  private queued<T>(make: () => Promise<T>): Promise<T> {
     const next = this.queue.then(make);
     this.queue = next.catch(() => undefined);
     return next;
-  }
-
-  /** Runs one UI test on `udid`, cancelled as `stop` resolves, which ends it as answered. */
-  private test(
-    udid: string,
-    test: string,
-    env: Record<string, string>,
-    stop: Promise<void>,
-  ): Promise<void> {
-    const run = spawn(
-      "xcodebuild",
-      [
-        "test-without-building",
-        "-project",
-        join(PROJECT, "Passkeys.xcodeproj"),
-        "-scheme",
-        "Passkeys",
-        "-destination",
-        `id=${udid}`,
-        "-derivedDataPath",
-        this.derived,
-        `-only-testing:PasskeysUITests/Sheets/${test}`,
-      ],
-      { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    const output: Buffer[] = [];
-    run.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
-    run.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
-    const told = () => Buffer.concat(output).toString().slice(-2000);
-    let stopped = false;
-    void stop.then(() => {
-      stopped = true;
-      // xcodebuild cancels a test run on SIGINT, ending its session on the simulator.
-      run.kill("SIGINT");
-    });
-    return new Promise((resolve, reject) => {
-      const guard = setTimeout(() => {
-        run.kill();
-        reject(new Error(`Sheets/${test} on ${udid} never ended: ${told()}`));
-      }, STEP_MS);
-      run.once("exit", () => {
-        clearTimeout(guard);
-        if (stopped) resolve();
-        else reject(new Error(`Sheets/${test} on ${udid}: ${told()}`));
-      });
-    });
   }
 }

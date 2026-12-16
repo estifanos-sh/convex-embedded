@@ -13,7 +13,7 @@ final class Provider: ASCredentialProviderViewController {
   private let log = Logger(subsystem: "dev.convex.embedded.passkeys", category: "provider")
 
   override func prepareInterface(forPasskeyRegistration registrationRequest: ASCredentialRequest) {
-    log.notice("passkeys register")
+    log.notice("passkeys register asked")
     guard let request = registrationRequest as? ASPasskeyCredentialRequest,
       let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity
     else { return refuse(.failed) }
@@ -31,7 +31,6 @@ final class Provider: ASCredentialProviderViewController {
         x: Base64URL.encode(point.prefix(32)), y: Base64URL.encode(point.suffix(32)),
         d: Base64URL.encode(key.rawRepresentation)))
     do { try Passkeys.write(held) } catch { return refuse(.failed) }
-    Passkeys.list(held)
     let cose = CBOR.map([
       (.int(1), .int(2)), (.int(3), .int(-7)), (.int(-1), .int(1)),
       (.int(-2), .bytes(point.prefix(32))), (.int(-3), .bytes(point.suffix(32))),
@@ -48,6 +47,8 @@ final class Provider: ASCredentialProviderViewController {
       using: ASPasskeyRegistrationCredential(
         relyingParty: held.rpId, clientDataHash: request.clientDataHash, credentialID: credential,
         attestationObject: attestation.encoded))
+    // `bench/p2p/provider.ts` ends the sign-up sheet's answer on this line.
+    log.notice("passkeys registered \(held.name, privacy: .public)")
   }
 
   override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {

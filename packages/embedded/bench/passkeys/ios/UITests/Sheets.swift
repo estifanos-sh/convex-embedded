@@ -8,24 +8,16 @@ final class Sheets: XCTestCase {
   /// The labels of the buttons that accept a prompt, in every place iOS has put them.
   private let accepts = ["Turn On", "Allow", "Continue", "Save", "Sign In", "Use Passkey", "Add Passkey"]
 
-  /// Whether this sheet's provider row was chosen, so the next tap goes on with it.
-  private var chose = false
-
   override func setUp() { continueAfterFailure = false }
 
-  /// Answers the passkey sheet the notes app raises (`NOTES_BUNDLE`), until its sign-in ends.
+  /// Answers the passkey sheet the notes app raises (`NOTES_BUNDLE`) for as long as it runs: the
+  /// harness cancels the test once the provider has completed the sign-up, and holds its hang guard
+  /// (`bench/p2p/provider.ts`). Neither app's screens tell a sheet still showing from one answered,
+  /// and a tap while the sheet still slides in is lost, so every pass taps what shows.
   func testAnswer() {
     let bundle = ProcessInfo.processInfo.environment["NOTES_BUNDLE"] ?? "TrestleInc.Embedded"
-    let notes = XCUIApplication(bundleIdentifier: bundle)
-    let deadline = Date().addingTimeInterval(120)
-    var answered = false
-    // A tap while the sheet still slides in is lost, so the sheet is answered until the run cancels
-    // the test, once the provider logs that it holds the sign-up (`bench/p2p/provider.ts`): neither
-    // app's screens tell a sheet still showing from one answered.
-    while Date() < deadline {
-      if tap(in: [springboard, notes]) { answered = true }
-    }
-    XCTFail(answered ? "the provider never held the sign-up" : "no passkey sheet appeared")
+    let apps = [springboard, XCUIApplication(bundleIdentifier: bundle)]
+    while true { tap(in: apps) }
   }
 
   /// Taps `element` by the point it was at, from `app`'s root, which stays valid: an element tapped
@@ -36,26 +28,16 @@ final class Sheets: XCTestCase {
     app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
   }
 
-  /// Taps what any of `apps` shows to go on: first the sheet's row for this provider, which a
-  /// sign-in on a host with no identity store (a simulator) lists under "Other accounts", then the
-  /// first accepting button.
-  @discardableResult
-  private func tap(in apps: [XCUIApplication]) -> Bool {
+  /// Taps what any of `apps` shows to go on: the sheet's row for this provider while it shows, which
+  /// a sign-in on a simulator lists under "Other accounts", else the first accepting button.
+  private func tap(in apps: [XCUIApplication]) {
     let provider = NSPredicate(format: "label BEGINSWITH 'More from Passkeys'")
     let accepting = NSPredicate(format: "label IN %@", accepts)
     for app in apps {
       let row = app.descendants(matching: .any).matching(provider).firstMatch
-      if !chose, row.exists, row.isHittable {
-        press(row, in: app)
-        chose = true
-        return true
-      }
+      if row.exists, row.isHittable { return press(row, in: app) }
       let button = app.descendants(matching: .button).matching(accepting).firstMatch
-      if button.waitForExistence(timeout: 0.5), button.isHittable {
-        press(button, in: app)
-        return true
-      }
+      if button.waitForExistence(timeout: 0.5), button.isHittable { return press(button, in: app) }
     }
-    return false
   }
 }

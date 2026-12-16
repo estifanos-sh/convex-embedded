@@ -213,34 +213,43 @@ class IosHost implements Host {
     provider: Provider,
     drill: Drilled = swift,
   ): Promise<IosHost> {
-    const runtimes = JSON.parse(await simctl("list", "runtimes", "-j")).runtimes as Array<{
-      identifier: string;
-      isAvailable: boolean;
-      name: string;
-      supportedDeviceTypes?: Array<{ identifier: string; name: string }>;
-    }>;
-    const runtime = runtimes.filter((one) => one.isAvailable && one.name.startsWith("iOS")).at(-1);
-    // A runtime boots only the device types it lists, so the type comes from the chosen runtime.
-    const type = runtime?.supportedDeviceTypes?.find((one) => one.name.startsWith("iPhone"));
-    if (type === undefined || runtime === undefined)
-      throw new Error("no iPhone simulator type or iOS runtime");
-    const udid = (
-      await simctl("create", `p2p-${name}-${process.pid}`, type.identifier, runtime.identifier)
-    ).trim();
     // Each step of a simulator's setup named as it starts, so a run that waits names its step;
-    // one simulator's setup whole before the other's (`Provider.alone`).
-    const stage = (what: string) => process.stderr.write(`ios ${name} ${udid}: ${what}\n`);
-    stage("queued");
-    await provider.alone(async () => {
-      stage("boot");
-      await simctl("boot", udid);
-      stage("bootstatus");
-      await simctl("bootstatus", udid);
-      stage("prepare");
-      await provider.prepare(udid, stage);
-      stage("install");
-      await provider.install(udid, app);
-      stage("ready");
+    // one simulator's whole setup, from its creation, before or after the other's
+    // (`Provider.alone`), and a setup that fails deletes the simulator it created.
+    process.stderr.write(`ios ${name}: queued\n`);
+    const udid = await provider.alone(async () => {
+      const runtimes = JSON.parse(await simctl("list", "runtimes", "-j")).runtimes as Array<{
+        identifier: string;
+        isAvailable: boolean;
+        name: string;
+        supportedDeviceTypes?: Array<{ identifier: string; name: string }>;
+      }>;
+      const runtime = runtimes
+        .filter((one) => one.isAvailable && one.name.startsWith("iOS"))
+        .at(-1);
+      // A runtime boots only the device types it lists, so the type comes from the chosen runtime.
+      const type = runtime?.supportedDeviceTypes?.find((one) => one.name.startsWith("iPhone"));
+      if (type === undefined || runtime === undefined)
+        throw new Error("no iPhone simulator type or iOS runtime");
+      const made = (
+        await simctl("create", `p2p-${name}-${process.pid}`, type.identifier, runtime.identifier)
+      ).trim();
+      const stage = (what: string) => process.stderr.write(`ios ${name} ${made}: ${what}\n`);
+      try {
+        stage("boot");
+        await simctl("boot", made);
+        stage("bootstatus");
+        await simctl("bootstatus", made);
+        stage("prepare");
+        await provider.prepare(made, stage);
+        stage("install");
+        await provider.install(made, app);
+        stage("ready");
+        return made;
+      } catch (error) {
+        await IosHost.remove(name, made);
+        throw error;
+      }
     });
     const bundle = (
       await exec("plutil", ["-extract", "CFBundleIdentifier", "raw", join(app, "Info.plist")])
@@ -264,16 +273,26 @@ class IosHost implements Host {
   }
 
   async launch(steps: string[]): Promise<void> {
+    const cancel = new AbortController();
     const answered =
-      this.launched === "never" ? this.provider.answer(this.udid, this.bundle) : undefined;
+      this.launched === "never"
+        ? this.provider.answer(this.udid, this.bundle, cancel.signal)
+        : undefined;
     this.launched = "once";
-    await simctl(
-      "launch",
-      "--terminate-running-process",
-      this.udid,
-      this.bundle,
-      ...this.drill(this.user, steps),
-    );
+    try {
+      await simctl(
+        "launch",
+        "--terminate-running-process",
+        this.udid,
+        this.bundle,
+        ...this.drill(this.user, steps),
+      );
+    } catch (error) {
+      // No sheet comes from a launch that failed: its answer ends once its test has closed.
+      cancel.abort();
+      await answered?.catch(() => undefined);
+      throw error;
+    }
     if (answered === undefined) return;
     // The sheet shows once the app runs: its span starts where the launch's ends.
     const launched = Date.now();
@@ -283,13 +302,18 @@ class IosHost implements Host {
     this.passkeyMs = Date.now() - launched;
   }
 
-  async close(): Promise<void> {
+  /** Ends the simulator and deletes it, after every setup, UI test and teardown queued before. */
+  close(): Promise<void> {
     this.stream.kill();
-    process.stderr.write(`ios ${this.name} ${this.udid}: shutdown\n`);
-    await simctl("shutdown", this.udid).catch(() => "");
-    process.stderr.write(`ios ${this.name} ${this.udid}: delete\n`);
-    await simctl("delete", this.udid);
-    process.stderr.write(`ios ${this.name} ${this.udid}: deleted\n`);
+    return this.provider.alone(() => IosHost.remove(this.name, this.udid));
+  }
+
+  private static async remove(name: string, udid: string): Promise<void> {
+    process.stderr.write(`ios ${name} ${udid}: shutdown\n`);
+    await simctl("shutdown", udid).catch(() => "");
+    process.stderr.write(`ios ${name} ${udid}: delete\n`);
+    await simctl("delete", udid);
+    process.stderr.write(`ios ${name} ${udid}: deleted\n`);
   }
 }
 
@@ -1018,14 +1042,28 @@ try {
   const invited = values.users === "2" || HOSTS[pair[1] ?? ""]?.mobile === "ios";
   for (let at = 1; at <= runs; at++) {
     const user = `p2p${at}${randomBytes(3).toString("hex")}`;
-    const [a, b] = await Promise.all(
-      (["a", "b"] as const).map(async (name, index): Promise<Host | undefined> => {
+    // Both opens end before the run goes on or fails: a host still booting when the provider, the
+    // hops and the deployment close would be left behind, and the host that opened is closed.
+    const opened = await Promise.allSettled(
+      (["a", "b"] as const).map(async (name, index): Promise<Host> => {
         const named = invited ? `${user}${name}` : user;
         if (meet !== undefined) return meet.open(name, named);
         const kind = HOSTS[pair[index] ?? ""];
-        return kind?.open(name, named, hopUrl(kind.port(name)), built);
+        if (kind === undefined) throw new Error(`no host kind ${pair[index] ?? ""}`);
+        return kind.open(name, named, hopUrl(kind.port(name)), built);
       }),
     );
+    const failed = opened.find((one) => one.status === "rejected");
+    if (failed !== undefined) {
+      await within(
+        `run ${String(at)}'s teardown`,
+        Promise.all(
+          opened.flatMap((one) => (one.status === "fulfilled" ? [one.value.close()] : [])),
+        ),
+      );
+      throw failed.reason;
+    }
+    const [a, b] = opened.map((one) => (one as PromiseFulfilledResult<Host>).value);
     if (a === undefined || b === undefined) throw new Error("two hosts");
     const result: Record<string, unknown> = {
       run: at,
@@ -1414,13 +1452,9 @@ try {
       if (result.pass !== true) process.exitCode = 1;
       process.stderr.write(`p2p run ${String(at)}: teardown\n`);
       // A simulator's `simctl` call that never ends (iOS 27.3) holds every later one: the run ends
-      // on it, its step line the last that host printed, rather than wait with no answer.
-      await within(`run ${String(at)}'s teardown`, Promise.all([a.close(), b.close()])).catch(
-        (error: unknown) => {
-          process.stderr.write(`p2p ${error instanceof Error ? error.message : String(error)}\n`);
-          process.exit(1);
-        },
-      );
+      // on it, its step line the last that host printed, and the provider, hops and deployment
+      // still close.
+      await within(`run ${String(at)}'s teardown`, Promise.all([a.close(), b.close()]));
       // A run that threw between its stop and its restart leaves the shared deployment down and
       // the network cut, and every later run's sign-in fails on them.
       if (backend.stopped) {

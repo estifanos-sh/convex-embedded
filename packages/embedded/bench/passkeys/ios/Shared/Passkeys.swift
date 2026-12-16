@@ -1,4 +1,3 @@
-import AuthenticationServices
 import CryptoKit
 import Foundation
 
@@ -27,13 +26,6 @@ enum Passkeys {
     var signing: P256.Signing.PrivateKey? {
       Base64URL.decode(key.d).flatMap { try? P256.Signing.PrivateKey(rawRepresentation: $0) }
     }
-
-    var identity: ASPasskeyCredentialIdentity? {
-      guard let credential = Base64URL.decode(id), let handle = Base64URL.decode(user) else { return nil }
-      return ASPasskeyCredentialIdentity(
-        relyingPartyIdentifier: rpId, userName: name, credentialID: credential, userHandle: handle,
-        recordIdentifier: name)
-    }
   }
 
   static func all() -> [Held] {
@@ -50,26 +42,6 @@ enum Passkeys {
   static func write(_ held: Held) throws {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try JSONEncoder().encode(held).write(to: directory.appending(path: "\(held.name).json"), options: .atomic)
-  }
-
-  /// Every held passkey listed in the system's identity store, so the passkey sheet offers it; `nil`
-  /// on a simulator, which runs no identity store service: a call there waits for good, and the
-  /// sheet lists the provider under "Other accounts" without it (`UITests/Sheets.swift`).
-  static func publish() async throws -> Int? {
-    #if targetEnvironment(simulator)
-      return nil
-    #else
-      let identities = all().compactMap(\.identity)
-      try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities)
-      return identities.count
-    #endif
-  }
-
-  /// `held` listed in the system's identity store, where the host runs one (`publish`).
-  static func list(_ held: Held) {
-    #if !targetEnvironment(simulator)
-      if let listed = held.identity { ASCredentialIdentityStore.shared.saveCredentialIdentities([listed]) }
-    #endif
   }
 }
 
