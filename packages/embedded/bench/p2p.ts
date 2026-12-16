@@ -222,17 +222,21 @@ class IosHost implements Host {
     const udid = (
       await simctl("create", `p2p-${name}-${process.pid}`, type.identifier, runtime.identifier)
     ).trim();
-    // Each step of a simulator's setup named as it starts, so a run that waits names its step.
+    // Each step of a simulator's setup named as it starts, so a run that waits names its step;
+    // one simulator's setup whole before the other's (`Provider.alone`).
     const stage = (what: string) => process.stderr.write(`ios ${name} ${udid}: ${what}\n`);
-    stage("boot");
-    await simctl("boot", udid);
-    stage("bootstatus");
-    await simctl("bootstatus", udid);
-    stage("prepare");
-    await provider.prepare(udid);
-    stage("install");
-    await provider.install(udid, app);
-    stage("ready");
+    stage("queued");
+    await provider.alone(async () => {
+      stage("boot");
+      await simctl("boot", udid);
+      stage("bootstatus");
+      await simctl("bootstatus", udid);
+      stage("prepare");
+      await provider.prepare(udid, stage);
+      stage("install");
+      await provider.install(udid, app);
+      stage("ready");
+    });
     const bundle = (
       await exec("plutil", ["-extract", "CFBundleIdentifier", "raw", join(app, "Info.plist")])
     ).trim();

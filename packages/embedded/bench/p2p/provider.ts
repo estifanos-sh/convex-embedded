@@ -135,16 +135,22 @@ export class Provider {
   }
 
   /**
-   * Readies a fresh simulator: the authority trusted, the provider installed and on. One simulator
-   * at a time, behind every UI test and install queued before it: two simulators readied at once
-   * (iOS 27.3) left CoreSimulator answering neither, nor any later `simctl` call.
+   * Runs `setup`, a simulator's whole setup, after every setup and UI test queued before it, none
+   * beside it: two simulators readied at once (iOS 27.3) left CoreSimulator answering neither,
+   * nor any later `simctl` call. {@link prepare} and {@link install} run inside it.
    */
-  prepare(udid: string): Promise<void> {
-    return this.queued(() => this.ready(udid));
+  alone(setup: () => Promise<void>): Promise<void> {
+    return this.queued(setup);
   }
 
-  private async ready(udid: string): Promise<void> {
+  /**
+   * Readies a fresh simulator: the authority trusted, the provider installed and on, each call
+   * named to `stage` as it starts. Run inside {@link alone}.
+   */
+  async prepare(udid: string, stage: (what: string) => void): Promise<void> {
+    stage("add-root-cert");
     await exec("xcrun", ["simctl", "keychain", udid, "add-root-cert", this.authority]);
+    stage("install provider");
     await exec("xcrun", [
       "simctl",
       "install",
@@ -154,6 +160,7 @@ export class Provider {
     // Elects the credential provider extension directly through PlugInKit: iOS 27.0/27.1
     // simulators return false from `requestToTurnOnCredentialProviderExtension()` without raising
     // a prompt, whereas `pluginkit -e use` turns the extension on headlessly.
+    stage("pluginkit -e use");
     await exec("xcrun", [
       "simctl",
       "spawn",
@@ -164,6 +171,7 @@ export class Provider {
       "-i",
       `${CONTAINER}.provider`,
     ]);
+    stage("provider on");
     await this.on(udid);
   }
 
@@ -300,12 +308,7 @@ export class Provider {
    * request before that fails (`ASAuthorizationError` 1004). swcd's table is read again at each
    * line swcd logs, the event of its work.
    */
-  install(udid: string, app: string): Promise<void> {
-    return this.queued(() => this.associate(udid, app));
-  }
-
-  /** {@link install}, one simulator at a time as {@link prepare} is. */
-  private async associate(udid: string, app: string): Promise<void> {
+  async install(udid: string, app: string): Promise<void> {
     const bundle = (
       await exec("plutil", ["-extract", "CFBundleIdentifier", "raw", join(app, "Info.plist")])
     ).trim();
