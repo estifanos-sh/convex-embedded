@@ -6,6 +6,9 @@
 //! are counted, as renders and their values' bytes (`storage::HELD_SHOWN`). A commit renders only
 //! a view its verdicts moved, the call's answer each other once, so the bytes the call renders
 //! grow with the text, never with the text times the pushes: linear in `n`, never quadratic.
+//! The same calls again, each odd keystroke taking back the one before it, leave the text showing
+//! nothing between pushes: they render no more views than the text that grows, as a view that
+//! shows nothing moves only when a cell it shows moves (docs/spec/fields/held.yaml, Moved).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -64,22 +67,37 @@ struct Answered {
     failures: Vec<String>,
 }
 
-fn answered(pack: &str, program: &str, dir: &Path, pushes: u64) -> Result<Answered, String> {
-    let mut driven = Driven::opened(pack, &dir.join(pushes.to_string()), true, &|_| Ok(()))?;
+fn answered(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (pushes, emptied): (u64, bool),
+) -> Result<Answered, String> {
+    let mut driven = Driven::opened(
+        pack,
+        &dir.join(format!("{pushes}-{emptied}")),
+        true,
+        &|_| Ok(()),
+    )?;
     let mut socket = Socket::open(program)?;
     let ran = (|| -> Result<Answered, String> {
         let id = held(&mut driven, &mut socket)?;
         driven.drive(vec![CoreInput::Network { online: false }])?;
         socket.answer(&mut driven)?;
-        for _ in 0..pushes {
+        for push in 0..pushes {
+            let (remove, text) = if emptied && push % 2 == 1 {
+                (1.0, "")
+            } else {
+                (0.0, "z")
+            };
             driven.call(
                 CallKind::Mutation,
                 "notes:edit",
                 &object(&[
                     ("id", Value::String(id.clone())),
                     ("pos", Value::Float64(0.0)),
-                    ("remove", Value::Float64(0.0)),
-                    ("text", Value::String("z".to_owned())),
+                    ("remove", Value::Float64(remove)),
+                    ("text", Value::String(text.to_owned())),
                     ("plain", Value::Boolean(true)),
                 ]),
             )?;
@@ -118,19 +136,26 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness/answered"),
         std::path::PathBuf::from,
     );
-    let sizes = [N, 10 * N].map(|pushes| answered(pack, program, &dir, pushes));
+    let sizes = [(N, false), (10 * N, false), (N, true), (10 * N, true)]
+        .map(|pushes| answered(pack, program, &dir, pushes));
     std::fs::remove_dir_all(&dir).ok();
-    let [Ok(small), Ok(large)] = sizes else {
+    let [Ok(small), Ok(large), Ok(emptied), Ok(emptied_large)] = sizes else {
         for error in sizes.into_iter().filter_map(Result::err) {
             eprintln!("answered: {error}");
         }
         return ExitCode::FAILURE;
     };
-    for (pushes, answered) in [(N, &small), (10 * N, &large)] {
+    for (pushes, emptied, answered) in [
+        (N, false, &small),
+        (10 * N, false, &large),
+        (N, true, &emptied),
+        (10 * N, true, &emptied_large),
+    ] {
         println!(
             "answered {}",
             serde_json::json!({
                 "pushes": pushes,
+                "emptied": emptied,
                 "renders": answered.renders,
                 "bytes": answered.bytes,
                 "queued": answered.queued,
@@ -138,17 +163,33 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             })
         );
     }
-    let settled = [&small, &large]
+    let settled = [&small, &large, &emptied, &emptied_large]
         .iter()
         .all(|answered| answered.queued == Some(false) && answered.failures.is_empty());
-    let pass = linear(
+    let still = emptied.renders <= small.renders && emptied_large.renders <= large.renders;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "item": "core answered pushes",
+            "gate": "an emptied text renders no more views than a text that grows",
+            "unit": "renders",
+            "n": N,
+            "m": 10 * N,
+            "at": emptied.renders,
+            "atM": emptied_large.renders,
+            "bound": [small.renders, large.renders],
+            "pass": still,
+        })
+    );
+    let grows = linear(
         "core answered pushes",
         "held views one call of pushes to one field renders",
         "bytes",
         N,
         small.bytes,
         large.bytes,
-    ) && settled;
+    );
+    let pass = still && grows && settled;
     if pass {
         ExitCode::SUCCESS
     } else {
