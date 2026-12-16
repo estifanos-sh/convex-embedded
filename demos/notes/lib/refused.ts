@@ -67,3 +67,13 @@ export function keptTitle(revision: Pick<Revision, "value">): string | undefined
   if (title instanceof ArrayBuffer) return LOCKED;
   return typeof title === "string" && title !== "" ? title : undefined;
 }
+
+/** A refused write's card, titled by its page's name: "Your edit to Plans wasn’t saved". */
+export function refusedTitle(page: string): string {
+  return `Your edit to ${page} wasn’t saved`;
+}
+
+/** Why a write was refused, and where it is kept, in the sentences a card or banner says. */
+export function refusedLine(revision: Pick<Revision, "code" | "data">): string {
+  return `${why(revision)} It’s kept in the page’s history.`;
+}

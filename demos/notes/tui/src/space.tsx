@@ -1,22 +1,27 @@
 import type { KeyEvent } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import { useQuery } from "convex/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
-import { title, type Space } from "../../lib/workspace.ts";
+import { pageTitle, title, type Space } from "../../lib/workspace.ts";
 import { client } from "./lib/client.ts";
 import { Note } from "./note.tsx";
-import { Boundary, Quiet, Row, tone } from "./ui.tsx";
+import { Quiet, Row, tone } from "./ui.tsx";
 
 /** Which pane the keys drive. */
 export type Focus = "spaces" | "pages" | "note";
 
+/** Which row a pane shows: the first, or the one chosen by id. */
+export type Selection<I> = { readonly kind: "first" } | { readonly kind: "chosen"; readonly id: I };
+
+export const FIRST = { kind: "first" } as const;
+
 /**
  * The open space: its pages, the last edited first, and the selected one open beside them. It
- * takes the keys while its pages or its note have focus; a page this device just made is
- * followed to its hosted id once its insert settles (docs/spec/storage/ids.md, Settled).
+ * takes the keys while its pages or its note have focus. A page chosen by an id that settles
+ * (docs/spec/storage/ids.md, Settled) is found by the id `pages:get` answers for it.
  */
 export function SpaceView(props: {
   space: Space;
@@ -29,10 +34,13 @@ export function SpaceView(props: {
   const id = space.space._id;
   const editable = space.member.role !== "viewer";
   const pages = useQuery(api.pages.list, { space: id });
-  const [pageId, setPageId] = useState<Id<"pages"> | null>(null);
+  const [selection, setSelection] = useState<Selection<Id<"pages">>>(FIRST);
+  const got = useQuery(api.pages.get, selection.kind === "chosen" ? { id: selection.id } : "skip");
   const rows = pages ?? [];
-  const chosen = rows.find((row) => row._id === pageId);
-  const page = pageId === null ? rows[0] : chosen;
+  const page =
+    selection.kind === "first"
+      ? rows[0]
+      : rows.find((row) => row._id === selection.id || row._id === got?.page._id);
   // The note pane holds the keys only while a page is open in it.
   const focus: Focus = props.focus === "note" && page === undefined ? "pages" : props.focus;
 
@@ -46,7 +54,7 @@ export function SpaceView(props: {
         title: "",
       })
       .then((created) => {
-        setPageId(created);
+        setSelection({ kind: "chosen", id: created });
         onFocus("note");
       }, report);
   };
@@ -56,7 +64,7 @@ export function SpaceView(props: {
     const at = rows.findIndex((row) => row === page);
     const go = (by: number): void => {
       const next = rows[Math.max(0, Math.min(rows.length - 1, at + by))];
-      if (next !== undefined) setPageId(next._id);
+      if (next !== undefined) setSelection({ kind: "chosen", id: next._id });
     };
     switch (key.name) {
       case "up":
@@ -79,7 +87,7 @@ export function SpaceView(props: {
       case "x":
         if (page !== undefined && editable) {
           const next = rows[at + 1] ?? rows[at - 1];
-          setPageId(next?._id ?? null);
+          setSelection(next === undefined ? FIRST : { kind: "chosen", id: next._id });
           client.mutation(api.pages.trash, { id: page._id }).catch(report);
         }
         return;
@@ -96,11 +104,6 @@ export function SpaceView(props: {
         border={["right"]}
         borderColor={focus === "pages" ? tone.muted : tone.faint}
       >
-        {pageId !== null && chosen === undefined ? (
-          <Boundary fallback={() => null}>
-            <Follow id={pageId} onMoved={setPageId} />
-          </Boundary>
-        ) : null}
         {pages === undefined ? (
           <Quiet> …</Quiet>
         ) : rows.length === 0 ? (
@@ -109,7 +112,7 @@ export function SpaceView(props: {
           rows.map((row) => (
             <Row
               key={row._id}
-              text={title(row) || "Untitled"}
+              text={pageTitle(row)}
               muted={title(row) === ""}
               current={row === page}
               focused={focus === "pages"}
@@ -129,14 +132,4 @@ export function SpaceView(props: {
       </box>
     </>
   );
-}
-
-function Follow(props: { id: Id<"pages">; onMoved: (id: Id<"pages">) => void }): ReactNode {
-  const { id, onMoved } = props;
-  const got = useQuery(api.pages.get, { id });
-  const now = got?.page._id;
-  useEffect(() => {
-    if (now !== undefined && now !== id) onMoved(now);
-  }, [id, now, onMoved]);
-  return null;
 }

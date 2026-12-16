@@ -32,7 +32,7 @@ import { client, menus, navigator, failures } from "./client";
 import { named } from "./commands";
 import { spaceTitle, type Space } from "../../lib/workspace";
 import { detail, said, saying, type Failure } from "../../lib/failure";
-import { refusal, unexplained, why } from "../../lib/refused";
+import { refusal, refusedLine, unexplained } from "../../lib/refused";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
 import { TRASHED } from "./space";
@@ -476,7 +476,7 @@ function Refusal({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
     <View style={styles.failure}>
       <Banner
         action="Review"
-        failure={saying(`Your edit wasn’t saved. ${why(refused)} It’s kept in the page’s history.`)}
+        failure={saying(`Your edit wasn’t saved. ${refusedLine(refused)}`)}
         onPress={() => navigator.push({ kind: "history", space, page })}
       />
       {code === undefined ? null : <Details code={code} />}

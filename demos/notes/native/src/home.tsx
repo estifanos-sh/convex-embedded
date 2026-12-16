@@ -11,7 +11,7 @@ import { account, navigator } from "./client";
 import { Icon } from "./icon";
 import { state as keysState, useLock } from "./keys";
 import { Person } from "./mark";
-import { RECENT, refusal, unexplained, why } from "../../lib/refused";
+import { RECENT, refusal, refusedLine, refusedTitle, unexplained } from "../../lib/refused";
 import { createSpace, named, openMenu, spaceLabel } from "./commands";
 import { spaceTitle } from "../../lib/workspace";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
@@ -218,12 +218,12 @@ function Refused({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
   if (later || newest === undefined || answer === undefined || answer === null) return null;
   const title = named(answer.page);
   const review = () => navigator.push({ kind: "history", space, page });
-  const said = `${why(newest)} It’s kept in the page’s history.`;
+  const said = refusedLine(newest);
   const code = unexplained(newest);
   if (!ios)
     return (
       <View style={styles.card}>
-        <Text style={[text.body, styles.cardTitle]}>Your edit to {title} wasn’t saved</Text>
+        <Text style={[text.body, styles.cardTitle]}>{refusedTitle(title)}</Text>
         <Text style={[text.subhead, styles.muted]}>{said}</Text>
         {code === undefined ? null : <Details code={code} />}
         <View style={styles.cardActions}>
@@ -250,7 +250,7 @@ function Refused({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
           leading={<View style={styles.dot} />}
           onPress={review}
           strong
-          title={`Your edit to ${title} wasn’t saved`}
+          title={refusedTitle(title)}
         />
       </Group>
       {code === undefined ? null : <Details code={code} />}

@@ -11,7 +11,7 @@ import { spaceLocked, spaceName, type Space } from "../../lib/workspace.ts";
 import { client, peers, standing } from "./lib/client.ts";
 import { stanceWord } from "../../lib/stance.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
-import { SpaceView, type Focus } from "./space.tsx";
+import { FIRST, SpaceView, type Focus, type Selection } from "./space.tsx";
 import { Boundary, Hints, INVERSE, Quiet, Row, said, tone, type Hint, useSignal } from "./ui.tsx";
 
 /** The one sheet over the panes, or a one-line prompt in the status bar. */
@@ -38,7 +38,8 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   const spaces = useQuery(api.spaces.list, {});
   const [focus, setFocus] = useState<Focus>("spaces");
   const [overlay, setOverlay] = useState<Overlay>(NONE);
-  const [spaceId, setSpaceId] = useState<Id<"spaces"> | null>(null);
+  const [selection, setSelection] = useState<Selection<Id<"spaces">>>(FIRST);
+  const choose = useCallback((id: Id<"spaces">) => setSelection({ kind: "chosen", id }), []);
   const [spoken, setSpoken] = useState<Said>({ kind: "none" });
   const report = useCallback(
     (error: unknown) => setSpoken({ kind: "refused", text: said(error) }),
@@ -47,8 +48,8 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   const { width } = useTerminalDimensions();
 
   const rows = spaces ?? [];
-  const chosenSpace = rows.find((row) => row.space._id === spaceId);
-  const space = spaceId === null ? rows[0] : chosenSpace;
+  const space =
+    selection.kind === "first" ? rows[0] : rows.find((row) => row.space._id === selection.id);
   const editable = space !== undefined && space.member.role !== "viewer";
 
   const keys = (key: KeyEvent): void => {
@@ -59,7 +60,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
       const at = rows.findIndex((row) => row === space);
       const go = (by: number): void => {
         const next = rows[Math.max(0, Math.min(rows.length - 1, at + by))];
-        if (next !== undefined) setSpaceId(next.space._id);
+        if (next !== undefined) choose(next.space._id);
       };
       switch (key.name) {
         case "up":
@@ -99,7 +100,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
     client
       .mutation(api.spaces.create, { kind: sealed ? "private" : "shared", name })
       .then((id) => {
-        setSpaceId(id);
+        choose(id);
         setFocus("pages");
       })
       .catch(report);
@@ -107,11 +108,12 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   useKeyboard(keys);
 
   // A space this device just made is listed under its hosted id once its insert settles
-  // (docs/spec/storage/ids.md, Settled); `get` of the minted id answers the row it became.
+  // (docs/spec/storage/ids.md, Settled); `get` of the minted id answers the row it became. It
+  // refuses a space the caller left, so it is read under its own boundary.
   const following =
-    spaceId !== null && chosenSpace === undefined ? (
+    selection.kind === "chosen" && space === undefined ? (
       <Boundary fallback={() => null}>
-        <FollowSpace id={spaceId} onMoved={setSpaceId} />
+        <FollowSpace id={selection.id} onMoved={choose} />
       </Boundary>
     ) : null;
 
@@ -144,7 +146,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
             onClose={close}
             onJoined={(id) => {
               close();
-              setSpaceId(id);
+              choose(id);
               setFocus("pages");
             }}
           />

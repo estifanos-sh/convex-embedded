@@ -52,6 +52,11 @@ export function title(page: Pick<Page, "title">): string {
   return readable(page.title);
 }
 
+/** A page's name as a list or a heading shows it: a blank one reads "Untitled". */
+export function pageTitle(page: Pick<Page, "title">): string {
+  return title(page) || "Untitled";
+}
+
 /**
  * A space's name, `undefined` for a space with no name row. The name row comes in the same
  * `spaces:list` and `spaces:get` answer as the space, so this never stands in while one loads.

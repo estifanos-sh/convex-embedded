@@ -78,7 +78,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 
 import {
   spaceTitle,
-  title,
+  pageTitle,
   Tree,
   unsealed,
   type Drop,
@@ -235,7 +235,7 @@ function Linked(props: { page: Id<"pages">; active: boolean }): ReactElement | n
         onClick={() => router.go({ kind: "page", id: props.page })}
       >
         {answer.page.icon === undefined ? <Star /> : <span>{answer.page.icon}</span>}
-        <span>{title(answer.page) || "Untitled"}</span>
+        <span>{pageTitle(answer.page)}</span>
       </SidebarMenuButton>
     </SidebarMenuItem>
   );
@@ -521,7 +521,7 @@ const TreeRow = memo(function TreeRow(props: {
           ) : (
             <span>{page.icon}</span>
           )}
-          <span>{title(page) || "Untitled"}</span>
+          <span>{pageTitle(page)}</span>
         </ContextMenuTrigger>
         <ContextMenuContent className="w-48">
           <ContextMenuGroup>

@@ -6,7 +6,7 @@ import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { said } from "../../lib/failure";
-import { spaceDetail, spaceTitle, title, type Page } from "../../lib/workspace";
+import { spaceDetail, spaceTitle, pageTitle, type Page } from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -148,7 +148,7 @@ function PageRow(props: { page: Page; open: boolean; sub: string; at: number }):
               page.icon
             )}
           </span>
-          {title(page) || "Untitled"}
+          {pageTitle(page)}
         </>
       }
       sub={props.sub}

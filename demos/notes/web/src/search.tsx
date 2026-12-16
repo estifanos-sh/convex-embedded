@@ -4,7 +4,14 @@ import { useDeferredValue, useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 
-import { opened, results, spaceTitle, title, type Result, type Space } from "../../lib/workspace";
+import {
+  opened,
+  results,
+  spaceTitle,
+  pageTitle,
+  type Result,
+  type Space,
+} from "../../lib/workspace";
 import {
   Command,
   CommandDialog,
@@ -178,7 +185,7 @@ function Group(props: {
             ) : (
               <span className="w-4 text-center">{result.page.icon}</span>
             )}
-            <span className="truncate">{title(result.page) || "Untitled"}</span>
+            <span className="truncate">{pageTitle(result.page)}</span>
           </CommandItem>
         ) : (
           <CommandItem

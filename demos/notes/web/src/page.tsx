@@ -63,6 +63,7 @@ import {
   spaceDetail,
   spaceLocked,
   spaceTitle,
+  pageTitle,
   title as named,
   unsealed,
   type Space,
@@ -73,7 +74,7 @@ import { Comments } from "./comments";
 // parent in the same flush as its own update drops that update.
 import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel } from "./history";
-import { RECENT, refusal, unexplained, why } from "../../lib/refused";
+import { RECENT, refusal, refusedLine, refusedTitle, unexplained } from "../../lib/refused";
 import { AddNotice, AddSheet, useLock } from "./keys";
 import { clock, router, titles } from "./lib/client";
 import { useSignal } from "./lib/signal";
@@ -394,7 +395,7 @@ function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
     <Alert className="mb-4" variant="destructive">
       <TriangleAlert />
       <AlertDescription>
-        Your edit wasn’t saved. {why(refused)} It’s kept in the page’s history.
+        Your edit wasn’t saved. {refusedLine(refused)}
         {unexplained(refused) === undefined ? null : <Details code={unexplained(refused)} />}
       </AlertDescription>
       <AlertAction>
@@ -491,7 +492,7 @@ function CrumbTitle(props: { id: Id<"pages"> }): ReactElement {
 export function Named(props: { id: Id<"pages"> }): ReactElement | null {
   const answer = useQuery(api.pages.get, { id: props.id });
   if (answer === undefined) return null;
-  return <>{answer === null ? "Untitled" : named(answer.page) || "Untitled"}</>;
+  return <>{answer === null ? "Untitled" : pageTitle(answer.page)}</>;
 }
 
 /**
@@ -910,8 +911,8 @@ function Refused(props: { page: Id<"pages"> }): ReactElement | null {
       <Line
         glyph={TriangleAlert}
         tone="refused"
-        title={`Your edit to ${named(answer.page) || "Untitled"} wasn’t saved`}
-        sub={`${why(refused)} It’s kept in the page’s history.`}
+        title={refusedTitle(pageTitle(answer.page))}
+        sub={refusedLine(refused)}
         onOpen={() => {
           router.go({ kind: "page", id: props.page });
           shell.inspect("history");

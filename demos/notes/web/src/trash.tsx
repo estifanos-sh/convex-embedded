@@ -17,7 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
-import { spaceTitle, title, type Page, type Space } from "../../lib/workspace";
+import { spaceTitle, pageTitle, type Page, type Space } from "../../lib/workspace";
 import { Group } from "./group";
 import { clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
@@ -50,7 +50,7 @@ export function Trash(): ReactElement {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Delete “{purging === null ? "" : title(purging) || "Untitled"}” for good?
+              Delete “{purging === null ? "" : pageTitle(purging)}” for good?
             </AlertDialogTitle>
             <AlertDialogDescription>
               It and every page inside it are deleted on every device. This can't be undone.
@@ -130,7 +130,7 @@ function SpaceTrash(props: {
                       page.icon
                     )}
                   </span>
-                  {title(page) || "Untitled"}
+                  {pageTitle(page)}
                 </button>
               </ItemTitle>
               {page.trashedAt === undefined ? null : (
