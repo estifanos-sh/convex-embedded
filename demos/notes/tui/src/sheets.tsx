@@ -7,11 +7,13 @@ import { useMemo, useState, type ReactNode } from "react";
 import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
 import { devices, invite as mint, state, unlock } from "../../convex/_embedded/keys.ts";
+import { detail, saying, type Attempt, type Failure } from "../../lib/failure.ts";
+import { decodeInvite, GONE, NOT_AN_INVITE } from "../../lib/invite.ts";
+import { failures, joins, site } from "./lib/client.ts";
 import { decodeLock, decodeScanned, ordered } from "../../lib/devices.ts";
 import { Qr } from "../../lib/qr.ts";
 import { spaceName, type Space } from "../../lib/workspace.ts";
-import { site } from "./lib/client.ts";
-import { BOLD, Boundary, Hints, INVERSE, Quiet, said, tone, type Hint } from "./ui.tsx";
+import { BOLD, Boundary, Hints, INVERSE, Quiet, said, tone, useSignal, type Hint } from "./ui.tsx";
 
 /** A sheet's frame: its title, its body, and its keys under it. */
 function Sheet(props: { title: string; hints: readonly Hint[]; children: ReactNode }): ReactNode {
@@ -253,44 +255,47 @@ export function Share(props: {
   );
 }
 
-/** A join: typing the link, filing it (`keys.unlock`), then the invite as its row says. */
-type Joining =
-  | { readonly kind: "drafted"; readonly text: string }
-  | { readonly kind: "asked"; readonly text: string }
-  | { readonly kind: "opened"; readonly token: string }
-  | { readonly kind: "failed"; readonly text: string; readonly said: string };
+/** The join sheet's link: as typed, refused before it was opened, or opened (`joins` says how). */
+type Link =
+  | { readonly kind: "drafted"; readonly link: string }
+  | { readonly kind: "wrong"; readonly link: string; readonly failure: Failure }
+  | { readonly kind: "opened"; readonly link: string; readonly text: string };
 
 /**
- * Joining a space by an invite link someone sent: pasting it files the join with the link's text
- * (`keys.unlock`), which answers the invite's token; the invite's row then names who invited and
+ * Joining a space by an invite link someone sent: pasting it opens the link (`joins`), which
+ * files the join and answers the invite's token; the invite's row then names who invited and
  * Enter runs the application's own join (`spaces.join`).
  */
 export function Join(props: {
   onClose: () => void;
   onJoined: (id: Id<"spaces">) => void;
 }): ReactNode {
-  const file = useMutation(unlock);
-  const [joining, setJoining] = useState<Joining>({ kind: "drafted", text: "" });
-  const open = (text: string): void => {
-    const value = text.includes("#") ? text.slice(text.indexOf("#") + 1) : text;
-    if (value.trim() === "") return;
-    setJoining({ kind: "asked", text });
-    file({ value: value.trim() }).then(
-      (answer) =>
-        setJoining(
-          answer === null
-            ? { kind: "failed", text, said: "That isn't an invite link." }
-            : { kind: "opened", token: answer.token },
-        ),
-      (error: unknown) => setJoining({ kind: "failed", text, said: said(error) }),
-    );
+  const [entry, setEntry] = useState<Link>({ kind: "drafted", link: "" });
+  useSignal(joins.state);
+  const opening = entry.kind === "opened" ? joins.of(entry.text) : undefined;
+  const open = (link: string): void => {
+    const invite = decodeInvite(link);
+    if (invite === undefined) return setEntry({ kind: "wrong", link, failure: NOT_AN_INVITE });
+    if (invite.kind === "cut")
+      return setEntry({
+        kind: "wrong",
+        link,
+        failure: saying("This link is missing its last part. Open the whole link you were sent."),
+      });
+    setEntry({ kind: "opened", link, text: invite.text });
+    joins.open(invite.text);
   };
   useKeyboard((key) => {
     if (key.name === "escape") props.onClose();
   });
-  if (joining.kind === "opened")
-    return <Invited token={joining.token} onClose={props.onClose} onJoined={props.onJoined} />;
-  const { text } = joining;
+  if (opening?.kind === "opened")
+    return <Invited token={opening.token} onClose={props.onClose} onJoined={props.onJoined} />;
+  const failure =
+    entry.kind === "wrong"
+      ? entry.failure
+      : opening?.kind === "failed"
+        ? opening.failure
+        : undefined;
   return (
     <Sheet
       title="Join a space"
@@ -301,14 +306,14 @@ export function Join(props: {
     >
       <text fg={tone.muted}>Paste the invite link you were sent.</text>
       <input
-        focused={joining.kind !== "asked"}
-        value={text}
+        focused={opening?.kind !== "asked"}
+        value={entry.link}
         placeholder="https://…/join#…"
-        onInput={(value) => setJoining({ kind: "drafted", text: value })}
+        onInput={(link) => setEntry({ kind: "drafted", link })}
         onSubmit={open}
       />
-      {joining.kind === "asked" ? <Quiet>…</Quiet> : null}
-      {joining.kind === "failed" ? <text fg={tone.refused}>{joining.said}</text> : null}
+      {opening?.kind === "asked" ? <Quiet>…</Quiet> : null}
+      {failure === undefined ? null : <text fg={tone.refused}>{detail(failure)}</text>}
     </Sheet>
   );
 }
@@ -320,11 +325,15 @@ function Invited(props: {
 }): ReactNode {
   const answer = useQuery(api.invites.get, { token: props.token });
   const join = useMutation(api.spaces.join);
-  const [refused, setRefused] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   useKeyboard((key) => {
     if (key.name === "escape") return props.onClose();
     if (key.name !== "return" || answer === undefined || answer === null) return;
-    join({ token: props.token }).then(props.onJoined, (error: unknown) => setRefused(said(error)));
+    if (attempt.kind === "asked") return;
+    setAttempt({ kind: "asked" });
+    join({ token: props.token }).then(props.onJoined, (error: unknown) =>
+      setAttempt({ kind: "failed", failure: failures.joining(error) }),
+    );
   });
   return (
     <Sheet
@@ -337,7 +346,7 @@ function Invited(props: {
       {answer === undefined ? (
         <Quiet>Waiting for the invite…</Quiet>
       ) : answer === null ? (
-        <text fg={tone.refused}>Someone else joined with this link, or it was turned off.</text>
+        <text fg={tone.refused}>{GONE}</text>
       ) : (
         <text>
           {answer.invite.name} invited you
@@ -345,7 +354,8 @@ function Invited(props: {
           <span fg={tone.muted}> as {answer.invite.role}</span>
         </text>
       )}
-      {refused === null ? null : <text fg={tone.refused}>{refused}</text>}
+      {attempt.kind === "asked" ? <Quiet>…</Quiet> : null}
+      {attempt.kind === "failed" ? <text fg={tone.refused}>{detail(attempt.failure)}</text> : null}
     </Sheet>
   );
 }

@@ -7,6 +7,7 @@ import { AppState, Platform } from "react-native";
 
 import { Clock } from "../../lib/clock";
 import { Failures } from "../../lib/failure";
+import { Joins } from "../../lib/joins";
 import { Peers } from "../../lib/peers";
 import { Signal } from "../../lib/signal";
 import { Status } from "../../lib/stance";
@@ -15,7 +16,6 @@ import { Telemetry } from "../../lib/telemetry";
 import { Account } from "./account";
 import { device } from "./device";
 import type { Drill } from "./drill";
-import { Joins } from "./joins";
 import { Menus } from "./menus";
 import { Navigator } from "./navigator";
 

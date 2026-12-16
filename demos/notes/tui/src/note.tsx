@@ -5,7 +5,7 @@ import {
   memo,
   useCallback,
   useEffect,
-  useMemo,
+  useState,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -16,11 +16,11 @@ import type { Id } from "../../convex/_generated/dataModel.ts";
 import type { Entry } from "../../lib/editor.ts";
 import { detail } from "../../lib/failure.ts";
 import { matching, solid } from "../../lib/kinds.ts";
-import { title as titled, unsealed, type Space } from "../../lib/workspace.ts";
+import { unsealed, type Space } from "../../lib/workspace.ts";
 import type { Block } from "./lib/block.ts";
 import { Body } from "./lib/body.ts";
-import { client } from "./lib/client.ts";
-import { BOLD, Boundary, DIM, failures, INVERSE, Quiet, said, tone, useSignal } from "./ui.tsx";
+import { client, failures } from "./lib/client.ts";
+import { BOLD, Boundary, DIM, INVERSE, Quiet, said, tone, useSignal } from "./ui.tsx";
 
 /**
  * The open page: its title, then its blocks in outline order, held by the shared editor model
@@ -42,7 +42,7 @@ export function Note(props: {
         </box>
       )}
     >
-      <Page {...props} />
+      <Page key={props.page} {...props} />
     </Boundary>
   );
 }
@@ -55,19 +55,12 @@ function Page(props: {
 }): ReactNode {
   const { space, page, active, onLeave } = props;
   const editable = space.member.role !== "viewer";
-  const body = useMemo(
-    () => new Body(client, space.space._id, page, failures),
-    [space.space._id, page],
-  );
+  const [body] = useState(() => new Body(client, space.space._id, page, failures));
   useEffect(() => {
     body.open();
     return () => body.close();
   }, [body]);
   const got = useQuery(api.pages.get, { id: page });
-  const heading = got?.page === undefined ? undefined : titled(got.page);
-  useEffect(() => {
-    if (heading !== undefined) body.titled(heading);
-  }, [body, heading]);
   const entries = useSignal(body.entries);
   const phase = useSignal(body.phase);
   const save = useSignal(body.save);
@@ -205,8 +198,7 @@ function Page(props: {
 
 function TitleLine(props: { body: Body; caret: number | null }): ReactNode {
   const { title } = props.body;
-  const subscribe = useCallback((listener: () => void) => title.subscribe(listener), [title]);
-  const draft = useSyncExternalStore(subscribe, () => title.draft);
+  const draft = useSyncExternalStore(title.subscribe, () => title.draft);
   return (
     <box id="line-title">
       {props.caret === null && draft === "" ? (

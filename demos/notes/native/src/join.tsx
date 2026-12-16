@@ -7,18 +7,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackItem } from "react-native-screens";
 
 import { joins, navigator, failures } from "./client";
-import { said, type Failure } from "../../lib/failure";
-import { decodeInvite, type Invite } from "../../lib/invite";
+import { said, type Attempt } from "../../lib/failure";
+import { decodeInvite, GONE, invitation, invitedTo, type Invite } from "../../lib/invite";
 import { Scanner } from "./scanner";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, ios, type Palette } from "./theme";
-import { listed } from "../../lib/together";
 import { Banner, Button, Empty, Loading } from "./ui";
 import { useSignal } from "./signal";
-
-const GONE = "Someone else joined with this link, or it was turned off. Ask for a new one.";
-
-type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failure: Failure };
 
 /**
  * An invite link opened (docs/spec/sync/keys.yaml, Invited), over everything: the link's arrival
@@ -27,18 +22,18 @@ type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failur
  * here directly, with no browser page in between.
  */
 export function JoinScreen({ screen, invite }: { screen: string; invite: Invite }) {
-  const joining = useSignal(joins.state);
+  useSignal(joins.state);
+  const joining = invite.kind === "whole" ? joins.of(invite.text) : { kind: "idle" as const };
   const close = () => navigator.dismissed(screen);
-  const mine = invite.kind === "whole" && joining.kind !== "idle" && joining.text === invite.text;
   return (
     <Frame screen={screen}>
       {invite.kind === "cut" ? (
         <Empty body="Open the whole link you were sent." title="This link is missing its last part">
           <Button label="Go to Home" onPress={close} />
         </Empty>
-      ) : mine && joining.kind === "opened" ? (
+      ) : joining.kind === "opened" ? (
         <Invited onClose={close} token={joining.token} />
-      ) : mine && joining.kind === "failed" ? (
+      ) : joining.kind === "failed" ? (
         <Empty
           body={said(joining.failure)}
           failure={joining.failure}
@@ -121,7 +116,7 @@ function Invitation(props: {
     { initialNumItems: 8 },
   );
   const join = useMutation(api.spaces.join);
-  const [joining, setJoining] = useState<JoinState>({ kind: "idle" });
+  const [joining, setJoining] = useState<Attempt>({ kind: "idle" });
   const enter = (space: Id<"spaces">) => navigator.reset([{ kind: "space", space }]);
   const run = () => {
     setJoining({ kind: "asked" });
@@ -129,14 +124,6 @@ function Invitation(props: {
       setJoining({ kind: "failed", failure: failures.joining(error) }),
     );
   };
-  const named = props.title === null || props.title === "" ? "A sealed space" : props.title;
-  const verb = props.role === "editor" ? "edit" : "read";
-  const people = members.results.map((one) => one.name);
-  const whole = members.status === "Exhausted";
-  const among =
-    people.length === 0
-      ? ""
-      : ` ${listed(whole ? people : [...people, "others"])} ${people.length === 1 && whole ? "is" : "are"} in it.`;
   return (
     <>
       <View style={styles.grow} />
@@ -148,12 +135,17 @@ function Invitation(props: {
         ))}
       </View>
       <Text accessibilityRole="header" style={[text.large, styles.ink]}>
-        {named}
+        {invitedTo(props.title)}
       </Text>
       <Text style={[text.subhead, styles.muted, styles.lede]}>
         {props.member
           ? "You’re already in this space."
-          : `${props.inviter} invited you to ${verb}.${among}`}
+          : invitation(
+              props.inviter,
+              props.role,
+              members.results.map((one) => one.name),
+              members.status === "Exhausted",
+            )}
       </Text>
       {joining.kind === "failed" ? (
         <View style={styles.failure}>

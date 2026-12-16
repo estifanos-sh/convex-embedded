@@ -46,9 +46,7 @@ export class Title {
     return this.#draft.get();
   }
 
-  subscribe(listener: () => void): () => void {
-    return this.#draft.subscribe(listener);
-  }
+  readonly subscribe = (listener: () => void): (() => void) => this.#draft.subscribe(listener);
 
   /** A keystroke: the input now shows `next`, written as the edit from what it showed before. */
   type(next: string): Promise<void> {

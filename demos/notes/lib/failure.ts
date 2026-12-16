@@ -120,6 +120,20 @@ export class Failures {
     }
   }
 
+  /** A failure of `keys.unlock` opening an invite link: one used or turned off reads as gone. */
+  opening(error: unknown): Failure {
+    switch (this.code(error)) {
+      case "EMBEDDED_UNHELD":
+        return saying("You’re offline. Open the link again once you’re back online.");
+      case "EMBEDDED_INVALID_ARGUMENT":
+        return saying(
+          "Someone else joined with this link, or it was turned off. Ask for a new one.",
+        );
+      default:
+        return this.decode(error);
+    }
+  }
+
   /** A failure of `keys.unlock`: a code it doesn't take is one for another account, or mistyped. */
   unlocking(error: unknown): Failure {
     const failure = this.decode(error);

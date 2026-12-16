@@ -1,6 +1,5 @@
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/bun";
 
-import { api } from "../../../convex/_generated/api.ts";
 import type { Id } from "../../../convex/_generated/dataModel.ts";
 import { Blocks } from "../../../lib/blocks.ts";
 import { Editor, type Caret } from "../../../lib/editor.ts";
@@ -9,7 +8,7 @@ import { paragraph } from "../../../lib/kinds.ts";
 import type { Row } from "../../../lib/opener.ts";
 import { mapped } from "../../../lib/rich.ts";
 import { Signal } from "../../../lib/signal.ts";
-import { Title } from "../../../lib/title.ts";
+import { PageTitle } from "../../../lib/titles.ts";
 import { Block, type Place } from "./block.ts";
 
 /** Where the terminal's one caret stands: in the title, or in the block keyed `key`. */
@@ -24,7 +23,10 @@ export type Spot =
  */
 export class Body extends Editor<Block> implements Place {
   readonly caret = new Signal<Spot>({ kind: "title", at: 0 });
-  readonly title: Title;
+  readonly title: PageTitle;
+  /** The title text the caret was last placed in, which a read's change maps it across. */
+  #drawn = "";
+  readonly #stops: (() => void)[] = [];
 
   constructor(
     client: ConvexEmbeddedClient,
@@ -33,16 +35,20 @@ export class Body extends Editor<Block> implements Place {
     failures: Failures,
   ) {
     super(client, new Blocks(client, space, page), page, failures);
-    this.title = new Title(
-      ({ base, next }) =>
-        client.mutation(api.pages.editTitle, {
-          space,
-          id: page,
-          title: next,
-          ...(base === undefined ? {} : { base }),
-        }),
-      "",
+    this.title = new PageTitle(client, space, page);
+  }
+
+  open(): void {
+    super.open();
+    this.#stops.push(
+      this.title.follow(),
+      this.title.subscribe(() => this.#titled()),
     );
+  }
+
+  close(): void {
+    for (const stop of this.#stops.splice(0)) stop();
+    super.close();
   }
 
   protected make(row: Row): Block {
@@ -78,17 +84,17 @@ export class Body extends Editor<Block> implements Place {
 
   /** A keystroke in the title: it now shows `next`, the caret at `at`. */
   retitle(next: string, at: number): void {
+    this.#drawn = next;
     this.lift(at);
     void this.run(() => this.title.type(next));
   }
 
-  /** A read of the page's title: the draft takes it unless a write failed, the caret moving with it. */
-  titled(text: string): void {
-    const was = this.title.draft;
-    this.title.read(text);
+  /** The title's draft changed: a read's change moves a caret in the title with it. */
+  #titled(): void {
+    const was = this.#drawn;
+    this.#drawn = this.title.draft;
     const spot = this.caret.get();
-    if (spot.kind === "title" && this.title.draft !== was)
-      this.lift(mapped(this.title.draft, was, spot.at));
+    if (spot.kind === "title" && this.#drawn !== was) this.lift(mapped(this.#drawn, was, spot.at));
   }
 
   /**
@@ -99,7 +105,8 @@ export class Body extends Editor<Block> implements Place {
   descend(at: number): void {
     const text = this.title.draft;
     const tail = text.slice(at);
-    if (tail !== "") void this.run(() => this.title.type(text.slice(0, at)));
+    this.#drawn = text.slice(0, at);
+    if (tail !== "") void this.run(() => this.title.type(this.#drawn));
     const head = this.head.get();
     if (head !== undefined && head.text === "") {
       if (tail !== "") head.type(tail);

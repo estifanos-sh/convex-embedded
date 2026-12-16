@@ -1,9 +1,9 @@
-import { EmbeddedError } from "@estifanos-sh/convex-embedded/bun";
 import { TextAttributes } from "@opentui/core";
 import { Component, useSyncExternalStore, type ReactNode } from "react";
 
-import { detail, Failures } from "../../lib/failure.ts";
+import { detail } from "../../lib/failure.ts";
 import type { Signal } from "../../lib/signal.ts";
+import { failures } from "./lib/client.ts";
 
 /**
  * The palette: the terminal's own foreground for text, its dim for everything secondary, and one
@@ -21,8 +21,6 @@ export const tone = {
 export const DIM = TextAttributes.DIM;
 export const BOLD = TextAttributes.BOLD;
 export const INVERSE = TextAttributes.INVERSE;
-
-export const failures = new Failures(EmbeddedError);
 
 /** A thrown value as one line: the app's sentence for its code, else the typed code itself. */
 export function said(error: unknown): string {

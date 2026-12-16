@@ -16,7 +16,7 @@ import type { Block, Body } from "./body";
 import type { Lead } from "./lead";
 import { device } from "./device";
 import { decodeRequest, invite, state, unlock } from "./keys";
-import type { Joins } from "./joins";
+import type { Joins } from "../../lib/joins";
 import type { Peers } from "../../lib/peers";
 import type { Navigator } from "./navigator";
 import { wideWidth } from "./theme";

@@ -6,6 +6,7 @@ import {
 
 import { Clock } from "../../../lib/clock";
 import { Failures } from "../../../lib/failure";
+import { Joins } from "../../../lib/joins";
 import { Peers } from "../../../lib/peers";
 import { Status } from "../../../lib/stance";
 
@@ -22,6 +23,8 @@ export const upload = new UploadFetch(client).fetch;
 export const failures = new Failures(EmbeddedError);
 
 export const titles = new Titles(client);
+
+export const joins = new Joins(client, failures);
 
 export const router = new Router();
 

@@ -3,7 +3,6 @@ import { useState, type FormEvent, type ReactElement, type ReactNode } from "rea
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
-import { unlock } from "~convex/_embedded/keys";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -26,25 +25,12 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 
 import { Viewfinder } from "./keys";
-import { router, failures } from "./lib/client";
-import { decodeInvite, type Invite } from "../../lib/invite";
+import { router, failures, joins } from "./lib/client";
+import { useSignal } from "./lib/signal";
+import { decodeInvite, GONE, invitation, invitedTo, type Invite } from "../../lib/invite";
 import { Person } from "./mark";
-import { type Failure } from "../../lib/failure";
+import type { Attempt, Failure } from "../../lib/failure";
 import { Banner, Empty, Loading } from "./ui";
-
-type OpenState =
-  | { kind: "idle" }
-  | { kind: "asked" }
-  | { kind: "opened"; token: string }
-  | { kind: "failed"; failure: Failure };
-
-type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failure: Failure };
-
-const NOT_AN_INVITE: Failure = {
-  kind: "said",
-  code: undefined,
-  message: "This isn't an invite link. Open the whole link you were sent.",
-};
 
 /**
  * An invite link opened (docs/spec/sync/keys.yaml, Invited). Opening it files the join with the
@@ -53,33 +39,25 @@ const NOT_AN_INVITE: Failure = {
  * application's own join (`spaces.join`), whose membership row admits it.
  */
 export function Join(props: { invite: Invite }): ReactElement {
-  const file = useMutation(unlock);
-  const [opening, setOpening] = useState<OpenState>({ kind: "idle" });
+  useSignal(joins.state);
   const invite = props.invite;
   if (invite.kind === "cut")
     return (
       <Empty title="This link is missing its last part" body="Open the whole link you were sent." />
     );
+  const opening = joins.of(invite.text);
   if (opening.kind === "opened") return <Invited token={opening.token} />;
-  const open = (): void => {
-    setOpening({ kind: "asked" });
-    file({ value: invite.text }).then(
-      (answer) =>
-        setOpening(
-          answer === null
-            ? { kind: "failed", failure: NOT_AN_INVITE }
-            : { kind: "opened", token: answer.token },
-        ),
-      (error: unknown) => setOpening({ kind: "failed", failure: failures.joining(error) }),
-    );
-  };
   return (
     <Invite
       title="You're invited to a space"
       lede="Opening the link keeps it for you: nobody else can join with it after."
       failure={opening.kind === "failed" ? opening.failure : null}
     >
-      <Button className="w-full" disabled={opening.kind === "asked"} onClick={open}>
+      <Button
+        className="w-full"
+        disabled={opening.kind === "asked"}
+        onClick={() => joins.open(invite.text)}
+      >
         {opening.kind === "asked" ? <Spinner /> : null}
         Open invite
       </Button>
@@ -134,10 +112,7 @@ function Invited(props: { token: string }): ReactElement {
   if (answer === undefined) return <Loading />;
   if (answer === null)
     return (
-      <Empty
-        title="This link doesn't work anymore"
-        body="Someone else joined with it, or it was turned off. Ask for a new one."
-      >
+      <Empty title="This link doesn't work anymore" body={GONE}>
         <Button variant="outline" onClick={() => router.go({ kind: "home" })}>
           Go to Home
         </Button>
@@ -169,7 +144,7 @@ function Invitation(props: {
     { initialNumItems: 8 },
   );
   const join = useMutation(api.spaces.join);
-  const [joining, setJoining] = useState<JoinState>({ kind: "idle" });
+  const [joining, setJoining] = useState<Attempt>({ kind: "idle" });
   const open = (): void => router.go({ kind: "space", id: props.space });
   const run = (): void => {
     setJoining({ kind: "asked" });
@@ -177,16 +152,18 @@ function Invitation(props: {
       setJoining({ kind: "failed", failure: failures.joining(error) }),
     );
   };
-  const named = props.title === null || props.title === "" ? "A sealed space" : props.title;
-  const verb = props.role === "editor" ? "edit" : "read";
-  const people = members.results.map((one) => one.name);
   return (
     <Invite
-      title={named}
+      title={invitedTo(props.title)}
       lede={
         props.member
           ? "You're already in this space."
-          : `${props.inviter} invited you to ${verb}.${among(people, members.status === "Exhausted")}`
+          : invitation(
+              props.inviter,
+              props.role,
+              members.results.map((one) => one.name),
+              members.status === "Exhausted",
+            )
       }
       failure={joining.kind === "failed" ? joining.failure : null}
       faces={
@@ -215,16 +192,6 @@ function Invitation(props: {
       )}
     </Invite>
   );
-}
-
-/** " Robel and Alex are in it.", from the names loaded so far; "and others" while more remain. */
-function among(names: readonly string[], whole: boolean): string {
-  if (names.length === 0) return "";
-  const listed = whole ? names : [...names, "others"];
-  const last = listed.at(-1);
-  const said =
-    listed.length === 1 ? (last ?? "") : `${listed.slice(0, -1).join(", ")} and ${last ?? ""}`;
-  return ` ${said} ${listed.length === 1 && whole ? "is" : "are"} in it.`;
 }
 
 /**

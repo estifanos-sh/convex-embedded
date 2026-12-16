@@ -655,8 +655,7 @@ const TitleField = memo(function TitleField(props: {
   const shell = useShell();
   const { title } = props;
   useEffect(() => title.follow(), [title]);
-  const subscribe = useCallback((notify: () => void) => title.subscribe(notify), [title]);
-  const draft = useSyncExternalStore(subscribe, () => title.draft);
+  const draft = useSyncExternalStore(title.subscribe, () => title.draft);
   return (
     <textarea
       className="field-sizing-content block w-full resize-none overflow-hidden bg-transparent text-2xl/8 font-semibold tracking-tight placeholder:text-muted-foreground focus-visible:outline-none"
