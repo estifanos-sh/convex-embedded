@@ -27,13 +27,17 @@ struct PasskeysApp: App {
             return log.error("passkeys provider off")
           }
         }
+        // On once elected: the listing below needs the identity store, which a simulator lacks,
+        // so its answer can never come there, and the sheet lists the provider without it.
+        said = "on"
+        log.notice("passkeys on")
         do {
           let count = try await Passkeys.publish()
           said = "on, listed \(count)"
-          log.notice("passkeys on, listed \(count, privacy: .public)")
+          log.notice("passkeys listed \(count, privacy: .public)")
         } catch {
           said = "on, unlisted"
-          log.notice("passkeys on, unlisted: \(error.localizedDescription, privacy: .public)")
+          log.notice("passkeys unlisted: \(error.localizedDescription, privacy: .public)")
         }
       }
     }

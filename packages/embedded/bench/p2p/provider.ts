@@ -183,9 +183,11 @@ export class Provider {
         "--predicate",
         `process == "pkd" OR subsystem == "${CONTAINER}"`,
       ],
-      { stdio: ["ignore", "pipe", "ignore"] },
+      { stdio: ["ignore", "pipe", "pipe"] },
     );
     const lines = createInterface({ input: stream.stdout ?? process.stdin });
+    // `log stream` names its filter on stderr as it attaches: a line like any other.
+    const told = createInterface({ input: stream.stderr ?? process.stdin });
     let guard: ReturnType<typeof setTimeout> | undefined;
     let running: ReturnType<typeof spawn> | undefined;
     try {
@@ -235,7 +237,7 @@ export class Provider {
           }, reject);
         };
         guard = setTimeout(() => fail("the provider never turned on"), ENABLE_MS);
-        lines.on("line", (line) => {
+        const heard = (line: string): void => {
           seen.push(line.slice(-160));
           if (seen.length > 8) seen.shift();
           if (line.includes("passkeys on")) {
@@ -249,8 +251,13 @@ export class Provider {
           // pkd's work, which may have settled the election.
           else if (state === "electing") read();
           else if (state === "reading") state = "again";
-        });
+        };
+        lines.on("line", heard);
+        told.on("line", heard);
         stream.once("exit", () => fail("the log stream ended"));
+        // pkd may have settled the election `pluginkit -e use` asked for before the stream
+        // attached, logging nothing after it: the election as it stands is the first state.
+        read();
       });
     } finally {
       clearTimeout(guard);
@@ -258,6 +265,7 @@ export class Provider {
       running = undefined;
       app?.kill();
       lines.close();
+      told.close();
       stream.kill();
     }
   }
