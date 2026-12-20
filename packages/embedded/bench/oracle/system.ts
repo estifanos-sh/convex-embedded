@@ -1224,6 +1224,7 @@ export class System {
         });
         await receipts.file({
           counter: record.counter,
+          at: ctx.db.vars.commitTs,
           claim: "",
           seed: new ArrayBuffer(0),
           outcome: "merge",

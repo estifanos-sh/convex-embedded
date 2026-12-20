@@ -47,7 +47,7 @@ import type {
 import type { Admitted, Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
 import type { Moved } from "../../../../../docs/spec/sync/peers.yaml";
-import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
+import type { Answered as AnsweredPush, Lost } from "../../../../../docs/spec/sync/push.yaml";
 import type { Sealed, Taken } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
@@ -299,7 +299,7 @@ export class Replicas {
       case "answer":
         return { outcome: admitted.answer, readyThrough };
       case "receipted":
-        return Replicas.#receipted(admitted.receipt, readyThrough, keyed);
+        return Replicas.#resent(admitted.receipt, readyThrough, keyed);
       case "clocked":
         return { outcome: "clock", readyThrough, clock };
       case "admitted":
@@ -404,6 +404,14 @@ export class Replicas {
     );
   }
 
+  /** {@link Lost} */
+  static #resent(this: void, receipt: Receipt, readyThrough: number, keyed?: Keyed): Answered {
+    const answered = Replicas.#receipted(receipt, readyThrough, keyed);
+    if (typeof receipt.at !== "bigint")
+      throw hostedError("EMBEDDED_INVARIANT", "A receipt read back holds no commit timestamp.");
+    return { ...answered, at: receipt.at };
+  }
+
   /** {@link Resend}, {@link Reminted} */
   static #receipted(this: void, receipt: Receipt, readyThrough: number, keyed?: Keyed): Answered {
     const held =
@@ -474,6 +482,7 @@ export class Replicas {
     const counter = envelope.mutationId;
     const receipt: Receipt = {
       counter,
+      at: this.db.vars.commitTs,
       claim: claimDigest(envelope, rows),
       seed: envelope.randomSeed,
       outcome,

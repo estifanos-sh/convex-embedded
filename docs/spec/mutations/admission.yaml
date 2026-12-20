@@ -129,7 +129,8 @@ Claim:
 Resend:
   rule: >-
     A settled counter resent with the same claim is answered from its receipt as the deployment
-    judged it (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
+    judged it (outcome, the commit timestamp it settled at (sync/push.yaml, Lost), inserted rows,
+    scheduled functions, upload URLs, revisions, a refusal's
     error, each field its call held bare with the index the judge gave its pusher:
     sync/reclaim.yaml, Resent), and its handler does not run again; one resent with another claim of its seed is
     answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), one whose receipt holds another seed,

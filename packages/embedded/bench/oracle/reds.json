@@ -374,31 +374,5 @@
     ],
     "owner": "unrouted",
     "cause": "a block inserted and split on a device whose socket the deployment no longer sends transitions: once quiet the deployment holds the insert and not the split; unverified hypothesis, the split waits on the insert's hosted id, which arrives only with a transition (final-ids, T-01a27736, removes the wait)"
-  },
-  {
-    "side": "oracle",
-    "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
-    "steps": [
-      {
-        "op": "break",
-        "at": 1,
-        "block": 0
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "break",
-        "at": 1,
-        "block": 0
-      }
-    ],
-    "owner": "unrouted",
-    "cause": "a block broken online, the device offline and back, and the same block broken again once quiet: the handler throws MOVED on a block the device shows; not traced"
   }
 ]

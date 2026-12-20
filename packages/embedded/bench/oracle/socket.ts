@@ -394,9 +394,10 @@ class Socket {
       : null;
   }
 
-  static #stamp(this: void, ts: number): string {
+  /** The protocol timestamp of `version`: its commit's, as `db.vars.commitTs` reads it; 0 before any. */
+  static #stamp(this: void, version: number): string {
     const bytes = new Uint8Array(8);
-    new DataView(bytes.buffer).setBigUint64(0, BigInt(ts), true);
+    new DataView(bytes.buffer).setBigUint64(0, version === 0 ? 0n : Versions.ts(version), true);
     return Buffer.from(bytes).toString("base64");
   }
 

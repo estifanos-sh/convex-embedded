@@ -1354,6 +1354,8 @@ impl PushLane {
                     }
                     _ => continue,
                 };
+                // docs/spec/sync/push.yaml, Lost
+                let committed_at = answer.at.or(committed_at);
                 let mut verdicts = self
                     .held
                     .as_mut()

@@ -12,7 +12,7 @@ import type { Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Prepared, Feed, Reread } from "../../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
-import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
+import type { Answered as AnsweredPush, Lost } from "../../../../../docs/spec/sync/push.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Epoch } from "../../../../../docs/spec/sync/reset.md";
 
@@ -107,9 +107,11 @@ export const bareValidator = () =>
   v.object({ field: v.string(), digest: v.string(), own: v.optional(v.number()) });
 export type Bare = Infer<ReturnType<typeof bareValidator>>;
 
+/** {@link Resend}, {@link Lost} */
 export const receiptValidator = () =>
   v.object({
     counter: v.number(),
+    at: v.commitTs(),
     claim: v.string(),
     seed: v.bytes(),
     outcome: settledValidator(),
@@ -125,7 +127,7 @@ export const receiptValidator = () =>
   });
 export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 
-/** {@link Verdict}, {@link Bound} */
+/** {@link Verdict}, {@link Bound}, {@link Lost} */
 export const answerValidator = () =>
   v.object({
     outcome: v.union(
@@ -139,6 +141,7 @@ export const answerValidator = () =>
       v.literal("held"),
     ),
     readyThrough: v.number(),
+    at: v.optional(v.int64()),
     clock: v.optional(v.number()),
     stamp: v.optional(v.number()),
     effects: v.optional(answeredEffectsValidator()),

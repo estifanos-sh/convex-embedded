@@ -131,8 +131,19 @@ Lost:
     was lost goes again on the next socket as it was, its ids bound as its sender holds them
     (storage/ids.md, Bound), and a committed record is answered from its receipt, whose claim no
     spelling of its ids changes (mutations/admission.yaml, Claim), or reclaimed once the receipt
-    retired (sync/reclaim.yaml, Settled).
-  from: [Clean, Serial, mutations/admission.Claim, principles.Convex, principles.NoLoss]
+    retired (sync/reclaim.yaml, Settled). A receipt keeps the commit timestamp of the call that
+    settled its record, and an answer from it names that timestamp (`at`), which the device settles
+    the record at in place of the resend's own: the rows that record wrote are the deployment's
+    from that commit, so a page read past it holds them (sync/pages.yaml, Applied).
+  from:
+    [
+      Clean,
+      Serial,
+      mutations/admission.Claim,
+      sync/pages.Applied,
+      principles.Convex,
+      principles.NoLoss,
+    ]
   checked: [blocks]
 
   source:

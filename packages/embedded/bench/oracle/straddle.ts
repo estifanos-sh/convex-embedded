@@ -24,6 +24,7 @@ export const file = mutation({
     for (let counter = 0; counter < records; counter += 1)
       await receipts.file({
         counter,
+        at: ctx.db.vars.commitTs,
         claim: `${counter}`,
         seed: new ArrayBuffer(16),
         outcome: "merge",

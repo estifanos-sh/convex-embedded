@@ -6,6 +6,7 @@
  * over a few hundred documents stays a few milliseconds.
  */
 import { Value } from "../../src/client/value";
+import { commitTsPlaceholder } from "../../src/lib/commit";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
@@ -23,8 +24,6 @@ type Bound = {
   readonly value: unknown;
 };
 
-const PENDING = Object.freeze({ commitTs: true });
-
 /** The component's tables by name, each with the validator its schema declares for a document. */
 const DECLARED = new Map(
   Object.entries(schema.tables).map(([name, table]) => [name, encodeValidator(table.validator)]),
@@ -33,7 +32,7 @@ const DECLARED = new Map(
 /** `db.vars.commitTs` resolved at commit wherever a document holds it, nested objects and arrays
  * included, as Convex resolves it (docs.convex.dev/database/advanced/commit-timestamp). */
 const resolved = (value: unknown, ts: bigint): unknown => {
-  if (value === PENDING) return ts;
+  if (value === commitTsPlaceholder) return ts;
   if (Array.isArray(value)) {
     const items = value.map((item) => resolved(item, ts));
     return items.every((item, at) => item === value[at]) ? value : items;
@@ -91,7 +90,7 @@ export interface Conflict {
 const rank = (value: unknown): number => {
   if (value === undefined) return 0;
   if (value === null) return 1;
-  if (value === PENDING) return 9;
+  if (value === commitTsPlaceholder) return 9;
   if (typeof value === "bigint") return 2;
   if (typeof value === "number") return 3;
   if (typeof value === "boolean") return 4;
@@ -528,7 +527,7 @@ class Txn {
       get: async (table: string, id?: string) =>
         this.table(id === undefined ? (table.split(":")[0] ?? "") : table).get(id ?? table) ?? null,
     },
-    vars: { commitTs: PENDING },
+    vars: { commitTs: commitTsPlaceholder },
   };
 
   /** A patch, replace or delete's read of the row `id` it rewrites, `held`: its `_id` interval and

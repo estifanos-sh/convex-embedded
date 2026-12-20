@@ -1,4 +1,8 @@
-use crate::{RemoteError, RemoteResult, codec::Number, sync::Value};
+use crate::{
+    RemoteError, RemoteResult,
+    codec::Number,
+    sync::{Timestamp, Value},
+};
 
 /// docs/spec/sync/pages.yaml, Lean
 #[derive(Clone)]
@@ -244,6 +248,13 @@ impl<'a> Spans<'a> {
             return Ok(None);
         }
         self.count(name).map(Some)
+    }
+
+    /// docs/spec/sync/link.yaml, Decoded
+    pub(crate) fn optional_timestamp(&self, name: &str) -> RemoteResult<Option<Timestamp>> {
+        self.optional_count(name)?
+            .map(Timestamp::decode)
+            .transpose()
     }
 
     pub(crate) fn bytes(&self, name: &str) -> RemoteResult<Vec<u8>> {

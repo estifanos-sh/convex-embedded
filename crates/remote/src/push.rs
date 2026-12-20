@@ -10,7 +10,7 @@ use crate::{
     driver::outcome::{Answer, Verdict},
     fields::Spans,
     json::Json,
-    sync::{Returned, SerializedArgs, Value},
+    sync::{Returned, SerializedArgs, Timestamp, Value},
 };
 
 /// docs/spec/sync/push.yaml, Sent
@@ -1084,6 +1084,8 @@ impl Hosted {
 pub struct RecordAnswer {
     pub outcome: Answer,
     pub ready_through: i64,
+    /// docs/spec/sync/push.yaml, Lost
+    pub at: Option<Timestamp>,
     pub clock: Option<u64>,
     /// docs/spec/sync/link.yaml, Failed
     pub reason: Option<String>,
@@ -1192,6 +1194,7 @@ impl RecordAnswer {
             &[
                 "outcome",
                 "readyThrough",
+                "at",
                 "clock",
                 "stamp",
                 "effects",
@@ -1246,6 +1249,7 @@ impl RecordAnswer {
         let mut answer = Self {
             outcome: Answer::Applied(Verdict::None),
             ready_through,
+            at: wire.optional_timestamp("at")?,
             clock,
             reason: None,
             data: None,

@@ -659,6 +659,7 @@ export class Carry {
             const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, WRITER]);
             await receipts.file({
               counter,
+              at: ctx.db.vars.commitTs,
               claim: "c".repeat(64),
               seed: new ArrayBuffer(32),
               outcome: "merge",
