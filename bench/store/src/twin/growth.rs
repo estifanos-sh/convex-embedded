@@ -94,9 +94,12 @@ const SLACK: f64 = 2.0;
 /// records are the pending records and the kept landing spans it places again, for a held field
 /// keeps each landing since its first own record pending (docs/spec/mutations/revisions.yaml,
 /// Shown) and its cost is what it touches (docs/spec/principles.yaml, Cost).
-const LANDS: [&str; 5] = [PUSH, "refuse", "sync", "sync:held", "reopen:held"];
+const LANDS: [&str; 5] = [PUSH, REFUSE, "sync", "sync:held", "reopen:held"];
 /// A held device's push and the landing of its answer.
 const PUSH: &str = "push";
+/// A held device's push answered refused and the landing of that answer, its chars walked judged
+/// by [`SPLITS`] as a push's.
+const REFUSE: &str = "refuse";
 /// A held device's close before its reopen, its counts judged by `twin tails` per byte of what it
 /// closes: the entry bytes held unfolded and the bytes the merges under way owe
 /// (docs/spec/storage/close.md, Steps), as the engine states them before the close. The growth
@@ -124,10 +127,10 @@ const WALL: &str = "wall ns";
 /// The chars a held text's split walks to find its cut, which a reopen counts a unit.
 const WALKED: &str = "chars walked";
 /// A reopen's chars walked a unit, a pending record or kept landing span it places again, a
-/// push's, each record it carries placed as its answer lands, and a held write's ([`WRITTEN`]), are
-/// judged by their bound, not their growth: a unit placed cuts at
-/// most the two pieces at its ends, and each cut walks from the nearer end of a piece that holds at
-/// most a chunk's chars (docs/spec/fields/log.yaml, Paged), half of them. A write's count is a few
+/// push's or a refusal's, each record it carries placed as its answer lands, and a held write's
+/// ([`WRITTEN`]), are judged by their bound, not their growth: a unit placed cuts at most the two
+/// pieces at its ends, and each cut walks from the nearer end of a piece that holds at most a
+/// chunk's chars (docs/spec/fields/log.yaml, Paged), half of them. A write's count is a few
 /// characters whatever the axis, so a growth judged from a count of 0 is no signal.
 #[expect(
     clippy::cast_precision_loss,
@@ -447,7 +450,7 @@ fn history(
         built.take(Step::Sync { d: 0 }, Some("sync"));
         let pick = built.pick();
         let at = refused.next();
-        built.take(Step::Refuse { d: 0, pick, at }, Some("refuse"));
+        built.take(Step::Refuse { d: 0, pick, at }, Some(REFUSE));
         built.take(Step::Idle { d: 0 }, None);
         built.write(1, Some(WRITTEN));
         built.take(Step::Ranked { d: 1 }, Some("rank:held"));
@@ -572,7 +575,9 @@ fn judge(
                     .collect()
             };
             let judged = Judged::new(&pick(at), &pick(grown));
-            let judged = if (*op == REOPEN || *op == WRITTEN || *op == PUSH) && *counter == WALKED {
+            let judged = if (*op == REOPEN || *op == WRITTEN || *op == PUSH || *op == REFUSE)
+                && *counter == WALKED
+            {
                 let placed: Vec<(f64, f64)> = at
                     .iter()
                     .chain(grown)

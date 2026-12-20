@@ -105,60 +105,6 @@
     "side": "device",
     "kind": "text",
     "axis": "history",
-    "op": "push",
-    "counter": "allocations",
-    "growth": 3.3,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "push",
-    "counter": "allocated",
-    "growth": 3.7,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "refuse",
-    "counter": "allocations",
-    "growth": 3.1,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "refuse",
-    "counter": "allocated",
-    "growth": 3.8,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "sync",
-    "counter": "allocations",
-    "growth": 3.8,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "sync",
-    "counter": "allocated",
-    "growth": 2.1,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
     "op": "sync:held",
     "counter": "allocations",
     "growth": 2.4,
@@ -199,24 +145,6 @@
     "counter": "allocated",
     "growth": 6.2,
     "owner": "held fields (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "records",
-    "op": "refuse",
-    "counter": "allocations",
-    "growth": 2.3,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "records",
-    "op": "refuse",
-    "counter": "allocated",
-    "growth": 3.9,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
   },
   {
     "side": "device",
