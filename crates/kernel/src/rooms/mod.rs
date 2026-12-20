@@ -228,7 +228,7 @@ pub(crate) struct Rooms {
     /// docs/spec/sync/peers.yaml, Homes
     pub(crate) principal: Option<String>,
     /// docs/spec/sync/peers.yaml, Carried
-    custodied: Option<(i64, String)>,
+    custodied: Option<i64>,
     /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/storage/end.md, Failed
     unanswered: Unanswered,
     /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/end.md, Failed

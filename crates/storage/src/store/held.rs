@@ -1474,9 +1474,9 @@ impl Txn<'_> {
 
     fn held_queued(&self) -> Result<BTreeMap<String, BTreeSet<i64>>, StorageError> {
         let identity = self.identity_key.read();
-        let queue = self
-            .driver
-            .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?;
+        let queue = self.driver.keys(&mut |keys| {
+            keys.remote_queued(&identity, std::ops::Bound::Unbounded, usize::MAX)
+        })?;
         drop(identity);
         let mut queued: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
         for (_, id) in queue {

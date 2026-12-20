@@ -1,3 +1,5 @@
+use std::ops::Bound;
+
 use super::{scoped, subviews};
 use crate::store::codec::push_seq;
 use crate::store::origin::Projection;
@@ -247,18 +249,22 @@ impl Envelope<'_> {
         let barrier = self.store.barrier.read();
         Ok(self
             .store
-            .read(|txn| txn.push_envelope_after(previous))?
+            .read(|txn| {
+                txn.push_envelope_after(
+                    previous.map_or(Bound::Unbounded, |(seq, _)| Bound::Excluded(seq)),
+                )
+            })?
             .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
 
     pub fn whole(
         &self,
-        previous: Option<(i64, &str)>,
+        from: Bound<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
         let barrier = self.store.barrier.read();
         Ok(self
             .store
-            .read(|txn| txn.push_whole_after(previous))?
+            .read(|txn| txn.push_whole_after(from))?
             .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
 
@@ -268,7 +274,7 @@ impl Envelope<'_> {
 
     pub fn follows(&self, previous: (i64, &str)) -> Result<bool, StorageError> {
         self.store
-            .read(|txn| Ok(txn.push_after(Some(previous))?.is_some()))
+            .read(|txn| Ok(txn.push_after(Bound::Excluded(previous.0))?.is_some()))
     }
 
     pub fn last(&self) -> Result<Option<(i64, String)>, StorageError> {
@@ -525,37 +531,35 @@ impl Txn<'_> {
         Ok((receipt, attempt))
     }
 
-    fn push_after(&self, previous: Option<(i64, &str)>) -> Result<Option<String>, StorageError> {
+    fn push_after(&self, from: Bound<i64>) -> Result<Option<String>, StorageError> {
         let identity = self.identity_key.read();
         Ok(self
             .driver
-            .keys(&mut |keys| {
-                keys.remote_queued(&identity, previous.map(|(commit_seq, _)| commit_seq), 1)
-            })?
+            .keys(&mut |keys| keys.remote_queued(&identity, from, 1))?
             .pop()
             .map(|(_, mutation_id)| mutation_id))
     }
 
     fn push_whole_after(
         &self,
-        previous: Option<(i64, &str)>,
+        from: Bound<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        self.push_queued_after(previous, Self::queued_push)
+        self.push_queued_after(from, Self::queued_push)
     }
 
     fn push_envelope_after(
         &self,
-        previous: Option<(i64, &str)>,
+        from: Bound<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        self.push_queued_after(previous, Self::queued_push_sent)
+        self.push_queued_after(from, Self::queued_push_sent)
     }
 
     fn push_queued_after(
         &self,
-        previous: Option<(i64, &str)>,
+        from: Bound<i64>,
         push: fn(&Self, &str) -> Result<Option<crate::push::Push>, StorageError>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        let Some(mutation_id) = self.push_after(previous)? else {
+        let Some(mutation_id) = self.push_after(from)? else {
             return Ok(None);
         };
         let reads = self.queued_reads(&mutation_id)?;

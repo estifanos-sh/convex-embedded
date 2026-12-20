@@ -1,5 +1,7 @@
 //! docs/spec/sync/peers.yaml, Scope
 
+use std::ops::Bound;
+
 use super::{BTreeMap, Device, Digest, Era, Member, Scope, Seated};
 use remote::link::room::{Author, Rule, Tables};
 
@@ -95,11 +97,9 @@ impl super::Rooms {
             // docs/spec/sync/reclaim.yaml, Fresh, Owners
             let retired = store.replica().retired()?;
             let envelope = store.remote().envelope();
-            while let Some(queued) = envelope.whole(
-                self.custodied
-                    .as_ref()
-                    .map(|(seq, mutation)| (*seq, mutation.as_str())),
-            )? {
+            while let Some(queued) =
+                envelope.whole(self.custodied.map_or(Bound::Unbounded, Bound::Excluded))?
+            {
                 let push = queued.push;
                 let replica = remote::link::wire::Replica {
                     id: retired
@@ -116,7 +116,7 @@ impl super::Rooms {
                 {
                     break;
                 }
-                self.custodied = Some((push.commit_seq, push.mutation_id));
+                self.custodied = Some(push.commit_seq);
             }
         }
         if room.stream.carries().is_empty() {

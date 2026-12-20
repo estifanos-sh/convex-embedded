@@ -156,7 +156,9 @@ impl Outbox<'_> {
                 let identity = txn.identity_key.read();
                 let queued: Vec<String> = txn
                     .driver
-                    .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?
+                    .keys(&mut |keys| {
+                        keys.remote_queued(&identity, std::ops::Bound::Unbounded, usize::MAX)
+                    })?
                     .into_iter()
                     .map(|(_, id)| id)
                     .collect();

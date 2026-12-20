@@ -678,7 +678,38 @@
     "cause": "a page the other device made, opened right after a relaunch, answers null once the world is quiet"
   },
   {
-    "side": "oracle",
+    "side": "planted",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "break",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 3
+      }
+    ],
+    "entropy": 236,
+    "owner": "oracle (T-01a29208-74ac)",
+    "cause": "a seat's push carrying its keyless root waits until that root is signed (crates/kernel/src/sealer.rs, withheld)"
+  },
+  {
+    "side": "planted",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
     "steps": [
       {
@@ -698,8 +729,8 @@
       }
     ],
     "entropy": 122,
-    "owner": "typed-failures (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "a keystroke clearing a sample block, then the deployment out of both devices' reach, is refused EMBEDDED_UNHELD for want of the audience's answer"
+    "owner": "oracle (T-01a29208-74ac)",
+    "cause": "a seat's push carrying its keyless root waits until that root is signed (crates/kernel/src/sealer.rs, withheld)"
   },
   {
     "side": "oracle",

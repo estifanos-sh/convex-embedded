@@ -6,6 +6,7 @@ mod keys;
 mod unsent;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
 use remote::link::room::Resolve;
@@ -660,13 +661,13 @@ impl Sealer {
         let envelope = store.remote().envelope();
         // docs/spec/sync/keys.yaml, Borne
         let borne = match self.held.keys().map(|keys| keys.borne(store)).transpose()? {
-            Some(Some(keys::Barred::Every)) => {
-                envelope.whole(None)?.map(|queued| queued.push.counter)
-            }
+            Some(Some(keys::Barred::Every)) => envelope
+                .whole(Bound::Unbounded)?
+                .map(|queued| queued.push.counter),
             Some(Some(keys::Barred::From(seq))) => {
                 let seq = i64::try_from(seq).unwrap_or(i64::MAX);
                 envelope
-                    .whole(Some((seq, "")))?
+                    .whole(Bound::Included(seq))?
                     .filter(|queued| queued.push.commit_seq == seq)
                     .map(|queued| queued.push.counter)
             }
@@ -2762,7 +2763,7 @@ fn queued(
     let envelope = store.remote().envelope();
     let mut images: BTreeMap<(String, String), Value> = BTreeMap::new();
     let mut named: BTreeSet<(bool, String, String, u64)> = BTreeSet::new();
-    let mut previous: Option<(i64, String)> = None;
+    let mut previous: Option<i64> = None;
     let hosting = |table: &str, row: &str| self::named(store, table, row);
     let mut owing = |keys: &mut Keys,
                      table: &str,
@@ -2783,9 +2784,7 @@ fn queued(
         }
         owe(keys, &hosting, readers, (table, member), doc, owed)
     };
-    while let Some(queued) =
-        envelope.whole(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
-    {
+    while let Some(queued) = envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))? {
         let push = queued.push;
         let seq = push.commit_seq.cast_unsigned();
         let inserted: BTreeSet<(&str, &str)> = push
@@ -2847,7 +2846,7 @@ fn queued(
                 storage::push::Image::Value { .. } => {}
             }
         }
-        previous = Some((push.commit_seq, push.mutation_id));
+        previous = Some(push.commit_seq);
     }
     keys.sweep(&named);
     Ok(())

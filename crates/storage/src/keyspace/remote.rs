@@ -1,5 +1,7 @@
 //! docs/spec/storage/layout.md, `RemoteKeys`
 
+use std::ops::Bound;
+
 use super::Keys;
 use super::counts::Count;
 use super::fronts::Queue;
@@ -307,17 +309,23 @@ impl Keys<'_> {
     pub(crate) fn remote_queued(
         &mut self,
         identity: &str,
-        after: Option<i64>,
+        from: Bound<i64>,
         limit: usize,
     ) -> Result<Vec<(i64, String)>, StorageError> {
         let queue = self.envelopes(identity)?;
-        let after = after
-            .map(|commit_seq| self.envelope_key(identity, commit_seq))
-            .transpose()?;
+        let from = match from {
+            Bound::Included(commit_seq) => {
+                Bound::Included(self.envelope_key(identity, commit_seq)?)
+            }
+            Bound::Excluded(commit_seq) => {
+                Bound::Excluded(self.envelope_key(identity, commit_seq)?)
+            }
+            Bound::Unbounded => Bound::Unbounded,
+        };
         let mut queued = Vec::new();
-        let ranged = self.queue_range(
+        let ranged = self.queue_range_from(
             &queue,
-            after.as_deref(),
+            from.as_ref().map(Vec::as_slice),
             lsm::Order::Asc,
             limit,
             &mut |mut fields, value| {
@@ -326,7 +334,11 @@ impl Keys<'_> {
                 Ok(true)
             },
         );
-        self.queue_after_done(queue, after);
+        let key = match from {
+            Bound::Included(key) | Bound::Excluded(key) => Some(key),
+            Bound::Unbounded => None,
+        };
+        self.queue_after_done(queue, key);
         ranged?;
         Ok(queued)
     }
@@ -446,7 +458,7 @@ impl Keys<'_> {
         commit_seq: i64,
     ) -> Result<Option<String>, StorageError> {
         Ok(self
-            .remote_queued(identity, Some(commit_seq), 1)?
+            .remote_queued(identity, Bound::Excluded(commit_seq), 1)?
             .pop()
             .map(|(_, mutation_id)| mutation_id))
     }

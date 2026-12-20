@@ -110,10 +110,27 @@ impl Keys<'_> {
         limit: usize,
         visit: &mut Visit<'_>,
     ) -> Result<(), StorageError> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.queue_range_from(queue, from, order, limit, visit)
+    }
+
+    pub(crate) fn queue_range_from(
+        &self,
+        queue: &Queue,
+        from: Bound<&[u8]>,
+        order: lsm::Order,
+        limit: usize,
+        visit: &mut Visit<'_>,
+    ) -> Result<(), StorageError> {
         let front = self.queue_front(queue)?;
+        let (floor, after) = match from {
+            Bound::Included(at) if at > front.as_slice() => (at, None),
+            Bound::Excluded(after) => (front.as_slice(), Some(after)),
+            Bound::Included(_) | Bound::Unbounded => (front.as_slice(), None),
+        };
         self.range_from(
             &queue.prefix,
-            &front,
+            floor,
             after,
             order,
             limit,

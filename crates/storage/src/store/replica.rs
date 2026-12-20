@@ -278,9 +278,9 @@ impl Txn<'_> {
         &self,
         identity: &str,
     ) -> Result<Option<Deferred>, StorageError> {
-        let queued = self
-            .driver
-            .keys(&mut |keys| keys.remote_queued(identity, None, usize::MAX))?;
+        let queued = self.driver.keys(&mut |keys| {
+            keys.remote_queued(identity, std::ops::Bound::Unbounded, usize::MAX)
+        })?;
         if queued.is_empty() {
             return Ok(None);
         }

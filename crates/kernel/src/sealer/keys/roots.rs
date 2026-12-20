@@ -1,5 +1,7 @@
 //! docs/spec/sync/keys.yaml, Rooted, Recovery
 
+use std::ops::Bound;
+
 use storage::StorageError;
 
 use super::{
@@ -768,10 +770,8 @@ pub(super) fn queued(
         return Ok(false);
     }
     let envelope = store.remote().envelope();
-    let mut previous: Option<(i64, String)> = None;
-    while let Some(queued) =
-        envelope.whole(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
-    {
+    let mut previous: Option<i64> = None;
+    while let Some(queued) = envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))? {
         if queued
             .push
             .inserts
@@ -780,7 +780,7 @@ pub(super) fn queued(
         {
             return Ok(true);
         }
-        previous = Some((queued.push.commit_seq, queued.push.mutation_id));
+        previous = Some(queued.push.commit_seq);
     }
     Ok(false)
 }

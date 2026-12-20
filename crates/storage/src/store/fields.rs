@@ -4522,7 +4522,9 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         Ok(self
             .driver
-            .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?
+            .keys(&mut |keys| {
+                keys.remote_queued(&identity, std::ops::Bound::Unbounded, usize::MAX)
+            })?
             .into_iter()
             .map(|(_, id)| id)
             .collect())
