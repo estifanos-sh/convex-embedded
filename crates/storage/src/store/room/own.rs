@@ -15,6 +15,16 @@ pub type Record<'a> = (&'a Push, &'a Writes, &'a [Framed]);
 /// docs/spec/sync/peers.yaml, Projected
 pub type Ours<'a> = dyn Fn(&str, &str, Option<&Value>) -> Result<bool, StorageError> + 'a;
 
+impl Push {
+    #[must_use]
+    pub fn inserted(&self) -> BTreeSet<(&str, &str)> {
+        self.inserts
+            .iter()
+            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
+            .collect()
+    }
+}
+
 impl Named {
     /// docs/spec/sync/peers.yaml, Projected, Effects
     pub fn project(
@@ -36,11 +46,7 @@ impl Named {
             .collect();
         let mut writes = Vec::new();
         let mut rows: BTreeSet<(&str, &str)> = BTreeSet::new();
-        let inserted: BTreeSet<(&str, &str)> = push
-            .inserts
-            .iter()
-            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
-            .collect();
+        let inserted = push.inserted();
         let mut unsets = written.unset.iter().peekable();
         for (at, image) in written.images.iter().enumerate() {
             let unset = unsets

@@ -1157,6 +1157,12 @@ impl Room {
         matches!(self.scope, Scope::Account { .. }) || author.account == self.me.account
     }
 
+    /// docs/spec/sync/peers.yaml, Departed
+    #[must_use]
+    pub fn departing(&self) -> bool {
+        !self.departed.is_empty()
+    }
+
     /// docs/spec/sync/peers.yaml, Room
     pub fn answer(&mut self, read: bool) {
         self.log.answer(read);

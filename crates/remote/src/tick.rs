@@ -140,6 +140,8 @@ pub struct RemoteMutationSettlement {
     pub mapped: Vec<(String, String, String)>,
     /// docs/spec/sync/peers.yaml, Released
     pub framed: Option<crate::link::room::Principal>,
+    /// docs/spec/sync/peers.yaml, Released
+    pub rooms: Vec<String>,
 }
 
 /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked

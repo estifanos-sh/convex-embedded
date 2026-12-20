@@ -315,7 +315,7 @@ impl Bench {
     ) {
         let rooms = &mut self.rooms;
         let moved = crate::broken::stepped(store, |step| {
-            rooms.settled(step, principal, (mutation_id, rejected), mapped)
+            rooms.settled(step, principal, (mutation_id, rejected), mapped, None)
         })
         .expect("settle room frame");
         self.moved.join(moved);

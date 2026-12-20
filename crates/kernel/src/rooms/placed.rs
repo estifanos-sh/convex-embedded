@@ -183,32 +183,33 @@ impl Rooms {
             (table.to_owned(), row.to_owned()),
             (table.to_owned(), id.clone()),
         ]);
-        let followed = if online {
-            let image = super::stored(store, table, row)?;
-            let resolve =
-                |table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.hosted());
-            let mut ours = false;
-            for room in self.held.values() {
-                if (room.stream.rule())(&resolve, table, row, image.as_ref())? {
-                    ours = true;
-                    break;
-                }
+        // docs/spec/sync/peers.yaml, Departed
+        let image = super::stored(store, table, row)?;
+        let resolve =
+            |table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.hosted());
+        let mut claiming = BTreeSet::new();
+        for (scope, room) in &self.held {
+            if (room.stream.rule())(&resolve, table, row, image.as_ref())? {
+                claiming.insert(scope.clone());
             }
-            if ours {
-                store.fields().prepare(&[(table.to_owned(), id.clone())])?
-            } else {
-                Vec::new()
-            }
+        }
+        let followed = if online && !claiming.is_empty() {
+            store.fields().prepare(&[(table.to_owned(), id.clone())])?
         } else {
             Vec::new()
         };
+        let every = claiming.is_empty();
         self.event(store, |event, streams, _| {
             let mut holds = false;
             let mut moved = Moved {
                 followed,
                 ..Moved::default()
             };
-            for (_, stream) in streams.iter_mut() {
+            let mut streams = streams
+                .iter_mut()
+                .filter(|(scope, _)| every || claiming.contains(scope))
+                .collect::<Vec<_>>();
+            for (_, stream) in &mut streams {
                 if released {
                     for (table, row) in &rows {
                         moved.join(stream.released_in(event, table, row)?);

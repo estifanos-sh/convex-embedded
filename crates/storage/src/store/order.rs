@@ -432,6 +432,15 @@ impl<'e, 't> Event<'e, 't> {
         )
     }
 
+    /// docs/spec/sync/peers.yaml, Departed
+    #[must_use]
+    pub fn departed(&self, handle: u64) -> bool {
+        matches!(
+            self.txn.store().rooms.lock().held.get(&handle),
+            Some(Seat::Seated(room)) if room.departing()
+        )
+    }
+
     #[must_use]
     pub fn lends(&self, handle: u64) -> bool {
         self.txn.store().rooms.lock().lent.contains(&handle)

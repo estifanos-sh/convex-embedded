@@ -27,12 +27,13 @@ pub fn frames(
     frame: &mut Framer<'_>,
 ) -> Result<(Moved, Vec<Delta>), storage::StorageError> {
     let mut shown = Moved::default();
+    let concerned = concerned(streams, (push, written), ours)?;
     let mut streams: Vec<_> = streams.iter().map(|stream| stream.reading()).collect();
     let mut departed: BTreeMap<(String, String), [u8; 32]> = BTreeMap::new();
     let mut framed: BTreeSet<usize> = BTreeSet::new();
     for leaving in [true, false] {
         for (at, stream) in streams.iter_mut().enumerate() {
-            if framed.contains(&at) {
+            if framed.contains(&at) || !concerned.has(at) {
                 continue;
             }
             let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
@@ -77,6 +78,96 @@ pub fn frames(
         }
     }
     Ok((shown, streams.into_iter().map(Draft::finish).collect()))
+}
+
+/// docs/spec/sync/peers.yaml, Projected, Departed
+enum Concerned {
+    Every,
+    Rooms(BTreeSet<usize>),
+}
+
+impl Concerned {
+    fn has(&self, at: usize) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Rooms(rooms) => rooms.contains(&at),
+        }
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Projected, Departed
+fn concerned(
+    streams: &[&Stream],
+    (push, written): (&Push, &storage::Writes),
+    ours: &Ours<'_>,
+) -> Result<Concerned, storage::StorageError> {
+    let claiming = |table: &str, row: &str, value: Option<&Value>| {
+        let mut rooms = BTreeSet::new();
+        for at in 0..streams.len() {
+            if ours(at, table, row, value)? {
+                rooms.insert(at);
+            }
+        }
+        Ok::<_, storage::StorageError>(rooms)
+    };
+    let inserted = push.inserted();
+    let mut rooms = BTreeSet::new();
+    for image in &written.images {
+        let (table, row) = match image {
+            Image::Value { table, row_id, .. } | Image::Deleted { table, row_id } => {
+                (table.as_str(), row_id.as_str())
+            }
+        };
+        let Image::Value {
+            value: Value::Object(set),
+            ..
+        } = image
+        else {
+            rooms.extend(claiming(table, row, None)?);
+            continue;
+        };
+        let whole = push.after_images.iter().find_map(|after| match after {
+            Image::Value {
+                table: at,
+                row_id,
+                value,
+                ..
+            } if at == table && row_id == row => Some(value),
+            Image::Value { .. } | Image::Deleted { .. } => None,
+        });
+        let homes = claiming(table, row, whole)?;
+        if !inserted.contains(&(table, row)) {
+            let Some(Value::Object(whole)) = whole else {
+                return Ok(Concerned::Every);
+            };
+            let mut kept = whole.clone();
+            for (field, _) in set.iter() {
+                kept.remove(field);
+            }
+            let kept = Value::Object(kept);
+            let held = streams
+                .iter()
+                .any(|stream| stream.tables.contains_key(table));
+            if homes.is_empty() && held {
+                return Ok(Concerned::Every);
+            }
+            for at in &homes {
+                if !ours(*at, table, row, Some(&kept))? {
+                    return Ok(Concerned::Every);
+                }
+            }
+        }
+        rooms.extend(homes);
+    }
+    for (table, row) in push
+        .fields
+        .iter()
+        .map(|field| (&field.table, &field.row_id))
+        .chain(push.held.iter().map(|held| (&held.table, &held.row_id)))
+    {
+        rooms.extend(claiming(table, row, None)?);
+    }
+    Ok(Concerned::Rooms(rooms))
 }
 
 impl Stream {
@@ -458,6 +549,9 @@ impl Draft<'_> {
         &mut self,
         event: &Event<'_, '_>,
     ) -> Result<(Vec<[u8; 32]>, Moved), storage::StorageError> {
+        if !event.departed(self.order) {
+            return Ok((Vec::new(), Moved::default()));
+        }
         self.lend_in(event, |_, order| order.lost())
     }
 }

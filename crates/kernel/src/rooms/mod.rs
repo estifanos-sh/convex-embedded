@@ -620,8 +620,14 @@ impl Rooms {
         principal: Principal,
         (mutation_id, rejected): (&str, bool),
         mapped: &[remote::link::room::Place],
+        framed: Option<&[String]>,
     ) -> Result<Moved, StorageError> {
-        self.decided(store, principal, Some((mutation_id, rejected, mapped)))
+        self.decided(
+            store,
+            principal,
+            Some((mutation_id, rejected, mapped)),
+            framed,
+        )
     }
 
     /// docs/spec/sync/peers.yaml, Released, Carried
@@ -630,7 +636,7 @@ impl Rooms {
         store: &storage::Step<'_>,
         principal: Principal,
     ) -> Result<Moved, StorageError> {
-        self.decided(store, principal, None)
+        self.decided(store, principal, None, None)
     }
 
     fn decided(
@@ -638,6 +644,7 @@ impl Rooms {
         store: &storage::Step<'_>,
         principal: Principal,
         settlement: Option<(&str, bool, &[remote::link::room::Place])>,
+        framed: Option<&[String]>,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
         if self.held.is_empty() {
@@ -646,6 +653,9 @@ impl Rooms {
         self.event(store, |event, streams, seed| {
             let mut moved = Moved::default();
             for (_, stream) in streams {
+                if framed.is_some_and(|rooms| !rooms.iter().any(|room| room == stream.name())) {
+                    continue;
+                }
                 moved.join(
                     stream
                         .lend_in(event, |stream, order| {
