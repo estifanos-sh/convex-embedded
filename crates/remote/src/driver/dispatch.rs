@@ -1902,8 +1902,8 @@ impl PushLane {
             if retired.is_empty() {
                 return Ok((None, Vec::new()));
             }
-            let front = store.remote().envelope().after(None)?;
-            let front = front.map(|front| front.push.commit_seq);
+            // docs/spec/sync/reclaim.yaml, Sealed
+            let (front, _) = store.remote().envelope().span()?;
             let id = retired
                 .iter()
                 .find(|(_, through)| front.is_some_and(|front| front <= *through))
