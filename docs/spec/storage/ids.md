@@ -173,7 +173,9 @@ An unsettled row's id goes as minted only behind the record inserting it, in the
 later one, so a chain of writes each naming the row the last inserted goes as one batch; before the
 function's argument validator runs, the deployment maps each minted argument id to the row a replay
 inserted for it, an earlier batch-mate's included, and each other one to an id of its table naming
-no row, so a write built on a refused insert reads it missing.
+no row. A write queued on a row whose insert the deployment refused settles refused with that
+refusal's cause, never `NOT_FOUND` from reading the row missing, and so does every write chained
+behind it.
 
 ## Absent
 
@@ -216,13 +218,6 @@ minted id is never recorded: every store files its row under it (First), so no m
 ## Cost
 
 Localizing a row costs the references it holds, never a table's size.
-
-## Held
-
-A row the device wrote is held until it settles, then until every held page answered at or after
-the deployment committed it (docs/spec/sync/pages.yaml, Applied), then only while a held query lists
-it, so a settled row no held query lists leaves at once and a later run naming it reads it missing
-(Missing); a row another device deletes before this device's pages list it still leaves.
 
 ## Kept
 

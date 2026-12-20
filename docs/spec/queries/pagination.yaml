@@ -118,9 +118,8 @@ Refused:
     A cursor standing on a row this device inserted names its place alone once no pending write
     may map the row, as when the deployment refused its insert: the device sends the row's key as
     the boundary, which the deployment, holding no such row, seeks strictly past, as it seeks past
-    a deleted row's (Seeked, Position). So a page pinned there offline, and the page chained from
-    its cursor, subscribe at their ends and tile the deployment's rows, rather than wait on a
-    mapping no event brings, repeating no row the page before it listed and skipping none.
+    a deleted row's (Seeked, Position), so the page pinned there and the page chained from its
+    cursor tile the deployment's rows and wait on no mapping.
   from: [Position, Sent, Complete, principles.Events, principles.Deterministic]
 
 Halves:
@@ -329,16 +328,11 @@ Seeked:
     do, the next repeating no row of the one before and skipping none. The boundary's row standing past it
     unmoved but for the creation time it adopted is the row the page before listed, which the run
     passes over; a row moved by a write is listed where it now stands, as a Convex cursor is a
-    position a moved row does not move.
+    position a moved row does not move. A seek fixes the leading values of the boundary past the
+    range's equality prefix: the boundary's own, every field of the key, so every run of a chain
+    seeks the same ranges whatever the deployment holds at it; a boundary naming less than the whole
+    key is refused `EMBEDDED_INVALID_ARGUMENT`.
   from: [Answered, Single]
-
-Fixed:
-  rule: >-
-    A seek fixes the leading values of the boundary past the range's equality prefix: the
-    boundary's own, every field of the key, so every run of a chain seeks the same ranges whatever
-    the deployment holds at it; a boundary naming less than the whole key is refused
-    `EMBEDDED_INVALID_ARGUMENT`.
-  from: [Seeked]
 
 Staged:
   rule: >-

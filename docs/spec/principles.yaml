@@ -4,8 +4,9 @@
 Convex:
   rule: >-
     An application reads and writes plain Convex, and its queries, mutations, `ctx.db`, pagination,
-    file storage and errors behave as Convex's do; where the device must differ (offline) it differs
-    in the one way a rule states, never by a mode or option.
+    file storage and errors behave as Convex's do; Convex here is its application API and
+    semantics, not its SDK's transport internals. Where the device must differ (offline) it
+    differs in the one way a rule states, never by a mode or option.
   from: []
 
 OnePath:
@@ -34,7 +35,8 @@ Events:
     relay's address-discovery connection keeps, sync/peers.yaml, Reflected), as a lost datagram
     sends no event; and the relay socket's reconnect, Convex's backoff on Convex's constants, as a
     relay lost while the network is up, like a deployment, sends no event when it returns
-    (sync/peers.yaml, Relayed).
+    (sync/peers.yaml, Relayed). Wait edges between lanes (pushes, pages, feeds, keyrings) form no
+    cycle: no lane waits on an event only a lane blocked behind it can produce.
   from: []
   source:
     - name: RFC 9002, QUIC Loss Detection and Congestion Control, section 6

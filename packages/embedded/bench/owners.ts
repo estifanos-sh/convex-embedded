@@ -11,7 +11,7 @@ import { Lineage } from "../src/component/sequenced/lineage";
 import { number, record, text } from "../src/lib/record";
 import type { Rendered, Unhosted } from "../../../docs/spec/fields/lineage.yaml";
 import type { Hold } from "../../../docs/spec/fields/log.yaml";
-import type { Held } from "../../../docs/spec/storage/ids.md";
+import type { Release } from "../../../docs/spec/sync/pages.yaml";
 import type { Holds, Unlogged } from "../../../docs/spec/fields/merge.yaml";
 
 const own = makeFunctionReference<"mutation">("kinds:own");
@@ -67,7 +67,7 @@ class Lineages {
  * The `owners` product check: {@link Rendered} for ids a device minted offline, named by an item
  * whose keys a deployment's objects hold sorted, so a component answer's ids cross in another order
  * than the component placed them. One device on the addon, holding the run's row by a watch
- * ({@link Held}), its network cut, runs `kinds:own`, two notes and a `kinds` row; once they landed
+ * ({@link Release}), its network cut, runs `kinds:own`, two notes and a `kinds` row; once they landed
  * it runs `kinds:staff`, whose only effects are the row's nested and page documents
  * ({@link Hold}, so a settle folds the page's log naming the notes by the ids the device
  * minted): a list item naming the first as `owner` and the second in its `editors` set, which the

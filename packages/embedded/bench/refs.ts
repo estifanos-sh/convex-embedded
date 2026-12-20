@@ -7,7 +7,8 @@ import { makeFunctionReference } from "convex/server";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Bound, Held } from "../../../docs/spec/storage/ids.md";
+import type { Bound } from "../../../docs/spec/storage/ids.md";
+import type { Release } from "../../../docs/spec/sync/pages.yaml";
 import type { Inflight } from "../../../docs/spec/sync/status.yaml";
 
 const insert = makeFunctionReference<"mutation">("refs:insert");
@@ -21,7 +22,7 @@ type Ref = { _id: string; n: number; ref?: string };
  * held in a plain string position, an argument validated `v.string()` and a field that stores it.
  * One device on the addon, its network cut and raised, against the private backend `run.ts
  * --race product` deployed the bench's application to (`linear/convex/refs.ts`), holding a watch of
- * the run's rows throughout, as an app naming a row holds it ({@link Held}).
+ * the run's rows throughout, as an app naming a row holds it ({@link Release}).
  *
  * 1. `settled`: offline the device inserts row 0; online it settles; offline again `refs:keep`
  *    writes row 1 naming row 0 by the minted id the insert answered, then the network comes back.

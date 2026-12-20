@@ -555,8 +555,10 @@ Transition:
     released once that block is queued, never waiting for the main thread to run it, so a main
     thread blocked on one does not hold it; a block still queued once the store's close began
     hands nothing. Two
-    watches over the same rows never show two states at once, and an insert's settlement changes no
-    row's `_id` in either (storage/ids.md, First).
+    watches over the same rows the store holds whole never show two states at once, and an insert's
+    settlement changes no row's `_id` in either (storage/ids.md, First); a result with a withheld
+    member the store lacks shows the deployment's last answer, so beside a watch that shows a write
+    it shows another moment (Unreturned).
   from: [Publish, principles.Convex, principles.Deterministic]
   checked: [refile, swapped]
 

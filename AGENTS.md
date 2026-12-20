@@ -87,8 +87,9 @@ protocol change is decided by them too, and only a new error code no existing on
 service or credential, or shared infrastructure goes to the owner.
 
 1. **Convex is the specification.** An application reads and writes plain Convex; queries,
-   mutations, `ctx.db`, pagination, file storage and their errors behave as Convex's do. Where the
-   device must differ (offline) it differs in the one way its spec rule states, never by a mode or option.
+   mutations, `ctx.db`, pagination, file storage and their errors behave as Convex's do; Convex
+   here is its application API and semantics, not its SDK's transport internals. Where the device
+   must differ (offline) it differs in the one way its spec rule states, never by a mode or option.
 2. **One clean path.** One implementation and one rule per behaviour: no arbitrary number, no
    threshold that switches algorithms, no fallback, no second read path. Every change starts from
    the existing primitives: it reuses or extends the receiver that already does the job and writes
@@ -104,7 +105,9 @@ service or credential, or shared infrastructure goes to the owner.
    state, and every wait ends when its event arrives: a reply, a socket's close or error, an
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a
    store completion. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own
-   client (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on.
+   client (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on. Wait
+   edges between lanes (pushes, pages, feeds, keyrings) form no cycle: no lane waits on an event
+   only a lane blocked behind it can produce.
    Four of Convex's own clocks remain, each on its constants: the reconnect backoff
    while the network is up and the deployment unreachable, a wake at the store's next deadline (a
    scheduled job's run time, or a finished job's expiry at Convex's retention), the 60 s

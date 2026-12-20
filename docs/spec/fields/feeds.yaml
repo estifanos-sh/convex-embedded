@@ -123,8 +123,8 @@ Reasked:
     on it no more (fields/log.yaml, Unlanded); a page later carrying the row asks it under the
     capability that page handed. A row this device inserted whose insert the deployment refused
     left the device with that refusal (sync/pages.yaml, Rejected), and no page or settlement will
-    carry it: its records wait on it no more and go, where the deployment reads it missing
-    (storage/ids.md, Behind; fields/log.yaml, Reseeded). Online, the page answers, the insert is
+    carry it: its records wait on it no more and go, each settled refused with that refusal's cause
+    (storage/ids.md, Behind). Online, the page answers, the insert is
     refused or the session ends, so no other event is waited for and no read goes without a
     capability. A read the deployment refuses
     (`capabilityForeign`) is asked again under the capability the next page hands, once per

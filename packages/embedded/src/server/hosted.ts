@@ -28,7 +28,6 @@ import { Seek, type RangeCallback } from "./seek";
 import type {
   Grown,
   Spent,
-  Fixed,
   Seeked,
   Position as PositionLaw,
   Answered,
@@ -487,7 +486,7 @@ export class ProjectedQuery implements HostedQuery {
     return this.source.order === "asc" ? order > 0 : order <= 0;
   }
 
-  /** {@link Fixed}, {@link Seeked} */
+  /** {@link Seeked} */
   private async bound(
     fields: readonly string[],
     boundary: Boundary,
