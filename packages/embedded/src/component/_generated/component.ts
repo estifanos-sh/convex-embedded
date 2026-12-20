@@ -995,6 +995,37 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table: string;
                   }
               >;
+              roots?: Array<{
+                entries: Array<ArrayBuffer>;
+                escrows?: Array<{
+                  bytes: ArrayBuffer;
+                  invite: string;
+                  key: string;
+                }>;
+                invite?: {
+                  escrow?: { bytes: ArrayBuffer; key: string };
+                  token: string;
+                };
+                root?: string;
+                senders: Array<{
+                  bytes: ArrayBuffer;
+                  key: string;
+                  sender: string;
+                }>;
+                stage?: {
+                  device: string;
+                  entries: Array<ArrayBuffer>;
+                  key: string;
+                };
+                wraps: Array<{
+                  bytes: ArrayBuffer;
+                  filed?: true;
+                  key: string;
+                  kind: "device" | "link" | "recovery" | "account";
+                  member: string;
+                  recipient: ArrayBuffer;
+                }>;
+              }>;
               rows?: ArrayBuffer;
               schedules: Array<{ ordinal: number }>;
               sealed?: Array<{

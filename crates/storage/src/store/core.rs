@@ -343,13 +343,21 @@ impl EmbeddedStore {
         }));
     }
 
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn malformed(&self, table: &str, id: &str) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let table = txn.store().runtime(table)?;
+        txn.documents(&table, |documents| documents.malform(id))
+    }
+
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
     pub fn unsynced(&self) {
         drop(self.driver.failed(lsm::Error::Indeterminate));
     }
 
-    /// docs/spec/storage/lifecycle.yaml, Stepped; docs/spec/storage/end.md, Panic
+    /// docs/spec/storage/lifecycle.yaml, Stepped; docs/spec/storage/end.md, Panic, Corrupt
     pub fn step(
         &self,
         work: &mut dyn FnMut(&super::Step<'_>) -> Result<(), StorageError>,
@@ -360,7 +368,7 @@ impl EmbeddedStore {
         }))
         .map_err(|panic| self.panicked(&*panic));
         let exit = self.driver.leave(scope);
-        exit.and(ran?)
+        exit.and(ran?).map_err(|error| self.driver.found(error))
     }
 
     #[cold]

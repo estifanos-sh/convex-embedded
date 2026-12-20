@@ -193,11 +193,29 @@ impl StorageError {
         Self::CommitIndeterminate(Box::new(Self::Engine(lsm::Error::Withdrawn)))
     }
 
+    /// docs/spec/storage/end.md, Corrupt; docs/spec/storage/layout.md, Emptied
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub(crate) fn corrupt(what: &'static str, detail: String) -> Self {
+        Self::Engine(lsm::Error::Corrupt { what, detail })
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
     #[cold]
     #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub(crate) fn unread(what: &'static str, refusal: &value::Refusal) -> Self {
+        Self::corrupt(what, refusal.to_string())
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub(crate) fn undecoded(what: &'static str, refusal: &value::Refusal) -> Self {
         Self::Decode {
             expected: what,
             index: 0,

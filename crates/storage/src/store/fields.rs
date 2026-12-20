@@ -148,11 +148,7 @@ pub(super) fn pending(table: &str, row: &str, field: &str) -> StorageError {
 #[optimize(size)]
 #[inline(never)]
 fn corrupt(what: &'static str) -> StorageError {
-    StorageError::Decode {
-        expected: what,
-        index: 0,
-        got: "none".to_owned(),
-    }
+    StorageError::corrupt(what, "none".to_owned())
 }
 
 /// docs/spec/fields/merge.yaml, Unheld
@@ -1011,8 +1007,8 @@ impl Txn<'_> {
             let Some(fields) = by_row.remove(&(write.table.as_str(), write.id.as_str())) else {
                 continue;
             };
-            let mut document =
-                Value::decode(&write.data).map_err(|_| corrupt("a batch's document"))?;
+            let mut document = Value::decode(&write.data)
+                .map_err(|refusal| StorageError::undecoded("a batch's document", &refusal))?;
             if let Value::Object(object) = &mut document {
                 for (field, value) in fields {
                     put_path(object, field, stays(value.clone()));

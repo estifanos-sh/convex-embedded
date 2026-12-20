@@ -286,9 +286,5 @@ impl Keys<'_> {
 #[optimize(size)]
 #[inline(never)]
 fn unheld(what: &'static str) -> StorageError {
-    StorageError::Decode {
-        expected: what,
-        index: 0,
-        got: "no such entry".to_owned(),
-    }
+    StorageError::corrupt(what, "no such entry".to_owned())
 }

@@ -40,11 +40,7 @@ fn landed_row(value: &[u8]) -> Result<(u64, Logged), StorageError> {
 #[optimize(size)]
 #[inline(never)]
 fn truncated() -> StorageError {
-    StorageError::Decode {
-        expected: "a field's row",
-        index: 0,
-        got: "no landing".to_owned(),
-    }
+    StorageError::corrupt("a field's row", "no landing".to_owned())
 }
 
 impl Keys<'_> {

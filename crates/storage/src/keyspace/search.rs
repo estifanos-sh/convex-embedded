@@ -221,11 +221,7 @@ fn varint(value: u64) -> Vec<u8> {
 #[optimize(size)]
 #[inline(never)]
 fn corrupt() -> StorageError {
-    StorageError::Decode {
-        expected: "a search index entry",
-        index: 0,
-        got: "a malformed entry".to_owned(),
-    }
+    StorageError::corrupt("a search index entry", "a malformed entry".to_owned())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -144,11 +144,10 @@ fn rev_snapshot(state: &RevState) -> Result<Fields, StorageError> {
         Ok(_) => Err(StorageError::Invariant(
             "a rev snapshot must be an object".to_owned(),
         )),
-        Err(refusal) => Err(StorageError::Decode {
-            expected: "a rev snapshot",
-            index: refusal.at,
-            got: refusal.expected.to_owned(),
-        }),
+        Err(refusal) => Err(StorageError::corrupt(
+            "a rev snapshot",
+            refusal.expected.to_owned(),
+        )),
     }
 }
 

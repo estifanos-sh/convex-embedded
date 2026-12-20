@@ -29,11 +29,7 @@ pub(crate) fn refused(refusal: value::Refusal) -> StorageError {
 #[optimize(size)]
 #[inline(never)]
 fn decoded_time() -> StorageError {
-    StorageError::Decode {
-        expected: "a stored document",
-        index: 0,
-        got: "no creation time".to_owned(),
-    }
+    StorageError::corrupt("a stored document", "no creation time".to_owned())
 }
 
 static SHAPES: AtomicU32 = AtomicU32::new(1);

@@ -63,19 +63,13 @@ fn upload_decode(local_storage_id: String, bytes: &[u8]) -> Result<PendingUpload
     let sha256 = values.text()?;
     let size = values.int()?;
     let content_type = values.opt_text()?;
-    let lease = Lease::decode(values.opt_bytes()?).ok_or(StorageError::Decode {
-        expected: "upload lease",
-        index: 0,
-        got: String::new(),
-    })?;
+    let lease = Lease::decode(values.opt_bytes()?)
+        .ok_or_else(|| StorageError::corrupt("upload lease", String::new()))?;
     let receipt = values
         .opt_bytes()?
         .map(|bytes| {
-            UploadReceipt::decode(bytes).ok_or(StorageError::Decode {
-                expected: "upload receipt",
-                index: 0,
-                got: String::new(),
-            })
+            UploadReceipt::decode(bytes)
+                .ok_or_else(|| StorageError::corrupt("upload receipt", String::new()))
         })
         .transpose()?;
     let created_time = values.int()?;

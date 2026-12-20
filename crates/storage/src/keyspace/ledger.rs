@@ -25,11 +25,7 @@ struct Stored {
 #[optimize(size)]
 #[inline(never)]
 fn status_corrupt(got: i64) -> StorageError {
-    StorageError::Decode {
-        expected: "mutation status",
-        index: 1,
-        got: got.to_string(),
-    }
+    StorageError::corrupt("mutation status", got.to_string())
 }
 
 impl MutationRow<'_> {

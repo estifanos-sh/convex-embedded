@@ -19,11 +19,7 @@ pub const SCHEDULED_FUNCTIONS: &str = "_scheduled_functions";
 #[optimize(size)]
 #[inline(never)]
 fn undecodable(expected: &'static str, got: &str) -> StorageError {
-    StorageError::Decode {
-        expected,
-        index: 0,
-        got: got.to_owned(),
-    }
+    StorageError::corrupt(expected, got.to_owned())
 }
 
 fn encode(job: &ScheduledJob) -> Vec<u8> {

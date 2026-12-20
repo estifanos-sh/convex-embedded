@@ -12,11 +12,7 @@ use crate::keyspace::record::{Record, Values};
 #[optimize(size)]
 #[inline(never)]
 fn corrupt(what: &'static str) -> StorageError {
-    StorageError::Decode {
-        expected: what,
-        index: 0,
-        got: "a malformed stored schema".to_owned(),
-    }
+    StorageError::corrupt(what, "a malformed stored schema".to_owned())
 }
 
 fn validator(record: Record, value: Option<&value::Encoded>) -> Record {

@@ -856,7 +856,7 @@ impl Driver {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn found(&self, error: StorageError) -> StorageError {
+    pub(crate) fn found(&self, error: StorageError) -> StorageError {
         if matches!(error, StorageError::Engine(lsm::Error::Corrupt { .. })) {
             self.moved(Event::End(End::Corrupt));
         }

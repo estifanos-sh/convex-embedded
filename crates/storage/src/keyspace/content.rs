@@ -22,11 +22,7 @@ pub(crate) struct Content {
 #[optimize(size)]
 #[inline(never)]
 fn invalid(what: &'static str) -> StorageError {
-    StorageError::Decode {
-        expected: what,
-        index: 0,
-        got: "an invalid stored value".to_owned(),
-    }
+    StorageError::corrupt(what, "an invalid stored value".to_owned())
 }
 
 impl Content {

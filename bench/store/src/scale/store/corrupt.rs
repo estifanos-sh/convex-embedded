@@ -4,7 +4,7 @@ use crate::fixture::fresh;
 use std::path::Path;
 use storage::{EmbeddedStore, StorageError};
 
-use super::{applied, io, notes, put, upload};
+use super::{NOTES, applied, io, note, notes, put, upload};
 
 #[derive(Clone, Copy)]
 pub enum Flaw {
@@ -14,6 +14,8 @@ pub enum Flaw {
     /// The outbox's last frame.
     Tail,
     Arena,
+    /// A document's stored value its codec refuses, under a tag that holds.
+    Record,
 }
 
 pub struct Recovery {
@@ -184,7 +186,7 @@ pub fn damage(
             flip(&file, &mut bytes, target + 4 + lsm::NONCE)?;
         }
         Flaw::Arena => arena(&path)?,
-        Flaw::Block => {}
+        Flaw::Block | Flaw::Record => {}
     }
     Ok(path)
 }
@@ -207,6 +209,35 @@ fn keyed(
     )
 }
 
+/// Meets `flaw` with the instance open over the damaged image: the error the call that met it
+/// answered, if one did.
+fn meet(
+    store: &EmbeddedStore,
+    path: &str,
+    flaw: Flaw,
+    content: u64,
+) -> Result<Option<StorageError>, StorageError> {
+    Ok(match flaw {
+        Flaw::Block => {
+            for segment in slots(path, "store.segment.") {
+                let mut bytes = std::fs::read(&segment).map_err(|error| io(&error))?;
+                for at in (SLOT..bytes.len()).step_by(512) {
+                    bytes[at] ^= 0xff;
+                }
+                std::fs::write(&segment, &bytes).map_err(|error| io(&error))?;
+            }
+            store.outbox().carry().err()
+        }
+        Flaw::Arena => chunk(store, content).err(),
+        Flaw::Record => {
+            store.migration().prepare(&notes())?;
+            store.malformed(NOTES, &note(0))?;
+            store.doc().image(NOTES, &note(0)).err()
+        }
+        Flaw::Frame | Flaw::Tail => None,
+    })
+}
+
 /// The core's close and reopen of an ended instance, played with the instance still held.
 pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageError> {
     let label = match flaw {
@@ -214,6 +245,7 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
         Flaw::Frame => "frame",
         Flaw::Tail => "tail",
         Flaw::Arena => "arena",
+        Flaw::Record => "record",
     };
     let written = fresh(dir, &format!("scale-corrupt-{label}-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&written)?;
@@ -244,20 +276,7 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
     let mut before = storage::FILES.read();
     let (mut opens, mut answered) = (1, None);
     let mut store = open(&path)?;
-    let met = match flaw {
-        Flaw::Block => {
-            for segment in slots(&path, "store.segment.") {
-                let mut bytes = std::fs::read(&segment).map_err(|error| io(&error))?;
-                for at in (SLOT..bytes.len()).step_by(512) {
-                    bytes[at] ^= 0xff;
-                }
-                std::fs::write(&segment, &bytes).map_err(|error| io(&error))?;
-            }
-            store.outbox().carry().err()
-        }
-        Flaw::Arena => chunk(&store, content).err(),
-        Flaw::Frame | Flaw::Tail => None,
-    };
+    let met = meet(&store, &path, flaw, content)?;
     if let Some(error) = met {
         answered = Some(error.code());
         if !store.ended() {

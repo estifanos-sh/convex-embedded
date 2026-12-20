@@ -983,6 +983,18 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub(crate) fn malform(&mut self, id: &str) -> Result<(), StorageError> {
+        let prefix = self
+            .partition(true)?
+            .ok_or_else(|| decoded("a partition"))?;
+        let row = self.row_key(&prefix, id);
+        self.keys.done(prefix.into());
+        self.keys.write(row, vec![0; 3]);
+        Ok(())
+    }
+
     pub(crate) fn has(&mut self, id: &str) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
@@ -1576,11 +1588,7 @@ fn past(key: &Key, last: Option<&Column>) -> Vec<u8> {
 #[optimize(size)]
 #[inline(never)]
 fn decoded(what: &'static str) -> StorageError {
-    StorageError::Decode {
-        expected: what,
-        index: 0,
-        got: "another order key".to_owned(),
-    }
+    StorageError::corrupt(what, "another order key".to_owned())
 }
 
 fn as_slice(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {

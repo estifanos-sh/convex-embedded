@@ -193,11 +193,7 @@ impl Record {
 #[optimize(size)]
 #[inline(never)]
 fn packed_corrupt() -> StorageError {
-    StorageError::Decode {
-        expected: "a packed column",
-        index: 0,
-        got: "a malformed packed column".to_owned(),
-    }
+    StorageError::corrupt("a packed column", "a malformed packed column".to_owned())
 }
 
 pub(crate) struct Values<'a>(value::Reader<'a>);
@@ -206,22 +202,17 @@ pub(crate) struct Values<'a>(value::Reader<'a>);
 #[optimize(size)]
 #[inline(never)]
 fn unshared() -> StorageError {
-    StorageError::Decode {
-        expected: "a text column's shared prefix",
-        index: 0,
-        got: "a prefix the text before it does not hold".to_owned(),
-    }
+    StorageError::corrupt(
+        "a text column's shared prefix",
+        "a prefix the text before it does not hold".to_owned(),
+    )
 }
 
 #[cold]
 #[optimize(size)]
 #[inline(never)]
 fn corrupt(_: value::Refusal) -> StorageError {
-    StorageError::Decode {
-        expected: "stored record",
-        index: 0,
-        got: "a malformed record".to_owned(),
-    }
+    StorageError::corrupt("stored record", "a malformed record".to_owned())
 }
 
 impl<'a> Values<'a> {

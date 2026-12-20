@@ -11,11 +11,7 @@ use crate::types::RemoteMember;
 #[optimize(size)]
 #[inline(never)]
 pub(super) fn unnumbered() -> StorageError {
-    StorageError::Decode {
-        expected: "a subscription's ordinal",
-        index: 0,
-        got: "a negative ordinal".to_owned(),
-    }
+    StorageError::corrupt("a subscription's ordinal", "a negative ordinal".to_owned())
 }
 
 const NAME: u8 = 0;

@@ -22,7 +22,9 @@ cutover moved the store, the refusal stands and no pack serves, for none may mig
 ## Corrupt
 
 A tag (storage/cipher.md, Tamper) or structure failure the engine raises at any time (a segment block a read or a merge
-meets, an arena record, a replay the open refuses (Torn)) ends the instance as an unreadable store does at open:
+meets, an arena record, a replay the open refuses (Torn)), or a record of the store's own that its
+codec refuses (storage/layout.md, Emptied), which the step that read it ends, ends the instance as an
+unreadable store does at open:
 that call answers `EMBEDDED_STORE_ENDED`, and the core's reopen deletes the store's files
 first, its outbox kept and replayed (storage/outbox.md, Recovery); its unreadable bytes keep
 nothing else (storage/outbox.md, Kept). The calls in flight and those
@@ -39,8 +41,10 @@ A read the platform fails (an I/O error reading a segment block or an arena reco
 a file OPFS or the file system refuses) is no damage: that call fails `EMBEDDED_STORAGE`
 (errors/codes.yaml, Storage), nothing is emptied, cut or written in its place, the instance serves
 on, and the next call that needs those bytes reads them again, as the outbox leaves a range it
-cannot read where it lies and goes on (storage/outbox.md, Damaged). Only bytes read whole that a tag
-or a structure check refuses are Corrupt.
+cannot read where it lies and goes on (storage/outbox.md, Damaged). Only bytes read whole that a tag,
+a structure check or a store record's codec refuses are Corrupt. A decode of what the store is handed
+(a host's input, the deployment's frames, a peer's rows) or of the outbox's own frames (storage/outbox.md,
+Damaged) is no damage of the store: that call fails `EMBEDDED_STORAGE` and the instance serves on.
 
 A store step remembers the first failure the engine, arena or outbox hands it. Even if its work
 catches the failure and returns success, each later keyspace commit in the step rolls back and

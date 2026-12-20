@@ -1,6 +1,7 @@
 //! `corrupt`: a segment block flipped after open, rot in a frame of the outbox with frames after
-//! it, a torn tail and an arena record, each with `n` and `10n` calls queued and as many applied
-//! (docs/spec/storage/end.md, Corrupt and Torn; docs/spec/storage/outbox.md, Rot).
+//! it, a torn tail, an arena record and a document whose stored value its codec refuses, each with
+//! `n` and `10n` calls queued and as many applied (docs/spec/storage/end.md, Corrupt and Torn;
+//! docs/spec/storage/outbox.md, Rot).
 use std::path::Path;
 
 use super::store::{Flaw, Recovery, corrupt as probe};
@@ -34,6 +35,15 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             8,
             Flaw::Arena,
             "arena",
+            Some("EMBEDDED_STORE_ENDED"),
+            2,
+            true,
+            true,
+        ),
+        (
+            8,
+            Flaw::Record,
+            "record",
             Some("EMBEDDED_STORE_ENDED"),
             2,
             true,

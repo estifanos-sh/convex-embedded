@@ -161,22 +161,17 @@ fn head_decode(mapping: IdMap, bytes: &[u8]) -> Result<RowHead, StorageError> {
 #[optimize(size)]
 #[inline(never)]
 fn unstated() -> StorageError {
-    StorageError::Decode {
-        expected: "a mapping's state",
-        index: 0,
-        got: "an unknown state".to_owned(),
-    }
+    StorageError::corrupt("a mapping's state", "an unknown state".to_owned())
 }
 
 #[cold]
 #[optimize(size)]
 #[inline(never)]
 fn unmapped() -> StorageError {
-    StorageError::Decode {
-        expected: "the hosted id a projected row maps to",
-        index: 0,
-        got: "no mapping".to_owned(),
-    }
+    StorageError::corrupt(
+        "the hosted id a projected row maps to",
+        "no mapping".to_owned(),
+    )
 }
 
 impl Keys<'_> {

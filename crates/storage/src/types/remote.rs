@@ -332,14 +332,9 @@ impl ResultEntry {
             rows,
             page: None,
             withheld,
-            skeleton_hash: values
-                .bytes()?
-                .try_into()
-                .map_err(|_| StorageError::Decode {
-                    expected: "a skeleton digest",
-                    index: 0,
-                    got: "another width".to_owned(),
-                })?,
+            skeleton_hash: values.bytes()?.try_into().map_err(|_| {
+                StorageError::corrupt("a skeleton digest", "another width".to_owned())
+            })?,
         };
         Ok(StoredPart { entry, unheld })
     }
