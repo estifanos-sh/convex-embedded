@@ -642,6 +642,33 @@ impl Keys {
         Ok(moved)
     }
 
+    /// docs/spec/sync/keys.yaml, Hosted; docs/spec/sync/sealer.yaml, Asked
+    pub(super) fn unmint(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
+        let mut retired = Vec::new();
+        for (name, audience) in &self.audiences {
+            if audience.root().is_some()
+                || !audience.ring.entries.is_empty()
+                || audience.ring.proposed.is_some()
+                || audience.staging.is_some()
+                || self.rooting(name)
+                || value::Minted::decode(&name.1).is_none()
+            {
+                continue;
+            }
+            if crate::sealer::hosted(store, &name.0, &name.1)?.is_some()
+                || store.doc().image(&name.0, &name.1)?.is_none()
+            {
+                retired.push(name.clone());
+            }
+        }
+        for name in &retired {
+            self.audiences.remove(name);
+            self.behind.remove(name);
+            self.wanted.remove(name);
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/keys.yaml, Hosted
     fn named_row(
         &mut self,

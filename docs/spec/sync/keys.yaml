@@ -69,7 +69,10 @@ Hosted:
     its `mints` page files the root's minted id as inserted under that hosted id (fields/lineage.yaml,
     Filed), and files the keyring under the hosted id, so a member holding only the hosted id finds
     it. An envelope binds its root's digest and no row id (fields/sealed.yaml, Bound), so a value
-    sealed before the `Named` opens after it.
+    sealed before the `Named` opens after it. An audience a device holds by a minted id it has not
+    rooted ends once that id names no row its store holds, a run that minted it superseded, or its
+    row's insert settles: the row's audience is then the one its hosted id names, and the device
+    keeps no read for the minted one (sync/sealer.yaml, Asked).
   from: [Keyring, Rooted, storage/ids.Minted, fields/lineage.Filed, principles.Authorization]
 
 Trusted:
