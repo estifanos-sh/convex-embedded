@@ -148,12 +148,6 @@ internal class Optimism {
     }
 
     /// docs/spec/mutations/optimistic.yaml, Native
-    fun drop(update: Update): Boolean {
-        updates.remove(update)
-        return lay()
-    }
-
-    /// docs/spec/mutations/optimistic.yaml, Native
     class Settled(val update: Update, val answered: Boolean)
 
     /// docs/spec/mutations/optimistic.yaml, Native

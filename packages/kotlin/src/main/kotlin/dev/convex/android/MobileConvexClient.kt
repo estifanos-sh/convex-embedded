@@ -275,7 +275,7 @@ class MobileConvexClient(
         } catch (error: Throwable) {
             opened ?: run {
                 if (kind == CallKind.Mutation) taken.unmake()
-                if (update != null) withContext(NonCancellable + Dispatchers.Main.immediate) { taken.laid(optimism.drop(update)) }
+                if (update != null) taken.turn(laid = listOf(Optimism.Settled(update, answered = false))) {}
                 throw error
             }
         }
