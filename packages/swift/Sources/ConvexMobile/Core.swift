@@ -246,11 +246,9 @@ final class Taken: @unchecked Sendable {
   private let hold = cem_hold_open()
   /// docs/spec/runtime/swift.yaml, Handed
   let transitions = PassthroughSubject<Void, Never>()
-  /// docs/spec/mutations/optimistic.yaml, Plain
+  /// docs/spec/mutations/optimistic.yaml, Native
   let optimism = Optimism()
   private var state = State.idle
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  private(set) var stood: Int64?
 
   /// docs/spec/runtime/swift.yaml, Handed
   private enum State {
@@ -262,13 +260,7 @@ final class Taken: @unchecked Sendable {
     cem_hold_close(hold)
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  var releasedAt: Int64? {
-    var landed: Int64 = 0
-    return cem_hold_landed(hold, &landed) ? landed : nil
-  }
-
-  /// docs/spec/mutations/optimistic.yaml, Plain
+  /// docs/spec/mutations/optimistic.yaml, Native
   func laid(_ handed: Bool) {
     guard handed else { return }
     state = .handed
@@ -290,7 +282,8 @@ final class Taken: @unchecked Sendable {
     }
   }
 
-  func land(_ landed: Int64?, _ hands: [Hand], took: UInt32) {
+  /// docs/spec/mutations/optimistic.yaml, Native
+  func land(_ landed: Int64?, _ hands: [Hand], took: UInt32, settled: [Optimism.Settled]) {
     let subscribers = hands.map { UInt64($0.subscriber) }
     let contexts: [UnsafeMutableRawPointer?] = hands.map {
       $0.taken = self
@@ -299,15 +292,21 @@ final class Taken: @unchecked Sendable {
     cem_hold_land(
       hold, landed != nil, landed ?? 0, took, subscribers, contexts, UInt(contexts.count), Self.handed,
       Self.released)
-    if let landed { stood = landed }
-    relaid()
+    relaid(settled)
     transitioned()
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  private func relaid() {
-    let at = releasedAt
-    if MainActor.assumeIsolated({ optimism.released(at) }) { state = .handed }
+  /// docs/spec/mutations/optimistic.yaml, Native
+  func settle(_ settled: [Optimism.Settled]) {
+    relaid(settled)
+    transitioned()
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Native
+  private func relaid(_ settled: [Optimism.Settled] = []) {
+    var releases: UInt64 = 0
+    let holding = cem_hold_held(hold, &releases)
+    if MainActor.assumeIsolated({ optimism.land(settled, releases: releases, holding: holding) }) { state = .handed }
   }
 
   func clear() {

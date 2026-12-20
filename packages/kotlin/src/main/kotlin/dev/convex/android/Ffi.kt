@@ -115,6 +115,9 @@ interface MobileConvexClientInterface {
 
     suspend fun mutation(name: String, args: Map<String, String>): String
 
+    /// docs/spec/runtime/kotlin.yaml, Optimistic; docs/spec/mutations/optimistic.yaml, Native
+    suspend fun mutation(name: String, args: Map<String, String>, optimisticUpdate: OptimisticLocalStore.() -> Unit): String
+
     suspend fun query(name: String, args: Map<String, String>): String
 
     /// docs/spec/runtime/kotlin.yaml, Signed

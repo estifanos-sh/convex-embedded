@@ -22,22 +22,17 @@ Shape:
 
 Optimistic:
   rule: >-
-    `mutation(name, args, optimisticUpdate)` is Convex's `optimisticUpdate` option in Kotlin's idiom
-    (mutations/optimistic.yaml, Plain): the update, a lambda with an `OptimisticLocalStore`
-    receiver, is laid over the client's subscriptions on the main thread before the call is made, at
-    once when the caller is already on it, each subscriber of a query it set handed the value it set
-    and `transitionFlow` emitting before the call first suspends, so a collector on
-    `Dispatchers.Main.immediate` reads the laid value before control returns to the main thread's
-    next message, as Swift's main-actor call does; it is laid again over every answer handed
-    meanwhile. `getQuery` reads a query by name and arguments, null while it loads, `getAllQueries`
-    lists every subscribed query of a name with its `QueryArgs`, and `setQuery` sets a serializable
-    value its subscribers decode as they decode an answer. The update is dropped in the release of
-    the client's hold (queries/watches.yaml, Taken) that hands the call's answers, the release at or
-    after the stamp the last turn landed at when the call returned, or at once when the call fails
-    or is cancelled, each subscriber of a query it set handed the answer again; a release that drops
-    one or lays the updates again is a transition (Transitioned). A client with no update laid hands
-    each answer as it lands.
-  from: [Shape, Main, Transitioned, mutations/optimistic.Plain, queries/watches.Taken]
+    `mutation(name, args, optimisticUpdate)` is Convex's `optimisticUpdate` option in Kotlin's
+    idiom: the update, an optional lambda with an `OptimisticLocalStore` receiver, runs as
+    mutations/optimistic.yaml, Native says, and reaches a client built by `ffiClientFactory` through
+    `MobileConvexClientInterface.mutation(name, args, optimisticUpdate)`. Laid from the main thread,
+    it hands its subscribers and emits `transitionFlow` before the call first suspends, so a
+    collector on `Dispatchers.Main.immediate` reads the laid value before the main thread takes its
+    next message. `getQuery` reads a query by name and arguments, null while it loads,
+    `getAllQueries` lists every subscribed query of a name with its `QueryArgs`, and `setQuery` sets
+    a serializable value its subscribers decode as they decode an answer; a drop or re-lay is a
+    transition (Transitioned).
+  from: [Shape, Main, Transitioned, mutations/optimistic.Native]
 
 Placed:
   rule: >-

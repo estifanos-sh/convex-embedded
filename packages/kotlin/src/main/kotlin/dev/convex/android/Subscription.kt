@@ -40,11 +40,15 @@ internal fun <T> subscription(
 /// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries/watches.yaml, Transition
 private class Results<T>(
     private val deserializer: DeserializationStrategy<T>,
-    /** docs/spec/mutations/optimistic.yaml, Plain */
+    /** docs/spec/mutations/optimistic.yaml, Native */
     private val optimistic: Pair<Optimism, Optimism.Key>?,
 ) : QuerySubscriber, TypedSubscriber, OptimisticSink {
-    /// docs/spec/mutations/optimistic.yaml, Plain
+    /// docs/spec/mutations/optimistic.yaml, Native
     private var last: Result<T>? = null
+
+    /// docs/spec/mutations/optimistic.yaml, Native
+    override val answered: Boolean
+        get() = last?.isSuccess == true
 
     private sealed interface Slot<out T> {
         object Idle : Slot<Nothing>
@@ -151,7 +155,7 @@ private class Results<T>(
         }
     }
 
-    /** docs/spec/mutations/optimistic.yaml, Plain */
+    /** docs/spec/mutations/optimistic.yaml, Native */
     override fun show(tree: JsonElement): (() -> Unit)? =
         try {
             deposit(Result.success(jsonApi.decodeFromJsonElement(deserializer, tree)))
@@ -159,7 +163,7 @@ private class Results<T>(
             null
         }
 
-    /** docs/spec/mutations/optimistic.yaml, Plain */
+    /** docs/spec/mutations/optimistic.yaml, Native */
     override fun restore(): (() -> Unit)? = last?.let(::deposit)
 
     private fun prepareDecoded(decode: () -> T): () -> (() -> Unit)? =
@@ -175,14 +179,17 @@ private class Results<T>(
         }
 
     override fun depositEmbeddedError(error: ClientException.EmbeddedException): (() -> Unit)? =
-        deposit(Result.failure(ServerError.from(error)))
+        failed(Result.failure(ServerError.from(error)))
 
     override fun depositError(message: String, value: String?): (() -> Unit)? =
-        deposit(
-            Result.failure(
-                if (value == null) ServerError(message) else ConvexError(message, value),
-            ),
-        )
+        failed(Result.failure(if (value == null) ServerError(message) else ConvexError(message, value)))
+
+    /** docs/spec/mutations/optimistic.yaml, Native */
+    private fun failed(result: Result<T>): (() -> Unit)? {
+        val (optimism, key) = optimistic ?: return deposit(result)
+        last = result
+        return optimism.arrived(key, null) { deposit(result) }
+    }
 
     override fun onError(message: String, value: String?) {
         depositError(message, value)?.invoke()

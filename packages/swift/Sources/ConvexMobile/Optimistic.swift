@@ -71,6 +71,8 @@ public struct QueryArgs: Hashable, Sendable {
 
 /// docs/spec/mutations/optimistic.yaml, Plain
 protocol OptimisticSink: AnyObject {
+  /// docs/spec/mutations/optimistic.yaml, Native
+  @MainActor var answered: Bool { get }
   @MainActor func show(_ laid: Data)
   @MainActor func restore()
 }
@@ -80,7 +82,7 @@ protocol OptimisticSink: AnyObject {
 final class Optimism {
   struct Key: Hashable {
     let name: String
-    /// docs/spec/mutations/optimistic.yaml, Plain
+    /// docs/spec/mutations/optimistic.yaml, Native
     let args: [String: String]
 
     init(_ name: String, _ args: QueryArgs) {
@@ -97,7 +99,7 @@ final class Optimism {
     }
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
+  /// docs/spec/mutations/optimistic.yaml, Native
   enum Raw {
     case node(Node)
     case json(String)
@@ -131,11 +133,18 @@ final class Optimism {
     weak var sink: (any OptimisticSink)?
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
+  /// docs/spec/mutations/optimistic.yaml, Native
+  struct Settled {
+    let update: Update
+    let answered: Bool
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Native
+  @MainActor
   final class Update {
     enum Phase {
       case laid
-      case due(at: Int64)
+      case due(after: UInt64)
     }
 
     let run: @MainActor (OptimisticLocalStore) -> Void
@@ -149,7 +158,7 @@ final class Optimism {
   private var entries: [Key: Entry] = [:]
   private var updates: [Update] = []
   private var overlay: [Key: Laid] = [:]
-  /// docs/spec/mutations/optimistic.yaml, Plain
+  /// docs/spec/mutations/optimistic.yaml, Native
   private var landed: Set<Key> = []
 
   nonisolated init() {}
@@ -158,7 +167,7 @@ final class Optimism {
     let entry = entries[key] ?? Entry(args)
     entries[key] = entry
     entry.sinks[ObjectIdentifier(sink)] = Weak(sink: sink)
-    if let laid = overlay[key], case .laid(let data) = laid.raw { sink.show(data) }
+    if sink.answered, let laid = overlay[key], case .laid(let data) = laid.raw { sink.show(data) }
   }
 
   func unsubscribe(_ key: Key, _ sink: any OptimisticSink) {
@@ -167,39 +176,37 @@ final class Optimism {
     if entry.sinks.isEmpty { entries[key] = nil }
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
+  /// docs/spec/mutations/optimistic.yaml, Native
   func arrived(_ key: Key, _ raw: Raw, show: () -> Void) {
     entries[key]?.settled = raw
     if updates.isEmpty && overlay.isEmpty { return show() }
     landed.insert(key)
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
+  /// docs/spec/mutations/optimistic.yaml, Native
   func apply(_ update: Update) -> Bool {
     updates.append(update)
     return lay()
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  func answered(_ update: Update, stood: Int64?, released: Int64?) -> Bool {
-    guard let stood, released.map({ $0 < stood }) ?? true else { return drop(update) }
-    update.phase = .due(at: stood)
-    return false
-  }
-
-  /// docs/spec/mutations/optimistic.yaml, Plain
+  /// docs/spec/mutations/optimistic.yaml, Native
   func drop(_ update: Update) -> Bool {
     updates.removeAll { $0 === update }
     return lay()
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  func released(_ at: Int64?) -> Bool {
+  /// docs/spec/mutations/optimistic.yaml, Native
+  func land(_ settled: [Settled], releases: UInt64, holding: Bool) -> Bool {
     let before = updates.count
-    if let at {
-      updates.removeAll { update in
-        if case .due(let due) = update.phase { due <= at } else { false }
+    for each in settled {
+      if each.answered, holding {
+        each.update.phase = .due(after: releases)
+      } else {
+        updates.removeAll { $0 === each.update }
       }
+    }
+    updates.removeAll { update in
+      if case .due(let after) = update.phase { releases > after } else { false }
     }
     guard updates.count != before || !landed.isEmpty else { return false }
     return lay()
@@ -224,7 +231,7 @@ final class Optimism {
       for weak in entry.sinks.values {
         guard let sink = weak.sink else { continue }
         handed = true
-        if case .laid(let data)? = overlay[key]?.raw { sink.show(data) } else { sink.restore() }
+        if sink.answered, case .laid(let data)? = overlay[key]?.raw { sink.show(data) } else { sink.restore() }
       }
     }
     return handed

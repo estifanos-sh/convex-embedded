@@ -30,6 +30,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.util.Log
 import dev.convex.android.EmbeddedStore
+import dev.convex.android.Optimism
 import dev.convex.android.PeerRefusal
 import dev.convex.android.PeerRoom
 import dev.convex.android.Publication
@@ -109,6 +110,8 @@ internal class Device private constructor(
   override val scope = CoroutineScope(SupervisorJob() + host)
 
   private val answers = HashMap<Long, Awaited>()
+  /// docs/spec/mutations/optimistic.yaml, Native; docs/spec/runtime/kotlin.yaml, Optimistic
+  private val laid = HashMap<Long, Optimism.Update>()
   private var edges: Pair<Context, ComponentCallbacks2>? = null
   private val watches = HashMap<Long, Follower>()
   /// docs/spec/fields/base.yaml, Device; docs/spec/runtime/calls.yaml, Landed
@@ -246,7 +249,7 @@ internal class Device private constructor(
 
   /// docs/spec/runtime/kotlin.yaml, Serial
   suspend fun ask(build: (Long) -> CoreInput): CoreAnswer {
-    val (call, answered) = withContext(host) { open(build) }
+    val (call, answered) = withContext(host) { open(build = build) }
     try {
       return answered.await()
     } finally {
@@ -260,14 +263,16 @@ internal class Device private constructor(
   }
 
   /// docs/spec/runtime/kotlin.yaml, Serial
-  fun open(build: (Long) -> CoreInput): Pair<Long, CompletableDeferred<CoreAnswer>> {
+  fun open(update: Optimism.Update? = null, build: (Long) -> CoreInput): Pair<Long, CompletableDeferred<CoreAnswer>> {
     val answered = CompletableDeferred<CoreAnswer>()
     val input = build(0L)
     val call = give(input)
     if (state !is State.Open) {
       if (input is CoreInput.Call && input.request.kind == CallKind.Mutation) taken.unmake()
+      if (update != null) taken.turn(laid = listOf(Optimism.Settled(update, answered = false))) {}
       answered.completeExceptionally(refusal)
     } else {
+      if (update != null) laid[call] = update
       answers[call] = Awaited(
         answered,
         when {
@@ -315,9 +320,9 @@ internal class Device private constructor(
   /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/queries/watches.yaml, Transition, Taken; docs/spec/mutations/settlement.yaml, Answered; docs/spec/fields/base.yaml, Device
   private fun land(turn: Turn, stood: Long?) {
     val lands = turn.landing.isNotEmpty() || stood != null || turn.took > 0
-    if (!lands && turn.callSettled.isEmpty()) return
+    if (!lands && turn.callSettled.isEmpty() && turn.laid.isEmpty()) return
     val at = stamp
-    taken.turn(turn.callSettled) {
+    taken.turn(turn.callSettled, turn.laid) {
       if (lands && state is State.Open) taken.land(at, turn.landing, turn.took)
     }
   }
@@ -326,6 +331,7 @@ internal class Device private constructor(
   private fun perform(effect: CoreEffect, turn: Turn) {
     when (effect) {
       is CoreEffect.Settle -> {
+        laid.remove(effect.call)?.let { turn.laid.add(Optimism.Settled(it, answered = effect.answer is CoreAnswer.Returned)) }
         val awaited = answers.remove(effect.call) ?: return
         val answer = effect.answer
         val settle = {
@@ -415,8 +421,17 @@ internal class Device private constructor(
     val unknown = StoreFailure(Failure(code = "EMBEDDED_COMMIT_INDETERMINATE", message = ended.failure.message))
     state = State.Ended(handle, ended)
     taken.clear()
+    unlaid()
     for (awaited in answers.values) awaited.answered.completeExceptionally(if (awaited.asker == Asker.Write) unknown else ended)
     answers.clear()
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Native; docs/spec/runtime/kotlin.yaml, Optimistic
+  private fun unlaid() {
+    if (laid.isEmpty()) return
+    val dropped = laid.values.map { Optimism.Settled(it, answered = false) }
+    laid.clear()
+    taken.turn(laid = dropped) {}
   }
 
   /// docs/spec/storage/durability.md, Edges
@@ -487,6 +502,7 @@ internal class Device private constructor(
       val outcome = runCatching { if (handle != null) Native.closed(handle) else Unit }
       for (awaited in answers.values) awaited.answered.completeExceptionally(StoreFailure(ENDED))
       answers.clear()
+      unlaid()
       state = State.Closed(outcome)
       done.completeWith(outcome)
       release()
@@ -624,6 +640,8 @@ private class Awaited(val answered: CompletableDeferred<CoreAnswer>, val asker: 
 private class Turn {
   val landing = ArrayList<Hand>()
   val callSettled = ArrayList<() -> Unit>()
+  /// docs/spec/mutations/optimistic.yaml, Native
+  val laid = ArrayList<Optimism.Settled>()
   val hostSettled = ArrayList<() -> Unit>()
   var took = 0
 }
@@ -647,11 +665,8 @@ internal class Hand(
 /** docs/spec/queries/watches.yaml, Taken, Transition; docs/spec/runtime/kotlin.yaml, Transitioned */
 internal class Taken {
   private val hold = Native.holdOpen()
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  val optimism = dev.convex.android.Optimism()
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  var stood: Long? = null
-    private set
+  /// docs/spec/mutations/optimistic.yaml, Native
+  val optimism = Optimism()
   private val resumes = ArrayList<() -> Unit>()
   /// docs/spec/runtime/kotlin.yaml, Transitioned
   val transitions = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -661,12 +676,14 @@ internal class Taken {
   private enum class State { Idle, Handed }
 
   /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/mutations/settlement.yaml, Answered
-  fun turn(settled: List<() -> Unit> = emptyList(), deposit: () -> Unit) {
+  fun turn(settled: List<() -> Unit> = emptyList(), laid: List<Optimism.Settled> = emptyList(), deposit: () -> Unit) {
     Dispatchers.Main.dispatch(
       EmptyCoroutineContext,
       Runnable {
         deposit()
-        if (optimism.released(released())) state = State.Handed
+        val releases = LongArray(1)
+        val holding = Native.holdHeld(hold, releases)
+        if (optimism.land(laid, releases[0], holding)) state = State.Handed
         val ready = resumes.toList()
         resumes.clear()
         for (resume in ready) resume()
@@ -684,13 +701,7 @@ internal class Taken {
     if (resume != null) resumes.add(resume)
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  fun released(): Long? {
-    val landed = LongArray(1)
-    return if (Native.holdLanded(hold, landed)) landed[0] else null
-  }
-
-  /// docs/spec/mutations/optimistic.yaml, Plain
+  /// docs/spec/mutations/optimistic.yaml, Native
   fun laid(handed: Boolean) {
     if (handed) transitions.tryEmit(Unit)
   }
@@ -705,7 +716,6 @@ internal class Taken {
   }
 
   fun land(landed: Long?, hands: List<Hand>, took: Int) {
-    if (landed != null) stood = landed
     val subscribers = LongArray(hands.size) { hands[it].subscriber }
     Native.holdLand(hold, landed != null, landed ?: 0L, took, subscribers, hands.toTypedArray<Released>())
   }

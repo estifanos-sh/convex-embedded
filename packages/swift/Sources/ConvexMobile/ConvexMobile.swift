@@ -47,16 +47,10 @@ public class ConvexClient {
     _ name: String, with args: [String: ConvexEncodable?]? = nil,
     optimisticUpdate: @escaping @MainActor (OptimisticLocalStore) -> Void
   ) async throws -> T {
+    let encoded = try args?.mapValues { try $0?.convexEncode() ?? "null" } ?? [:]
     let update = Optimism.Update(optimisticUpdate)
     ffiClient.apply(update)
-    do {
-      let result: T = try await mutation(name, with: args)
-      ffiClient.settle(update, answered: true)
-      return result
-    } catch {
-      ffiClient.settle(update, answered: false)
-      throw error
-    }
+    return try await ffiClient.run(.mutation, name, encoded, laid: update).decode(T.self)
   }
 
   /// docs/spec/mutations/optimistic.yaml, Plain; docs/spec/runtime/swift.yaml, Optimistic
@@ -578,6 +572,9 @@ where S.Input: Decodable, S.Failure == ClientError {
     guard more > 0 else { return }
     request(more)
   }
+
+  /// docs/spec/mutations/optimistic.yaml, Native
+  var answered: Bool { last != nil }
 
   /// docs/spec/mutations/optimistic.yaml, Plain
   func show(_ laid: Data) {

@@ -114,16 +114,16 @@ class MobileConvexClient(
     /// docs/spec/mutations/optimistic.yaml, Plain
     internal val optimism: Optimism get() = taken.optimism
 
-    /// docs/spec/mutations/optimistic.yaml, Plain
-    internal fun apply(update: Optimism.Update) = taken.laid(optimism.apply(update))
-
-    /// docs/spec/mutations/optimistic.yaml, Plain
-    internal fun settle(update: Optimism.Update, answered: Boolean) =
-        taken.laid(if (answered) optimism.answered(update, taken.stood, taken.released()) else optimism.drop(update))
-
     /// docs/spec/runtime/kotlin.yaml, Placed
     override suspend fun mutation(name: String, args: Map<String, String>): String =
         run(CallKind.Mutation, name, args).json(64)
+
+    /// docs/spec/runtime/kotlin.yaml, Placed, Optimistic; docs/spec/mutations/optimistic.yaml, Native
+    override suspend fun mutation(
+        name: String,
+        args: Map<String, String>,
+        optimisticUpdate: OptimisticLocalStore.() -> Unit,
+    ): String = run(CallKind.Mutation, name, args, optimisticUpdate).json(64)
 
     /// docs/spec/runtime/kotlin.yaml, Placed
     override suspend fun action(name: String, args: Map<String, String>): String =
@@ -255,16 +255,24 @@ class MobileConvexClient(
     }
 
     /// docs/spec/runtime/kotlin.yaml, Marshalled, Tree, Main; docs/spec/mutations/settlement.yaml, Answered
-    internal suspend fun run(kind: CallKind, name: String, args: Map<String, String>): JsonElement {
+    internal suspend fun run(
+        kind: CallKind,
+        name: String,
+        args: Map<String, String>,
+        optimisticUpdate: (OptimisticLocalStore.() -> Unit)? = null,
+    ): JsonElement {
+        val update = optimisticUpdate?.let { Optimism.Update(it) }
+        if (update != null) withContext(Dispatchers.Main.immediate) { taken.laid(optimism.apply(update)) }
         val landed = if (kind == CallKind.Mutation) taken.make() else null
         val (device, call, answered) = try {
             hosted { device ->
                 val request = device.request(kind, name, encode(args), landed)
-                val (call, answered) = device.open { id -> CoreInput.Call(id, request) }
+                val (call, answered) = device.open(update) { id -> CoreInput.Call(id, request) }
                 Triple(device, call, answered)
             }
         } catch (error: Throwable) {
             if (kind == CallKind.Mutation) taken.unmake()
+            if (update != null) withContext(NonCancellable + Dispatchers.Main.immediate) { taken.laid(optimism.drop(update)) }
             throw error
         }
         val answer = try {

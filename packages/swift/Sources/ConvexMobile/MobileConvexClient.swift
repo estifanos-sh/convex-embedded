@@ -112,15 +112,6 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     taken.laid(optimism.apply(update))
   }
 
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  @MainActor
-  func settle(_ update: Optimism.Update, answered: Bool) {
-    let handed =
-      answered
-      ? optimism.answered(update, stood: taken.stood, released: taken.releasedAt) : optimism.drop(update)
-    taken.laid(handed)
-  }
-
   /// docs/spec/runtime/swift.yaml, Handed
   func transitions() -> AnyPublisher<Void, Never> {
     taken.transitions.eraseToAnyPublisher()
@@ -156,7 +147,9 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   }
 
   /// docs/spec/runtime/swift.yaml, Tree, Decoded, Routed
-  nonisolated(nonsending) func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws -> Node {
+  nonisolated(nonsending) func run(
+    _ kind: Wire.CallKind, _ name: String, _ args: [String: String], laid update: Optimism.Update? = nil
+  ) async throws -> Node {
     let landed = kind == .mutation ? taken.make() : nil
     let device: Host
     let request: Wire.CallRequest
@@ -165,10 +158,14 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
       request = device.request(kind, name, try Self.encode(args), landed: landed)
     } catch {
       if kind == .mutation { taken.unmake() }
+      if let update {
+        let taken = taken
+        await MainActor.run { taken.settle([Optimism.Settled(update: update, answered: false)]) }
+      }
       throw error
     }
     do {
-      return try Self.value(try await device.ask { .call(call: $0, request: request) })
+      return try Self.value(try await device.ask(laid: update) { .call(call: $0, request: request) })
     } catch {
       throw Self.failure(error)
     }

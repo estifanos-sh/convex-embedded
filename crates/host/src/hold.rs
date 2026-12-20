@@ -14,6 +14,8 @@ pub(crate) enum Release {
 struct Held<H> {
     at: Option<i64>,
     stood: Option<i64>,
+    /// docs/spec/mutations/optimistic.yaml, Native
+    releases: u64,
     untaken: u32,
     behind: Vec<(u64, H)>,
 }
@@ -42,6 +44,7 @@ impl<H> Holds<H> {
             Held {
                 at: None,
                 stood: None,
+                releases: 0,
                 untaken: 0,
                 behind: Vec::new(),
             },
@@ -62,9 +65,14 @@ impl<H> Holds<H> {
         client.at
     }
 
-    /// docs/spec/mutations/optimistic.yaml, Plain
-    pub(crate) fn landed(&self, hold: u64) -> Option<i64> {
-        self.lock().get(&hold).and_then(|client| client.at)
+    /// docs/spec/mutations/optimistic.yaml, Native
+    pub(crate) fn held(&self, hold: u64) -> (u64, bool) {
+        self.lock().get(&hold).map_or((0, false), |client| {
+            (
+                client.releases,
+                client.untaken > 0 || !client.behind.is_empty(),
+            )
+        })
     }
 
     pub(crate) fn unmake(&self, hold: u64) -> bool {
@@ -103,6 +111,7 @@ impl<H> Holds<H> {
     pub(crate) fn clear(&self, hold: u64) -> Vec<H> {
         self.lock().get_mut(&hold).map_or_else(Vec::new, |client| {
             client.untaken = 0;
+            client.releases = client.releases.wrapping_add(1);
             std::mem::take(&mut client.behind)
                 .into_iter()
                 .map(|(_, hand)| hand)
@@ -117,6 +126,7 @@ impl<H> Held<H> {
             return Vec::new();
         }
         self.at = self.stood;
+        self.releases = self.releases.wrapping_add(1);
         let mut seen = BTreeSet::new();
         let mut released: Vec<(H, Release)> = std::mem::take(&mut self.behind)
             .into_iter()

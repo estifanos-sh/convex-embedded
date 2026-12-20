@@ -85,6 +85,9 @@ class QueryArgs @PublishedApi internal constructor(@PublishedApi internal val va
 
 /// docs/spec/mutations/optimistic.yaml, Plain
 internal interface OptimisticSink {
+    /// docs/spec/mutations/optimistic.yaml, Native
+    val answered: Boolean
+
     fun show(tree: JsonElement): (() -> Unit)?
 
     fun restore(): (() -> Unit)?
@@ -92,7 +95,7 @@ internal interface OptimisticSink {
 
 /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/mutations/optimistic.yaml, Plain
 internal class Optimism {
-    /// docs/spec/mutations/optimistic.yaml, Plain
+    /// docs/spec/mutations/optimistic.yaml, Native
     data class Key(val name: String, val args: Map<String, JsonElement>)
 
     class Laid(val tree: JsonElement)
@@ -102,12 +105,12 @@ internal class Optimism {
         val sinks = LinkedHashSet<OptimisticSink>()
     }
 
-    /// docs/spec/mutations/optimistic.yaml, Plain
+    /// docs/spec/mutations/optimistic.yaml, Native
     class Update(val run: OptimisticLocalStore.() -> Unit) {
         sealed interface Phase {
             data object Laid : Phase
 
-            data class Due(val at: Long) : Phase
+            data class Due(val after: Long) : Phase
         }
 
         var phase: Phase = Phase.Laid
@@ -116,12 +119,12 @@ internal class Optimism {
     private val entries = HashMap<Key, Entry>()
     private val updates = ArrayList<Update>()
     private var overlay: Map<Key, Laid> = emptyMap()
-    /// docs/spec/mutations/optimistic.yaml, Plain
+    /// docs/spec/mutations/optimistic.yaml, Native
     private val landed = LinkedHashSet<Key>()
 
     fun subscribe(key: Key, sink: OptimisticSink) {
         entries.getOrPut(key, ::Entry).sinks.add(sink)
-        overlay[key]?.let { sink.show(it.tree)?.invoke() }
+        if (sink.answered) overlay[key]?.let { sink.show(it.tree)?.invoke() }
     }
 
     fun unsubscribe(key: Key, sink: OptimisticSink) {
@@ -130,37 +133,36 @@ internal class Optimism {
         if (entry.sinks.isEmpty()) entries.remove(key)
     }
 
-    /// docs/spec/mutations/optimistic.yaml, Plain
-    fun arrived(key: Key, tree: JsonElement, show: () -> (() -> Unit)?): (() -> Unit)? {
+    /// docs/spec/mutations/optimistic.yaml, Native
+    fun arrived(key: Key, tree: JsonElement?, show: () -> (() -> Unit)?): (() -> Unit)? {
         entries[key]?.settled = tree
         if (updates.isEmpty() && overlay.isEmpty()) return show()
         landed.add(key)
         return null
     }
 
-    /// docs/spec/mutations/optimistic.yaml, Plain
+    /// docs/spec/mutations/optimistic.yaml, Native
     fun apply(update: Update): Boolean {
         updates.add(update)
         return lay()
     }
 
-    /// docs/spec/mutations/optimistic.yaml, Plain
-    fun answered(update: Update, stood: Long?, released: Long?): Boolean {
-        if (stood == null || (released != null && released >= stood)) return drop(update)
-        update.phase = Update.Phase.Due(stood)
-        return false
-    }
-
-    /// docs/spec/mutations/optimistic.yaml, Plain
+    /// docs/spec/mutations/optimistic.yaml, Native
     fun drop(update: Update): Boolean {
         updates.remove(update)
         return lay()
     }
 
-    /// docs/spec/mutations/optimistic.yaml, Plain
-    fun released(at: Long?): Boolean {
+    /// docs/spec/mutations/optimistic.yaml, Native
+    class Settled(val update: Update, val answered: Boolean)
+
+    /// docs/spec/mutations/optimistic.yaml, Native
+    fun land(settled: List<Settled>, releases: Long, holding: Boolean): Boolean {
         val before = updates.size
-        if (at != null) updates.removeAll { (it.phase as? Update.Phase.Due)?.let { due -> due.at <= at } == true }
+        for (each in settled) {
+            if (each.answered && holding) each.update.phase = Update.Phase.Due(releases) else updates.remove(each.update)
+        }
+        updates.removeAll { (it.phase as? Update.Phase.Due)?.let { due -> releases > due.after } == true }
         if (updates.size == before && landed.isEmpty()) return false
         return lay()
     }
@@ -180,7 +182,7 @@ internal class Optimism {
             val entry = entries[key] ?: continue
             for (sink in entry.sinks) {
                 handed = true
-                val laid = overlay[key]
+                val laid = overlay[key]?.takeIf { sink.answered }
                 (if (laid != null) sink.show(laid.tree) else sink.restore())?.let(resumes::add)
             }
         }

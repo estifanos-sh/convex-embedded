@@ -37,19 +37,13 @@ Routed:
 
 Optimistic:
   rule: >-
-    `mutation(_:with:optimisticUpdate:)` is Convex's `optimisticUpdate` option in Swift's idiom
-    (mutations/optimistic.yaml, Plain): a main-actor call whose update, a main-actor closure taking
-    an `OptimisticLocalStore`, is laid over the client's subscriptions before the call first
-    suspends, each subscriber of a query it set handed the value it set, and laid again over every
-    answer handed meanwhile. `getQuery` reads a query by name and arguments, nil while it loads,
-    `getAllQueries` lists every subscribed query of a name with its `QueryArgs`, and `setQuery`
-    sets an `Encodable` value its subscribers decode as they decode an answer. The update is dropped
-    in the release of the client's hold (queries/watches.yaml, Taken) that hands the call's answers,
-    the release at or after the stamp the last turn landed at when the call returned, or at once
-    when the call fails, each subscriber of a query it set handed the answer again; a release that
-    drops one or lays the updates again is a transition (Handed). A client with no update laid
-    hands each answer as it lands.
-  from: [Shape, Published, Handed, mutations/optimistic.Plain, queries/watches.Taken]
+    `mutation(_:with:optimisticUpdate:)` is Convex's `optimisticUpdate` option in Swift's idiom: a
+    main-actor call whose update, a main-actor closure taking an `OptimisticLocalStore`, runs as
+    mutations/optimistic.yaml, Native says, its arguments encoded before it is laid. `getQuery`
+    reads a query by name and arguments, nil while it loads, `getAllQueries` lists every subscribed
+    query of a name with its `QueryArgs`, and `setQuery` sets an `Encodable` value its subscribers
+    decode as they decode an answer; a drop or re-lay is a transition (Handed).
+  from: [Shape, Published, Handed, mutations/optimistic.Native]
 
 Thrown:
   rule: >-

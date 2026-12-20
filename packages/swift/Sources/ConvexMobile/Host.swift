@@ -59,6 +59,8 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   private(set) var state = State.asked
   private var answers: [UInt32: (Result<Wire.CoreAnswer, Error>) -> Void] = [:]
   private var writes: Set<UInt32> = []
+  /// docs/spec/mutations/optimistic.yaml, Native; docs/spec/runtime/swift.yaml, Optimistic
+  private var laid: [UInt32: Optimism.Update] = [:]
   private var edges: [NSObjectProtocol] = []
   private var watches: [UInt32: Follower] = [:]
   /// docs/spec/runtime/swift.yaml, Handed
@@ -353,15 +355,18 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   @discardableResult
   func open(
     _ build: (UInt32) -> Wire.CoreInput,
+    laid update: Optimism.Update? = nil,
     answered: @escaping (Result<Wire.CoreAnswer, Error>) -> Void
   ) -> UInt32? {
     let input = build(0)
     guard let call = numbered(input) else {
       if case .call(_, let request) = input, request.kind == .mutation { taken.unmake() }
+      if let update { relay([Optimism.Settled(update: update, answered: false)]) }
       answered(.failure(refusal))
       return nil
     }
     answers[call] = answered
+    if let update { laid[call] = update }
     switch input {
     case .commit:
       writes.insert(call)
@@ -373,12 +378,14 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   }
 
   /// docs/spec/runtime/swift.yaml, Abandoned
-  func ask(_ build: @escaping (UInt32) -> Wire.CoreInput) async throws -> Wire.CoreAnswer {
+  func ask(
+    laid update: Optimism.Update? = nil, _ build: @escaping (UInt32) -> Wire.CoreInput
+  ) async throws -> Wire.CoreAnswer {
     let call = Handle()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
-          guard let id = self.open(build, answered: { continuation.resume(with: $0) }) else {
+          guard let id = self.open(build, laid: update, answered: { continuation.resume(with: $0) }) else {
             call.state = .refused
             return
           }
@@ -462,6 +469,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     state = .ended(core, ended, held)
     shut.close()
     taken.clear()
+    unlaid()
     let waiting = answers
     let written = writes
     answers = [:]
@@ -516,6 +524,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
           let waiting = self.answers
           self.answers = [:]
           self.writes = []
+          self.unlaid()
           for answered in waiting.values { answered(.failure(Wire.Refused(failure: Self.ended))) }
           continuation.resume()
         }
@@ -548,19 +557,36 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
 
   /// docs/spec/queries/watches.yaml, Transition, Taken; docs/spec/fields/base.yaml, Device; docs/spec/runtime/swift.yaml, Handed
   private func land(_ turn: Turn, moved: Bool) {
-    guard !turn.landing.isEmpty || moved || turn.took > 0 else { return }
+    guard !turn.landing.isEmpty || moved || turn.took > 0 || !turn.laid.isEmpty else { return }
     let shut = self.shut
     let taken = self.taken
     let at = stamp
     DispatchQueue.main.async {
-      if !shut.closed { taken.land(at, turn.landing, took: turn.took) }
+      if shut.closed { taken.settle(turn.laid) } else { taken.land(at, turn.landing, took: turn.took, settled: turn.laid) }
     }
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Native; docs/spec/runtime/swift.yaml, Optimistic
+  private func relay(_ settled: [Optimism.Settled]) {
+    let taken = self.taken
+    DispatchQueue.main.async { taken.settle(settled) }
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Native; docs/spec/runtime/swift.yaml, Optimistic
+  private func unlaid() {
+    let dropped = laid.values.map { Optimism.Settled(update: $0, answered: false) }
+    laid = [:]
+    if !dropped.isEmpty { relay(dropped) }
   }
 
   /// docs/spec/runtime/swift.yaml, Handed
   private func perform(_ effect: Wire.CoreEffect, _ turn: inout Turn) {
     switch effect {
     case .settle(let call, let answer):
+      if let update = laid.removeValue(forKey: call) {
+        let returned = if case .returned = answer { true } else { false }
+        turn.laid.append(Optimism.Settled(update: update, answered: returned))
+      }
       guard let answered = answers.removeValue(forKey: call) else { return }
       writes.remove(call)
       turn.settled.append {
@@ -666,6 +692,8 @@ private struct Turn {
   var landing: [Hand] = []
   var settled: [() -> Void] = []
   var took: UInt32 = 0
+  /// docs/spec/mutations/optimistic.yaml, Native
+  var laid: [Optimism.Settled] = []
 }
 
 /// docs/spec/runtime/swift.yaml, Handed

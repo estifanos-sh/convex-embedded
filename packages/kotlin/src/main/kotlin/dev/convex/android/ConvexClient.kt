@@ -6,8 +6,6 @@ import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.Paused
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -20,7 +18,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -122,11 +119,22 @@ open class ConvexClient(
 
     /// docs/spec/runtime/kotlin.yaml, Marshalled
     @PublishedApi
-    internal suspend fun result(kind: CallKind, name: String, args: Map<String, Any?>?): JsonElement {
+    internal suspend fun result(
+        kind: CallKind,
+        name: String,
+        args: Map<String, Any?>?,
+        optimisticUpdate: (OptimisticLocalStore.() -> Unit)? = null,
+    ): JsonElement {
         val encoded = args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf()
         val client = ffiClient
-        if (client is MobileConvexClient) return client.run(kind, name, encoded)
-        return jsonApi.parseToJsonElement(if (kind == CallKind.Mutation) client.mutation(name, encoded) else client.action(name, encoded))
+        if (client is MobileConvexClient) return client.run(kind, name, encoded, optimisticUpdate)
+        return jsonApi.parseToJsonElement(
+            when {
+                kind != CallKind.Mutation -> client.action(name, encoded)
+                optimisticUpdate != null -> client.mutation(name, encoded, optimisticUpdate)
+                else -> client.mutation(name, encoded)
+            },
+        )
     }
 
     /// docs/spec/runtime/kotlin.yaml, Socket, First
@@ -195,10 +203,14 @@ open class ConvexClient(
         }
     }
 
-    /// docs/spec/runtime/kotlin.yaml, Placed, Thrown
-    suspend inline fun <reified T> mutation(name: String, args: Map<String, Any?>? = null): T {
+    /// docs/spec/runtime/kotlin.yaml, Placed, Thrown, Optimistic; docs/spec/mutations/optimistic.yaml, Native
+    suspend inline fun <reified T> mutation(
+        name: String,
+        args: Map<String, Any?>? = null,
+        noinline optimisticUpdate: (OptimisticLocalStore.() -> Unit)? = null,
+    ): T {
         try {
-            val result = result(CallKind.Mutation, name, args)
+            val result = result(CallKind.Mutation, name, args, optimisticUpdate)
             try {
                 return jsonApi.decodeFromJsonElement<T>(result)
             } catch (e: Throwable) {
@@ -213,39 +225,15 @@ open class ConvexClient(
         }
     }
 
-    /// docs/spec/mutations/optimistic.yaml, Plain; docs/spec/runtime/kotlin.yaml, Optimistic
-    suspend inline fun <reified T> mutation(
+    /// docs/spec/runtime/kotlin.yaml, Shape, Optimistic; docs/spec/mutations/optimistic.yaml, Native
+    @JvmName("voidMutation")
+    suspend fun mutation(
         name: String,
         args: Map<String, Any?>? = null,
-        noinline optimisticUpdate: OptimisticLocalStore.() -> Unit,
-    ): T = optimistic(optimisticUpdate) { mutation<T>(name, args) }
-
-    /// docs/spec/mutations/optimistic.yaml, Plain; docs/spec/runtime/kotlin.yaml, Optimistic
-    @JvmName("voidOptimisticMutation")
-    suspend fun mutation(name: String, args: Map<String, Any?>? = null, optimisticUpdate: OptimisticLocalStore.() -> Unit) =
-        optimistic(optimisticUpdate) { mutation(name, args) }
-
-    /// docs/spec/mutations/optimistic.yaml, Plain; docs/spec/runtime/kotlin.yaml, Optimistic
-    @PublishedApi
-    internal suspend fun <T> optimistic(update: OptimisticLocalStore.() -> Unit, call: suspend () -> T): T {
-        val client = ffiClient as? MobileConvexClient ?: return call()
-        val laid = Optimism.Update(update)
-        withContext(Dispatchers.Main.immediate) { client.apply(laid) }
-        val result = try {
-            call()
-        } catch (error: Throwable) {
-            withContext(NonCancellable + Dispatchers.Main.immediate) { client.settle(laid, answered = false) }
-            throw error
-        }
-        withContext(NonCancellable + Dispatchers.Main.immediate) { client.settle(laid, answered = true) }
-        return result
-    }
-
-    /// docs/spec/runtime/kotlin.yaml, Shape
-    @JvmName("voidMutation")
-    suspend fun mutation(name: String, args: Map<String, Any?>? = null) {
+        optimisticUpdate: (OptimisticLocalStore.() -> Unit)? = null,
+    ) {
         try {
-            result(CallKind.Mutation, name, args)
+            result(CallKind.Mutation, name, args, optimisticUpdate)
         } catch (e: ClientException) {
             throw e.toError()
         }

@@ -3,6 +3,7 @@ package dev.convex.android.testing
 import dev.convex.android.AuthTokenProvider
 import dev.convex.android.MobileConvexClientInterface
 import dev.convex.android.NoPointer
+import dev.convex.android.OptimisticLocalStore
 import dev.convex.android.QuerySubscriber
 import dev.convex.android.SubscriptionHandle
 import dev.convex.android.toJsonElement
@@ -24,6 +25,12 @@ class FakeFfiClient : MobileConvexClientInterface {
         mutations[name] = args
         return Json.encodeToString<Unit?>(null)
     }
+
+    override suspend fun mutation(
+        name: String,
+        args: Map<String, String>,
+        optimisticUpdate: OptimisticLocalStore.() -> Unit,
+    ): String = mutation(name, args)
 
     override suspend fun query(name: String, args: Map<String, String>): String {
         TODO("Not yet implemented")

@@ -14,3 +14,22 @@ Plain:
     that fails or is refused at its answer. So until the device's own run or the deployment's
     answer lands, a watch the update sets shows the app's update, and from then on the answer.
   from: [principles.Convex, sync/hosted.Resolved, queries/watches.Transition]
+
+Native:
+  rule: >-
+    A Swift or Kotlin client runs Plain over the subscriptions its hold hands (queries/watches.yaml,
+    Taken). The update is laid on the main thread before the call reaches the store, and before the
+    call first suspends each subscriber that holds an answer is handed the value the update set and
+    the client's transition is heard; a subscriber with no answer yet is handed nothing, so rolling
+    the update back leaves it loading, as Convex's query reads `undefined` again. The update travels
+    with its call into the store's turns: in the turn that settles the call, once the hold took that
+    turn's landings, it is dropped when the call failed or was refused, or when the hold holds
+    nothing back, its answers handed in that same release; otherwise it is dropped in the hold's
+    next release, which hands what the hold kept back. The hold counts its releases and says whether
+    it holds anything, never a landing stamp, so an update whose answers wait behind a later call's
+    held answers is kept until they are handed. A call that never reaches the store, or a store that
+    ends before settling it, drops its update at once. A caller that stops waiting (a cancelled
+    Swift task, a cancelled Kotlin coroutine) leaves the update laid: the call still runs, as an
+    exclusive call does after `abandon` (runtime/calls.yaml, Call), and its update is dropped in the
+    turn that settles it. Every drop or re-lay that hands a subscriber anything is one transition.
+  from: [Plain, queries/watches.Taken, queries/watches.Transition, runtime/calls.Call]
