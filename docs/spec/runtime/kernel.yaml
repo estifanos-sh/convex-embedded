@@ -97,7 +97,7 @@ Woken:
     own time, the replication client's clocks and the reconnect backoff a wanted start waits for. A
     wall instant is read against the turn's monotonic one and re-armed at every idle turn, so a step
     of the wall clock is corrected at the next.
-  from: [Owes, sync/driver.Clocks, sync/driver.Inputs, principles.Events]
+  from: [Owes, sync/remote.Clocked, sync/driver.Inputs, principles.Events]
 
 Transferred:
   rule: >-
@@ -136,10 +136,10 @@ Subscribed:
     the provider and the request's encoding, and under its client's provider, whatever identity the
     watch reads as. A subscriber made as the store's own identity because its provider had no source
     yet is made again as that provider at its first source, reading loading until its identity is
-    admitted (sync/auth/admit.yaml, First). A store reopened under the core opens the same shared
+    admitted (runtime/kernel.yaml, Admitted). A store reopened under the core opens the same shared
     watches under the same ids, each keeping the answer its subscribers hold, which its next
     publication edits.
-  from: [queries/watches.Fan, sync/auth/admit.First, storage/end.Watches]
+  from: [queries/watches.Fan, Admitted, storage/end.Watches]
 
 Diffed:
   rule: >-
@@ -161,10 +161,10 @@ Gated:
     it awaits the host. Where the store stands is its partition and the identity that partition was
     accepted for, counted each time it moves; a call made as a token provider waits until the core
     admits the identity that provider names, runs then, or is refused as offline work is when no
-    deployment can admit it (sync/auth/admit.yaml, First), so no call runs as an identity it was not
+    deployment can admit it (runtime/kernel.yaml, Admitted), so no call runs as an identity it was not
     made as. A call taken after the store began to close is refused while those before it run, and
     once it closes the calls waiting for a partition nothing can now enter are refused.
-  from: [Admitted, sync/auth/admit.First, runtime/calls.Call, principles.Authorization]
+  from: [Admitted, runtime/calls.Call, principles.Authorization]
 
 Loaded:
   rule: >-
@@ -380,7 +380,9 @@ Admitted:
   rule: >-
     The core numbers one token provider for each client that arrives, past the providers of an
     instance that ended, and its calls and watches run as the identity the store holds until its
-    first source. A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
+    first `set` or `clear`, with no deployment a provider naming another identity refusing every call
+    `EMBEDDED_OFFLINE` and every watch made as it answering that refusal, since no event can admit it
+    (a signed-in store starts no replication session, sync/replication.yaml, Identity). A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
     watches load until the next identity is admitted, none running as the old identity or in its
     partition, and `clear` admits signed out at once, offline. A set source's token is read, a token
     null and null again after a forced refresh naming no one, as Convex's client judges it. The
@@ -397,7 +399,7 @@ Admitted:
     provider names no one or the deployment refuses its token (the session then runs signed out);
     `clear` and a provider awaiting the deployment, a deployment of another contract holding it
     awaiting too (sync/replication.yaml, Unaccepted), report nothing.
-  from: [Broken, principles.Authorization]
+  from: [Broken, principles.Authorization, principles.Typed, principles.Events]
 
 Supervised:
   rule: >-
@@ -431,15 +433,8 @@ Counted:
     second reports why the last connection ended. The failure replication ended by carries its own
     code where the store's codes name one, else `EMBEDDED_REPLICATION` (sync/replication.yaml,
     Terminal), none once stopped (sync/status.yaml, Failed), and a hosted watch answers the terminal
-    one, never a fault of the driver's own (queries/watches.yaml, Faulted).
-  from:
-    [
-      Supervised,
-      sync/replication.Terminal,
-      sync/status.Failed,
-      queries/watches.Faulted,
-      principles.Convex,
-    ]
+    one, never a fault of the driver's own (sync/replication.yaml, Terminal).
+  from: [Supervised, sync/replication.Terminal, sync/status.Failed, principles.Convex]
 
 Driven:
   rule: >-

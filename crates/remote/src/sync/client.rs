@@ -62,7 +62,7 @@ pub struct SyncClient {
     next_request_id: SessionRequestSeqNumber,
     outgoing: VecDeque<ClientMessage>,
     max_observed_timestamp: Option<Timestamp>,
-    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/driver.yaml, Backoff
+    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/remote.yaml, Clocked
     older_queries: BTreeSet<QueryId>,
     older_mutations: BTreeSet<SessionRequestSeqNumber>,
     older_auth: bool,
@@ -576,7 +576,7 @@ impl SyncClient {
         self.paused = paused;
     }
 
-    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/driver.yaml, Backoff
+    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/remote.yaml, Clocked
     #[must_use]
     pub fn synced(&self) -> bool {
         self.older_queries.is_empty() && self.older_mutations.is_empty() && !self.older_auth

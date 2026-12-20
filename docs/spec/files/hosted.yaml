@@ -30,7 +30,7 @@ Downloads:
     A download appends only while its issuing driver awaits it, and a failing one never holds back
     those after it: it is read again on the reconnect clock, once the network returns, or when a
     page leaves a file waiting, never on a pull.
-  from: [principles.Events, sync/driver.Backoff]
+  from: [principles.Events, sync/remote.Clocked]
   checked: [stored]
 
 Absent:

@@ -56,7 +56,7 @@ Offline:
     after it run and resolve on the device as ever. A run that returns is the device's answer at
     its commit, online or offline, and is decided by its replay. The device's own run answers a
     throwing call only where no deployment can: none is configured, or replication ended for good
-    (queries/watches.yaml, Faulted). A call still at its barrier when that becomes so runs on the
+    (sync/replication.yaml, Terminal). A call still at its barrier when that becomes so runs on the
     device again and its outcome is the answer; one past its barrier answers as a mutation the
     deployment alone runs does (runtime/kernel.yaml, Sessioned). A waiting call is held in memory
     as Convex's client holds its own: a store that closes answers it as it answers every

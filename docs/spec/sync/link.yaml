@@ -49,7 +49,7 @@ Requests:
     (`hasSyncedPastLastReconnect`); a failure the deployment closed a connection with is laid on
     the first mutation handed to it unanswered, and on none while an action is handed over
     unanswered (sync/push.yaml, Lost).
-  from: [Chains, sync/driver.Backoff, sync/push.Lost, principles.Convex, principles.NoLoss]
+  from: [Chains, sync/remote.Clocked, sync/push.Lost, principles.Convex, principles.NoLoss]
 
 Results:
   rule: >-

@@ -42,13 +42,6 @@ DownAtStart:
   from: [Network]
   checked: [handshake]
 
-Backoff:
-  rule: >-
-    The reconnect backoff is Convex's `WebSocketManager.nextBackoff`, jittered from the core's
-    entropy, running only while the network is up, and starting over once the session synced past its
-    last reconnect (`hasSyncedPastLastReconnect`); it outlives the client that armed it.
-  from: [principles.Convex, principles.Events]
-
 Network:
   rule: >-
     A browser's network change is what `navigator.onLine` reads at an `online` or `offline` event,
@@ -186,7 +179,7 @@ Down:
     connecting; failed after a connect, a socket or a token failed, until the reconnect clock or
     the network coming up ends it; unreachable while the host reports the network down, until it
     comes up. A failed link whose network goes down is unreachable.
-  from: [Link, Backoff, Network]
+  from: [Link, sync/remote.Clocked, Network]
   machine:
     states:
       Idle: {}
@@ -241,18 +234,6 @@ Follow:
       Ungranted:
         { Paged: [Asked, Ungranted], Offline: Unheld, Returned: [Asked, Ungranted], Left: Unasked }
       Unheld: { Paged: [Asked, Unheld], Offline: Unheld, Returned: [Asked, Unheld], Left: Unasked }
-
-Clocks:
-  rule: >-
-    Convex's clocks, as convex-js `WebSocketManager` keeps them: the reconnect backoff's first wait
-    after a close the client made (`clientMs`, `nextBackoff`'s reason `"client"`), after one whose
-    reason starts with a `closes` key (`serverDisconnectErrors`), and after any other (`firstMs`,
-    `defaultInitialBackoff`), doubled for each failure in a row up to `longestMs` (`maxBackoff`) and
-    jittered by up to half either way; and `silenceMs`, how long an open socket may stay silent
-    (`serverInactivityThreshold`). `tools/generate.ts` generates `value::Clocks`
-    (`crates/value/src/limits.rs`) from `CLOCKS_DECLARATION`, which the core's clocks wait by. It bounds nothing the
-    deployment checks, so no contract digests it.
-  from: [Backoff, principles.Events]
 
 Url:
   rule: >-

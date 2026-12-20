@@ -73,11 +73,11 @@ Selected:
     container to a new path at every update, and keeps an app group's container where it is; a
     name holds neither container's path, so an update finds its identity and slots, where a name
     that moved would open a signed-in store signed out and waiting on the deployment to admit its
-    own user (sync/auth/admit.yaml, First; runtime/kernel.yaml, Admitted). Two stores of one app have two names, so no
+    own user (runtime/kernel.yaml, Admitted). Two stores of one app have two names, so no
     store reads another's slots, and every record the selector keys (the cached identity, a
     client's receipts: runtime/tabs.yaml, Receipt) lies in that store's own files.
   from:
-    [Opened, storage/cipher.Key, sync/keys.Slot, sync/auth/admit.First, principles.Deterministic]
+    [Opened, storage/cipher.Key, sync/keys.Slot, runtime/kernel.Admitted, principles.Deterministic]
 
 Numbered:
   rule: >-

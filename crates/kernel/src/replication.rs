@@ -176,7 +176,7 @@ impl Replication {
         self.terminal.as_ref().filter(|_| !closed).map(connection)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/queries/watches.yaml, Faulted
+    /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/replication.yaml, Terminal
     fn refused(&self) -> Option<&Failure> {
         self.terminal
             .as_ref()

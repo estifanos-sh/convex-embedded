@@ -255,8 +255,8 @@ Platform:
     any other effect is not its; React Native's module performs a store's effects through it too
     (runtime/native.yaml, Platform). It hands the core the device's reachability until the store
     closes, while the path is down the core letting go of the socket and holding its reconnect
-    clock (sync/driver.yaml, Backoff); once the store closes no completion reaches the core again.
-  from: [runtime/calls.Performed, runtime/native.Platform, sync/driver.Backoff]
+    clock (sync/remote.yaml, Clocked); once the store closes no completion reaches the core again.
+  from: [runtime/calls.Performed, runtime/native.Platform, sync/remote.Clocked]
 
 Keychain:
   rule: >-
@@ -285,9 +285,9 @@ Socket:
     line's end is reported to the core once, a close once it was open and a failed connect before,
     and a line let go of reports nothing again; one still connecting is cancelled, so a handshake
     that never answers keeps no connection. The core keeps every clock of the socket, its
-    reconnect backoff and its silence close (sync/driver.yaml, Clocks), and closes it when one
+    reconnect backoff and its silence close (sync/remote.yaml, Clocked), and closes it when one
     fires.
-  from: [sync/driver.Early, sync/driver.Clocks, principles.Events, principles.Cost]
+  from: [sync/driver.Early, sync/remote.Clocked, principles.Events, principles.Cost]
 
 Unbounded:
   rule: >-

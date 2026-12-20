@@ -1,4 +1,4 @@
-import type { Clocks } from "../../../../docs/spec/sync/driver.yaml";
+import type { Clocked } from "../../../../docs/spec/sync/remote.yaml";
 import type { Document } from "../../../../docs/spec/runtime/limits/documents.yaml";
 import type {
   Predicted,
@@ -101,7 +101,7 @@ export const LIMITS_DECLARATION = {
   copySpan: 16,
 } as const;
 
-/** {@link Clocks} */
+/** {@link Clocked} */
 export const CLOCKS_DECLARATION = {
   clientMs: 100,
   firstMs: 1000,

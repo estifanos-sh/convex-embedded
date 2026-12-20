@@ -323,7 +323,7 @@ Reachable:
     callback: a switch of networks reports the new one available before the old one lost, so the
     loss of any network but the one last reported available is no change, and the first report, which registering gives none of
     while no network exists, is read under the callback's lock.
-  from: [sync/driver.Backoff, principles.Events]
+  from: [sync/remote.Clocked, principles.Events]
 
 Lines:
   rule: >-
@@ -336,7 +336,7 @@ Lines:
     end and first frame, each by compare-and-set; a superseded line's events reach nothing, a send
     that fails lets its socket go and reports its end once, and a line still connecting is cancelled
     as it is let go of, since OkHttp holds a close until the socket opens.
-  from: [sync/driver.Early, sync/driver.Clocks, runtime/calls.Socket, principles.Events]
+  from: [sync/driver.Early, sync/remote.Clocked, runtime/calls.Socket, principles.Events]
 
 Transferred:
   rule: >-

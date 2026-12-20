@@ -96,31 +96,30 @@ Collaborative fields: kinds, the base a write diffs against, merge, conflicts, i
 
 Replication: pages held, pushes, the driver, frames, status, auth, contracts, reset, reclaim, sealing and collection.
 
-| File                                                   | What it states                                                               |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| [sync/replication.yaml](sync/replication.yaml)         | the core supervises replication; a host performs its effects                 |
-| [sync/driver.yaml](sync/driver.yaml)                   | replication as a state machine its host advances, and its waits and clocks   |
-| [sync/remote.yaml](sync/remote.yaml)                   | the driver's session, rows and ops over the core's one Convex session        |
-| [sync/link.yaml](sync/link.yaml)                       | the remote crate's protocol, sync client and peer links                      |
-| [sync/frames.yaml](sync/frames.yaml)                   | inbound frames, bounded by the driver taking them                            |
-| [sync/pages.yaml](sync/pages.yaml)                     | how a device holds, updates and releases its queries' pages                  |
-| [sync/push.yaml](sync/push.yaml)                       | how a device authors its records and sends them                              |
-| [sync/hosted.yaml](sync/hosted.yaml)                   | how calls of deployment functions travel, and when one is indeterminate      |
-| [sync/status.yaml](sync/status.yaml)                   | the client's connection status                                               |
-| [sync/peers.yaml](sync/peers.yaml)                     | how devices sharing a session place one another's writes                     |
-| [sync/relay.yaml](sync/relay.yaml)                     | the relay server an operator runs, and who it admits                         |
-| [sync/drift.yaml](sync/drift.yaml)                     | the deployment's state changed outside the replicated functions              |
-| [sync/reclaim.yaml](sync/reclaim.yaml)                 | a replica restored from an older copy of its store                           |
-| [sync/contracts.yaml](sync/contracts.yaml)             | a contract identity guards one boundary between things built apart           |
-| [sync/reset.md](sync/reset.md)                         | a `wire` rotation resets the deployment's state; what survives it            |
-| [sync/upgrade.yaml](sync/upgrade.yaml)                 | how two builds that differ meet, by lane, with nothing lost                  |
-| [sync/keys.yaml](sync/keys.yaml)                       | who holds the keys a sealed field opens with                                 |
-| [sync/seal.yaml](sync/seal.yaml)                       | the cryptography of end-to-end sealing                                       |
-| [sync/sealer.yaml](sync/sealer.yaml)                   | the core's keyrings, keys and sealing of sealed fields                       |
-| [sync/auth/admit.yaml](sync/auth/admit.yaml)           | how `setAuth` and `clearAuth` admit an identity, and what `onChange` reports |
-| [sync/auth/claims.yaml](sync/auth/claims.yaml)         | which provider the one session authenticates for                             |
-| [sync/auth/partitions.yaml](sync/auth/partitions.yaml) | one partition per identity, and the fence that keeps calls apart             |
-| [sync/auth/switch.yaml](sync/auth/switch.yaml)         | a mid-session auth change, authenticated in place                            |
+| File                                                   | What it states                                                             |
+| ------------------------------------------------------ | -------------------------------------------------------------------------- |
+| [sync/replication.yaml](sync/replication.yaml)         | the core supervises replication; a host performs its effects               |
+| [sync/driver.yaml](sync/driver.yaml)                   | replication as a state machine its host advances, and its waits and clocks |
+| [sync/remote.yaml](sync/remote.yaml)                   | the driver's session, rows and ops over the core's one Convex session      |
+| [sync/link.yaml](sync/link.yaml)                       | the remote crate's protocol, sync client and peer links                    |
+| [sync/frames.yaml](sync/frames.yaml)                   | inbound frames, bounded by the driver taking them                          |
+| [sync/pages.yaml](sync/pages.yaml)                     | how a device holds, updates and releases its queries' pages                |
+| [sync/push.yaml](sync/push.yaml)                       | how a device authors its records and sends them                            |
+| [sync/hosted.yaml](sync/hosted.yaml)                   | how calls of deployment functions travel, and when one is indeterminate    |
+| [sync/status.yaml](sync/status.yaml)                   | the client's connection status                                             |
+| [sync/peers.yaml](sync/peers.yaml)                     | how devices sharing a session place one another's writes                   |
+| [sync/relay.yaml](sync/relay.yaml)                     | the relay server an operator runs, and who it admits                       |
+| [sync/drift.yaml](sync/drift.yaml)                     | the deployment's state changed outside the replicated functions            |
+| [sync/reclaim.yaml](sync/reclaim.yaml)                 | a replica restored from an older copy of its store                         |
+| [sync/contracts.yaml](sync/contracts.yaml)             | a contract identity guards one boundary between things built apart         |
+| [sync/reset.md](sync/reset.md)                         | a `wire` rotation resets the deployment's state; what survives it          |
+| [sync/upgrade.yaml](sync/upgrade.yaml)                 | how two builds that differ meet, by lane, with nothing lost                |
+| [sync/keys.yaml](sync/keys.yaml)                       | who holds the keys a sealed field opens with                               |
+| [sync/seal.yaml](sync/seal.yaml)                       | the cryptography of end-to-end sealing                                     |
+| [sync/sealer.yaml](sync/sealer.yaml)                   | the core's keyrings, keys and sealing of sealed fields                     |
+| [sync/auth/claims.yaml](sync/auth/claims.yaml)         | which provider the one session authenticates for                           |
+| [sync/auth/partitions.yaml](sync/auth/partitions.yaml) | one partition per identity, and the fence that keeps calls apart           |
+| [sync/auth/switch.yaml](sync/auth/switch.yaml)         | a mid-session auth change, authenticated in place                          |
 
 **[storage](storage)**
 

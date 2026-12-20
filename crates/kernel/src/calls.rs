@@ -360,7 +360,7 @@ impl Calls {
         matches!(self.verdict(stand), Verdict::Serve)
     }
 
-    /// docs/spec/sync/auth/admit.yaml, First
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn refuses(&self, stand: &Stand) -> bool {
         matches!(self.verdict(stand), Verdict::Offline)
     }

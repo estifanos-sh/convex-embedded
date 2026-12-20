@@ -64,12 +64,21 @@ Terminal:
     reported once in the status. Every hosted watch (a replicated function's, never a device-only
     one's, which reads the store alone) and every watch, call and mutation of the deployment's own
     then answers that error, never the store's rows, until an identity is accepted; a fault of the
-    driver's own is answered by the deployment's own alone, the hosted watches reading the store
-    (queries/watches.yaml, Faulted). The connection state carries a narrower code where the failure
+    driver's own is answered by the deployment's own alone: every hosted watch and query call answers
+    as offline (queries/watches.yaml, Online), from the store, as on a mismatch, and the fault
+    stands on the connection state alone, never keeping the application from its store. The connection state carries a narrower code where the failure
     has one (`EMBEDDED_INVARIANT` for a fault of the driver's own, as the store's own codes) and
     `EMBEDDED_REPLICATION` for the rest; local reads and writes go on and committed writes stay in
     the outbox, counted in flight. Only the host's next `start` or the network coming back up meets the deployment again.
-  from: [Mismatch, Unaccepted, principles.Convex, principles.Events, principles.NoLoss]
+  from:
+    [
+      Mismatch,
+      Unaccepted,
+      queries/watches.Online,
+      principles.Convex,
+      principles.Events,
+      principles.NoLoss,
+    ]
   checked: [terminal]
 
 Answers:

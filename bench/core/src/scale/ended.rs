@@ -9,7 +9,7 @@
 //! as its stub, which fails too, and the stub's failure ends replication (sync/push.yaml, Untyped).
 //! Judged: the status reads `error` with that failure, every call is answered and every watch is
 //! handed a failure, except that a replicated query call and watch answer from the store (a driver
-//! fault ends replication, docs/spec/queries/watches.yaml, Faulted); none is left waiting on a
+//! fault ends replication, docs/spec/sync/replication.yaml, Terminal); none is left waiting on a
 //! mapping, a page or a session that cannot come until the host starts replication again. The status's `ended` (sync/status.yaml, Failed), what a
 //! host's `failure()` publishes, moves once to the failure's connection code as replication ends,
 //! and once back to none when the network goes down and comes back up, the event that starts

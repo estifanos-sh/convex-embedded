@@ -53,17 +53,23 @@ Numbered:
 
 Clocked:
   rule: >-
-    The driver keeps exactly the three clocks Principle 3 leaves, each Convex's own: the reconnect
-    backoff, the silence close (60 s) of the socket it waits on, and the store's next deadline, whose job
-    is the core's to run. It does their arithmetic over the time each call hands it and names the
-    earliest instant it must be woken at, firing what came due, each clock a turn of its own. The
-    backoff, whose waits are Convex's (sync/driver.yaml, Clocks, Backoff), counts failures until the session syncs past
-    them; while the network is down a wait on it has no instant, and the network coming up ends it
-    at once.
-    Silence is measured from a connect, an open and each frame taken, only while the core waits on
-    that socket, held while a frame waits in the host's queue. A frame that could not be sent
-    closes the socket as Convex's `closeAndReconnect("FailedToSendMessage")` does.
-  from: [sync/driver.Clocks, sync/driver.Backoff, mutations/online.Offline, principles.Events]
+    The driver keeps exactly the three clocks Principle 3 leaves, each Convex's own as convex-js
+    `WebSocketManager` keeps them: the reconnect backoff, the silence close of the socket it waits
+    on, and the store's next deadline, whose job is the core's to run. The backoff is
+    `nextBackoff`: its first wait follows how the last connection ended (a close the client made,
+    `clientMs`; one whose reason starts with a `serverDisconnectErrors` key; any other, `firstMs`),
+    doubles for each failure in a row up to `longestMs` (`maxBackoff`), is jittered by up to half
+    either way from the core's entropy, counts failures until the session syncs past its last
+    reconnect (`hasSyncedPastLastReconnect`), and outlives the client that armed it; while the
+    network is down a wait on it has no instant, and the network coming up ends it at once. Silence
+    is `silenceMs` (`serverInactivityThreshold`, 60 s), measured from a connect, an open and each
+    frame taken, only while the core waits on that socket, held while a frame waits in the host's
+    queue. `tools/generate.ts` generates `value::Clocks` (`crates/value/src/limits.rs`) from
+    `CLOCKS_DECLARATION`; it bounds nothing the deployment checks, so no contract digests it. The
+    driver does their arithmetic over the time each call hands it and names the earliest instant it
+    must be woken at, firing what came due, each clock a turn of its own. A frame that could not be
+    sent closes the socket as Convex's `closeAndReconnect("FailedToSendMessage")` does.
+  from: [mutations/online.Offline, principles.Convex, principles.Events]
 
 Retried:
   rule: >-
@@ -73,7 +79,7 @@ Retried:
     failures start over once everything that failed has succeeded and the session has synced past
     its last reconnect (`hasSyncedPastLastReconnect`). The clock outlives the replication client
     that armed it, so a client started after one that failed waits its turn.
-  from: [Clocked, sync/driver.Backoff, principles.Explicit]
+  from: [Clocked, principles.Explicit]
 
 Linked:
   rule: >-

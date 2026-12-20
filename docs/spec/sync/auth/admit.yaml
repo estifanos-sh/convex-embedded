@@ -1,9 +1,0 @@
-# Admit: how `setAuth` and `clearAuth` admit a client's identity, and what `onChange` reports.
-
-First:
-  rule: >-
-    Before the first `set` or `clear` the client runs as the store's last accepted identity: a
-    signed-in store starts no replication session and a signed-out one replicates at once; with no
-    deployment, a provider naming another identity refuses every call `EMBEDDED_OFFLINE`, and
-    every watch made as it answers that refusal, since no event can admit it.
-  from: [runtime/kernel.Admitted, principles.Typed, principles.Events]
