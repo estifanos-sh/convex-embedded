@@ -315,7 +315,7 @@ Newest:
     call's context and one index range a row, so a page of rows costs one call and a range each
     where a `list` a row costs a call each (principles.Cost); no ids answer `[]` and call nothing.
     The call names rows by the ids the handler holds and resolves no lineage, so a device's replay
-    of it is charged the call alone, as the deployment's run is.
+    charges no lineage lookup.
   from: [Helpers, Replicas, principles.Cost, runtime/limits/transactions.Guarded]
 
 Kept:

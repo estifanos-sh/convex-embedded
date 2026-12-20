@@ -96,7 +96,11 @@ impl Session<'_, '_> {
         } else {
             self.state.kept.bare();
         }
-        Ok(Value::Array(opened))
+        // docs/spec/fields/sealed.yaml, Opened
+        let mut answer = value::Object::new();
+        answer.insert("opened", Value::Array(opened));
+        answer.insert("sealed", Value::Boolean(sealed));
+        Ok(Value::Object(answer))
     }
 
     /// docs/spec/fields/sealed.yaml, Opened

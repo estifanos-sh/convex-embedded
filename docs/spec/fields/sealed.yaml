@@ -403,7 +403,10 @@ Opened:
     envelopes it was handed, every bytes input in order. An input whose key the device does not hold waits or refuses
     as a call's sealed argument does (Unkeyed). A result written to a sealed field is sealed at the
     run's commit (Image); a call over sealed inputs the deployment runs with no device's record
-    before it, which no device sealed, is refused `EMBEDDED_UNHELD`, writing nothing.
+    before it, which no device sealed, is refused `EMBEDDED_UNHELD`, writing nothing. On the device
+    a keyless audience's argument reaches the handler as a mark, as a sealed one does, so the core
+    answers the call's opened inputs with whether it is sealed, and a call it finds plain answers
+    `compute`'s own value, as the deployment's does, never through the value codec.
   from: [Blind, Unkeyed, principles.Convex, principles.Deterministic]
 
 Image:

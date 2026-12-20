@@ -222,16 +222,17 @@ export class Context {
 async function open(port: Port, inputs: unknown, compute: unknown): Promise<unknown> {
   if (!Array.isArray(inputs) || typeof compute !== "function")
     throw new TypeError("ctx.open takes an array of values and a function over them.");
-  const sealed = inputs.some((input: unknown) => input instanceof ArrayBuffer);
   const answered: unknown = port.sync(Op.open, {
-    inputs: inputs.map((input: unknown) => (input instanceof ArrayBuffer ? input : null)),
+    inputs: Array.from(inputs, (input: unknown) => (input instanceof ArrayBuffer ? input : null)),
   });
-  const opened = sealed
-    ? inputs.map((input: unknown, at) =>
-        input instanceof ArrayBuffer && Array.isArray(answered) ? answered[at] : input,
+  const opened: unknown = Reflect.get(Object(answered), "opened");
+  const sealed = Reflect.get(Object(answered), "sealed") === true;
+  const handed = inputs.some((input: unknown) => input instanceof ArrayBuffer)
+    ? Array.from(inputs, (input: unknown, at) =>
+        input instanceof ArrayBuffer && Array.isArray(opened) ? opened[at] : input,
       )
     : inputs;
-  const value: unknown = Reflect.apply(compute, undefined, [opened]);
+  const value: unknown = Reflect.apply(compute, undefined, [handed]);
   const plain = value === undefined ? null : value;
   if (!sealed) {
     port.sync(Op.opened, { value: null });
