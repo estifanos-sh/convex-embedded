@@ -95,13 +95,13 @@ struct ShareSheet: View {
     .presentationDragIndicator(.visible)
     .onAppear {
       if members == nil {
-        members = Pages(workspace.client, "members:list", ["space": space.id], numItems: SpaceModel.batch)
+        members = Pages(workspace.client, "members:list", ["space": space.id], numItems: Lists.page)
       }
       if refused == nil {
         refused = Live(workspace.client, "members:refused", ["space": space.id])
       }
       if links == nil, space.role == .owner {
-        links = Pages(workspace.client, "invites:list", ["space": space.id], numItems: 16)
+        links = Pages(workspace.client, "invites:list", ["space": space.id], numItems: Lists.page)
       }
     }
     .onDisappear {

@@ -1,9 +1,10 @@
-import type { ConvexReactClient } from "convex/react";
+import { useMutation, usePaginatedQuery, type ConvexReactClient } from "convex/react";
 
 import { api } from "../convex/_generated/api.ts";
 import type { Doc, Id } from "../convex/_generated/dataModel.ts";
 import { invite } from "../convex/_embedded/keys.ts";
 import type { Failure, Failures } from "./failure.ts";
+import { PAGE } from "./workspace.ts";
 
 /** A member's role in a space. */
 export type Role = Doc<"members">["role"];
@@ -39,6 +40,13 @@ export type Minted =
   | { readonly kind: "asked" }
   | { readonly kind: "shown"; readonly link: string; readonly role: Linked }
   | { readonly kind: "failed"; readonly failure: Failure };
+
+/** A share sheet's links to `space`: its open links a page at a time, and their removal. */
+export function useLinks(space: Id<"spaces">) {
+  const open = usePaginatedQuery(api.invites.list, { space }, { initialNumItems: PAGE });
+  const remove = useMutation(api.invites.remove);
+  return { open, remove };
+}
 
 /**
  * Minting invite links (docs/spec/sync/keys.yaml, Invited): the keyring's `Invite` answers the

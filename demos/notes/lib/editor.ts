@@ -25,6 +25,7 @@ import { Pages } from "./pages.ts";
 import { clipped, covered, scalarAt, type Mark, type MarkValue, type Rich } from "./rich.ts";
 import { Signal } from "./signal.ts";
 import type { Title } from "./title.ts";
+import { PAGE } from "./workspace.ts";
 
 export type BlockId = Id<"blocks">;
 type OrderRow = FunctionReturnType<typeof api.pages.outline>[number];
@@ -124,7 +125,6 @@ type Laid = {
   walked: Entry[];
 };
 
-const PAGE = 64;
 const saved: Save = { kind: "saved" };
 const asked: Phase = { kind: "asked" };
 const partial: Phase = { kind: "shown", whole: false };

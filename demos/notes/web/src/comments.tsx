@@ -7,7 +7,7 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { Button } from "@/components/ui/button";
 
-import { COMMENTS, readable } from "../../lib/workspace";
+import { PAGE, readable } from "../../lib/workspace";
 import { Person } from "./mark";
 import { type Failure } from "../../lib/failure";
 import { Banner, Empty, Loading, More, when } from "./ui";
@@ -29,7 +29,7 @@ export function Comments(props: {
   const comments = usePaginatedQuery(
     api.comments.list,
     { page: props.page },
-    { initialNumItems: COMMENTS },
+    { initialNumItems: PAGE },
   );
   const create = useMutation(api.comments.create);
   const react = useMutation(api.comments.react);
@@ -113,7 +113,7 @@ export function Comments(props: {
               ))}
             </ul>
           )}
-          <More status={comments.status} onMore={() => comments.loadMore(COMMENTS)} />
+          <More status={comments.status} onMore={() => comments.loadMore(PAGE)} />
         </div>
         {failure === null ? null : <Banner failure={failure} />}
         <form className="composer" onSubmit={send}>

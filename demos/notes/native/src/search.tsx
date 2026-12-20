@@ -11,7 +11,7 @@ import {
 import { navigator } from "./client";
 import { Pushed } from "./screens";
 import { named } from "./commands";
-import { SPACES, spaceTitle } from "../../lib/workspace";
+import { PAGE, spaceTitle } from "../../lib/workspace";
 import { more } from "./trash";
 import { counted, none, Told, type Tally } from "./tally";
 import {
@@ -36,10 +36,7 @@ import {
   type Space,
 } from "../../lib/workspace";
 
-const PAGE = 16;
-
 /** How many of a private space's pages, most recently edited first, its search reads at a time. */
-const OPENED = 256;
 
 /**
  * One search over every space (§8.2 Search): page titles, then the blocks whose text matched with
@@ -99,13 +96,13 @@ export function SearchScreen({ screen, initial }: { screen: string; initial: str
 
 /** What `query` finds in every space, as the search screen and iOS's home search list it. */
 export function SearchResults({ query }: { query: string }) {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const asked = query.trim();
   if (asked === "") return null;
   if (spaces.status === "LoadingFirstPage") return <Loading />;
   return (
     <Regions
-      more={more(spaces.status, () => spaces.loadMore(SPACES))}
+      more={more(spaces.status, () => spaces.loadMore(PAGE))}
       query={asked}
       spaces={spaces.results}
       tally={none}
@@ -155,7 +152,7 @@ function PrivateResults({ space, spaces, more, query, tally }: Region) {
   const pages = usePaginatedQuery(
     api.pages.list,
     { space: space.space._id },
-    { initialNumItems: OPENED },
+    { initialNumItems: PAGE },
   );
   const found = pages.status === "LoadingFirstPage" ? undefined : opened(pages.results, query);
   // A sealed title is matched on this device, so the space's pages read on as the results end,
@@ -165,7 +162,7 @@ function PrivateResults({ space, spaces, more, query, tally }: Region) {
       more
     ) : (
       <>
-        <Further onMore={() => pages.loadMore(OPENED)} status={pages.status} />
+        <Further onMore={() => pages.loadMore(PAGE)} status={pages.status} />
         {more}
       </>
     );

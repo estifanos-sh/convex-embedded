@@ -507,7 +507,7 @@ object Drill {
 
     private const val TAG = "perf"
     private const val LETTERS = "abcdefghijklmnopqrstuvwxyz"
-    private val HELD = mapOf("numItems" to 64.0, "cursor" to null)
+    private val HELD = mapOf("numItems" to Lists.PAGE, "cursor" to null)
 
     private val heldJson = HashMap<String, StateFlow<Result<JsonElement>?>>()
     private val heldOutlines = HashMap<String, StateFlow<Result<List<OrderRow>>?>>()

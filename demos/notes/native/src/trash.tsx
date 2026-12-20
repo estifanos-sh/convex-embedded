@@ -6,7 +6,7 @@ import { menus, failures } from "./client";
 import { type Failure } from "../../lib/failure";
 import { Pushed } from "./screens";
 import { named } from "./commands";
-import { SPACES, spaceTitle } from "../../lib/workspace";
+import { PAGE, spaceTitle } from "../../lib/workspace";
 import { counted, none, Told, type Tally } from "./tally";
 import { Banner, Further, Group, IconButton, Loading, Row, Section } from "./ui";
 import { useNow } from "./when";
@@ -19,7 +19,7 @@ import { type Space } from "../../lib/workspace";
  * deleted for good; the deployment deletes what stays 30 days.
  */
 export function TrashScreen({ screen }: { screen: string }) {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const [failure, setFailure] = useState<Failure | null>(null);
   return (
     <Pushed screen={screen} title="Trash">
@@ -30,7 +30,7 @@ export function TrashScreen({ screen }: { screen: string }) {
         <Loading />
       ) : (
         <Trashed
-          more={more(spaces.status, () => spaces.loadMore(SPACES))}
+          more={more(spaces.status, () => spaces.loadMore(PAGE))}
           onFailed={(error) => setFailure(failures.decode(error))}
           spaces={spaces.results}
           tally={none}
@@ -76,7 +76,6 @@ function Trashed({ spaces, more, tally, onFailed }: Spaces) {
 }
 
 /** How many of a space's trashed pages the screen asks for at a time. */
-const TRASH = 50;
 
 /** One space's trashed pages, then the spaces after it (`spaces`). */
 function SpaceTrash({ space, spaces, more, tally, onFailed }: Spaces & { space: Space }) {
@@ -85,7 +84,7 @@ function SpaceTrash({ space, spaces, more, tally, onFailed }: Spaces & { space: 
     results: pages,
     status,
     loadMore,
-  } = usePaginatedQuery(api.pages.trashed, { space: id }, { initialNumItems: TRASH });
+  } = usePaginatedQuery(api.pages.trashed, { space: id }, { initialNumItems: PAGE });
   const restore = useMutation(api.pages.restore);
   const purge = useMutation(api.pages.purge);
   const name = spaceTitle(space);
@@ -105,7 +104,7 @@ function SpaceTrash({ space, spaces, more, tally, onFailed }: Spaces & { space: 
       ? after(more)
       : after(
           <>
-            <Further onMore={() => loadMore(TRASH)} status={status} />
+            <Further onMore={() => loadMore(PAGE)} status={status} />
             {more}
           </>,
         );
@@ -157,7 +156,7 @@ function SpaceTrash({ space, spaces, more, tally, onFailed }: Spaces & { space: 
         ))}
         {status === "Exhausted" ? null : (
           <Row
-            {...(status === "CanLoadMore" ? { onPress: () => loadMore(TRASH) } : {})}
+            {...(status === "CanLoadMore" ? { onPress: () => loadMore(PAGE) } : {})}
             title={status === "CanLoadMore" ? "More pages" : "Loading…"}
           />
         )}

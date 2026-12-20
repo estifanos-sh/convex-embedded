@@ -29,7 +29,7 @@ import { Contract, Header, stage } from "./contract/contract.ts";
 import { Declaration } from "./contract/declaration.ts";
 import { Dataset, FILE } from "./icu.ts";
 import { Emit } from "./spec/emit.ts";
-import { Sentences } from "./sentences.ts";
+import { Shared } from "./shared.ts";
 import { bin, surfaces } from "./contract/surfaces.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -230,7 +230,7 @@ try {
     process.stdout.write(`${JSON.stringify(ids)}\n`);
   } else if (mode === "--check") {
     icu(true);
-    new Sentences(root).write(true);
+    new Shared(root).write(true);
     const drifted = new Emit(root).check();
     if (drifted.length > 0)
       throw new Error(`${drifted.join(", ")} drifted from the spec's machines`);
@@ -244,7 +244,7 @@ try {
   } else if (mode === undefined) {
     const indexed = [
       ...icu(false),
-      ...new Sentences(root).write(false),
+      ...new Shared(root).write(false),
       ...new Emit(root).write().map((path) => join(root, path)),
     ];
     const staged = await stage(root);

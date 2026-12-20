@@ -7,7 +7,7 @@ import { Pressable, StyleSheet } from "react-native";
 
 import { client, menus, navigator, failures } from "./client";
 import { createPage, named } from "./commands";
-import { spaceTitle } from "../../lib/workspace";
+import { PAGE, spaceTitle } from "../../lib/workspace";
 import { type Failure } from "../../lib/failure";
 import { Icon } from "./icon";
 import { Pushed } from "./screens";
@@ -87,7 +87,6 @@ function Opened({ screen, space }: { screen: string; space: Space & Seated }) {
 }
 
 /** How many pages of one level of a space's tree the screen asks for at a time. */
-const LEVEL = 50;
 
 const top: readonly Id<"pages">[] = [];
 
@@ -115,7 +114,7 @@ function Level({
   const { results, status, loadMore } = usePaginatedQuery(
     api.pages.children,
     { space: space.space._id, parent },
-    { initialNumItems: LEVEL },
+    { initialNumItems: PAGE },
   );
   const [open, setOpen] = useState<ReadonlySet<Id<"pages">>>(new Set());
   const fail = (error: unknown) => onFailed(failures.decode(error));
@@ -210,11 +209,11 @@ function Level({
   // above its next sibling, where no scroll reaches an end, so it keeps its row to press.
   const more =
     depth === 0 ? (
-      <Further onMore={() => loadMore(LEVEL)} status={status} />
+      <Further onMore={() => loadMore(PAGE)} status={status} />
     ) : status === "Exhausted" ? null : (
       <Row
         depth={depth}
-        {...(status === "CanLoadMore" ? { onPress: () => loadMore(LEVEL) } : {})}
+        {...(status === "CanLoadMore" ? { onPress: () => loadMore(PAGE) } : {})}
         title={status === "LoadingMore" ? "Loading…" : "More pages"}
       />
     );

@@ -452,7 +452,7 @@ final class Drill {
     let reads: [(String, [String: ConvexEncodable?])] = [
       ("pages:get", ["id": id]),
       ("pages:outline", ["id": id]),
-      ("pages:blocks", ["id": id, "paginationOpts": ["numItems": 64.0, "cursor": nil] as [String: ConvexEncodable?]]),
+      ("pages:blocks", ["id": id, "paginationOpts": ["numItems": Lists.page, "cursor": nil] as [String: ConvexEncodable?]]),
     ]
     for (name, args) in reads where held["\(name) \(id)"] == nil {
       held["\(name) \(id)"] = client.subscribe(to: name, with: args, yielding: JSON.self)
@@ -584,7 +584,7 @@ final class Drill {
     else { return }
     let client = workspace.client
     // The page's blocks as its editor holds them (`Body`), so both reads answer from the store offline.
-    let first = JSON.object(["numItems": .number(64), "cursor": .null])
+    let first = JSON.object(["numItems": .number(Lists.page), "cursor": .null])
     guard let rows = await answer(client, "pages:blocks", ["id": mine, "paginationOpts": first]),
       case .array(let blocks)? = rows["page"], case .string(let block)? = blocks.first?["key"],
       case .string(var shown)? = blocks.first?["content"]?["text"]
@@ -737,7 +737,7 @@ extension Drill {
     case "home":
       let answered = Self.sinceLaunch()
       log.notice("drill scale home answered \(answered, format: .fixed(precision: 1), privacy: .public) spaces \(workspace.spaces.results.count, privacy: .public) failed \(workspace.spaces.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
-      if workspace.spaces.failed != nil, case .failure(let error)? = await first(workspace.client, "spaces:list", ["paginationOpts": ["numItems": SpaceModel.batch, "cursor": nil] as [String: ConvexEncodable?]]) {
+      if workspace.spaces.failed != nil, case .failure(let error)? = await first(workspace.client, "spaces:list", ["paginationOpts": ["numItems": Lists.page, "cursor": nil] as [String: ConvexEncodable?]]) {
         log.notice("drill scale home refusal \(describe(error), privacy: .public) \(String(describing: error), privacy: .public)")
       }
       let ticker = Ticker()

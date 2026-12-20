@@ -9,7 +9,7 @@ import type { Id } from "~convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 
 import { numbers } from "../../lib/kinds";
-import { body } from "../../lib/workspace";
+import { body, PAGE } from "../../lib/workspace";
 import { dayOf } from "../../lib/when";
 
 import { type Attempt } from "../../lib/failure";
@@ -80,7 +80,6 @@ function described(revision: EmbeddedRevision): { what: string; why: string; ver
  * converges on it. No API names the device that wrote a revision, so its tick carries no colour.
  */
 /** How many revisions a page of the history reads. */
-const PAGE = 64;
 
 export function History(props: {
   page: Id<"pages">;

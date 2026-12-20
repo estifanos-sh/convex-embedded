@@ -184,7 +184,7 @@ final class Body {
     self.page = page
     self.sealed = sealed
     outline = Live(client, "pages:outline", ["id": page])
-    blocks = Pages(client, "pages:blocks", ["id": page], numItems: 64)
+    blocks = Pages(client, "pages:blocks", ["id": page], numItems: Lists.page)
     transitions = client.watchTransitions().sink { [weak self] in
       MainActor.assumeIsolated { self?.transitioned() }
     }

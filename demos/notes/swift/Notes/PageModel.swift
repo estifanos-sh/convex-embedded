@@ -76,7 +76,7 @@ final class PageModel {
     get { revisions != nil }
     set {
       guard newValue != history else { return }
-      let options: [String: ConvexEncodable?] = ["numItems": 64.0, "cursor": nil]
+      let options: [String: ConvexEncodable?] = ["numItems": Lists.page, "cursor": nil]
       panel = newValue ? .history(Live(client, "rev:list", ["id": id, "paginationOpts": options])) : .none
     }
   }
@@ -92,7 +92,7 @@ final class PageModel {
     set {
       guard newValue != sheet else { return }
       switch newValue {
-      case .comments?: panel = .comments(Pages(client, "comments:list", ["page": id], numItems: SpaceModel.batch))
+      case .comments?: panel = .comments(Pages(client, "comments:list", ["page": id], numItems: Lists.page))
       case .icon?: panel = .icon
       case .tags?: panel = .tags
       case nil: panel = .none

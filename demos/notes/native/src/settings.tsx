@@ -12,7 +12,7 @@ import { DeviceMark, Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Pushed, Sheet } from "./screens";
-import { SPACES, spaceTitle } from "../../lib/workspace";
+import { PAGE, spaceTitle } from "../../lib/workspace";
 import { edits, stanceWord } from "../../lib/stance";
 import { explain, sentence, useStanding } from "./stance";
 import { useName } from "./home";
@@ -267,7 +267,7 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const run = useMutation(unlock);
-  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const spaces = listed.results;
   const more = listed.status !== "Exhausted";

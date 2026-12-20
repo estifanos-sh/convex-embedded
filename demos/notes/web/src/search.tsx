@@ -7,7 +7,7 @@ import { api } from "~convex/_generated/api";
 import {
   opened,
   results,
-  SPACES,
+  PAGE,
   spaceTitle,
   pageTitle,
   type Result,
@@ -26,7 +26,6 @@ import { router } from "./lib/client";
 import { Empty, Loading, Region } from "./ui";
 
 /** How many matches of each kind one space answers at first. */
-const FIRST = 8;
 
 /**
  * Search over every space: a shared space's titles and block text by its search indexes, a
@@ -76,7 +75,7 @@ export function SearchPalette(props: {
  * further, so an empty page with more behind it never reads as none.
  */
 function Spaces(props: { query: string; close: () => void }): ReactElement {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   if (spaces.status === "LoadingFirstPage") return <Loading />;
   return (
     <>
@@ -92,7 +91,7 @@ function Spaces(props: { query: string; close: () => void }): ReactElement {
       <Further
         status={spaces.status}
         label="Search more spaces"
-        onSelect={() => spaces.loadMore(SPACES)}
+        onSelect={() => spaces.loadMore(PAGE)}
       />
       <div className="group-has-[[cmdk-group],[role=status],[role=alert],[data-more]]/results:hidden">
         <Empty
@@ -126,8 +125,8 @@ function Further(props: {
 
 function Shared(props: { space: Space; query: string; close: () => void }): ReactElement | null {
   const args = { space: props.space.space._id, query: props.query };
-  const titles = usePaginatedQuery(api.pages.search, args, { initialNumItems: FIRST });
-  const hits = usePaginatedQuery(api.blocks.search, args, { initialNumItems: FIRST });
+  const titles = usePaginatedQuery(api.pages.search, args, { initialNumItems: PAGE });
+  const hits = usePaginatedQuery(api.blocks.search, args, { initialNumItems: PAGE });
   if (titles.status === "LoadingFirstPage" || hits.status === "LoadingFirstPage")
     return <Loading />;
   const status =
@@ -143,8 +142,8 @@ function Shared(props: { space: Space; query: string; close: () => void }): Reac
       further={{
         status,
         onMore: () => {
-          if (titles.status === "CanLoadMore") titles.loadMore(FIRST);
-          if (hits.status === "CanLoadMore") hits.loadMore(FIRST);
+          if (titles.status === "CanLoadMore") titles.loadMore(PAGE);
+          if (hits.status === "CanLoadMore") hits.loadMore(PAGE);
         },
       }}
       close={props.close}
@@ -156,14 +155,14 @@ function Private(props: { space: Space; query: string; close: () => void }): Rea
   const pages = usePaginatedQuery(
     api.pages.list,
     { space: props.space.space._id },
-    { initialNumItems: FIRST },
+    { initialNumItems: PAGE },
   );
   if (pages.status === "LoadingFirstPage") return <Loading />;
   return (
     <Group
       space={props.space}
       results={opened(pages.results, props.query)}
-      further={{ status: pages.status, onMore: () => pages.loadMore(FIRST) }}
+      further={{ status: pages.status, onMore: () => pages.loadMore(PAGE) }}
       close={props.close}
     />
   );

@@ -6,7 +6,7 @@ import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { said } from "../../lib/failure";
-import { spaceDetail, spaceTitle, pageTitle, type Page } from "../../lib/workspace";
+import { PAGE, spaceDetail, spaceTitle, pageTitle, type Page } from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -17,7 +17,6 @@ import { useShell } from "./shell";
 import { Loading, More, Region } from "./ui";
 
 /** How many pages of a space's list a screen asks for at a time. */
-export const PAGES = 50;
 
 /**
  * The middle pane at desktop width, as Linear's list beside an open issue: the open page's space,
@@ -32,7 +31,7 @@ export const SpaceList = memo(function SpaceList(props: {
   const pages = usePaginatedQuery(
     api.pages.list,
     { space: props.space },
-    { initialNumItems: PAGES },
+    { initialNumItems: PAGE },
   );
   if (answer === undefined)
     return (
@@ -90,7 +89,7 @@ export const SpaceList = memo(function SpaceList(props: {
             {pages.results.map((page) => (
               <PageLine key={page._id} page={page} open={page._id === props.open} />
             ))}
-            <More status={pages.status} onMore={() => pages.loadMore(PAGES)} />
+            <More status={pages.status} onMore={() => pages.loadMore(PAGE)} />
           </>
         )}
       </div>

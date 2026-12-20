@@ -49,8 +49,8 @@ final class Search {
     guard !text.isEmpty else { return }
     for space in workspace.ordered where space.kind == .shared && reads[space.id] == nil {
       let args: [String: ConvexEncodable?] = ["space": space.id, "query": text]
-      let pages = Pages<PageRow>(workspace.client, "pages:search", args, numItems: 20)
-      let hits = Pages<Hit>(workspace.client, "blocks:search", args, numItems: 20)
+      let pages = Pages<PageRow>(workspace.client, "pages:search", args, numItems: Lists.page)
+      let hits = Pages<Hit>(workspace.client, "blocks:search", args, numItems: Lists.page)
       reads[space.id] = (pages, hits)
     }
   }
@@ -334,7 +334,7 @@ struct TrashScreen: View {
       trashed[id] = nil
     }
     for space in workspace.ordered where trashed[space.id] == nil {
-      trashed[space.id] = Pages(workspace.client, "pages:trashed", ["space": space.id], numItems: SpaceModel.batch)
+      trashed[space.id] = Pages(workspace.client, "pages:trashed", ["space": space.id], numItems: Lists.page)
     }
   }
 }

@@ -13,7 +13,7 @@ import { devices, remove, state, unlock } from "~convex/_embedded/keys";
 
 import { decodeLock, decodeRequest, decodeScanned, ordered, type Lock } from "../../lib/devices";
 import { Mark } from "../../lib/mark";
-import { SPACES } from "../../lib/workspace";
+import { PAGE } from "../../lib/workspace";
 import { ChevronLeft, ChevronRight, Copy, ShieldCheck } from "lucide-react";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
@@ -504,7 +504,7 @@ function Approve(props: {
 }): ReactElement {
   const shell = useShell();
   const run = useMutation(unlock);
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const add = async (): Promise<void> => {
     setAttempt({ kind: "asked" });

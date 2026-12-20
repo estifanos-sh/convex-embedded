@@ -2,10 +2,13 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { FAILED, REFUSED, REFUSED_OTHER, UNSAID } from "../demos/notes/lib/sentences.ts";
+import { PAGE } from "../demos/notes/lib/workspace.ts";
 import { HEADER } from "./contract/contract.ts";
 
 const SWIFT = "demos/notes/swift/Notes/Sentences.swift";
 const KOTLIN = "demos/notes/android/src/main/kotlin/dev/convex/embedded/notes/Sentences.kt";
+const SWIFT_LISTS = "demos/notes/swift/Notes/Lists.swift";
+const KOTLIN_LISTS = "demos/notes/android/src/main/kotlin/dev/convex/embedded/notes/Lists.kt";
 
 const quoted = (text: string): string => JSON.stringify(text);
 
@@ -20,10 +23,11 @@ const kotlinLines = (table: Readonly<Record<string, string>>): string =>
     .join("\n");
 
 /**
- * `demos/notes/lib/sentences.ts` as the Swift and Android apps carry it, so every platform says the
- * same thing for the same code.
+ * What the notes apps share from `demos/notes/lib` as the Swift and Android apps carry it: what a
+ * typed code says (`sentences.ts`), so every platform says the same thing for the same code, and
+ * the rows a list asks a page at a time (`workspace.ts`, `PAGE`), so every platform pages alike.
  */
-export class Sentences {
+export class Shared {
   readonly #root: string;
 
   constructor(root: string) {
@@ -59,9 +63,25 @@ ${kotlinLines(REFUSED)}
     )
 }
 `;
+    const swiftLists = `${HEADER}
+/// The rows every list asks a page at a time (demos/notes/lib/workspace.ts, \`PAGE\`).
+enum Lists {
+  static let page = ${PAGE}.0
+}
+`;
+    const kotlinLists = `${HEADER}
+package dev.convex.embedded.notes
+
+/** The rows every list asks a page at a time (demos/notes/lib/workspace.ts, \`PAGE\`). */
+object Lists {
+    const val PAGE = ${PAGE}.0
+}
+`;
     return new Map([
       [join(this.#root, SWIFT), swift],
       [join(this.#root, KOTLIN), kotlin],
+      [join(this.#root, SWIFT_LISTS), swiftLists],
+      [join(this.#root, KOTLIN_LISTS), kotlinLists],
     ]);
   }
 
@@ -70,7 +90,7 @@ ${kotlinLines(REFUSED)}
     const written: string[] = [];
     for (const [path, text] of this.files) {
       if (existsSync(path) && readFileSync(path, "utf8") === text) continue;
-      if (check) throw new Error(`${path} drifted from demos/notes/lib/sentences.ts`);
+      if (check) throw new Error(`${path} drifted from demos/notes/lib`);
       writeFileSync(path, text);
       written.push(path);
     }

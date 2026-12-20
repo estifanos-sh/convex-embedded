@@ -3,6 +3,7 @@ import type { PaginationStatus } from "convex/react";
 import { Component, useSyncExternalStore, type ReactNode } from "react";
 
 import { detail } from "../../lib/failure.ts";
+import { PAGE } from "../../lib/workspace.ts";
 import type { Signal } from "../../lib/signal.ts";
 import { failures } from "./lib/client.ts";
 
@@ -22,6 +23,20 @@ export const tone = {
 export const DIM = TextAttributes.DIM;
 export const BOLD = TextAttributes.BOLD;
 export const INVERSE = TextAttributes.INVERSE;
+
+/**
+ * The loaded row `by` rows from `at` in a paginated list a key moves through, clamped to the rows
+ * loaded, asking the list's next page once `by` reaches past them.
+ */
+export function stepped<T>(
+  list: { results: T[]; status: PaginationStatus; loadMore: (numItems: number) => void },
+  at: number,
+  by: number,
+): T | undefined {
+  const rows = list.results;
+  if (at + by >= rows.length && list.status === "CanLoadMore") list.loadMore(PAGE);
+  return rows[Math.max(0, Math.min(rows.length - 1, at + by))];
+}
 
 /** A thrown value as one line: the app's sentence for its code, else the typed code itself. */
 export function said(error: unknown): string {

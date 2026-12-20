@@ -76,7 +76,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 
 import {
   place,
-  SPACES,
+  PAGE,
   spaceTitle,
   pageTitle,
   unsealed,
@@ -96,7 +96,6 @@ import { More, Region } from "./ui";
 const pageType = "application/x-convex-embedded-notes-page";
 
 /** How many pages of one level of a space's tree the sidebar asks for at a time. */
-const LEVEL = 50;
 
 /** A space's tree actions, which every level of it shares. */
 interface Actions {
@@ -207,7 +206,7 @@ function active(route: Route, page: Id<"pages">): boolean {
 
 /** This device's pinned pages: a local table, never replicated. */
 function Favorites(props: Routed): ReactElement | null {
-  const { results } = usePaginatedQuery(pinned, {}, { initialNumItems: 32 });
+  const { results } = usePaginatedQuery(pinned, {}, { initialNumItems: PAGE });
   if (results.length === 0) return null;
   return (
     <SidebarGroup>
@@ -249,7 +248,7 @@ function Spaces(props: Routed): ReactElement {
   const { results, status, loadMore } = usePaginatedQuery(
     api.spaces.list,
     {},
-    { initialNumItems: SPACES },
+    { initialNumItems: PAGE },
   );
   return (
     <SidebarGroup>
@@ -274,7 +273,7 @@ function Spaces(props: Routed): ReactElement {
           )
         )}
         <SidebarMenuItem>
-          <More status={status} onMore={() => loadMore(SPACES)} />
+          <More status={status} onMore={() => loadMore(PAGE)} />
         </SidebarMenuItem>
       </SidebarMenu>
     </SidebarGroup>
@@ -401,7 +400,7 @@ function Level(
   const { results, status, loadMore } = usePaginatedQuery(
     api.pages.children,
     { space: props.space, parent: props.parent },
-    { initialNumItems: LEVEL },
+    { initialNumItems: PAGE },
   );
   const depth = props.above.length;
   if (status === "LoadingFirstPage") return null;
@@ -436,7 +435,7 @@ function Level(
             style={{ paddingInlineStart: 8 + depth * 12 }}
             aria-busy={status === "LoadingMore"}
             onClick={() => {
-              if (status === "CanLoadMore") loadMore(LEVEL);
+              if (status === "CanLoadMore") loadMore(PAGE);
             }}
           >
             <span>More pages</span>
@@ -518,7 +517,7 @@ function zone(event: DragEvent<HTMLElement>): Drop {
 
 /** A favorite toggle's label, read only while the menu that shows it is open. */
 function Favorite(props: { page: Id<"pages"> }): string {
-  const { results } = usePaginatedQuery(pinned, {}, { initialNumItems: 32 });
+  const { results } = usePaginatedQuery(pinned, {}, { initialNumItems: PAGE });
   return results.some((pin) => pin._id === props.page)
     ? "Remove from favorites"
     : "Add to favorites";

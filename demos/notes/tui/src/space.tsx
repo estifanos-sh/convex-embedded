@@ -5,16 +5,15 @@ import { useState, type ReactNode } from "react";
 
 import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
-import { pageTitle, title, type Space } from "../../lib/workspace.ts";
+import { PAGE, pageTitle, title, type Space } from "../../lib/workspace.ts";
 import { client } from "./lib/client.ts";
 import { Note } from "./note.tsx";
-import { Further, Quiet, Row, tone } from "./ui.tsx";
+import { Further, Quiet, Row, stepped, tone } from "./ui.tsx";
 
 /** Which pane the keys drive. */
 export type Focus = "spaces" | "pages" | "note";
 
 /** How many pages of a space's list the pane asks for at a time; moving past the last asks for more. */
-const PAGES = 50;
 
 /** Which row a pane shows: the first, or the one chosen by id. */
 export type Selection<I> = { readonly kind: "first" } | { readonly kind: "chosen"; readonly id: I };
@@ -35,7 +34,7 @@ export function SpaceView(props: {
   const { space, onFocus, report } = props;
   const id = space.space._id;
   const editable = space.member.role !== "viewer";
-  const pages = usePaginatedQuery(api.pages.list, { space: id }, { initialNumItems: PAGES });
+  const pages = usePaginatedQuery(api.pages.list, { space: id }, { initialNumItems: PAGE });
   const [selection, setSelection] = useState<Selection<Id<"pages">>>(FIRST);
   const loaded = pages.status !== "LoadingFirstPage";
   const rows = pages.results;
@@ -62,8 +61,7 @@ export function SpaceView(props: {
     if (focus !== "pages") return;
     const at = rows.findIndex((row) => row === page);
     const go = (by: number): void => {
-      if (at + by >= rows.length && pages.status === "CanLoadMore") pages.loadMore(PAGES);
-      const next = rows[Math.max(0, Math.min(rows.length - 1, at + by))];
+      const next = stepped(pages, at, by);
       if (next !== undefined) setSelection({ kind: "chosen", id: next._id });
     };
     switch (key.name) {

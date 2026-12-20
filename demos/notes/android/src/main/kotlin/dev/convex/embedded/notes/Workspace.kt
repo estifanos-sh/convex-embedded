@@ -104,8 +104,8 @@ class Workspace(
      */
     val me = client.live<Person?>(scope, "people:me")
     /** The caller's spaces, a page at a time (`spaces:list`). */
-    val spaces = client.pages<SpaceEntry>(scope, "spaces:list", numItems = SpaceModel.BATCH) { it.space.id.raw }
-    val pins = client.pages<PageRow>(scope, "local/pins:pinned", numItems = 64.0) { it.id.raw }
+    val spaces = client.pages<SpaceEntry>(scope, "spaces:list", numItems = Lists.PAGE) { it.space.id.raw }
+    val pins = client.pages<PageRow>(scope, "local/pins:pinned", numItems = Lists.PAGE) { it.id.raw }
     val recent = client.pages<Visit>(scope, "local/recent:list", numItems = 8.0) { it.page.id.raw }
     val keys = client.live<KeysState>(scope, "_embedded/keys:state")
     val devices = client.live<List<DeviceRow>>(scope, "_embedded/keys:devices")
@@ -462,7 +462,7 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
             workspace.scope,
             "pages:list",
             mapOf("space" to id.raw),
-            numItems = BATCH,
+            numItems = Lists.PAGE,
         ) { it.id.raw }.also { listed = it }
 
     private var got: Live<SpaceEntry>? = null
@@ -481,7 +481,7 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
                 workspace.scope,
                 "pages:children",
                 mapOf("space" to id.raw, "parent" to parent?.raw),
-                numItems = BATCH,
+                numItems = Lists.PAGE,
             ) { it.id.raw }.also { level ->
                 watches.add(workspace.scope.launch { level.state.collect { lay() } })
             }
@@ -564,11 +564,6 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
         listed?.close()
         levels.values.forEach { it.close() }
         got?.close()
-    }
-
-    companion object {
-        /** How many pages of a list or a level of the tree the space asks for at a time. */
-        const val BATCH = 50.0
     }
 }
 
@@ -676,8 +671,8 @@ class SearchModel(private val workspace: Workspace) {
             return Held.Private(pages, workspace.scope.launch(start = CoroutineStart.LAZY) { pages.state.collect { refresh() } })
         }
         val args = mapOf("space" to space.raw, "query" to words)
-        val titles = workspace.client.pages<PageRow>(workspace.scope, "pages:search", args, numItems = 16.0) { it.id.raw }
-        val bodies = workspace.client.pages<Hit>(workspace.scope, "blocks:search", args, numItems = 16.0) { it.id.raw }
+        val titles = workspace.client.pages<PageRow>(workspace.scope, "pages:search", args, numItems = Lists.PAGE) { it.id.raw }
+        val bodies = workspace.client.pages<Hit>(workspace.scope, "blocks:search", args, numItems = Lists.PAGE) { it.id.raw }
         val watch = workspace.scope.launch(start = CoroutineStart.LAZY) {
             merge(titles.state, bodies.state).collect { refresh() }
         }
@@ -809,7 +804,7 @@ class TrashModel(private val workspace: Workspace) {
             workspace.scope,
             "pages:trashed",
             mapOf("space" to entry.space.id.raw),
-            numItems = 50.0,
+            numItems = Lists.PAGE,
         ) { it.id.raw }
         return Held(entry, pages, workspace.scope.launch(start = CoroutineStart.LAZY) { pages.state.collect { refresh() } })
     }

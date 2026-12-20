@@ -137,7 +137,7 @@ class Body(
     private var copied: List<BlockRow> = emptyList()
 
     private val outline = client.live<List<OrderRow>>(scope, "pages:outline", mapOf("id" to page.raw))
-    private val pages = client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page.raw), 64.0) { it.id.raw }
+    private val pages = client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page.raw), Lists.PAGE) { it.id.raw }
 
     /**
      * The outline's and the pages' answers the rows were last read at. The rows are read again once

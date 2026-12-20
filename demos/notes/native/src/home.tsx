@@ -13,7 +13,7 @@ import { state as keysState, useLock } from "./keys";
 import { Person } from "./mark";
 import { RECENT, refusal, refusedLine, refusedTitle, unexplained } from "../../lib/refused";
 import { createSpace, named, openMenu, spaceLabel } from "./commands";
-import { SPACES, spaceTitle } from "../../lib/workspace";
+import { PAGE, spaceTitle } from "../../lib/workspace";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
   corner,
@@ -35,7 +35,6 @@ import { ago } from "../../lib/when";
 import { spaceDetail, spaceLocked, type Page, type Space } from "../../lib/workspace";
 
 /** Spaces a page of the list asks for; the deployment serves 64. */
-const PAGE = 32;
 
 /** The signed-in account's name, rendering again when it changes. */
 export function useName(): string {
@@ -49,7 +48,7 @@ export function useName(): string {
  */
 export function HomeList() {
   const styles = sheets[useScheme()];
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const visits = useQuery(recentList, { paginationOpts: { numItems: RECENT, cursor: null } });
   const lock = useLock();
   return (
@@ -83,9 +82,7 @@ export function HomeList() {
           ))}
           {spaces.status === "Exhausted" ? null : (
             <Row
-              {...(spaces.status === "CanLoadMore"
-                ? { onPress: () => spaces.loadMore(SPACES) }
-                : {})}
+              {...(spaces.status === "CanLoadMore" ? { onPress: () => spaces.loadMore(PAGE) } : {})}
               title={spaces.status === "CanLoadMore" ? "More spaces" : "Loading…"}
             />
           )}

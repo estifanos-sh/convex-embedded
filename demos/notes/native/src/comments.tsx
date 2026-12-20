@@ -13,7 +13,7 @@ import { palettes, space, text, useScheme, type Palette } from "./theme";
 import { Banner, Button, Empty, Field, Footnote, Loading, Further } from "./ui";
 import { useNow } from "./when";
 import { ago } from "../../lib/when";
-import { COMMENTS, readable } from "../../lib/workspace";
+import { PAGE, readable } from "../../lib/workspace";
 
 /**
  * A page's comments, oldest first, each with its reactions, which add up across devices rather
@@ -30,7 +30,7 @@ export function CommentsSheet({
 }) {
   const styles = sheets[useScheme()];
   const held = useQuery(api.spaces.get, { id: space });
-  const comments = usePaginatedQuery(api.comments.list, { page }, { initialNumItems: COMMENTS });
+  const comments = usePaginatedQuery(api.comments.list, { page }, { initialNumItems: PAGE });
   const create = useMutation(api.comments.create);
   const react = useMutation(api.comments.react);
   const remove = useMutation(api.comments.remove);
@@ -118,7 +118,7 @@ export function CommentsSheet({
           </Pressable>
         ))
       )}
-      <Further onMore={() => comments.loadMore(COMMENTS)} status={comments.status} />
+      <Further onMore={() => comments.loadMore(PAGE)} status={comments.status} />
       {kind === "private" ? (
         <Footnote>Comments here are sealed: only members’ devices can read them.</Footnote>
       ) : null}

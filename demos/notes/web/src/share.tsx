@@ -32,11 +32,12 @@ import {
   ROLES,
   roleLine,
   roleName,
+  useLinks,
   type Linked,
   type Minted,
   type Role,
 } from "../../lib/invites";
-import { MEMBERS, spaceTitle } from "../../lib/workspace";
+import { PAGE, spaceTitle } from "../../lib/workspace";
 
 import { Group } from "./group";
 import { Verify } from "./keys";
@@ -79,7 +80,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const members = usePaginatedQuery(
     api.members.list,
     { space: props.space },
-    { initialNumItems: MEMBERS },
+    { initialNumItems: PAGE },
   );
   const keys = useQuery(state, {});
   const [verifying, setVerifying] = useState<string | null>(null);
@@ -142,7 +143,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
               />
             ))}
           />
-          <More status={members.status} onMore={() => members.loadMore(MEMBERS)} />
+          <More status={members.status} onMore={() => members.loadMore(PAGE)} />
         </>
       )}
       {owner ? <Links space={props.space} /> : null}
@@ -159,8 +160,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
  * Invited).
  */
 function Links(props: { space: Id<"spaces"> }): ReactElement {
-  const open = usePaginatedQuery(api.invites.list, { space: props.space }, { initialNumItems: 16 });
-  const remove = useMutation(api.invites.remove);
+  const { open, remove } = useLinks(props.space);
   const [role, setRole] = useState<Linked>("editor");
   const [minted, setMinted] = useState<Minted>({ kind: "none" });
   const invite = (): void => {

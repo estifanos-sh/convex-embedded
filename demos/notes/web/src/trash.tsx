@@ -17,19 +17,18 @@ import {
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
-import { SPACES, spaceTitle, pageTitle, type Page, type Space } from "../../lib/workspace";
+import { PAGE, spaceTitle, pageTitle, type Page, type Space } from "../../lib/workspace";
 import { Group } from "./group";
 import { clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { useShell } from "./shell";
 import { Empty, Loading, More, Region, when } from "./ui";
 import { ago } from "../../lib/when";
-import { PAGES } from "./space-list";
 
 /** Every space's trashed pages, newest first, each restorable or deleted for good. */
 export function Trash(): ReactElement {
   const now = useSignal(clock.now);
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const [purging, setPurging] = useState<Page | null>(null);
   const shell = useShell();
   const purge = useMutation(api.pages.purge);
@@ -48,7 +47,7 @@ export function Trash(): ReactElement {
             now={now}
             onPurge={setPurging}
           />
-          <More status={spaces.status} onMore={() => spaces.loadMore(SPACES)} />
+          <More status={spaces.status} onMore={() => spaces.loadMore(PAGE)} />
         </>
       )}
       <AlertDialog
@@ -117,11 +116,11 @@ function SpaceTrash(props: {
   const trashed = usePaginatedQuery(
     api.pages.trashed,
     { space: props.space.space._id },
-    { initialNumItems: PAGES },
+    { initialNumItems: PAGE },
   );
   const restore = useMutation(api.pages.restore);
   if (trashed.status === "LoadingFirstPage") return <Loading />;
-  const more = <More status={trashed.status} onMore={() => trashed.loadMore(PAGES)} />;
+  const more = <More status={trashed.status} onMore={() => trashed.loadMore(PAGE)} />;
   if (trashed.results.length === 0)
     return trashed.status === "Exhausted" ? null : <div data-trashed="">{more}</div>;
   return (

@@ -91,8 +91,8 @@ final class Workspace {
     self.name = name
     client = app.client
     me = Live(client, "people:me")
-    spaces = Pages(client, "spaces:list", numItems: SpaceModel.batch)
-    pins = Pages(client, "local/pins:pinned", numItems: 64)
+    spaces = Pages(client, "spaces:list", numItems: Lists.page)
+    pins = Pages(client, "local/pins:pinned", numItems: Lists.page)
     recent = Pages(client, "local/recent:list", numItems: 8)
     keys = Live(client, "_embedded/keys:state")
     devices = Live(client, "_embedded/keys:devices")
@@ -349,9 +349,6 @@ final class Workspace {
 /// One space: its row, its pages a page at a time, and the levels of its tree the sidebar opened.
 @MainActor @Observable
 final class SpaceModel: Identifiable {
-  /// How many pages of a list or a level of the tree the space asks for at a time.
-  static let batch = 50.0
-
   let id: SpaceID
   /// The space's row as the read that made the model answered it, kept for once it leaves.
   private let first: SpaceEntry
@@ -385,7 +382,7 @@ final class SpaceModel: Identifiable {
   /// read of them.
   var pages: Pages<PageRow> {
     if let listed { return listed }
-    let made = Pages<PageRow>(client, "pages:list", ["space": id], numItems: Self.batch)
+    let made = Pages<PageRow>(client, "pages:list", ["space": id], numItems: Lists.page)
     listed = made
     return made
   }
@@ -395,7 +392,7 @@ final class SpaceModel: Identifiable {
   func level(_ parent: PageID?) -> Pages<PageRow> {
     if let held = levels[parent] { return held }
     let made = Pages<PageRow>(
-      client, "pages:children", ["space": id, "parent": parent], numItems: Self.batch)
+      client, "pages:children", ["space": id, "parent": parent], numItems: Lists.page)
     levels[parent] = made
     return made
   }

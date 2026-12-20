@@ -1,6 +1,14 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { LINKED, ROLES, roleName, type Linked, type Minted, type Role } from "../../lib/invites";
+import {
+  LINKED,
+  ROLES,
+  roleName,
+  useLinks,
+  type Linked,
+  type Minted,
+  type Role,
+} from "../../lib/invites";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -13,7 +21,7 @@ import { Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Sheet } from "./screens";
-import { MEMBERS, spaceTitle } from "../../lib/workspace";
+import { PAGE, spaceTitle } from "../../lib/workspace";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Group, Loading, Row, Section } from "./ui";
 import { useNow } from "./when";
@@ -58,7 +66,7 @@ function RoleMenu({ role, onPress, label }: { role: Role; onPress?: () => void; 
 export function ShareSheet({ screen, space }: { screen: string; space: Id<"spaces"> }) {
   const held = useQuery(api.spaces.get, { id: space });
   const name = held === undefined ? undefined : spaceTitle(held);
-  const members = usePaginatedQuery(api.members.list, { space }, { initialNumItems: MEMBERS });
+  const members = usePaginatedQuery(api.members.list, { space }, { initialNumItems: PAGE });
   const keys = useQuery(keysState, {});
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
@@ -141,7 +149,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
           {members.status === "Exhausted" ? null : (
             <Row
               {...(members.status === "CanLoadMore"
-                ? { onPress: () => members.loadMore(MEMBERS) }
+                ? { onPress: () => members.loadMore(PAGE) }
                 : {})}
               title={members.status === "CanLoadMore" ? "More members" : "Loading…"}
             />
@@ -207,8 +215,7 @@ function Further({ space: entry, onFailed }: { space: Space; onFailed: (error: u
  */
 function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (failure: Failure) => void }) {
   const styles = sheets[useScheme()];
-  const open = usePaginatedQuery(api.invites.list, { space }, { initialNumItems: 16 });
-  const remove = useMutation(api.invites.remove);
+  const { open, remove } = useLinks(space);
   const [role, setRole] = useState<Linked>("editor");
   const [minted, setMinted] = useState<Minted>({ kind: "none" });
   const send = () => {

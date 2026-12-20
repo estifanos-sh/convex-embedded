@@ -105,7 +105,7 @@ private class ShareModel(private val workspace: Workspace, val space: SpaceId) {
         workspace.scope,
         "members:list",
         mapOf("space" to space.raw),
-        numItems = SpaceModel.BATCH,
+        numItems = Lists.PAGE,
     ) { it.id.raw }
     val refused = workspace.client.live<RefusedMember?>(workspace.scope, "members:refused", mapOf("space" to space.raw))
 
@@ -122,7 +122,7 @@ private class ShareModel(private val workspace: Workspace, val space: SpaceId) {
         entry.map { it?.member?.role?.isOwner == true }.distinctUntilChanged().collect { owner ->
             _links.value?.close()
             _links.value = if (owner) {
-                workspace.client.pages<InviteRow>(workspace.scope, "invites:list", mapOf("space" to space.raw), numItems = 16.0) { it.id.raw }
+                workspace.client.pages<InviteRow>(workspace.scope, "invites:list", mapOf("space" to space.raw), numItems = Lists.PAGE) { it.id.raw }
             } else {
                 null
             }

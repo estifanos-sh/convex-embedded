@@ -19,10 +19,9 @@ import { opening, useNow } from "./when";
 import { ago, dayOf } from "../../lib/when";
 
 import { numbers } from "../../lib/kinds";
-import { body } from "../../lib/workspace";
+import { body, PAGE } from "../../lib/workspace";
 
 /** How many revisions a page of the history reads. */
-const PAGE = 32;
 
 /**
  * A page's history (§8.2 History): the page as each revision kept it, and a strip of its

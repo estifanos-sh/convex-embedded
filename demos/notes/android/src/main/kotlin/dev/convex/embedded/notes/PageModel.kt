@@ -108,7 +108,7 @@ class PageModel(
     val revisions = client.live<PageResult<Revision>>(
         scope,
         "rev:list",
-        mapOf("id" to id.raw, "paginationOpts" to mapOf("numItems" to 64.0, "cursor" to null)),
+        mapOf("id" to id.raw, "paginationOpts" to mapOf("numItems" to Lists.PAGE, "cursor" to null)),
     )
 
     /** The page's newest revision across its row and its blocks' rows (`rev:newest`). */
@@ -224,7 +224,7 @@ class PageModel(
             scope,
             "comments:list",
             mapOf("page" to id.raw),
-            numItems = SpaceModel.BATCH,
+            numItems = Lists.PAGE,
         ) { it.id.raw }.also { commentsQuery = it }
         _overlay.value = PageOverlay.Comments(list)
     }

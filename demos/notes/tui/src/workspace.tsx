@@ -7,7 +7,7 @@ import { state } from "../../convex/_embedded/keys.ts";
 import { api } from "../../convex/_generated/api.ts";
 import type { Doc, Id } from "../../convex/_generated/dataModel.ts";
 import { decodeLock } from "../../lib/devices.ts";
-import { SPACES, spaceLocked, spaceName, type Space } from "../../lib/workspace.ts";
+import { PAGE, spaceLocked, spaceName, type Space } from "../../lib/workspace.ts";
 import { client, standing } from "./lib/client.ts";
 import { stanceWord } from "../../lib/stance.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
@@ -20,6 +20,7 @@ import {
   Quiet,
   Row,
   said,
+  stepped,
   tone,
   type Hint,
   useSignal,
@@ -43,7 +44,7 @@ const NONE: Overlay = { kind: "none" };
  * the open page. Keys move between them; the status line names the connection and the peers.
  */
 export function Workspace(props: { me: Doc<"people"> }): ReactNode {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const [focus, setFocus] = useState<Focus>("spaces");
   const [overlay, setOverlay] = useState<Overlay>(NONE);
   const [selection, setSelection] = useState<Selection<Id<"spaces">>>(FIRST);
@@ -67,8 +68,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
     if (focus === "spaces") {
       const at = rows.findIndex((row) => row === space);
       const go = (by: number): void => {
-        if (at + by >= rows.length && spaces.status === "CanLoadMore") spaces.loadMore(SPACES);
-        const next = rows[Math.max(0, Math.min(rows.length - 1, at + by))];
+        const next = stepped(spaces, at, by);
         if (next !== undefined) choose(next.space._id);
       };
       switch (key.name) {

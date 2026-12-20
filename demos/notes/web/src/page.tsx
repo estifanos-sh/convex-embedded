@@ -62,7 +62,7 @@ import { cn } from "@/lib/utils";
 import {
   spaceDetail,
   spaceLocked,
-  SPACES,
+  PAGE,
   spaceTitle,
   pageTitle,
   title as named,
@@ -83,7 +83,7 @@ import { client, clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { Line } from "./line";
 import { FirstSpace } from "./new-space";
-import { PAGES, PageLine, SpaceList, write } from "./space-list";
+import { PageLine, SpaceList, write } from "./space-list";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
@@ -223,7 +223,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.id });
   useSeat(answer);
-  const pages = usePaginatedQuery(api.pages.list, { space: props.id }, { initialNumItems: PAGES });
+  const pages = usePaginatedQuery(api.pages.list, { space: props.id }, { initialNumItems: PAGE });
   if (answer === undefined)
     return (
       <div className={canvas}>
@@ -274,7 +274,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
               {pages.results.map((page) => (
                 <PageLine key={page._id} page={page} open={false} />
               ))}
-              <More status={pages.status} onMore={() => pages.loadMore(PAGES)} />
+              <More status={pages.status} onMore={() => pages.loadMore(PAGE)} />
             </>
           )}
         </div>
@@ -823,7 +823,7 @@ function Section(props: {
 
 function Start(): ReactElement {
   const shell = useShell();
-  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const results = listed.results;
   const recent = usePaginatedQuery(recentList, {}, { initialNumItems: RECENT });
   const now = useSignal(clock.now);
@@ -889,7 +889,7 @@ function Start(): ReactElement {
         {results.map((space) => (
           <SpaceLine key={space.space._id} space={space} />
         ))}
-        <More status={listed.status} onMore={() => listed.loadMore(SPACES)} />
+        <More status={listed.status} onMore={() => listed.loadMore(PAGE)} />
       </Section>
     </>
   );

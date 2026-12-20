@@ -10,7 +10,7 @@ import { useWide } from "./theme";
 
 import { detail } from "../../lib/failure";
 import { decodeInvite } from "../../lib/invite";
-import { decodePageId, decodeSpaceId, SPACES } from "../../lib/workspace";
+import { decodePageId, decodeSpaceId, PAGE } from "../../lib/workspace";
 import { useSignal } from "./signal";
 
 /** The space and page a link names, as `pages:get` answers for it; `undefined` for none. */
@@ -120,7 +120,7 @@ export function Links() {
 
 /** The spaces the sidebar reads, handed to a bench build's drill. */
 function Listed({ drill }: { drill: Drill }) {
-  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const held = listed.status === "LoadingFirstPage" ? undefined : listed.results;
   useEffect(() => {
     if (held !== undefined) drill.spaces.write(held);

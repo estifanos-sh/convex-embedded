@@ -40,6 +40,7 @@ import { LogTail } from "./logtail.ts";
 import { exec } from "./p2p/host.ts";
 import { Passkey, type Tokens } from "./p2p/passkey.ts";
 import { Functions, type Window } from "./runner/functions.ts";
+import { PAGE } from "../../../demos/notes/lib/workspace.ts";
 import { MUTATIONS, PAGED, SCROLL, Web } from "./scale/web.ts";
 import { record, text } from "../src/lib/record.ts";
 
@@ -72,10 +73,6 @@ const sizes = (list: string): number[] => list.split(",").map(Number);
 const axes = new Set(values.axes.split(","));
 if (values.axes === "pages,blocks,history,spaces,devices") axes.add("web");
 const SAMPLES = Number(values.samples);
-/** How many rows a list asks for a page, as the apps do. */
-const LIST = 50;
-/** The rows a page of `pages:children` asks, as each client's tree asks them (`SpaceModel.BATCH`). */
-const CHILDREN = 50;
 
 // ---- numbers ---------------------------------------------------------------------------------
 
@@ -430,7 +427,7 @@ const named = async (
 ): Promise<string> => {
   for (let cursor = through.get(client) ?? null; ;) {
     const listed = record(
-      await client.query("spaces:list", { paginationOpts: { numItems: LIST, cursor } }),
+      await client.query("spaces:list", { paginationOpts: { numItems: PAGE, cursor } }),
     );
     const page = listed?.page;
     for (const row of Array.isArray(page) ? page : []) {
@@ -527,11 +524,11 @@ const pagesAxis = async (size: number): Promise<void> => {
     const start = await cold.start();
     const shown = await Promise.all([
       cold.hold("me", "people:me"),
-      cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: LIST, cursor: null } }),
+      cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: PAGE, cursor: null } }),
       cold.hold("space", "spaces:get", { id }),
       cold.hold("pages", "pages:list", {
         space: id,
-        paginationOpts: { numItems: LIST, cursor: null },
+        paginationOpts: { numItems: PAGE, cursor: null },
       }),
     ]);
     return { start, shown };
@@ -552,7 +549,7 @@ const pagesAxis = async (size: number): Promise<void> => {
       tag: "scroll",
       name: "pages:list",
       args: { space: id },
-      numItems: LIST,
+      numItems: PAGE,
       limit: 6,
     }),
   );
@@ -560,7 +557,7 @@ const pagesAxis = async (size: number): Promise<void> => {
     {
       axis: "pages",
       size,
-      operation: `pages:list next page (${LIST} rows)`,
+      operation: `pages:list next page (${PAGE} rows)`,
       ms: spread(scrolled.pages.slice(1)),
       counted: { pages: scrolled.pages.length, rows: scrolled.rows },
     },
@@ -571,7 +568,7 @@ const pagesAxis = async (size: number): Promise<void> => {
     cold.hold("level", "pages:children", {
       space: id,
       parent: null,
-      paginationOpts: { numItems: LIST, cursor: null },
+      paginationOpts: { numItems: PAGE, cursor: null },
     }),
   );
   report(
@@ -596,7 +593,7 @@ const pagesAxis = async (size: number): Promise<void> => {
   // The device that made the space, which holds its keys, writes; it catches up first.
   const caught = await owner.hold("pages", "pages:list", {
     space: id,
-    paginationOpts: { numItems: LIST, cursor: null },
+    paginationOpts: { numItems: PAGE, cursor: null },
   });
   await owner.hold("space", "spaces:get", { id });
   report({ axis: "pages", size, operation: "owner catch-up: pages:list", ms: spread([caught.ms]) });
@@ -657,7 +654,7 @@ const pagesAxis = async (size: number): Promise<void> => {
     const start = await cold.start();
     const list = await cold.hold("pages", "pages:list", {
       space: id,
-      paginationOpts: { numItems: LIST, cursor: null },
+      paginationOpts: { numItems: PAGE, cursor: null },
     });
     return { start, list };
   });
@@ -677,7 +674,7 @@ const pagesAxis = async (size: number): Promise<void> => {
     const start = await cold.start(false);
     const list = await cold.hold("pages", "pages:list", {
       space: id,
-      paginationOpts: { numItems: LIST, cursor: null },
+      paginationOpts: { numItems: PAGE, cursor: null },
     });
     return { start, list };
   })();
@@ -815,7 +812,7 @@ const blocksAxis = async (size: number): Promise<void> => {
   // The editor as the space's maker holds it: the sidebar's spaces, the page and its first 64
   // blocks.
   await Promise.all([
-    owner.hold("spaces", "spaces:list", { paginationOpts: { numItems: LIST, cursor: null } }),
+    owner.hold("spaces", "spaces:list", { paginationOpts: { numItems: PAGE, cursor: null } }),
     owner.hold("get", "pages:get", { id: page }),
     owner.hold("outline", "pages:outline", { id: page }),
     owner.hold("first", "pages:blocks", {
@@ -972,7 +969,7 @@ const historyAxis = async (size: number): Promise<void> => {
  * page is refused (docs/spec/runtime/limits/transactions.yaml, Unadded).
  */
 const pageRanges = async (size: number): Promise<void> => {
-  const args = { paginationOpts: { numItems: LIST, cursor: null } };
+  const args = { paginationOpts: { numItems: PAGE, cursor: null } };
   const listed = record(await hosted.query("spaces:list", args));
   const spaces = Array.isArray(listed?.page) ? listed.page.length : 0;
   const spent = async (via: string) => {
@@ -1018,7 +1015,7 @@ const childrenScrolled = async (
       tag: "children",
       name: "pages:children",
       args: { space, parent: null },
-      numItems: CHILDREN,
+      numItems: PAGE,
     }),
   );
   await held.ask("idle");
@@ -1032,7 +1029,7 @@ const childrenScrolled = async (
   report({
     axis: "pages",
     size,
-    operation: `${store}: pages:children scrolled to its end (${CHILDREN} rows a page)`,
+    operation: `${store}: pages:children scrolled to its end (${PAGE} rows a page)`,
     ms: spread(children.pages.slice(1)),
     counted: {
       pages: children.pages.length,
@@ -1066,7 +1063,7 @@ const spacesAxis = async (size: number): Promise<void> => {
   const start = await cold.start();
   await linked(cold);
   const listed = await timed(`spaces ${size} list`, () =>
-    cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: LIST, cursor: null } }),
+    cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: PAGE, cursor: null } }),
   );
   report(
     {
@@ -1085,7 +1082,7 @@ const spacesAxis = async (size: number): Promise<void> => {
         cold.hold(`pages-${at}`, "pages:children", {
           space: id,
           parent: null,
-          paginationOpts: { numItems: LIST, cursor: null },
+          paginationOpts: { numItems: PAGE, cursor: null },
         }),
       ),
     ),
@@ -1110,7 +1107,7 @@ const spacesAxis = async (size: number): Promise<void> => {
   const warm = await timed(`spaces ${size} warm`, async () => {
     const start = await cold.start();
     const list = await cold.hold("spaces", "spaces:list", {
-      paginationOpts: { numItems: LIST, cursor: null },
+      paginationOpts: { numItems: PAGE, cursor: null },
     });
     return { start, list };
   });
@@ -1141,7 +1138,7 @@ const devicesAxis = async (size: number): Promise<void> => {
     devices.map((one) =>
       one.hold("pages", "pages:list", {
         space: id,
-        paginationOpts: { numItems: LIST, cursor: null },
+        paginationOpts: { numItems: PAGE, cursor: null },
       }),
     ),
   );
@@ -1226,7 +1223,7 @@ const webAxis = async (size: number): Promise<void> => {
   for (let at = 0; at < 5; at++) {
     await web.cli("open", `${web.origin}/${route}`);
     await web.cli("reload");
-    shown.push(await web.until(`${ROWS} >= ${Math.min(rows, LIST)}`));
+    shown.push(await web.until(`${ROWS} >= ${Math.min(rows, PAGE)}`));
   }
   report({
     axis: "web",
@@ -1234,12 +1231,12 @@ const webAxis = async (size: number): Promise<void> => {
     operation: "reload: every row of the space list rendered (ms since navigation)",
     ms: spread(shown),
   });
-  const pages = Math.min(5, Math.ceil(rows / LIST) - 1);
+  const pages = Math.min(5, Math.ceil(rows / PAGE) - 1);
   const paged = await web.eval<{ ms: number[]; rows: number }>(PAGED(SCROLLER, ROWS, pages));
   report({
     axis: "web",
     size,
-    operation: `scroll to the list's end: next ${LIST} rows rendered`,
+    operation: `scroll to the list's end: next ${PAGE} rows rendered`,
     ms: spread(paged.ms),
     counted: { pages: paged.ms.length, rows: paged.rows },
   });
@@ -1304,7 +1301,7 @@ const webAxis = async (size: number): Promise<void> => {
   await timed(`web ${size} create`, async () => {
     for (let at = 0; at < Math.min(SAMPLES, 20); at++) {
       await web.eval(`(location.hash = ${JSON.stringify(route)}, true)`);
-      await web.until(`${ROWS} >= ${Math.min(rows + at, LIST)}`);
+      await web.until(`${ROWS} >= ${Math.min(rows + at, PAGE)}`);
       created.push(
         await web.eval<number>(`new Promise((resolve) => {
           const button = [...document.querySelectorAll("button")].find((each) => each.innerText.trim() === "New page");
@@ -1331,7 +1328,7 @@ const webAxis = async (size: number): Promise<void> => {
       title: "A page inside",
     });
     await web.eval(`(location.hash = ${JSON.stringify(route)}, true)`);
-    await web.until(`${ROWS} >= ${LIST}`);
+    await web.until(`${ROWS} >= ${PAGE}`);
     await web.cli("find", "role", "button", "click", "--name", "Show pages inside");
     await web.until(`document.body.innerText.includes("A page inside")`);
     await web.cli("screenshot", join(OUT, "web-space.png"));

@@ -13,7 +13,7 @@ import { decodeInvite, GONE, NOT_AN_INVITE } from "../../lib/invite.ts";
 import { failures, invites, joins } from "./lib/client.ts";
 import { decodeLock, decodeScanned, ordered } from "../../lib/devices.ts";
 import { Qr } from "../../lib/qr.ts";
-import { MEMBERS, spaceName, type Space } from "../../lib/workspace.ts";
+import { PAGE, spaceName, type Space } from "../../lib/workspace.ts";
 import { BOLD, Boundary, Hints, INVERSE, Quiet, said, tone, useSignal, type Hint } from "./ui.tsx";
 
 /** A sheet's frame: its title, its body, and its keys under it. */
@@ -98,10 +98,10 @@ export function Share(props: {
 }): ReactNode {
   const { space, report } = props;
   const id = space.space._id;
-  const members = usePaginatedQuery(api.members.list, { space: id }, { initialNumItems: MEMBERS });
+  const members = usePaginatedQuery(api.members.list, { space: id }, { initialNumItems: PAGE });
   const owner = space.member.role === "owner";
   const open = usePaginatedQuery(api.invites.list, owner ? { space: id } : "skip", {
-    initialNumItems: 16,
+    initialNumItems: PAGE,
   });
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
@@ -141,7 +141,7 @@ export function Share(props: {
     if (key.name === "escape" || key.name === "q") return props.onClose();
     if (key.name === "up" || key.name === "k") return setAt(Math.max(0, at - 1));
     if (key.name === "down" || key.name === "j") {
-      if (at + 1 >= rows.length && members.status === "CanLoadMore") members.loadMore(MEMBERS);
+      if (at + 1 >= rows.length && members.status === "CanLoadMore") members.loadMore(PAGE);
       return setAt(Math.min(rows.length - 1, at + 1));
     }
     if (key.name === "f" && sealed && chosen !== undefined && chosen.user !== props.me)

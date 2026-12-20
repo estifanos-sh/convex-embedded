@@ -36,12 +36,12 @@ export function decodeSpaceId(text: string | undefined): Id<"spaces"> | undefine
   return text !== undefined && named<"spaces">(text) ? text : undefined;
 }
 
-/** How many of the caller's spaces a list asks `spaces:list` for at a time. */
-export const SPACES = 50;
-
-/** How many of a space's members, or a page's comments, a list asks for at a time. */
-export const MEMBERS = 50;
-export const COMMENTS = 50;
+/**
+ * The rows every list of the notes apps asks a page at a time, the editor's blocks as the sidebar's
+ * pages: one number, so every page of every list costs alike. `tools/generate.ts` writes it into
+ * the Swift and Android apps (`Lists.swift`, `Lists.kt`).
+ */
+export const PAGE = 64;
 
 /** What the apps show in place of a sealed value this device holds no key to open. */
 export const LOCKED = "🔒 Locked";
