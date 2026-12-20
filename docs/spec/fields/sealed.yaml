@@ -295,21 +295,26 @@ Rooted:
     Generation), never a field of the row, as the device does: a row is keyed while the component
     holds a root of it under its hosted id or its lineage, staged, keyed or succeeded; keyless only
     while it holds a keyless root of it and none of those; and unrooted otherwise, a row no root
-    names, a deleted id and one a device has not rooted yet included, which is keyed, so a plain
-    value against it is refused as against a keyed row and its device waits online or refuses
-    `EMBEDDED_UNHELD` offline (Unkeyed). A row the checking transaction inserted itself is decided by
-    its `e.keyed` field alone, read from the write it holds, since its inserting device roots it as
-    that field states after the write commits; a field it does not hold states keyed. The
-    transaction checks that row again as it commits, and is refused `EMBEDDED_INVALID_ARGUMENT`
-    unless the row still stands, its field still states keyless, and no root names its lineage
-    keyed. Every write naming a sealed field or its audience field, an insert, a patch, a replace or
-    a move alike, checks the field's value as the write leaves it against the audience the write
-    leaves the row in, a collaborative field's before its write is logged. So code the deployment holds, a seed or a server
-    function, writes plain values to a keyless row in the transaction that inserts it, or once a
-    member's device has rooted it keyless (sync/keys.yaml, Added). Checking a call's or a write's
-    plain value against its audience reads the root's status by its index and never the audience
-    row, whatever that row holds. An audience table marking no `e.keyed` field is keyed, as Audience
-    states, and reads nothing.
+    names and a deleted id included, which is keyed, so a plain value against it is refused as
+    against a keyed row. A row a device inserts is never unrooted once it lands: its root rides
+    with the insert's push (sync/keys.yaml, Borne). A row the checking transaction inserted itself
+    is decided by its `e.keyed` field alone, read from the write it holds; a field it does not hold
+    states keyed. The outermost transaction checks that row again as it commits, a row a nested call
+    admitted included, and is refused
+    `EMBEDDED_INVALID_ARGUMENT` unless the row still stands, its field still states keyless, and no
+    root names its lineage keyed. Every write naming a sealed field or its audience field, an
+    insert, a patch, a replace or a move alike, checks the field's value as the write leaves it
+    against the audience the write leaves the row in, the value being the one this transaction last
+    wrote to the field, a collaborative field's before its write is logged. A row the deployment's own code inserts stays unrooted, keyed, until a member's device
+    roots it with the push inserting that member's membership (sync/keys.yaml, Borne), and code the
+    deployment holds, a seed or a server function, writes plain values to it only in the
+    transaction that inserts it: hosted code roots nothing, since a root is a member's signed
+    entry, admitted by its anchor (sync/keys.yaml, Rooted, Trusted), and a root the deployment
+    wrote unsigned would make a row keyless on the deployment's word alone, which no device can
+    tell from a forged one (Audience). Checking a call's or a write's plain value against its
+    audience reads the root's status by its index and never the audience row, whatever that row
+    holds. An audience table marking no `e.keyed` field is keyed, as Audience states, and reads
+    nothing.
   from: [Audience, sync/keys.Generation, principles.OnePath, principles.Cost]
 
 Unkeyed:

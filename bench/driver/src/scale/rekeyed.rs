@@ -59,6 +59,7 @@ fn ended(dir: &Path) -> Result<usize, String> {
         id: 1,
         path: "_embedded/keyrings:append",
         args: Object::new(),
+        carried: None,
     }]);
     Ok(deployment
         .keyring_answers()

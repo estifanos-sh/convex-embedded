@@ -328,9 +328,13 @@ impl Keys {
                     result: Ok(value),
                 } => moved |= self.read_answered(&key, &value),
                 remote::KeyringAnswer::Appended { id, result } => {
+                    self.landed(id);
                     moved |= self.append_answered(id, result.as_ref());
                 }
-                remote::KeyringAnswer::Unanswered { id } => moved |= self.unanswered(id),
+                remote::KeyringAnswer::Unanswered { id } => {
+                    self.landed(id);
+                    moved |= self.unanswered(id);
+                }
                 remote::KeyringAnswer::Read {
                     key,
                     result: Err(refusal),

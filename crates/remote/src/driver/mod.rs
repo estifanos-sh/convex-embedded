@@ -638,7 +638,15 @@ impl RemoteDriver {
                 .ended(appends.iter().map(|append| append.id).collect());
             return;
         }
-        if self.keyrings.want(reads, appends, reloaded) {
+        // docs/spec/sync/keys.yaml, Borne
+        let (borne, appends): (Vec<_>, Vec<_>) = appends
+            .into_iter()
+            .partition(|append| append.carried.is_some());
+        let parked = !borne.is_empty();
+        for append in borne {
+            self.session.borne.park(append);
+        }
+        if self.keyrings.want(reads, appends, reloaded) || parked {
             self.event(now, Event::Listed);
         }
     }
@@ -1603,7 +1611,8 @@ impl RemoteDriver {
         let ends = self.abandon_actions(&closed);
         self.session.effects.extend(ends);
         self.hosted.ended(&mut self.session);
-        let sent = self.session.ops.keyrings();
+        let mut sent = self.session.ops.keyrings();
+        sent.extend(self.session.borne.ended());
         self.keyrings.ended(sent);
         let mismatched =
             matches!(&ended, Err(exit) if matches!(exit.ending, crate::Halt::Mismatch(_)));
@@ -1962,6 +1971,10 @@ impl RemoteDriver {
         match waiter {
             Waiter::Push => {
                 self.pushes.answered(result, at);
+                // docs/spec/sync/keys.yaml, Borne
+                let (landed, rest) = self.session.borne.landed();
+                self.keyrings.unanswered(landed);
+                self.keyrings.send(rest);
             }
             Waiter::Page | Waiter::Open { .. } => {
                 tick.merge(self.rows.answered(

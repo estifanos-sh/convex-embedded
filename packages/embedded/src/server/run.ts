@@ -219,7 +219,7 @@ export class Run {
     await this.capture.flush();
     this.#refuse();
     const { rows, fields } = this.capture.ledger.answer;
-    const { restores } = this.capture;
+    const { restores, admitted } = this.capture;
     return {
       embeddedJoined: this.counters,
       named: this.capture.lineages.learned(this.#handed),
@@ -233,6 +233,7 @@ export class Run {
         ...this.revisions.answer().map((effect) => ({ kind: "named" as const, ...effect })),
       ],
       taken: this.#checkpoints.taken,
+      ...(admitted.length === 0 ? {} : { admitted }),
     };
   }
 
@@ -246,10 +247,10 @@ export class Run {
   }
 
   /** {@link Serial} */
-  async settle(): Promise<void> {
+  async settle(rooted = true): Promise<void> {
     await this.#settled();
     this.#refuse();
-    await this.capture.rooted();
+    if (rooted) await this.capture.rooted();
   }
 
   /** {@link Seated} */
@@ -514,10 +515,12 @@ export class Run {
       held,
       effects,
       taken,
+      admitted,
       value,
       refused,
       unmetered,
     } = joined;
+    this.capture.admit(admitted ?? []);
     this.capture.lineages.hand(named, []);
     this.capture.clearMaterialized([...rows, ...fields]);
     this.capture.ledger.absorb(rows, fields, embeddedJoined);

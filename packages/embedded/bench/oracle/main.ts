@@ -818,7 +818,10 @@ const succeeded = async (): Promise<boolean> => {
     derived &&= await successors.derived(left);
     for (const line of successors.lines) process.stdout.write(`${line}\n`);
   }
-  return held && derived && (await reskip());
+  const squatter = new Successors();
+  const squatted = await squatter.squatted();
+  for (const line of squatter.lines) process.stdout.write(`${line}\n`);
+  return held && derived && squatted && (await reskip());
 };
 
 /** `reskip`: no re-append on a successor passes a `Remove` of a member it names

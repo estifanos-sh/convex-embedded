@@ -205,7 +205,7 @@ impl Keys {
         &mut self,
         entropy: &mut Entropy,
         name: &(String, String),
-        keyed: bool,
+        (keyed, carried): (bool, bool),
     ) -> Result<(), seal::SealError> {
         let rooting = self.rooting(name);
         self.counted.rooting += 1;
@@ -219,7 +219,12 @@ impl Keys {
         if rooting || held {
             return Ok(());
         }
-        self.root_audience(entropy, (name, keyed), account, &[], Vec::new(), None)
+        let before = self.appended;
+        self.root_audience(entropy, (name, keyed), account, &[], Vec::new(), None)?;
+        if carried {
+            self.bear(name, name, before);
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/keys.yaml, Rooted, Paged

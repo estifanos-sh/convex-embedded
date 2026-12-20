@@ -12,6 +12,8 @@ use super::{
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
 type Rootings = BTreeMap<((String, String), bool), Vec<(Grantee, Owed)>>;
+/// docs/spec/sync/keys.yaml, Borne: each audience row's root, by the membership row whose push carries it.
+type Carriers = BTreeMap<(String, String), (String, String)>;
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Ordered
@@ -26,7 +28,44 @@ impl Keys {
             Vec::new(),
             vec![Value::Object(entry)],
         );
+        // docs/spec/sync/keys.yaml, Borne
+        if let Some((carrier, _)) = self.borne.get(&unsent.root) {
+            let carrier = carrier.clone();
+            for append in self.appends.iter_mut().filter(|each| each.id == appended) {
+                append.carried = Some(carrier.clone());
+            }
+        }
         self.unsent.insert(appended, unsent.clone());
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne: the calls signed since `before`, the root of `name` among
+    /// them, ride with the push inserting `carrier`.
+    pub(super) fn bear(
+        &mut self,
+        name: &(String, String),
+        carrier: &(String, String),
+        before: u64,
+    ) {
+        let mut first = None;
+        for append in self.appends.iter_mut().filter(|each| each.id > before) {
+            append.carried = Some(carrier.clone());
+            first.get_or_insert(append.id);
+        }
+        if let (Some(root), Some(id)) = (self.audiences.get(name).and_then(Audience::root), first) {
+            self.borne.insert(root, (carrier.clone(), id));
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne: a carried root's call answered, so later calls go alone.
+    pub(super) fn landed(&mut self, id: u64) {
+        self.borne.retain(|_, (_, root)| *root != id);
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne: every unsent sender record rides with a push.
+    pub(super) fn borne_alone(&self) -> bool {
+        self.unsent
+            .values()
+            .all(|unsent| self.borne.contains_key(&unsent.root))
     }
 
     pub(super) fn wrap_row(
@@ -384,6 +423,7 @@ impl Keys {
         self.counted.owing += u64::try_from(owed.len()).unwrap_or(u64::MAX);
         let mut moved = false;
         let mut rooting: Rootings = BTreeMap::new();
+        let mut born: Carriers = BTreeMap::new();
         for each in owed {
             let Some(row) = hosts.get(&(each.table.clone(), each.row.clone())) else {
                 continue;
@@ -391,6 +431,11 @@ impl Keys {
             let name = (each.table.clone(), row.clone());
             let unfiled = value::Minted::decode(&name.1).is_some()
                 && crate::sealer::hosted(store, &name.0, &name.1)?.is_none();
+            // docs/spec/sync/keys.yaml, Borne
+            if !each.removed && unfiled_row(store, &each.members, &each.member)? {
+                born.entry(name.clone())
+                    .or_insert_with(|| (each.members.clone(), each.member.clone()));
+            }
             let audience = self
                 .audiences
                 .entry(name.clone())
@@ -508,7 +553,40 @@ impl Keys {
                 _ => {}
             }
         }
-        Ok(self.root_owed(entropy, account, rooting) || moved)
+        Ok(self.root_owed(entropy, account, (rooting, born)) || moved)
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne: the membership rows of this device's user that no push filed
+    /// yet, whose audience's root is not signed, so the push inserting each waits.
+    pub(crate) fn borne(
+        &self,
+        store: &storage::Step<'_>,
+    ) -> Result<std::collections::BTreeSet<(String, String)>, StorageError> {
+        let mut awaited = std::collections::BTreeSet::new();
+        if self.account.is_none() {
+            return Ok(awaited);
+        }
+        for each in self.owed.values() {
+            if each.removed || each.user != self.user {
+                continue;
+            }
+            let name = (
+                each.table.clone(),
+                crate::sealer::named(store, &each.table, &each.row)?
+                    .unwrap_or_else(|| each.row.clone()),
+            );
+            let signed = self.rooting(&name)
+                || self.audiences.get(&name).is_some_and(|audience| {
+                    audience.found == Found::Refused
+                        || audience.ring.log.is_some()
+                        || !audience.ring.entries.is_empty()
+                });
+            if signed || !unfiled_row(store, &each.members, &each.member)? {
+                continue;
+            }
+            awaited.insert((each.members.clone(), each.member.clone()));
+        }
+        Ok(awaited)
     }
 
     /// docs/spec/fields/sealed.yaml, Audience
@@ -628,17 +706,22 @@ impl Keys {
         &mut self,
         entropy: &mut Entropy,
         account: Digest,
-        rooting: Rootings,
+        (rooting, born): (Rootings, Carriers),
     ) -> bool {
         let mut moved = false;
         // docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Owes
         for ((name, keyed), members) in rooting {
             let (members, owed): (Vec<Grantee>, Vec<Owed>) = members.into_iter().unzip();
             let staged: Vec<Debt> = owed.iter().map(owing).collect();
+            let before = self.appended;
             if self
                 .root_audience(entropy, (&name, keyed), account, &members, owed, None)
                 .is_ok()
             {
+                // docs/spec/sync/keys.yaml, Borne
+                if let Some(carrier) = born.get(&name) {
+                    self.bear(&name, &carrier.clone(), before);
+                }
                 for each in &staged {
                     self.lift(each);
                 }
@@ -663,4 +746,9 @@ impl Keys {
                 deleted.member == owed.member || member.as_deref() == Some(deleted.member.as_str())
             }))
     }
+}
+
+/// docs/spec/sync/keys.yaml, Borne: a row this device inserted that no push has filed yet.
+fn unfiled_row(store: &storage::Step<'_>, table: &str, row: &str) -> Result<bool, StorageError> {
+    Ok(value::Minted::decode(row).is_some() && crate::sealer::hosted(store, table, row)?.is_none())
 }

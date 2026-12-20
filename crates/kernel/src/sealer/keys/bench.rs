@@ -234,7 +234,11 @@ impl Bench {
         let before = self.keys.counted.rooting;
         for row in rows {
             self.keys
-                .root_row(&mut self.entropy, &(table.to_owned(), row.clone()), false)
+                .root_row(
+                    &mut self.entropy,
+                    &(table.to_owned(), row.clone()),
+                    (false, false),
+                )
                 .map_err(|error| error.to_string())?;
         }
         Ok(self.keys.counted.rooting - before)

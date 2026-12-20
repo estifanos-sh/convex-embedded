@@ -157,7 +157,11 @@ export class Keyrings {
   constructor(private readonly ctx: QueryCtx) {}
 
   /** {@link Appended}, {@link Staging}, {@link Paged} */
-  async append(ctx: MutationCtx, call: Append): Promise<Infer<ReturnType<typeof headValidator>>> {
+  async append(
+    ctx: MutationCtx,
+    call: Append,
+    borne = false,
+  ): Promise<Infer<ReturnType<typeof headValidator>>> {
     if (call.stage !== undefined && call.stage.entries.length > 0 && call.entries.length > 0)
       throw refused("a staged run beside entries its call appends");
     const entries = call.entries.map((bytes) => Keyrings.#entry(bytes));
@@ -171,7 +175,10 @@ export class Keyrings {
     if (joining && (entries.length !== 1 || call.stage !== undefined))
       throw refused("an `Invited` beside other entries of its call");
     const { head, seat } = rooting
-      ? { head: await this.#root(ctx, call, first.entry, first.digest), seat: "member" as const }
+      ? {
+          head: await this.#root(ctx, call, first.entry, first.digest, borne),
+          seat: "member" as const,
+        }
       : joining
         ? { head: await this.#audience(call.root), seat: "member" as const }
         : await this.#admitted(call.principal, call.root);
@@ -950,9 +957,11 @@ export class Keyrings {
 
   /** {@link Rooted} */
   async rooted(table: string, row: string): Promise<"keyed" | "keyless" | "unrooted"> {
-    const [lineage = row] = await new Lineage(this.ctx.db).of([{ table, id: row }]);
+    const lineages = new Lineage(this.ctx.db);
+    const [lineage = row] = await lineages.of([{ table, id: row }]);
+    const [hosted] = await lineages.hosted([{ table, lineage: row }]);
     let rooted: "keyless" | "unrooted" = "unrooted";
-    for (const named of new Set([row, lineage]))
+    for (const named of new Set([row, lineage, hosted ?? row]))
       for (const kind of ["staged", "keyed", "succeeded", "keyless"] as const) {
         const head = await this.ctx.db
           .query("keyrings")
@@ -981,12 +990,25 @@ export class Keyrings {
       (await status(named, "keyed")) ?? (await status(named, "keyless"));
     const held = await keyed(row);
     if (held !== null) return held;
-    const [hosted] = await new Lineage(ctx.db).hosted([{ table, lineage: row }]);
-    return hosted === undefined || hosted === null || hosted === row ? null : await keyed(hosted);
+    const lineages = new Lineage(ctx.db);
+    const [hosted] = await lineages.hosted([{ table, lineage: row }]);
+    const [lineage = row] = await lineages.of([{ table, id: row }]);
+    for (const named of new Set([hosted ?? row, lineage]))
+      if (named !== row) {
+        const found = await keyed(named);
+        if (found !== null) return found;
+      }
+    return null;
   }
 
   /** {@link Succeeded} */
-  async #root(ctx: MutationCtx, call: Append, entry: Entry, digest: string): Promise<Head> {
+  async #root(
+    ctx: MutationCtx,
+    call: Append,
+    entry: Entry,
+    digest: string,
+    borne: boolean,
+  ): Promise<Head> {
     const { op, prev } = entry.body;
     if (op.op !== "root" || Hex.encode(prev) !== ZERO) throw refused("a root after another entry");
     const root = digest;
@@ -1000,6 +1022,12 @@ export class Keyrings {
     } else {
       if (member.kind !== "account" || !(await this.#owns(call.principal, Hex.encode(member.key))))
         throw refused("an audience root naming no account of the caller");
+      // docs/spec/sync/keys.yaml, Borne
+      if (name.kind === "row" && !name.keyed) {
+        if (!borne) throw refused("a keyless root no push carries");
+        if ((await this.rooted(name.table, name.row)) !== "unrooted")
+          throw refused(`row ${name.row} of ${name.table} has a keyring`);
+      }
       const newest = await this.#newest(ctx, name.table, name.row);
       if (newest !== null) {
         const second = call.entries[1];

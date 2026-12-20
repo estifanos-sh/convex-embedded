@@ -19,6 +19,24 @@ export const create = replicated.mutation({
   },
 });
 
+/** An open vault of `run` holding a secret of `pay` plain, then made sealed: the paired stage's
+ * `nested`, which calls it from the deployment's own code. */
+export const flipped = replicated.mutation({
+  args: { run: v.string(), pay: v.object({ owner: v.string(), salary: v.number() }) },
+  handler: async (ctx, { run, pay: held }) => {
+    const vault = await ctx.db.insert("vaults", { run, kind: "open" });
+    await ctx.db.insert("secrets", { vault, n: 1, pay: await ctx.open([], () => held) });
+    await ctx.db.patch("vaults", vault, { kind: "sealed" });
+    return null;
+  },
+});
+
+/** An open vault of `run` whose caller is no member of it, the paired stage's `stray`. */
+export const bare = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => await ctx.db.insert("vaults", { run, kind: "open" }),
+});
+
 /** Adds `user` to `vault`, which only a member may. */
 export const add = replicated.mutation({
   args: { vault: v.id("vaults"), user: v.string() },

@@ -900,6 +900,8 @@ export class Cross {
         ),
       });
       await roomed(this.#room, record, framed);
+      // docs/spec/sync/keys.yaml, Borne
+      for (const root of record.roots ?? []) await new Keyrings(ctx).append(ctx, root, true);
       for (const { principal, table, row } of record.admits ?? [])
         await new Keyrings(ctx).admit(ctx, principal, table, row);
     }

@@ -86,6 +86,8 @@ pub struct PushEnvelope {
     pub frames: Vec<storage::room::Pushed>,
     /// docs/spec/fields/sealed.yaml, Image
     pub sealed: Vec<storage::SealedImage>,
+    /// docs/spec/sync/keys.yaml, Borne: the root calls this record carries, by id.
+    pub roots: Vec<(u64, value::Object)>,
 }
 
 /// docs/spec/fields/log.yaml, Prepared
@@ -185,6 +187,7 @@ impl PushEnvelope {
             unfolded,
             frames: queued.frames,
             sealed: queued.sealed,
+            roots: Vec::new(),
             mutation_id: push.mutation_id,
             logical_fingerprint,
             commit_seq: push.commit_seq,
@@ -253,6 +256,14 @@ impl PushEnvelope {
         if let Some(inserts) = self.inserted() {
             entry.push(("i", inserts));
         }
+        listed(
+            &mut entry,
+            "g",
+            self.roots
+                .iter()
+                .map(|(_, call)| Json::Owned(Value::Object(call.clone())))
+                .collect(),
+        );
         self.sealed(&mut entry);
         self.named(&mut entry, true);
         if let Some(read) = self.read() {

@@ -28,7 +28,7 @@ import { Signer } from "../signer";
 import { wrapping } from "../ring";
 import { Registry } from "./registry";
 import { Versions } from "./store";
-import type { Reappended, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
+import type { Borne, Reappended, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 
 const PRINCIPAL = "principal";
 const TABLE = "teams";
@@ -349,6 +349,47 @@ export class Successors {
    * adding the accounts `left` leaves: admitted adding both, or leaving out `third`, a signer past
    * the prefix; refused leaving out `other`, or adding `fourth`, no member there.
    */
+  /**
+   * `squatted` ({@link Borne}): a signed-in user's keyless root of a row no root names, appended
+   * through the public `keyrings:append` rather than carried by the push inserting the row, is
+   * refused and writes nothing, so no one makes a row keyless by signing in.
+   */
+  async squatted(): Promise<boolean> {
+    const account = new Uint8Array(32).fill(0xa1);
+    const device = await Signer.open();
+    await this.#registry.mutation("succeeded:seed", {
+      account: Hex.encode(account),
+      devices: [Hex.encode(device.key)],
+      root: "00".repeat(32),
+      entries: [],
+    });
+    const root = await device.entry(
+      new Uint8Array(32),
+      {
+        op: "root",
+        name: { kind: "row", table: TABLE, row: "squatted", keyed: false },
+        member: { kind: "account", key: account },
+      },
+      ANCHOR,
+    );
+    let seen: string;
+    try {
+      const head: unknown = await this.#registry.mutation("keyrings:append", {
+        principal: PRINCIPAL,
+        entries: [root.buffer],
+        wraps: [],
+        senders: [],
+      });
+      const rooted = String(Reflect.get(Object(head), "root"));
+      seen = rooted === Successors.digest(root) ? "admitted" : `answered ${rooted}`;
+    } catch (error) {
+      if (!(error instanceof ConvexError)) throw error;
+      seen = `refused ${String(Reflect.get(Object(error.data), "message"))}`;
+    }
+    this.#expect("a keyless root no push carries", seen, false);
+    return this.#held;
+  }
+
   async derived(left: "none" | "other" | "third" | "stranger"): Promise<boolean> {
     const account = new Uint8Array(32).fill(0xa1);
     const other = new Uint8Array(32).fill(0xb2);

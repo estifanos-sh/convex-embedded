@@ -1673,6 +1673,8 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     keyless(&mut world, judged)?;
     unrooted(&mut world, judged);
     bypassed(&mut world, judged);
+    borne(&mut world, judged)?;
+    stray(&mut world, judged)?;
     stamped(&mut world, judged)?;
     spread(&mut world, judged)?;
     orphaned(&mut world, judged)?;
@@ -1684,6 +1686,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     shared(&mut world, judged)?;
     noted(&mut world, judged)?;
     renoted(&mut world, judged)?;
+    leaked(&mut world, judged);
     deleted(&mut world, judged)?;
     plainfile(pack, dir, judged)?;
     let traced: Vec<String> = world
@@ -4165,6 +4168,177 @@ fn bypassed(world: &mut World, judged: &mut Judged) {
             said(&flips[1]),
         ),
     );
+}
+
+/// `nested`, `drifted`: the deployment's own code runs, as a nested call, a mutation that inserts an
+/// open vault and a plain pay into it and then makes the vault sealed; and in one transaction it
+/// moves a memo holding an envelope into an open vault it inserts, writes the memo's collaborative
+/// text plain there, and moves it back to its sealed vault. Each is refused `EMBEDDED_INVALID_ARGUMENT`: the outermost run
+/// checks every row a nested call admitted keyless, and a move checks the text the transaction
+/// last wrote (docs/spec/fields/sealed.yaml, Rooted).
+fn leaked(world: &mut World, judged: &mut Judged) {
+    let run = format!("{RUN}-leaked");
+    let refused = |answer: &Result<serde_json::Value, String>| {
+        answer
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.contains("EMBEDDED_INVALID_ARGUMENT"))
+    };
+    let said = |answer: &Result<serde_json::Value, String>| {
+        answer
+            .as_ref()
+            .map_or_else(Clone::clone, |_| "written".to_owned())
+    };
+    let nested = world.socket.write(
+        "paired:nest",
+        &serde_json::json!({ "run": format!("{run}-nested"), "pay": { "owner": "alice", "salary": 8.0 } }),
+    );
+    judged.check(
+        "nested",
+        refused(&nested),
+        format!(
+            "a nested call inserted an open vault and a plain pay, then made it sealed: {}",
+            said(&nested)
+        ),
+    );
+    let enveloped = world.socket.rows("memos").ok().and_then(|rows| {
+        rows.into_iter()
+            .find(|row| row["memo"].get("$bytes").is_some())
+            .map(|row| row["_id"].clone())
+    });
+    let drifted = world.socket.write(
+        "paired:drift",
+        &serde_json::json!({ "id": enveloped.clone().unwrap_or_default(), "text": "plain" }),
+    );
+    judged.check(
+        "drifted",
+        enveloped.is_some() && refused(&drifted),
+        format!(
+            "one transaction moved a sealed memo {enveloped:?} into an open vault, wrote its text plain and moved it back: {}",
+            said(&drifted)
+        ),
+    );
+}
+
+/// `borne`: Alice creates an open vault online, and the deployment's own code writes a plain pay
+/// into it the moment the vault lands, before any later turn of hers: her root rode with the push
+/// that inserted the vault, so no transaction saw the vault unrooted and the write is admitted;
+/// the one record that inserted it carried the root's call (docs/spec/sync/keys.yaml, Borne; docs/spec/fields/sealed.yaml, Rooted).
+fn borne(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    let run = format!("{RUN}-borne");
+    world.network(0, true)?;
+    world.socket.heard = Some(Vec::new());
+    let created = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[
+            ("run", Value::String(run.clone())),
+            ("open", Value::Boolean(true)),
+        ]),
+    );
+    let mut landed = None;
+    for _ in 0..ROUNDS {
+        landed = world
+            .socket
+            .rows("vaults")?
+            .into_iter()
+            .find(|row| row["run"].as_str() == Some(run.as_str()))
+            .and_then(|row| row["_id"].as_str().map(ToOwned::to_owned));
+        if landed.is_some() || !world.serve(0)? {
+            break;
+        }
+    }
+    let stowed = landed.as_ref().map(|vault| {
+        world.socket.write(
+            "paired:stow",
+            &serde_json::json!({ "vault": vault, "pay": { "owner": "alice", "salary": 4.0 } }),
+        )
+    });
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let carried = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
+        .flat_map(|frame| {
+            frame["args"][0]["request"]["records"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|record| {
+            record["g"]
+                .as_array()
+                .is_some_and(|roots| !roots.is_empty())
+        })
+        .count();
+    judged.check(
+        "borne",
+        created.is_ok() && settled.is_ok() && matches!(stowed, Some(Ok(_))) && carried == 1,
+        format!(
+            "alice created an open vault: {}; it landed as {landed:?}; the deployment's plain pay into it then: {}; records carrying a root {carried}",
+            created.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
+            stowed.map_or_else(|| "never landed".to_owned(), |stowed| stowed.map_or_else(|error| error, |_| "written".to_owned())),
+        ),
+    );
+    Ok(())
+}
+
+/// `stray`: Bob, offline, creates an open vault naming no member and writes a pay into it, which
+/// roots the vault keyless. Back online, the push inserting the vault carries that root, and the
+/// replay refuses it, since the record names its caller no member of the vault: no keyless ring of
+/// it is admitted and the deployment holds no plain pay of it (docs/spec/sync/keys.yaml, Borne).
+fn stray(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    let run = format!("{RUN}-stray");
+    world.network(1, false)?;
+    let created = world.call(
+        1,
+        CallKind::Mutation,
+        "vaults:bare",
+        &object(&[("run", Value::String(run.clone()))]),
+    );
+    let vault = created.as_ref().ok().cloned().unwrap_or(Value::Null);
+    let wrote = world.call(
+        1,
+        CallKind::Mutation,
+        "vaults:write",
+        &row(&vault, 6.0, "bob"),
+    );
+    world.network(1, true)?;
+    let settled = world.settle();
+    let hosted = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(ToOwned::to_owned));
+    let plain = world.socket.rows("secrets")?.into_iter().any(|row| {
+        hosted
+            .as_deref()
+            .is_some_and(|hosted| row["vault"].as_str() == Some(hosted))
+    });
+    let rings = world
+        .socket
+        .rows("keyrings")?
+        .into_iter()
+        .filter(|ring| {
+            ring["status"]["kind"] == "keyless"
+                && hosted
+                    .as_deref()
+                    .is_some_and(|hosted| ring["row"].as_str() == Some(hosted))
+        })
+        .count();
+    judged.check(
+        "stray",
+        created.is_ok() && settled.is_ok() && !plain && rings == 0,
+        format!(
+            "bob created a memberless open vault offline: {}; wrote a pay into it: {}; it landed as {hosted:?}; the deployment holds its plain pay: {plain}; keyless rings of it {rings}",
+            created.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
+            wrote.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
+        ),
+    );
+    Ok(())
 }
 
 /// `forged`: Alice creates a sealed vault and writes a pay into it; the deployment's own write then

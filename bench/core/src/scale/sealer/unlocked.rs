@@ -340,6 +340,7 @@ fn reset(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
             id: append.id,
             path: append.path,
             args: append.args.clone(),
+            carried: None,
         })
         .ok_or("a reset that appended nothing")?;
     for append in &appends {

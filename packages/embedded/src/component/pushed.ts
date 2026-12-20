@@ -12,6 +12,7 @@ import { positionsValidator } from "./sequenced/lineage";
 import { tailValidator } from "./sequenced/tail";
 import { pagedValidator } from "../server/paged";
 import { roomPushValidator } from "./room";
+import { appendValidator } from "./keyring";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
@@ -88,6 +89,8 @@ export const pushedValidator = () =>
     admits: v.optional(
       v.array(v.object({ principal: v.string(), table: v.string(), row: v.string() })),
     ),
+    /** docs/spec/sync/keys.yaml, Borne */
+    roots: v.optional(v.array(appendValidator())),
     seq: v.number(),
     fields: v.array(writeValidator()),
     rendering: v.boolean(),

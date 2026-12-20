@@ -250,13 +250,7 @@ impl Client {
     }
 
     /// docs/spec/sync/keys.yaml, Held
-    pub(crate) fn keyrings(
-        &mut self,
-        now: Time,
-        reads: BTreeMap<String, remote::KeyringRead>,
-        appends: Vec<remote::KeyringAppend>,
-        reloaded: bool,
-    ) {
+    pub(crate) fn keyrings(&mut self, now: Time, (reads, appends, reloaded): crate::sealer::Asks) {
         self.driver.keyrings(now, reads, appends, reloaded);
     }
 

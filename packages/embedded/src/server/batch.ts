@@ -24,6 +24,7 @@ import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
 import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
 import { carriedValidator } from "../component/carried";
+import { appendedValidator } from "../component/keyring";
 import { droppedValidator } from "../component/sequenced/collect";
 import { roomClaimValidator, roomFrameValidator } from "../component/room";
 import { pairValidator, versionValidator } from "../component/chunked/version";
@@ -54,6 +55,7 @@ import type {
   Unlanded,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
+import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import type {
   Departed,
@@ -242,6 +244,8 @@ export const pushedValidator = () =>
     claims: v.optional(v.array(roomClaimValidator())),
     /** {@link Image} */
     sealed: v.optional(v.array(sealedImageValidator())),
+    /** {@link Borne}: the keyring roots of the audience rows it inserted, each an append's call. */
+    roots: v.optional(v.array(appendedValidator())),
   });
 export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 
@@ -254,8 +258,9 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `b` the
  * held fields of those rows that hold a record of its device no fold folded, {@link Paged}, `r` its
  * revision checkpoints, `o` and `x` a
- * stub's size and failure, `y` its room frames, `z` its claims of foreign room records and `j` the
- * sealed values its device sealed at the run's commit ({@link Image}). A list it holds nothing in is absent.
+ * stub's size and failure, `y` its room frames, `z` its claims of foreign room records, `j` the
+ * sealed values its device sealed at the run's commit ({@link Image}) and `g` the roots of the
+ * audience rows it inserted ({@link Borne}). A list it holds nothing in is absent.
  */
 export const sentValidator = () => {
   const pushed = pushedValidator().fields;
@@ -290,6 +295,7 @@ export const sentValidator = () => {
     y: pushed.frames,
     z: pushed.claims,
     j: pushed.sealed,
+    g: pushed.roots,
   });
 };
 export type SentRecord = Infer<ReturnType<typeof sentValidator>>;
@@ -335,6 +341,7 @@ export function decodeSent(sent: SentRecord): Pushed {
     ...(sent.y === undefined ? {} : { frames: sent.y }),
     ...(sent.z === undefined ? {} : { claims: sent.z }),
     ...(sent.j === undefined ? {} : { sealed: sent.j }),
+    ...(sent.g === undefined ? {} : { roots: sent.g }),
   };
 }
 
@@ -901,6 +908,8 @@ export const joinedValidator = () =>
     ),
     effects: v.array(effectValidator()),
     taken: v.array(v.number()),
+    /** The rows it admitted keyless, which the outermost run checks as it commits (docs/spec/fields/sealed.yaml, Rooted). */
+    admitted: v.optional(v.array(v.object({ table: v.string(), id: v.string() }))),
     unmetered: readValidator(),
     value: v.any(),
     refused: v.optional(v.string()),

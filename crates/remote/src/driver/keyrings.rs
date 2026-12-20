@@ -22,6 +22,8 @@ pub struct KeyringAppend {
     pub id: u64,
     pub path: &'static str,
     pub args: ::value::Object,
+    /// docs/spec/sync/keys.yaml, Borne: the unfiled row whose inserting push carries this call.
+    pub carried: Option<(String, String)>,
 }
 
 /// docs/spec/sync/remote.yaml, Keyrings
@@ -78,6 +80,66 @@ impl KeyringRefusal {
             },
             None => Self::plain(message),
         }
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Borne: the root calls that wait for the push inserting their row,
+/// and those a push in flight carries.
+#[derive(Default)]
+pub(crate) struct Borne {
+    parked: BTreeMap<u64, KeyringAppend>,
+    flying: Vec<u64>,
+}
+
+impl Borne {
+    pub(crate) fn park(&mut self, append: KeyringAppend) {
+        self.parked.insert(append.id, append);
+    }
+
+    /// The calls a record inserting `inserts` carries, by id.
+    pub(crate) fn carried(
+        &self,
+        inserts: &[crate::push::InsertRef],
+    ) -> Vec<(u64, ::value::Object)> {
+        self.parked
+            .values()
+            .filter(|append| {
+                append.carried.as_ref().is_some_and(|(table, row)| {
+                    inserts
+                        .iter()
+                        .any(|insert| insert.table == *table && insert.local_id == *row)
+                })
+            })
+            .map(|append| (append.id, append.args.clone()))
+            .collect()
+    }
+
+    pub(crate) fn fly(&mut self, ids: impl IntoIterator<Item = u64>) {
+        self.flying.extend(ids);
+    }
+
+    /// The calls the push now answered carried, each answered unanswered so its log is read, and
+    /// the rest, whose row a later batch inserts or an earlier one did, sent as appends of their
+    /// own, which the deployment orders ahead of any later push of this session.
+    pub(crate) fn landed(&mut self) -> (Vec<u64>, Vec<KeyringAppend>) {
+        let flying = std::mem::take(&mut self.flying);
+        for id in &flying {
+            self.parked.remove(id);
+        }
+        let rest = std::mem::take(&mut self.parked)
+            .into_values()
+            .map(|append| KeyringAppend {
+                carried: None,
+                ..append
+            })
+            .collect();
+        (flying, rest)
+    }
+
+    /// docs/spec/sync/remote.yaml, Ended
+    pub(crate) fn ended(&mut self) -> Vec<u64> {
+        self.flying.clear();
+        std::mem::take(&mut self.parked).into_keys().collect()
     }
 }
 
@@ -202,6 +264,17 @@ impl Keyrings {
     /// docs/spec/sync/remote.yaml, Ended
     pub(crate) const fn owed(&self) -> bool {
         !self.answers.is_empty()
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn send(&mut self, appends: Vec<KeyringAppend>) {
+        self.appends.extend(appends);
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn unanswered(&mut self, ids: Vec<u64>) {
+        self.answers
+            .extend(ids.into_iter().map(|id| KeyringAnswer::Unanswered { id }));
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings

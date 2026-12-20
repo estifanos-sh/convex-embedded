@@ -8,6 +8,7 @@
  * (docs/spec/sync/peers.yaml, Projected); and the audience row's tree pruned of a node a device
  * moved, so its push is rejected (docs/spec/sync/peers.yaml, Released).
  */
+import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated } from "../linear/convex/_embedded/vaults";
@@ -171,6 +172,34 @@ export const flip = replicated.mutation({
     await ctx.db.insert("secrets", { vault, n: 1, pay: await ctx.open([], () => pay) });
     if (ending === "sealed") await ctx.db.patch("vaults", vault, { kind: "sealed" });
     else await ctx.db.delete("vaults", vault);
+    return null;
+  },
+});
+
+/** `vaults:flipped` run as a nested call of the deployment's own code. */
+export const nest = replicated.mutation({
+  args: { run: v.string(), pay: v.object({ owner: v.string(), salary: v.number() }) },
+  handler: async (ctx, args) => {
+    await ctx.runMutation(
+      makeFunctionReference<"mutation", typeof args, null>("vaults:flipped"),
+      args,
+    );
+    return null;
+  },
+});
+
+/** The memo `id`, which holds an envelope, moved into an open vault the same transaction inserts,
+ * its collaborative text written plain there, then moved back to its own vault, all by the
+ * deployment's own code. */
+export const drift = replicated.mutation({
+  args: { id: v.id("memos"), text: v.string() },
+  handler: async (ctx, { id, text }) => {
+    const row = await ctx.db.get("memos", id);
+    if (row === null) return null;
+    const open = await ctx.db.insert("vaults", { run: "drift", kind: "open" });
+    await ctx.db.patch("memos", id, { vault: open });
+    await ctx.db.patch("memos", id, { memo: await ctx.open([], () => text) });
+    await ctx.db.patch("memos", id, { vault: row.vault });
     return null;
   },
 });

@@ -326,8 +326,7 @@ impl Core {
         if wanting == Some(true) {
             client.wanted(now);
         }
-        let (reads, appends, reloaded) = self.outbox.sealer.asks(&self.store, &mut self.broken);
-        client.keyrings(now, reads, appends, reloaded);
+        client.keyrings(now, self.outbox.sealer.asks(&self.store, &mut self.broken));
         client.run(
             now,
             (store, &mut self.outbox, &mut self.watches, &mut self.broken),
@@ -350,6 +349,8 @@ impl Core {
                 sealer.withheld(step)
             });
             if let Some(now_withheld) = again.filter(|again| *again != withheld) {
+                // docs/spec/sync/keys.yaml, Borne
+                client.keyrings(now, self.outbox.sealer.asks(&self.store, &mut self.broken));
                 client.share(
                     now,
                     (now_withheld, None),

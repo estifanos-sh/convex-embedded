@@ -6,6 +6,7 @@ import type { GenericDataModel, GenericMutationCtx, RegisteredMutation } from "c
 import { Meter, type Opened } from "../component/meter";
 import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
+import { readEntry } from "../lib/sealed";
 import type { Beyond } from "../component/pushed";
 import { claimedRows, keptRows } from "../component/sequenced/claim";
 import { type Cut } from "../component/sequenced/cut";
@@ -76,7 +77,7 @@ import type {
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
-import type { Added, Invited } from "../../../../docs/spec/sync/keys.yaml";
+import type { Added, Borne, Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Ranked,
@@ -202,6 +203,40 @@ export class Replays {
       admits.push({ principal, table: readers.table, row: audience });
     }
     return admits;
+  }
+
+  /**
+   * {@link Borne}: the roots a record carries, each appended as its device's principal; a keyless
+   * root only of a row that stands stating keyless, beside the record's insert of its caller's own
+   * membership of it.
+   */
+  async #roots(
+    ctx: Ctx,
+    capture: Capture,
+    roots: NonNullable<Pushed["roots"]>,
+    admits: readonly { table: string; row: string }[],
+  ): Promise<Array<{ principal: string } & (typeof roots)[number]>> {
+    const principal = await Principal.open(ctx);
+    if (principal === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
+    for (const { entries } of roots) {
+      const [first] = entries;
+      const op =
+        first === undefined ? undefined : readEntry(new Reader(new Uint8Array(first))).body.op;
+      if (op?.op !== "root" || op.name.kind !== "row" || op.name.keyed) continue;
+      const { table, row } = op.name;
+      const id = capture.normalizeId(table, capture.lineages.spelled(row) ?? row);
+      if (
+        id === null ||
+        !(await capture.stated(table, id)) ||
+        !admits.some((admit) => admit.table === table && admit.row === id)
+      )
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `a keyless root of ${table} row ${row}, which this record neither leaves stating keyless nor names its caller a member of`,
+        );
+    }
+    return roots.map((root) => ({ principal: principal.name, ...root }));
   }
 
   /** {@link ForwardLaw}, {@link Added} */
@@ -370,7 +405,7 @@ export class Replays {
         throw error;
       }
       Replays.#unmissed(run.capture, opened);
-      await run.settle();
+      await run.settle(false);
     });
     const inserts = Inserts.match(
       new Inserts(pushed.inserts).entries(),
@@ -510,6 +545,9 @@ export class Replays {
         this.installation.named.has(table),
       ),
       ...(admits.length === 0 ? {} : { admits }),
+      ...(pushed.roots === undefined
+        ? {}
+        : { roots: await this.#roots(ctx, capture, pushed.roots, admits) }),
       ...Replays.#room(this.installation, capture, pushed, verdicts, {
         plain:
           inserts.taken.length === 0 &&

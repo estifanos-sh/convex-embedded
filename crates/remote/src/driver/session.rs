@@ -307,6 +307,8 @@ pub(crate) struct Session {
     pub last_close_reason: String,
     /// docs/spec/sync/push.yaml, Lost
     pub(crate) lost: Option<(String, SessionRequestSeqNumber)>,
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) borne: super::keyrings::Borne,
     /// docs/spec/mutations/online.yaml, Offline
     drops: u32,
     following: Trail,
@@ -351,6 +353,7 @@ impl Session {
             silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
             lost: None,
+            borne: super::keyrings::Borne::default(),
             drops: 0,
             following: Trail::default(),
             results_ts: None,

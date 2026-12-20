@@ -121,6 +121,12 @@ export class Ledger {
     if (!seated) this.#unseated.add(key(table, id));
   }
 
+  /** docs/spec/fields/sealed.yaml, Rooted: the value this transaction last wrote to `field`. */
+  staged(table: string, id: string, field: string): Value | undefined {
+    const held = this.#values.get(key(table, id))?.fields.get(field);
+    return held?.known === true ? held.value : undefined;
+  }
+
   seed(table: string, id: string, field: string, value: Value): void {
     this.write(table, id, field, value, true);
   }

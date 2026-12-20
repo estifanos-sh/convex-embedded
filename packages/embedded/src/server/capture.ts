@@ -146,6 +146,8 @@ export class Capture implements HostedWriter {
   readonly #inserted = new Map<string, GenericDocument>();
   /** {@link Rooted} */
   readonly #admitted = new Map<GenericId<string>, string>();
+  /** {@link Rooted} */
+  readonly #roots = new Map<string, Promise<"keyed" | "keyless" | "unrooted">>();
   readonly #snapshot = new Set<string>();
   readonly lineages: Lineages;
   readonly reads: Reads | undefined;
@@ -323,13 +325,16 @@ export class Capture implements HostedWriter {
     table: string,
     value: Record<string, unknown>,
     current: GenericDocument | null,
+    rowId?: string,
   ): Promise<void> {
     for (const sealed of this.installation.sealed.get(table) ?? []) {
       const named = Object.hasOwn(value, sealed.field);
       const moved = Object.hasOwn(value, sealed.audience);
       if (!named && !moved) continue;
-      const held = named ? value[sealed.field] : current?.[sealed.field];
-      if (held === undefined || held instanceof ArrayBuffer) continue;
+      const staged =
+        rowId === undefined ? undefined : this.ledger.staged(table, rowId, sealed.field);
+      const held = named ? value[sealed.field] : (staged ?? current?.[sealed.field]);
+      if (held === undefined || held === null || held instanceof ArrayBuffer) continue;
       const row = moved ? value[sealed.audience] : current?.[sealed.audience];
       const id = typeof row === "string" ? this.real.normalizeId(sealed.table, row) : null;
       const keyless = id !== null && (await this.keyless(sealed.table, id));
@@ -357,24 +362,21 @@ export class Capture implements HostedWriter {
   /** {@link Rooted} */
   async keyless(table: string, id: GenericId<string>): Promise<boolean> {
     if (this.installation.placements.keyed[table] === undefined) return false;
-    if (!this.ledger.inserted(id))
-      return (
-        (await this.#ask.runQuery(this.installation.component.keyrings.rooted, {
-          table,
-          row: id,
-        })) === "keyless"
-      );
-    const admitted = await this.#stated(table, id, this.#inserted.get(id));
+    if (!this.ledger.inserted(id)) {
+      const key = memberKey(table, id);
+      const asked =
+        this.#roots.get(key) ??
+        this.#ask.runQuery(this.installation.component.keyrings.rooted, { table, row: id });
+      this.#roots.set(key, asked);
+      return (await asked) === "keyless";
+    }
+    const admitted = await this.stated(table, id, this.#inserted.get(id));
     if (admitted) this.#admitted.set(id, table);
     return admitted;
   }
 
   /** {@link Rooted} */
-  async #stated(
-    table: string,
-    id: GenericId<string>,
-    inserted?: GenericDocument,
-  ): Promise<boolean> {
+  async stated(table: string, id: GenericId<string>, inserted?: GenericDocument): Promise<boolean> {
     const keyed = this.installation.placements.keyed[table];
     if (keyed === undefined) return false;
     const stated = (inserted ?? (await this.row(table, id)))?.[keyed.field];
@@ -382,11 +384,24 @@ export class Capture implements HostedWriter {
   }
 
   /** {@link Rooted} */
+  get admitted(): { table: string; id: string }[] {
+    return [...this.#admitted].map(([id, table]) => ({ table, id }));
+  }
+
+  /** {@link Rooted}, {@link Seated} */
+  admit(rows: readonly { table: string; id: string }[]): void {
+    for (const { table, id } of rows) {
+      const normalized = this.real.normalizeId(table, id);
+      if (normalized !== null) this.#admitted.set(normalized, table);
+    }
+  }
+
+  /** {@link Rooted} */
   async rooted(): Promise<void> {
     for (const [id, table] of this.#admitted) {
       const lineage = this.lineages.insertion(table, id) ?? id;
       const stands =
-        (await this.#stated(table, id)) &&
+        (await this.stated(table, id)) &&
         (await this.#ask.runQuery(this.installation.component.keyrings.rooted, {
           table,
           row: lineage,
@@ -432,7 +447,7 @@ export class Capture implements HostedWriter {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     if (this.#hosted.has(table)) return await this.writer().patch(table, id, value);
     const current = await this.row(table, id);
-    await this.#plain(table, value, current);
+    await this.#plain(table, value, current, id);
     this.collaborative(table, id, value, false);
     const merged = this.installation.mergeFields.get(table);
     const presence = this.#presence(table, value, false, current);

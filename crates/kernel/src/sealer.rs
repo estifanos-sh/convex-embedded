@@ -657,6 +657,29 @@ impl Sealer {
         &self,
         store: &storage::Step<'_>,
     ) -> Result<Option<u64>, storage::StorageError> {
+        let envelope = store.remote().envelope();
+        // docs/spec/sync/keys.yaml, Borne: the record inserting the membership waits itself.
+        let awaited = match self.held.keys() {
+            Some(keys) => keys.borne(store)?,
+            None => BTreeSet::new(),
+        };
+        let mut borne = None;
+        let mut previous: Option<(i64, String)> = None;
+        while !awaited.is_empty()
+            && let Some(queued) =
+                envelope.whole(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
+        {
+            if queued
+                .push
+                .inserts
+                .iter()
+                .any(|insert| awaited.contains(&(insert.table.clone(), insert.local_id.clone())))
+            {
+                borne = Some(queued.push.counter);
+                break;
+            }
+            previous = Some((queued.push.commit_seq, queued.push.mutation_id));
+        }
         let floor = match (self.held.keys(), self.unsent.as_ref()) {
             (Some(keys), _) => keys.withheld(),
             (None, Some(unsent)) if self.stood.as_deref() == Some(unsent.partition()) => {
@@ -671,10 +694,9 @@ impl Sealer {
                 .and_then(|held| held.then_some(0)),
         };
         let Some(floor) = floor else {
-            return Ok(None);
+            return Ok(borne);
         };
         let floor = i64::try_from(floor).unwrap_or(i64::MAX);
-        let envelope = store.remote().envelope();
         let mut next = envelope.after(Some((floor, "")))?;
         if let Some(at) = next
             .as_ref()
@@ -683,7 +705,11 @@ impl Sealer {
             let id = at.push.mutation_id.clone();
             next = envelope.after(Some((floor, id.as_str())))?;
         }
-        Ok(next.map(|queued| queued.push.counter))
+        let held = next.map(|queued| queued.push.counter);
+        Ok(match (held, borne) {
+            (Some(held), Some(borne)) => Some(held.min(borne)),
+            (held, borne) => held.or(borne),
+        })
     }
 
     /// docs/spec/sync/sealer.yaml, Owes; docs/spec/sync/keys.yaml, Added
@@ -1649,8 +1675,12 @@ impl Sealer {
         let Some(keys) = self.held.keys_mut() else {
             return Ok(None);
         };
-        keys.root_row(entropy, &(audience.to_owned(), row.to_owned()), keyed)
-            .map_err(|error| unloaded(&error))?;
+        keys.root_row(
+            entropy,
+            &(audience.to_owned(), row.to_owned()),
+            (keyed, value::Minted::decode(row).is_some()),
+        )
+        .map_err(|error| unloaded(&error))?;
         Ok(Some(row.to_owned()))
     }
 

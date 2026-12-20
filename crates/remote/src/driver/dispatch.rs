@@ -176,6 +176,14 @@ impl Ready {
         self.went == Entry::Asked
     }
 
+    /// docs/spec/sync/keys.yaml, Borne
+    fn borne(ready: &[Self]) -> Vec<u64> {
+        ready
+            .iter()
+            .flat_map(|ready| ready.envelope.roots.iter().map(|(id, _)| *id))
+            .collect()
+    }
+
     fn entries(ready: &[Self], asked: bool) -> Vec<Json<'_>> {
         ready
             .iter()
@@ -1782,7 +1790,7 @@ impl PushLane {
             Self::next(
                 store,
                 (writer, batch, held),
-                &current,
+                (&current, &session.borne),
                 frame,
                 &failed,
                 limit,
@@ -1819,6 +1827,7 @@ impl PushLane {
         }
         .args();
         let request = session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
+        session.borne.fly(Ready::borne(&ready));
         self.call = Some(Call::new(
             request,
             ready,
@@ -1901,7 +1910,7 @@ impl PushLane {
     fn next(
         store: &storage::Step<'_>,
         (writer, batch, held): (Writer, Writer, &mut Held),
-        runtime: &RuntimeWireIdentity,
+        (runtime, borne): (&RuntimeWireIdentity, &super::keyrings::Borne),
         frame: usize,
         failed: &Failed,
         limit: Limit,
@@ -1967,6 +1976,10 @@ impl PushLane {
             let Some(went) = failed.state(&envelope).step(event).0.entry() else {
                 break;
             };
+            // docs/spec/sync/keys.yaml, Borne
+            if went == Entry::Pushed {
+                envelope.roots = borne.carried(&envelope.inserts);
+            }
             let mut unkeyed = false;
             let entries = match went {
                 Entry::Asked => Vec::new(),
