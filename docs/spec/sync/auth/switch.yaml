@@ -15,13 +15,15 @@ Paused:
   rule: >-
     Until that identity answers, the session files nothing the deployment answered under its token:
     a page's or a watch's answer stays unread, read once the identity has answered as the newest
-    transition holds it, so as the identity that transition names; a field open's and an upload's
-    answer is held; no upload or download walk begins; and mutations and actions asked meanwhile go
-    after the new `Authenticate`, in order. A push on the wire at the pause stays sent and goes again
-    on a new socket, as Convex's client resends a mutation. A push's answer is filed as it comes, and the next push
-    goes on it: the deployment ran the push under the identity the replica is bound to, or answered
-    it `unbound`, writing nothing (mutations/admission.yaml, Bound, Partitioned), so it files
-    nothing another identity owns, and the lane waits on no transition, which a deployment whose
+    transition holds it, so as the identity that transition names; a field open's answer is held; no
+    download walk begins; and mutations and actions asked meanwhile go after the new
+    `Authenticate`, in order. A push or an upload on the wire at the pause stays sent and goes again
+    on a new socket, as Convex's client resends a mutation. A push's and an upload's answer is filed
+    as it comes, and the lane's next request goes on it: the deployment ran the push under the
+    identity the replica is bound to, and reserved or bound the upload under the partition the store
+    names, or answered `unbound`, writing nothing (mutations/admission.yaml, Bound, Partitioned;
+    files/upload.yaml, Partitioned), so neither files anything another identity owns, and the lanes
+    wait on no transition, which a deployment whose
     sync worker retries its query updates stops sending on a live socket while it still answers
     mutations and pings. What reads no such answer goes on: the scope
     is written, its pages are subscribed and the push lane sends at once, beside the identity read,
@@ -39,6 +41,7 @@ Paused:
     [
       InPlace,
       mutations/admission.Bound,
+      files/upload.Partitioned,
       principles.Authorization,
       principles.Events,
       principles.NoLoss,

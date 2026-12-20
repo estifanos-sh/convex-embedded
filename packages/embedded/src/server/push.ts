@@ -8,7 +8,7 @@ import {
 
 import { ReplicaId } from "../component/replicaid";
 import { epochValidator } from "../component/sequenced/answers";
-import { wireContractId } from "../contract/wire";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, wireContractId } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -37,7 +37,12 @@ import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
-import type { Reserve, Bind, Provenance } from "../../../../docs/spec/files/upload.yaml";
+import type {
+  Reserve,
+  Bind,
+  Partitioned,
+  Provenance,
+} from "../../../../docs/spec/files/upload.yaml";
 
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
 const pushRequestValidator = () =>
@@ -47,6 +52,7 @@ const pushRequestValidator = () =>
       kind: v.literal("upload"),
       replicaId: v.string(),
       localStorageId: v.string(),
+      partition: v.string(),
       sha256: v.string(),
       size: v.number(),
       sealed: v.boolean(),
@@ -57,6 +63,7 @@ const pushRequestValidator = () =>
       kind: v.literal("uploaded"),
       replicaId: v.string(),
       localStorageId: v.string(),
+      partition: v.string(),
       storageId: v.string(),
       contract: contractValidator(),
       epoch: epochValidator(),
@@ -107,7 +114,11 @@ const openAnswerValidator = () =>
 type OpenAnswer = Infer<ReturnType<typeof openAnswerValidator>>;
 
 const uploadAnswerValidator = () =>
-  v.union(v.object({ uploadUrl: v.string() }), v.object({ storageId: v.string() }));
+  v.union(
+    v.object({ uploadUrl: v.string() }),
+    v.object({ storageId: v.string() }),
+    v.object({ unbound: v.literal(true) }),
+  );
 type UploadAnswer = Infer<ReturnType<typeof uploadAnswerValidator>>;
 
 type Request = Infer<ReturnType<typeof pushRequestValidator>>;
@@ -256,7 +267,7 @@ export class Push {
     });
   }
 
-  /** {@link Reserve}, {@link Bind}, {@link Provenance} */
+  /** {@link Reserve}, {@link Bind}, {@link Provenance}, {@link Partitioned} */
   private async upload(
     ctx: Ctx,
     request: Extract<Request, { kind: "upload" | "uploaded" }>,
@@ -268,6 +279,8 @@ export class Push {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An upload's localStorageId is empty.");
     }
     const identity = (await Principal.open(ctx))?.key;
+    if (request.partition !== (identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY))
+      return { unbound: true };
     const key = {
       ...(identity === undefined ? {} : { identity }),
       replicaId: request.replicaId,

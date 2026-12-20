@@ -63,6 +63,8 @@ enum Step {
     Bound { upload: PendingUpload, pass: Pass },
     /// docs/spec/sync/remote.yaml, Uploaded
     Ended { pass: Pass },
+    /// docs/spec/files/upload.yaml, Partitioned
+    Unbound,
 }
 
 /// docs/spec/sync/remote.yaml, Owed
@@ -70,6 +72,13 @@ enum Step {
 enum Pass {
     Clear,
     Owed,
+}
+
+/// docs/spec/files/upload.yaml, Bind, Partitioned
+enum Bind {
+    Ended,
+    Unbound,
+    Refused(RemoteError),
 }
 
 /// docs/spec/files/upload.yaml, Bind
@@ -158,10 +167,18 @@ impl Uploads {
     pub(super) fn owe(&mut self) {
         match &mut self.step {
             Step::Rest | Step::Owed => self.step = Step::Owed,
+            Step::Unbound => {}
             Step::Reserved { pass, .. }
             | Step::Posted { pass, .. }
             | Step::Bound { pass, .. }
             | Step::Ended { pass } => *pass = Pass::Owed,
+        }
+    }
+
+    /// docs/spec/files/upload.yaml, Partitioned
+    pub(super) fn rebind(&mut self) {
+        if let Step::Unbound = self.step {
+            self.step = Step::Owed;
         }
     }
 
@@ -216,6 +233,10 @@ impl Uploads {
                     Ok(Some(Reservation::Bound(storage_id))) => {
                         self.complete(session, &mut tick, &upload, storage_id, "reserved")?;
                     }
+                    Ok(Some(Reservation::Unbound)) => {
+                        self.unbind(session, &upload, pass)?;
+                        return Ok(tick);
+                    }
                     Ok(Some(Reservation::Url(upload_url))) => {
                         if let Some(claim) = Self::claimed(session, &upload)? {
                             self.post(session, upload, content, upload_url, claim, pass)?;
@@ -236,13 +257,14 @@ impl Uploads {
             Step::Bound { upload, pass } => {
                 let (upload, pass) = (upload.clone(), *pass);
                 match self.bound(session, &mut tick, &upload, result) {
+                    Ok(Bind::Unbound) => self.unbind(session, &upload, pass)?,
                     // docs/spec/sync/remote.yaml, Owed
-                    Ok(None) if !next => self.end(session, Pass::Owed)?,
-                    Ok(None) => {
+                    Ok(Bind::Ended) if !next => self.end(session, Pass::Owed)?,
+                    Ok(Bind::Ended) => {
                         self.step = Step::Owed;
                         self.walk_on(session, &mut tick, pass)?;
                     }
-                    Ok(Some(error)) | Err(error @ RemoteError::Protocol(_)) => {
+                    Ok(Bind::Refused(error)) | Err(error @ RemoteError::Protocol(_)) => {
                         let struck = self.strike(session, &mut tick, upload, &error)?;
                         self.step = Step::Owed;
                         if struck && next {
@@ -260,7 +282,7 @@ impl Uploads {
                     }
                 }
             }
-            Step::Rest | Step::Owed | Step::Posted { .. } | Step::Ended { .. } => {
+            Step::Rest | Step::Owed | Step::Posted { .. } | Step::Ended { .. } | Step::Unbound => {
                 session.ops.stale = session.ops.stale.saturating_add(1);
             }
         }
@@ -382,6 +404,7 @@ impl Uploads {
                         .step(Partition, |store| Ok(store.replica().id()?))?;
                     let request = Upload {
                         replica: &Self::replica(replica)?,
+                        partition: &session.store.partition()?,
                         pending: &upload,
                         runtime: &session.config.runtime,
                         epoch: &session.read_epoch()?,
@@ -419,6 +442,7 @@ impl Uploads {
     ) -> RemoteResult<()> {
         let request = Upload {
             replica: &Self::replica(receipt.replica)?,
+            partition: &session.store.partition()?,
             pending: &upload,
             runtime: &session.config.runtime,
             epoch: &session.read_epoch()?,
@@ -518,6 +542,20 @@ impl Uploads {
             RemoteError::Transport(_) => tick.notice(error.cause()),
             _ => return Err(error),
         }
+        Ok(())
+    }
+
+    /// docs/spec/files/upload.yaml, Partitioned
+    fn unbind(
+        &mut self,
+        session: &Session,
+        upload: &PendingUpload,
+        pass: Pass,
+    ) -> RemoteResult<()> {
+        Self::release(session, std::iter::once(&upload.local_storage_id))?;
+        self.claimed.remove(&upload.local_storage_id);
+        self.end(session, pass)?;
+        self.step = Step::Unbound;
         Ok(())
     }
 
@@ -650,12 +688,18 @@ impl Uploads {
         tick: &mut RemoteTick,
         upload: &PendingUpload,
         result: FunctionResult,
-    ) -> RemoteResult<Option<RemoteError>> {
+    ) -> RemoteResult<Bind> {
         match Self::classify(result)? {
-            Answer::Value(bound) => {
-                self.complete(session, tick, upload, Reservation::bound(&bound)?, "posted")?;
-                Ok(None)
-            }
+            Answer::Value(bound) => match Reservation::decode(&bound)? {
+                Reservation::Bound(storage_id) => {
+                    self.complete(session, tick, upload, storage_id, "posted")?;
+                    Ok(Bind::Ended)
+                }
+                Reservation::Unbound => Ok(Bind::Unbound),
+                Reservation::Url(_) => Err(RemoteError::protocol(
+                    "upload binding must answer storageId or unbound",
+                )),
+            },
             Answer::Refused(error) => {
                 let local_storage_id = upload.local_storage_id.clone();
                 let now_ms = session.clock.now_ms();
@@ -663,12 +707,12 @@ impl Uploads {
                     store.upload().receipt().forget(&local_storage_id, now_ms)?;
                     Ok(())
                 })?;
-                Ok(Some(error))
+                Ok(Bind::Refused(error))
             }
             Answer::Rejected(error) => {
                 tick.diagnostic(error.cause());
                 self.delete(session, upload)?;
-                Ok(None)
+                Ok(Bind::Ended)
             }
         }
     }

@@ -21,6 +21,17 @@ Reserve:
     an earlier attempt bound.
   from: [principles.OnePath]
 
+Partitioned:
+  rule: >-
+    `upload` and `uploaded` name the partition the store stands in, and the deployment reserves and
+    binds only when it is the caller's identity key (the unauthenticated one for none); otherwise
+    it answers `unbound`, writing nothing, as a push naming another partition is answered
+    (mutations/admission.yaml, Partitioned), so no upload is filed under an identity its device's
+    store does not hold. An `unbound` answer lets the upload's claim go, keeps its receipt, and the
+    lane sends nothing more until the session authenticates again or opens a socket anew, or its
+    store leaves the partition (mutations/admission.yaml, Unbound).
+  from: [Reserve, Bind, mutations/admission.Partitioned, principles.Authorization]
+
 One:
   rule: >-
     A lane moves one file at a time, at most one unbound reservation, a new one retiring it; a

@@ -123,9 +123,9 @@ Identified:
     `embedded:pull identity` answers the wire contract it accepts, the partition key it names (the
     unauthenticated one when it names none), the user identity and its Convex Auth user, and the
     deployment's metadata (`name`, a `region` of text or null, `class`), which the store adopts.
-    Until a read accepts the session's identity the seed and upload answers wait held, a push's
-    answer filed as it comes (sync/auth/switch.yaml, Paused), and after an answer that does not
-    accept no push goes and a push's answer is dropped. An untyped refusal of the read's shape is
+    Until a read accepts the session's identity the seed answers wait held, a push's and an
+    upload's answer filed as it comes (sync/auth/switch.yaml, Paused), and after an answer that does
+    not accept no push or upload goes, a push's answer is dropped and an upload's waits held. An untyped refusal of the read's shape is
     the deployment's `embedded:pull` of another release (sync/replication.yaml, Mismatch), any
     other untyped failure is tried again, and the session names this build's contract once, in the
     query set its first pull read joins (sync/contracts.yaml, Said). The read names the store's

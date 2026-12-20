@@ -1082,10 +1082,11 @@ impl RemoteDriver {
 
     fn handle(&mut self, next: &mut Next, tick: &mut RemoteTick) -> RemoteResult<Option<Next>> {
         match *next {
+            // docs/spec/sync/auth/switch.yaml, Paused
             Next::Upload(op, ref reply) => {
-                let accepted = !self.authenticating();
+                let hold = !matches!(self.identity, Identity::Unaccepted { .. });
                 self.uploads
-                    .uploaded(&mut self.session, op, reply, accepted)
+                    .uploaded(&mut self.session, op, reply, hold)
                     .map(|settled| Some(settled.map_or(Next::Turn, Next::Settled)))
             }
             Next::Settled(ref settled) => self
@@ -1430,6 +1431,7 @@ impl RemoteDriver {
         tick.reconnected = true;
         self.rows.reconnected(&self.pulls.scope);
         self.pushes.rebind();
+        self.uploads.rebind();
         if offline {
             self.retry();
         }
@@ -1566,11 +1568,12 @@ impl RemoteDriver {
             self.identity = Identity::Paused { held: Vec::new() };
         }
         self.pushes.rebind();
+        self.uploads.rebind();
         let lanes = self
             .session
             .ops
             .lanes()
-            .filter(|(_, waiter)| !matches!(waiter, Waiter::Push))
+            .filter(|(_, waiter)| !matches!(waiter, Waiter::Push | Waiter::Upload))
             .map(|(request, _)| request)
             .collect::<Vec<_>>();
         self.session.base.withhold(lanes);
@@ -2015,10 +2018,8 @@ impl RemoteDriver {
         match (&mut self.identity, waiter) {
             // docs/spec/sync/remote.yaml, Identified
             (Identity::Unaccepted { .. }, Waiter::Push) => return Ok(()),
-            (
-                Identity::Unaccepted { held } | Identity::Paused { held },
-                Waiter::Seed { .. } | Waiter::Upload,
-            ) => {
+            (Identity::Unaccepted { held }, Waiter::Seed { .. } | Waiter::Upload)
+            | (Identity::Paused { held }, Waiter::Seed { .. }) => {
                 held.push((waiter, result, at));
                 return Ok(());
             }
@@ -2287,6 +2288,9 @@ impl RemoteDriver {
                 }
                 if !self.replay.fenced() {
                     tick.merge(self.pushes.dispatch(&mut self.session)?);
+                    if self.uploads.owed() && !self.session.refused() {
+                        tick.merge(self.uploads.drain(&mut self.session)?);
+                    }
                 }
             }
             return Ok(Next::Fields(false));

@@ -2625,6 +2625,71 @@ fn ordered(dir: &Path) -> Result<(usize, bool), String> {
     Ok((early, after == [true, false]))
 }
 
+/// The upload calls a driver sends while it authenticates in place, the identity read it was asked
+/// for never answered, as a stalled sync worker leaves it, for a file stored during the pause
+/// (docs/spec/sync/auth/switch.yaml, Paused; docs/spec/files/upload.yaml, Partitioned).
+fn uploaded(dir: &Path) -> Result<usize, String> {
+    let (store, entropy) = store(dir, "uploaded")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, _, _) = linked(Arc::clone(&store), entropy)?;
+    let now = value::Time::ZERO;
+    driver.input(
+        now,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: None },
+        },
+    );
+    drop(driver.effects());
+    (|| {
+        let stage = store.stage().open()?.stage;
+        store.stage().append(stage, b"uploaded")?;
+        store.file().write(
+            stage,
+            storage::FileStoreInput {
+                storage_id: value::Minted {
+                    table: "_storage",
+                    bits: [1; 16],
+                }
+                .text(),
+                content_type: None,
+                source: Some("generateUploadUrl".to_owned()),
+                sha256: None,
+                created_time: 1,
+                updated_time: 1,
+            },
+        )
+    })()
+    .map_err(|error| error.to_string())?;
+    driver.input(
+        now,
+        Input::Call {
+            call: 4,
+            command: Command::Pull {
+                local_progress: true,
+            },
+        },
+    );
+    let effects = driver.effects();
+    if effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Answer { call: 3, .. }))
+    {
+        return Err("the authentication answered before its identity read".to_owned());
+    }
+    Ok(effects
+        .iter()
+        .filter(|effect| {
+            matches!(effect, Effect::Send { frame, .. }
+                if frame.contains(r#""type":"Mutation""#) && frame.contains(r#""kind":"upload""#))
+        })
+        .count())
+}
+
 /// docs/spec/sync/auth/switch.yaml, Ends: an identity read, in place or not, answering another
 /// partition while the store withdraws its write of it (docs/spec/storage/outbox.md, Withdrawn):
 /// whether the driver ended with the failure, the store stayed in its partition, and the next
@@ -3757,6 +3822,16 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         i64::from(!after),
         "none (then after Authenticate)",
         early == 0 && after,
+    );
+    let uploads = uploaded(dir)?;
+    held &= report(
+        "authenticate: a file stored during it",
+        "upload calls",
+        1,
+        as_i64(uploads),
+        as_i64(uploads),
+        "one",
+        uploads == 1,
     );
     let (failed, stayed, waits) = unadopted(dir)?;
     held &= report(

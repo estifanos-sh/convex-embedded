@@ -68,9 +68,10 @@ impl RemoteUploadReceipt {
     }
 }
 
-/// docs/spec/files/upload.yaml, Reserve, Bind
+/// docs/spec/files/upload.yaml, Reserve, Bind, Partitioned
 pub(crate) struct Upload<'a> {
     pub(crate) replica: &'a ReplicaId,
+    pub(crate) partition: &'a str,
     pub(crate) pending: &'a PendingUpload,
     pub(crate) runtime: &'a RuntimeWireIdentity,
     pub(crate) epoch: &'a Epoch,
@@ -103,15 +104,18 @@ impl Upload<'_> {
             .text("kind", kind)
             .text("replicaId", self.replica.as_str())
             .text("localStorageId", &self.pending.local_storage_id)
+            .text("partition", self.partition)
             .text("contract", &self.runtime.contract_id)
             .value("epoch", epoch(self.epoch))
     }
 }
 
-/// docs/spec/files/upload.yaml, Reserve, Answer
+/// docs/spec/files/upload.yaml, Reserve, Answer, Partitioned
 pub(crate) enum Reservation {
     Url(String),
     Bound(String),
+    /// docs/spec/files/upload.yaml, Partitioned
+    Unbound,
 }
 
 impl Reservation {
@@ -119,22 +123,19 @@ impl Reservation {
         let fields = Spans::exact(
             value.bytes(),
             "upload reservation",
-            &["uploadUrl", "storageId"],
+            &["uploadUrl", "storageId", "unbound"],
         )?;
         match (
             fields.present_string("uploadUrl")?,
             fields.present_string("storageId")?,
+            fields.optional_boolean("unbound")?,
         ) {
-            (Some(url), None) => Ok(Self::Url(url)),
-            (None, Some(storage_id)) => Ok(Self::Bound(storage_id)),
+            (Some(url), None, None) => Ok(Self::Url(url)),
+            (None, Some(storage_id), None) => Ok(Self::Bound(storage_id)),
+            (None, None, Some(true)) => Ok(Self::Unbound),
             _ => Err(RemoteError::protocol(
-                "upload reservation must answer one of uploadUrl or storageId",
+                "upload reservation must answer one of uploadUrl, storageId or unbound",
             )),
         }
-    }
-
-    /// docs/spec/files/upload.yaml, Bind, Receipt
-    pub(crate) fn bound(value: &Returned) -> RemoteResult<String> {
-        Spans::exact(value.bytes(), "upload binding", &["storageId"])?.string("storageId")
     }
 }
