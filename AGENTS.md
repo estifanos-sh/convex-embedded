@@ -88,8 +88,9 @@ service or credential, or shared infrastructure goes to the owner.
 
 1. **Convex is the specification.** An application reads and writes plain Convex; queries,
    mutations, `ctx.db`, pagination, file storage and their errors behave as Convex's do; Convex
-   here is its application API and semantics, not its SDK's transport internals. Where the device
-   must differ (offline) it differs in the one way its spec rule states, never by a mode or option.
+   here is its application API and semantics, not its SDK's transport internals, and it does not
+   govern the durability of a write the device accepted (principle 5). Where the device must
+   differ (offline) it differs in the one way its spec rule states, never by a mode or option.
 2. **One clean path.** One implementation and one rule per behaviour: no arbitrary number, no
    threshold that switches algorithms, no fallback, no second read path. Every change starts from
    the existing primitives: it reuses or extends the receiver that already does the job and writes
@@ -132,7 +133,10 @@ service or credential, or shared infrastructure goes to the owner.
    image never satisfies a deployment settlement, release or authoritative-read barrier.
 5. **No write is lost.** A write committed durably (`docs/spec/storage/durability.md`, Commit) is,
    while the host keeps that storage and its key, applied, or refused with a typed code and kept on
-   its device as a `rejected` revision; never vanished, silently partial, or retried forever. Every deferred
+   its device as a `rejected` revision; never vanished, silently partial, or retried forever.
+   This governs the durability of the writes the device accepted, where principle 1 governs the
+   application's API and semantics: where Convex's transport would drop an accepted write, as a
+   closed socket does, the write is kept (`docs/spec/runtime/tabs.yaml`, Stranded). Every deferred
    effect is transactional: a refusal or rollback undoes only its own unit's delta and never drops
    deferred work queued before or beside it.
 6. **Authorization is the application's code.** A mutation checks access again. Outside an
@@ -146,7 +150,11 @@ service or credential, or shared infrastructure goes to the owner.
    persistence surface (principle 9) and a derived index projection (a vector index's `int8`
    codes) are not second representations.
 8. **Typed and measured.** Every visible failure is a typed lexicon code. Untrusted or external
-   input (arguments, peer frames, deployment answers) fails only its call, link or session; a store
+   input (arguments, peer frames, deployment answers) fails only its call, link or session; the
+   converse binds the store's own bytes: bytes the store itself wrote that a tag, a structure check
+   or the store's codec refuses, read whole, end the instance Corrupt, never a fallback and never a
+   failure of the call alone (`docs/spec/storage/end.md`, Corrupt, Failed), save the outbox's kept
+   items, which a read passes by and goes on (`docs/spec/storage/outbox.md`, Damaged); a store
    instance ends only on an event `docs/spec/storage/end.md` lists (Events, Failed). Problems are found by
    reading the paths, by cross-model review and by one seeded whole-system oracle
    (`node packages/embedded/bench/run.ts --race oracle`); no example suites. Its growth sweep is the

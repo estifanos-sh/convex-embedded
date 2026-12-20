@@ -61,8 +61,11 @@ Offline:
     the whole point of the store is that writes are: the turn that defers it lays it in the outbox,
     its barrier kept beside it (storage/outbox.md, Forwarded), so a store that closes answers its
     caller as it answers every unanswered call and keeps the call, a relaunch places it again at its
-    barrier and sends it, or runs it on the device as above once replication ended for good, and a store emptied meanwhile places it again in written
-    order among every live call (storage/outbox.md, Reconcile). Every answer but the close's settles it, so an answered
+    barrier and sends it, or runs it on the device as above once replication ended for good, and a store emptied meanwhile
+    (storage/outbox.md, Reconcile), or a reset's carry, places it again in written order among every
+    live call, at the barrier of every push queued before it, its barrier record written again, so it
+    goes as a forward and never as a push of no device run (runtime/kernel.yaml, Barred). Every
+    answer but the close's settles the call and that record in one transaction, so an answered
     call never goes again; with no caller left, its answer reaches its client's receipt where it
     kept one (runtime/tabs.yaml, Receipt) and a refusal the core's trace with its typed code. One
     sent before a close that took its answer runs once: the deployment answers its resend from its

@@ -66,10 +66,8 @@ A replicated mutation the deployment decides waits at its barrier (mutations/onl
 as a call in the outbox: the transaction that defers it lays its call under a mutation id of its
 own, marked forwarded with the replica it waits under and its client's receipt key (Coded), and the
 store keeps beside it, in an Origin record of kind `PushForwarded` under that id, the barrier it
-waits at. Any answer but the store's close settles both in one transaction. While the store keeps that record, the core places
-the call again at that barrier; a carry that finds it lost (Reconcile), and a reset's carry, place
-it at the barrier of every push queued before it and write its record again, so it goes as a
-forward and never as a push of no device run (runtime/kernel.yaml, Barred).
+waits at. The call and its record are settled and placed again as mutations/online.yaml, Offline
+states.
 
 ## Files
 

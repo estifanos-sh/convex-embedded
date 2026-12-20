@@ -6,8 +6,9 @@ Convex:
   rule: >-
     An application reads and writes plain Convex, and its queries, mutations, `ctx.db`, pagination,
     file storage and errors behave as Convex's do; Convex here is its application API and
-    semantics, not its SDK's transport internals. Where the device must differ (offline) it
-    differs in the one way a rule states, never by a mode or option.
+    semantics, not its SDK's transport internals, and it does not govern the durability of a write
+    the device accepted (NoLoss). Where the device must differ (offline) it differs in the one way
+    a rule states, never by a mode or option.
   from: []
 
 OnePath:
@@ -69,7 +70,10 @@ NoLoss:
   rule: >-
     A write committed durably (storage/durability.md, Commit) is, while the host keeps that storage
     and its key, applied, or refused with a typed code and kept on its device as a `rejected`
-    revision; never vanished, silently partial, or retried forever. Every deferred effect is
+    revision; never vanished, silently partial, or retried forever. NoLoss governs the durability
+    of the writes the device accepted, where Convex governs the application's API and semantics:
+    where Convex's transport would drop an accepted write, as a closed socket drops what the
+    deployment had not finished, the write is kept (runtime/tabs.yaml, Stranded). Every deferred effect is
     transactional: a refusal or rollback undoes only its own unit's delta and never drops deferred
     work queued before or beside it.
   from: []
@@ -95,7 +99,11 @@ Cost:
 Typed:
   rule: >-
     Every visible failure is a typed lexicon code. Untrusted or external input (arguments, peer
-    frames, deployment answers) fails only its call, link or session; a store instance ends only on an
+    frames, deployment answers) fails only its call, link or session; the converse binds the
+    store's own bytes: bytes the store itself wrote that a tag, a structure check or the store's
+    codec refuses, read whole, end the instance Corrupt, never a fallback and never a failure of
+    the call alone (storage/end.md, Corrupt, Failed), save the outbox's kept items, which a read
+    passes by and goes on (storage/outbox.md, Damaged); a store instance ends only on an
     event storage/end.md lists (Events, Failed). Problems are found by reading the paths, by
     cross-model review and by one seeded whole-system oracle, whose growth sweep is the quadratic
     gate: an operation whose counted work a unit grows more than twofold when one size axis grows
