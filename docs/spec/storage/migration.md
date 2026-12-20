@@ -41,8 +41,9 @@ it, each stage before that one run once more to find it done.
 
 ## Failure
 
-Any failure keeps the active generation and releases the candidate; a refused row is
-`EMBEDDED_STORAGE`, naming generation, table, row and remedy.
+Any failure keeps the active generation and releases the candidate; a row the target schema
+refuses is `EMBEDDED_DEFINITION`, naming generation, table, row and remedy: as Convex refuses a
+schema push its documents do not match, no retry of the same definition clears it.
 
 ## Replaced
 

@@ -143,6 +143,8 @@ impl StorageError {
                 "EMBEDDED_INADMISSIBLE"
             }
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
+            // docs/spec/storage/migration.md, Failure
+            Self::Rejected(_) => "EMBEDDED_DEFINITION",
             Self::Unheld(_) => "EMBEDDED_UNHELD",
             Self::Outbox(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             Self::Ended
