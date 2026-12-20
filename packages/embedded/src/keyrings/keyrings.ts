@@ -21,6 +21,8 @@ import { Principal } from "../server/principal";
 import type { Appended, Invited, Retained, Module } from "../../../../docs/spec/sync/keys.yaml";
 import type { Requested } from "../../../../docs/spec/sync/seal.yaml";
 
+type Signer = Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">;
+
 /** {@link Module} */
 export class Keyrings {
   constructor(private readonly component: ComponentApi<string | undefined>) {}
@@ -34,10 +36,7 @@ export class Keyrings {
       return headValidator();
     },
     handler: async (ctx, call) =>
-      ctx.runMutation(this.component.keyrings.append, {
-        ...call,
-        principal: await Keyrings.#principal(ctx),
-      }),
+      ctx.runMutation(this.component.keyrings.append, await Keyrings.#signed(ctx, call)),
   });
 
   /** {@link Appended} */
@@ -55,10 +54,7 @@ export class Keyrings {
       return entriesValidator();
     },
     handler: async (ctx, read) =>
-      ctx.runQuery(this.component.keyrings.entries, {
-        ...read,
-        principal: await Keyrings.#principal(ctx),
-      }),
+      ctx.runQuery(this.component.keyrings.entries, await Keyrings.#signed(ctx, read)),
   });
 
   /** {@link Retained} */
@@ -77,10 +73,7 @@ export class Keyrings {
       );
     },
     handler: async (ctx, read) =>
-      ctx.runQuery(this.component.keyrings.wrap, {
-        ...read,
-        principal: await Keyrings.#principal(ctx),
-      }),
+      ctx.runQuery(this.component.keyrings.wrap, await Keyrings.#signed(ctx, read)),
   });
 
   /** {@link Retained} */
@@ -98,10 +91,7 @@ export class Keyrings {
       return recipientsValidator();
     },
     handler: async (ctx, read) =>
-      ctx.runQuery(this.component.keyrings.recipients, {
-        ...read,
-        principal: await Keyrings.#principal(ctx),
-      }),
+      ctx.runQuery(this.component.keyrings.recipients, await Keyrings.#signed(ctx, read)),
   });
 
   /** {@link Appended} */
@@ -113,10 +103,7 @@ export class Keyrings {
       return v.array(v.object({ sender: v.string(), bytes: v.bytes() }));
     },
     handler: async (ctx, read) =>
-      ctx.runQuery(this.component.keyrings.senders, {
-        ...read,
-        principal: await Keyrings.#principal(ctx),
-      }),
+      ctx.runQuery(this.component.keyrings.senders, await Keyrings.#signed(ctx, read)),
   });
 
   /** {@link Appended} */
@@ -131,10 +118,7 @@ export class Keyrings {
       return v.array(v.string());
     },
     handler: async (ctx, read) =>
-      ctx.runQuery(this.component.keyrings.find, {
-        ...read,
-        principal: await Keyrings.#principal(ctx),
-      }),
+      ctx.runQuery(this.component.keyrings.find, await Keyrings.#signed(ctx, read)),
   });
 
   /** {@link Invited} */
@@ -146,10 +130,7 @@ export class Keyrings {
       return joinedValidator();
     },
     handler: async (ctx, join) =>
-      ctx.runMutation(this.component.keyrings.join, {
-        ...join,
-        principal: await Keyrings.#principal(ctx),
-      }),
+      ctx.runMutation(this.component.keyrings.join, await Keyrings.#signed(ctx, join)),
   });
 
   /** {@link Requested} */
@@ -160,15 +141,11 @@ export class Keyrings {
     get returns() {
       return v.union(v.object({ public: v.bytes() }), v.null());
     },
-    handler: async (ctx, read) => {
-      const principal = await Principal.open(ctx);
-      if (principal === undefined)
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
-      return ctx.runQuery(this.component.directory.published, {
+    handler: async (ctx, read) =>
+      ctx.runQuery(this.component.directory.published, {
         ...read,
-        principal: principal.key,
-      });
-    },
+        principal: (await Keyrings.#opened(ctx)).key,
+      }),
   });
 
   /** {@link Invited} */
@@ -180,20 +157,23 @@ export class Keyrings {
       return v.union(joinedValidator(), v.null());
     },
     handler: async (ctx, read) =>
-      ctx.runQuery(this.component.keyrings.escrow, {
-        ...read,
-        principal: await Keyrings.#principal(ctx),
-      }),
+      ctx.runQuery(this.component.keyrings.escrow, await Keyrings.#signed(ctx, read)),
   });
 
   /** {@link Module} */
-  static async #principal(
-    this: void,
-    ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
-  ): Promise<string> {
+  static async #opened(this: void, ctx: Signer): Promise<Principal> {
     const principal = await Principal.open(ctx);
     if (principal === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
-    return principal.name;
+    return principal;
+  }
+
+  /** {@link Module} */
+  static async #signed<Call extends object>(
+    this: void,
+    ctx: Signer,
+    call: Call,
+  ): Promise<Call & { principal: string }> {
+    return { ...call, principal: (await Keyrings.#opened(ctx)).name };
   }
 }

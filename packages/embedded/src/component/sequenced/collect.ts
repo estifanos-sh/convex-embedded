@@ -29,6 +29,14 @@ type Held = Doc<
   | "fieldClocks"
   | "fieldControl"
 >;
+type Created =
+  | "fieldLive"
+  | "fieldRendered"
+  | "fieldSeeds"
+  | "fieldNodes"
+  | "fieldRoots"
+  | "fieldClocks"
+  | "fieldControl";
 type Keyed = AsyncGenerator<{ doc: Held; key: { [name: string]: Value } }>;
 
 export const droppedValidator = () =>
@@ -176,25 +184,9 @@ export class Collect {
     const { db } = this;
     switch (range) {
       case 0:
-        return [
-          Collect.#keyed(
-            db.query("fieldLive").withIndex("by_field", (q) => {
-              const own = q.eq("field", field);
-              return after === undefined ? own : own.gte("_creationTime", after.number("time"));
-            }),
-            ({ _creationTime }) => ({ time: _creationTime }),
-          ),
-        ];
+        return this.#created("fieldLive", field, after);
       case 1:
-        return [
-          Collect.#keyed(
-            db.query("fieldRendered").withIndex("by_field", (q) => {
-              const own = q.eq("field", field);
-              return after === undefined ? own : own.gte("_creationTime", after.number("time"));
-            }),
-            ({ _creationTime }) => ({ time: _creationTime }),
-          ),
-        ];
+        return this.#created("fieldRendered", field, after);
       case 2:
         return after === undefined
           ? [
@@ -305,15 +297,7 @@ export class Collect {
               ),
             ];
       case 5:
-        return [
-          Collect.#keyed(
-            db.query("fieldSeeds").withIndex("by_field", (q) => {
-              const own = q.eq("field", field);
-              return after === undefined ? own : own.gte("_creationTime", after.number("time"));
-            }),
-            ({ _creationTime }) => ({ time: _creationTime }),
-          ),
-        ];
+        return this.#created("fieldSeeds", field, after);
       case 6:
         return after === undefined
           ? [
@@ -495,46 +479,27 @@ export class Collect {
               ),
             ];
       case 11:
-        return [
-          Collect.#keyed(
-            db.query("fieldNodes").withIndex("by_field", (q) => {
-              const own = q.eq("field", field);
-              return after === undefined ? own : own.gte("_creationTime", after.number("time"));
-            }),
-            ({ _creationTime }) => ({ time: _creationTime }),
-          ),
-        ];
+        return this.#created("fieldNodes", field, after);
       case 12:
-        return [
-          Collect.#keyed(
-            db.query("fieldRoots").withIndex("by_field", (q) => {
-              const own = q.eq("field", field);
-              return after === undefined ? own : own.gte("_creationTime", after.number("time"));
-            }),
-            ({ _creationTime }) => ({ time: _creationTime }),
-          ),
-        ];
+        return this.#created("fieldRoots", field, after);
       case 13:
-        return [
-          Collect.#keyed(
-            db.query("fieldClocks").withIndex("by_field", (q) => {
-              const own = q.eq("field", field);
-              return after === undefined ? own : own.gte("_creationTime", after.number("time"));
-            }),
-            ({ _creationTime }) => ({ time: _creationTime }),
-          ),
-        ];
+        return this.#created("fieldClocks", field, after);
       default:
-        return [
-          Collect.#keyed(
-            db.query("fieldControl").withIndex("by_field", (q) => {
-              const own = q.eq("field", field);
-              return after === undefined ? own : own.gte("_creationTime", after.number("time"));
-            }),
-            ({ _creationTime }) => ({ time: _creationTime }),
-          ),
-        ];
+        return this.#created("fieldControl", field, after);
     }
+  }
+
+  /** {@link Collected} */
+  #created(table: Created, field: string, after: Resumed | undefined): Keyed[] {
+    return [
+      Collect.#keyed(
+        this.db.query(table).withIndex("by_field", (q) => {
+          const own = q.eq("field", field);
+          return after === undefined ? own : own.gte("_creationTime", after.number("time"));
+        }),
+        ({ _creationTime }) => ({ time: _creationTime }),
+      ),
+    ];
   }
 
   static #key(this: void, { slot, key, stamp, writer, counter, index }: Doc<"fieldKeys">) {

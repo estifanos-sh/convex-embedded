@@ -22,6 +22,7 @@ import { Folds } from "./chunked/folds";
 import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
+import { followedValidator } from "../server/batch";
 import {
   askedValidator,
   type Folded as HeldFolds,
@@ -147,22 +148,6 @@ const shippedValidator = () =>
     status: v.union(v.null(), statusValidator()),
     raw: v.optional(v.any()),
   });
-
-/** {@link Follow} */
-const followedValidator = () =>
-  shippedValidator()
-    .omit("kind", "router", "directory", "nested", "chunks", "maps", "raw")
-    .extend({
-      kind: v.literal("followed"),
-      folds: v.array(
-        v.object({
-          counter: v.number(),
-          nonce: v.string(),
-          next: v.number(),
-          records: v.bytes(),
-        }),
-      ),
-    });
 
 const shipped = (
   answer: Extract<Chunks, { kind: "started" }>,
