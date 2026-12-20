@@ -8,8 +8,8 @@ use crate::staged::Layer;
 use std::sync::{Arc, PoisonError};
 
 use super::{
-    Admit, Asked, Batch, Clear, Engine, PACE, Progress, REPLAYED, STEP, State, Step, Stored,
-    Transaction, Work,
+    Admit, Batch, Clear, Engine, PACE, Progress, REPLAYED, STEP, State, Step, Stored, Transaction,
+    Work,
 };
 
 impl Engine {
@@ -164,11 +164,11 @@ impl Engine {
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         let (phase, budget) = {
             let mut state = self.state()?;
-            state.asked = Asked::Rest;
+            state.asked = state.asked.stepped();
             let owed = usize::try_from(state.debt).unwrap_or(usize::MAX);
             (state.stage, budget.max(owed.min(STEP)))
         };
-        let stepped = self.stepped(&mut work, phase, budget);
+        let stepped = self.retried(&mut work, phase, budget);
         let mut state = self.state()?;
         let result = match stepped {
             Err(Error::Indeterminate) => {
@@ -177,6 +177,7 @@ impl Engine {
             }
             Err(error) => {
                 self.abandon(&mut work, &mut state);
+                state.asked = state.asked.fail();
                 Err(error)
             }
             Ok(done) => {
@@ -200,6 +201,26 @@ impl Engine {
         };
         self.sweep(&mut state);
         result
+    }
+
+    /// docs/spec/storage/maintenance.md, Backpressure, Bounded; docs/spec/storage/end.md, Failed
+    fn retried(&self, work: &mut Work, phase: Stage, budget: usize) -> Result<usize, Error> {
+        let mut done = 0;
+        loop {
+            let slice = self.stepped(work, phase, budget)?;
+            done += slice;
+            let state = self.state()?;
+            if slice == 0 || !state.asked.failed() || self.pending(&state) == 0 {
+                return Ok(done);
+            }
+        }
+    }
+
+    /// docs/spec/storage/lifecycle.yaml, Asked
+    pub(super) fn wrote(&self) {
+        if let Ok(mut state) = self.state() {
+            state.asked = state.asked.wrote();
+        }
     }
 
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/close.md, Steps

@@ -268,6 +268,22 @@ impl Asked {
             Self::Failed
         }
     }
+
+    const fn stepped(self) -> Self {
+        if self.failed() {
+            Self::Failed
+        } else {
+            Self::Rest
+        }
+    }
+
+    const fn wrote(self) -> Self {
+        if self.handed() {
+            Self::Handed
+        } else {
+            Self::Rest
+        }
+    }
 }
 
 pub(crate) struct State {

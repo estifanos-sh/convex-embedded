@@ -13,6 +13,7 @@ inductive Input where
   | Hand
   | Fail
   | Stepped
+  | Wrote
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
@@ -20,23 +21,31 @@ inductive Step : State → Input → State → Prop where
       Step .Rest .Hand .Handed
   | Rest_Fail_Failed :
       Step .Rest .Fail .Failed
+  | Rest_Wrote_Rest :
+      Step .Rest .Wrote .Rest
   | Handed_Hand_Handed :
       Step .Handed .Hand .Handed
   | Handed_Fail_HandedFailed :
       Step .Handed .Fail .HandedFailed
   | Handed_Stepped_Rest :
       Step .Handed .Stepped .Rest
+  | Handed_Wrote_Handed :
+      Step .Handed .Wrote .Handed
   | Failed_Hand_HandedFailed :
       Step .Failed .Hand .HandedFailed
   | Failed_Fail_Failed :
       Step .Failed .Fail .Failed
-  | Failed_Stepped_Rest :
-      Step .Failed .Stepped .Rest
+  | Failed_Stepped_Failed :
+      Step .Failed .Stepped .Failed
+  | Failed_Wrote_Rest :
+      Step .Failed .Wrote .Rest
   | HandedFailed_Hand_HandedFailed :
       Step .HandedFailed .Hand .HandedFailed
   | HandedFailed_Fail_HandedFailed :
       Step .HandedFailed .Fail .HandedFailed
-  | HandedFailed_Stepped_Rest :
-      Step .HandedFailed .Stepped .Rest
+  | HandedFailed_Stepped_Failed :
+      Step .HandedFailed .Stepped .Failed
+  | HandedFailed_Wrote_Handed :
+      Step .HandedFailed .Wrote .Handed
 
 end Spec.storage.lifecycle.Asked

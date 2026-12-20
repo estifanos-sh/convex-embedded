@@ -23,6 +23,12 @@
 //!   sync/auth/partitions.yaml Clear (pushes the clear keeps queued land once; with none queued
 //!   the carry queues the unsent calls, Unpushed), `Incompatible`, `Stale` across a clear, and a store whose disk fills answering its commits failure, serving on
 //!   and reopening (`Withdrawn`: a commit's batch rides its outbox frame, so it is withdrawn whole).
+//! - F63: 8 KiB rows committed `n` and `10n` a turn on a disk whose segment writes fail, each
+//!   turn's maintenance stepped and owed as the core owes it: the failed payment surfaces as the
+//!   turn's step failing `EMBEDDED_STORAGE`, and the same step failing again ends the store the
+//!   next turn, so the commits it accepts are bounded; with space back after the first failure,
+//!   the store serves on (`docs/spec/storage/maintenance.md`, Backpressure;
+//!   `docs/spec/storage/end.md`, Failed). Alone as `unpaid`.
 //! - F53: a close whose unit a full disk fails after `n` and `10n` rows: the handle stays fenced,
 //!   a commit refused `EMBEDDED_CLOSED`; space back, it closes and a second close answers alike
 //!   (`docs/spec/storage/close.md`, Target, Settled). Alone as `unclosed`.
@@ -95,13 +101,13 @@
 use std::process::ExitCode;
 
 use super::store::{
-    Carry, carry_failing, cleared as probe_cleared, cut as probe_cut, cut_held as probe_cut_held,
-    cut_sent as probe_cut_sent, doubled as probe_doubled, doubled_full as probe_doubled_full,
-    elsewhere as probe_elsewhere, emptied as probe_emptied, faulted as probe_faulted,
-    filed as probe_filed, foreign as probe_foreign, named as probe_named,
+    Carry, Unpaid, carry_failing, cleared as probe_cleared, cut as probe_cut,
+    cut_held as probe_cut_held, cut_sent as probe_cut_sent, doubled as probe_doubled,
+    doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
+    faulted as probe_faulted, filed as probe_filed, foreign as probe_foreign, named as probe_named,
     relocated as probe_relocated, retyping as probe_retyping, revived as probe_revived,
     rotted as probe_rotted, stranded as probe_stranded, uncarried as probe_uncarried,
-    unkept as probe_unkept, wiped as probe_wiped,
+    unkept as probe_unkept, unpaid as probe_unpaid, wiped as probe_wiped,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -527,6 +533,51 @@ fn filled(n: usize) -> Result<bool, String> {
         );
     }
     Ok(pass)
+}
+
+fn unpaid(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let run = |per: usize, mended: bool| -> Result<Unpaid, String> {
+        let unpaid =
+            probe_unpaid(&dir, per, 8 * 1024 / per, mended).map_err(|error| error.to_string())?;
+        println!(
+            "F63 unpaid at {per} a turn{}: first failed step turn {} after {} commits, owner's end turn {}, {} commits accepted, memtable {} bytes, log {} bytes, step {}, store ended {}",
+            if mended { ", mended" } else { "" },
+            unpaid
+                .failed
+                .map_or_else(|| "none".to_owned(), |failed| failed.0.to_string()),
+            unpaid.failed.map_or(0, |failed| failed.1),
+            unpaid
+                .ended
+                .map_or_else(|| "none".to_owned(), |ended| ended.to_string()),
+            unpaid.accepted,
+            unpaid.memtable,
+            unpaid.log,
+            unpaid.code.unwrap_or("none"),
+            unpaid.store_ended
+        );
+        Ok(unpaid)
+    };
+    let ends = |per: usize| -> Result<bool, String> {
+        let unpaid = run(per, false)?;
+        Ok(matches!(
+            (unpaid.failed, unpaid.ended),
+            (Some((failed, _)), Some(ended)) if ended <= failed + 1
+        ) && unpaid.code == Some("EMBEDDED_STORAGE"))
+    };
+    let serves = |per: usize| -> Result<bool, String> {
+        let unpaid = run(per, true)?;
+        Ok(unpaid.failed.is_some() && unpaid.ended.is_none() && !unpaid.store_ended)
+    };
+    Ok(each(
+        "F63",
+        "failed maintenance payment on a full disk: the store ends within a turn",
+        (ends(n)?, ends(10 * n)?),
+    ) & each(
+        "F63",
+        "failed maintenance payment, space back: the store serves on",
+        (serves(n)?, serves(10 * n)?),
+    ))
 }
 
 fn cut_held(dir: &std::path::Path, n: usize) -> Result<bool, String> {
@@ -2041,6 +2092,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("relocated") => Some(relocated(10)),
         Some("faulted") => Some(faulted(3)),
         Some("unclosed") => Some(unclosed(10)),
+        Some("unpaid") => Some(unpaid(1)),
         Some("reopened") => Some(reopened(10_000, 7)),
         Some("held") => Some(cut_held(&std::env::temp_dir().join("device-harness"), n)),
         Some("named") => Some(named(&std::env::temp_dir().join("device-harness"), 10)),
@@ -2085,6 +2137,7 @@ pub fn run(args: &[String]) -> ExitCode {
         full(n),
         withdrawn(n),
         filled(n),
+        unpaid(1),
         unclosed(n),
         reopened(100, 0),
         store(n),

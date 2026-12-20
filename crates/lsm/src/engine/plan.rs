@@ -330,6 +330,9 @@ impl Engine {
         };
         job.spans = spans;
         let wrote = job.builder.flushed_to() - flushed;
+        if wrote > 0 {
+            self.wrote();
+        }
         if finished && wrote > 0 && wrote + job.builder.sealing() > budget as u64 {
             job.resume = Resume::Drained;
             return Ok((slice.written, false));
@@ -352,6 +355,7 @@ impl Engine {
         })?;
         let segment = sealed.finish(&self.cache);
         drop(run);
+        self.wrote();
         Ok((written, segment, members))
     }
 

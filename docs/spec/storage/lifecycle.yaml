@@ -285,22 +285,26 @@ Maintained:
 Asked:
   rule: >-
     Whether a maintenance step the engine asked for has not run yet, at most one outstanding, and
-    whether maintenance a commit paid failed, so no commit pays again until a step has run, which
-    surfaces the failure or gets past it: at rest, handed, failed, or handed and failed. A step
-    that runs leaves it at rest.
-  from: [storage/maintenance.Machine]
+    whether a maintenance write failed, a commit's payment or a step's, since the last one that
+    landed: at rest, handed, failed, or handed and failed. A step that runs leaves it unhanded; a
+    failure stands until a maintenance write lands (a segment's block or seal, or a freeze's
+    manifest), so no commit pays while it stands, and a step that runs while it stands works on
+    until a write lands or fails (storage/maintenance.md, Bounded) rather than answer success with
+    the failed write not reached: the next step surfaces the failure as its own, or gets past it,
+    and its owner's second failure of that step ends the store (storage/end.md, Failed).
+  from: [storage/maintenance.Machine, storage/end.Failed, principles.NoLoss]
   machine:
     states:
       Rest: {}
       Handed: {}
       Failed: {}
       HandedFailed: {}
-    inputs: { Hand: {}, Fail: {}, Stepped: {} }
+    inputs: { Hand: {}, Fail: {}, Stepped: {}, Wrote: {} }
     transitions:
-      Rest: { Hand: Handed, Fail: Failed }
-      Handed: { Hand: Handed, Fail: HandedFailed, Stepped: Rest }
-      Failed: { Hand: HandedFailed, Fail: Failed, Stepped: Rest }
-      HandedFailed: { Hand: HandedFailed, Fail: HandedFailed, Stepped: Rest }
+      Rest: { Hand: Handed, Fail: Failed, Wrote: Rest }
+      Handed: { Hand: Handed, Fail: HandedFailed, Stepped: Rest, Wrote: Handed }
+      Failed: { Hand: HandedFailed, Fail: Failed, Stepped: Failed, Wrote: Rest }
+      HandedFailed: { Hand: HandedFailed, Fail: HandedFailed, Stepped: Failed, Wrote: Handed }
 
 Call:
   rule: >-

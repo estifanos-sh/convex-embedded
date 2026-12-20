@@ -258,6 +258,121 @@ pub fn carrying(store: &EmbeddedStore, held: usize) -> Result<usize, StorageErro
         .map(|restored| restored.written)
 }
 
+/// docs/spec/storage/maintenance.md, Backpressure; docs/spec/storage/end.md, Failed
+pub struct Unpaid {
+    /// The turn whose maintenance step first failed, and the commits answered before it.
+    pub failed: Option<(usize, u64)>,
+    /// The turn at which the unit's owner ends the store: the same owed step failing twice.
+    pub ended: Option<usize>,
+    /// Commits answered success with the disk full, up to the owner's end.
+    pub accepted: u64,
+    /// Memtable and log bytes when the owner ends the store, else at the last turn.
+    pub memtable: u64,
+    pub log: u64,
+    /// The code the failed step answered, and whether the store ended itself.
+    pub code: Option<&'static str>,
+    pub store_ended: bool,
+}
+
+/// Commits of 8 KiB rows on a disk whose segment writes fail (`FILES.fill`), `per` a turn, each
+/// turn's maintenance stepped as `Instance::maintain` steps it and a failure owed as
+/// `Broken::owe` owes it: the first unread, the same step failing again the store's end. A
+/// `mended` disk takes segment writes again once the first step failed.
+pub fn unpaid(dir: &Path, per: usize, turns: usize, mended: bool) -> Result<Unpaid, StorageError> {
+    let path = fresh(dir, &format!("scale-unpaid-{per}-{mended}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&keeping())?;
+    let body = super::kept::noise(8 * 1024);
+    let mut out = Unpaid {
+        failed: None,
+        ended: None,
+        accepted: 0,
+        memtable: 0,
+        log: 0,
+        code: None,
+        store_ended: false,
+    };
+    let mut unread = false;
+    let mut at = 0;
+    storage::FILES.fill(64 * 1024);
+    for turn in 0..turns {
+        for _ in 0..per {
+            super::start(&store)?;
+            let mut row = Object::new();
+            row.insert("body", body.clone());
+            let committed = store
+                .run()
+                .write(
+                    &RunWrite::Insert {
+                        table: DRAFTS.to_owned(),
+                        id: crate::fixture::minted(DRAFTS, at),
+                        root: true,
+                    },
+                    super::ROOM,
+                    &Value::Object(row).encode(),
+                )
+                .and_then(|_| {
+                    store.run().finish(RunFinish::Returned {
+                        result: None,
+                        commit_ts: false,
+                        effects: RunEffects::default(),
+                        changes: false,
+                    })
+                });
+            at += 1;
+            match committed {
+                Ok(_) => out.accepted += 1,
+                Err(error) => {
+                    storage::FILES.fill(0);
+                    return Err(error);
+                }
+            }
+        }
+        let stepped = store.step(&mut |step| {
+            let maintenance = step.maintenance();
+            let due = maintenance.due();
+            if due > 0 {
+                maintenance.step(due).map(|_| ())
+            } else {
+                maintenance.idle().map(|_| ())
+            }
+        });
+        out.store_ended = store.ended();
+        match stepped {
+            Ok(()) => unread = false,
+            Err(error) => {
+                out.code.get_or_insert_with(|| error.code());
+                out.failed.get_or_insert((turn, out.accepted));
+                if mended {
+                    storage::FILES.fill(0);
+                }
+                if error.rereads() && !unread {
+                    unread = true;
+                } else {
+                    out.ended = Some(turn);
+                }
+            }
+        }
+        let [_, memtable] = store.maintenance().resident()?;
+        out.memtable = memtable;
+        out.log = store.maintenance().census()?[2];
+        if out.ended.is_some() || out.store_ended {
+            break;
+        }
+    }
+    storage::FILES.fill(0);
+    store.close().ok();
+    Ok(out)
+}
+
 pub fn carry_failing(dir: &Path, held: usize) -> Result<Fault, StorageError> {
     let (path, store, _) = keeper(dir, &format!("scale-carrying-{held}"), held)?;
     for at in 0..held {

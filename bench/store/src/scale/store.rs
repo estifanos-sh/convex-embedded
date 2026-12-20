@@ -74,8 +74,10 @@ pub mod notes;
 pub use commit::commit;
 pub use corrupt::{Flaw, Recovery, corrupt};
 pub use cut::{cut_held, cut_sent, foreign, named, resumed};
+pub use damage::{
+    Unpaid, carry_failing, cleared, cut, image, put, stranded, uncarried, unpaid, wiped,
+};
 use damage::{applied, io, local, newer, reopen, requeued, unanswered};
-pub use damage::{carry_failing, cleared, cut, image, put, stranded, uncarried, wiped};
 pub use kept::{
     Carry, Fault, Faulted, KEPT_FILE, Relocated, doubled, doubled_full, elsewhere, emptied,
     faulted, filed, relocated, retyping, revived, rotted, unkept,

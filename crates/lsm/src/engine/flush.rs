@@ -51,6 +51,7 @@ impl Engine {
         let retired = std::mem::replace(&mut state.manifest, next);
         log.retire(&state.manifest);
         state.live = Mem::default();
+        state.asked = state.asked.wrote();
         Ok(state.frozen.replace(Frozen {
             left: mem.work(),
             log: Some(std::mem::replace(&mut state.log, log)),
