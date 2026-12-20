@@ -3,8 +3,9 @@
 use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
-    EmbeddedStore, RemoteSettlementOutcome, RunEffects, RunFinish, RunPush, RunStart, RunWrite,
-    StorageError, StoreSchema, TableDef, TablePlacement, Value,
+    EmbeddedStore, Rejection, RemoteIdMap, RemoteRowTarget, RemoteSettlementOutcome, RunEffects,
+    RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    Value,
 };
 use value::Object;
 
@@ -31,6 +32,100 @@ pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, Stor
         root: true,
     };
     stage(store, &write, "text", at)?;
+    Ok(store
+        .run()
+        .finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?
+        .commit_seq)
+}
+
+/// docs/spec/sync/pages.yaml, Rejected: `n` rows each inserted, then deleted, by two queued
+/// mutations; the insert settles applied with no answer naming its row, and the delete is refused.
+/// The rows whose refusal settles, which a desync stops short of.
+pub fn unheaded(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let path = fresh(dir, &format!("scale-unheaded-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&notes())?;
+    store.outbox().carried()?;
+    let mut settled = 0;
+    for at in 0..n {
+        let (inserted, deleted) = (format!("inserted{at}"), format!("deleted{at}"));
+        let insert = put(&store, &inserted, at)?;
+        let delete = removed(&store, &deleted, at)?;
+        settle(
+            &store,
+            &inserted,
+            insert,
+            RemoteSettlementOutcome::Applied {
+                ids: vec![RemoteIdMap {
+                    table: NOTES.to_owned(),
+                    server_document_id: super::convex_id(at),
+                    local_document_id: note(at),
+                }],
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                projections: Vec::new(),
+                revisions: std::sync::Arc::from(Vec::new()),
+                committed_at: None,
+            },
+        )?;
+        let refused = settle(
+            &store,
+            &deleted,
+            delete,
+            RemoteSettlementOutcome::Rejected {
+                rejection: Rejection::Rejected,
+                schedules: Vec::new(),
+                targets: vec![RemoteRowTarget {
+                    table: NOTES,
+                    local_document_id: note(at).into(),
+                    retain: true,
+                }],
+                projections: Vec::new(),
+            },
+        );
+        match refused {
+            Ok(()) => settled += 1,
+            Err(StorageError::Desync { .. }) => break,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(settled)
+}
+
+fn removed(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation.to_owned(),
+            function: "notes:remove".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: None,
+            declared: Vec::new(),
+        }),
+    })?;
+    let write = RunWrite::Delete {
+        table: NOTES.to_owned(),
+        id: note(at),
+        root: true,
+    };
+    store.run().write(&write, super::ROOM, &[])?;
     Ok(store
         .run()
         .finish(RunFinish::Returned {

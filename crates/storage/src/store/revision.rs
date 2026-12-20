@@ -487,6 +487,7 @@ impl Txn<'_> {
                     &row.document_id,
                     None,
                     now_ms,
+                    false,
                 )?),
             }
         }

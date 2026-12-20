@@ -60,6 +60,7 @@ impl Txn<'_> {
         local_id: &str,
         accepted_row: Option<Value>,
         now_ms: i64,
+        revive: bool,
     ) -> Result<Option<CommitResult>, StorageError> {
         let accepted = accepted_row.is_some();
         let mut batch = match accepted_row {
@@ -89,6 +90,11 @@ impl Txn<'_> {
                     table: table.to_owned(),
                     id: local_id.to_owned(),
                 }],
+                id_mappings: if revive {
+                    self.id_revived(table, local_id, now_ms)?
+                } else {
+                    Vec::new()
+                },
                 ..WriteBatch::default()
             },
         };

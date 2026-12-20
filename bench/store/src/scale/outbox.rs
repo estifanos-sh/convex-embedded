@@ -104,9 +104,25 @@ use super::store::{
     faulted as probe_faulted, filed as probe_filed, foreign as probe_foreign,
     relocated as probe_relocated, retyping as probe_retyping, revived as probe_revived,
     rotted as probe_rotted, stranded as probe_stranded, uncarried as probe_uncarried,
-    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
-    wiped as probe_wiped,
+    unheaded as probe_unheaded, unkept as probe_unkept, unpaid as probe_unpaid,
+    unwritten as probe_unwritten, wiped as probe_wiped,
 };
+
+/// docs/spec/sync/pages.yaml, Rejected
+fn unheaded(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    Ok(whole(
+        "F65",
+        "a refused delete of a row whose applied insert no answer named: refusals settled",
+        "rows",
+        n as u64,
+        (
+            probe_unheaded(&dir, n).map_err(fail)?,
+            probe_unheaded(&dir, 10 * n).map_err(fail)?,
+        ),
+    ))
+}
 
 fn grown(n: usize) -> Result<bool, String> {
     let (small, large) = (
@@ -2054,6 +2070,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("faulted") => Some(faulted(3)),
         Some("unclosed") => Some(unclosed(10)),
         Some("unpaid") => Some(unpaid(1)),
+        Some("unheaded") => Some(unheaded(10)),
         Some("filled") => Some(filled(n)),
         Some("reopened") => Some(reopened(10_000, 7)),
         Some("held") => Some(cut_held(&std::env::temp_dir().join("device-harness"), n)),
@@ -2099,6 +2116,7 @@ pub fn run(args: &[String]) -> ExitCode {
         withdrawn(n),
         filled(n),
         unpaid(1),
+        unheaded(10),
         unclosed(n),
         reopened(100, 0),
         store(n),

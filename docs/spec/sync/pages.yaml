@@ -453,11 +453,12 @@ Rejected:
     the plain fields the record's run wrote (sync/peers.yaml, Effects), the fields it set taking
     their values and those it unset leaving, every other field as last answered, until a page
     answers the row: a refusal never shows the row as it stood before that record, nor a value
-    another writer's write rendered into the row as the deployment's. A row only room frames
-    placed (sync/peers.yaml, Placed) has no answer of the deployment to go back to: a refused
-    delete of it leaves it to the frames that place it and keeps its hosted id, so the
-    deployment's next answer naming the row lands it whole, never a missing answer read as a
-    desync nor a deletion the deployment refused read as settled.
+    another writer's write rendered into the row as the deployment's. A row no answer of the
+    deployment holds, one only room frames placed (sync/peers.yaml, Placed) among them, has none
+    to go back to: a refused delete of it leaves it to the frames that place it, if any, and keeps
+    its hosted id in the commit that settles the refusal, so the deployment's next answer naming
+    the row lands it whole, never a missing answer read as a desync nor a deletion the deployment
+    refused read as settled.
   from: [Release, principles.NoLoss, sync/peers.Effects, sync/peers.Placed]
 
 Newer:
