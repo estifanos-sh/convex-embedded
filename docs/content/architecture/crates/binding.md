@@ -83,5 +83,5 @@ refuse each other rather than misread each other.
 
 ## Further reading
 
-- [Contracts and generated code](/architecture/contracts).
-- [The value crate](/architecture/crates/value), whose codec every call is written in.
+- [Contracts and generated code](../contracts.md).
+- [The value crate](./value.md), whose codec every call is written in.

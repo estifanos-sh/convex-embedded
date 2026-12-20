@@ -75,7 +75,7 @@ What it changes:
   dead for the outbox's compaction (`docs/spec/storage/outbox.md`, Batch, Recycled).
 
 Why the device store is this engine at all, and not the SQLite-based store it replaced, is told on
-[design history](/architecture/decisions).
+[design history](../decisions.md).
 
 ## Where it sits
 

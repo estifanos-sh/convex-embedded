@@ -30,7 +30,7 @@ try await client.mutation("meta:updateLikes", with: ["id": id, "delta": 1.0])
 
 `ConvexClientWithAuth(deploymentUrl:authProvider:store:)` takes an `AuthProvider` and publishes
 its `AuthState`, as in `convex-swift`;
-the device keeps each user's rows and writes apart, as the [client](/guide/client#authentication)
+the device keeps each user's rows and writes apart, as the [client](../guide/client.md#authentication)
 describes.
 
 The application's functions reach the app as a pack the build compiles, through the package's two
@@ -65,7 +65,7 @@ environment to disk, a relative one read from the package's or Xcode project's d
 `PackConvexEmbedded` signs the pack's manifest and bundles the
 public half as `<name>.key` (`convex-embedded.key`), the key the device verifies every pack it installs under; a
 build without one installs its pack unverified, and a schema with a
-[sealed field](/features/sealed-fields) fails the build `EMBEDDED_DEFINITION` without one. `EmbeddedStore.open(path:name:keychainAccessGroup:)` names the
+[sealed field](../features/sealed-fields.md) fails the build `EMBEDDED_DEFINITION` without one. `EmbeddedStore.open(path:name:keychainAccessGroup:)` names the
 store's path (default `embedded.store`, under Application Support's `convex-embedded` directory
 unless absolute) and the pack, which must be the name the build wrote (default `convex-embedded`), which the client maps where it lies in
 the app's bundle, nothing copied. `keychainAccessGroup` (default `nil`, the app's own items) is the
@@ -83,7 +83,7 @@ Beside `convex-swift`'s API the client has:
   not yet sent, which sync; and `close()`, which closes the store once every write is durable and
   ends replication;
 - `ClientError.EmbeddedError(msg:code:refusal:)`, a failure with one of the
-  [error codes](/reference/errors).
+  [error codes](../reference/errors.md).
 - `watchConnectionState()`, a publisher of Convex's `ConnectionState` (convex-js's
   `connectionState()` and `subscribeToConnectionState()`), the current state first: every write
   the device committed and the deployment has not settled counts in `inflightMutations`, offline
@@ -92,15 +92,15 @@ Beside `convex-swift`'s API the client has:
 - `watchProtocol()`, a publisher of `ProtocolState`, the current value first: `.current`, or while
   the deployment is of another wire contract the side that takes new code, `.update` (this app),
   `.deploy` (the deployment) or `.rebuild` (two builds of one release), so the app can ask its user
-  to [update](/guide/updates#asking-users-to-update).
+  to [update](../guide/updates.md#asking-users-to-update).
 - `watchFailure()`, a publisher of `ClientError?`, the current value first: the
   `.EmbeddedError` replication stopped by (`code` `.invariant` for a fault of the sync driver's
   own, `.replication` for an answer of the deployment's the device cannot take), nil once the
   network comes back up or the client starts again, never on a timer. Queries keep answering from
-  the store meanwhile ([connection state](/guide/client#connection-state)).
+  the store meanwhile ([connection state](../guide/client.md#connection-state)).
 - `watchPeers()`, a publisher of `[PeerRoom]` (convex-js's `peers()` and `subscribeToPeers()`): the
   rooms this device is seated in and how far each member's edits have reached it, published while
-  a subscriber observes them ([peers](/features/peers)).
+  a subscriber observes them ([peers](../features/peers.md)).
 - `watchTransitions()`, a publisher of `Void` (the `onTransition` of convex-js's
   `BaseConvexClient`): once on the main thread for each change the client's subscriptions are
   handed, after every subscription's sink received its value of it, in the same block. A sink of
@@ -110,7 +110,7 @@ Beside `convex-swift`'s API the client has:
 
 The core runs on its own thread; the socket and file transfers are URLSession's.
 
-The device's own key functions of [sealed fields](/features/sealed-fields#your-devices-keys) are
+The device's own key functions of [sealed fields](../features/sealed-fields.md#your-devices-keys) are
 called by name, as any function: `client.subscribe(to: "_embedded/keys:state", yielding:
 KeyState.self)` with a `Decodable` of the state's fields, and `client.mutation("_embedded/keys:unlock",
 with: ["value": code])`. The device's key is a Keychain item of the app, or of
@@ -118,7 +118,7 @@ with: ["value": code])`. The device's key is a Keychain item of the app, or of
 
 ## Sessions
 
-`Session.open(_:)` opens a [session](/features/peers) of the client's store, which shares each write with the
+`Session.open(_:)` opens a [session](../features/peers.md) of the client's store, which shares each write with the
 signed-in user's other devices as it lands, before the deployment answers; `state()` and
 `watchState()` (the current value first) read where it stands, `.open(links:refused:)` with the
 links whose handshake completed and the `PeerRefusal` of the latest refused link, or `.closed`
@@ -141,7 +141,7 @@ Without them the session links only through a relay.
 
 ## Further reading
 
-- [Client](/guide/client#authentication), how a device keeps each user's rows and writes apart.
-- [Shipping updates](/guide/updates), signing the pack and deploying a new version.
+- [Client](../guide/client.md#authentication), how a device keeps each user's rows and writes apart.
+- [Shipping updates](../guide/updates.md), signing the pack and deploying a new version.
 - [convex-swift](https://github.com/get-convex/convex-swift), the API this package keeps.
-- [The host crate](/architecture/crates/host), the core's thread and its C ABI.
+- [The host crate](../architecture/crates/host.md), the core's thread and its C ABI.

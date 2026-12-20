@@ -159,21 +159,21 @@ A write is applied, or refused with a typed code and kept on its device; never v
 partial, or retried forever (`docs/spec/principles.yaml`, NoLoss). The device keeps one `rejected`
 revision per row the losing write touched, as it showed the row, and a refused write's revision
 also carries its code and the `ConvexError` data; a refused write is never stored on the
-deployment, which would then hold what it denied. [Revisions](/features/revisions#rejected-writes)
+deployment, which would then hold what it denied. [Revisions](../features/revisions.md#rejected-writes)
 describes the record and how an application reads it (`docs/spec/mutations/revisions.yaml`,
 Archive, Origin, Denial, Kept).
 
 ## What a developer sees
 
 - A replicated mutation resolves at its local commit, online or offline; `connectionState()`
-  counts it in `inflightMutations` until the deployment settles it ([client](/guide/client)).
+  counts it in `inflightMutations` until the deployment settles it ([client](../guide/client.md)).
 - A refusal is logged through the client's `logger`, as Convex's client logs a failed mutation, and
   the refusal's `code` and `data` are kept on the write's `rejected` revision; the call itself
-  resolved at its local commit ([functions](/guide/functions), [guarantees](/features/guarantees)).
+  resolved at its local commit ([functions](../guide/functions.md), [guarantees](../features/guarantees.md)).
 - The application's own replicated queries read the kept versions with the `list` and `get`
   helpers of `revisions(table)`, offline and reactively, and a mutation can `restore` one, which
-  is itself a write decided by the same rule ([revisions](/features/revisions); `docs/spec/mutations/revisions.yaml`, Restore, Helpers).
-- The codes are in the [error reference](/reference/errors).
+  is itself a write decided by the same rule ([revisions](../features/revisions.md); `docs/spec/mutations/revisions.yaml`, Restore, Helpers).
+- The codes are in the [error reference](../reference/errors.md).
 
 ## Prior art
 
@@ -214,7 +214,7 @@ name identities rather than positions.
 ordinary Convex transaction: its reads are recorded, it commits if none of them changed, and a
 conflict re-runs it, which is safe because mutations are deterministic. A device's replay supplies
 the same time and seed the device ran with, so the deployment's run is the same function of what it
-reads (`docs/spec/mutations/nested.yaml`, Random; [functions](/guide/functions)).
+reads (`docs/spec/mutations/nested.yaml`, Random; [functions](../guide/functions.md)).
 
 **Bayou and Coda.** These are the closest ancestors. Bayou let mobile clients see tentative writes at
 once and attached to each write an application-supplied dependency check (a query and its expected
@@ -230,9 +230,9 @@ user to repair a log.
 
 ## Further reading
 
-- Every source above is linked in the table; [influences](/architecture/influences) places them
+- Every source above is linked in the table; [influences](./influences.md) places them
   beside the rest of the system's.
-- [Revisions](/features/revisions), the record a losing write leaves, and how an application
+- [Revisions](../features/revisions.md), the record a losing write leaves, and how an application
   restores it.
-- [Guarantees](/features/guarantees#collaborative-writes-model-a), each outcome's settlement on
+- [Guarantees](../features/guarantees.md#collaborative-writes-model-a), each outcome's settlement on
   the device and the deployment.

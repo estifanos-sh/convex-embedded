@@ -247,7 +247,7 @@ link closes and every device keeps its records.
 
 ## Sealed fields
 
-A [sealed field](/features/sealed-fields) changes when a call commits, not what happens after. A
+A [sealed field](./sealed-fields.md) changes when a call commits, not what happens after. A
 call whose sealed argument needs a key, keyring log or sender key the device does not hold yet
 commits nothing and is never handed to the deployment, which would carry its plaintext. While the
 deployment is reachable it waits in memory and runs again at each event that can deliver what it
@@ -476,14 +476,14 @@ try {
 Every error a caller can see carries a code: an `EmbeddedError` with its `code` on the device, and
 a `ConvexError` whose `data.code` names it on the deployment. A caller branches on the code; the
 message is diagnostic text. The one exception is an application's own error, which is rethrown
-as the handler threw it. [Errors](/reference/errors) lists every code.
+as the handler threw it. [Errors](../reference/errors.md) lists every code.
 
 A write past a bound, on the device or the deployment, is `EMBEDDED_INADMISSIBLE` with a `refusal`
 from the one vocabulary both sides share (`AdmissionCode`, `limitExceeded`): `error.refusal` on the
 device and `data.refusal` on the deployment name the same bound for the same write. A capability
 refusal is `EMBEDDED_INVALID_ARGUMENT` with its `refusal` from `CapabilityCode`
 (`capabilityMissing`, `capabilityForeign`). The authoring limits and the refusal each one answers
-are listed under [Collaborative fields](/features/collaborative-fields#limits).
+are listed under [Collaborative fields](./collaborative-fields.md#limits).
 
 A failure of the replication driver's own, or an answer of the deployment's the device cannot take,
 ends replication and reaches the application through Convex's connection state:

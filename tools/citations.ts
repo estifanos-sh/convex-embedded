@@ -1,5 +1,6 @@
 // Fails when the documentation cites what the tree does not hold: a link names a file or directory
-// relative to its page, or a docs page by its site slug (`/features/guarantees`), and a code block
+// relative to its page (`../features/guarantees.md`), never a site path (`/features/guarantees`),
+// which GitHub resolves from the repository root, and a code block
 // after `<!-- sample: path -->` appears verbatim in that file. The agent harness (AGENTS.md and
 // the skills this repository writes, not those `skills-lock.json` installs) is held to its
 // backticked repository paths too, since an agent follows them. Every tracked text file is held
@@ -87,9 +88,13 @@ const found: string[] = [];
 for (const page of pages) {
   const text = readFileSync(page, "utf8");
   for (const [, target] of text.matchAll(LINK)) {
-    const path = target.startsWith("/")
-      ? `${SITE}${target.replace(/^\/+|\/+$/g, "")}.md`
-      : posix.normalize(posix.join(posix.dirname(page), target));
+    if (target.startsWith("/")) {
+      found.push(
+        `${page}: link \`${target}\` is rooted, which GitHub resolves from the repository root: name the file relative to this page`,
+      );
+      continue;
+    }
+    const path = posix.normalize(posix.join(posix.dirname(page), target));
     if (!existsSync(path)) found.push(`${page}: link \`${target}\` names no file or directory`);
   }
   for (const [, path, code] of text.matchAll(SAMPLE)) {

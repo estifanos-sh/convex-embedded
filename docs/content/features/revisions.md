@@ -70,7 +70,7 @@ it, with origin `rejected` and the write's `mutationId`.
   threw (`{ refusal: "limitExceeded" }` for an inadmissible write). It is kept on its device alone,
   never stored on the deployment, which would then hold what it denied.
 - A write whose collaborative part the deployment's run wrote differently (a Head, or a `none`) is
-  kept the same way, with no code ([the CAS model](/architecture/cas)).
+  kept the same way, with no code ([the CAS model](../architecture/cas.md)).
 
 They read offline and reactively, and a page of a query that lists them discloses them. A
 revision stays until the application `remove`s it.
@@ -86,6 +86,6 @@ name of 1 MiB is refused `EMBEDDED_INADMISSIBLE` (`limitExceeded`) and writes no
 
 ## Further reading
 
-- [The CAS model](/architecture/cas), why a write is applied, merged or kept as a revision.
-- [Guarantees](/features/guarantees#plain-writes-and-revisions), the settlement each revision
+- [The CAS model](../architecture/cas.md), why a write is applied, merged or kept as a revision.
+- [Guarantees](./guarantees.md#plain-writes-and-revisions), the settlement each revision
   records.

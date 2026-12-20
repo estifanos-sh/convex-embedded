@@ -112,7 +112,7 @@ Three agreements are not derived by the generator:
 - **The outbox.** The file of unsent writes, which is also the store's log
   (`crates/storage/src/outbox.rs`), is frozen: each version of its format is read by every later
   version, so a build that cannot read the store still replays the writes it never sent
-  ([storage](/architecture/crates/storage); `docs/spec/storage/outbox.md`, Frozen).
+  ([storage](./crates/storage.md); `docs/spec/storage/outbox.md`, Frozen).
 - **Sealed data.** Envelopes, wraps, sender records and keyring entries are written only by
   members' devices, under keys no later version can re-seal, so their layouts are frozen too: a new
   algorithm or layout is a new version beside the old, and every later version reads each one

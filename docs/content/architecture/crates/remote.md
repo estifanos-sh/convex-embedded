@@ -98,7 +98,7 @@ last-write-wins by device clock, heartbeat timeouts, time-based retention and fi
 decided what the application's events should have. This repository put every deferred callback
 behind one seam and ratcheted raw timers shut on 2026-08-28 (`2b76380151`), wrote Principle 3 on
 2026-10-06 (`9a24ab7399`), and on 2026-10-17 cut the clocks to the three below. The
-[history](/architecture/decisions#history) tells it in full.
+[history](../decisions.md#history) tells it in full.
 
 The Principles allow three clocks, each Convex's own. Two are here, in `driver/clock.rs`:
 
@@ -148,4 +148,4 @@ core combines them.
 - [BaseConvexClient](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts), convex-js; [WebSocketManager](https://github.com/convex/convex-js/blob/main/src/browser/sync/web_socket_manager.ts), convex-js; [AuthenticationManager](https://github.com/convex/convex-js/blob/main/src/browser/sync/authentication_manager.ts), convex-js: the reference for every wait and clock here.
 - [knobs.rs](https://github.com/convex/convex-backend/blob/main/crates/common/src/knobs.rs), convex-backend: where `SYNC_MAX_SEND_TRANSITION_COUNT` bounds the transitions a sync worker queues.
 - [How Convex Works](https://stack.convex.dev/how-convex-works), Convex: the sync protocol from the deployment's side.
-- [Influences](/architecture/influences) maps every outside design to where it shows up here.
+- [Influences](../influences.md) maps every outside design to where it shows up here.

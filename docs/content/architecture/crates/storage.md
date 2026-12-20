@@ -18,7 +18,7 @@ prefix with a typed key and a fixed-order record codec, so a table's rows, each 
 postings, field pages and queues are all ranges of one sorted key space. Keys use an
 order-preserving tuple encoding, as [FoundationDB's tuple layer](https://apple.github.io/foundationdb/data-modeling.html) does, so the engine's byte order is
 the index's order and an index scan is one range read. There is no SQL: the queries Convex functions run need ranges,
-not a planner ([design history](/architecture/decisions#why-the-store-is-its-own-log-structured-engine)).
+not a planner ([design history](../decisions.md#why-the-store-is-its-own-log-structured-engine)).
 
 Two things deliberately sit beside the engine rather than in it. File bytes go to append-only
 arenas, written before the commit that names them and cleaned by copying the live records out of
@@ -155,5 +155,5 @@ after the replay.
 
 - [Data Modeling](https://apple.github.io/foundationdb/data-modeling.html), FoundationDB: the tuple layer's order-preserving key encoding.
 - [Implement Queue Service Using RocksDB](https://github.com/facebook/rocksdb/wiki/Implement-Queue-Service-Using-RocksDB), RocksDB: why a queue remembers its first sequence id instead of iterating over tombstones.
-- [The lsm crate](/architecture/crates/lsm), and [design history](/architecture/decisions) for
+- [The lsm crate](./lsm.md), and [design history](../decisions.md) for
   why the store is built on it.

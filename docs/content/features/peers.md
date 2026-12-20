@@ -28,7 +28,7 @@ change: `{ kind: "open", links, refused }`, with the number of links whose hands
 the `PeerRefusal` of the latest refused link (`null` once a link opens), or `{ kind: "closed" }`
 after `close()`. Every client opens one the same way: `Session` from `/peer` on the browser, Node,
 Bun and React Native, `Session.open(_:)` in Swift and `Session.open(client)` in Kotlin
-([iOS](/platform/ios), [Android](/platform/android)).
+([iOS](../platform/ios.md), [Android](../platform/android.md)).
 
 ## What a session shares
 
@@ -39,7 +39,7 @@ stays a run over each device's own store, so a peer's write shows in your querie
 
 - **The deployment still decides.** A peer's write is advisory until the deployment answers it:
   the deployment runs each write's mutation as it runs any device's
-  ([Functions](/guide/functions#replicated-mutations)), and a peer whose write it refuses or
+  ([Functions](../guide/functions.md#replicated-mutations)), and a peer whose write it refuses or
   decides otherwise sees the deployment's answer once it lands. A receiving device checks no
   authorization; the author's device and the deployment do.
 - **No write is lost.** Each device pushes its own writes. A device that cannot reach the
@@ -47,7 +47,7 @@ stays a run over each device's own store, so a peer's write shows in your querie
   and gives back what it has not pushed when their link ends; with every device online, nothing
   crosses this way and a session costs the deployment nothing extra.
 - **Peers see what writes wrote.** A peer sees the rows and fields another device's runs wrote,
-  never their arguments or identity claims. [Sealed fields](/features/sealed-fields) travel as the
+  never their arguments or identity claims. [Sealed fields](./sealed-fields.md) travel as the
   envelopes the author's store holds and open on a peer only under the keys it holds, as the
   deployment's copy does; the keyring records a peer needs travel over the link too.
 - **Closing drops what is not settled.** The last `close()` of a device's sessions drops every
@@ -61,7 +61,7 @@ A session's members are the devices of the user signed in on this one, as the de
 directory lists them: each device writes its own row, signed by the device's key, once it is
 signed in. A device signed in as another user, a signed-out device and a removed one link to
 nobody. Removing a device from the account (`keys.remove`, [Your device's
-keys](/features/sealed-fields#your-devices-keys)) removes it from every session as well.
+keys](./sealed-fields.md#your-devices-keys)) removes it from every session as well.
 
 Two devices link only when they run the same link contract and the same schema. A link refused is
 `EMBEDDED_PEER_REFUSED`, its reason the session's `refused`: `contract` (another link contract),
@@ -103,7 +103,7 @@ URL is refused `EMBEDDED_DEFINITION`.
 | ----------------------- | -------------------------------------------------------------------------------------- | ---------------------------- |
 | Browser                 | none: a page has no UDP                                                                | every link, over a WebSocket |
 | Node, Bun               | Bonjour on macOS; the addon's own Multicast DNS on Linux                               | yes                          |
-| iOS, React Native (iOS) | Bonjour; the app's `Info.plist` declares the service ([iOS](/platform/ios))            | yes                          |
+| iOS, React Native (iOS) | Bonjour; the app's `Info.plist` declares the service ([iOS](../platform/ios.md))       | yes                          |
 | Android (Kotlin)        | `NsdManager`; below API 34 a device advertises but does not browse, and dials by relay | yes                          |
 | React Native (Android)  | none yet                                                                               | every link                   |
 
@@ -198,6 +198,6 @@ frames, can't run a relay. That rules out Vercel Functions and AWS API Gateway W
 
 ## Further reading
 
-- [Guarantees](/features/guarantees), what a write means after a crash, a power cut or a refusal.
-- [Errors](/reference/errors), `EMBEDDED_PEER_REFUSED` and the other codes.
-- [The endpoint crate](/architecture/crates/endpoint), the peer endpoint behind every host.
+- [Guarantees](./guarantees.md), what a write means after a crash, a power cut or a refusal.
+- [Errors](../reference/errors.md), `EMBEDDED_PEER_REFUSED` and the other codes.
+- [The endpoint crate](../architecture/crates/endpoint.md), the peer endpoint behind every host.

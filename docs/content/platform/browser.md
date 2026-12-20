@@ -12,7 +12,7 @@ the pack compiler of the build machine's platform package, an optional dependenc
 fetches by itself: `@estifanos-sh/convex-embedded-darwin-arm64` on macOS on Apple silicon,
 `@estifanos-sh/convex-embedded-linux-x64-gnu` on Linux x86-64 with glibc (CI). Another machine
 builds with `CONVEX_EMBEDDED_PACKER` naming a source-built compiler, or fails
-`EMBEDDED_DEFINITION` naming the package it lacks ([Node and Bun](/platform/node)).
+`EMBEDDED_DEFINITION` naming the package it lacks ([Node and Bun](./node.md)).
 
 ```ts
 import { convexEmbedded } from "@estifanos-sh/convex-embedded/vite";
@@ -38,15 +38,15 @@ adapter evaluates again whenever it changes, and the device-only functions are t
   file also exports `QueryCtx`, `MutationCtx` and `DataModel` over the replicated tables, as
   Convex's `_generated/server` does for the whole schema;
 - `_embedded/keyrings.ts`, the deployment's functions that hold the keyrings of
-  [sealed fields](/features/sealed-fields), and `_embedded/keys.ts`, the references to the
-  device's own key functions ([Your device's keys](/features/sealed-fields#your-devices-keys)).
+  [sealed fields](../features/sealed-fields.md), and `_embedded/keys.ts`, the references to the
+  device's own key functions ([Your device's keys](../features/sealed-fields.md#your-devices-keys)).
 
 Commit them, and never edit them by hand. The adapter reads `convex/_generated`, so the first
 `convex dev --once` comes before the first build.
 
 Its options override what it finds: `schema` (the default export of `convex/schema.ts`), `local`
 (the device-only function directories), `convexDir` and `schemaPath`, and
-`pack.signingKey`, the key the build signs the pack with ([Shipping updates](/guide/updates#signing-the-pack)).
+`pack.signingKey`, the key the build signs the pack with ([Shipping updates](../guide/updates.md#signing-the-pack)).
 A schema with a sealed field needs that key: without it the build fails `EMBEDDED_DEFINITION`,
 since a device's `local` functions read the plaintext.
 `convexEmbeddedUnplugin.vite` in `/unplugin` is the bare
@@ -61,12 +61,12 @@ const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
 await client.open();
 ```
 
-The core (the store, replication and the [QuickJS](/architecture/crates/runtime) runtime the handlers run in) is compiled to [WebAssembly](/architecture/crates/node)
+The core (the store, replication and the [QuickJS](../architecture/crates/runtime.md) runtime the handlers run in) is compiled to [WebAssembly](../architecture/crates/node.md)
 and runs in one dedicated worker, which owns the store; the tabs of an origin share it through
 the tab that leads it. The worker shares no memory with the page, so it needs no cross-origin
 isolation headers. Serve the worker and WebAssembly from the same origin.
 
-The build also writes the [device pack](/architecture/crates/pack)'s files, the `.sec` sections and
+The build also writes the [device pack](../architecture/crates/pack.md)'s files, the `.sec` sections and
 the `.manifest`, named by their content, and the worker's assets, among them the package's ICU data
 (`icu.dat`, about 11 MB) and its WebAssembly module. A device downloads each once, on its first
 open, into [OPFS](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system).
@@ -96,7 +96,7 @@ and store. Its data tab edits and erases the rows of device tables; a replicated
 read only there, since they change through the application's mutations, and the deployment's copy
 through the Convex dashboard.
 
-`Session.open(client)` from `/peer` opens a [session](/features/peers) of the store, which shares each write with
+`Session.open(client)` from `/peer` opens a [session](../features/peers.md) of the store, which shares each write with
 the signed-in user's other devices as it lands, before the deployment answers; `state()` and
 `subscribeToState(cb)` read where it stands (`{ kind: "open", links, refused }` or
 `{ kind: "closed" }`), and `close()` ends it. A page has no UDP
@@ -107,8 +107,8 @@ device; with it unset, a browser's session links to nobody.
 
 ## Further reading
 
-- [Quickstart](/start/quickstart), a Vite app step by step.
-- [Shipping updates](/guide/updates), signing the pack and deploying a new version.
+- [Quickstart](../start/quickstart.md), a Vite app step by step.
+- [Shipping updates](../guide/updates.md), signing the pack and deploying a new version.
 - [Vite](https://vite.dev/guide/api-plugin) plugins, and [unplugin](https://unplugin.unjs.io/), which
   the `/unplugin` adapters are built on.
-- [The node crate](/architecture/crates/node), the WebAssembly module and its OPFS files.
+- [The node crate](../architecture/crates/node.md), the WebAssembly module and its OPFS files.

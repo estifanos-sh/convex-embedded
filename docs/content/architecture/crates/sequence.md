@@ -40,7 +40,7 @@ and id, so the same rows fold to one order in any arrival order
 (`docs/spec/fields/conflicts.yaml`, Origins).
 
 What decides a conflict is not this machinery but the deployment's run of the same mutation:
-[the CAS model](/architecture/cas) (`docs/spec/fields/merge.yaml`, Merged, Head).
+[the CAS model](../cas.md) (`docs/spec/fields/merge.yaml`, Merged, Head).
 
 ## Where it sits
 
@@ -90,4 +90,4 @@ What decides a conflict is not this machinery but the deployment's run of the sa
 
 - [The Art of the Fugue](https://arxiv.org/abs/2305.00583), Weidner and Kleppmann, IEEE TPDS 2025: FugueMax, the fold's placement rule.
 - [The Ubiquitous B-Tree](https://doi.org/10.1145/356770.356776), Comer, ACM Computing Surveys 1979: the tree the fold's positions and the held view are built on.
-- [Collaborative fields](/features/collaborative-fields) for how an application uses them.
+- [Collaborative fields](../../features/collaborative-fields.md) for how an application uses them.

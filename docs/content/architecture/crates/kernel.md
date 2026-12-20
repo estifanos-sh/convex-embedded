@@ -22,7 +22,7 @@ store, so no handler sees another's partial writes.
 
 The second idea is ownership by one thread. Rather than locks around shared state, the core is
 not `Sync`, and its clippy configuration bans mutexes, channels, threads and sleeping: the host
-hands it a turn's inputs and takes the effects back, the [sans-I/O shape](/architecture/crates/remote#the-idea) `crates/remote` also has.
+hands it a turn's inputs and takes the effects back, the [sans-I/O shape](./remote.md#the-idea) `crates/remote` also has.
 That makes every host drive the same code the same way, and it makes a turn's outcome a function
 of its inputs, its time and its entropy alone (`docs/engineering/shape.yaml`, Waits).
 
@@ -140,6 +140,6 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.yaml`, Judge).
 
 - [How Convex Works](https://stack.convex.dev/how-convex-works), Convex: read sets, subscriptions and serial transactions on the deployment, which the core reproduces on the device.
 - [Randomized Search Trees](https://doi.org/10.1007/BF01940876), Seidel and Aragon, Algorithmica 1996: the treap under the index-range interval tree.
-- [remote](/architecture/crates/remote#the-idea): the sans-I/O shape `Core::exchange` shares with the driver.
+- [remote](./remote.md#the-idea): the sans-I/O shape `Core::exchange` shares with the driver.
 - [execution_size.rs](https://github.com/convex/convex-backend/blob/main/crates/database/src/execution_size.rs), convex-backend: `TransactionLimits`, the meter on replicated runs.
-- [Design history](/architecture/decisions) and [influences](/architecture/influences).
+- [Design history](../decisions.md) and [influences](../influences.md).

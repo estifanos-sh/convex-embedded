@@ -61,7 +61,7 @@ once and generated into Rust and TypeScript, which must reproduce the same fixtu
 `packages/embedded/src/contract/limits.ts`), `domain.rs` (from `contract/digest.ts`), and
 `digests.txt`, each domain's digest over fixed parts, which the generator checks Rust and
 TypeScript both reproduce. Everything else is hand-written. See
-[contracts and generated code](/architecture/contracts).
+[contracts and generated code](../contracts.md).
 
 ## Invariants
 
@@ -95,5 +95,5 @@ TypeScript both reproduce. Everything else is hand-written. See
 ## Further reading
 
 - [Data types](https://docs.convex.dev/database/types), Convex documentation: the value model this crate encodes.
-- [Contracts and generated code](/architecture/contracts): how limits and domains are declared once.
-- [Influences](/architecture/influences).
+- [Contracts and generated code](../contracts.md): how limits and domains are declared once.
+- [Influences](../influences.md).

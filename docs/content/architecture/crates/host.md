@@ -26,7 +26,7 @@ it.
 The native platforms each have their own threads, run loops and socket APIs, and none of that
 should leak into the core. The host crate is the classic event loop, reduced to what the core
 needs: one serial thread per store, one inbox every event arrives through, and one timer set to
-the instant the core names. It is the I/O half of the [sans-I/O](/architecture/crates/remote#the-idea) split whose protocol
+the instant the core names. It is the I/O half of the [sans-I/O](./remote.md#the-idea) split whose protocol
 half is `crates/kernel` and `crates/remote`. Backpressure on inbound frames is the socket's own: a reader
 thread hands the core one frame and waits until the core takes it, so unread frames wait in the
 TCP window rather than in memory.
@@ -181,7 +181,7 @@ when bytes had already gone into it.
 
 ## Further reading
 
-- [remote](/architecture/crates/remote#the-idea): the sans-I/O split between the core and this loop.
-- The platform pages: [iOS](/platform/ios), [Android](/platform/android),
-  [React Native](/platform/native).
-- [Influences](/architecture/influences).
+- [remote](./remote.md#the-idea): the sans-I/O split between the core and this loop.
+- The platform pages: [iOS](../../platform/ios.md), [Android](../../platform/android.md),
+  [React Native](../../platform/native.md).
+- [Influences](../influences.md).

@@ -22,7 +22,7 @@ written in C, with no JIT, that compiles JavaScript to bytecode and can run that
 its parser. The runtime keeps one engine warm per store and gives each run a fresh `ctx`, rather
 than an isolate per run; Convex's runtime remains the specification, and the compatibility gate
 compares the two row by row (`docs/spec/runtime/handlers.yaml`, Engine). Why QuickJS-ng and not [V8](https://v8.dev/), [Hermes](https://github.com/facebook/hermes) or
-[JavaScriptCore](https://docs.webkit.org/Deep%20Dive/JSC/JavaScriptCore.html), and what we changed in it, is told on [design history](/architecture/decisions).
+[JavaScriptCore](https://docs.webkit.org/Deep%20Dive/JSC/JavaScriptCore.html), and what we changed in it, is told on [design history](../decisions.md).
 
 ## Where it sits
 
@@ -107,4 +107,4 @@ The JavaScript half (Convex's globals and `ctx` inside the engine) is
 - [How Convex Works](https://stack.convex.dev/how-convex-works), Convex: how a deployment runs a function.
 - [temporal_rs](https://github.com/boa-dev/temporal), Boa project: the `Temporal` implementation the runtime binds, as V8 binds it through `temporal_capi`.
 - [phase.rs](https://github.com/convex/convex-backend/blob/main/crates/isolate/src/environment/udf/phase.rs), convex-backend; [async_syscall.rs](https://github.com/convex/convex-backend/blob/main/crates/isolate/src/environment/udf/async_syscall.rs), convex-backend; [execution_size.rs](https://github.com/convex/convex-backend/blob/main/crates/database/src/execution_size.rs), convex-backend: the isolate's phases, nested calls and limits the engine follows.
-- [Design history](/architecture/decisions) and [influences](/architecture/influences).
+- [Design history](../decisions.md) and [influences](../influences.md).

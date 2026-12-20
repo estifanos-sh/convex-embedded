@@ -36,7 +36,7 @@ client.mutation("meta:updateLikes", mapOf("id" to id, "delta" to 1.0))
 
 `ConvexClientWithAuth(deploymentUrl, authProvider)` takes an `AuthProvider` and exposes its
 `authState`, as in Convex's client;
-the device keeps each user's rows and writes apart, as the [client](/guide/client#authentication)
+the device keeps each user's rows and writes apart, as the [client](../guide/client.md#authentication)
 describes.
 
 The application's functions reach the app as a pack the build compiles, through the Gradle plugin
@@ -62,7 +62,7 @@ any of them, `name` sets the pack's name (default `convex-embedded`), and `signi
 private key, a PKCS #8 PEM file (`signingKeyFile.set(file("signing.pem"))`; write CI's secret to one): Gradle
 reruns the pack when it changes, and the pack's manifest is signed with it and its public half is bundled as `<name>.key`, the key the
 device verifies every pack it installs under; a build without one installs unverified, and a
-schema with a [sealed field](/features/sealed-fields) fails the build `EMBEDDED_DEFINITION` without one. The tasks run the first `node`
+schema with a [sealed field](../features/sealed-fields.md) fails the build `EMBEDDED_DEFINITION` without one. The tasks run the first `node`
 they find, which must be 22.12 or later (its version is not checked), with the package's `dist/internal/platform.mjs`: each build bundles the device functions
 and compiles them with the packer the package carries, into the app's assets, one
 `packConvexEmbedded<Variant>` task for each variant. A task reruns when any file the functions
@@ -94,27 +94,27 @@ only while `isWebSocketConnected` holds and nothing is in flight. `timeOfOldestI
 an `Instant?`, the wall time the oldest of them was requested at. `protocolFlow`, a `StateFlow` of
 `ProtocolState`, is `CURRENT`, or while the deployment is of another wire contract the side that
 takes new code, `UPDATE` (this app), `DEPLOY` (the deployment) or `REBUILD` (two builds of one
-release), so the app can ask its user to [update](/guide/updates#asking-users-to-update).
+release), so the app can ask its user to [update](../guide/updates.md#asking-users-to-update).
 `failureFlow`, a `StateFlow` of `ClientException.EmbeddedException?`, holds the failure
 replication stopped by (`code` `INVARIANT` for a fault of the sync driver's own, `REPLICATION` for
 an answer of the deployment's the device cannot take) until the network comes back up or the
 client starts again, never on a timer, and null otherwise; queries keep answering from the store
-meanwhile ([connection state](/guide/client#connection-state)). `pausedFlow`, a `StateFlow` of
+meanwhile ([connection state](../guide/client.md#connection-state)). `pausedFlow`, a `StateFlow` of
 `Paused?`, is `Token` while sync waits on a sign-in token, `Identity` while the deployment has yet to
 accept it, and null otherwise, so the app can say it waits to sign in. `peersFlow`, a `Flow` of
 `List<PeerRoom>` (convex-js's `peers()` and `subscribeToPeers()`), emits the rooms this device is
 seated in and how far each member's edits have reached it while it is collected
-([peers](/features/peers)). `transitionFlow`, a `Flow` of `Unit` (the `onTransition` of convex-js's
+([peers](../features/peers.md)). `transitionFlow`, a `Flow` of `Unit` (the `onTransition` of convex-js's
 `BaseConvexClient`), emits on the main thread once for each change the client's subscriptions are
 handed, after every subscription's collector resumed with its result: a collector of it reads
 every subscription at the same change, so state derived from several queries is derived there,
 while one subscription's collector may run before another's result of the same change arrives.
 Collect it on the dispatcher the subscriptions are collected on. A failure with one of the
-[error codes](/reference/errors) is a `ServerError` carrying `code` and `refusal`.
+[error codes](../reference/errors.md) is a `ServerError` carrying `code` and `refusal`.
 
 The core runs on its own thread; the socket and file transfers are OkHttp's.
 
-The device's own key functions of [sealed fields](/features/sealed-fields#your-devices-keys) are
+The device's own key functions of [sealed fields](../features/sealed-fields.md#your-devices-keys) are
 called by name, as any function: `client.subscribe<KeyState>("_embedded/keys:state")` with a
 serializable class of the state's fields, and `client.mutation("_embedded/keys:unlock",
 mapOf("value" to code))`. The device's key is a file beside the store, sealed under a key the
@@ -122,7 +122,7 @@ Android Keystore holds; a backup restored to another device reads it as empty.
 
 ## Sessions
 
-`Session.open(client)` opens a [session](/features/peers) of the client's store, which shares each write with the
+`Session.open(client)` opens a [session](../features/peers.md) of the client's store, which shares each write with the
 signed-in user's other devices as it lands, before the deployment answers; `stateFlow` is a
 `StateFlow` of where it stands, `SessionState.Open(links, refused)` with the links whose handshake
 completed and the `PeerRefusal` of the latest refused link, or `SessionState.Closed` after
@@ -139,7 +139,7 @@ The notes demo's Android app, `demos/notes/android`, is a Jetpack Compose app bu
 
 ## Further reading
 
-- [Client](/guide/client#authentication), how a device keeps each user's rows and writes apart.
-- [Shipping updates](/guide/updates), signing the pack and deploying a new version.
+- [Client](../guide/client.md#authentication), how a device keeps each user's rows and writes apart.
+- [Shipping updates](../guide/updates.md), signing the pack and deploying a new version.
 - [Convex's Android client](https://github.com/get-convex/convex-mobile), the API this library keeps.
-- [The host crate](/architecture/crates/host), the core's thread and its JNI entry points.
+- [The host crate](../architecture/crates/host.md), the core's thread and its JNI entry points.

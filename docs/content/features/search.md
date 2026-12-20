@@ -41,4 +41,4 @@ Convex.
 
 - Convex's [full text search](https://docs.convex.dev/search/text-search), the ranking the device
   reproduces.
-- [Pagination](/guide/functions#pagination) on the device.
+- [Pagination](../guide/functions.md#pagination) on the device.

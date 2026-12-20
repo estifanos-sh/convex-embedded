@@ -61,7 +61,7 @@ reference such as `api.notes[name]` names every function of `notes`). A module t
 `convex/embedded.ts` or another module's generated builders fails the build. `convex/embedded.ts`
 exports the `push` and `pull` endpoints, over the whole manifest. The generated
 `convex/_embedded/local.ts` exports `local`, and an application with a
-[sealed field](/features/sealed-fields) also gets `convex/_embedded/keys.ts`, the device's own
+[sealed field](../features/sealed-fields.md) also gets `convex/_embedded/keys.ts`, the device's own
 keys.
 
 | Builder                                          | Runs                                                                                                         |
@@ -79,7 +79,7 @@ A replicated mutation runs on the device against what it holds and commits its r
 record it will push, in one transaction before the call resolves, online or offline. The commit
 is in the store's file when the call resolves, so it survives a reload, a closed tab or a killed
 process; it survives a power cut once a later `client.flush()` or `close()` returns
-([Guarantees](/features/guarantees)).
+([Guarantees](../features/guarantees.md)).
 
 A run that throws on the device commits nothing: the deployment runs the call, after the
 device's earlier writes, and its answer is the call's, as for a plain Convex mutation. Offline the
@@ -102,9 +102,9 @@ A run the handler throws on settles `EMBEDDED_REJECTED`, one that crosses a Conv
 record's bound `EMBEDDED_INADMISSIBLE`, and a write a copy of the store already pushed
 `EMBEDDED_REPLAY_RECLAIMED`. None writes anything on the deployment, and the device keeps its
 version of each row as a `rejected` revision, which the application reads through
-[revisions](/features/revisions#rejected-writes). A refusal is logged through the client's `logger`, as Convex's
+[revisions](../features/revisions.md#rejected-writes). A refusal is logged through the client's `logger`, as Convex's
 client logs a failed mutation. Collaborative fields merge, and a collaborative write the
-deployment's run decides differently is kept the same way ([the CAS model](/architecture/cas)).
+deployment's run decides differently is kept the same way ([the CAS model](../architecture/cas.md)).
 
 A device runs a replicated mutation within Convex's limits plus what the deployment's run of it
 will add, so a write that would cross one there is refused `EMBEDDED_INADMISSIBLE` on the device at
@@ -162,7 +162,7 @@ pages are not bounded by them, as in Convex.
 
 ## Where the device differs
 
-A function on the device runs in [QuickJS](/architecture/crates/runtime), from the pack the bundler compiles, with Convex's
+A function on the device runs in [QuickJS](../architecture/crates/runtime.md), from the pack the bundler compiles, with Convex's
 globals and Convex's errors for what Convex refuses. Four differences are deliberate:
 
 - **No WebAssembly.** `WebAssembly` is absent on the device, and the build refuses
@@ -257,9 +257,9 @@ register(t);
 
 ## Further reading
 
-- [Client](/guide/client), how a call reaches these functions.
-- [Collaborative fields](/features/collaborative-fields), [sealed fields](/features/sealed-fields)
-  and [revisions](/features/revisions).
-- [Shipping updates](/guide/updates), deploying a change while older builds still write.
+- [Client](./client.md), how a call reaches these functions.
+- [Collaborative fields](../features/collaborative-fields.md), [sealed fields](../features/sealed-fields.md)
+  and [revisions](../features/revisions.md).
+- [Shipping updates](./updates.md), deploying a change while older builds still write.
 - Convex's [functions](https://docs.convex.dev/functions), [scheduling](https://docs.convex.dev/scheduling)
   and [pagination](https://docs.convex.dev/database/pagination), which these builders keep.

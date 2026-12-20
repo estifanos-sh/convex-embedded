@@ -70,7 +70,7 @@ operating system.
 `node tools/generate.ts` writes `layout.rs`, the types and binary codecs of the sealed layouts,
 from their one declaration, `packages/embedded/src/contract/seal.ts`, and folds them into the
 `storage` and `host` contract identities, so a change rotates both. Everything else is
-hand-written. See [contracts and generated code](/architecture/contracts).
+hand-written. See [contracts and generated code](../contracts.md).
 
 ## Invariants
 
@@ -103,4 +103,4 @@ hand-written. See [contracts and generated code](/architecture/contracts).
 - [RFC 8452](https://www.rfc-editor.org/rfc/rfc8452), AES-GCM-SIV: nonce-misuse-resistant authenticated encryption.
 - [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180), Hybrid Public Key Encryption: the wraps.
 - [X-Wing](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/), the hybrid KEM, and [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), ML-KEM.
-- [Sealed fields](/features/sealed-fields) for how an application uses them.
+- [Sealed fields](../../features/sealed-fields.md) for how an application uses them.

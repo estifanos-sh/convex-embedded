@@ -70,12 +70,12 @@ export const save = replicated.mutation({
   envelope (`EMBEDDED_INVALID_ARGUMENT`), without quoting it. Call a sealed mutation from an
   Embedded client.
 - **`local` functions** see plaintext. That is why a schema with a sealed field must be built
-  with `pack: { signingKey }` ([Shipping updates](/guide/updates#signing-the-pack)); the bundler
+  with `pack: { signingKey }` ([Shipping updates](../guide/updates.md#signing-the-pack)); the bundler
   refuses it otherwise.
 - **The client's trace**, its OpenTelemetry spans and the devtools never record a sealed argument,
   any argument of an action while the schema seals a field, or an `_embedded/keys` call's
   arguments or answer: each is recorded as the text `sealed`.
-- **A [peer](/features/peers)** receives the envelope its author's store holds and opens it only
+- **A [peer](./peers.md)** receives the envelope its author's store holds and opens it only
   under the keys it holds, as it opens the deployment's copy.
 
 A value whose envelope is not one, or names no generation of its keyring, refuses the answer
@@ -258,7 +258,7 @@ joiner's membership row, the joiner's device completes the join itself.
 An `e.audience(v.id(table))` field names a table's audience without sealing anything.
 
 Everyone in a room sees every row of it on their devices: a table that names an audience shares
-every row and field with every member's devices directly ([Rooms](/features/peers#rooms)), so put
+every row and field with every member's devices directly ([Rooms](./peers.md#rooms)), so put
 private data in a different room or table.
 
 ## What the deployment still learns

@@ -79,4 +79,4 @@ header, so a relay that requires a token is not reachable from the browser.
 
 - [WASI](https://wasi.dev/), WebAssembly and [wasi-sdk](https://github.com/WebAssembly/wasi-sdk), WebAssembly: the target and toolchain the browser module and its C sources are built with.
 - [Origin private file system](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system), MDN; [FileSystemSyncAccessHandle](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemSyncAccessHandle), MDN: the sync access handles the browser's store files are.
-- The [browser](/platform/browser) and [Node and Bun](/platform/node) platform pages.
+- The [browser](../../platform/browser.md) and [Node and Bun](../../platform/node.md) platform pages.

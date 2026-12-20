@@ -47,7 +47,7 @@ lands; offline, a read of it before its bytes arrive is refused `EMBEDDED_UNHELD
 answered `null`. It leaves the device once no held page names it,
 and a delete on the deployment takes it off every device.
 
-A file named by a [sealed field](/features/sealed-fields#sealed-files)
+A file named by a [sealed field](./sealed-fields.md#sealed-files)
 (`e.sealed(v.id("_storage"), audience)`) is sealed on the device before it uploads, so the
 deployment stores only its envelope; `getUrl` on a member's device serves the opened bytes.
 
@@ -58,5 +58,5 @@ blob whose digest differs.
 ## Further reading
 
 - Convex's [file storage](https://docs.convex.dev/file-storage), the API this page keeps.
-- [Guarantees](/features/guarantees#rows-outbox-identity-and-journal), how a stored file survives a
+- [Guarantees](./guarantees.md#rows-outbox-identity-and-journal), how a stored file survives a
   crash and how an upload is verified.

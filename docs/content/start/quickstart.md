@@ -111,10 +111,10 @@ and the pages a device pins stay on it:
 
 `replicatedTable` rows live on the deployment and on every device that reads them, `localTable`
 rows never leave the device, and `defineTable` rows stay on the deployment
-([Functions](/guide/functions)). `e.text()` and `e.set()` declare
-[collaborative fields](/features/collaborative-fields), and `e.audience(v.id("spaces"))` names the
+([Functions](../guide/functions.md)). `e.text()` and `e.set()` declare
+[collaborative fields](../features/collaborative-fields.md), and `e.audience(v.id("spaces"))` names the
 space whose members' devices edit a page together, directly with each other
-([Peers](/features/peers)).
+([Peers](../features/peers.md)).
 
 **4. Wire Embedded into the deployment** in `convex/embedded.ts`:
 
@@ -140,7 +140,7 @@ export const { push, pull, admit } = embedded;
 
 Devices replicate through `embedded:push` and `embedded:pull`, so the module is
 `convex/embedded.ts` and exports `push` and `pull` under these names; a relay you run admits
-devices through `embedded:admit` ([Running a relay](/features/peers#running-a-relay)). Its manifest
+devices through `embedded:admit` ([Running a relay](../features/peers.md#running-a-relay)). Its manifest
 names every function a device may run, which a device's write or page names.
 `convex/_embedded/contract.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
 never edit it by hand.
@@ -255,8 +255,8 @@ their directories:
 ```
 
 Its schema seals a private space's content, so `pack` signs the device pack with the key
-`.env.local` names ([Sealed fields](/features/sealed-fields)); an application without a sealed
-field leaves it out. Add `react()` from `@vitejs/plugin-react` to the same `plugins` array. [Browser and Vite](/platform/browser)
+`.env.local` names ([Sealed fields](../features/sealed-fields.md)); an application without a sealed
+field leaves it out. Add `react()` from `@vitejs/plugin-react` to the same `plugins` array. [Browser and Vite](../platform/browser.md)
 lists the options and what the build writes.
 
 An application of your own also needs the page that mounts it: an `index.html` with
@@ -360,8 +360,8 @@ when it returns.
 
 ## Next
 
-- [Functions](/guide/functions) and [Client](/guide/client), the two halves this page wired.
-- [Browser and Vite](/platform/browser), what the build writes and how to serve it.
-- [Shipping updates](/guide/updates), before the first release.
-- [Sealed fields](/features/sealed-fields), end-to-end encrypted fields, and [peers](/features/peers),
+- [Functions](../guide/functions.md) and [Client](../guide/client.md), the two halves this page wired.
+- [Browser and Vite](../platform/browser.md), what the build writes and how to serve it.
+- [Shipping updates](../guide/updates.md), before the first release.
+- [Sealed fields](../features/sealed-fields.md), end-to-end encrypted fields, and [peers](../features/peers.md),
   sharing writes between a user's devices before the deployment answers.

@@ -88,7 +88,7 @@ The bundler compiles an application's handlers into a bytecode pack with the pac
 the addon (`@estifanos-sh/convex-embedded-<target>/pack`) and the device shim the main package ships
 under `dist/runtime`. Set `CONVEX_EMBEDDED_PACKER` to an
 absolute path to use a source-built compiler. A schema with a sealed field is built with the
-adapter's `pack: { signingKey }` ([Shipping updates](/guide/updates#signing-the-pack)), or the
+adapter's `pack: { signingKey }` ([Shipping updates](../guide/updates.md#signing-the-pack)), or the
 build fails `EMBEDDED_DEFINITION`; the worker verifies the pack under the key the generated module
 carries.
 
@@ -96,7 +96,7 @@ Node and Bun do not use the browser's WebAssembly module, Metro, or cross-origin
 
 ## Sessions
 
-`Session.open(client)` from `@estifanos-sh/convex-embedded/peer` opens a [session](/features/peers) of the store, as
+`Session.open(client)` from `@estifanos-sh/convex-embedded/peer` opens a [session](../features/peers.md) of the store, as
 on every client: each write is shared with the signed-in user's other devices as it lands, before
 the deployment answers. The worker's endpoint finds them on the local network through DNS-SD
 (macOS's mDNSResponder, or on Linux, with a source-built addon, the addon's own Multicast DNS),
@@ -107,6 +107,6 @@ it stands, and `close()` ends it.
 
 ## Further reading
 
-- [Client](/guide/client), the client's members and options.
-- [Shipping updates](/guide/updates), building, signing and deploying a new version.
-- [The node crate](/architecture/crates/node), the addon the worker loads.
+- [Client](../guide/client.md), the client's members and options.
+- [Shipping updates](../guide/updates.md), building, signing and deploying a new version.
+- [The node crate](../architecture/crates/node.md), the addon the worker loads.

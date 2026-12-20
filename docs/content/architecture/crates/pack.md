@@ -22,7 +22,7 @@ The container is borrowed rather than invented: [ICU's common-data format (`.dat
 named items with their offsets, which ICU already reads in place from a memory map. Every section
 uses it, so one reader serves the application's bytecode, the shim and ICU's own data. How the
 pack compiler is built and why bytecode is compiled ahead of time is told on
-[design history](/architecture/decisions).
+[design history](../decisions.md).
 
 ## Where it sits
 
@@ -78,4 +78,4 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 - [QuickJS-ng](https://github.com/quickjs-ng/quickjs), QuickJS-ng project: the engine whose bytecode the pack holds; [QuickJS-ng documentation](https://quickjs-ng.github.io/quickjs/), QuickJS-ng project.
 - [ICU Data](https://unicode-org.github.io/icu/userguide/icu_data/), ICU documentation: ICU's `.dat` packaging, the container format every section uses.
 - [FIPS 180-4, Secure Hash Standard](https://csrc.nist.gov/pubs/fips/180-4/upd1/final), NIST: the digest that names each section.
-- [Design history](/architecture/decisions).
+- [Design history](../decisions.md).

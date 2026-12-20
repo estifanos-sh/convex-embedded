@@ -11,7 +11,7 @@ when they differ.
 ## Build, then deploy
 
 Every build writes `convex/_embedded/` from the functions as
-they stand ([Browser and Vite](/platform/browser)). Commit them and deploy them with the
+they stand ([Browser and Vite](../platform/browser.md)). Commit them and deploy them with the
 functions. Each `_embedded/transport/<module>.ts` refuses an application module it was not
 generated from, so a deploy of functions changed since the last build fails as Convex analyzes it:
 build first, then deploy (`docs/spec/mutations/replay.yaml`, Stale).
@@ -46,11 +46,11 @@ deployment:
 - **A function the deployment no longer has.** A write an older build made through a replicated
   mutation the deployment no longer defines is refused there: its run throws
   `EMBEDDED_INVALID_ARGUMENT` with Convex's text, and the write settles `EMBEDDED_REJECTED`, kept on
-  its device as a `rejected` [revision](/features/revisions) (`docs/spec/mutations/replay.yaml`,
+  its device as a `rejected` [revision](../features/revisions.md) (`docs/spec/mutations/replay.yaml`,
   Unplaced). Keep a mutation deployed while builds that call it are in use.
 - **Changed arguments or rules.** The deployment runs an older build's write with its current
   handler, which validates the arguments and decides the write as it does any other
-  ([the CAS model](/architecture/cas)).
+  ([the CAS model](../architecture/cas.md)).
 - **Another package version.** A device and the deployment replicate only while both were built
   from the same wire contract, which the package version decides. Until the package is released,
   any version may change it. A device whose contract differs from the deployment's reads as
@@ -129,12 +129,12 @@ nothing but the calls, since its bytes cannot be read. A write sent before the u
 and answered after it may run twice, since the deployment does not deduplicate across the change
 (`docs/spec/storage/outbox.md`, Twice). An outbox a later version wrote that this version cannot
 read refuses the open `EMBEDDED_STORE_INCOMPATIBLE`; `client.reset()` deletes the store and its
-outbox ([Client](/guide/client#flush-close-and-reset)).
+outbox ([Client](./client.md#flush-close-and-reset)).
 
 ## Further reading
 
-- [Functions](/guide/functions), what a replicated write does on the device and the deployment.
-- [Revisions](/features/revisions), how an application lists and restores a refused write.
-- [Errors](/reference/errors), every code above.
+- [Functions](./functions.md), what a replicated write does on the device and the deployment.
+- [Revisions](../features/revisions.md), how an application lists and restores a refused write.
+- [Errors](../reference/errors.md), every code above.
 - Convex's [schemas](https://docs.convex.dev/database/schemas) and
   [command line](https://docs.convex.dev/cli), for the deployment's side of a change.

@@ -9,7 +9,7 @@ application's functions, and the pack that engine runs. Each choice was settled 
 project settles design questions: a spike that measures the candidates on the real workload,
 counting the work each does (allocations, bytes, blocks read, milliseconds on an idle machine),
 and the simplest candidate that wins. The numbers below are the ones recorded when each decision
-was made. For the systems these designs borrow from, see [influences](/architecture/influences).
+was made. For the systems these designs borrow from, see [influences](./influences.md).
 
 ## History
 
@@ -27,7 +27,7 @@ In the author's words:
 > we don't know what the semantics are for everything, so we have to provide the durable storage
 > layer in order for our users to easily encode their own semantics.
 
-That is why the revisions model, and then [the CAS model](/architecture/cas), came to be. The
+That is why the revisions model, and then [the CAS model](./cas.md), came to be. The
 argument runs in four steps:
 
 1. **A CRDT library fixes merge semantics in advance.** Replicate's applications had to fight
@@ -169,7 +169,7 @@ led to `crates/lsm` on 2026-09-25 (`109fe01b44`) and Turso's departure the next 
 the same day the vendored Rust client gave way to our own sans-I/O sync client, "the state machine
 BaseConvexClient was" (`3501859303`). The sources now came from the RocksDB, LevelDB, WiscKey and
 Pebble line, TigerBeetle's pacing and sans-I/O protocol libraries
-([influences](/architecture/influences)).
+([influences](./influences.md)).
 
 **What it found.** On 2026-10-03 plain fields became plain Convex: the deployment's run of the
 mutation is the truth, and the refusing plain-field CAS with `EMBEDDED_CONFLICT` went away
@@ -191,7 +191,7 @@ chunk core can hold (texts, sets, counts, lists and trees of plain values, maps 
 the field log onto chunks, "hybrid H" (`cdc58b40a6`, `ac1296fafb`): a held field's record replays
 at the head, its handler reading the field as the writes before it left it, as Convex's queued
 mutations do, and the field log remains for rich texts and nested lists
-([the CAS model](/architecture/cas)). From 2026-11-17 devices of one principal share writes
+([the CAS model](./cas.md)). From 2026-11-17 devices of one principal share writes
 directly, as signed effects over an iroh-compatible endpoint with no I/O of its own
 (`7118fe26b4`, `0ec4f4e791`), on every host by 2026-11-21 (`08aa847ee7`). The same week brought
 end-to-end sealed fields: the sealing crate and its frozen layouts (`9b08e45f29`), keyrings in the
@@ -345,7 +345,7 @@ Emptied).
   0.52–0.67 s.
 
 The engine's own measurements (its Bloom filters, block cache, compaction pacing and barriers) are
-on the [lsm page](/architecture/crates/lsm), with the designs they come from.
+on the [lsm page](./crates/lsm.md), with the designs they come from.
 
 **Since.** Two later changes went through the same engine. On 2026-11-19 every unit it writes (a
 log frame, a segment block, a manifest slot, an arena record) became one AES-256-GCM message under
@@ -361,12 +361,12 @@ space (19.9 to 7.4 MiB) but cost load time (1,028 to 1,358 ms), and was removed 
 raw blocks and fewer syncs. [LZ4](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) blocks came back once device storage was the larger cost: a
 narrow row keeps 44% of its bytes and a wide one 77%, for 0 to 15% more ingest time
 (`docs/engineering/size.yaml`, Blocks). Some designs were tried and reversed on measurement, such
-as WiscKey's key-value separation ([lsm](/architecture/crates/lsm)).
+as WiscKey's key-value separation ([lsm](./crates/lsm.md)).
 
 **What was not chosen.** [redb](https://github.com/cberner/redb) pays a copy-on-write path per commit: a six-key commit took
 135–231 µs against the engine's 14–24 µs. [LMDB](http://www.lmdb.tech/doc/) needs `mmap`, which WebAssembly does not have. [sled](https://github.com/spacejam/sled)
 had high space amplification. SQLite in any form is a closed question: what it adds is a query
-planner the store does not use. The engine's own design is on the [lsm page](/architecture/crates/lsm).
+planner the store does not use. The engine's own design is on the [lsm page](./crates/lsm.md).
 
 ## Why handlers run in QuickJS-ng
 
@@ -458,14 +458,14 @@ row (`node tools/build.ts runtime --gate`).
 **`Intl`.** The device's `Intl` is [ICU4C](https://icu.unicode.org/) 77.1 over the exact ICU data file Convex's runtime hands
 V8, pinned by digest; the rule was that [ICU4X](https://github.com/unicode-org/icu4x) would replace it only if it differed on no gate
 row. ICU4C is called from Rust through its C API, the C++ glue (2,210 lines) deleted, and
-patched only to read its data an item at a time from the pack ([icu](/architecture/crates/icu)).
+patched only to read its data an item at a time from the pack ([icu](./crates/icu.md)).
 
 ## Why the device runs a pack
 
 **What a pack is.** The device pack is everything the engine reads, compiled at build time: the
 application's module bytecode, the runtime's JavaScript as bytecode, and Convex's ICU data
 (10,822,192 bytes), each a section named by its digest beside a manifest. Its format is on the
-[pack page](/architecture/crates/pack).
+[pack page](./crates/pack.md).
 
 **Why bytecode ahead of time.** [QuickJS](https://bellard.org/quickjs/) can load serialized bytecode without parsing, so the
 shipped engine is built without its parser (`QJS_DISABLE_PARSER`), 158 KB less object code, and a
@@ -483,7 +483,7 @@ built for another engine than the package's.
 
 **Verification and installation.** QuickJS reads bytecode without checking it, so a manifest
 naming another engine is refused before anything is read, and a host verifies each file once, as
-it places it ([pack](/architecture/crates/pack); `docs/spec/runtime/pack/manifest.yaml`,
+it places it ([pack](./crates/pack.md); `docs/spec/runtime/pack/manifest.yaml`,
 Verified). A build given a signing key signs the manifest with Ed25519, and the core verifies it
 under the public key the build wrote into the application's code at every open, before any byte of
 the pack runs; a schema with a sealed field requires a signed pack

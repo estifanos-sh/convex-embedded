@@ -8,9 +8,9 @@ a durable store on that device, and replicates what they write with the applicat
 deployment. This page describes the system as a whole: what runs where, which crate or directory
 owns each part, and the path of one mutation and one query through it. The pages under
 Architecture describe each part in more depth. For how an application uses the package, see the
-[quickstart](/start/quickstart), the platform pages ([browser](/platform/browser),
-[React Native](/platform/native), [iOS](/platform/ios), [Android](/platform/android),
-[Node and Bun](/platform/node)) and the [guarantees](/features/guarantees).
+[quickstart](../start/quickstart.md), the platform pages ([browser](../platform/browser.md),
+[React Native](../platform/native.md), [iOS](../platform/ios.md), [Android](../platform/android.md),
+[Node and Bun](../platform/node.md)) and the [guarantees](../features/guarantees.md).
 
 ## The parts
 
@@ -91,23 +91,23 @@ Architecture describe each part in more depth. For how an application uses the p
 places: on the deployment as ordinary Convex functions, and on the device; `local.*` functions run
 only on the device, and a plain Convex function runs only on the deployment. The bundler
 (`packages/embedded/src/bundler`) compiles every function the device runs into the device pack
-([pack](/architecture/crates/pack)).
+([pack](./crates/pack.md)).
 
 **The core.** `crates/kernel`'s `Core` owns the store, the replication driver, the application's
 handlers and every watch, on the one thread its host gives it. The host gives it calls and the
 inputs of a turn and performs the effects the turn releases; the core never reads a clock, opens a
-socket or waits ([kernel](/architecture/crates/kernel)).
+socket or waits ([kernel](./crates/kernel.md)).
 
 **Handlers.** `crates/runtime` is [QuickJS-ng](https://github.com/quickjs-ng/quickjs), kept warm over
 the installed pack. A handler's `ctx.db` reaches the core synchronously through a port, and a
-replicated run is metered to Convex's transaction limits ([runtime](/architecture/crates/runtime)).
+replicated run is metered to Convex's transaction limits ([runtime](./crates/runtime.md)).
 
 **The store.** `crates/storage` keeps every kind of durable state as typed keyspaces of one
 log-structured engine, `crates/lsm`, beside file arenas and the outbox of unsent writes. Every unit
 the engine writes is sealed at rest under AES-256-GCM with a key the host keeps in its secret
 slot, and the outbox is the engine's log: each commit is one frame holding the calls it
 committed and the engine's batch (`docs/spec/storage/cipher.md`; `docs/spec/storage/outbox.md`,
-Batch; [storage](/architecture/crates/storage), [lsm](/architecture/crates/lsm)).
+Batch; [storage](./crates/storage.md), [lsm](./crates/lsm.md)).
 
 **The replication driver.** `crates/remote` speaks
 [Convex's sync protocol](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts)
@@ -115,9 +115,9 @@ over the store as a state machine that owns no socket and keeps no timer. It pus
 mutations through `embedded:push`, watches the deployment's copy of each page of a replicated query
 through `embedded:pull`, follows each collaborative field's feed or chunks, transfers files, and
 carries the application's own deployment functions on the same socket
-([remote](/architecture/crates/remote)). `crates/sequence` is the merge engine for collaborative
+([remote](./crates/remote.md)). `crates/sequence` is the merge engine for collaborative
 fields, with a TypeScript port in `packages/embedded/src/sequence` for the deployment
-([sequence](/architecture/crates/sequence)).
+([sequence](./crates/sequence.md)).
 
 **The deployment.** The application exports `push` and `pull` from `defineEmbedded`
 (`packages/embedded/src/server`) in `convex/embedded.ts`. `push` replays a device's mutations,
@@ -129,7 +129,7 @@ span that names no device, so every device holding the same rows of a span share
 `packages/embedded/src/component` holds the protocol's state: each collaborative field's log or
 chunks, the replicas' admissions and receipts, revisions, uploads, the deployment's secret and
 contract, the keyrings of sealed fields, and the directory of devices that share a session
-([the TypeScript package](/architecture/packages)).
+([the TypeScript package](./packages.md)).
 
 **Sealed fields.** A field declared `e.sealed` is readable only by the devices of its audience's
 members. The device seals it at the call, before the handler runs, and opens it as an answer is
@@ -137,7 +137,7 @@ delivered; the record, the outbox, the deployment and every peer hold only the e
 handler on either side sees as opaque bytes. Who holds the keys is a signed log per audience, a
 keyring, written only by members' devices and stored by the component without being read
 (`crates/seal`, `packages/embedded/src/keyrings`; `docs/spec/fields/sealed.yaml`;
-`docs/spec/sync/keys.yaml`; [sealed fields](/features/sealed-fields)).
+`docs/spec/sync/keys.yaml`; [sealed fields](../features/sealed-fields.md)).
 
 **Peers.** A client that opens a `Session` (`@estifanos-sh/convex-embedded/peer`) shares its
 writes with its principal's other signed-in devices before the deployment answers. Each write
@@ -146,7 +146,7 @@ again; the deployment's directory names the members, and each device finds and d
 over `crates/endpoint`, an iroh-compatible QUIC endpoint with no I/O of its own, on the local
 network or through a relay. A peer's write changes nothing the deployment decides: every record
 still reaches the deployment and is judged there (`docs/spec/sync/peers.yaml`, Effects, Members,
-Return; [endpoint](/architecture/crates/endpoint), [Peers](/features/peers)).
+Return; [endpoint](./crates/endpoint.md), [Peers](../features/peers.md)).
 
 **The hosts.** A host is the thin layer that performs the core's effects and turns platform
 events into inputs. All behaviour is in the core; a host opens sockets, performs HTTP transfers,
@@ -195,7 +195,7 @@ A replicated mutation `notes.add` called on the device:
    wrote on (merge, Head or none); one kept as chunks is judged by what the handler wrote over the
    device's edits. A handler that throws is refused, and its write becomes a `rejected` revision on
    the device rather than vanishing. How the deployment's run decides between the device's write
-   and its own is [the CAS model](/architecture/cas).
+   and its own is [the CAS model](./cas.md).
 6. **Settlement.** The answer arrives as a frame. The driver settles each record in one store
    transaction: device ids are bound to deployment ids, the record leaves once answered (a merged or
    Head'ed one once its field's feed brings its entry), the outbox gets a `settled` record, and a
@@ -229,15 +229,15 @@ The rules in `docs/spec` are the internal specification both the device and the 
 and `docs/engineering` how their code is written and built; each architecture page names the
 rules that govern its part. Every identity that must agree between two artifacts (the wire, the
 storage binding, the host bridge, the browser coordination, and the runtime's bytecode) is derived
-from declarations and compiled surfaces; see [contracts and generated code](/architecture/contracts).
-The [TypeScript package](/architecture/packages) page maps each directory of
+from declarations and compiled surfaces; see [contracts and generated code](./contracts.md).
+The [TypeScript package](./packages.md) page maps each directory of
 `packages/embedded/src` onto the crates, and each crate has a page of its own under Crates.
 
 ## Why it is built this way
 
-[Design history](/architecture/decisions) tells why the store is its own log-structured engine
+[Design history](./decisions.md) tells why the store is its own log-structured engine
 rather than the [SQLite](https://sqlite.org/)-based store it replaced, why handlers run in
 QuickJS-ng, and why a device runs a pack compiled ahead of time, with the numbers each decision was
-made on. [The CAS model](/architecture/cas) explains the one rule every replicated write is decided
-by, and the prior art it rests on. [Influences](/architecture/influences) maps the databases,
+made on. [The CAS model](./cas.md) explains the one rule every replicated write is decided
+by, and the prior art it rests on. [Influences](./influences.md) maps the databases,
 papers and Convex sources the design draws from to the places they show up.

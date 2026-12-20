@@ -158,7 +158,7 @@ the `/table` entry exports alone), the value builders (`e.*`, `e.sealed` and `e.
 them), and field disclosure.
 
 **`contract/`.** The declarations `tools/generate.ts` derives code and identities from; see
-[contracts and generated code](/architecture/contracts).
+[contracts and generated code](./contracts.md).
 
 ## From a directory to a crate
 

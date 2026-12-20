@@ -14,27 +14,27 @@ The client is Convex's `ConvexReactClient` to `ConvexProvider`, the `convex/reac
 `@convex-dev/react-query`'s `ConvexQueryClient` and auth providers that call `setAuth`. It has
 Convex's members, and a few of its own:
 
-| Member                                                | Does                                                                                                                                                                                         |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `open()`                                              | opens the local store and starts replication; resolves once local work can run (a call opens it too)                                                                                         |
-| `query(ref, args)`, `mutation(ref, args, options?)`   | run a function where it is placed: on the device, or on the deployment                                                                                                                       |
-| `action(ref, args)`                                   | runs a local action on the device, or a hosted Convex action on the deployment                                                                                                               |
-| `watchQuery(ref, args)`                               | Convex's `Watch`: `onUpdate(callback)` returns an unsubscriber, `localQueryResult()` reads                                                                                                   |
-| `prewarmQuery({ query, args })`                       | holds a query until its first answer                                                                                                                                                         |
-| `connectionState()`, `subscribeToConnectionState(fn)` | Convex's `ConnectionState` (below)                                                                                                                                                           |
-| `protocol()`, `subscribeToProtocol(fn)`               | `"current"`, or the side behind another wire contract: `"update"`, `"deploy"` or `"rebuild"`, or `"tabs"` while another build's tab leads ([updates](/guide/updates#asking-users-to-update)) |
-| `failure()`, `subscribeToFailure(fn)`                 | the `{ code, message }` replication stopped by, else `null` (below)                                                                                                                          |
-| `paused()`, `subscribeToPaused(fn)`                   | `"token"` while sync waits on a sign-in token, `"identity"` while the deployment has yet to accept it, else `null`                                                                           |
-| `peers()`, `subscribeToPeers(fn)`                     | the rooms this device is seated in and how far each member's edits have reached it ([peers](/features/peers)), `undefined` until first reported                                              |
-| `setAuth(fetchToken, onChange?)`, `clearAuth()`       | authentication, as Convex's (below)                                                                                                                                                          |
-| `url`, `logger`                                       | the deployment's URL (`EMBEDDED_OFFLINE` with none) and the client's logger, as Convex's                                                                                                     |
-| `trace.subscribe(listener)`                           | every diagnostic span the client and its runtime produce                                                                                                                                     |
-| `flush()`                                             | resolves once every write committed before it survives a power cut                                                                                                                           |
-| `onUpdate(query, args, callback, onError?)`           | `ConvexClient`'s: calls back with each result, returns its `Unsubscribe`                                                                                                                     |
-| `getAuth()`                                           | `ConvexClient`'s: the token the provider last returned and its claims                                                                                                                        |
-| `clear()`                                             | drops the signed-in user's stored rows; unsent writes stay and sync (below)                                                                                                                  |
-| `reset()`                                             | deletes the whole local store and opens it again empty (below)                                                                                                                               |
-| `close()`, `[Symbol.asyncDispose]()`                  | lets accepted mutations commit, then closes; idempotent                                                                                                                                      |
+| Member                                                | Does                                                                                                                                                                                       |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `open()`                                              | opens the local store and starts replication; resolves once local work can run (a call opens it too)                                                                                       |
+| `query(ref, args)`, `mutation(ref, args, options?)`   | run a function where it is placed: on the device, or on the deployment                                                                                                                     |
+| `action(ref, args)`                                   | runs a local action on the device, or a hosted Convex action on the deployment                                                                                                             |
+| `watchQuery(ref, args)`                               | Convex's `Watch`: `onUpdate(callback)` returns an unsubscriber, `localQueryResult()` reads                                                                                                 |
+| `prewarmQuery({ query, args })`                       | holds a query until its first answer                                                                                                                                                       |
+| `connectionState()`, `subscribeToConnectionState(fn)` | Convex's `ConnectionState` (below)                                                                                                                                                         |
+| `protocol()`, `subscribeToProtocol(fn)`               | `"current"`, or the side behind another wire contract: `"update"`, `"deploy"` or `"rebuild"`, or `"tabs"` while another build's tab leads ([updates](./updates.md#asking-users-to-update)) |
+| `failure()`, `subscribeToFailure(fn)`                 | the `{ code, message }` replication stopped by, else `null` (below)                                                                                                                        |
+| `paused()`, `subscribeToPaused(fn)`                   | `"token"` while sync waits on a sign-in token, `"identity"` while the deployment has yet to accept it, else `null`                                                                         |
+| `peers()`, `subscribeToPeers(fn)`                     | the rooms this device is seated in and how far each member's edits have reached it ([peers](../features/peers.md)), `undefined` until first reported                                       |
+| `setAuth(fetchToken, onChange?)`, `clearAuth()`       | authentication, as Convex's (below)                                                                                                                                                        |
+| `url`, `logger`                                       | the deployment's URL (`EMBEDDED_OFFLINE` with none) and the client's logger, as Convex's                                                                                                   |
+| `trace.subscribe(listener)`                           | every diagnostic span the client and its runtime produce                                                                                                                                   |
+| `flush()`                                             | resolves once every write committed before it survives a power cut                                                                                                                         |
+| `onUpdate(query, args, callback, onError?)`           | `ConvexClient`'s: calls back with each result, returns its `Unsubscribe`                                                                                                                   |
+| `getAuth()`                                           | `ConvexClient`'s: the token the provider last returned and its claims                                                                                                                      |
+| `clear()`                                             | drops the signed-in user's stored rows; unsent writes stay and sync (below)                                                                                                                |
+| `reset()`                                             | deletes the whole local store and opens it again empty (below)                                                                                                                             |
+| `close()`, `[Symbol.asyncDispose]()`                  | lets accepted mutations commit, then closes; idempotent                                                                                                                                    |
 
 ## Reads
 
@@ -44,7 +44,7 @@ deployment's copy of what it reads has landed on the device, and loads (`undefin
 truth. A `usePaginatedQuery` list is its pages, whole and in order, up to the first still loading.
 
 A device holds a row only while a query it holds returns it whole, or its own pending write stands
-on it ([What a device holds](/guide/functions#what-a-device-holds)). A collaborative field no held query has read is held as a manifest: it loads online and is
+on it ([What a device holds](./functions.md#what-a-device-holds)). A collaborative field no held query has read is held as a manifest: it loads online and is
 refused `EMBEDDED_UNHELD` offline, never read as empty. The store and the calls it serves
 end on an event, never because time passed: a store slow by any amount is waited for.
 
@@ -72,7 +72,7 @@ Replication stops for good only on what no retry changes: an answer of the deplo
 cannot take, or a fault of the sync driver's own. `ConnectionState` has no word for that, so the
 client publishes it beside it: `failure()` is an `EmbeddedConnectionError`, `{ code, message }`,
 `code` being `EMBEDDED_INVARIANT` for a fault of the driver's own, the store's code for a failure
-of the store, and `EMBEDDED_REPLICATION` for the rest ([error codes](/reference/errors)), or
+of the store, and `EMBEDDED_REPLICATION` for the rest ([error codes](../reference/errors.md)), or
 `null`; `subscribeToFailure(fn)` calls `fn` with each
 change. It holds until the network comes back up or the client starts again, never on a timer.
 Meanwhile local reads and writes go on, queries answer from the store, and every write stays on
@@ -150,10 +150,10 @@ keeps the writes not yet sent, which sync; `reset()` erases the whole store and 
 
 ## Further reading
 
-- [Functions](/guide/functions), what each call runs and where.
-- [Guarantees](/features/guarantees), what a resolved write means after a crash or power cut.
-- [Peers](/features/peers), a session that shares this client's writes with the user's other
+- [Functions](./functions.md), what each call runs and where.
+- [Guarantees](../features/guarantees.md), what a resolved write means after a crash or power cut.
+- [Peers](../features/peers.md), a session that shares this client's writes with the user's other
   devices.
-- [Errors](/reference/errors), every code a call can reject with.
+- [Errors](../reference/errors.md), every code a call can reject with.
 - Convex's [`ConvexReactClient`](https://docs.convex.dev/api/classes/react.ConvexReactClient) and
   [authentication](https://docs.convex.dev/auth), whose surface this client keeps.

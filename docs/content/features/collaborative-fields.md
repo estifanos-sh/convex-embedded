@@ -72,7 +72,7 @@ a plain column, so concurrent moves of one row behave as plain Convex does: each
 on the deployment in arrival order and the last one stands, and a device whose move ran on a
 different order than it showed shows the deployment's row once the move settles.
 
-A [sealed field](/features/sealed-fields) (`e.sealed`) holds a plain value and is no kind: no
+A [sealed field](./sealed-fields.md) (`e.sealed`) holds a plain value and is no kind: no
 kind nests inside one.
 
 Every kind is a field of its own, and every kind nests as a key of an `e.object`, a list item or a
@@ -80,7 +80,7 @@ tree node; a plain key beside them is replaced whole, the last write standing. O
 and its change merges when it reaches the deployment; a scheduled or internal mutation writes the
 same way on the deployment. When the deployment's run of the mutation writes the field differently
 from the device's run, the deployment's write stands and the device keeps what it showed as a
-`rejected` revision ([the CAS model](/architecture/cas)).
+`rejected` revision ([the CAS model](../architecture/cas.md)).
 
 **The stale-view hazard.** The diff is taken against the field as the mutation finds it, not
 against what the caller last saw, so a change the device has not received yet is never
@@ -116,6 +116,6 @@ into several mutations, or keep a large body in rows of its own.
 
 ## Further reading
 
-- [The CAS model](/architecture/cas), how the deployment decides a collaborative write.
-- [Guarantees](/features/guarantees#collaborative-writes-model-a), each outcome per field kind.
-- [The sequence crate](/architecture/crates/sequence), the merge engine behind every kind.
+- [The CAS model](../architecture/cas.md), how the deployment decides a collaborative write.
+- [Guarantees](./guarantees.md#collaborative-writes-model-a), each outcome per field kind.
+- [The sequence crate](../architecture/crates/sequence.md), the merge engine behind every kind.
