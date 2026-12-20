@@ -7,7 +7,6 @@ import {
   Fragment,
   memo,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -25,8 +24,7 @@ import {
 } from "react-native-screens";
 
 import { BlockList, spans } from "./blocks";
-import { Shelf } from "./bodies";
-import type { Body } from "./body";
+import { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator, failures } from "./client";
 import { named } from "./commands";
@@ -390,13 +388,24 @@ function Opened({ page, space, wide }: { page: Id<"pages">; space: Id<"spaces">;
 
 /** The canvas: the column of the page's head and blocks, once its body has loaded. */
 function Canvas({ held, wide }: { held: Held; wide: boolean }) {
-  const bodies = useContext(Shelf);
-  const { read, space } = held;
+  const { read } = held;
   if (read === null) return null;
   // docs/spec/fields/sealed.yaml, Delivered: a title this device holds no key to open reads as
   // its envelope, so the page opens nothing.
   if (unsealed(read.page.title) === undefined) return <Sealed forged={false} />;
-  const body = bodies.open(space.space._id, read.page._id);
+  return <Bodied key={read.page._id} held={held} page={read.page._id} wide={wide} />;
+}
+
+/** The page's body, read while the screen shows it and closed when it goes. */
+function Bodied({ held, page, wide }: { held: Held; page: Id<"pages">; wide: boolean }) {
+  const space = held.space.space._id;
+  const [body, setBody] = useState<Body | undefined>(undefined);
+  useEffect(() => {
+    const opened = Body.open(space, page);
+    setBody(opened);
+    return () => opened.close();
+  }, [space, page]);
+  if (body === undefined) return <Loading />;
   return <Blocks body={body} held={held} wide={wide} />;
 }
 
@@ -407,8 +416,8 @@ function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean })
   const header = useMemo(() => <Head body={body} space={held.space} />, [body, held.space]);
   if (phase.kind === "refused") {
     const code = failures.code(phase.error);
-    if (code !== "EMBEDDED_SEALED" && code !== "EMBEDDED_UNHELD") throw phase.error;
-    return <Sealed forged={code === "EMBEDDED_SEALED"} />;
+    if (code !== "EMBEDDED_SEALED") throw phase.error;
+    return <Sealed forged />;
   }
   if (phase.kind === "asked") return <Loading />;
   return <BlockList body={body} header={header} wide={wide} />;

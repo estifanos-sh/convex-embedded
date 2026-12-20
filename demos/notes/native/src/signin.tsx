@@ -1,6 +1,6 @@
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvex } from "convex/react";
-import { useContext, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   KeyboardAvoidingView,
   Linking,
@@ -11,7 +11,6 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Shelf } from "./bodies";
 import { account, drill } from "./client";
 import { Mosaic } from "./mosaic";
 import { ceremonies } from "./passkey";
@@ -64,14 +63,13 @@ export function SignInScreen() {
     });
   }, [pending, refused, passkeys, setSession]);
   const submit = () => (creating ? account.create(name) : account.signIn());
-  const bodies = useContext(Shelf);
   const drilled = useSignal(drill);
   useEffect(() => {
     if (drilled === undefined) return;
-    drilled.launch(bodies);
-    const subscription = Linking.addEventListener("url", ({ url }) => drilled.follow(url, bodies));
+    drilled.launch();
+    const subscription = Linking.addEventListener("url", ({ url }) => drilled.follow(url));
     return () => subscription.remove();
-  }, [bodies, drilled]);
+  }, [drilled]);
   const form = (
     <View style={styles.form}>
       <View style={styles.entry}>

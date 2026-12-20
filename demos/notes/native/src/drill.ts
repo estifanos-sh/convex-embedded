@@ -10,9 +10,8 @@ import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex
 import { Dimensions, Linking, Platform } from "react-native";
 
 import type { Account } from "./account";
-import type { Bodies } from "./bodies";
 import { decodeUploaded } from "../../lib/blocks";
-import type { Block, Body } from "./body";
+import { Body, type Block } from "./body";
 import type { Lead } from "./lead";
 import { device } from "./device";
 import { decodeRequest, invite, state, unlock } from "./keys";
@@ -76,13 +75,13 @@ export class Drill {
    * Runs the link's steps after those of every link before it, logging `drill <step> done` after
    * each; a link that is no drill is ignored.
    */
-  follow(url: string | null | undefined, bodies: Bodies): void {
+  follow(url: string | null | undefined): void {
     const steps = /^[a-z-]+:\/\/drill\/(.+)$/.exec(url ?? "")?.[1];
     if (steps === undefined) return;
     this.#last = this.#last.then(async () => {
       for (const step of steps.split(",")) {
         const parts = step.split(":").map(decodeURIComponent);
-        await this.#step(parts, bodies).catch((error: unknown) =>
+        await this.#step(parts).catch((error: unknown) =>
           device.log(`drill ${parts.join(":")} failed: ${String(error)}`),
         );
         device.log(`drill ${parts.join(":")} done`);
@@ -94,15 +93,15 @@ export class Drill {
    * Runs the steps the app was launched with, once, whichever screen mounts first: the launch
    * argument's on iOS, and the link that opened the app, which no `url` event carries.
    */
-  launch(bodies: Bodies): void {
+  launch(): void {
     if (this.#launched) return;
     this.#launched = true;
     const steps = Platform.OS === "ios" ? device.drill() : null;
-    if (steps !== null) this.follow(`convex-embedded-demo://drill/${steps}`, bodies);
-    void Linking.getInitialURL().then((url) => this.follow(url, bodies));
+    if (steps !== null) this.follow(`convex-embedded-demo://drill/${steps}`);
+    void Linking.getInitialURL().then((url) => this.follow(url));
   }
 
-  async #step([verb, id = "", text = ""]: string[], bodies: Bodies): Promise<void> {
+  async #step([verb, id = "", text = ""]: string[]): Promise<void> {
     if (verb === "name") {
       // A sign-in starts once the root has read the session this device holds, and the next
       // step runs once it is signed in (or refused), as the Swift app's waits for its workspace.
@@ -329,13 +328,17 @@ export class Drill {
     const page = got.page._id;
     if (space === undefined) return;
     if (verb === "enter") this.navigator.open(space.space._id, page, wide());
-    const body = bodies.open(space.space._id, page);
-    await until(body.phase, (phase) => phase.kind === "shown");
-    if (verb === "burst") {
-      const block = last(body);
-      if (block !== undefined) await keys(body, () => block, text);
-    } else if (verb === "enter") await entered(body.lead, text);
-    else if (verb === "merge") await merged(body, Number(text));
+    const body = Body.open(space.space._id, page);
+    try {
+      await until(body.phase, (phase) => phase.kind === "shown");
+      if (verb === "burst") {
+        const block = last(body);
+        if (block !== undefined) await keys(body, () => block, text);
+      } else if (verb === "enter") await entered(body.lead, text);
+      else if (verb === "merge") await merged(body, Number(text));
+    } finally {
+      body.close();
+    }
   }
 
   /**

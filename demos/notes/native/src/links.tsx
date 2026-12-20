@@ -1,9 +1,8 @@
 import { api } from "$convex/_generated/api";
 import { usePaginatedQuery } from "convex/react";
-import { useContext, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { Linking } from "react-native";
 
-import { Shelf } from "./bodies";
 import { client, drill, joins, navigator } from "./client";
 import type { Route } from "./navigator";
 import { useWide } from "./theme";
@@ -77,12 +76,11 @@ export function Links() {
   const wide = useWide();
   const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
   const held = listed.status === "LoadingFirstPage" ? undefined : listed.results;
-  const bodies = useContext(Shelf);
   const drilled = useSignal(drill);
   const launched = useRef(false);
   const opened = useRef(false);
   useEffect(() => {
-    drilled?.launch(bodies);
+    drilled?.launch();
     const follow = (url: string | null | undefined) => {
       if (url == null) return;
       const invite = decodeInvite(url);
@@ -95,11 +93,11 @@ export function Links() {
       void Linking.getInitialURL().then(follow);
     }
     const subscription = Linking.addEventListener("url", ({ url }) => {
-      drilled?.follow(url, bodies);
+      drilled?.follow(url);
       follow(url);
     });
     return () => subscription.remove();
-  }, [bodies, drilled]);
+  }, [drilled]);
   useEffect(() => {
     if (held === undefined) return;
     drilled?.spaces.write(held);
