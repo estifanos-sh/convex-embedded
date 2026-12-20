@@ -185,12 +185,17 @@ impl Txn<'_> {
                 pair.local_document_id.as_str(),
             );
             self.store().validate_id_mapping_table(table)?;
-            if self.id_read(table, minted)?.is_some()
+            let own = self.id_read(table, minted)?;
+            if own
+                .as_ref()
+                .is_some_and(|mapping| mapping.convex_id().is_some())
                 || self.lineage_read(table, hosted)?.as_deref() == Some(minted)
             {
                 continue;
             }
-            let placed = self.doc_has(table, minted)? || self.room_rowed(table, minted)?;
+            // docs/spec/storage/ids.md, Settled
+            let placed =
+                own.is_some() || self.doc_has(table, minted)? || self.room_rowed(table, minted)?;
             if placed {
                 let identity = self.identity_key.read();
                 self.driver
