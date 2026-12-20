@@ -968,12 +968,17 @@ impl Watch {
             }));
         }
         // docs/spec/fields/feeds.yaml, Reasked
-        let (stored, plain): (Vec<String>, Vec<String>) =
-            names.into_iter().partition(|name| held.holds(name));
+        let (stored, plain): (Vec<String>, Vec<String>) = names
+            .into_iter()
+            .partition(|name| held.holds(name) || paged.moved.contains(name));
         let mut plans = Vec::with_capacity(stored.len() + plain.len());
         if !stored.is_empty() {
             session.store.step(Partition, |store| {
                 for name in stored {
+                    // docs/spec/sync/driver.yaml, Follow; docs/spec/fields/merge.yaml, Holds
+                    if !held.holds(&name) && Self::disclosed(store, &name)? {
+                        held.hold(&name);
+                    }
                     let mut next = held.wants(&name);
                     // docs/spec/sync/driver.yaml, Follow
                     if next.chunks.is_none()

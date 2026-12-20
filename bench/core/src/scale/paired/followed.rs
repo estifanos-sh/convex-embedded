@@ -5,7 +5,9 @@
 //! into a second space whose list she does not hold, each `pages:create` settled before the next.
 //! Every page inserts three rows with collaborative fields (`pages`, `meta`, `orders`). Gated: the
 //! `follow` reads the device holds open once 100 pages are created are no more than once 10 are,
-//! so a created row no held query returns and no write waits on is let go (Left).
+//! so a created row no held query returns and no write waits on is let go (Left). Alice then
+//! reopens and holds the first space's list again and, once it lands, the second's: every row the
+//! two lists return follows (Returned), the rows she held before the reopen as the rest.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -18,9 +20,10 @@ use super::spaced::id;
 use super::{Driven, Peer, Socket, World, object, request, token};
 
 const LIST: u32 = 40;
-const HELD: f64 = 8.0;
+const REOPENED: u32 = 41;
+const HELD: u32 = 8;
 /// The pages of the held space, all within its list's first page.
-const HELD_PAGES: usize = 3;
+const HELD_PAGES: u64 = 3;
 const SAMPLES: [usize; 2] = [10, 100];
 
 /// Each sample's creates and the follow reads open by table.
@@ -105,7 +108,10 @@ fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     }
     let peer = world.peers.first_mut().ok_or("no device")?;
     let provider = peer.provider;
-    let opts = object(&[("numItems", Value::Float64(HELD)), ("cursor", Value::Null)]);
+    let opts = object(&[
+        ("numItems", Value::Float64(f64::from(HELD))),
+        ("cursor", Value::Null),
+    ]);
     peer.driven.drive(vec![CoreInput::Watch {
         watch: LIST,
         provider,
@@ -130,6 +136,30 @@ fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
             open(world.socket.heard.as_deref().unwrap_or_default()),
         ));
     }
+    world.restart_between(0, true, &|_| Ok(()))?;
+    for (watch, listed) in [(LIST, &space), (REOPENED, &other)] {
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let provider = peer.provider;
+        let opts = object(&[
+            ("numItems", Value::Float64(f64::from(HELD))),
+            ("cursor", Value::Null),
+        ]);
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider,
+            request: request(
+                CallKind::Query,
+                "pages:list",
+                &object(&[("space", listed.clone()), ("paginationOpts", opts)]),
+            ),
+            hosted: true,
+        }])?;
+        world.settle()?;
+    }
+    counted.push((
+        created,
+        open(world.socket.heard.as_deref().unwrap_or_default()),
+    ));
     Ok(counted)
 }
 
@@ -173,15 +203,21 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             serde_json::json!({ "created": created, "held pages": HELD_PAGES, "open follows": total(tables), "by table": tables })
         );
     }
-    let pass = matches!(counted.as_slice(), [(_, few), (_, many)] if total(many) <= total(few));
+    let returned = HELD_PAGES + u64::from(HELD);
+    let steady =
+        matches!(counted.as_slice(), [(_, few), (_, many), ..] if total(many) <= total(few));
+    let reopened = matches!(counted.as_slice(), [.., (_, after)] if total(after) == returned);
+    let pass = steady && reopened;
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created (sync/driver.yaml, Follow)", "pass": pass })
+        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, and a reopened device follows every row its lists return (sync/driver.yaml, Follow)", "pass": pass })
     );
     if pass {
         ExitCode::SUCCESS
     } else {
-        eprintln!("RED followed: open follows grew with creates");
+        eprintln!(
+            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed every returned row: {reopened}"
+        );
         ExitCode::FAILURE
     }
 }
