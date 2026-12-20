@@ -60,8 +60,10 @@ const HELD: u64 = 3;
 /// sealed arguments check their space once (fields/sealed.yaml, Audience). Each record reads its
 /// block once and each write reads the row it rewrites, as Convex's patch does, and the push reads
 /// each row its records name once before any record runs, its `S`: the one block row here, `r` = 1
-/// (fields/log.yaml, Hold; mutations/nested.yaml, Snapshot).
-const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 14] = [
+/// (fields/log.yaml, Hold; mutations/nested.yaml, Snapshot). Each held field's fold keeps its
+/// records in one fold and deletes its oldest kept one, reading it and the next it stops at
+/// (fields/merge.yaml, Floor).
+const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
     (
         "blocks",
         [2, 0, 1],
@@ -93,6 +95,12 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 14] = [
         [0, 0, 1],
         [0, 0, 1],
         "fields/log.yaml, Parted",
+    ),
+    (
+        "chunkFolds",
+        [0, 2, 0],
+        [0, 2, 0],
+        "fields/merge.yaml, Floor; fields/log.yaml, Follow",
     ),
     (
         "admissions",
@@ -656,12 +664,16 @@ fn splits(
     Ok(world.socket.pushes()?.split_off(pushed))
 }
 
-/// A failure where the deployment holds other than both members' blocks and the `splits` each made.
-fn unsplit(world: &mut World, splits: u64) -> Result<Option<String>, String> {
-    let held = world.socket.rows("blocks")?.len();
+/// A failure where the room holds other than both members' blocks and the `splits` each made.
+fn unsplit(world: &mut World, space: &Value, splits: u64) -> Result<Option<String>, String> {
+    let mut held: Vec<serde_json::Value> = world.socket.rows("blocks")?;
+    held.retain(|row| Some(row["space"].clone()) == json(space));
+    let held = held.len();
     let made = usize::try_from(2 + 2 * splits).unwrap_or(usize::MAX);
-    Ok((held != made)
-        .then(|| format!("the deployment holds {held} blocks after the splits, not {made}")))
+    Ok(
+        (held != made)
+            .then(|| format!("the room holds {held} blocks after the splits, not {made}")),
+    )
 }
 
 fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, String> {
@@ -727,7 +739,7 @@ fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, S
             out.fewest.1 = out.fewest.1.min(called);
         }
         let expected = "z".repeat(usize::try_from(depth + 1).unwrap_or(0));
-        out.failures.extend(unsplit(&mut world, splits)?);
+        out.failures.extend(unsplit(&mut world, &space, splits)?);
         for (at, block) in blocks.iter().enumerate() {
             let row = world
                 .socket
