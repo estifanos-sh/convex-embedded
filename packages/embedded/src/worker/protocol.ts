@@ -8,12 +8,18 @@ import {
   StoreEndedError,
   type EmbeddedErrorCode,
 } from "../lib/error";
-import type { ConnectionFrame } from "../client/connection";
+import type { ConnectionFrame, EmbeddedLocalConnectionState } from "../client/connection";
 import type { AdmissionCode, CapabilityCode, StorageCode } from "../lib/refusal";
 import type { Program } from "../browser/program";
 
+/** {@link Persisted} */
+type LocalFrame =
+  | Exclude<EmbeddedLocalConnectionState, { readonly status: "ready" }>
+  | { readonly status: "ready" };
+
 /** {@link Relayed} {@link TermLaw} */
-export interface WorkerFrame extends ConnectionFrame {
+export interface WorkerFrame extends Omit<ConnectionFrame, "local"> {
+  readonly local?: LocalFrame;
   readonly fence?: { readonly leader: string; readonly incarnation: string };
 }
 import type { RunnerPath } from "../client/runner";
@@ -30,7 +36,13 @@ import type {
 } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 import type { Denial } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Dialed, Instance, Port, Relayed } from "../../../../docs/spec/runtime/client.yaml";
+import type {
+  Dialed,
+  Instance,
+  Persisted,
+  Port,
+  Relayed,
+} from "../../../../docs/spec/runtime/client.yaml";
 import type { Carried as CarriedCall } from "../../../../docs/spec/runtime/calls.yaml";
 
 /** {@link TermLaw} */

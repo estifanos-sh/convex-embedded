@@ -89,6 +89,7 @@ import type {
   Mirrored,
   Mutated,
   Opened,
+  Persisted,
   Presented,
   Queried,
   Reports,
@@ -142,6 +143,8 @@ export interface EmbeddedRunner extends Runner {
   readonly woken?: Source<number>;
   /** {@link Revived} */
   readonly held?: boolean;
+  /** {@link Persisted} */
+  readonly persisted: Pick<Signal<boolean>, "get" | "subscribe">;
   forgo?(): void;
 }
 
@@ -161,6 +164,8 @@ export interface ClientState {
   /** {@link Erased} */
   release: () => Promise<void>;
   runner: Runner;
+  /** {@link Persisted} */
+  persisted: Pick<Signal<boolean>, "get" | "subscribe">;
 }
 
 type FunctionKind = "query" | "mutation" | "action";
@@ -443,7 +448,7 @@ export class EmbeddedClient implements QuerySource {
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "unopened" },
     });
     void started.then(
-      () => this.apply(this.readyFrame),
+      (state) => this.apply(this.readyFrame(state)),
       (error) => this.failLocalStart(error),
     );
     await started;
@@ -795,13 +800,14 @@ export class EmbeddedClient implements QuerySource {
     const { life } = this;
     if (life.kind === "fenced") this.life = { ...life, started };
     else if (life.kind !== "closed") this.life = { kind: "open", started };
+    let state: ClientState;
     try {
-      await started;
+      state = await started;
     } catch (error) {
       this.failLocalStart(error);
       throw error;
     }
-    this.apply(this.readyFrame);
+    this.apply(this.readyFrame(state));
     for (const watch of watches) watch.attach();
   }
 
@@ -836,7 +842,13 @@ export class EmbeddedClient implements QuerySource {
     const forwarding: NonNullable<typeof this.forwarding> = { runner, stop: undefined };
     this.forwarding = forwarding;
     this.forward(this.tracer.observed);
-    const stops = [runner.connection?.subscribe((frame) => this.apply(frame))];
+    const stops = [
+      runner.connection?.subscribe((frame) => this.apply(frame)),
+      runner.persisted.subscribe((persisted) => {
+        if (this.state.get().local.status === "ready")
+          this.apply({ local: { status: "ready", persisted } });
+      }),
+    ];
     const stop = (): void => {
       forwarding.stop?.();
       forwarding.stop = undefined;
@@ -854,6 +866,7 @@ export class EmbeddedClient implements QuerySource {
         },
         release: async () => stop(),
         runner,
+        persisted: runner.persisted,
       };
     } catch (error) {
       stop();
@@ -903,8 +916,9 @@ export class EmbeddedClient implements QuerySource {
     this.state.write(next);
   }
 
-  private get readyFrame(): ConnectionFrame {
-    return { local: { status: "ready" } };
+  /** {@link Persisted} */
+  private readyFrame({ persisted }: ClientState): ConnectionFrame {
+    return { local: { status: "ready", persisted: persisted.get() } };
   }
 
   private failLocalStart(cause: unknown): void {

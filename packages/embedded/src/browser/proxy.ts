@@ -62,7 +62,7 @@ import type {
   Promoted,
   Sought,
 } from "../../../../docs/spec/runtime/browser.yaml";
-import type { Closed } from "../../../../docs/spec/runtime/client.yaml";
+import type { Closed, Persisted } from "../../../../docs/spec/runtime/client.yaml";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
@@ -127,6 +127,8 @@ declare const Worker:
 /** {@link Generations} {@link Again} {@link Shown} {@link Edges} */
 export class WorkerRunner extends PortRunner<Link> {
   readonly woken = new Signal<number>(0);
+  /** {@link Persisted} */
+  readonly persisted = new Signal(false);
   private runtime: RuntimeIdentity | undefined;
   private networkOnline: boolean | undefined;
   /** {@link Generations} */
@@ -382,6 +384,7 @@ export class WorkerRunner extends PortRunner<Link> {
         identity: runtime,
         ...(install === undefined ? {} : { install }),
         locks,
+        persisted: this.persisted,
         remote: this.remote(runtime),
         stage,
         staged,
@@ -448,6 +451,8 @@ export class WorkerRunner extends PortRunner<Link> {
 
   /** {@link Generations} */
   async open(): Promise<void> {
+    const opfs = new Opfs();
+    this.persisted.write(await opfs.persisted());
     this.ensureOpen();
     if (this.runtime === undefined) {
       for (const [type, listener] of this.listeners)
@@ -461,7 +466,7 @@ export class WorkerRunner extends PortRunner<Link> {
       this.runtime = this.init.bundle.runtime(browserStorageId());
       this.staging ??= Stage.open(runtimeScope(this.runtime));
       if (this.stance.kind === "unwritten") this.stamp(this.stance.stamp);
-      new Opfs().persist();
+      void opfs.persist().then((persisted) => this.persisted.write(persisted));
       link = this.spawn();
     } catch (error) {
       this.abandon(asError(error));

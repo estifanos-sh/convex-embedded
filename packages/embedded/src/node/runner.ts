@@ -4,11 +4,13 @@ import { failed } from "../client/connection";
 import type { ConvexEmbeddedRemoteOptions } from "../client/client";
 import { asError, EmbeddedClosedError, EmbeddedError, EmbeddedInvariantError } from "../lib/error";
 import { randomId } from "../lib/random";
+import { Signal } from "../lib/signal";
 import { PortRunner, type TypedLink } from "../worker/port";
 import type { RuntimeIdentity, WorkerResponse } from "../worker/protocol";
 import type { Application } from "./application";
 import type { Ended, Erased, Released, Spawned } from "../../../../docs/spec/runtime/node.yaml";
 import type { Failure } from "../../../../docs/spec/runtime/thread.yaml";
+import type { Persisted } from "../../../../docs/spec/runtime/client.yaml";
 
 /** {@link Spawned} */
 export interface ThreadStart {
@@ -40,6 +42,8 @@ interface ThreadLink extends TypedLink<ThreadLink> {
 
 /** {@link Spawned} {@link Ended} {@link Failure} */
 export class ThreadRunner extends PortRunner<ThreadLink> {
+  /** {@link Persisted} */
+  readonly persisted = new Signal(true);
   private runtime: { identity: RuntimeIdentity; application: Application } | undefined;
   private application: Promise<Application> | undefined;
   /** {@link Released} */

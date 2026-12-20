@@ -3,12 +3,19 @@ import type { StorePort } from "../storage/port";
 import type { Placed, StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { storeReopen } from "../lib/error";
+import { Signal } from "../lib/signal";
 import { EmbeddedClient, type ClientState, type EmbeddedClientOptions } from "./client";
 import { CoreRunner } from "./core-runner";
 import { Trace } from "./trace";
 import type { Runner } from "./runner";
 import { Value as RuntimeValue } from "./value";
-import type { Copied, Erased, Identity, Realm } from "../../../../docs/spec/runtime/client.yaml";
+import type {
+  Copied,
+  Erased,
+  Identity,
+  Persisted,
+  Realm,
+} from "../../../../docs/spec/runtime/client.yaml";
 
 /** {@link Realm} */
 export interface EmbeddedStore {
@@ -49,6 +56,7 @@ export class ProcessClient extends EmbeddedClient {
     return this.source.delete();
   }
 
+  /** {@link Persisted} */
   protected override async launch(): Promise<ClientState> {
     const { source } = this;
     const { schema } = source;
@@ -116,6 +124,7 @@ export class ProcessClient extends EmbeddedClient {
           if (!storeReopen(error)) throw error;
         }),
       runner,
+      persisted: new Signal(true),
     };
   }
 }

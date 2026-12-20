@@ -51,6 +51,7 @@ import type {
 } from "../../../../docs/spec/runtime/tabs.yaml";
 import type {
   Patched,
+  Persisted,
   Port as PortLaw,
   Relayed,
   Signed,
@@ -64,6 +65,7 @@ import {
   type Held,
   type SerializedError,
   type WatchAnswer,
+  type WorkerFrame,
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
@@ -368,6 +370,9 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
   readonly changes = this.trace.commits;
 
   readonly connection = new Signal<ConnectionFrame>({});
+
+  /** {@link Persisted} */
+  abstract readonly persisted: Pick<Signal<boolean>, "get" | "subscribe">;
 
   watch(
     ref: FunctionReference,
@@ -733,6 +738,13 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     }
   }
 
+  /** {@link Persisted} */
+  private framed({ local, ...frame }: WorkerFrame): ConnectionFrame {
+    if (local?.status === "ready")
+      return { ...frame, local: { status: "ready", persisted: this.persisted.get() } };
+    return local === undefined ? frame : { ...frame, local };
+  }
+
   /** {@link Relayed} */
   protected owned(_runner: string | undefined): void {}
 
@@ -788,7 +800,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
       case "span":
         return this.trace.publish(message.span);
       case "connection":
-        return this.connection.write(message.frame);
+        return this.connection.write(this.framed(message.frame));
       case "auth":
         return this.answerAuth(link, message);
       case "identity":

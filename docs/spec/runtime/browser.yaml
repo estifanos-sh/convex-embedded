@@ -203,7 +203,7 @@ Files:
     and nothing announces the last) or a transient fault, refused `StoreHeldError`, any other
     refusal `EMBEDDED_STORAGE`, never a DOMException; only the root's own refusal means no OPFS
     (storage/opfs.md, Unsupported). The page asks the browser to persist the origin's storage, and
-    the answer gates nothing.
+    the answer gates nothing; the local status reports it (runtime/client.yaml, Persisted).
   from: [storage/opfs.Held, storage/opfs.Unsupported, storage/opfs.Depart, principles.Typed]
 
 Installed:

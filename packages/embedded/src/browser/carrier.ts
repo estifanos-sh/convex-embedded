@@ -1,5 +1,6 @@
 import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
 import { randomId } from "../lib/random";
+import type { Signal } from "../lib/signal";
 import type { AuthSource } from "../storage/types";
 import { runtimeScope } from "../worker/identity";
 import { PortRunner, type TypedLink } from "../worker/port";
@@ -14,6 +15,7 @@ import type { Stage, Staged } from "./stage";
 import type { Carried, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Leased } from "../../../../docs/spec/runtime/browser.yaml";
 import type { Stamped } from "../../../../docs/spec/storage/stage.yaml";
+import type { Persisted } from "../../../../docs/spec/runtime/client.yaml";
 
 interface Link extends TypedLink<Link> {
   readonly worker: EmbeddedWorker;
@@ -30,6 +32,8 @@ export interface CarrierInit {
   /** {@link Carried} {@link Stamped} */
   readonly install?: { source: AuthSource | undefined };
   readonly identity: RuntimeIdentity;
+  /** {@link Persisted} */
+  readonly persisted: Pick<Signal<boolean>, "get" | "subscribe">;
   readonly remote?: RemoteInit;
   readonly storagePath: string;
   readonly stage: Stage;
@@ -43,9 +47,13 @@ export interface CarrierInit {
 export class Carrier extends PortRunner<Link> {
   static readonly GENERATION = Number.MAX_SAFE_INTEGER;
 
+  /** {@link Persisted} */
+  readonly persisted: Pick<Signal<boolean>, "get" | "subscribe">;
+
   constructor(private readonly init: CarrierInit) {
     super();
     this.client = init.client;
+    this.persisted = init.persisted;
   }
 
   hosted(): boolean | undefined {

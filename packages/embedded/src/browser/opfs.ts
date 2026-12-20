@@ -16,6 +16,7 @@ import type { Depart, Held, Reset } from "../../../../docs/spec/storage/opfs.md"
 import type { Storage } from "../../../../docs/spec/errors/codes.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 import type { Files, Installed, Leased, Opened } from "../../../../docs/spec/runtime/browser.yaml";
+import type { Persisted } from "../../../../docs/spec/runtime/client.yaml";
 
 interface SyncAccessHandle {
   close(): void;
@@ -44,6 +45,7 @@ declare const navigator:
       storage?: {
         getDirectory?: () => Promise<DirectoryHandle>;
         persist?: () => Promise<boolean>;
+        persisted?: () => Promise<boolean>;
       };
       locks: { request<T>(name: string, work: () => Promise<T>): Promise<T> };
     };
@@ -95,11 +97,18 @@ export class Opfs {
     private readonly root: OpfsRoot = navigatorRoot,
   ) {}
 
-  /** {@link Files} */
-  persist(): void {
+  /** {@link Persisted} */
+  persisted(): Promise<boolean> {
+    if (typeof navigator === "undefined" || typeof navigator.storage?.persisted !== "function")
+      return Promise.resolve(false);
+    return navigator.storage.persisted().catch(() => false);
+  }
+
+  /** {@link Files} {@link Persisted} */
+  persist(): Promise<boolean> {
     if (typeof navigator === "undefined" || typeof navigator.storage?.persist !== "function")
-      return;
-    void navigator.storage.persist().catch(() => undefined);
+      return Promise.resolve(false);
+    return navigator.storage.persist().catch(() => false);
   }
 
   /** {@link Reset} */

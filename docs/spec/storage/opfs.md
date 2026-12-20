@@ -58,6 +58,15 @@ before or without that, and a lock asked again is granted at once, which would b
 (principles.Events). Its local status reads failed `StoreHeldError`, its writes stay kept and its
 warning stands.
 
+## Evicted
+
+A browser may evict an origin's storage that is not persisted (`runtime/client.yaml`, Persisted), its
+OPFS files and its IndexedDB together. The store's key goes with it, held in the IndexedDB slot
+beside the store (`sync/keys.yaml`, Slot), so an evicted store reopens as a first launch on the
+device: empty, under fresh keys, its unsent writes gone with it, and nothing left on the device that
+tells it from one. Only the deployment, which held the replica the device had before, can notice the
+loss; the device does not try.
+
 ## Waits
 
 A call made meanwhile waits on that open, or is refused `StoreHeldError` if it met a held file again; a

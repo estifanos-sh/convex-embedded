@@ -233,6 +233,19 @@ Sides:
       sync/status.Failed,
     ]
 
+Persisted:
+  rule: >-
+    The local runtime's `ready` state carries `persisted`, whether the host keeps the store until the
+    application or the user removes it. A store in a host's files (Node, Bun, React Native) is
+    persisted. A browser store is persisted while the origin's storage is: the page reads
+    `navigator.storage.persisted()` before it starts its worker, and that answer is the `ready`
+    state's; it asks `navigator.storage.persist()` then, its answer gating nothing (runtime/browser.yaml,
+    Files), and once that answer arrives a `ready` state carrying it replaces the first. The
+    request is never waited on before `ready`, since a browser may hold it on a permission prompt;
+    an absent or refused API answers false. A store the browser evicted is no local fact
+    (storage/opfs.md, Evicted).
+  from: [Sides, principles.Events, principles.Explicit]
+
 Reports:
   rule: >-
     The `peers` and `keys` reports reach a reader only while it observes them (sync/peers.yaml,
