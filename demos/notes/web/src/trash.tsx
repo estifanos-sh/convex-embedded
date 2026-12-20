@@ -85,7 +85,7 @@ export function Trash(): ReactElement {
 
 /**
  * Each space's trashed pages; the empty answer shows only once every space is listed and while no
- * space shows a page or loads, which `:has` reads from what the spaces rendered.
+ * space shows a page, has one ahead or loads, which `:has` reads from what the spaces rendered.
  */
 function Groups(props: {
   spaces: Space[];
@@ -125,7 +125,9 @@ function SpaceTrash(props: {
   );
   const restore = useMutation(api.pages.restore);
   if (trashed.status === "LoadingFirstPage") return <Loading />;
-  if (trashed.results.length === 0) return null;
+  const more = <More status={trashed.status} onMore={() => trashed.loadMore(PAGES)} />;
+  if (trashed.results.length === 0)
+    return trashed.status === "Exhausted" ? null : <div data-trashed="">{more}</div>;
   return (
     <div data-trashed="">
       <Group
@@ -170,6 +172,7 @@ function SpaceTrash(props: {
           </Item>
         ))}
       />
+      {more}
     </div>
   );
 }
