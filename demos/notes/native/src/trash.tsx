@@ -90,15 +90,25 @@ function SpaceTrash({ space, spaces, more, tally, onFailed }: Spaces & { space: 
   const purge = useMutation(api.pages.purge);
   const name = spaceTitle(space);
   const now = useNow();
-  const after = (
+  const after = (then: ReactNode) => (
     <Trashed
-      more={more}
+      more={then}
       onFailed={onFailed}
       spaces={spaces}
       tally={counted(tally, status === "LoadingFirstPage" ? undefined : pages.length)}
     />
   );
-  if (pages.length === 0) return after;
+  // A space with no rows yet but a page ahead hands its own Further on, so Trash is empty only
+  // once every space read to its end.
+  if (pages.length === 0)
+    return status === "Exhausted" || status === "LoadingFirstPage"
+      ? after(more)
+      : after(
+          <>
+            <Further onMore={() => loadMore(TRASH)} status={status} />
+            {more}
+          </>,
+        );
   const editor = space.member.role !== "viewer";
   return (
     <>
@@ -152,7 +162,7 @@ function SpaceTrash({ space, spaces, more, tally, onFailed }: Spaces & { space: 
           />
         )}
       </Group>
-      {after}
+      {after(more)}
     </>
   );
 }
