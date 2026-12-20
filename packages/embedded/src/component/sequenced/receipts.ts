@@ -1,9 +1,8 @@
-import { ConvexError } from "convex/values";
+import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
-import { inadmissible } from "../../lib/error";
 import type { Doc, MutationCtx } from "../server";
 import type { Bare, Committed, HeldVerdicts, Receipt } from "./answers";
 import { Paged } from "../../server/paged";
@@ -22,7 +21,8 @@ const KEYED_BYTES = "keyed".length + 1 + 2 + 2;
 
 const INDEX = "by_writer_and_through_and_from";
 /** {@link Twice} */
-const FORWARDS = "by_writer_and_ready_and_forwarded";
+const FORWARDS = "by_writer_and_ready_and_forwarded_and_part";
+const encoder = new TextEncoder();
 
 /** {@link Twice} */
 type Batched = Extract<Doc<"receipts">, { entries: unknown }>;
@@ -151,25 +151,42 @@ export class Receipts {
     this: void,
     db: MutationCtx["db"],
     key: { writer: string; ready: number; forwarded: string },
-    answered: { value: unknown } | undefined,
-  ): Promise<{ value: unknown } | null> {
-    const doc = await db
+    answered: { value: Value } | undefined,
+  ): Promise<{ value: Value } | null> {
+    const parts = await db
       .query("receipts")
       .withIndex(FORWARDS, (q) =>
         q.eq("writer", key.writer).eq("ready", key.ready).eq("forwarded", key.forwarded),
       )
-      .unique();
-    if (doc !== null && "value" in doc) return { value: doc.value };
+      .collect();
+    if (parts.length > 0)
+      return {
+        value: jsonToConvex(JSON.parse(parts.map((part) => Receipts.#part(part).text).join(""))),
+      };
     if (answered === undefined) return null;
-    const receipt = { ...key, value: answered.value };
-    const bytes = DocumentSize.measure(receipt, LIMITS.longestId);
-    if (bytes > LIMITS.documentBytes)
-      throw inadmissible(
-        "limitExceeded",
-        `A forwarded call's answer of ${bytes} bytes exceeds its receipt's ${LIMITS.documentBytes}.`,
-      );
-    await db.insert("receipts", receipt);
+    const text = JSON.stringify(convexToJson(answered.value));
+    const room =
+      LIMITS.documentBytes -
+      DocumentSize.measure({ ...key, part: Number.MAX_SAFE_INTEGER, text: "" }, LIMITS.longestId);
+    const scratch = new Uint8Array(room);
+    let part = 0;
+    let at = 0;
+    while (part === 0 || at < text.length) {
+      const { read } = encoder.encodeInto(text.slice(at, at + room), scratch);
+      await db.insert("receipts", { ...key, part, text: text.slice(at, at + read) });
+      at += read;
+      part += 1;
+    }
     return null;
+  }
+
+  /** {@link Twice} */
+  static #part(this: void, doc: Doc<"receipts">): Extract<Doc<"receipts">, { text: string }> {
+    if ("text" in doc) return doc;
+    throw new ConvexError({
+      code: "EMBEDDED_INVARIANT",
+      message: "a batch's receipt read as a forwarded call's",
+    });
   }
 
   async file(receipt: Receipt): Promise<void> {

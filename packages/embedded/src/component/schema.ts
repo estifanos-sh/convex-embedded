@@ -260,12 +260,13 @@ export default defineSchema({
         writer: v.string(),
         ready: v.number(),
         forwarded: v.string(),
-        value: v.any(),
+        part: v.number(),
+        text: v.string(),
       }),
     ),
   )
     .index("by_writer_and_through_and_from", ["writer", "through", "from"])
-    .index("by_writer_and_ready_and_forwarded", ["writer", "ready", "forwarded"]),
+    .index("by_writer_and_ready_and_forwarded_and_part", ["writer", "ready", "forwarded", "part"]),
   /** docs/spec/sync/pages.yaml, Sealed */
   keys: defineTable({ secret: v.bytes() }),
 

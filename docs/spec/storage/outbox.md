@@ -784,8 +784,8 @@ the same call, which unwinds the run's writes and answers the receipt's value. A
 nothing and files no receipt, so its resend runs again. The receipt retires once the writer's
 acknowledgement reaches that `readyThrough`, or the writer is sealed (mutations/admission.yaml,
 Retired), for its device sends no push past the call before it holds the answer (runtime/kernel.yaml,
-Barred); a value too large for
-one receipt document is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`.
+Barred); the value is kept as its JSON
+text in parts of one document each, so any value Convex returns is kept.
 
 ## Dropped
 
