@@ -25,7 +25,7 @@ android {
   compileSdk safeExtGet("compileSdkVersion", 36)
 
   defaultConfig {
-    minSdk safeExtGet("minSdkVersion", 24)
+    minSdk 26
     // `packages/embedded/bench/native/diagnose.ts` builds with CONVEX_EMBEDDED_DIAGNOSTICS=1,
     // compiling in the memory read; every other build leaves it out.
     buildConfigField "boolean", "DIAGNOSTICS", (System.getenv("CONVEX_EMBEDDED_DIAGNOSTICS") == "1").toString()

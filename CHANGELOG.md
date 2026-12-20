@@ -20,6 +20,8 @@ Releases up to 0.0.19 are not recorded here.
 - **iOS:** the Swift module and product `ConvexMobile` are now `ConvexEmbedded`, so an app can link
   convex-swift as well. Replace `import ConvexMobile` with `import ConvexEmbedded`. The package's
   minimum is iOS 15.1, as the podspec's always was.
+- **React Native on Android:** the module's minimum is API 26 (it was 24), the Kotlin library's, so
+  an app with `minSdkVersion` 24 or 25 fails to merge the manifest.
 
 ### Added
 
