@@ -68,26 +68,27 @@ read in the format of the file of calls whose kept index names them. The copy is
 files once a header goes bad, since only the header holds the epoch; 16 KiB apart, no page of the
 flash or of a 16 KiB kernel's cache holds both.
 
-| Bytes | Header field                                                        |
-| ----- | ------------------------------------------------------------------- |
-| 0–7   | `CEOUTBOX`                                                          |
-| 8     | the version, `0x07` (`0x08` in format 8, `0x09` in 9, `0x0A` in 10) |
-| 9–11  | zero                                                                |
-| 12–19 | the file's epoch, `u64`                                             |
-| 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote  |
-| 28–31 | the region's checksum, `u32`                                        |
-| 32–35 | the checksum of bytes 0–31, `u32`                                   |
+| Bytes | Header field                                                                      |
+| ----- | --------------------------------------------------------------------------------- |
+| 0–7   | `CEOUTBOX`                                                                        |
+| 8     | the version, `0x07` (`0x08` in format 8, `0x09` in 9, `0x0A` in 10, `0x0B` in 11) |
+| 9–11  | zero                                                                              |
+| 12–19 | the file's epoch, `u64`                                                           |
+| 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote                |
+| 28–31 | the region's checksum, `u32`                                                      |
+| 32–35 | the checksum of bytes 0–31, `u32`                                                 |
 
 Format 8 is 7 with byte 8 `0x08`, byte 9 `0x01` when the other file of calls is left (Left) and
 `0x00` otherwise, and bytes 10–11 zero, each header copy 80 bytes, frames from byte
 16464, the region's checksum taken over its frames as written, each payload sealed, so no two lays of one
 epoch mix and it confirms no guess of a payload without the key, and every frame sealed:
 
-| Bytes | Header field                                                                                          |
-| ----- | ----------------------------------------------------------------------------------------------------- |
-| 36–51 | the outbox's id, 16 bytes drawn when its first file is written, which every compaction keeps          |
-| 52–63 | the copy's nonce                                                                                      |
-| 64–79 | the copy's tag: AES-256-GCM over no bytes, its additional data the kind 6, the id, 0, then bytes 8–35 |
+| Bytes | Header field                                                                                                                        |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 36–51 | the outbox's id, 16 bytes drawn when its first file is written, which every compaction keeps                                        |
+| 52–63 | the copy's nonce                                                                                                                    |
+| 64–79 | the copy's tag: AES-256-GCM over no bytes, its additional data the kind 6, the id, 0, then bytes 8–35, and in format 11 bytes 80–87 |
+| 80–87 | format 11 alone: the file's length when its outbox was shut, zero otherwise                                                         |
 
 Bytes 0–35 keep format 7's layout and checksum, so a build that reads 7 finds a holding header of
 another version and refuses it, every byte left (Incompatible). Format 9 is 8 with byte 8 `0x09`
@@ -96,6 +97,20 @@ and each payload its records (Records); its header, frame envelope, nonces and a
 `0x0A`, whose kept files may hold pairs (Items); a file of 9 an open finds current is read as it
 lies, its kept runs where they lie, and written again as 10 by a compaction, as 8 is as 9, and a
 build that reads 9 refuses 10 by its header, every byte left.
+
+Format 11 is 10 with byte 8 `0x0B`, byte 10 `0x01` when its outbox was shut (closed with its last
+sync landed) and `0x00` otherwise, and each header copy 88 bytes, bytes 80–87 the file's length
+when it was shut and zero otherwise, which the copy's tag covers after bytes 8–35, and its frames
+from byte 16472. Its files of calls may hold items beside their calls (Records), its kept files may
+hold a row's deletion, a `rejected` revision and its retraction beside rows and pairs (Items), its kept
+index counts the items a copy and the moves since it laid and names the partitions a move dropped
+runs of (Compact), and a chunk of a kept file's bytes is sealed under additional data of its own
+(Frame), so no chunk reads as an item. A file of 10 an open finds current is read as it lies, its
+store of an earlier layout and emptied (Key), and written again as 11 by a compaction, as 9 is as
+10, which writes each `row` item of the store's revisions table a keep of format 6 to 10 wrote as
+the `rejected` item it stands for; a build that reads 10 refuses 11 by its header, every byte left.
+This one paragraph and the table rows above are format 11's whole layout: the version that first
+writes 11 writes all of it.
 
 ## Frame
 
