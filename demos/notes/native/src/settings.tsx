@@ -1,5 +1,5 @@
 import { api } from "$convex/_generated/api";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { Fragment, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -12,7 +12,7 @@ import { DeviceMark, Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Pushed, Sheet } from "./screens";
-import { spaceTitle } from "../../lib/workspace";
+import { SPACES, spaceTitle } from "../../lib/workspace";
 import { edits, stanceWord } from "../../lib/stance";
 import { explain, sentence, useStanding } from "./stance";
 import { useName } from "./home";
@@ -267,10 +267,12 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const run = useMutation(unlock);
-  const spaces = useQuery(api.spaces.list, {});
+  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
   const [step, setStep] = useState<Step>({ kind: "idle" });
-  const sealed = (spaces ?? []).some((each) => each.space.kind === "private");
-  const count = spaces?.length ?? 0;
+  const spaces = listed.results;
+  const more = listed.status !== "Exhausted";
+  const sealed = spaces.some((each) => each.space.kind === "private");
+  const count = spaces.length;
   const close = () => {
     const add = navigator.screens.get().find((each) => each.route.kind === "add");
     navigator.dismissed(add?.key ?? screen);
@@ -292,7 +294,7 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
           Check that this mark matches the one on its screen.
         </Text>
       </View>
-      {spaces === undefined ? (
+      {listed.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
         <Group>
@@ -301,13 +303,20 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
               <>
                 {spaces.map((each, at) => (
                   <Fragment key={each.space._id}>
-                    {at === 0 ? "" : at === count - 1 ? " and " : ", "}
+                    {at === 0 ? "" : at === count - 1 && !more ? " and " : ", "}
                     <Named space={each} />
                   </Fragment>
                 ))}
+                {more ? " and more" : ""}
               </>
             }
-            title={count === 1 ? "Reads your one space" : `Reads all ${count} spaces`}
+            title={
+              more
+                ? "Reads all your spaces"
+                : count === 1
+                  ? "Reads your one space"
+                  : `Reads all ${count} spaces`
+            }
           />
           {sealed ? (
             <Row detail="The key stays on your devices." title="Opens sealed notes" />

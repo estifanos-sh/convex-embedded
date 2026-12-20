@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, TextInput } from "react-native";
 import {
   ScreenStackHeaderSearchBarView,
@@ -11,7 +11,8 @@ import {
 import { navigator } from "./client";
 import { Pushed } from "./screens";
 import { named } from "./commands";
-import { spaceTitle } from "../../lib/workspace";
+import { SPACES, spaceTitle } from "../../lib/workspace";
+import { more } from "./trash";
 import { counted, none, Told, type Tally } from "./tally";
 import {
   caret,
@@ -98,22 +99,30 @@ export function SearchScreen({ screen, initial }: { screen: string; initial: str
 
 /** What `query` finds in every space, as the search screen and iOS's home search list it. */
 export function SearchResults({ query }: { query: string }) {
-  const spaces = useQuery(api.spaces.list, {});
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
   const asked = query.trim();
   if (asked === "") return null;
-  if (spaces === undefined) return <Loading />;
-  return <Regions query={asked} spaces={spaces} tally={none} />;
+  if (spaces.status === "LoadingFirstPage") return <Loading />;
+  return (
+    <Regions
+      more={more(spaces.status, () => spaces.loadMore(SPACES))}
+      query={asked}
+      spaces={spaces.results}
+      tally={none}
+    />
+  );
 }
 
-type Spaces = { spaces: readonly Space[]; query: string; tally: Tally };
+type Spaces = { spaces: readonly Space[]; more: ReactNode; query: string; tally: Tally };
 
 type Region = Spaces & { space: Space };
 
 /** Each space's matches in turn, each carrying what those before it showed to the next. */
-function Regions({ spaces, query, tally }: Spaces) {
+function Regions({ spaces, more, query, tally }: Spaces) {
   const [space, ...rest] = spaces;
+  if (space === undefined && more !== null) return <Group>{more}</Group>;
   if (space === undefined) return <Told empty={{ title: "No results" }} tally={tally} />;
-  const region = { space, spaces: rest, query, tally };
+  const region = { space, spaces: rest, more, query, tally };
   return space.space.kind === "private" ? (
     <PrivateResults key={space.space._id} {...region} />
   ) : (
@@ -121,7 +130,7 @@ function Regions({ spaces, query, tally }: Spaces) {
   );
 }
 
-function SharedResults({ space, spaces, query, tally }: Region) {
+function SharedResults({ space, spaces, more, query, tally }: Region) {
   const id = space.space._id;
   const titles = usePaginatedQuery(
     api.pages.search,
@@ -137,30 +146,37 @@ function SharedResults({ space, spaces, query, tally }: Region) {
     titles.status === "LoadingFirstPage" || hits.status === "LoadingFirstPage"
       ? undefined
       : results(titles.results, hits.results, query);
-  return <Found found={found} query={query} space={space} spaces={spaces} tally={tally} />;
+  return (
+    <Found found={found} more={more} query={query} space={space} spaces={spaces} tally={tally} />
+  );
 }
 
-function PrivateResults({ space, spaces, query, tally }: Region) {
+function PrivateResults({ space, spaces, more, query, tally }: Region) {
   const pages = usePaginatedQuery(
     api.pages.list,
     { space: space.space._id },
     { initialNumItems: OPENED },
   );
   const found = pages.status === "LoadingFirstPage" ? undefined : opened(pages.results, query);
-  return <Found found={found} query={query} space={space} spaces={spaces} tally={tally} />;
+  return (
+    <Found found={found} more={more} query={query} space={space} spaces={spaces} tally={tally} />
+  );
 }
 
 /** One space's matches, `undefined` while asked, then the spaces after it. */
 function Found({
   space,
   spaces,
+  more,
   query,
   tally,
   found,
 }: Region & { found: readonly Result[] | undefined }) {
   const wide = useWide();
   const name = spaceTitle(space);
-  const after = <Regions query={query} spaces={spaces} tally={counted(tally, found?.length)} />;
+  const after = (
+    <Regions more={more} query={query} spaces={spaces} tally={counted(tally, found?.length)} />
+  );
   if (found === undefined || found.length === 0) return after;
   const pages = found.flatMap((result) => (result.kind === "page" ? [result.page] : []));
   const text = found.flatMap((result) => (result.kind === "text" ? [result] : []));

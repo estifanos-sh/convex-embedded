@@ -76,6 +76,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 
 import {
   place,
+  SPACES,
   spaceTitle,
   pageTitle,
   unsealed,
@@ -251,12 +252,16 @@ function Linked(props: { page: Id<"pages">; active: boolean }): ReactElement | n
 /** The caller's spaces, each a section with its tree. */
 function Spaces(props: Routed): ReactElement {
   const shell = useShell();
-  const results = useQuery(api.spaces.list, {});
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.spaces.list,
+    {},
+    { initialNumItems: SPACES },
+  );
   return (
     <SidebarGroup>
       <SidebarGroupLabel>Spaces</SidebarGroupLabel>
       <SidebarMenu>
-        {results === undefined ? (
+        {status === "LoadingFirstPage" ? (
           <SidebarMenuSkeleton showIcon />
         ) : results.length === 0 ? (
           <SidebarMenuItem>
@@ -274,6 +279,19 @@ function Spaces(props: Routed): ReactElement {
             ),
           )
         )}
+        {status === "CanLoadMore" || status === "LoadingMore" ? (
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              className="text-muted-foreground"
+              aria-busy={status === "LoadingMore"}
+              onClick={() => {
+                if (status === "CanLoadMore") loadMore(SPACES);
+              }}
+            >
+              <span>More spaces</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        ) : null}
       </SidebarMenu>
     </SidebarGroup>
   );

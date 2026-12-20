@@ -57,9 +57,7 @@ function RoleMenu({ role, onPress, label }: { role: Role; onPress?: () => void; 
  */
 export function ShareSheet({ screen, space }: { screen: string; space: Id<"spaces"> }) {
   const held = useQuery(api.spaces.get, { id: space });
-  const listed = useQuery(api.spaces.list, {});
-  const entry = listed?.find((each) => each.space._id === space);
-  const name = entry === undefined ? undefined : spaceTitle(entry);
+  const name = held === undefined ? undefined : spaceTitle(held);
   const members = useQuery(api.members.list, { space });
   const keys = useQuery(keysState, {});
   const update = useMutation(api.members.update);
@@ -152,7 +150,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
           </Footnote>
         </>
       ) : null}
-      {entry === undefined ? null : <Ending onFailed={fail} space={entry} />}
+      {held === undefined ? null : <Ending onFailed={fail} space={held} />}
     </Sheet>
   );
 }

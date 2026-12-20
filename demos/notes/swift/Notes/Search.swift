@@ -44,7 +44,7 @@ final class Search {
     var next = Found()
     let words = words
     guard !words.isEmpty else { return next }
-    next.loading = workspace.spaces.value == nil
+    next.loading = workspace.spaces.status == .loadingFirstPage
     for space in workspace.ordered {
       if space.kind == .private {
         if space.pages.status == .loadingFirstPage { next.loading = true }
@@ -194,19 +194,21 @@ struct SearchResults: View {
 /// Every space's trashed pages, newest first, each restorable or deleted for good.
 struct TrashScreen: View {
   let workspace: Workspace
-  @State private var trashed: [SpaceID: Live<[PageRow]>] = [:]
+  @State private var trashed: [SpaceID: Pages<PageRow>] = [:]
   @State private var purging: PageRow?
 
   var body: some View {
     let rows = workspace.ordered.flatMap { space in
-      (trashed[space.id]?.value ?? []).map { (space: space, page: $0) }
+      (trashed[space.id]?.results ?? []).map { (space: space, page: $0) }
     }
     .sorted { ($0.page.trashedAt ?? 0) > ($1.page.trashedAt ?? 0) }
     let loading =
-      workspace.spaces.value == nil
+      workspace.spaces.status == .loadingFirstPage
       || workspace.ordered.contains { space in
-        trashed[space.id].map { $0.state == .unloaded } ?? true
+        trashed[space.id].map { $0.status == .loadingFirstPage } ?? true
       }
+    let more =
+      workspace.spaces.status == .canLoadMore || trashed.values.contains { $0.status == .canLoadMore }
     Group {
       if rows.isEmpty {
         if loading {
@@ -245,6 +247,13 @@ struct TrashScreen: View {
                 }
               }
             }
+            if more {
+              Button("More") {
+                if workspace.spaces.status == .canLoadMore { workspace.spaces.loadMore() }
+                for pages in trashed.values where pages.status == .canLoadMore { pages.loadMore() }
+              }
+              .foregroundStyle(Theme.contentSecondary)
+            }
           } footer: {
             Footer("Swipe right to restore a page, left to delete it for good.")
           }
@@ -276,7 +285,7 @@ struct TrashScreen: View {
   /// Reads the trash of every space the workspace holds, including one that arrived after Trash opened.
   private func open() {
     for space in workspace.ordered where trashed[space.id] == nil {
-      trashed[space.id] = Live(workspace.client, "pages:trashed", ["space": space.id])
+      trashed[space.id] = Pages(workspace.client, "pages:trashed", ["space": space.id], numItems: SpaceModel.batch)
     }
   }
 }

@@ -653,7 +653,7 @@ final class Drill {
   }
 
   private func loaded(_ workspace: Workspace) async {
-    await until { workspace.spaces.value != nil || workspace.spaces.failed != nil }
+    await until { workspace.spaces.status != .loadingFirstPage || workspace.spaces.failed != nil }
   }
 
   /// Runs `change` without the navigation's animation, so the next step never lands mid-transition.
@@ -731,12 +731,12 @@ extension Drill {
     let pair = argument.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
     let count = pair.count > 1 ? Int(pair[1]) ?? 1 : 1
     let log = Self.scaleLog
-    await until { workspace.spaces.value != nil || workspace.spaces.failed != nil }
+    await until { workspace.spaces.status != .loadingFirstPage || workspace.spaces.failed != nil }
     switch parts[0] {
     case "home":
       let answered = Self.sinceLaunch()
-      log.notice("drill scale home answered \(answered, format: .fixed(precision: 1), privacy: .public) spaces \(workspace.spaces.value?.count ?? -1, privacy: .public) failed \(workspace.spaces.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
-      if workspace.spaces.failed != nil, case .failure(let error)? = await first(workspace.client, "spaces:list", [:]) {
+      log.notice("drill scale home answered \(answered, format: .fixed(precision: 1), privacy: .public) spaces \(workspace.spaces.results.count, privacy: .public) failed \(workspace.spaces.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
+      if workspace.spaces.failed != nil, case .failure(let error)? = await first(workspace.client, "spaces:list", ["paginationOpts": ["numItems": SpaceModel.batch, "cursor": nil] as [String: ConvexEncodable?]]) {
         log.notice("drill scale home refusal \(describe(error), privacy: .public) \(String(describing: error), privacy: .public)")
       }
       let ticker = Ticker()

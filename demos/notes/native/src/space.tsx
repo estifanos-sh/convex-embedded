@@ -21,8 +21,7 @@ import { place, type Page, type Place, type Space } from "../../lib/workspace";
  * chevron folds them, Share and a new page in the bar. A long press moves, favorites or trashes.
  */
 export function SpaceScreen({ screen, space }: { screen: string; space: Id<"spaces"> }) {
-  const spaces = useQuery(api.spaces.list, {});
-  const held = spaces?.find((each) => each.space._id === space);
+  const held = useQuery(api.spaces.get, { id: space });
   return (
     <>
       {held === undefined ? (

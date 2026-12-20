@@ -104,7 +104,7 @@ struct HomeScreen: View {
   }
 
   @ViewBuilder private var spaces: some View {
-    if workspace.spaces.value == nil {
+    if workspace.spaces.status == .loadingFirstPage {
       if let failed = workspace.spaces.failed {
         if let kind = SealedState.of(failed, lock: workspace.lock) {
           SealedState(kind: kind)
@@ -139,6 +139,14 @@ struct HomeScreen: View {
     } else {
       ForEach(workspace.ordered) { space in
         SpaceLine(workspace: workspace, space: space, ending: $ending)
+      }
+      switch workspace.spaces.status {
+      case .canLoadMore, .loadingMore:
+        Button("More spaces") { workspace.spaces.loadMore() }
+          .disabled(workspace.spaces.status != .canLoadMore)
+          .foregroundStyle(Theme.contentSecondary)
+      case .loadingFirstPage, .exhausted:
+        EmptyView()
       }
     }
   }

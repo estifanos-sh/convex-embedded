@@ -260,7 +260,11 @@ export class Drill {
     if (verb === "dump") {
       const all = { numItems: 200, cursor: null };
       // The list's own answer, not the sidebar's: a dump launched alone runs before any screen reads.
-      const spaces = await this.#answer(api.spaces.list, {}, (list) => list);
+      const spaces = await this.#answer(
+        api.spaces.list,
+        { paginationOpts: all },
+        (list) => list.page,
+      );
       for (const held of spaces) {
         if (held.space.kind === "private") continue;
         const pages = await this.client.query(api.pages.list, {
@@ -463,9 +467,13 @@ export class Drill {
     );
   }
 
-  /** The held space of `name`, as `spaces:list` carries it. */
+  /** The held space of `name`, as the first page of `spaces:list` carries it: a drill's few spaces. */
   async #named(name: string): Promise<Space | undefined> {
-    const held = await this.#answer(api.spaces.list, {}, (spaces) => spaces);
+    const held = await this.#answer(
+      api.spaces.list,
+      { paginationOpts: { numItems: 200, cursor: null } },
+      (spaces) => spaces.page,
+    );
     return held.find((each) => spaceName(each) === name);
   }
 

@@ -2,7 +2,7 @@ import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { pinned } from "$local/pins";
 import { list as recentList } from "$local/recent";
-import { useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -13,7 +13,7 @@ import { state as keysState, useLock } from "./keys";
 import { Person } from "./mark";
 import { RECENT, refusal, refusedLine, refusedTitle, unexplained } from "../../lib/refused";
 import { createSpace, named, openMenu, spaceLabel } from "./commands";
-import { spaceTitle } from "../../lib/workspace";
+import { SPACES, spaceTitle } from "../../lib/workspace";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
   corner,
@@ -49,7 +49,7 @@ export function useName(): string {
  */
 export function HomeList() {
   const styles = sheets[useScheme()];
-  const spaces = useQuery(api.spaces.list, {});
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
   const visits = useQuery(recentList, { paginationOpts: { numItems: RECENT, cursor: null } });
   const lock = useLock();
   return (
@@ -58,9 +58,9 @@ export function HomeList() {
       {(visits?.page ?? []).map(({ page }) => (
         <Refused key={page._id} page={page._id} space={page.space} />
       ))}
-      {spaces === undefined ? (
+      {spaces.status === "LoadingFirstPage" ? (
         <Loading />
-      ) : spaces.length === 0 ? (
+      ) : spaces.results.length === 0 ? (
         <Empty
           body="A space holds your pages. Seal it to your own devices, or share it with people you invite."
           title="Make your first space"
@@ -78,9 +78,17 @@ export function HomeList() {
         </Empty>
       ) : (
         <Group>
-          {spaces.map((each) => (
+          {spaces.results.map((each) => (
             <SpaceRow key={each.space._id} space={each} />
           ))}
+          {spaces.status === "Exhausted" ? null : (
+            <Row
+              {...(spaces.status === "CanLoadMore"
+                ? { onPress: () => spaces.loadMore(SPACES) }
+                : {})}
+              title={spaces.status === "CanLoadMore" ? "More spaces" : "Loading…"}
+            />
+          )}
         </Group>
       )}
       <Favorites />

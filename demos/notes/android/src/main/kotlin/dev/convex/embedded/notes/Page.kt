@@ -167,7 +167,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
     val spaceHeld by workspace.space(page.space).heldFlow().collectAsStateWithLifecycle()
 
     val spaceEntry = remember(spacesState, spaceHeld, page.space) {
-        spacesState.valueOrNull.orEmpty().firstOrNull { it.space.id == page.space } ?: spaceHeld.valueOrNull
+        spacesState.items.firstOrNull { it.space.id == page.space } ?: spaceHeld.valueOrNull
     }
     val memberCanEdit = spaceEntry?.member?.role?.canEdit != false
     val readyPhase = phase as? PagePhase.Ready

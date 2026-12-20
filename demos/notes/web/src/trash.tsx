@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery } from "convex/react";
 import { useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
@@ -17,20 +17,20 @@ import {
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
-import { spaceTitle, pageTitle, type Page, type Space } from "../../lib/workspace";
+import { SPACES, spaceTitle, pageTitle, type Page, type Space } from "../../lib/workspace";
 import { Group } from "./group";
 import { clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { useShell } from "./shell";
 import { unheld } from "../../lib/failure";
-import { Banner, Empty, Loading, Region, when } from "./ui";
+import { Banner, Empty, Loading, More, Region, when } from "./ui";
 import { ago } from "../../lib/when";
 import { PAGES } from "./space-list";
 
 /** Every space's trashed pages, newest first, each restorable or deleted for good. */
 export function Trash(): ReactElement {
   const now = useSignal(clock.now);
-  const spaces = useQuery(api.spaces.list, {});
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
   const [purging, setPurging] = useState<Page | null>(null);
   const shell = useShell();
   const purge = useMutation(api.pages.purge);
@@ -39,10 +39,13 @@ export function Trash(): ReactElement {
       <p className="px-1 text-sm text-muted-foreground">
         Pages stay in Trash for 30 days, then are deleted for good.
       </p>
-      {spaces === undefined ? (
+      {spaces.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
-        <Groups spaces={spaces} now={now} onPurge={setPurging} />
+        <>
+          <Groups spaces={spaces.results} now={now} onPurge={setPurging} />
+          <More status={spaces.status} onMore={() => spaces.loadMore(SPACES)} />
+        </>
       )}
       <AlertDialog
         open={purging !== null}

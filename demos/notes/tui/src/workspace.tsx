@@ -1,13 +1,13 @@
 import type { KeyEvent } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/react";
-import { useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { state } from "../../convex/_embedded/keys.ts";
 import { api } from "../../convex/_generated/api.ts";
 import type { Doc, Id } from "../../convex/_generated/dataModel.ts";
 import { decodeLock } from "../../lib/devices.ts";
-import { spaceLocked, spaceName, type Space } from "../../lib/workspace.ts";
+import { SPACES, spaceLocked, spaceName, type Space } from "../../lib/workspace.ts";
 import { client, peers, standing } from "./lib/client.ts";
 import { stanceWord } from "../../lib/stance.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
@@ -35,7 +35,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   useEffect(() => {
     void peers.open();
   }, []);
-  const spaces = useQuery(api.spaces.list, {});
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
   const [focus, setFocus] = useState<Focus>("spaces");
   const [overlay, setOverlay] = useState<Overlay>(NONE);
   const [selection, setSelection] = useState<Selection<Id<"spaces">>>(FIRST);
@@ -47,7 +47,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   );
   const { width } = useTerminalDimensions();
 
-  const rows = spaces ?? [];
+  const rows = spaces.results;
   const space =
     selection.kind === "first" ? rows[0] : rows.find((row) => row.space._id === selection.id);
   const editable = space !== undefined && space.member.role !== "viewer";
@@ -59,6 +59,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
     if (focus === "spaces") {
       const at = rows.findIndex((row) => row === space);
       const go = (by: number): void => {
+        if (at + by >= rows.length && spaces.status === "CanLoadMore") spaces.loadMore(SPACES);
         const next = rows[Math.max(0, Math.min(rows.length - 1, at + by))];
         if (next !== undefined) choose(next.space._id);
       };
@@ -124,7 +125,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
       {following}
       <box flexDirection="row" flexGrow={1}>
         <Pane width={wide ? 24 : 20} focused={focus === "spaces"}>
-          {spaces === undefined ? (
+          {spaces.status === "LoadingFirstPage" ? (
             <Quiet> …</Quiet>
           ) : rows.length === 0 ? (
             <Quiet> n new space</Quiet>

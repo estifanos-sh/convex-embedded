@@ -629,7 +629,8 @@ fun ApproveSheet(workspace: Workspace, request: String, close: () -> Unit) {
             manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
     }
     val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
-    val spaces = spacesState.valueOrNull.orEmpty()
+    val spaces = spacesState.items
+    val more = !spacesState.isExhausted
     val names = spaces.map {
         workspace.name(it).ifEmpty { if (it.space.isPrivate) "a sealed space" else "an untitled space" }
     }
@@ -654,8 +655,16 @@ fun ApproveSheet(workspace: Workspace, request: String, close: () -> Unit) {
             val sheetColors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             if (spaces.isNotEmpty()) {
                 ListItem(
-                    content = { Text(if (spaces.size == 1) "Reads your space" else "Reads all ${spaces.size} spaces") },
-                    supportingContent = { Text(listed(names)) },
+                    content = {
+                        Text(
+                            when {
+                                more -> "Reads all your spaces"
+                                spaces.size == 1 -> "Reads your space"
+                                else -> "Reads all ${spaces.size} spaces"
+                            },
+                        )
+                    },
+                    supportingContent = { Text(listed(names) + if (more) " and more" else "") },
                     colors = sheetColors,
                     modifier = Modifier.padding(horizontal = 8.dp),
                 )

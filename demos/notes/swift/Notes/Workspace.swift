@@ -50,7 +50,8 @@ final class Workspace {
   /// caller's `people` row on the device, so every handler naming the caller (`caller()`) runs here,
   /// online and offline (docs/spec/sync/pages.yaml, Unreturned).
   let me: Live<Person?>
-  let spaces: Live<[SpaceEntry]>
+  /// The caller's spaces, a page at a time (`spaces:list`).
+  let spaces: Pages<SpaceEntry>
   let pins: Pages<PageRow>
   let recent: Pages<Visit>
   let keys: Live<KeysState>
@@ -63,6 +64,9 @@ final class Workspace {
   var failure: Failure?
   /// Each listed space's model, made the first time a read of the list names it.
   @ObservationIgnored private var models: [SpaceID: SpaceModel] = [:]
+  /// A space a route names that the loaded pages of the list don't (`spaces:get`), such as one
+  /// just joined, which the list answers last.
+  @ObservationIgnored private var named: [SpaceID: Live<SpaceEntry>] = [:]
   @ObservationIgnored private(set) weak var app: AppModel?
   /// Follows the favorites into `pinned`.
   @ObservationIgnored private var watches: [Task<Void, Never>] = []
@@ -76,7 +80,7 @@ final class Workspace {
     self.name = name
     client = app.client
     me = Live(client, "people:me")
-    spaces = Live(client, "spaces:list")
+    spaces = Pages(client, "spaces:list", numItems: SpaceModel.batch)
     pins = Pages(client, "local/pins:pinned", numItems: 64)
     recent = Pages(client, "local/recent:list", numItems: 8)
     keys = Live(client, "_embedded/keys:state")
@@ -91,8 +95,8 @@ final class Workspace {
     ]
   }
 
-  /// The spaces in the order the list answered them, in the same turn it lands.
-  var ordered: [SpaceModel] { (spaces.value ?? []).map(model) }
+  /// The spaces the list has loaded, in the order it answered them, in the same turn it lands.
+  var ordered: [SpaceModel] { spaces.results.map(model) }
 
   /// The favorites' ids, assigned only when they change: a title keystroke answers the favorites
   /// anew with the page's new title, which every tree row reading this would otherwise re-run on.
@@ -110,7 +114,10 @@ final class Workspace {
   }
 
   func space(_ id: SpaceID) -> SpaceModel? {
-    models[id] ?? spaces.value?.first { $0.id == id }.map(model)
+    if let held = models[id] { return held }
+    if let listed = spaces.results.first(where: { $0.id == id }) { return model(listed) }
+    if named[id] == nil { named[id] = Live(client, "spaces:get", ["id": id]) }
+    return named[id]?.value.map(model)
   }
 
   /// The page `id` names, opened once and held for the rest of the session, so it opens again at
@@ -281,6 +288,7 @@ final class Workspace {
     recent.reopen()
     keys.reopen()
     devices.reopen()
+    for read in named.values { read.reopen() }
     for model in models.values { model.reopen() }
     for page in opened.values { page.reopen() }
   }
@@ -289,6 +297,8 @@ final class Workspace {
     for watch in watches { watch.cancel() }
     me.close()
     spaces.close()
+    for read in named.values { read.close() }
+    named = [:]
     pins.close()
     recent.close()
     keys.close()
@@ -306,9 +316,10 @@ final class SpaceModel: Identifiable {
   static let batch = 50.0
 
   let id: SpaceID
-  /// The space's row as `spaces:list` answered it when the model was made, kept for once it leaves.
+  /// The space's row as the read that made the model answered it, kept for once it leaves.
   private let first: SpaceEntry
-  let row: Live<SpaceRead>
+  /// The space's row as `spaces:get` answers it now, whether or not a loaded page of the list holds it.
+  let row: Live<SpaceEntry>
   /// The pages whose subpages the tree shows.
   var expanded: Set<PageID> = []
   @ObservationIgnored private weak var workspace: Workspace?
@@ -365,14 +376,14 @@ final class SpaceModel: Identifiable {
     }
   }
 
-  /// The space's row as `spaces:list` answers it now.
-  var entry: SpaceEntry { workspace?.spaces.value?.first { $0.id == id } ?? first }
+  /// The space's row as it stands now.
+  var entry: SpaceEntry { row.value ?? first }
 
   var kind: SpaceKind { entry.space.kind }
   /// This account's membership of the space.
-  var membership: MemberRow { row.value?.member ?? entry.member }
+  var membership: MemberRow { entry.member }
   var role: Role { membership.role }
-  /// The space's name as `spaces:list` carries it.
+  /// The space's name as its row carries it.
   var name: String {
     let shown = entry.name?.shown ?? ""
     return shown.isEmpty ? "Untitled space" : shown

@@ -73,7 +73,7 @@ data class Notice(
 ) {
     data class Action(val label: String, val run: () -> Unit)
 
-    private companion object {
+    companion object {
         val IDS = AtomicLong(0L)
     }
 }
@@ -102,7 +102,8 @@ class Workspace(
      * here, online and offline (docs/spec/sync/pages.yaml, Unreturned).
      */
     val me = client.live<Person?>(scope, "people:me")
-    val spaces = client.live<List<SpaceEntry>>(scope, "spaces:list")
+    /** The caller's spaces, a page at a time (`spaces:list`). */
+    val spaces = client.pages<SpaceEntry>(scope, "spaces:list", numItems = SpaceModel.BATCH) { it.space.id.raw }
     val pins = client.pages<PageRow>(scope, "local/pins:pinned", numItems = 64.0) { it.id.raw }
     val recent = client.pages<Visit>(scope, "local/recent:list", numItems = 8.0) { it.page.id.raw }
     val keys = client.live<KeysState>(scope, "_embedded/keys:state")
@@ -204,7 +205,7 @@ class Workspace(
     }
 
     fun entry(space: SpaceId): SpaceEntry? =
-        spaces.value.orEmpty().firstOrNull { it.space.id == space } ?: space(space).heldEntry()
+        spaces.results.firstOrNull { it.space.id == space } ?: space(space).heldEntry()
 
     fun space(id: SpaceId): SpaceModel = models.getOrPut(id) { SpaceModel(this, id) }
 
@@ -292,7 +293,7 @@ class Workspace(
     }
 
     fun editableSpaceForQuickNote(): SpaceId? {
-        val editableIds = spaces.value.orEmpty()
+        val editableIds = spaces.results
             .filter { it.member.role.canEdit && !(it.space.isPrivate && isLocked) }
             .map { it.space.id }
         if (editableIds.isEmpty()) return null
@@ -573,7 +574,7 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
         got?.close()
     }
 
-    private companion object {
+    companion object {
         /** How many pages of a list or a level of the tree the space asks for at a time. */
         const val BATCH = 50.0
     }
@@ -619,7 +620,7 @@ class SearchModel(private val workspace: Workspace) {
             _phase.value = Phase.Blank
             return
         }
-        val shared = workspace.spaces.value.orEmpty().filter { !it.space.isPrivate }.map { it.space.id }
+        val shared = workspace.spaces.results.filter { !it.space.isPrivate }.map { it.space.id }
         val titles = shared.map { space ->
             space to workspace.client.pages<PageRow>(
                 workspace.scope,
@@ -636,7 +637,7 @@ class SearchModel(private val workspace: Workspace) {
                 numItems = 16.0,
             ) { it.id.raw }
         }
-        val opened = workspace.spaces.value.orEmpty().filter { it.space.isPrivate }.map {
+        val opened = workspace.spaces.results.filter { it.space.isPrivate }.map {
             workspace.space(it.space.id).pages.state
         }
         val states = titles.map { it.second.state } + bodies.map { it.second.state } + opened
@@ -661,7 +662,7 @@ class SearchModel(private val workspace: Workspace) {
         val sharedPages = titles.flatMap { (space, found) ->
             found.results.filter { it.trashedAt == null }.map { PageMatch(it, space) }
         }
-        val privatePages = workspace.spaces.value.orEmpty().filter { it.space.isPrivate }.flatMap { entry ->
+        val privatePages = workspace.spaces.results.filter { it.space.isPrivate }.flatMap { entry ->
             workspace.space(entry.space.id).pages.results.filter { page ->
                 val held = page.title.opened?.lowercase()?.split(Regex("\\s+"))
                 page.trashedAt == null && held != null && words.all { word -> held.any { it.startsWith(word) } }
@@ -710,7 +711,7 @@ class TrashModel(private val workspace: Workspace) {
     private val _confirmPurge = MutableStateFlow<PageRow?>(null)
     val confirmPurge: StateFlow<PageRow?> = _confirmPurge.asStateFlow()
 
-    /** One space's trashed pages, read while the space is in `spaces:list`. */
+    /** One space's trashed pages, read while a loaded page of `spaces:list` holds the space. */
     private class Held(val entry: SpaceEntry, val pages: Pages<PageRow>, val watch: Job)
 
     /** Every listed space's read, by space, following the list as spaces arrive and leave. */
@@ -730,7 +731,7 @@ class TrashModel(private val workspace: Workspace) {
      */
     private fun follow() {
         val opened = ArrayList<Held>()
-        val next = workspace.spaces.value.orEmpty().associate { entry ->
+        val next = workspace.spaces.results.associate { entry ->
             val kept = held[entry.space.id]
             entry.space.id to if (kept == null) open(entry).also(opened::add) else Held(entry, kept.pages, kept.watch)
         }
@@ -754,7 +755,7 @@ class TrashModel(private val workspace: Workspace) {
     }
 
     private fun refresh() {
-        if (workspace.spaces.current is QueryState.Asked || held.values.any { it.pages.current is PagesState.LoadingFirst }) {
+        if (workspace.spaces.current is PagesState.LoadingFirst || held.values.any { it.pages.current is PagesState.LoadingFirst }) {
             _phase.value = Phase.Asked
             return
         }

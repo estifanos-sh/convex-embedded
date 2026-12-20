@@ -1,5 +1,5 @@
 import { api } from "$convex/_generated/api";
-import { useQuery } from "convex/react";
+import { usePaginatedQuery } from "convex/react";
 import { useContext, useEffect, useRef } from "react";
 import { Linking } from "react-native";
 
@@ -9,7 +9,7 @@ import type { Route } from "./navigator";
 import { useWide } from "./theme";
 
 import { decodeInvite } from "../../lib/invite";
-import { decodePageId, type Space } from "../../lib/workspace";
+import { decodePageId, decodeSpaceId, SPACES } from "../../lib/workspace";
 import { useSignal } from "./signal";
 
 /** The space and page a link names, as `pages:get` answers for it; `undefined` for none. */
@@ -20,8 +20,12 @@ async function decodePage(text: string | undefined) {
   return got === null ? undefined : { space: got.page.space, page: got.page._id };
 }
 
-function decodeSpace(spaces: readonly Space[], text: string | undefined) {
-  return spaces.find((space) => space.space._id === text)?.space._id;
+/** The space a link names, as `spaces:get` answers for it; `undefined` for none. */
+async function decodeSpace(text: string | undefined) {
+  const id = decodeSpaceId(text);
+  if (id === undefined) return undefined;
+  const got = await client.query(api.spaces.get, { id }).catch(() => null);
+  return got === null ? undefined : got.space._id;
 }
 
 /**
@@ -29,10 +33,7 @@ function decodeSpace(spaces: readonly Space[], text: string | undefined) {
  * `comments`), a space's `share`, `search?q=`, `trash`, `settings`, `devices`, or the workspace
  * (`home`); an invite link lands on its join. An id this device holds no space or page of lands nowhere.
  */
-async function routes(
-  spaces: readonly Space[],
-  url: string,
-): Promise<readonly Route[] | undefined> {
+async function routes(url: string): Promise<readonly Route[] | undefined> {
   const match = /^[a-z-]+:\/\/([a-z]+)(?:\/([^?#]+))?(?:\?q=([^#]*))?/.exec(url);
   if (match === null) return undefined;
   const [, where, id, query] = match;
@@ -51,7 +52,7 @@ async function routes(
             { kind: where, ...page },
           ];
     case "share": {
-      const space = decodeSpace(spaces, id) ?? page?.space;
+      const space = (await decodeSpace(id)) ?? page?.space;
       return space === undefined ? undefined : [{ kind: "share", space }];
     }
     case "search":
@@ -74,7 +75,8 @@ async function routes(
  */
 export function Links() {
   const wide = useWide();
-  const held = useQuery(api.spaces.list, {});
+  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const held = listed.status === "LoadingFirstPage" ? undefined : listed.results;
   const bodies = useContext(Shelf);
   const drilled = useSignal(drill);
   const launched = useRef(false);
@@ -102,7 +104,7 @@ export function Links() {
     if (held === undefined) return;
     drilled?.spaces.write(held);
     const follow = async (url: string | null | undefined) => {
-      const landed = url == null ? undefined : await routes(held, url);
+      const landed = url == null ? undefined : await routes(url);
       if (landed === undefined) return;
       const shown = landed.find((route) => route.kind === "page");
       if (wide && shown?.kind === "page") {

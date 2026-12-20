@@ -106,7 +106,7 @@ object Drill {
             "icon" -> currentPage(workspace)?.openOverlay(PageOverlay.IconPicker)
             "tags" -> currentPage(workspace)?.openOverlay(PageOverlay.Tags())
             "search" -> {
-                workspace.spaces.state.first { it !is QueryState.Asked }
+                workspace.spaces.state.first { it !is PagesState.LoadingFirst }
                 val model = SearchModel(workspace)
                 model.type(rest)
                 workspace.go(Route.Search(model))
@@ -114,8 +114,8 @@ object Drill {
             "trash" -> workspace.openTrash(replace = true)
             "devices" -> workspace.go(Route.Devices, replace = true)
             "space" -> {
-                workspace.spaces.state.first { it !is QueryState.Asked }
-                workspace.spaces.value.orEmpty().firstOrNull { workspace.name(it) == rest }?.let {
+                workspace.spaces.state.first { it !is PagesState.LoadingFirst }
+                workspace.spaces.results.firstOrNull { workspace.name(it) == rest }?.let {
                     workspace.go(Route.Space(it.space.id))
                 }
             }
@@ -185,9 +185,9 @@ object Drill {
             "newspace" -> {
                 workspace.createSpace(isPrivate = false, title = rest)
                 workspace.spaces.state.first { state ->
-                    state.valueOrNull.orEmpty().any { workspace.name(it) == rest } || state.failureOrNull != null
+                    state.items.any { workspace.name(it) == rest } || state.failureOrNull != null
                 }
-                workspace.spaces.value.orEmpty().firstOrNull { workspace.name(it) == rest }?.let {
+                workspace.spaces.results.firstOrNull { workspace.name(it) == rest }?.let {
                     workspace.go(Route.Space(it.space.id), replace = true)
                 }
             }
@@ -214,7 +214,7 @@ object Drill {
     }
 
     private suspend fun titled(workspace: Workspace, title: String): Pair<SpaceId, PageId> {
-        val entries = workspace.spaces.state.map { it.valueOrNull.orEmpty() }.first { it.isNotEmpty() }
+        val entries = workspace.spaces.state.map { it.items }.first { it.isNotEmpty() }
         val flows = entries.map { entry ->
             workspace.space(entry.space.id).pages.state.map { state ->
                 state.items.firstOrNull { it.name == title && it.trashedAt == null }?.let { entry.space.id to it.id }
@@ -254,10 +254,10 @@ object Drill {
 
     private suspend fun made(workspace: Workspace, spec: String) {
         val (kind, name) = spec.split('|', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return
-        workspace.spaces.state.first { it !is QueryState.Asked }
+        workspace.spaces.state.first { it !is PagesState.LoadingFirst }
         workspace.createSpace(isPrivate = kind == "private", title = name)
         workspace.spaces.state.first { state ->
-            state.valueOrNull.orEmpty().any { workspace.name(it) == name } || state.failureOrNull != null
+            state.items.any { workspace.name(it) == name } || state.failureOrNull != null
         }
     }
 
@@ -269,7 +269,7 @@ object Drill {
     private suspend fun member(workspace: Workspace, spec: String) {
         val parts = spec.split('|', limit = 4).takeIf { it.size == 4 } ?: return
         val space = workspace.spaces.state
-            .mapNotNull { state -> state.valueOrNull.orEmpty().firstOrNull { workspace.name(it) == parts[0] }?.space?.id }
+            .mapNotNull { state -> state.items.firstOrNull { workspace.name(it) == parts[0] }?.space?.id }
             .first()
         val id = workspace.client.mutation<JsonElement>(
             "members:create",
@@ -281,7 +281,7 @@ object Drill {
     private suspend fun page(workspace: Workspace, spec: String) {
         val parts = spec.split('|', limit = 3).takeIf { it.size == 3 } ?: return
         val space = workspace.spaces.state
-            .mapNotNull { state -> state.valueOrNull.orEmpty().firstOrNull { workspace.name(it) == parts[0] }?.space?.id }
+            .mapNotNull { state -> state.items.firstOrNull { workspace.name(it) == parts[0] }?.space?.id }
             .first()
         val client = workspace.client
         val pageId = client.mutation<PageId>(
@@ -361,10 +361,10 @@ object Drill {
     }
 
     private suspend fun seed(workspace: Workspace) {
-        workspace.spaces.state.first { it !is QueryState.Asked }
+        workspace.spaces.state.first { it !is PagesState.LoadingFirst }
         val client = workspace.client
         for (title in listOf("Launch plan", "Roadmap")) {
-            for (each in workspace.spaces.value.orEmpty()) {
+            for (each in workspace.spaces.results) {
                 val space = workspace.space(each.space.id)
                 space.pages.state.first { it !is PagesState.LoadingFirst }
                 space.pages.results.firstOrNull { it.name == title }?.let {
@@ -374,7 +374,7 @@ object Drill {
                 }
             }
         }
-        if (workspace.spaces.value.orEmpty().any { it.space.isPrivate }) return
+        if (workspace.spaces.results.any { it.space.isPrivate }) return
         val journal = client.mutation<SpaceId>("spaces:create", mapOf("kind" to "private", "name" to "Journal"))
         val entry = client.mutation<PageId>(
             "pages:create",
@@ -429,8 +429,8 @@ object Drill {
 
     private suspend fun write(workspace: Workspace, spec: String) {
         val (title, text) = spec.split('|', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return
-        workspace.spaces.state.first { it !is QueryState.Asked }
-        val space = workspace.spaces.value.orEmpty().firstOrNull { !it.space.isPrivate }?.space?.id ?: return
+        workspace.spaces.state.first { it !is PagesState.LoadingFirst }
+        val space = workspace.spaces.results.firstOrNull { !it.space.isPrivate }?.space?.id ?: return
         val client = workspace.client
         val pageId = client.mutation<PageId>(
             "pages:create",
@@ -481,10 +481,10 @@ object Drill {
     }
 
     private suspend fun dump(workspace: Workspace) {
-        workspace.spaces.state.first { it !is QueryState.Asked }
+        workspace.spaces.state.first { it !is PagesState.LoadingFirst }
         val client = workspace.client
         val all = mapOf("numItems" to 200.0, "cursor" to null)
-        for (entry in workspace.spaces.value.orEmpty().filter { !it.space.isPrivate }) {
+        for (entry in workspace.spaces.results.filter { !it.space.isPrivate }) {
             val pages = client.subscribe<PageResult<PageRow>>(
                 "pages:list",
                 mapOf("space" to entry.space.id.raw, "paginationOpts" to all),

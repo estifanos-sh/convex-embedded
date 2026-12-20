@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { type PaginationStatus, usePaginatedQuery, useQuery } from "convex/react";
+import { type PaginationStatus, usePaginatedQuery } from "convex/react";
 import { useDeferredValue, useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
@@ -7,6 +7,7 @@ import { api } from "~convex/_generated/api";
 import {
   opened,
   results,
+  SPACES,
   spaceTitle,
   pageTitle,
   type Result,
@@ -76,11 +77,11 @@ export function SearchPalette(props: {
  * further, so an empty page with more behind it never reads as none.
  */
 function Spaces(props: { query: string; close: () => void }): ReactElement {
-  const spaces = useQuery(api.spaces.list, {});
-  if (spaces === undefined) return <Loading />;
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  if (spaces.status === "LoadingFirstPage") return <Loading />;
   return (
     <>
-      {spaces.map((space) => (
+      {spaces.results.map((space) => (
         <Region
           key={space.space._id}
           fallback={(failure) => (unheld(failure) ? null : <Banner failure={failure} />)}
@@ -92,6 +93,11 @@ function Spaces(props: { query: string; close: () => void }): ReactElement {
           )}
         </Region>
       ))}
+      <Further
+        status={spaces.status}
+        label="Search more spaces"
+        onSelect={() => spaces.loadMore(SPACES)}
+      />
       <div className="group-has-[[cmdk-group],[role=status],[data-more]]/results:hidden">
         <Empty
           title={`Nothing matches “${props.query}”`}

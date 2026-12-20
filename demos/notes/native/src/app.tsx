@@ -267,9 +267,9 @@ function Routed({ screen }: { screen: Screen }) {
 }
 
 function NewPage() {
-  const spaces = useQuery(api.spaces.list, {});
+  const spaces = useQuery(api.spaces.list, { paginationOpts: { numItems: 1, cursor: null } });
   const lock = useLock();
-  const first = spaces?.[0];
+  const first = spaces?.page[0];
   if (first === undefined)
     return (
       <Button

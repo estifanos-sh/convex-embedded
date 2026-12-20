@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   useEffect,
   useRef,
@@ -13,6 +13,7 @@ import { devices, remove, state, unlock } from "~convex/_embedded/keys";
 
 import { decodeLock, decodeRequest, decodeScanned, ordered, type Lock } from "../../lib/devices";
 import { Mark } from "../../lib/mark";
+import { SPACES } from "../../lib/workspace";
 import { ChevronLeft, ChevronRight, Copy, ShieldCheck } from "lucide-react";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
@@ -503,7 +504,7 @@ function Approve(props: {
 }): ReactElement {
   const shell = useShell();
   const run = useMutation(unlock);
-  const spaces = useQuery(api.spaces.list, {});
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const add = async (): Promise<void> => {
     setAttempt({ kind: "asked" });
@@ -515,8 +516,9 @@ function Approve(props: {
       setAttempt({ kind: "failed", failure: failures.decode(error) });
     }
   };
-  const count = spaces === undefined ? null : spaces.length;
-  const sealed = (spaces ?? []).filter((space) => space.space.kind === "private").length;
+  const count = spaces.status === "LoadingFirstPage" ? null : spaces.results.length;
+  const more = spaces.status !== "Exhausted";
+  const sealed = spaces.results.filter((space) => space.space.kind === "private").length;
   return (
     <>
       <DialogHeader className="items-center text-center sm:items-center sm:text-center">
@@ -533,7 +535,9 @@ function Approve(props: {
                   <Item key="reads" size="sm">
                     <ItemContent>
                       <ItemTitle>
-                        {count === 1 ? "Reads your 1 space" : `Reads all ${count} spaces`}
+                        {count === 1 && !more
+                          ? "Reads your 1 space"
+                          : `Reads all ${count}${more ? "+" : ""} spaces`}
                       </ItemTitle>
                       <ItemDescription>The same spaces this browser reads</ItemDescription>
                     </ItemContent>

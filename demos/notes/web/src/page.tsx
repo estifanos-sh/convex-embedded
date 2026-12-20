@@ -61,6 +61,7 @@ import { cn } from "@/lib/utils";
 import {
   spaceDetail,
   spaceLocked,
+  SPACES,
   spaceTitle,
   pageTitle,
   title as named,
@@ -802,15 +803,17 @@ function Section(props: {
 
 function Start(): ReactElement {
   const shell = useShell();
-  const results = useQuery(api.spaces.list, {});
+  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const results = listed.results;
   const recent = usePaginatedQuery(recentList, {}, { initialNumItems: RECENT });
   const now = useSignal(clock.now);
   const spaces = useMemo(
-    () => new Map((results ?? []).map((space) => [space.space._id, space] as const)),
+    () => new Map(results.map((space) => [space.space._id, space] as const)),
     [results],
   );
-  if (results === undefined) return <Loading />;
-  if (results.length === 0) return <FirstSpace onMore={shell.newSpace} />;
+  if (listed.status === "LoadingFirstPage") return <Loading />;
+  if (results.length === 0 && listed.status === "Exhausted")
+    return <FirstSpace onMore={shell.newSpace} />;
   return (
     <>
       <div className="flex flex-col empty:hidden">
@@ -866,6 +869,7 @@ function Start(): ReactElement {
         {results.map((space) => (
           <SpaceLine key={space.space._id} space={space} />
         ))}
+        <More status={listed.status} onMore={() => listed.loadMore(SPACES)} />
       </Section>
     </>
   );

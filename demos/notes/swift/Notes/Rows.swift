@@ -138,7 +138,7 @@ struct Person: Decodable, Equatable {
   let name: String
 }
 
-/// One of the caller's spaces as `spaces:list` answers it.
+/// One of the caller's spaces as `spaces:list` and `spaces:get` answer it.
 struct SpaceEntry: Decodable, Equatable, Identifiable {
   let member: MemberRow
   let space: SpaceRow
@@ -146,12 +146,6 @@ struct SpaceEntry: Decodable, Equatable, Identifiable {
   let name: NameRow?
 
   var id: SpaceID { space._id }
-}
-
-/// One space as `spaces:get` answers it.
-struct SpaceRead: Decodable, Equatable {
-  let member: MemberRow
-  let space: SpaceRow
 }
 
 /// A page this device opened, as `local/recent:list` answers it.

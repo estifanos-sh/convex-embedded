@@ -1,12 +1,12 @@
 import { api } from "$convex/_generated/api";
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { useState } from "react";
+import { type PaginationStatus, useMutation, usePaginatedQuery } from "convex/react";
+import { useState, type ReactNode } from "react";
 
 import { menus, failures } from "./client";
 import { type Failure } from "../../lib/failure";
 import { Pushed } from "./screens";
 import { named } from "./commands";
-import { spaceTitle } from "../../lib/workspace";
+import { SPACES, spaceTitle } from "../../lib/workspace";
 import { counted, none, Told, type Tally } from "./tally";
 import { Banner, Group, IconButton, Loading, Row, Section } from "./ui";
 import { useNow } from "./when";
@@ -19,19 +19,20 @@ import { type Space } from "../../lib/workspace";
  * deleted for good; the deployment deletes what stays 30 days.
  */
 export function TrashScreen({ screen }: { screen: string }) {
-  const spaces = useQuery(api.spaces.list, {});
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
   const [failure, setFailure] = useState<Failure | null>(null);
   return (
     <Pushed screen={screen} title="Trash">
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
-      {spaces === undefined ? (
+      {spaces.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
         <Trashed
+          more={more(spaces.status, () => spaces.loadMore(SPACES))}
           onFailed={(error) => setFailure(failures.decode(error))}
-          spaces={spaces}
+          spaces={spaces.results}
           tally={none}
         />
       )}
@@ -41,13 +42,16 @@ export function TrashScreen({ screen }: { screen: string }) {
 
 type Spaces = {
   spaces: readonly Space[];
+  /** The row that loads the caller's next spaces, `null` once every one has loaded. */
+  more: ReactNode;
   tally: Tally;
   onFailed: (error: unknown) => void;
 };
 
 /** Each space's trashed pages in turn, each carrying what those before it showed to the next. */
-function Trashed({ spaces, tally, onFailed }: Spaces) {
+function Trashed({ spaces, more, tally, onFailed }: Spaces) {
   const [space, ...rest] = spaces;
+  if (space === undefined && more !== null) return <Group>{more}</Group>;
   if (space === undefined) {
     return (
       <Told
@@ -62,6 +66,7 @@ function Trashed({ spaces, tally, onFailed }: Spaces) {
   return (
     <SpaceTrash
       key={space.space._id}
+      more={more}
       onFailed={onFailed}
       space={space}
       spaces={rest}
@@ -74,7 +79,7 @@ function Trashed({ spaces, tally, onFailed }: Spaces) {
 const TRASH = 50;
 
 /** One space's trashed pages, then the spaces after it (`spaces`). */
-function SpaceTrash({ space, spaces, tally, onFailed }: Spaces & { space: Space }) {
+function SpaceTrash({ space, spaces, more, tally, onFailed }: Spaces & { space: Space }) {
   const id = space.space._id;
   const {
     results: pages,
@@ -87,6 +92,7 @@ function SpaceTrash({ space, spaces, tally, onFailed }: Spaces & { space: Space 
   const now = useNow();
   const after = (
     <Trashed
+      more={more}
       onFailed={onFailed}
       spaces={spaces}
       tally={counted(tally, status === "LoadingFirstPage" ? undefined : pages.length)}
@@ -148,5 +154,16 @@ function SpaceTrash({ space, spaces, tally, onFailed }: Spaces & { space: Space 
       </Group>
       {after}
     </>
+  );
+}
+
+/** The row that loads the caller's next spaces, `null` once `status` says every one has loaded. */
+export function more(status: PaginationStatus, onMore: () => void): ReactNode {
+  if (status === "Exhausted") return null;
+  return (
+    <Row
+      {...(status === "CanLoadMore" ? { onPress: onMore } : {})}
+      title={status === "CanLoadMore" ? "More spaces" : "Loading…"}
+    />
   );
 }

@@ -6,8 +6,8 @@ import type { Id } from "../convex/_generated/dataModel.ts";
 import type { Props } from "./kinds.ts";
 import type { Rich } from "./rich.ts";
 
-/** One of the caller's spaces as `spaces:list` answers it: the membership, the space, its name. */
-export type Space = Opened<FunctionReturnType<typeof api.spaces.list>>[number];
+/** One of the caller's spaces as `spaces:list` and `spaces:get` answer it: the membership, the space, its name. */
+export type Space = Opened<FunctionReturnType<typeof api.spaces.get>>;
 
 /** A page row as `pages:list`, `pages:search` and `pages:get` answer it, a private title opened. */
 export type Page = Opened<FunctionReturnType<typeof api.pages.list>>["page"][number];
@@ -19,14 +19,22 @@ export type Hit = Opened<FunctionReturnType<typeof api.blocks.search>>["page"][n
  * A page id as a link names it, opaque to the app (Convex's `Id`): `pages:get` refuses one that
  * names no row.
  */
-function named(text: string): text is Id<"pages"> {
+function named<T extends "pages" | "spaces">(text: string): text is Id<T> {
   return text !== "";
 }
 
 /** The page id a link's text names, `undefined` for none. */
 export function decodePageId(text: string | undefined): Id<"pages"> | undefined {
-  return text !== undefined && named(text) ? text : undefined;
+  return text !== undefined && named<"pages">(text) ? text : undefined;
 }
+
+/** The space id a link's text names, `undefined` for none. */
+export function decodeSpaceId(text: string | undefined): Id<"spaces"> | undefined {
+  return text !== undefined && named<"spaces">(text) ? text : undefined;
+}
+
+/** How many of the caller's spaces a list asks `spaces:list` for at a time. */
+export const SPACES = 50;
 
 /** What the apps show in place of a sealed value this device holds no key to open. */
 export const LOCKED = "🔒 Locked";

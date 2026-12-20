@@ -290,8 +290,7 @@ function header(colors: Palette, actions: ReactNode): ScreenStackHeaderConfigPro
 /** The wide page's crumb: the space it is in. */
 function Crumb({ space }: { space: Id<"spaces"> }) {
   const styles = sheets[useScheme()];
-  const spaces = useQuery(api.spaces.list, {});
-  const entry = spaces?.find((each) => each.space._id === space);
+  const entry = useQuery(api.spaces.get, { id: space });
   return entry === undefined ? <View style={styles.flex} /> : <CrumbName space={entry} />;
 }
 

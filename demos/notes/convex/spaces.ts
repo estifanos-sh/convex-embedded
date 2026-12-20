@@ -1,3 +1,4 @@
+import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
@@ -6,30 +7,31 @@ import { caller, member, membership, principal } from "./lib/access";
 import { memberRow, nameRow, spaceRow } from "./lib/rows";
 import { sealedName } from "./schema";
 
+/** One of the caller's spaces as `list` and `get` answer it. */
+const entry = v.object({ member: memberRow, space: spaceRow, name: v.union(nameRow, v.null()) });
+
 /**
- * Every space of the caller's, each its membership, its row and its name row, whole so a
+ * The caller's spaces, a page at a time, each its membership, its row and its name row, whole so a
  * device holds them and runs every handler that checks them offline. A private space's name this
  * device cannot open yet reads as its envelope, in place (docs/spec/fields/sealed.yaml, Delivered).
  */
 export const list = replicated.query({
-  args: {},
-  returns: v.array(
-    v.object({ member: memberRow, space: spaceRow, name: v.union(nameRow, v.null()) }),
-  ),
-  handler: async (ctx) => {
+  args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(entry),
+  handler: async (ctx, { paginationOpts }) => {
     const user = await principal(ctx);
     const memberships = await ctx.db
       .query("members")
       .withIndex("by_user", (q) => q.eq("user", user))
-      .collect();
-    const spaces = [];
-    for (const membership of memberships) {
+      .paginate(paginationOpts);
+    const page = [];
+    for (const membership of memberships.page) {
       const space = await ctx.db.get(membership.space);
       if (space === null) continue;
       const name = await nameOf(ctx, space._id);
-      spaces.push({ member: membership, space, name });
+      page.push({ member: membership, space, name });
     }
-    return spaces;
+    return { ...memberships, page };
   },
 });
 
@@ -43,7 +45,7 @@ async function nameOf(ctx: QueryCtx, space: GenericId<"spaces">) {
 /** One space the caller is a member of, as `list` answers it. */
 export const get = replicated.query({
   args: { id: v.id("spaces") },
-  returns: v.object({ member: memberRow, space: spaceRow, name: v.union(nameRow, v.null()) }),
+  returns: entry,
   handler: async (ctx, { id }) => {
     const membership = await member(ctx, id, "viewer");
     const space = await ctx.db.get(id);

@@ -123,8 +123,8 @@ private class ShareModel(private val workspace: Workspace, val space: SpaceId) {
         }
     }
 
-    private fun entryOf(spaces: QueryState<List<SpaceEntry>>, held: QueryState<SpaceEntry>): SpaceEntry? =
-        spaces.valueOrNull.orEmpty().firstOrNull { it.space.id == space } ?: held.valueOrNull
+    private fun entryOf(spaces: PagesState<SpaceEntry>, held: QueryState<SpaceEntry>): SpaceEntry? =
+        spaces.items.firstOrNull { it.space.id == space } ?: held.valueOrNull
 
     fun verify() {
         _view.value = View.VerifyCodes
