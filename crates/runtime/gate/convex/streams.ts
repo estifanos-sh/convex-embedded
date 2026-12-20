@@ -254,3 +254,44 @@ export const transformWriteReleasedByReadThenCancelled = query(async () => {
     ),
   ];
 });
+
+const aborted = (error: unknown) =>
+  error instanceof Error
+    ? [
+        error instanceof DOMException,
+        Object.prototype.toString.call(error),
+        Object.getPrototypeOf(error) === DOMException.prototype,
+        error.name,
+        error.message,
+        Reflect.get(error, "code"),
+      ]
+    : String(error);
+
+export const pipeToAborted = query(() =>
+  each([
+    async () => {
+      const controller = new AbortController();
+      controller.abort();
+      try {
+        await new ReadableStream().pipeTo(new WritableStream(), { signal: controller.signal });
+        return "piped";
+      } catch (error) {
+        return aborted(error);
+      }
+    },
+    async () => {
+      const signal = {
+        aborted: true,
+        reason: undefined,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      } as unknown as AbortSignal;
+      try {
+        await new ReadableStream().pipeTo(new WritableStream(), { signal });
+        return "piped";
+      } catch (error) {
+        return aborted(error);
+      }
+    },
+  ]),
+);
