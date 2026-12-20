@@ -129,17 +129,17 @@ impl Txn<'_> {
         based: bool,
     ) -> Result<crate::outbox::Frame, StorageError> {
         let args = self.hosted_value(&push.args)?;
-        let receipt = match mutation {
+        let outcome = match mutation {
             crate::types::CommitMutation::Terminal {
                 owner,
                 mutation_id,
                 result,
-            } => Some(crate::outbox::Receipt {
+            } => crate::outbox::Outcome::Answered(crate::outbox::Receipt {
                 owner: owner.clone(),
                 mutation: mutation_id.clone(),
                 result: self.hosted_value(result)?.into_owned(),
             }),
-            crate::types::CommitMutation::None => None,
+            crate::types::CommitMutation::None => crate::outbox::Outcome::Run,
         };
         let minted: super::super::FxHashSet<(&str, &str)> = push
             .inserts
@@ -209,7 +209,7 @@ impl Txn<'_> {
             &inserts,
             &images,
             &patches,
-            receipt.as_ref(),
+            &outcome,
         ))
     }
 
@@ -253,6 +253,7 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
         (path, args): (&str, &value::Value),
+        forward: &crate::outbox::Forward,
         forwarded: crate::types::Forwarded,
     ) -> Result<(), StorageError> {
         let args = self.hosted_value(args)?;
@@ -264,7 +265,7 @@ impl Txn<'_> {
             &[],
             &[],
             &[],
-            None,
+            &crate::outbox::Outcome::Forwarded(forward.clone()),
         ))?;
         self.origin_record_put(
             mutation_id.as_bytes(),

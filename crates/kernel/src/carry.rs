@@ -42,6 +42,8 @@ pub(super) enum Carry {
 enum Landed {
     Carried(Requeued),
     Done,
+    /// docs/spec/storage/outbox.md, Forwarded, Reconcile
+    Placed(storage::Forward, storage::Forwarded),
     Opened(Option<Box<Opened>>),
     Batch(Batch),
     Shelved(Restored),
@@ -251,6 +253,19 @@ impl Core {
                 } else {
                     self.replication.owe();
                     Carry::Replay(requeued.replays.into())
+                }
+            }
+            (Carry::Replay(mut left), Landed::Placed(forward, forwarded)) => {
+                let placed = left.pop_front().map(|call| (call, forward, forwarded));
+                for (call, request) in self.hosted.relaunch(placed.into_iter().collect()) {
+                    self.bar(call);
+                    self.outbox.reopen(call);
+                    self.calls.carried(call, request);
+                }
+                if left.is_empty() {
+                    Carry::Land
+                } else {
+                    Carry::Replay(left)
                 }
             }
             (Carry::Replay(mut left), Landed::Done) => {
@@ -499,6 +514,13 @@ fn carried(
             let (Some(handlers), Some(call)) = (handlers, left.front()) else {
                 return Ok(Landed::Done);
             };
+            // docs/spec/storage/outbox.md, Forwarded, Reconcile
+            if let storage::Outcome::Forwarded(forward) = &call.outcome {
+                let (_, barrier) = step.remote().envelope().span()?;
+                let forwarded = storage::Forwarded { barrier };
+                outbox.placed(&call.id, forwarded.clone())?;
+                return Ok(Landed::Placed(forward.clone(), forwarded));
+            }
             outbox
                 .replay(handlers.replayed(call)?)
                 .map(|()| Landed::Done)

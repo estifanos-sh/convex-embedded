@@ -67,8 +67,8 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 36 kinds, Alice's `sample` and `react`, `quiet`, `gather` and `elapse`:
-/// 77 actions.
+/// One step. Per device: 37 kinds, Alice's `sample` and `react`, `quiet`, `gather` and `elapse`:
+/// 79 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -229,6 +229,12 @@ pub(super) enum Act {
     React {
         at: usize,
     },
+    /// Device `at` closed and relaunched with its store gone and its outbox kept, as an open
+    /// that cannot read its store empties it and replays the outbox's calls
+    /// (docs/spec/storage/outbox.md, Recovery, Reconcile).
+    Empty {
+        at: usize,
+    },
     /// The frames and link events device `at`'s co-member sent it, taken.
     Take {
         at: usize,
@@ -280,7 +286,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 41;
+    pub(super) const KINDS: usize = 42;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -326,6 +332,7 @@ impl Act {
             Self::Purge { .. } => 38,
             Self::Elapse => 39,
             Self::Trashes { .. } => 40,
+            Self::Empty { .. } => 41,
         }
     }
 }
@@ -1470,6 +1477,7 @@ impl Rooms {
             Act::Stall { at } => Some((at, "stall")),
             Act::Reauth { at } => Some((at, "reauth")),
             Act::Relaunch { at } => Some((at, "relaunch")),
+            Act::Empty { at } => Some((at, "emptied")),
             Act::Crash { at } => Some((at, "crash")),
             Act::Refuse { at, refused: true } => Some((at, "refused")),
             Act::Withhold { at } => Some((at, "withheld")),
@@ -1926,16 +1934,22 @@ impl Rooms {
                     self.world.socket.moved(&mut peer.driven)?;
                 }
             }
-            Act::Relaunch { at } | Act::Crash { at } => {
+            Act::Relaunch { at } | Act::Crash { at } | Act::Empty { at } => {
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
+                let empty = matches!(act, Act::Empty { .. });
                 // The fresh core starts replicating as a host's open starts it, whatever the
                 // network; the network reaches it as its own input.
                 self.world.relaunched(at, online, &mut |mut driven| {
                     if crash {
                         driven.relaunch_crashed(true)
                     } else {
-                        driven.relaunch_between(true, &|_| Ok(()))?;
+                        driven.relaunch_between(true, &|path| {
+                            if empty {
+                                emptied(path)?;
+                            }
+                            Ok(())
+                        })?;
                         Ok(driven)
                     }
                 })?;
@@ -2199,9 +2213,9 @@ impl Rooms {
             ));
             choices.push((Act::Relaunch { at }, 1));
             choices.push((Act::Crash { at }, 1));
+            choices.push((Act::Empty { at }, 1));
             if at == 0 && !self.samples.is_empty() && self.pages.len() < PAGES {
-                choices.push((Act::Sample { at }, 1));
-                choices.push((Act::React { at }, 1));
+                choices.extend([(Act::Sample { at }, 1), (Act::React { at }, 1)]);
             }
             if self.pages.len() < PAGES {
                 choices.push((Act::Page { at }, 1));
@@ -2982,4 +2996,30 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         dir: PathBuf::from(dir),
     };
     tape::run(&notes, args.get(3..).unwrap_or_default())
+}
+
+/// The store at `path` deleted, its outbox's files left: the store's slots are `path` and
+/// `path-<n>`, the outbox's `path-outbox-…`.
+fn emptied(path: &Path) -> Result<(), String> {
+    let (Some(dir), Some(name)) = (
+        path.parent(),
+        path.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return Err("a store path names no file".to_owned());
+    };
+    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let file = entry.file_name();
+        let Some(rest) = file.to_str().and_then(|file| file.strip_prefix(name)) else {
+            continue;
+        };
+        let slot = rest.is_empty()
+            || rest
+                .strip_prefix('-')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if slot {
+            std::fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
 }

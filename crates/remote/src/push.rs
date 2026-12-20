@@ -31,6 +31,12 @@ impl ReplicaId {
             .then(|| Self(value::Hex::encode(&bytes)))
     }
 
+    /// docs/spec/sync/push.yaml, Sent
+    pub(crate) fn held(bytes: [u8; 16]) -> RemoteResult<Self> {
+        Self::decode(bytes)
+            .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

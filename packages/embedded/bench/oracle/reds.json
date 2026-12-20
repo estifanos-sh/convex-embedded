@@ -1131,5 +1131,47 @@
     "entropy": 132,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a reaction to a comment the device does not hold, once a power cut drops the first, is refused EMBEDDED_UNHELD instead of waiting for the deployment (docs/spec/mutations/online.yaml, Unheld)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "history",
+    "op": "refuse",
+    "counter": "file bytes",
+    "growth": 25,
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
+  },
+  {
+    "side": "planted",
+    "class": "twice | the deployment counts # reactions to a comment of the # made",
+    "steps": [
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "react",
+        "at": 0
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": true
+      },
+      {
+        "op": "withhold",
+        "at": 0
+      },
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a forwarded call keeps the replica it waits under in its call frame, and every send of it names that replica (docs/spec/storage/outbox.md, Forwarded, Twice): from a store emptied after the deployment ran it and before its answer landed, the call replayed as a push of no device run, and under the fresh replica the store draws, so the deployment found no receipt and ran it again"
   }
 ]

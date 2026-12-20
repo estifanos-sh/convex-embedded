@@ -246,22 +246,23 @@ impl Core {
         let receipt = request.replay.as_ref().map(crate::hosted::kept);
         let stored = self.stored(&mut |step| {
             let (_, high) = step.remote().envelope().span()?;
-            let forwarded = storage::Forwarded {
-                barrier: high,
+            let forward = storage::Forward {
+                replica: step.replica().id()?,
                 receipt: receipt.clone(),
             };
+            let forwarded = storage::Forwarded { barrier: high };
             step.outbox()
-                .forward(&durable, (&request.name, &args), forwarded)?;
-            Ok(high)
+                .forward(&durable, (&request.name, &args), &forward, forwarded)?;
+            Ok((high, forward.replica))
         });
-        let barrier = match stored {
-            Ok(barrier) => barrier,
+        let (barrier, replica) = match stored {
+            Ok(stored) => stored,
             Err(error) => return self.unstored(call, error),
         };
         let provider = crate::provider_of(&request.stand);
         let asked = crate::hosted::Asked::new(call, request.name.clone(), args, provider);
         self.hosted
-            .mutate(asked.kept(receipt).forwarded(durable), barrier);
+            .mutate(asked.kept(receipt).forwarded(durable, replica), barrier);
         self.bar(call);
         self.calls.defer(call, request, arrival);
     }

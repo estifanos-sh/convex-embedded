@@ -41,8 +41,8 @@ pub(crate) struct Asked {
     mapped: bool,
     request: Option<u32>,
     receipt: Option<(String, String)>,
-    /// docs/spec/sync/push.yaml, Forward; docs/spec/mutations/online.yaml, Offline
-    forward: Option<String>,
+    /// docs/spec/sync/push.yaml, Forward; docs/spec/storage/outbox.md, Twice
+    forward: Option<(String, [u8; 16])>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     provider: Option<u32>,
 }
@@ -67,9 +67,9 @@ impl Asked {
     }
 
     /// docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn forwarded(self, durable: String) -> Self {
+    pub(crate) fn forwarded(self, durable: String, replica: [u8; 16]) -> Self {
         Self {
-            forward: Some(durable),
+            forward: Some((durable, replica)),
             ..self
         }
     }
@@ -102,8 +102,8 @@ impl Asked {
         self.receipt.as_ref()
     }
 
-    pub(crate) fn forward(&self) -> Option<&str> {
-        self.forward.as_deref()
+    pub(crate) const fn forward(&self) -> Option<&(String, [u8; 16])> {
+        self.forward.as_ref()
     }
 
     pub(crate) const fn provider(&self) -> Option<u32> {
@@ -311,18 +311,19 @@ impl Hosted {
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn relaunch(
         &mut self,
-        waiting: Vec<(Carried, storage::Forwarded)>,
+        waiting: Vec<(Carried, storage::Forward, storage::Forwarded)>,
     ) -> Vec<(u32, CallRequest)> {
         let mut placed: Vec<(Asked, i64)> = Vec::with_capacity(waiting.len());
         let mut requests = Vec::with_capacity(waiting.len());
-        for (carried, forwarded) in waiting {
+        for (carried, forward, forwarded) in waiting {
             let call = RELAUNCHED + self.relaunches;
             self.relaunches += 1;
+            let receipt = forward.receipt;
             self.forwards.insert(
                 call,
                 Forward::Reopened {
                     durable: carried.id.clone(),
-                    receipt: forwarded.receipt.clone(),
+                    receipt: receipt.clone(),
                 },
             );
             requests.push((
@@ -333,22 +334,19 @@ impl Hosted {
                     args: carried.args.encode(),
                     stand: Stand::Any,
                     internal: false,
-                    replay: forwarded
-                        .receipt
-                        .clone()
-                        .map(|(mutation_id, owner)| binding::Replay {
-                            mutation_id,
-                            owner,
-                            carried: true,
-                        }),
+                    replay: receipt.clone().map(|(mutation_id, owner)| binding::Replay {
+                        mutation_id,
+                        owner,
+                        carried: true,
+                    }),
                     job: None,
                     landed: None,
                 },
             ));
             placed.push((
                 Asked::new(call, carried.path, carried.args, None)
-                    .kept(forwarded.receipt)
-                    .forwarded(carried.id),
+                    .kept(receipt)
+                    .forwarded(carried.id, forward.replica),
                 forwarded.barrier,
             ));
         }
@@ -485,7 +483,7 @@ impl Hosted {
 
     /// docs/spec/runtime/kernel.yaml, Sessioned, Barred; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn mutate(&mut self, asked: Asked, barrier: i64) {
-        if let Some(durable) = &asked.forward {
+        if let Some((durable, _)) = &asked.forward {
             self.forwards
                 .insert(asked.call, Forward::Called(durable.clone()));
         }
@@ -808,12 +806,9 @@ impl Core {
         // docs/spec/storage/outbox.md, Forwarded
         for (call, barrier) in &placed {
             if let Some(asked) = hosted.placing.get(call)
-                && let Some(durable) = &asked.forward
+                && let Some((durable, _)) = &asked.forward
             {
-                let forwarded = storage::Forwarded {
-                    barrier: *barrier,
-                    receipt: asked.receipt.clone(),
-                };
+                let forwarded = storage::Forwarded { barrier: *barrier };
                 store.outbox().placed(durable, forwarded)?;
             }
         }

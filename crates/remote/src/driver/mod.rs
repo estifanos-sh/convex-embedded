@@ -166,7 +166,7 @@ pub enum Command {
         request: Option<SessionRequestSeqNumber>,
         receipt: Option<(String, String)>,
         /// docs/spec/sync/push.yaml, Forward; docs/spec/storage/outbox.md, Twice
-        forward: Option<String>,
+        forward: Option<(String, [u8; 16])>,
     },
     /// docs/spec/sync/remote.yaml, Called
     Subscribe {
@@ -1517,8 +1517,8 @@ impl RemoteDriver {
                 receipt,
                 forward,
             } => {
-                let sent = if let Some(mutation) = forward {
-                    self.forward(path, args, mutation)
+                let sent = if let Some((mutation, replica)) = forward {
+                    self.forward(path, args, mutation, *replica)
                 } else {
                     path.parse::<UdfPath>()
                         .map(|path| (path, std::mem::take(args)))
@@ -1626,10 +1626,12 @@ impl RemoteDriver {
         function: &str,
         args: &mut ConvexArgs,
         mutation: &str,
+        replica: [u8; 16],
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
+        let replica = crate::push::ReplicaId::held(replica)?;
         let args = crate::push::Forward {
-            replica: &session.replica()?,
+            replica: &replica,
             root: &session.root()?,
             runtime: &session.config.runtime,
             mutation,

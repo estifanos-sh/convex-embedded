@@ -53,7 +53,7 @@ pub use keyspace::keyrings::{
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
-pub use outbox::{Carried, Restored};
+pub use outbox::{Carried, Forward, Outcome, Restored};
 pub use owed::Owed;
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "counters")]

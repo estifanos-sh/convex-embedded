@@ -29,7 +29,7 @@ use crate::json;
 use crate::push::Image;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 11;
+const VERSION: u8 = 12;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -306,12 +306,13 @@ impl Frame {
         images: &[Image],
         receipt: Option<&Receipt>,
     ) -> Self {
+        let outcome = receipt.cloned().map_or(Outcome::Run, Outcome::Answered);
         let images: Vec<Cow<'_, Image>> = images.iter().map(Cow::Borrowed).collect();
         let inserts: Vec<(&str, &str)> = inserts
             .iter()
             .map(|(table, row)| (table.as_str(), row.as_str()))
             .collect();
-        Self::patched(id, identity, path, args, &inserts, &images, &[], receipt)
+        Self::patched(id, identity, path, args, &inserts, &images, &[], &outcome)
     }
 
     /// docs/spec/storage/outbox.md, Coded
@@ -327,10 +328,10 @@ impl Frame {
         inserts: &[(&str, &str)],
         images: &[Cow<'_, Image>],
         patches: &[Option<Patch>],
-        receipt: Option<&Receipt>,
+        outcome: &Outcome,
     ) -> Self {
         let body = coded(
-            &id, &identity, path, args, inserts, images, patches, receipt,
+            &id, &identity, path, args, inserts, images, patches, outcome,
         );
         Self::Call { id, identity, body }
     }
@@ -414,7 +415,7 @@ fn coded(
     inserts: &[(&str, &str)],
     images: &[Cow<'_, Image>],
     patches: &[Option<Patch>],
-    receipt: Option<&Receipt>,
+    outcome: &Outcome,
 ) -> Vec<u8> {
     let write = |out: &mut value::Writer| {
         out.str(id);
@@ -473,13 +474,21 @@ fn coded(
                 }
             }
         }
-        match receipt {
-            None => out.u64(0),
-            Some(receipt) => {
+        match outcome {
+            Outcome::Run => out.u64(0),
+            Outcome::Answered(receipt) => {
                 out.u64(1);
                 out.str(&receipt.owner);
                 out.str(&receipt.mutation);
                 receipt.result.write(out);
+            }
+            Outcome::Forwarded(forward) => {
+                out.u64(if forward.receipt.is_some() { 3 } else { 2 });
+                out.raw(&forward.replica);
+                if let Some((mutation, owner)) = &forward.receipt {
+                    out.str(mutation);
+                    out.str(owner);
+                }
             }
         }
     };
@@ -499,7 +508,7 @@ struct Called {
     inserts: Vec<(String, String)>,
     images: Vec<Image>,
     patches: Vec<Option<Patch>>,
-    receipt: Option<Receipt>,
+    outcome: Outcome,
 }
 
 impl Called {
@@ -584,12 +593,20 @@ impl Called {
                 patches.push(Some(Patch { key, unset }));
             }
         }
-        let receipt = match input.tag(2)? {
-            0 => None,
-            _ => Some(Receipt {
+        let outcome = match input.tag(4)? {
+            0 => Outcome::Run,
+            1 => Outcome::Answered(Receipt {
                 owner: input.str()?,
                 mutation: input.str()?,
                 result: Value::read(input)?,
+            }),
+            kept => Outcome::Forwarded(Forward {
+                replica: input.array()?,
+                receipt: if kept == 3 {
+                    Some((input.str()?, input.str()?))
+                } else {
+                    None
+                },
             }),
         };
         input.finish()?;
@@ -601,7 +618,7 @@ impl Called {
             inserts,
             images,
             patches,
-            receipt,
+            outcome,
         })
     }
 
@@ -620,7 +637,7 @@ impl Called {
             &inserts,
             &images,
             &self.patches,
-            self.receipt.as_ref(),
+            &self.outcome,
         )
     }
 
@@ -675,7 +692,7 @@ impl Called {
                 reached |= renamed(value, names);
             }
         }
-        if let Some(receipt) = &mut self.receipt {
+        if let Outcome::Answered(receipt) = &mut self.outcome {
             reached |= renamed(&mut receipt.result, names);
         }
         reached
@@ -5073,9 +5090,7 @@ impl Outbox {
             args: called.args,
             inserts: called.inserts,
             images: called.images,
-            receipt: called
-                .receipt
-                .map(|receipt| (receipt.owner, receipt.mutation, receipt.result)),
+            outcome: called.outcome,
         }))
     }
 }
@@ -5109,8 +5124,28 @@ pub struct Carried {
     pub inserts: Vec<(String, String)>,
     /// docs/spec/storage/outbox.md, Images
     pub images: Vec<Image>,
+    /// docs/spec/storage/outbox.md, Coded
+    pub outcome: Outcome,
+}
+
+/// docs/spec/storage/outbox.md, Coded
+#[derive(Clone)]
+pub enum Outcome {
+    /// docs/spec/storage/outbox.md, Coded
+    Run,
     /// docs/spec/storage/outbox.md, Call
-    pub receipt: Option<(String, String, Value)>,
+    Answered(Receipt),
+    /// docs/spec/storage/outbox.md, Forwarded
+    Forwarded(Forward),
+}
+
+/// docs/spec/storage/outbox.md, Forwarded; docs/spec/mutations/online.yaml, Offline
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forward {
+    /// docs/spec/storage/outbox.md, Twice
+    pub replica: [u8; 16],
+    /// docs/spec/runtime/tabs.yaml, Receipt
+    pub receipt: Option<(String, String)>,
 }
 
 fn extend(runs: &mut Vec<Run>, identity: &str, at: u64, length: u64) {

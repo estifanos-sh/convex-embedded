@@ -403,7 +403,7 @@ impl Uploads {
                         .store
                         .step(Partition, |store| Ok(store.replica().id()?))?;
                     let request = Upload {
-                        replica: &Self::replica(replica)?,
+                        replica: &ReplicaId::held(replica)?,
                         partition: &session.store.partition()?,
                         pending: &upload,
                         runtime: &session.config.runtime,
@@ -441,7 +441,7 @@ impl Uploads {
         pass: Pass,
     ) -> RemoteResult<()> {
         let request = Upload {
-            replica: &Self::replica(receipt.replica)?,
+            replica: &ReplicaId::held(receipt.replica)?,
             partition: &session.store.partition()?,
             pending: &upload,
             runtime: &session.config.runtime,
@@ -725,11 +725,6 @@ impl Uploads {
             },
             _ => None,
         }
-    }
-
-    fn replica(bytes: [u8; 16]) -> RemoteResult<ReplicaId> {
-        ReplicaId::decode(bytes)
-            .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded

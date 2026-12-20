@@ -421,8 +421,7 @@ impl Session {
     }
 
     pub(crate) fn replica(&self) -> RemoteResult<ReplicaId> {
-        ReplicaId::decode(self.store.replica()?)
-            .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
+        ReplicaId::held(self.store.replica()?)
     }
 
     /// docs/spec/sync/remote.yaml, Identified

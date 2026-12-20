@@ -28,8 +28,6 @@ pub struct SealedImage {
 pub struct Forwarded {
     /// docs/spec/runtime/kernel.yaml, Barred
     pub barrier: i64,
-    /// docs/spec/runtime/tabs.yaml, Receipt
-    pub receipt: Option<(String, String)>,
 }
 
 /// docs/spec/sync/peers.yaml, Effects

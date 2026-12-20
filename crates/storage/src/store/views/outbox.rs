@@ -7,7 +7,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::scoped;
 use crate::arena::Arenas;
 use crate::keyspace::names::Kind;
-use crate::outbox::{At, Carried, Filed, Frame, Items, Keep, Latest, Pinned, Restored, rename};
+use crate::outbox::{
+    At, Carried, Filed, Forward, Frame, Items, Keep, Latest, Outcome, Pinned, Restored, rename,
+};
 use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::revision::REVISIONS;
@@ -27,7 +29,7 @@ pub struct Requeued {
     /// docs/spec/storage/outbox.md, Reconcile
     pub replays: Vec<Carried>,
     /// docs/spec/mutations/online.yaml, Offline
-    pub waiting: Vec<(Carried, Forwarded)>,
+    pub waiting: Vec<(Carried, Forward, Forwarded)>,
 }
 
 pub struct Replayed {
@@ -160,10 +162,11 @@ impl Outbox<'_> {
         &self,
         mutation_id: &str,
         call: (&str, &Value),
+        forward: &crate::outbox::Forward,
         forwarded: Forwarded,
     ) -> Result<(), StorageError> {
         self.store
-            .read(|txn| txn.atomic(|| txn.forward_queue(mutation_id, call, forwarded)))
+            .read(|txn| txn.atomic(|| txn.forward_queue(mutation_id, call, forward, forwarded)))
     }
 
     /// docs/spec/storage/outbox.md, Forwarded
@@ -242,21 +245,28 @@ impl Outbox<'_> {
                     }
                 }
                 txn.driver.outbox_read(&mut |outbox| {
-                    Ok(Requeued {
+                    let mut requeued = Requeued {
                         replays: replays
                             .iter()
                             .filter_map(|id| outbox.read(id).transpose())
                             .collect::<Result<_, _>>()?,
-                        waiting: std::mem::take(&mut waiting)
-                            .into_iter()
-                            .filter_map(|(id, forwarded)| {
-                                outbox
-                                    .read(&id)
-                                    .transpose()
-                                    .map(|call| call.map(|call| (call, forwarded)))
-                            })
-                            .collect::<Result<_, _>>()?,
-                    })
+                        waiting: Vec::with_capacity(waiting.len()),
+                    };
+                    for (id, forwarded) in std::mem::take(&mut waiting) {
+                        let Some(mut call) = outbox.read(&id)? else {
+                            continue;
+                        };
+                        match std::mem::replace(&mut call.outcome, Outcome::Run) {
+                            Outcome::Forwarded(forward) => {
+                                requeued.waiting.push((call, forward, forwarded));
+                            }
+                            outcome => {
+                                call.outcome = outcome;
+                                requeued.replays.push(call);
+                            }
+                        }
+                    }
+                    Ok(requeued)
                 })
             })
         })
@@ -304,16 +314,18 @@ impl Outbox<'_> {
                 let recorded = ReplayCommit {
                     id: replayed.id.clone(),
                     renames: minted.clone(),
-                    receipt: call
-                        .receipt
-                        .as_ref()
-                        .map(|(owner, id, _)| (owner.clone(), id.clone())),
+                    receipt: match &call.outcome {
+                        Outcome::Answered(receipt) => {
+                            Some((receipt.owner.clone(), receipt.mutation.clone()))
+                        }
+                        Outcome::Run | Outcome::Forwarded(_) => None,
+                    },
                 };
                 #[cfg(not(feature = "counters"))]
                 let recorded = ();
                 txn.id_rename(&inserts, &minted)?;
                 let after_images = txn.replayed_images(call.images, &minted)?;
-                let mutation = replayed_receipt(call.receipt, &minted);
+                let mutation = replayed_receipt(call.outcome, &minted);
                 if !minted.is_empty() {
                     txn.driver.outbox_stage(Frame::Bound {
                         identity: txn.identity_key.read().as_ref().to_owned(),
@@ -414,18 +426,16 @@ fn replayed_batch(inserts: &[(String, String)], now_ms: i64) -> WriteBatch<'stat
 }
 
 /// docs/spec/storage/outbox.md, Reconcile
-fn replayed_receipt(
-    receipt: Option<(String, String, Value)>,
-    minted: &[(String, String)],
-) -> CommitMutation {
-    receipt.map_or(CommitMutation::None, |(owner, mutation_id, mut result)| {
-        rename(&mut result, &minted.iter().cloned().collect());
-        CommitMutation::Terminal {
-            owner,
-            mutation_id,
-            result,
-        }
-    })
+fn replayed_receipt(outcome: Outcome, minted: &[(String, String)]) -> CommitMutation {
+    let Outcome::Answered(mut receipt) = outcome else {
+        return CommitMutation::None;
+    };
+    rename(&mut receipt.result, &minted.iter().cloned().collect());
+    CommitMutation::Terminal {
+        owner: receipt.owner,
+        mutation_id: receipt.mutation,
+        result: receipt.result,
+    }
 }
 
 impl Txn<'_> {

@@ -365,14 +365,8 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             }),
         ],
         OriginKind::PushForwarded => vec![
-            Origin::PushForwarded(crate::types::Forwarded {
-                barrier: 7,
-                receipt: None,
-            }),
-            Origin::PushForwarded(crate::types::Forwarded {
-                barrier: 9,
-                receipt: Some(("m1".to_owned(), "client".to_owned())),
-            }),
+            Origin::PushForwarded(crate::types::Forwarded { barrier: 7 }),
+            Origin::PushForwarded(crate::types::Forwarded { barrier: 9 }),
         ],
         OriginKind::PushSealed => vec![
             Origin::PushSealed(Vec::new()),

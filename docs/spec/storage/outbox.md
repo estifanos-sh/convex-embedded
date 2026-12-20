@@ -64,12 +64,12 @@ is one of no inserts and no images (Forwarded).
 
 A replicated mutation the deployment decides waits at its barrier (mutations/online.yaml, Offline)
 as a call in the outbox: the transaction that defers it lays its call under a mutation id of its
-own, and the store keeps beside it, in an Origin record of kind `PushForwarded` under that id, the
-barrier it waits at and its client's receipt key. Any answer but the store's close settles both in
-one transaction. A carry queues it again (Reconcile) only once the store lost that record: while
-the store keeps it, the core places it again at that barrier, and a reset's carry, whose core still
-holds it, places it among the pushes it replays and keeps its record again
-(runtime/kernel.yaml, Barred).
+own, marked forwarded with the replica it waits under and its client's receipt key (Coded), and the
+store keeps beside it, in an Origin record of kind `PushForwarded` under that id, the barrier it
+waits at. Any answer but the store's close settles both in one transaction. While the store keeps that record, the core places
+the call again at that barrier; a carry that finds it lost (Reconcile), and a reset's carry, place
+it at the barrier of every push queued before it and write its record again, so it goes as a
+forward and never as a push of no device run (runtime/kernel.yaml, Barred).
 
 ## Files
 
@@ -80,7 +80,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 11 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 12 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -90,7 +90,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x0B`                                                                                                    |
+| 8     | the format, `0x0C`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -105,11 +105,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x0B` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x0B`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x0C` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x0C`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 11's whole layout. The kept set's records in a
+This section, Frame, Records and Items are format 12's whole layout. The kept set's records in a
 commit's frame, the kept file a header names, a kept index's counts of the items a copy and the
 moves since it laid and of the partitions cleared since, a row's deletion, a `rejected` revision
 and its retraction as items, and a chunk sealed apart from an item (Kept, Compact) are not laid out
@@ -167,7 +167,9 @@ table, its row, its creation time as a float and its plain fields as a value, or
 its row, its creation time, the row's key (the id the store holds the row by, as the codec's id),
 the fields its write set as a value, and the count and names of the fields its write removed: what
 its write changed against the newest base of its partition, table and key laid before it (Base);
-then `0`, or `1` with the receipt's client, its mutation id and its result as a value (Call). An
+then its outcome, one tag: `0` for a call its device ran, `1` with the receipt's client, its
+mutation id and its result as a value (Call), or for a call the deployment decides `2` with the 16
+bytes of its replica, or `3` with them and its receipt's mutation id and client (Forwarded). An
 image of a row the call inserts, or of a row the store holds no base of, is whole; any other is
 `2`, so k writes of one d-byte row hold its d bytes once and each write what it changed. A
 compaction or a rejoin lays every live call coded; one no rename reaches is copied as it lies.
@@ -723,9 +725,8 @@ document to its schema.
 
 With the application's functions and a partition, a queued push the outbox lacks is appended, each
 live call of the partition whose push a migration cut is settled (storage/migration.md, Policy), and
-each other live call of the partition the store lacks, but one waiting at a barrier the store keeps
-(Forwarded), is queued again in written order as a push of
-no device run, under its mutation id, its receipt written in the same commit with the result read
+each other live call of the partition the store lacks is queued again in written order: a forwarded
+one at the barrier of the pushes queued before it (Forwarded), any other as a push of no device run, under its mutation id, its receipt written in the same commit with the result read
 through the ids minted now, whichever way the store came to stand in the partition, the deployment's identity answer included. A replay of its client's then reads that receipt as it
 would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered
 before the store was emptied is not live, and its receipt went with the store.
@@ -777,9 +778,10 @@ Offline after such an open, no replayed write shows until the deployment answers
 
 A write sent before the change and answered after may run twice: the deployment does not deduplicate
 a replay by mutation id. A call waiting at its barrier runs once (Forwarded): its `forward` names the
-mutation id it waits under, and its run's one component call, the push's `fields.push`, keeps the
-value it answered as a receipt of its writer under that id and the writer's `readyThrough`, which no
-push moves while the call is unanswered. A resend after a close took the answer finds that receipt in
+mutation id it waits under and the replica its frame names, never the store's current one, which a
+store emptied or redrawn meanwhile replaced (sync/reclaim.yaml, Fresh); its run's one component
+call, the push's `fields.push`, keeps the value it answered as a receipt of that replica's writer
+under that id and the writer's `readyThrough`, which no push moves while the call is unanswered. A resend after a close took the answer finds that receipt in
 the same call, which unwinds the run's writes and answers the receipt's value. A refusal commits
 nothing and files no receipt, so its resend runs again. The receipt retires once the writer's
 acknowledgement reaches that `readyThrough`, or the writer is sealed (mutations/admission.yaml,

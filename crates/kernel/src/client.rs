@@ -404,7 +404,7 @@ impl Client {
             args: object.clone(),
             request: asked.request(),
             receipt: asked.receipt().cloned(),
-            forward: asked.forward().map(str::to_owned),
+            forward: asked.forward().cloned(),
         };
         self.mutations.insert(call, asked);
         self.wait(Input::Call {

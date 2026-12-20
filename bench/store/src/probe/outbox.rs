@@ -720,7 +720,7 @@ pub fn typed(
                 key: "k0".to_owned(),
                 unset: Vec::new(),
             })],
-            None,
+            &storage::Outcome::Run,
         )
     };
     outbox.probe(&[

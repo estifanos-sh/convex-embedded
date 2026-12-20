@@ -34,7 +34,7 @@ pub enum Flaw {
     /// The outbox's current file of calls with a header of another format (docs/spec/storage/outbox.md,
     /// Frozen).
     Format,
-    /// The same file with its first header copy left of format 11 and only its second written as
+    /// The same file with its first header copy left of this format and only its second written as
     /// another format's: copies that disagree on the format (docs/spec/storage/outbox.md, Version).
     Mixed,
     /// A queued push's envelope record its codec refuses, met as the push settles.

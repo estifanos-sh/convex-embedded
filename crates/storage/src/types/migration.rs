@@ -212,7 +212,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::PushFrames => "push-frames-record",
         OriginKind::PushWritten => "push-written-record",
         OriginKind::PushSealed => "push-sealed-record",
-        OriginKind::PushForwarded => "push-forwarded-record",
+        OriginKind::PushForwarded => "push-forwarded-barrier-record",
     }
 }
 

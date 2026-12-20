@@ -170,18 +170,7 @@ impl Origin {
             Self::Marker => record.flag(false),
             Self::QueuedBase(image) => record.value(image),
             Self::PushAuthor(worker) => record.text(worker),
-            Self::PushForwarded(forwarded) => {
-                let (mutation, client) = forwarded
-                    .receipt
-                    .as_ref()
-                    .map_or((None, None), |(mutation, client)| {
-                        (Some(mutation.as_str()), Some(client.as_str()))
-                    });
-                record
-                    .int(forwarded.barrier)
-                    .opt_text(mutation)
-                    .opt_text(client)
-            }
+            Self::PushForwarded(forwarded) => record.int(forwarded.barrier),
             Self::PushWritten(written) => record.bytes(&written.encode()),
             Self::PushSealed(sealed) => {
                 sealed
@@ -349,8 +338,7 @@ impl Origin {
             OriginKind::PushSealed => Self::PushSealed(sealed_images(&mut values)?),
             OriginKind::PushForwarded => {
                 let barrier = values.int()?;
-                let receipt = values.opt_text()?.zip(values.opt_text()?);
-                Self::PushForwarded(super::Forwarded { barrier, receipt })
+                Self::PushForwarded(super::Forwarded { barrier })
             }
             OriginKind::PushReads => {
                 let count = values.count()?;
