@@ -42,7 +42,7 @@
 //! - `keystroke` and `seeded keystroke` (20): a keystroke into a text `n` long that the device
 //!   installed from the deployment's bounded chunks, and into one it holds as its seed: its
 //!   allocations, bytes allocated and elements weighed, each at most 1.6x its floor (the
-//!   spike's E1; the seeded text's bytes 119 B, what a keystroke into a keyed piece leaves resident).
+//!   spike's E1; the seeded text's bytes 135 B, what a keystroke into a keyed piece leaves resident).
 //!   `keystroke fold`: the deployment's fold of one keystroke into its bounded chunks, the
 //!   elements it weighs at most 1.6x the floor of 4, and its page steps. `typed at the end`:
 //!   keystrokes at the end of the device's own text, one local piece `n` chars long, each read
@@ -786,10 +786,11 @@ fn keystroke_folds(long: usize) -> Out<[u64; 2]> {
 /// The `keystroke` rows: a keystroke's bytes, allocations and elements weighed at most 1.6x their
 /// floors (the spike's E1: 80 B, 2 allocations, 4 elements an edit weighs), and flat from `n` to
 /// `10n`. A keystroke into a seeded text's keyed piece leaves more resident than an edit's 80 B,
-/// which is its bytes' floor: the cut tail and the local piece (2 x 32 B) with their share of a
-/// full leaf's 92 B (its `Arc` and header 56 B, the slab's pointer 8 B, its parent's child and
-/// count 28 B, over 32 pieces: 5.75 B), the record's 40 B slot and its share of its page's
-/// pointer (2 B), and the index's entry for the local piece (8 B): 119.75 B, taken as 119.
+/// which is its bytes' floor: the cut tail and the local piece (2 x 40 B, `held::view::Piece`)
+/// with their share of a full leaf's 92 B (its `Arc` and header 56 B, the slab's pointer 8 B, its
+/// parent's child and count 28 B, over 32 pieces: 5.75 B), the record's 40 B slot and its share
+/// of its page's pointer (2 B), and the index's entry for the local piece (8 B): 135.75 B, taken
+/// as 135.
 fn keystroke_lines() -> Out<Vec<String>> {
     let mut out = Vec::new();
     let sizes = (100_000, 1_000_000);
@@ -804,7 +805,7 @@ fn keystroke_lines() -> Out<Vec<String>> {
             5 * at.max(at_m) <= 8 * floor,
         )
     };
-    for (name, seeded, floor) in [("keystroke", false, 80), ("seeded keystroke", true, 119)] {
+    for (name, seeded, floor) in [("keystroke", false, 80), ("seeded keystroke", true, 135)] {
         let (small, large) = (keystrokes(100_000, seeded)?, keystrokes(1_000_000, seeded)?);
         println!(
             "{name}: {} and {} bytes left resident a keystroke",
