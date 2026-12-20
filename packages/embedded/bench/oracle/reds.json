@@ -1384,5 +1384,24 @@
     ],
     "owner": "components (T-01a295ba-02a3-7355-a6d5-53f31f623dff)",
     "cause": "a replicated mutation calling a component the deployment installs is the deployment's to decide (docs/spec/mutations/replay.yaml, Deployment; crates/kernel/src/handlers/nest.rs, nest): with the call refused EMBEDDED_UNSUPPORTED on the device, every visit fails written"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "sealing (trust after an emptied store; tape from durable-calls T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "after an open empties Bob store he no longer trusts the account that admitted him to the room (docs/spec/sync/keys.yaml, Trusted), so a sealed call that waits for the room keyring (docs/spec/fields/sealed.yaml, Unkeyed) is refused once the keyring answers"
   }
 ]

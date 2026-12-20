@@ -961,10 +961,18 @@ impl Handlers {
                 let shown = format!(
                     "mutation argument references a hosted {tables} id that is not disclosed locally"
                 );
+                // docs/spec/fields/sealed.yaml, Unkeyed
+                let sealed = match &args {
+                    Value::Object(object) => declared
+                        .sealed
+                        .iter()
+                        .any(|arg| object.get(&arg.name).is_some()),
+                    _ => false,
+                };
                 return Err(Refused {
                     fault: authored(StorageError::Unheld(shown)),
                     unheld: true,
-                    loading: false,
+                    loading: sealed,
                 });
             }
         }
