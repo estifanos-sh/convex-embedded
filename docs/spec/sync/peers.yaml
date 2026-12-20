@@ -1554,8 +1554,11 @@ Ranked:
     cell's standing reset, the greatest placed reset above its floor that the record floor below
     leaves, with the sums ranked above it, every placed sum where none stands, so a render walks
     no sum and its cost is flat in the frames the end holds. A placed record a source
-    outranks at any cell it resets, that cell's snapshot leaving it undecided, is absorbed at every
-    cell it resets, its sums still adding: the record floor. An own record whose push the
+    outranks at any plain cell it resets, that cell's snapshot leaving it undecided, is absorbed at every
+    cell it resets, its sums still adding: the record floor. A collaborative field's cell sets no
+    record floor, for its fold ranks each op itself (above) and the deployment never refuses a
+    record writing an order-free op (Superseded), so a field's newer source never hides the record's
+    insert of another row. An own record whose push the
     deployment has not answered, flagged owed (Forked), goes under no record floor until that
     answer, each of its resets standing or absorbed at its own cell alone: Convex commits it after
     everything the outranking snapshot holds, so its insert of another row never leaves the device
