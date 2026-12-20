@@ -11,7 +11,9 @@ and each replica's admission row and receipts.
 ## Crossed
 
 Embedded's hot tables stay in `components.embedded`, and every write or rerun crosses into the
-component exactly once.
+component exactly once: a call into `components.embedded` beyond the calls the same function makes
+without Embedded is a crossing, and the application's own component calls, its authentication's
+among them, are not.
 
 ## Schema
 
