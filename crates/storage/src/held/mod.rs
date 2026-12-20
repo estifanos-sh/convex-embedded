@@ -1075,10 +1075,11 @@ impl Chars {
 
     /// docs/spec/fields/held.yaml, Gap
     pub fn forget(&mut self, counter: i64) -> Result<(), StorageError> {
+        let before = self.presence();
         let Some(record) = self.records.remove(&counter) else {
             return Ok(());
         };
-        self.emptied_left(&record);
+        self.emptied_left(&record, before);
         self.images.remove(&counter);
         self.unsaved.left(counter);
         for delete in record.deletes() {
@@ -1092,10 +1093,20 @@ impl Chars {
     }
 
     /// docs/spec/fields/log.yaml, Removed; docs/spec/fields/held.yaml, Moved
-    fn emptied_left(&self, record: &Record) {
-        if record.emptied != record::Emptied::No {
+    fn emptied_left(&self, record: &Record, before: Option<bool>) {
+        if record.emptied != record::Emptied::No && self.presence() != before {
             self.view.stale();
         }
+    }
+
+    /// docs/spec/fields/log.yaml, Removed
+    #[must_use]
+    pub fn presence(&self) -> Option<bool> {
+        self.records
+            .values()
+            .next_back()
+            .filter(|record| !record.stage.answered())
+            .map(|record| record.emptied != record::Emptied::Removed)
     }
 
     fn unhide(&mut self, record: &Record) -> Result<(), StorageError> {
@@ -1190,10 +1201,11 @@ impl Chars {
     /// docs/spec/fields/held.yaml, Anchored
     fn vacate(&mut self, counter: i64, gone: &mut FxHashSet<Handle>) -> Result<(), StorageError> {
         self.images.remove(&counter);
+        let before = self.presence();
         let Some(record) = self.records.remove(&counter) else {
             return Ok(());
         };
-        self.emptied_left(&record);
+        self.emptied_left(&record, before);
         self.unarrive();
         self.unsaved.left(counter);
         self.unhide(&record)?;

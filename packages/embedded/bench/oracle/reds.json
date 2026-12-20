@@ -237,13 +237,6 @@
     "owner": "held fields (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)"
   },
   {
-    "side": "scale",
-    "harness": "core answered pushes",
-    "gate": "core answered pushes an emptied text renders no more views than a text that grows",
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "an emptied text renders 1 view at n=20 and 7 at m=200 against a bound of 0 and 0: the growing text renders 0 at both sizes (its bytes gate counts 0 at both too), so either that measurement counts nothing or emptying really renders extra views"
-  },
-  {
     "side": "oracle",
     "class": "lost | the deployment holds no block # device # made by blocks:split amid stall",
     "steps": [

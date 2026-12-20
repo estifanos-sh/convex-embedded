@@ -508,12 +508,7 @@ impl Field {
     #[must_use]
     pub fn keyed(&self) -> Option<bool> {
         match self {
-            Self::Text(chars) => chars
-                .records
-                .values()
-                .next_back()
-                .filter(|record| !record.stage.answered())
-                .map(|record| record.emptied != Emptied::Removed),
+            Self::Text(chars) => chars.presence(),
             Self::Kinds(containers) => containers
                 .records
                 .values()
