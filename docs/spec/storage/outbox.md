@@ -439,9 +439,10 @@ barrier that is neither, and after one every kept file an index since names stay
 since a barrier lands nothing written after it before what it ordered (storage/durability.md,
 Barrier); a copy that
 cannot run, or fails, leaves the runs where they lie, and what it wrote, or what a compaction that
-then failed left of its copy, goes at the next fence, since no index names it. A kept file is emptied once an index a fence or a
-barrier ordered names none of its bytes and no file of calls is left, and an open's first sync, of all its current file holds, header too, empties the
-one its index does not name.
+then failed left of its copy, goes at the next fence or barrier, since no index names it. A kept file is emptied once an index a fence or a
+barrier ordered names none of its bytes and no file of calls is left, and an open's first fence or
+barrier, after the open synced all its current file holds, header too (Rewritten), empties the one
+its index does not name.
 A compaction runs only once a sync has made the current file the one a power cut keeps.
 
 ## Withdrawn
@@ -468,25 +469,30 @@ with its settlement, a `bound` with the settlement mapping its rows, a framing w
 stamps it), none on rollback, and a transaction that writes the store nothing appends them as a
 frame alone; so a power cut keeps a commit's records exactly when it keeps its batch. Every fence (a
 flush, a close, a FULL commit) syncs the outbox, the log's one file (storage/durability.md, Fence);
-an open treats all its current file holds as unsynced, so the first fence after it syncs it. A
+an open that wrote its current file again synced it before it returned (Rewritten), so the first
+fence after it syncs nothing it holds, and one that relays a file it could not read whole (Left)
+treats all it holds as unsynced, so that fence syncs it. A
 failed sync or order of the outbox ends the instance. A kept index written ahead of those frames
 stays: its sync may already have emptied the kept file the one before it named.
 
 ## Rewritten
 
 An open writes every byte of the current file's frames its scan kept back in place, a copy's worth
-at a time, then its header from the bytes it decoded, the first copy, an order, and the second, and
-syncs the file before it returns: a sync that failed may have left those bytes only in the
-platform's cache, marked written though no disk holds them, and a later sync on the reopened file
-reports nothing of that (Linux clears the error once one descriptor saw it). Written again, they are
-dirty once more, so the open's sync makes them durable or fails and refuses the open, and no commit
-a reopen answers as landed rests on bytes only a cache holds. A frame ending before the file's end
-it scanned is a read that failed. The order between the header copies leaves at most one torn by a
-power cut, the other holding (Current), and a frame written again over the bytes it held reads as
-it did on a disk that writes a sector whole. An open after a clean close rewrites them too: no event
-tells it the last sync before it held, a launch after a crash included, so every open costs one
-write and one sync of the current file beside the read of it, the file a compaction keeps near
-twice its live bytes (Compact).
+at a time, then its header from the bytes it decoded, and syncs the file before it returns: a sync
+that failed may have left those bytes only in the platform's cache, marked written though no disk
+holds them, and a later sync on the reopened file reports nothing of that (Linux clears the error
+once one descriptor saw it). Written again, they are dirty once more, so the open's sync makes them
+durable or fails and refuses the open, and no commit a reopen answers as landed rests on bytes only
+a cache holds. A frame ending before the file's end it scanned is a read that failed. The copy of
+the header that held is written last: where the first held, the frames, the second, an order and
+the first; where only the second held, the first and an order before anything else, then the
+frames and the second. So no write reaches a copy that held, or a sector it lies in (the second's
+is the first frame's), before the other is written and ordered, and a power cut leaves one holding
+(Current) even on a disk whose write in flight fails every sector it touches; a frame written again
+over the bytes it held reads as it did on a disk that writes a sector whole. An open after a clean
+close rewrites them too: no event tells it the last sync before it held, a launch after a crash
+included, so every open costs one write and one sync of the current file beside the read of it, the
+file a compaction keeps near twice its live bytes (Compact).
 
 ## Invariant
 

@@ -1349,12 +1349,12 @@ impl Header {
     /// docs/spec/storage/outbox.md, Current
     fn read(file: &dyn lsm::File, cipher: &Cipher) -> Result<Headed, StorageError> {
         let mut unread = false;
-        for at in [0, COPY as u64] {
+        for (at, holding) in [(0, Held::First), (COPY as u64, Held::Second)] {
             let mut head = [0; SEALED_HEADER];
             match file.read(at, &mut head) {
                 Ok(read) => {
                     if let Some(header) = Self::decode(&head[..read], cipher)? {
-                        return Ok(Headed::Holds(header));
+                        return Ok(Headed::Holds(header, holding));
                     }
                 }
                 Err(_) => unread = true,
@@ -1425,16 +1425,23 @@ impl Header {
 
 /// docs/spec/storage/outbox.md, Current
 enum Headed {
-    Holds(Header),
+    Holds(Header, Held),
     Absent,
     Unread,
+}
+
+/// docs/spec/storage/outbox.md, Rewritten
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    First,
+    Second,
 }
 
 #[cfg(feature = "counters")]
 impl Headed {
     fn header(self) -> Option<Header> {
         match self {
-            Self::Holds(header) => Some(header),
+            Self::Holds(header, _) => Some(header),
             Self::Absent | Self::Unread => None,
         }
     }
@@ -2615,9 +2622,20 @@ fn know(known: &mut FxHashSet<String>, record: &Record<'_>) {
     }
 }
 
+/// docs/spec/storage/outbox.md, Rewritten
+fn repaired(file: &dyn lsm::File, header: &Header) -> Result<(), StorageError> {
+    file.write(0, &header.bytes[..header.size()]).map_err(io)?;
+    file.order().map_err(io)
+}
+
 /// docs/spec/storage/outbox.md, Current, Incompatible
 /// docs/spec/storage/outbox.md, Rewritten
-fn written_again(file: &dyn lsm::File, header: &Header, end: u64) -> Result<(), StorageError> {
+fn written_again(
+    file: &dyn lsm::File,
+    header: &Header,
+    end: u64,
+    holding: Held,
+) -> Result<(), StorageError> {
     let mut buffer = vec![0; COPY];
     let mut at = header.frames();
     while at < end {
@@ -2632,9 +2650,11 @@ fn written_again(file: &dyn lsm::File, header: &Header, end: u64) -> Result<(), 
         at += read as u64;
     }
     let bytes = &header.bytes[..header.size()];
-    file.write(0, bytes).map_err(io)?;
-    file.order().map_err(io)?;
     file.write(COPY as u64, bytes).map_err(io)?;
+    if holding == Held::First {
+        file.order().map_err(io)?;
+        file.write(0, bytes).map_err(io)?;
+    }
     file.sync().map_err(io)
 }
 
@@ -3092,15 +3112,16 @@ impl Outbox {
         let mut unread = [false; 2];
         for (index, file) in files.iter().enumerate() {
             match Header::read(file.as_ref(), &cipher)? {
-                Headed::Holds(header) => headers.push((index, header)),
+                Headed::Holds(header, holding) => headers.push((index, header, holding)),
                 Headed::Unread => unread[index] = true,
                 Headed::Absent => {}
             }
         }
-        headers.sort_unstable_by_key(|(_, header)| std::cmp::Reverse((header.left, header.epoch)));
+        headers
+            .sort_unstable_by_key(|(_, header, _)| std::cmp::Reverse((header.left, header.epoch)));
         let mut versions = [None; 2];
         let mut epochs = [0; 2];
-        for (index, header) in &headers {
+        for (index, header, _) in &headers {
             versions[*index] = Some(header.version);
             epochs[*index] = header.epoch;
         }
@@ -3109,9 +3130,10 @@ impl Outbox {
             shelves[1].size().map_err(io)?,
         ];
         let mut outbox = Self::new(files, shelves, cipher, filled, epochs[0].max(epochs[1]));
-        let mut headers: Vec<Option<(usize, Header)>> = headers.into_iter().map(Some).collect();
+        let mut headers: Vec<Option<(usize, Header, Held)>> =
+            headers.into_iter().map(Some).collect();
         for slot in 0..headers.len() {
-            let Some((index, header)) = headers[slot].take() else {
+            let Some((index, header, holding)) = headers[slot].take() else {
                 continue;
             };
             let size = outbox.files[index].size().map_err(io)?;
@@ -3145,17 +3167,16 @@ impl Outbox {
                     return Err(unrenewed());
                 }
                 outbox.renew = Renew::Relay;
+                // docs/spec/storage/outbox.md, Order
+                outbox.durability = Durability::Unsynced {
+                    epoch: outbox.epoch,
+                };
             } else {
-                outbox.cut(scanned.last)?;
-                written_again(outbox.files[index].as_ref(), &header, outbox.end)?;
+                outbox.reopen(&header, holding, scanned.last)?;
                 if !header.left && left {
                     outbox.renew = Renew::Mark;
                 }
             }
-            // docs/spec/storage/outbox.md, Order
-            outbox.durability = Durability::Unsynced {
-                epoch: outbox.epoch,
-            };
             for (file, shelf) in outbox.retire.iter_mut().enumerate() {
                 if !outbox.index.kept.names(file) {
                     *shelf = Shelf::Retired;
@@ -3163,8 +3184,8 @@ impl Outbox {
             }
             let read = headers
                 .iter_mut()
-                .find_map(|slot| slot.take_if(|(index, _)| *index == other))
-                .map(|(_, header)| header);
+                .find_map(|slot| slot.take_if(|(index, _, _)| *index == other))
+                .map(|(_, header, _)| header);
             let found = versions[other].map(|version| (version, epochs[other]));
             outbox.other =
                 outbox.beside(&header, left, (unread[other], found), read, scanned.known)?;
@@ -3554,6 +3575,23 @@ impl Outbox {
             } else {
                 HEADER
             }) as u64
+    }
+
+    /// docs/spec/storage/outbox.md, Rewritten, Order
+    fn reopen(
+        &mut self,
+        header: &Header,
+        holding: Held,
+        last: Option<u64>,
+    ) -> Result<(), StorageError> {
+        let file = Arc::clone(&self.files[self.current]);
+        if holding == Held::Second {
+            repaired(file.as_ref(), header)?;
+        }
+        self.cut(last)?;
+        written_again(file.as_ref(), header, self.end, holding)?;
+        self.durability = Durability::Synced;
+        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Cut; docs/spec/storage/maintenance.md, Cut
@@ -6994,6 +7032,138 @@ pub fn rewritten(n: usize) -> Result<(u64, u64, u64), StorageError> {
     outbox.sync()?;
     let moved = wrong(&outbox, &|row| if row < half { "three" } else { "two" })?;
     Ok((rewrite, moved, unread))
+}
+
+/// docs/spec/storage/outbox.md, Rewritten
+#[cfg(feature = "counters")]
+struct Sectored {
+    file: Arc<dyn lsm::File>,
+    writes: Arc<std::sync::atomic::AtomicUsize>,
+    cut: usize,
+}
+
+#[cfg(feature = "counters")]
+impl Sectored {
+    const SECTOR: u64 = 512;
+
+    fn gone(&self) -> bool {
+        self.writes.load(std::sync::atomic::Ordering::Acquire) > self.cut
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn failure() -> lsm::Error {
+        lsm::Error::Io {
+            file: "outbox".to_owned(),
+            detail: "the probe's power cut".to_owned(),
+        }
+    }
+}
+
+#[cfg(feature = "counters")]
+impl lsm::File for Sectored {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
+        let write = self
+            .writes
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if write < self.cut {
+            return self.file.write(at, bytes);
+        }
+        if write == self.cut {
+            let from = at / Self::SECTOR * Self::SECTOR;
+            let to = (at + bytes.len() as u64).div_ceil(Self::SECTOR) * Self::SECTOR;
+            let garbage = vec![0xA5; usize::try_from(to - from).unwrap_or(0)];
+            self.file.write(from, &garbage)?;
+        }
+        Err(Self::failure())
+    }
+
+    fn sync(&self) -> Result<(), lsm::Error> {
+        if self.gone() {
+            return Err(Self::failure());
+        }
+        self.file.sync()
+    }
+
+    fn order(&self) -> Result<(), lsm::Error> {
+        if self.gone() {
+            return Err(Self::failure());
+        }
+        self.file.order()
+    }
+
+    fn size(&self) -> Result<u64, lsm::Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
+        if self.gone() {
+            return Err(Self::failure());
+        }
+        self.file.truncate(size)
+    }
+}
+
+/// docs/spec/storage/outbox.md, Rewritten, Current
+#[cfg(feature = "counters")]
+pub fn rewritten_torn(n: usize) -> Result<(u64, u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let mut outbox = Outbox::open(probed(&memory, "rewritten_torn", &|file| file)?, keyed())?;
+    for at in 0..n {
+        outbox.probe(&[marked(at)])?;
+    }
+    outbox.sync()?;
+    let current = outbox.current;
+    drop(outbox);
+    let names = names("rewritten_torn");
+    let image = |names: &[String; 4]| -> Result<Vec<Vec<u8>>, StorageError> {
+        names
+            .iter()
+            .map(|name| {
+                let file = lsm::Io::open(&memory, name).map_err(io)?;
+                let mut bytes = vec![0; usize::try_from(file.size().map_err(io)?).unwrap_or(0)];
+                file.read(0, &mut bytes).map_err(io)?;
+                Ok(bytes)
+            })
+            .collect()
+    };
+    let laid = image(&names)?;
+    let (mut cuts, mut lost) = (0, [0; 2]);
+    for (copy, lost) in lost.iter_mut().enumerate() {
+        let mut torn = laid.clone();
+        if let Some(byte) = torn[current].get_mut(copy * COPY + 20) {
+            *byte ^= 0x40;
+        }
+        let mut cut = 0;
+        loop {
+            for (name, bytes) in names.iter().zip(&torn) {
+                let file = lsm::Io::open(&memory, name).map_err(io)?;
+                file.truncate(0).map_err(io)?;
+                file.write(0, bytes).map_err(io)?;
+            }
+            let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let sectored = probed(&memory, "rewritten_torn", &|file| {
+                Arc::new(Sectored {
+                    file,
+                    writes: Arc::clone(&writes),
+                    cut,
+                })
+            })?;
+            if Outbox::open(sectored, keyed()).is_ok() {
+                break;
+            }
+            cuts += 1;
+            cut += 1;
+            let file = lsm::Io::open(&memory, &names[current]).map_err(io)?;
+            *lost += u64::from(Header::read(file.as_ref(), &keyed())?.header().is_none());
+        }
+    }
+    Ok((cuts, lost[0], lost[1]))
 }
 
 #[cfg(feature = "counters")]

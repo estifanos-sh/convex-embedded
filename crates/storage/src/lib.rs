@@ -52,8 +52,8 @@ pub use outbox::{Carried, Restored};
 pub use outbox::{
     FRAMES, Grown, Measure, RESERVE, Sealed, Typed, Unjoined, emptied, extents, grown, guessed,
     misbound, misjoined, misread, missed, mixed, moved, paced, rebased, rebound, refused, rejoined,
-    rekept, resynced, rewritten, rotted, sealed, tails, torn, typed, unemptied, unguarded,
-    unjoined, unkept_moved, unlaid, unopened, unread_page, unretired, withdrawn_pinned,
+    rekept, resynced, rewritten, rewritten_torn, rotted, sealed, tails, torn, typed, unemptied,
+    unguarded, unjoined, unkept_moved, unlaid, unopened, unread_page, unretired, withdrawn_pinned,
 };
 pub use owed::Owed;
 /// docs/spec/storage/outbox.md, Restored

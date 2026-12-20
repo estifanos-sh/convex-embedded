@@ -50,6 +50,9 @@
 //! - F60: `2n` and `16n` rows deleted, then rows committed while a handed fence is out: no clear
 //!   begins until it returns, whose merge would run without the live tombstones
 //!   (`storage/maintenance.md`, Fenced). Runs with F3.
+//! - F61: `n` and `10n` calls, one header copy torn, then a power cut at each write of the open's
+//!   rewrite on a disk whose write in flight fails every sector it touches: none leaves the
+//!   current file without a header copy that holds (`Rewritten`). Runs with F27.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -1268,6 +1271,34 @@ fn rewritten(n: usize) -> Result<bool, String> {
     ))
 }
 
+/// docs/spec/storage/outbox.md, Rewritten: F61, a power cut at each write of an open's rewrite,
+/// one header copy torn, on a disk whose write in flight fails every sector it touches.
+fn rewritten_torn(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::rewritten_torn(n).map_err(fail)?,
+        storage::rewritten_torn(10 * n).map_err(fail)?,
+    );
+    let mut pass = true;
+    for (name, at) in [
+        ("first", (small.1, large.1)),
+        ("second", (small.2, large.2)),
+    ] {
+        pass &= super::none(
+            "F61",
+            &format!(
+                "outbox open rewrite, the {name} header copy torn: cuts of {} and {} leaving no copy",
+                small.0, large.0
+            ),
+            "cuts",
+            n as u64,
+            at.0,
+            at.1,
+        );
+    }
+    Ok(pass)
+}
+
 fn resynced(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
@@ -1995,7 +2026,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let gates = [
         pins(10),
         extents(10),
-        rewritten(10),
+        rewritten(10).and_then(|pass| Ok(rewritten_torn(10)? & pass)),
         resynced(10),
         unread_page(10),
         uncarried(n),
