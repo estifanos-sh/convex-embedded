@@ -4,6 +4,7 @@ import type { Touched as Row } from "./batch";
 import type { Hold, Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted as InsertedLaw } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 
 interface Touched {
   readonly table: string;
@@ -121,7 +122,7 @@ export class Ledger {
     if (!seated) this.#unseated.add(key(table, id));
   }
 
-  /** docs/spec/fields/sealed.yaml, Rooted: the value this transaction last wrote to `field`. */
+  /** {@link Rooted} */
   staged(table: string, id: string, field: string): Value | undefined {
     const held = this.#values.get(key(table, id))?.fields.get(field);
     return held?.known === true ? held.value : undefined;

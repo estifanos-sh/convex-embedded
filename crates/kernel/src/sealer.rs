@@ -658,7 +658,7 @@ impl Sealer {
         store: &storage::Step<'_>,
     ) -> Result<Option<u64>, storage::StorageError> {
         let envelope = store.remote().envelope();
-        // docs/spec/sync/keys.yaml, Borne: the record inserting the membership waits itself.
+        // docs/spec/sync/keys.yaml, Borne
         let awaited = match self.held.keys() {
             Some(keys) => keys.borne(store)?,
             None => BTreeSet::new(),

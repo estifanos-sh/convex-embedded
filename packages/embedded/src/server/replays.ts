@@ -205,11 +205,7 @@ export class Replays {
     return admits;
   }
 
-  /**
-   * {@link Borne}: the roots a record carries, each appended as its device's principal; a keyless
-   * root only of a row that stands stating keyless, beside the record's insert of its caller's own
-   * membership of it.
-   */
+  /** {@link Borne} */
   async #roots(
     ctx: Ctx,
     capture: Capture,

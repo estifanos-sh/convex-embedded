@@ -12,7 +12,7 @@ use super::{
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
 type Rootings = BTreeMap<((String, String), bool), Vec<(Grantee, Owed)>>;
-/// docs/spec/sync/keys.yaml, Borne: each audience row's root, by the membership row whose push carries it.
+/// docs/spec/sync/keys.yaml, Borne
 type Carriers = BTreeMap<(String, String), (String, String)>;
 
 impl Keys {
@@ -38,8 +38,7 @@ impl Keys {
         self.unsent.insert(appended, unsent.clone());
     }
 
-    /// docs/spec/sync/keys.yaml, Borne: the calls signed since `before`, the root of `name` among
-    /// them, ride with the push inserting `carrier`.
+    /// docs/spec/sync/keys.yaml, Borne
     pub(super) fn bear(
         &mut self,
         name: &(String, String),
@@ -56,12 +55,12 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Borne: a carried root's call answered, so later calls go alone.
+    /// docs/spec/sync/keys.yaml, Borne
     pub(super) fn landed(&mut self, id: u64) {
         self.borne.retain(|_, (_, root)| *root != id);
     }
 
-    /// docs/spec/sync/keys.yaml, Borne: every unsent sender record rides with a push.
+    /// docs/spec/sync/keys.yaml, Borne
     pub(super) fn borne_alone(&self) -> bool {
         self.unsent
             .values()
@@ -556,8 +555,7 @@ impl Keys {
         Ok(self.root_owed(entropy, account, (rooting, born)) || moved)
     }
 
-    /// docs/spec/sync/keys.yaml, Borne: the membership rows of this device's user that no push filed
-    /// yet, whose audience's root is not signed, so the push inserting each waits.
+    /// docs/spec/sync/keys.yaml, Borne
     pub(crate) fn borne(
         &self,
         store: &storage::Step<'_>,
@@ -748,7 +746,7 @@ impl Keys {
     }
 }
 
-/// docs/spec/sync/keys.yaml, Borne: a row this device inserted that no push has filed yet.
+/// docs/spec/sync/keys.yaml, Borne
 fn unfiled_row(store: &storage::Step<'_>, table: &str, row: &str) -> Result<bool, StorageError> {
     Ok(value::Minted::decode(row).is_some() && crate::sealer::hosted(store, table, row)?.is_none())
 }

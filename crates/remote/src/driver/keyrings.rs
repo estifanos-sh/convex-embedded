@@ -22,7 +22,7 @@ pub struct KeyringAppend {
     pub id: u64,
     pub path: &'static str,
     pub args: ::value::Object,
-    /// docs/spec/sync/keys.yaml, Borne: the unfiled row whose inserting push carries this call.
+    /// docs/spec/sync/keys.yaml, Borne
     pub carried: Option<(String, String)>,
 }
 
@@ -83,8 +83,7 @@ impl KeyringRefusal {
     }
 }
 
-/// docs/spec/sync/keys.yaml, Borne: the root calls that wait for the push inserting their row,
-/// and those a push in flight carries.
+/// docs/spec/sync/keys.yaml, Borne
 #[derive(Default)]
 pub(crate) struct Borne {
     parked: BTreeMap<u64, KeyringAppend>,
@@ -96,7 +95,6 @@ impl Borne {
         self.parked.insert(append.id, append);
     }
 
-    /// The calls a record inserting `inserts` carries, by id.
     pub(crate) fn carried(
         &self,
         inserts: &[crate::push::InsertRef],
@@ -118,9 +116,6 @@ impl Borne {
         self.flying.extend(ids);
     }
 
-    /// The calls the push now answered carried, each answered unanswered so its log is read, and
-    /// the rest, whose row a later batch inserts or an earlier one did, sent as appends of their
-    /// own, which the deployment orders ahead of any later push of this session.
     pub(crate) fn landed(&mut self) -> (Vec<u64>, Vec<KeyringAppend>) {
         let flying = std::mem::take(&mut self.flying);
         for id in &flying {

@@ -1085,7 +1085,7 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Ordered
     sealing: Option<u64>,
     unbound: bool,
-    /// docs/spec/sync/keys.yaml, Borne: each root a push carries, its carrier row and its call's id.
+    /// docs/spec/sync/keys.yaml, Borne
     borne: BTreeMap<Digest, ((String, String), u64)>,
     /// docs/spec/sync/keys.yaml, Added
     healing: BTreeMap<(String, String), (Digest, Digest)>,

@@ -86,7 +86,7 @@ pub struct PushEnvelope {
     pub frames: Vec<storage::room::Pushed>,
     /// docs/spec/fields/sealed.yaml, Image
     pub sealed: Vec<storage::SealedImage>,
-    /// docs/spec/sync/keys.yaml, Borne: the root calls this record carries, by id.
+    /// docs/spec/sync/keys.yaml, Borne
     pub roots: Vec<(u64, value::Object)>,
 }
 

@@ -244,7 +244,7 @@ export const pushedValidator = () =>
     claims: v.optional(v.array(roomClaimValidator())),
     /** {@link Image} */
     sealed: v.optional(v.array(sealedImageValidator())),
-    /** {@link Borne}: the keyring roots of the audience rows it inserted, each an append's call. */
+    /** {@link Borne} */
     roots: v.optional(v.array(appendedValidator())),
   });
 export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
@@ -257,8 +257,7 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * and `h` its held fields, each {@link Paged}, a held field's rows too, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
  * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `b` the
  * held fields of those rows that hold a record of its device no fold folded, {@link Paged}, `r` its
- * revision checkpoints, `o` and `x` a
- * stub's size and failure, `y` its room frames, `z` its claims of foreign room records, `j` the
+ * revision checkpoints, `o` and `x` a stub's size and failure, `y` its room frames, `z` its claims of foreign room records, `j` the
  * sealed values its device sealed at the run's commit ({@link Image}) and `g` the roots of the
  * audience rows it inserted ({@link Borne}). A list it holds nothing in is absent.
  */
@@ -908,7 +907,7 @@ export const joinedValidator = () =>
     ),
     effects: v.array(effectValidator()),
     taken: v.array(v.number()),
-    /** The rows it admitted keyless, which the outermost run checks as it commits (docs/spec/fields/sealed.yaml, Rooted). */
+    /** docs/spec/fields/sealed.yaml, Rooted */
     admitted: v.optional(v.array(v.object({ table: v.string(), id: v.string() }))),
     unmetered: readValidator(),
     value: v.any(),
