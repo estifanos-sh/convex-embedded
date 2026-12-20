@@ -45,6 +45,7 @@ export const SEAL_DECLARATION = {
           inviter: "Anchor",
         },
         anchor: {},
+        joined: { nonce: "b12", sealed: "b112" },
       },
     },
     Anchor: { fields: { length: "u32", tip: "b32" } },

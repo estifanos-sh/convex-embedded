@@ -823,6 +823,12 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
+    #[must_use]
+    pub fn vouches(&self) -> u64 {
+        self.keys.vouches.get()
+    }
+
+    /// docs/spec/sync/sealer.yaml, Counted
     pub fn rekey(&mut self, audience: (&str, &str)) -> Result<bool, String> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         self.keys

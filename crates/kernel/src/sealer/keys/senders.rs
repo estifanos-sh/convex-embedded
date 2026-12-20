@@ -108,7 +108,7 @@ impl Keys {
         resolve: Resolve<'_>,
     ) -> bool {
         log.admitted(account)
-            .is_some_and(|(by, _)| self.link_pins(name, by))
+            .is_some_and(|(by, _)| self.link_pins(name, log, (account, by)))
             || self.vouched(name, log, account, resolve)
     }
 

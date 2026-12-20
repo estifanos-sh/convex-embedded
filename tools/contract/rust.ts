@@ -38,6 +38,7 @@ const TYPES: Record<string, string> = {
   b32: "[u8; 32]",
   b48: "[u8; 48]",
   b64: "[u8; 64]",
+  b112: "[u8; 112]",
 };
 const WRITE: Record<string, string> = {
   bool: "out.bool(*{0})",
@@ -60,6 +61,7 @@ const WRITE: Record<string, string> = {
   b32: "out.raw({0})",
   b48: "out.raw({0})",
   b64: "out.raw({0})",
+  b112: "out.raw({0})",
 };
 const READ: Record<string, string> = {
   bool: "input.bool()",
@@ -82,6 +84,7 @@ const READ: Record<string, string> = {
   b32: "input.array::<32>()",
   b48: "input.array::<48>()",
   b64: "input.array::<64>()",
+  b112: "input.array::<112>()",
 };
 const SKIP: Record<string, string> = {
   bool: "input.bool()?;",
@@ -104,6 +107,7 @@ const SKIP: Record<string, string> = {
   b32: "input.take(32)?;",
   b48: "input.take(48)?;",
   b64: "input.take(64)?;",
+  b112: "input.take(112)?;",
 };
 // A record's view reads in place: a string borrowed from the buffer it was read from, a value or
 // bytes left as their encoding, an id rendered whole.
@@ -132,6 +136,7 @@ const COPIED = new Set([
   "b32",
   "b48",
   "b64",
+  "b112",
 ]);
 
 export const snake = (name: string): string =>

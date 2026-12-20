@@ -12,7 +12,8 @@ Keyring:
     the account approved by its request (Approved), each `public`, and a `Key`'s and an
     `Invite`'s `recipient`, the public its entry publishes, every other recipient its 32-byte name (sync/seal.yaml, Published), `Invite{key, recipient}` and
     `Invited{member, recipient, invite, proof}`, an audience's invite and the joining account's own
-    add under it (Invited), and `Anchor{}`, a keyless audience's re-anchor (Anchored),
+    add under it (Invited), `Anchor{}`, a keyless audience's re-anchor (Anchored), and
+    `Joined{nonce, sealed}`, an account's own link pin of one invite, sealed (Trusted),
     each member tagged `device`, `link`, `recovery`,
     `account` or `sealer` (Sealer); a `Key` names a new generation by an id committing to its secret,
     its public, of the newest suite (fields/sealed.yaml, Suited; sync/seal.yaml, Published), a commitment to the (member, recipient) pairs it is wrapped to and, past the
@@ -81,7 +82,30 @@ Trusted:
     A device pins an account root with the act that gave it, kept beside the pin in its store:
     direct, its own act (its own account, a fingerprint it scanned or typed and holds as a `Pin`, or
     the `Invited` of an invite its own account minted); link, an invite text it unlocks, naming the
-    inviter's root, which counts in the one audience whose log holds that `Invite` and nowhere else;
+    inviter's root, which counts in the one audience whose log holds that `Invite` as its own
+    entry, signed by a device of that root, and nowhere else: a keyed audience counts it for the
+    account it admitted by its `Invited` of that `Invite` alone, until a `Remove` of that account,
+    so an `Add` in its place counts no link; a keyless audience, whose admissions name no invite,
+    for an account that inviter admitted there; a re-appended `Invite` (Reappended) counts
+    nowhere, and a successor whose `Succeeds` the log this device holds and verified witnessed
+    (Succeeded) carries that log's link pins, so a log the deployment serves in its place for the
+    same row holds no `Invite` it counts in. From the join's filing (Invited) the unlocking device
+    makes the pin durable as its own account's `Joined{nonce, sealed}`: the audience's root, the
+    `Invite` entry's digest and the inviter's root, sealed AES-256-GCM-SIV under the account's
+    generation newest at its place, its 16-byte tag last, the additional data its label
+    `convex-embedded/seal/joined\0`, the account's root, that generation's id and the signer,
+    refused before the log's first `Key` and after a `Reset` before the `Key` that follows it, as a
+    `Labeled` is (Labeled), so the account log any signed-in user reads names no audience
+    (Appended). A device of the account whose store was emptied, or another device of it, opens the
+    same link pins from the log once its generations open, at its load and as the log grows, and
+    nothing the deployment writes gives one: a `Joined` grants nothing alone, a link pin of its
+    `Invite` counted only as above, never a direct pin. The device owes its `Joined` from the
+    filing until its account log orders it, and `keys.unlock` answers the join once it is ordered
+    (Unlock); one the log refuses on a tip stays unsigned until the tip moves
+    (principles.Explicit); a join the deployment refuses or voids before its audience admits the
+    account drops its link pin, and one it admitted keeps it until its `Joined` is ordered. A
+    device holds its link pins by audience root and invite, so a trust check reads one audience's
+    pins at a logarithmic cost however many audiences the device joined (principles.Cost);
     or via, from an `Add{member, via}` signed by a device of a root it pins, in an audience it
     trusts or a log that audience's successor succeeded, so a via pin carries over to the
     successor, its basis that `via` with the signer's account added and its own taken away, or from an
@@ -935,7 +959,10 @@ Unlock:
     link; a join is one append likewise. This device takes the generation its append opens once, when
     the log orders and verifies the append, and keeps its wrap in its store, so a restart offline
     opens it. The call waits until the act ends: the deployment
-    orders and this device verifies the append, the host answers the slot, or the act is refused.
+    orders and this device verifies the append, the host answers the slot, or the act is refused;
+    an invite's join ends once the deployment filed it and the account log orders its `Joined`
+    (Trusted), never on the audience's admission, which the application's own row of the invite
+    may wait on.
     An invite's call answers `{ audience, token }`, the audience row's id the escrow read named and
     the invite's token, which its text's seed derives (Invited), so the application finds its own
     row of the invite by the token it kept at mint; every other act answers `null`.

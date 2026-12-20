@@ -766,6 +766,7 @@ impl Keys {
         moved |= self.register(entropy);
         moved |= self.relink(entropy).unwrap_or(false);
         moved |= self.relabel(entropy).unwrap_or(false);
+        moved |= self.joined(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
         if moved {
             self.restate();

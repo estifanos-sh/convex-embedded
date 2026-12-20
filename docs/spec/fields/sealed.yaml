@@ -10,7 +10,7 @@ Envelope:
     sealing stream (sync/keys.yaml, Entropy). A row of a sealed field's log is `suite ‖ generation
     ‖ AES-256-GCM-SIV(padded ops) ‖ tag`, 18 bytes over its padded ops: its sender is the one its
     writer's sender record names under that generation, and its nonce is its counter, 8 bytes
-    little-endian and 4 zero bytes, never carried. AES-256-GCM-SIV is the one AEAD of values, rows, links, codes and labels: a nonce repeated
+    little-endian and 4 zero bytes, never carried. AES-256-GCM-SIV is the one AEAD of values, rows, links, codes, labels and link pins: a nonce repeated
     under a key, as a device restored from a backup repeats a counter, leaks only whether two sealed
     pairs of additional data and plaintext are identical. An opener tries each admitted sender of the
     generation the envelope's handle names, in id order, and an envelope none of them authenticates

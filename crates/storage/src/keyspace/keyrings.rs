@@ -117,9 +117,11 @@ pub struct KeyringMint {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringLink {
+    pub invite: [u8; 32],
     pub table: String,
     pub row: String,
     pub root: [u8; 32],
+    pub token: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +197,7 @@ pub struct KeyringsHeld {
     pub minted: Vec<KeyringMint>,
     pub unminted: Vec<String>,
     pub links: Vec<KeyringLink>,
+    pub unlinked: Vec<[u8; 32]>,
     pub anchors: Vec<KeyringAudience>,
     pub anchored: Vec<KeyringAudience>,
     pub device: Option<[u8; 32]>,
@@ -233,6 +236,7 @@ impl KeyringsHeld {
             minted,
             unminted,
             links,
+            unlinked,
             anchors,
             anchored,
             device,
@@ -265,6 +269,7 @@ impl KeyringsHeld {
             && minted.is_empty()
             && unminted.is_empty()
             && links.is_empty()
+            && unlinked.is_empty()
             && anchors.is_empty()
             && anchored.is_empty()
             && device.is_none()
@@ -542,11 +547,20 @@ impl Keys<'_> {
     pub(crate) fn keyrings_link(&mut self, principal: &str, link: &KeyringLink) {
         let key = self
             .keyrings(LINKS, principal)
-            .text(&link.table)
-            .text(&link.row)
+            .bytes(&link.invite)
             .into_bytes();
-        let record = Record::with_capacity(36).bytes(&link.root);
+        let record =
+            Record::with_capacity(link.table.len() + link.row.len() + link.token.len() + 48)
+                .text(&link.table)
+                .text(&link.row)
+                .bytes(&link.root)
+                .text(&link.token);
         self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_unlink(&mut self, principal: &str, invite: &[u8; 32]) {
+        let key = self.keyrings(LINKS, principal).bytes(invite).into_bytes();
+        self.delete(key);
     }
 
     pub(crate) fn keyrings_anchor(
@@ -818,11 +832,14 @@ impl Keys<'_> {
             Ok(())
         })?;
         self.keyrings_visit(LINKS, principal, &mut |mut fields, bytes| {
-            let (table, row) = (fields.text()?, fields.text()?);
+            let invite = root_of(&fields.bytes()?)?;
+            let mut values = Values::new(bytes);
             held.links.push(KeyringLink {
-                table,
-                row,
-                root: root_of(Values::new(bytes).bytes()?)?,
+                invite,
+                table: values.text()?,
+                row: values.text()?,
+                root: root_of(values.bytes()?)?,
+                token: values.text()?,
             });
             Ok(())
         })?;

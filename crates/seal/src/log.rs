@@ -172,6 +172,8 @@ struct Invite {
     by: Digest,
     signer: [u8; 32],
     live: bool,
+    /// docs/spec/sync/keys.yaml, Trusted
+    entry: Digest,
 }
 
 impl Invite {
@@ -228,6 +230,8 @@ pub struct Log {
     /// docs/spec/sync/seal.yaml, Verifier
     keys: Keys,
     pins: BTreeSet<Digest>,
+    /// docs/spec/sync/keys.yaml, Trusted
+    joined: Vec<Joined>,
     /// docs/spec/sync/seal.yaml, Verifier
     pending: Vec<([u8; 32], Anchor)>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
@@ -235,7 +239,7 @@ pub struct Log {
     /// docs/spec/sync/seal.yaml, Verifier
     joining: Vec<(Digest, [u8; 32], u64, Vec<Digest>)>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
-    admissions: BTreeMap<Digest, (Digest, u64)>,
+    admissions: BTreeMap<Digest, Admission>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
     adders: BTreeMap<[u8; 32], [u8; 32]>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
@@ -295,6 +299,31 @@ pub struct Succession {
     pub tip: Digest,
     pub successions: u32,
     pub generations: u32,
+}
+
+/// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
+struct Admission {
+    by: Digest,
+    at: u64,
+    invite: Option<Digest>,
+}
+
+impl Admission {
+    const fn added(by: Digest, at: u64) -> Self {
+        Self {
+            by,
+            at,
+            invite: None,
+        }
+    }
+}
+
+/// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
+pub struct Joined {
+    pub generation: u32,
+    pub signer: [u8; 32],
+    pub nonce: [u8; 12],
+    pub sealed: [u8; 112],
 }
 
 /// docs/spec/sync/seal.yaml, Verifier
@@ -374,6 +403,7 @@ impl Log {
             tenure,
             keys: Keys::Unkeyed,
             pins: BTreeSet::new(),
+            joined: Vec::new(),
             pending,
             reached: BTreeMap::new(),
             joining,
@@ -431,7 +461,8 @@ impl Log {
             self.reach(account, &anchor);
             self.signed.insert((signer, 0), account);
             for (member, _, at, _) in self.joining.iter().filter(|joining| joining.1 == signer) {
-                self.admissions.insert(*member, (account, *at));
+                self.admissions
+                    .insert(*member, Admission::added(account, *at));
             }
         }
         self.pending.clear();
@@ -581,6 +612,15 @@ impl Log {
             ) => self.rotate(id, recipient, members, prev.as_ref())?,
             (Op::Pin { root }, Kind::Device) => {
                 self.pins.insert(*root);
+            }
+            // docs/spec/sync/keys.yaml, Trusted
+            (Op::Joined { nonce, sealed }, Kind::Device) if self.keys.keyed() => {
+                self.joined.push(Joined {
+                    generation: self.newest().unwrap_or_default(),
+                    signer,
+                    nonce: *nonce,
+                    sealed: *sealed,
+                });
             }
             _ => return Err(refused()),
         }
@@ -796,7 +836,8 @@ impl Log {
                 self.removing.remove(&member.key);
                 match account {
                     Some(by) => {
-                        self.admissions.insert(member.key, (by, self.length));
+                        self.admissions
+                            .insert(member.key, Admission::added(by, self.length));
                         if !keyless {
                             self.adders.insert(member.key, signer);
                         }
@@ -832,6 +873,7 @@ impl Log {
                         by,
                         signer,
                         live: true,
+                        entry: *tip,
                     },
                 );
             }
@@ -866,7 +908,8 @@ impl Log {
                 };
                 wrapped(held, &member.key, recipient)?;
                 self.add(member)?;
-                self.admissions.insert(member.key, (by, self.length));
+                self.admissions
+                    .insert(member.key, Admission::added(by, self.length));
                 self.sealers.insert(
                     (member.key, newest),
                     Span {
@@ -890,6 +933,9 @@ impl Log {
             }
             Op::Remove { member } if member.kind == Kind::Account => {
                 self.remove(member)?;
+                if let Some(admission) = self.admissions.get_mut(&member.key) {
+                    admission.invite = None;
+                }
                 self.adders.remove(&member.key);
                 self.named.remove(&member.key);
                 self.entered.remove(&member.key);
@@ -1091,7 +1137,14 @@ impl Log {
         }
         self.removers.remove(member);
         self.removing.remove(member);
-        self.admissions.insert(*member, (by, self.length));
+        self.admissions.insert(
+            *member,
+            Admission {
+                by,
+                at: self.length,
+                invite: Some(*invite),
+            },
+        );
         self.entered.insert(*member, (*signer, *member));
         self.bases.insert(*member, vec![by]);
         match self.generations.len().checked_sub(1) {
@@ -1268,7 +1321,7 @@ impl Log {
         // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
         for (member, signer, at, via) in &self.joining {
             if let Some(by) = admitted.get(signer) {
-                self.admissions.insert(*member, (*by, *at));
+                self.admissions.insert(*member, Admission::added(*by, *at));
                 if by != member {
                     based(&mut self.bases, *member, *by, via);
                 }
@@ -1387,7 +1440,7 @@ impl Log {
         if self.members.get(account) != Some(&Kind::Sealer) {
             return None;
         }
-        self.admissions.get(account).map(|(by, _)| by)
+        self.admissions.get(account).map(|admission| &admission.by)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Strict
@@ -1595,7 +1648,9 @@ impl Log {
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
     #[must_use]
     pub fn admitted(&self, account: &Digest) -> Option<(&Digest, u64)> {
-        self.admissions.get(account).map(|(by, at)| (by, *at))
+        self.admissions
+            .get(account)
+            .map(|admission| (&admission.by, admission.at))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
@@ -1753,6 +1808,50 @@ impl Log {
     #[must_use]
     pub fn pinned(&self, root: &Digest) -> bool {
         self.pins.contains(root)
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    #[must_use]
+    pub fn joined(&self) -> &[Joined] {
+        &self.joined
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    #[must_use]
+    pub fn user(&self) -> Option<&str> {
+        match &self.name {
+            Name::Account { user } => Some(user),
+            Name::Row { .. } => None,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Labeled, Trusted
+    #[must_use]
+    pub const fn sealable(&self) -> bool {
+        self.keys.keyed()
+    }
+
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
+    #[must_use]
+    pub fn admitted_invite(&self, account: &Digest) -> Option<&Digest> {
+        self.admissions.get(account)?.invite.as_ref()
+    }
+
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
+    #[must_use]
+    pub fn minted(&self, invite: &Digest) -> Option<&Digest> {
+        self.invites
+            .get(invite)
+            .filter(|held| held.entry == *invite)
+            .map(|held| &held.by)
+    }
+
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
+    pub fn minted_by<'a>(&'a self, by: &'a Digest) -> impl Iterator<Item = &'a Digest> + 'a {
+        self.invites
+            .iter()
+            .filter(move |(invite, held)| held.entry == **invite && held.by == *by)
+            .map(|(invite, _)| invite)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier

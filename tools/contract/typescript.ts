@@ -23,6 +23,7 @@ const TYPES: Record<string, string> = {
   b32: "Uint8Array",
   b48: "Uint8Array",
   b64: "Uint8Array",
+  b112: "Uint8Array",
 };
 const WRITE: Record<string, string> = {
   bool: "out.bool({0});",
@@ -43,6 +44,7 @@ const WRITE: Record<string, string> = {
   b32: "out.raw({0});",
   b48: "out.raw({0});",
   b64: "out.raw({0});",
+  b112: "out.raw({0});",
 };
 const READ: Record<string, string> = {
   bool: "input.bool()",
@@ -63,6 +65,7 @@ const READ: Record<string, string> = {
   b32: "input.take(32)",
   b48: "input.take(48)",
   b64: "input.take(64)",
+  b112: "input.take(112)",
 };
 /** The writers the bundler calls itself: the schema a native host installs, written as the core reads it. */
 const PUBLISHED = new Set(["Schema"]);

@@ -234,6 +234,10 @@ pub enum Op {
         inviter: Anchor,
     },
     Anchor,
+    Joined {
+        nonce: [u8; 12],
+        sealed: [u8; 112],
+    },
 }
 
 impl Op {
@@ -253,6 +257,7 @@ impl Op {
             Self::Invite { .. } => self.encode_invite(out),
             Self::Invited { .. } => self.encode_invited(out),
             Self::Anchor => out.u64(13),
+            Self::Joined { .. } => self.encode_joined(out),
         }
     }
 
@@ -449,8 +454,18 @@ impl Op {
         inviter.encode(out);
     }
 
+    #[inline(never)]
+    fn encode_joined(&self, out: &mut Writer) {
+        let Self::Joined { nonce, sealed } = self else {
+            return;
+        };
+        out.u64(14);
+        out.raw(nonce);
+        out.raw(sealed);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(14)? {
+        Ok(match input.tag(15)? {
             0 => Self::decode_root(input)?,
             1 => Self::decode_add(input)?,
             2 => Self::decode_remove(input)?,
@@ -464,7 +479,8 @@ impl Op {
             10 => Self::decode_approved(input)?,
             11 => Self::decode_invite(input)?,
             12 => Self::decode_invited(input)?,
-            _ => Self::Anchor,
+            13 => Self::Anchor,
+            _ => Self::decode_joined(input)?,
         })
     }
 
@@ -578,6 +594,14 @@ impl Op {
             invite: input.array::<32>()?,
             proof: input.array::<64>()?,
             inviter: Anchor::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_joined(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Joined {
+            nonce: input.array::<12>()?,
+            sealed: input.array::<112>()?,
         })
     }
 }

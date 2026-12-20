@@ -19,6 +19,7 @@ const RECOVERY: &[u8] = b"convex-embedded/seal/recovery-code\0";
 /// docs/spec/sync/seal.yaml, Domains, Generational
 const CODED: &[u8] = b"convex-embedded/seal/coded\0";
 const LABELED: &[u8] = b"convex-embedded/seal/labeled\0";
+const JOINED: &[u8] = b"convex-embedded/seal/joined\0";
 
 /// docs/spec/sync/seal.yaml, Wiped; docs/spec/sync/keys.yaml, Codes
 #[derive(Clone)]
@@ -199,6 +200,76 @@ pub fn unlabel(
     Reader::new(&plain).str().map_err(SealError::layout)
 }
 
+/// docs/spec/sync/seal.yaml, Generational; docs/spec/sync/keys.yaml, Trusted
+pub fn joined(
+    entropy: &mut Entropy,
+    root: &Digest,
+    generation: &Key,
+    signer: &[u8; 32],
+    pin: &Pin,
+) -> Result<Op, SealError> {
+    let nonce: [u8; NONCE] = entropy.bytes();
+    let aad = joining(root, generation, signer)?;
+    let mut sealed = [0; 112];
+    let (body, tail) = sealed.split_at_mut(96);
+    for (chunk, part) in
+        body.as_chunks_mut::<32>()
+            .0
+            .iter_mut()
+            .zip([pin.room, pin.invite, pin.inviter])
+    {
+        *chunk = part;
+    }
+    let tag = generation
+        .aead()?
+        .encrypt_inout_detached(&nonce.into(), aad.bytes(), body.into())
+        .map_err(|_| SealError::malformed("a sealed join"))?;
+    tail.copy_from_slice(&tag);
+    Ok(Op::Joined { nonce, sealed })
+}
+
+/// docs/spec/sync/keys.yaml, Trusted
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub room: Digest,
+    pub invite: Digest,
+    pub inviter: Digest,
+}
+
+/// docs/spec/sync/seal.yaml, Generational; docs/spec/sync/keys.yaml, Trusted
+pub fn unjoined(
+    root: &Digest,
+    generation: &Key,
+    signer: &[u8; 32],
+    (nonce, sealed): (&[u8; NONCE], &[u8; 112]),
+) -> Result<Pin, SealError> {
+    let aad = joining(root, generation, signer)?;
+    let mut plain = *sealed;
+    let (body, tag) = plain.split_at_mut(96);
+    let tag: [u8; TAG] = (&*tag)
+        .try_into()
+        .map_err(|_| SealError::malformed("a sealed join's tag"))?;
+    let opened = generation.aead()?.decrypt_inout_detached(
+        &(*nonce).into(),
+        aad.bytes(),
+        (&mut *body).into(),
+        &tag.into(),
+    );
+    let pin = match body.as_chunks::<32>().0 {
+        [audience, digest, by] => Some(Pin {
+            room: *audience,
+            invite: *digest,
+            inviter: *by,
+        }),
+        _ => None,
+    };
+    plain.zeroize();
+    match (opened, pin) {
+        (Ok(()), Some(pin)) => Ok(pin),
+        _ => Err(SealError::forged("a sealed join")),
+    }
+}
+
 fn coded(root: &Digest, generation: &Key, key: &[u8; 32]) -> Result<Message, SealError> {
     Message::new(CODED, &mut |out| {
         out.raw(root);
@@ -209,6 +280,14 @@ fn coded(root: &Digest, generation: &Key, key: &[u8; 32]) -> Result<Message, Sea
 
 fn labeled(root: &Digest, generation: &Key, signer: &[u8; 32]) -> Result<Message, SealError> {
     Message::new(LABELED, &mut |out| {
+        out.raw(root);
+        out.raw(generation.id());
+        out.raw(signer);
+    })
+}
+
+fn joining(root: &Digest, generation: &Key, signer: &[u8; 32]) -> Result<Message, SealError> {
+    Message::new(JOINED, &mut |out| {
         out.raw(root);
         out.raw(generation.id());
         out.raw(signer);

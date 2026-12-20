@@ -428,6 +428,8 @@ impl Keys {
                 }
             }
         }
+        // docs/spec/sync/keys.yaml, Trusted
+        let _: bool = self.open_joins();
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
@@ -538,6 +540,8 @@ impl Keys {
                 });
             }
         }
+        // docs/spec/sync/keys.yaml, Trusted
+        let _: bool = self.open_joins();
     }
 
     /// docs/spec/sync/keys.yaml, Generation

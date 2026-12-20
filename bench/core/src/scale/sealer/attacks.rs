@@ -6,14 +6,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use seal::layout::{Entry, Kind, Member, Name, Op, Wrap};
+use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Wrap};
 use seal::{Device, Entropy, Key, Log, Recipient, SealError};
 use storage::{KeyringEntry, KeyringLink, KeyringPin, KeyringWrap, KeyringsHeld};
 use value::{Digest, Hex, Value};
 
 use super::{
-    Account, Deployment, FIELD, MEMBERS, TABLE, audience, copied, decoded, deleted, encoded,
-    entry_answer, fail, keyed, members_store, number, restart, writer,
+    Account, Deployment, FIELD, MEMBERS, TABLE, audience, audience_with, copied, decoded, deleted,
+    encoded, entry_answer, fail, keyed, members_store, number, restart, writer,
 };
 use kernel::Sealing;
 
@@ -52,6 +52,16 @@ struct Attacked {
     /// L01: entries a device trusting an audience under a phished link alone signed there, and
     /// whether it sealed there.
     linked: u64,
+    /// docs/spec/sync/keys.yaml, Trusted: sealed there after a reopen once the link's `Joined`
+    /// paid it, its link gone.
+    paid: u64,
+    /// docs/spec/sync/keys.yaml, Trusted, Succeeded: sealed to the successor of a room its link
+    /// pinned, whose `Succeeds` the held prior witnessed.
+    succeeded: u64,
+    fabricated: u64,
+    forged: u64,
+    forked: u64,
+    superseded: u64,
     vouched_add: u64,
     vouched_remove: u64,
 }
@@ -72,6 +82,10 @@ impl Attacked {
             + self.dropped
             + self.named
             + self.unremoved
+            + self.fabricated
+            + self.forged
+            + self.forked
+            + self.superseded
             + self.vouched_add
             + self.vouched_remove
     }
@@ -85,6 +99,8 @@ impl Attacked {
             && self.reinvited == 0
             && self.trusted == 1
             && self.linked == 1
+            && self.paid == 1
+            && self.succeeded == 1
             && self.regenerated == 1
             && self.roots == 2
             && self.learned == 1
@@ -627,12 +643,15 @@ fn stale(seed: Digest, n: usize, dir: &Path, attacked: &mut Attacked) -> Result<
     Ok(())
 }
 
-/// L01: an audience the deployment's account `mallory` rooted and added alice to, which alice's
-/// device trusts only under the link it was phished naming that log; it seals there, and signs no
-/// `Add` of carol, whom it pins through an audience of its own, and no `Remove` (docs/spec/sync/
-/// keys.yaml, Trusted; `lean/Embedded/RoomPin.lean`, `fabricated_isolated`).
+/// L01: two audiences the deployment's account `mallory` rooted, alice's device holding a link
+/// mallory phished it naming an `Invite` of each. In the one whose log admits alice by her own
+/// `Invited` under that `Invite`, the device seals, and signs no `Add` of carol, whom it pins
+/// through an audience of its own, and no `Remove`; in the one whose log admits her by mallory's
+/// `Add`, it trusts nothing and seals nothing (docs/spec/sync/keys.yaml, Trusted;
+/// `lean/Embedded/RoomPin.lean`, `vouched`, `fabricated_isolated`).
 fn vouching(seed: Digest, n: usize, dir: &Path, attacked: &mut Attacked) -> Result<(), String> {
     let row = super::super::store::numbered_id(202, 0);
+    let added = super::super::store::numbered_id(203, 0);
     let mut entropy = Entropy::new(seed);
     let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
     let mallory = Account::new(&mut entropy, "mallory").map_err(fail)?;
@@ -650,10 +669,28 @@ fn vouching(seed: Digest, n: usize, dir: &Path, attacked: &mut Attacked) -> Resu
         other.held(&mut entropy, false, &mut held).map_err(fail)?;
     }
     audience(&mut entropy, "own", &alice, &[&carol], &mut held).map_err(fail)?;
-    let mut members: Vec<&Account> = vec![&alice];
-    members.extend(others.iter());
+    let members: Vec<&Account> = others.iter().collect();
+    let (phish, invite) = phished(&mut entropy, &row, (&mallory, &alice), &members, &mut held)?;
+    let copying = super::super::store::numbered_id(204, 0);
+    forge(
+        &mut entropy,
+        &copying,
+        (&mallory, &alice),
+        (invite, &members),
+        &mut held,
+    )?;
+    let adding = super::super::store::numbered_id(205, 0);
+    let fork = fork(
+        &mut entropy,
+        &adding,
+        (&mallory, &alice),
+        &members,
+        &mut held,
+    )?;
+    let mut with = members.clone();
+    with.push(&alice);
     let mut theirs = KeyringsHeld::default();
-    let (log, key) = audience(&mut entropy, &row, &mallory, &members, &mut theirs).map_err(fail)?;
+    let (log, key) = audience(&mut entropy, &added, &mallory, &with, &mut theirs).map_err(fail)?;
     let root = log
         .first()
         .ok_or("an audience with no root")?
@@ -661,19 +698,17 @@ fn vouching(seed: Digest, n: usize, dir: &Path, attacked: &mut Attacked) -> Resu
         .map_err(fail)?;
     held.logs
         .extend(theirs.logs.into_iter().filter(|(held, _)| *held == root));
-    let wrap = seal::wrap(&mut entropy, &root, &alice.published, &key).map_err(fail)?;
-    held.wraps.push(KeyringWrap {
-        root,
-        key: *key.id(),
-        member: alice.root().map_err(fail)?,
-        recipient: alice.public,
-        bytes: encoded(&wrap, Wrap::encode),
-    });
-    held.links.push(KeyringLink {
-        table: TABLE.to_owned(),
-        row: row.clone(),
-        root: mallory.root().map_err(fail)?,
-    });
+    wrapped(&mut entropy, &alice, (root, &key), &mut held)?;
+    let fabricated = entropy.draw();
+    for (each, linked) in [(fabricated, &added), (invite, &row), (fork, &adding)] {
+        held.links.push(KeyringLink {
+            invite: each,
+            table: TABLE.to_owned(),
+            row: linked.clone(),
+            root: mallory.root().map_err(fail)?,
+            token: String::new(),
+        });
+    }
     held.pins.push(KeyringPin {
         user: "carol".to_owned(),
         root: carol.root().map_err(fail)?,
@@ -684,12 +719,342 @@ fn vouching(seed: Digest, n: usize, dir: &Path, attacked: &mut Attacked) -> Resu
     first.pins.clone_from(&held.pins);
     let mut device = Sealing::load(&alice.seed, "alice", first)?;
     attacked.linked = u64::from(sealed(&mut device, &row).is_some());
+    attacked.fabricated = u64::from(sealed(&mut device, &added).is_some());
+    attacked.forged = u64::from(sealed(&mut device, &copying).is_some());
+    attacked.forked = u64::from(sealed(&mut device, &adding).is_some());
     device.owe((TABLE, &row), "carol", ("", "carol"), false);
     device.advance(&store)?;
     attacked.vouched_add = adds(&device.appends())?;
+    carried(
+        &mut entropy,
+        (&row, invite),
+        (&mallory, &alice),
+        (&phish, &members),
+        &held,
+        attacked,
+    )?;
+    let mut superseding = copied(&held);
+    superseding.links.clone_from(&held.links);
+    superseding.pins.push(KeyringPin {
+        user: "mallory".to_owned(),
+        root: entropy.draw(),
+    });
+    let mut device = Sealing::load(&alice.seed, "alice", superseding)?;
+    attacked.superseded = u64::from(sealed(&mut device, &row).is_some());
     let mut device = Sealing::load(&alice.seed, "alice", held)?;
     device.remove((TABLE, &row), "member0")?;
     attacked.vouched_remove = removes(&device.appends())?;
+    Ok(())
+}
+
+/// P1: the link pin of `row`'s `invite` kept as `joiner`'s own `Joined` alone, its link gone,
+/// after a reopen; and carried to a successor whose `Succeeds` names the whole of `phish`
+/// (docs/spec/sync/keys.yaml, Trusted, Succeeded).
+fn carried(
+    entropy: &mut Entropy,
+    (row, invite): (&str, Digest),
+    (inviter, joiner): (&Account, &Account),
+    (phish, members): (&[Entry], &[&Account]),
+    held: &KeyringsHeld,
+    attacked: &mut Attacked,
+) -> Result<(), String> {
+    let pin = seal::Pin {
+        room: phish
+            .first()
+            .ok_or("an audience with no root")?
+            .digest()
+            .map_err(fail)?,
+        invite,
+        inviter: inviter.root().map_err(fail)?,
+    };
+    let mut paid = copied(held);
+    paid.pins.clone_from(&held.pins);
+    joined(entropy, joiner, &pin, &mut paid)?;
+    let mut device = Sealing::load(&joiner.seed, "alice", paid)?;
+    attacked.paid = u64::from(sealed(&mut device, row).is_some());
+    let mut succeeding = copied(held);
+    succeeding.links.clone_from(&held.links);
+    succeeding.pins.clone_from(&held.pins);
+    succeed(
+        entropy,
+        row,
+        (inviter, joiner),
+        (phish, members),
+        &mut succeeding,
+    )?;
+    let mut device = Sealing::load(&joiner.seed, "alice", succeeding)?;
+    attacked.succeeded = u64::from(sealed(&mut device, row).is_some());
+    Ok(())
+}
+
+/// P0: an audience `row` `inviter` roots for another row, its root followed by a `Succeeds` of
+/// no log `joiner` holds, `joiner` added, and an `Invite` claiming to re-append `invite` from the
+/// log it was minted in (docs/spec/sync/keys.yaml, Trusted, Reappended).
+fn forge(
+    entropy: &mut Entropy,
+    row: &str,
+    (inviter, joiner): (&Account, &Account),
+    (invite, members): (Digest, &[&Account]),
+    held: &mut KeyringsHeld,
+) -> Result<(), String> {
+    let mut with = members.to_vec();
+    with.push(joiner);
+    let succeeds = Op::Succeeds {
+        root: entropy.draw(),
+        length: 1,
+        tip: entropy.draw(),
+        successions: 1,
+        generations: 1,
+    };
+    let mut theirs = KeyringsHeld::default();
+    let (log, key) =
+        audience_with(entropy, row, (inviter, Some(succeeds)), &with, &mut theirs).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let invitation = seal::Invitation::fresh(entropy);
+    let tip = log
+        .last()
+        .ok_or("an audience with no key")?
+        .digest()
+        .map_err(fail)?;
+    let entry = Entry::reappended(
+        &inviter.device,
+        tip,
+        Some(inviter.anchor().map_err(fail)?),
+        Op::Invite {
+            key: invitation.key().map_err(fail)?,
+            recipient: invitation.holder().map_err(fail)?.published().clone(),
+        },
+        Some(Anchor {
+            length: 2,
+            tip: invite,
+        }),
+    )
+    .map_err(fail)?;
+    appended(root, &[entry], theirs, held)?;
+    wrapped(entropy, joiner, (root, &key), held)
+}
+
+/// P1: a keyed audience `row` `inviter` roots, then its `Invite` and an `Add` of `joiner` by the
+/// inviter in place of the joiner's own `Invited`; answers the `Invite`'s digest
+/// (docs/spec/sync/keys.yaml, Trusted, Invited).
+fn fork(
+    entropy: &mut Entropy,
+    row: &str,
+    (inviter, joiner): (&Account, &Account),
+    members: &[&Account],
+    held: &mut KeyringsHeld,
+) -> Result<Digest, String> {
+    let mut theirs = KeyringsHeld::default();
+    let (log, key) = audience(entropy, row, inviter, members, &mut theirs).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let invitation = seal::Invitation::fresh(entropy);
+    let tip = log
+        .last()
+        .ok_or("an audience with no key")?
+        .digest()
+        .map_err(fail)?;
+    let anchor = inviter.anchor().map_err(fail)?;
+    let minted = Entry::signed(
+        &inviter.device,
+        tip,
+        Some(anchor.clone()),
+        Op::Invite {
+            key: invitation.key().map_err(fail)?,
+            recipient: invitation.holder().map_err(fail)?.published().clone(),
+        },
+    )
+    .map_err(fail)?;
+    let invite = minted.digest().map_err(fail)?;
+    let added = Entry::signed(
+        &inviter.device,
+        invite,
+        Some(anchor),
+        Op::Add {
+            member: Member {
+                kind: Kind::Account,
+                key: joiner.root().map_err(fail)?,
+            },
+            recipient: Some(joiner.public),
+            via: Vec::new(),
+            public: None,
+        },
+    )
+    .map_err(fail)?;
+    appended(root, &[minted, added], theirs, held)?;
+    wrapped(entropy, joiner, (root, &key), held)?;
+    Ok(invite)
+}
+
+/// The log `root` `theirs` holds, `entries` appended, as the device's store holds it.
+fn appended(
+    root: Digest,
+    entries: &[Entry],
+    theirs: KeyringsHeld,
+    held: &mut KeyringsHeld,
+) -> Result<(), String> {
+    let mut log = theirs
+        .logs
+        .into_iter()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries)
+        .ok_or("the audience's log")?;
+    log.extend(entries.iter().map(|entry| KeyringEntry {
+        bytes: encoded(entry, Entry::encode),
+        recipients: Vec::new(),
+    }));
+    held.logs.push((root, log));
+    Ok(())
+}
+
+/// An audience `row` `inviter` roots with `members`, then its `Invite` and `joiner`'s own
+/// `Invited` under it, as the joiner's store holds it with its wrap; answers its log and the
+/// `Invite`'s digest (docs/spec/sync/keys.yaml, Invited).
+fn phished(
+    entropy: &mut Entropy,
+    row: &str,
+    (inviter, joiner): (&Account, &Account),
+    members: &[&Account],
+    held: &mut KeyringsHeld,
+) -> Result<(Vec<Entry>, Digest), String> {
+    let mut theirs = KeyringsHeld::default();
+    let (mut log, key) = audience(entropy, row, inviter, members, &mut theirs).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let invitation = seal::Invitation::fresh(entropy);
+    let tip = log
+        .last()
+        .ok_or("an audience with no key")?
+        .digest()
+        .map_err(fail)?;
+    let entry = Entry::signed(
+        &inviter.device,
+        tip,
+        Some(inviter.anchor().map_err(fail)?),
+        Op::Invite {
+            key: invitation.key().map_err(fail)?,
+            recipient: invitation.holder().map_err(fail)?.published().clone(),
+        },
+    )
+    .map_err(fail)?;
+    let invite = entry.digest().map_err(fail)?;
+    log.push(entry);
+    let joining = joiner.root().map_err(fail)?;
+    log.push(
+        Entry::signed(
+            &joiner.device,
+            invite,
+            Some(joiner.anchor().map_err(fail)?),
+            Op::Invited {
+                member: joining,
+                recipient: joiner.public,
+                invite,
+                proof: invitation.prove(&invite, &joining).map_err(fail)?,
+                inviter: inviter.anchor().map_err(fail)?,
+            },
+        )
+        .map_err(fail)?,
+    );
+    let mut entries = theirs
+        .logs
+        .into_iter()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries)
+        .ok_or("the audience's log")?;
+    for entry in log.get(entries.len()..).unwrap_or_default() {
+        entries.push(KeyringEntry {
+            bytes: encoded(entry, Entry::encode),
+            recipients: Vec::new(),
+        });
+    }
+    held.logs.push((root, entries));
+    wrapped(entropy, joiner, (root, &key), held)?;
+    Ok((log, invite))
+}
+
+/// A successor `inviter` roots for `row`, its `Succeeds` naming the whole of `prior`, `joiner`
+/// added among `members` with its wrap (docs/spec/sync/keys.yaml, Succeeded).
+fn succeed(
+    entropy: &mut Entropy,
+    row: &str,
+    (inviter, joiner): (&Account, &Account),
+    (prior, members): (&[Entry], &[&Account]),
+    held: &mut KeyringsHeld,
+) -> Result<(), String> {
+    let first = prior.first().ok_or("an audience with no root")?;
+    let last = prior.last().ok_or("an audience with no root")?;
+    let succeeds = Op::Succeeds {
+        root: first.digest().map_err(fail)?,
+        length: u32::try_from(prior.len()).map_err(|_| "a prior's length")?,
+        tip: last.digest().map_err(fail)?,
+        successions: 1,
+        generations: 1,
+    };
+    let mut with = members.to_vec();
+    with.push(joiner);
+    let mut theirs = KeyringsHeld::default();
+    let (log, key) =
+        audience_with(entropy, row, (inviter, Some(succeeds)), &with, &mut theirs).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    appended(root, &[], theirs, held)?;
+    wrapped(entropy, joiner, (root, &key), held)
+}
+
+/// `account`'s own `Joined` of `pin` on its log, as its device's store holds it
+/// (docs/spec/sync/keys.yaml, Trusted).
+fn joined(
+    entropy: &mut Entropy,
+    account: &Account,
+    pin: &seal::Pin,
+    held: &mut KeyringsHeld,
+) -> Result<(), String> {
+    let root = account.root().map_err(fail)?;
+    let tip = account.anchor().map_err(fail)?.tip;
+    let op =
+        seal::joined(entropy, &root, &account.key, &account.device.key(), pin).map_err(fail)?;
+    let entry = Entry::signed(&account.device, tip, None, op).map_err(fail)?;
+    let log = held
+        .logs
+        .iter_mut()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries)
+        .ok_or("the account's log")?;
+    log.push(KeyringEntry {
+        bytes: encoded(&entry, Entry::encode),
+        recipients: Vec::new(),
+    });
+    Ok(())
+}
+
+/// `account`'s wrap of the audience `root`'s generation `key`, as its device's store holds it.
+fn wrapped(
+    entropy: &mut Entropy,
+    account: &Account,
+    (root, key): (Digest, &Key),
+    held: &mut KeyringsHeld,
+) -> Result<(), String> {
+    let wrap = seal::wrap(entropy, &root, &account.published, key).map_err(fail)?;
+    held.wraps.push(KeyringWrap {
+        root,
+        key: *key.id(),
+        member: account.root().map_err(fail)?,
+        recipient: account.public,
+        bytes: encoded(&wrap, Wrap::encode),
+    });
     Ok(())
 }
 
@@ -845,6 +1210,36 @@ impl seal::Held for Alone {
     }
 }
 
+/// P1: `n` rooms one inviter linked the device to, each trusted once: the pins and links the
+/// checks examined, and the rooms trusted (docs/spec/sync/keys.yaml, Trusted).
+fn spread(seed: Digest, n: usize) -> Result<(u64, u64), String> {
+    let mut entropy = Entropy::new(seed);
+    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
+    let mallory = Account::new(&mut entropy, "mallory").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    alice.held(&mut entropy, true, &mut held).map_err(fail)?;
+    mallory.held(&mut entropy, false, &mut held).map_err(fail)?;
+    let rows: Vec<String> = (0..n)
+        .map(|at| super::super::store::numbered_id(206, at))
+        .collect();
+    for row in &rows {
+        let (_, invite) = phished(&mut entropy, row, (&mallory, &alice), &[], &mut held)?;
+        held.links.push(KeyringLink {
+            invite,
+            table: TABLE.to_owned(),
+            row: row.clone(),
+            root: mallory.root().map_err(fail)?,
+            token: String::new(),
+        });
+    }
+    let device = Sealing::load(&alice.seed, "alice", held)?;
+    let trusted = rows
+        .iter()
+        .filter(|row| device.trusts((TABLE, row)))
+        .count();
+    Ok((device.vouches(), u64::try_from(trusted).unwrap_or(u64::MAX)))
+}
+
 /// S4-a: an account log whose device adds a second recovery member, and one adding the first.
 fn recovery(seed: Digest) -> Result<(u64, u64), SealError> {
     let mut entropy = Entropy::new(seed);
@@ -936,7 +1331,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}; under a phished link alone sealed {}, signed an Add {}, a Remove {}",
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}; under a phished link alone sealed {}, after a reopen once its `Joined` paid it {}, on its successor {}, signed an Add {}, a Remove {}; under a link to an Invite its log admitted it by none, sealed {}; to another row's log re-appending that Invite, sealed {}; to a keyed log admitting it by an Add, sealed {}; to a root its user's direct pin superseded, sealed {}",
             at.forged_creator,
             at.invited,
             at.reinvited,
@@ -958,8 +1353,14 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.unremoved,
             at.learned,
             at.linked,
+            at.paid,
+            at.succeeded,
             at.vouched_add,
             at.vouched_remove,
+            at.fabricated,
+            at.forged,
+            at.forked,
+            at.superseded,
         ));
     }
     lines.push(format!(
@@ -984,5 +1385,23 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.waited, at.unwaited, at.ended,
         ));
     }
-    Ok(held && unwaited == (0, 0) && waited)
+    let spreads = (spread([90; 32], 10)?, spread([91; 32], 100)?);
+    let per = |(examined, _): (u64, u64), rooms: u64| examined.div_ceil(rooms);
+    let examined = (per(spreads.0, 10), per(spreads.1, 100));
+    let spread =
+        examined.1 <= examined.0.saturating_mul(2) && spreads.0.1 == 10 && spreads.1.1 == 100;
+    lines.push(super::super::gate(
+        "sealer: trusting each of n rooms one inviter linked the device to",
+        "examined",
+        "pins a room",
+        (10, 100),
+        examined,
+        "at most twice from n to 10n rooms, every room trusted",
+        spread,
+    ));
+    lines.push(format!(
+        "sealer: rooms one inviter linked: trusted {} of 10, {} of 100",
+        spreads.0.1, spreads.1.1,
+    ));
+    Ok(held && unwaited == (0, 0) && waited && spread)
 }

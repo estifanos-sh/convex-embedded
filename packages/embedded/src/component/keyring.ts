@@ -288,7 +288,11 @@ export class Keyrings {
           throw refused(`a \`Key\` in keyless audience ${head.root}`);
       }
       if (
-        (op.op === "linked" || op.op === "labeled" || op.op === "reset" || op.op === "approved") &&
+        (op.op === "linked" ||
+          op.op === "labeled" ||
+          op.op === "reset" ||
+          op.op === "approved" ||
+          op.op === "joined") &&
         audience
       )
         throw refused(`a \`${op.op}\` entry in an audience, which only an account's log holds`);

@@ -5,7 +5,7 @@ Domains:
   rule: >-
     Every signature, digest, HPKE info and AEAD additional data the crate makes covers one message:
     its own NUL-terminated label (`convex-embedded/seal/value\0`, `row\0`, `linked\0`, `file\0`,
-    `wrapped\0`, `coded\0`, `labeled\0`, `invited\0`, `signed-entry\0`, `signed-sender\0`) then the
+    `wrapped\0`, `coded\0`, `labeled\0`, `joined\0`, `invited\0`, `signed-entry\0`, `signed-sender\0`) then the
     layout written after it, built on the stack with no allocation and at most 512 bytes beside the
     one public an entry may publish (Published), its suite and length at most 8 bytes more, the
     bound an audience root naming Convex's longest identifier and ids fits within and the one bound
@@ -148,7 +148,9 @@ Generational:
     `coded\0` with the root, the generation's id and the link member's key (sync/keys.yaml,
     Linked); and a `Labeled` entry's label, a codec string Padmé-padded (fields/sealed.yaml,
     Padded), under `labeled\0` with the root, the generation's id and the signer (sync/keys.yaml,
-    Labeled). Each opens only under that root, generation and name, and is admitted only once it
+    Labeled); and a `Joined` entry's link pin, the audience's root, the `Invite`'s digest and the
+    inviter's root, under `joined\0` with the root, the generation's id and the signer
+    (sync/keys.yaml, Trusted). Each opens only under that root, generation and name, and is admitted only once it
     is what its entry names: an older key whose id is the previous generation's, a code that
     derives the link member the entry names (sync/keys.yaml, Codes), a label that is a codec
     string; a label is labelable when its whole `Labeled` entry fits the bound a signed entry
@@ -320,7 +322,9 @@ Verifier:
     the succeeded log as far as it verified it (sync/keys.yaml, Reappended), none where it holds
     none. The log answers what it verified, each by index: its entries' digests, members, devices
     and labels, its generations by ordinal and id, each account's recipient, admissions, adders,
-    removers, invites, bases, sealers, its link and its succession.
+    removers, invites, bases, sealers, its link and its succession, and an account log its pins and
+    its devices' sealed `Joined`, each with the generation newest at its place (sync/keys.yaml,
+    Trusted).
   from:
     [
       sync/keys.Split,
@@ -328,6 +332,7 @@ Verifier:
       sync/keys.Anchored,
       sync/keys.Reappended,
       sync/keys.Keyring,
+      sync/keys.Trusted,
       principles.Cost,
     ]
 

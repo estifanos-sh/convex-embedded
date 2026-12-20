@@ -81,6 +81,9 @@ impl Keyrings<'_> {
                     for link in &kept.links {
                         keys.keyrings_link(principal, link);
                     }
+                    for invite in &kept.unlinked {
+                        keys.keyrings_unlink(principal, invite);
+                    }
                     for anchor in &kept.anchors {
                         keys.keyrings_anchor(principal, anchor, true);
                     }

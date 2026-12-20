@@ -46,7 +46,8 @@ export type Op =
       proof: Uint8Array;
       inviter: Anchor;
     }
-  | { op: "anchor" };
+  | { op: "anchor" }
+  | { op: "joined"; nonce: Uint8Array; sealed: Uint8Array };
 export interface Anchor {
   length: number;
   tip: Uint8Array;
@@ -282,10 +283,15 @@ export function writeOp(out: Writer, value: Op): void {
       out.u32(13);
 
       return;
+    case "joined":
+      out.u32(14);
+      out.raw(value.nonce);
+      out.raw(value.sealed);
+      return;
   }
 }
 export function readOp(input: Reader): Op {
-  switch (input.tag(14)) {
+  switch (input.tag(15)) {
     case 0: {
       const $name = readName(input);
       const $member = readMember(input);
@@ -417,8 +423,18 @@ export function readOp(input: Reader): Op {
       };
       return result;
     }
-    default: {
+    case 13: {
       const result: Extract<Op, { op: "anchor" }> = { op: "anchor" };
+      return result;
+    }
+    default: {
+      const $nonce = input.take(12);
+      const $sealed = input.take(112);
+      const result: Extract<Op, { op: "joined" }> = {
+        op: "joined",
+        nonce: $nonce,
+        sealed: $sealed,
+      };
       return result;
     }
   }

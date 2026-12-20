@@ -16,7 +16,7 @@ mod suite;
 mod text;
 mod wrap;
 
-pub use code::{CODE, Code, label, labelable, unlabel};
+pub use code::{CODE, Code, Pin, joined, label, labelable, unjoined, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{
     Bound, HANDLE, NONCE, OVERHEAD, Place, TAG, generation, link, sealed_under, unlink,
@@ -25,7 +25,7 @@ pub use error::SealError;
 pub use file::Stream;
 pub use invite::{INVITE, Invitation, proves};
 pub use key::{Device, Holder, KEY_ID, Key};
-pub use log::{Coded, Held, Labeled, Log, Recipient, Succession, carries, committed};
+pub use log::{Coded, Held, Joined, Labeled, Log, Recipient, Succession, carries, committed};
 use message::Message;
 pub use request::Request;
 pub use seed::{Seed, roomed_by, said_by};

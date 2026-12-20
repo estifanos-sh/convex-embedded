@@ -117,7 +117,14 @@ impl Keys {
         for link in links {
             let name = (link.table, link.row);
             self.need(&name);
-            self.links.insert(name, link.root);
+            self.links.insert(
+                (name, link.invite),
+                super::invites::LinkPin {
+                    root: link.root,
+                    token: link.token,
+                    owe: super::invites::Owe::Owed,
+                },
+            );
         }
         for anchor in anchors {
             let name = (anchor.table, anchor.row);

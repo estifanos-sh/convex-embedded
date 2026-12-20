@@ -642,8 +642,10 @@ The keyrings a device holds, each as the deployment answered it and the device v
 - joins: `[Keyrings][9][principal][token]` → the invite's text, whether filing it starts the
   user over, and whether the deployment kept it: a join this device filed, held until its
   `Invited` is ordered or it ends (docs/spec/sync/keys.yaml, Invited, Unlock);
-- links: `[Keyrings][10][principal][table][row]` → the inviter root an invite text this device
-  unlocked pinned for that audience alone (docs/spec/sync/keys.yaml, Trusted);
+- links: `[Keyrings][10][principal][invite]` → the audience row, the inviter root an invite
+  text this device unlocked pinned for that `Invite` alone and the join's token, kept from the
+  join's filing until its `Joined` is ordered or the join ends unadmitted (docs/spec/sync/keys.yaml,
+  Trusted);
 - anchors: `[Keyrings][11][principal][table][row]` → nothing: a keyless audience a removal of a
   device of this account owes an `Anchor{}` (docs/spec/sync/keys.yaml, Anchored);
 - device: `[Keyrings][12][principal]` → the public key of the device the partition's keys were

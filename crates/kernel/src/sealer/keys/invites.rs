@@ -1,7 +1,9 @@
 //! docs/spec/sync/keys.yaml, Invited, Trusted, Join
 
-use seal::layout::{Entry, Kind, Op, Public, Wrap};
-use seal::{Entropy, Fingerprint, Invitation};
+use std::collections::BTreeMap;
+
+use seal::layout::{Entry, Kind, Name, Op, Public, Wrap};
+use seal::{Entropy, Fingerprint, Invitation, Log};
 use storage::{KeyringAudience, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
 
@@ -94,6 +96,28 @@ impl Join {
     fn admitted(&self) -> bool {
         self.escrow.as_ref().is_some_and(|escrow| escrow.admitted)
     }
+}
+
+/// docs/spec/sync/keys.yaml, Trusted
+pub(super) struct LinkPin {
+    pub(super) root: Digest,
+    pub(super) token: String,
+    pub(super) owe: Owe,
+}
+
+/// docs/spec/sync/keys.yaml, Trusted; docs/spec/principles.yaml, Explicit
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Owe {
+    Owed,
+    Asked(Digest),
+    Refused(Digest),
+}
+
+/// docs/spec/sync/keys.yaml, Trusted
+pub(super) struct Joins {
+    pub(super) of: Digest,
+    pub(super) opened: usize,
+    pub(super) pins: BTreeMap<(Digest, Digest), Digest>,
 }
 
 /// docs/spec/sync/keys.yaml, Invited
@@ -600,11 +624,16 @@ impl Keys {
                 self.forget_join(token);
                 refusal
             }
+            // docs/spec/sync/keys.yaml, Unlock, Trusted
             Stage::Filed { .. } => match (entering.named(), over) {
-                (Some(((_, row), _)), false) => Moved::Entered(Box::new(Entered {
-                    audience: row.clone(),
-                    token: token.to_owned(),
-                })),
+                (Some((name, invite)), false)
+                    if !self.links.contains_key(&(name.clone(), invite)) =>
+                {
+                    Moved::Entered(Box::new(Entered {
+                        audience: name.1.clone(),
+                        token: token.to_owned(),
+                    }))
+                }
                 _ => Moved::Waits,
             },
             Stage::Sent { .. } | Stage::Lapsed => Moved::Waits,
@@ -664,14 +693,35 @@ impl Keys {
         if !log.invite_at(&invite).is_some_and(|(_, live)| live) {
             return self.dead(token, "keys.unlock: the invite is spent or voided");
         }
-        if let Some(inviter) = log.inviter(&invite).copied()
-            && self.links.insert(name.clone(), inviter) != Some(inviter)
-        {
+        let Some(inviter) = log.minted(&invite).copied() else {
+            return self.dead(
+                token,
+                "keys.unlock: the invite's log holds no `Invite` its text names",
+            );
+        };
+        // docs/spec/sync/keys.yaml, Trusted
+        if self.superseded(&inviter) {
+            return self.dead(
+                token,
+                "keys.unlock: the invite names a root of a user this device pins another root of",
+            );
+        }
+        if !self.links.contains_key(&(name.clone(), invite)) {
             self.unkept.links.push(KeyringLink {
-                table: name.0,
-                row: name.1,
+                invite,
+                table: name.0.clone(),
+                row: name.1.clone(),
                 root: inviter,
+                token: token.to_owned(),
             });
+            self.links.insert(
+                (name, invite),
+                LinkPin {
+                    root: inviter,
+                    token: token.to_owned(),
+                    owe: Owe::Owed,
+                },
+            );
         }
         let Ok(proof) = entering.invitation.prove(&invite, &own) else {
             return refused("EMBEDDED_INVARIANT", "keys.unlock: a join's proof");
@@ -698,6 +748,38 @@ impl Keys {
         if self.entering.remove(token).is_some() {
             self.unkept.unjoined.push(token.to_owned());
         }
+        // docs/spec/sync/keys.yaml, Trusted
+        let dropped: Vec<((String, String), Digest)> = self
+            .links
+            .iter()
+            .filter(|((name, _), link)| link.token == token && !self.admitted(name))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in dropped {
+            self.unkept.unlinked.push(key.1);
+            self.links.remove(&key);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited, Trusted
+    pub(super) fn admitted(&self, name: &(String, String)) -> bool {
+        let Some(own) = self.account.as_ref().map(|account| account.root) else {
+            return false;
+        };
+        self.audiences
+            .get(name)
+            .and_then(|audience| audience.ring.log.as_ref().zip(audience.ring.name()))
+            .is_some_and(|(log, named)| log.rooted(named, &own).is_ok())
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn superseded(&self, root: &Digest) -> bool {
+        self.holdings
+            .accounts
+            .get(root)
+            .and_then(Log::user)
+            .and_then(|user| self.pins.get(user))
+            .is_some_and(|pinned| pinned != root)
     }
 
     /// docs/spec/sync/keys.yaml, Invited
@@ -801,10 +883,20 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn unescrowed(&mut self, token: &str, refusal: &remote::KeyringRefusal) -> bool {
+        let admitted = self
+            .entering
+            .get(token)
+            .and_then(Join::named)
+            .is_some_and(|(name, _)| self.admitted(name));
         let Some(entering) = self.entering.get_mut(token) else {
             return false;
         };
-        if !matches!(entering.stage, Stage::Unfiled) {
+        let ended = match entering.stage {
+            Stage::Unfiled => true,
+            Stage::Filed { .. } => !admitted,
+            Stage::Sent { .. } | Stage::Lapsed | Stage::Refused { .. } => false,
+        };
+        if !ended {
             return false;
         }
         entering.stage = Stage::Refused {
@@ -891,13 +983,26 @@ impl Keys {
                 filed |= self.appended != before;
             }
         }
+        // docs/spec/sync/keys.yaml, Join
+        let refused: Vec<String> = self
+            .entering
+            .iter()
+            .filter(|(token, entering)| {
+                matches!(entering.stage, Stage::Refused { .. })
+                    && !matches!(&*self.act, Some(Act::Enter { token: acting, .. }) if acting == *token)
+            })
+            .map(|(token, _)| token.clone())
+            .collect();
+        for token in &refused {
+            self.forget_join(token);
+        }
         let tokens: Vec<String> = self
             .entering
             .iter()
             .filter(|(_, entering)| entering.filed() && entering.admitted())
             .map(|(token, _)| token.clone())
             .collect();
-        let mut moved = filed;
+        let mut moved = filed || !refused.is_empty();
         for token in tokens {
             match self.completion(entropy, &own, &token) {
                 Ok(Some(true)) => moved = true,
@@ -1021,8 +1126,70 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
-    pub(super) fn link_pins(&self, name: &(String, String), by: &Digest) -> bool {
-        self.links.get(name) == Some(by)
+    pub(super) fn link_pins(
+        &self,
+        name: &(String, String),
+        log: &Log,
+        (account, by): (&Digest, &Digest),
+    ) -> bool {
+        if self.superseded(by) {
+            return false;
+        }
+        let pins = self.joins.as_ref().map(|joins| &joins.pins);
+        let linked = |invite: &Digest| {
+            self.links
+                .get(&(name.clone(), *invite))
+                .is_some_and(|link| link.root == *by)
+        };
+        let fits = |log: &Log, ring: &super::Ring| {
+            let Some(room) = ring.root() else {
+                return false;
+            };
+            let examined = |_: &Digest| {
+                #[cfg(feature = "counters")]
+                self.vouches.set(self.vouches.get() + 1);
+            };
+            let joined = |invite: &Digest| {
+                examined(invite);
+                pins.and_then(|pins| pins.get(&(room, *invite))) == Some(by)
+            };
+            let linked = |invite: &Digest| {
+                examined(invite);
+                linked(invite)
+            };
+            match ring.name() {
+                Some(Name::Row { keyed: false, .. }) => {
+                    let minted = |invite: &Digest| {
+                        examined(invite);
+                        log.minted(invite) == Some(by)
+                    };
+                    pins.is_some_and(|pins| {
+                        pins.range((room, [0; 32])..=(room, [u8::MAX; 32]))
+                            .any(|((_, invite), inviter)| inviter == by && minted(invite))
+                    }) || self
+                        .links
+                        .range((name.clone(), [0; 32])..=(name.clone(), [u8::MAX; 32]))
+                        .any(|((_, invite), link)| link.root == *by && minted(invite))
+                }
+                _ => log.admitted_invite(account).is_some_and(|invite| {
+                    log.minted(invite) == Some(by) && (joined(invite) || linked(invite))
+                }),
+            }
+        };
+        let Some(held) = self.audiences.get(name) else {
+            return false;
+        };
+        fits(log, &held.ring)
+            || std::iter::successors(held.audience.prior.as_deref(), |prior| {
+                prior.prior.as_deref()
+            })
+            .any(|prior| {
+                prior
+                    .ring
+                    .log
+                    .as_ref()
+                    .is_some_and(|log| fits(log, &prior.ring))
+            })
     }
 
     /// docs/spec/sync/keys.yaml, Invited

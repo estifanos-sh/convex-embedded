@@ -220,6 +220,10 @@ fn op(op: &Op) -> Json {
             ],
         ),
         Op::Anchor => tagged("anchor", Vec::new()),
+        Op::Joined { nonce, sealed } => tagged(
+            "joined",
+            vec![("nonce", Some(hex(nonce))), ("sealed", Some(hex(sealed)))],
+        ),
     }
 }
 
@@ -249,7 +253,8 @@ fn names(op: &Op) -> Json {
         | Op::Labeled { .. }
         | Op::Succeeds { .. }
         | Op::Invited { .. }
-        | Op::Anchor => Vec::new(),
+        | Op::Anchor
+        | Op::Joined { .. } => Vec::new(),
     };
     publics
         .into_iter()

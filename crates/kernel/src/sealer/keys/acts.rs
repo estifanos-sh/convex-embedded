@@ -8,7 +8,7 @@ use seal::{Code, Device, Entropy, Fingerprint, Invitation, Key, Log, Recipient, 
 use storage::{KeyringRecipient, KeyringWrap};
 use value::{Digest, Hex};
 
-use super::invites::{Join, Minted};
+use super::invites::{Join, Joins, Minted, Owe};
 use super::{
     Generation, Keys, Owed, Proposed, Ring, Ringed, Wraps, encoded, fixed, keyed, kind_byte, owing,
     wrap_of,
@@ -301,34 +301,13 @@ impl Keys {
             .filter(|member| member.kind == Kind::Device)
             .map(|member| member.key)
             .collect();
-        let mut keys: Vec<(u32, Key)> = Vec::new();
-        if let Some((newest, _)) = self.account.as_ref().map(|account| &account.opened)
-            && let Some(mut at) = log.newest()
-            && log.generation(at).is_some_and(|(id, _)| id == newest.id())
-        {
-            let oldest = members
-                .iter()
-                .filter(|member| !self.labels.contains_key(*member))
-                .filter_map(|member| log.label(member).map(|label| label.generation))
-                .min()
-                .unwrap_or(at);
-            let mut key = newest.clone();
-            keys.push((at, key.clone()));
-            while at > oldest {
-                let Some(older) = log.generation(at - 1).map(|(id, _)| *id) else {
-                    break;
-                };
-                let Some(opened) = log
-                    .link(at)
-                    .and_then(|link| seal::unlink(&root, &key, link, &older).ok())
-                else {
-                    break;
-                };
-                key = opened;
-                at -= 1;
-                keys.push((at, key.clone()));
-            }
-        }
+        let oldest = members
+            .iter()
+            .filter(|member| !self.labels.contains_key(*member))
+            .filter_map(|member| log.label(member).map(|label| label.generation))
+            .min()
+            .unwrap_or(u32::MAX);
+        let keys = self.generations(&root, log, oldest);
         for member in &members {
             if self.labels.contains_key(member) {
                 continue;
@@ -351,6 +330,33 @@ impl Keys {
                 })
                 .collect(),
         )
+    }
+
+    /// docs/spec/sync/seal.yaml, Generational; docs/spec/sync/keys.yaml, Labeled, Trusted
+    pub(super) fn generations(&self, root: &Digest, log: &Log, oldest: u32) -> Vec<(u32, Key)> {
+        let mut keys: Vec<(u32, Key)> = Vec::new();
+        if let Some((newest, _)) = self.account.as_ref().map(|account| &account.opened)
+            && let Some(mut at) = log.newest()
+            && log.generation(at).is_some_and(|(id, _)| id == newest.id())
+        {
+            let mut key = newest.clone();
+            keys.push((at, key.clone()));
+            while at > oldest {
+                let Some(older) = log.generation(at - 1).map(|(id, _)| *id) else {
+                    break;
+                };
+                let Some(opened) = log
+                    .link(at)
+                    .and_then(|link| seal::unlink(root, &key, link, &older).ok())
+                else {
+                    break;
+                };
+                key = opened;
+                at -= 1;
+                keys.push((at, key.clone()));
+            }
+        }
+        keys
     }
 
     /// docs/spec/sync/keys.yaml, Unlock
@@ -799,6 +805,138 @@ impl Keys {
         self.rings
             .get(root)
             .is_some_and(|ring| ring.settled(verified))
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn open_joins(&mut self) -> bool {
+        let Some(own) = self.account.as_ref().map(|account| account.root) else {
+            return false;
+        };
+        let Some(log) = self
+            .holdings
+            .accounts
+            .get(&own)
+            .filter(|log| log.sealable())
+        else {
+            return false;
+        };
+        if self.joins.as_ref().is_none_or(|joins| joins.of != own) {
+            self.joins = Some(Joins {
+                of: own,
+                opened: 0,
+                pins: BTreeMap::new(),
+            });
+        }
+        let opened = self.joins.as_ref().map_or_default(|joins| joins.opened);
+        let fresh = log.joined().get(opened..).unwrap_or_default();
+        let keys = match fresh.iter().map(|joined| joined.generation).min() {
+            Some(oldest) => self.generations(&own, log, oldest),
+            None => Vec::new(),
+        };
+        if keys.is_empty() && !fresh.is_empty() {
+            return false;
+        }
+        let Some(joins) = self.joins.as_mut() else {
+            return false;
+        };
+        let before = joins.pins.len();
+        for joined in fresh {
+            let pin = keys
+                .iter()
+                .find(|(at, _)| *at == joined.generation)
+                .and_then(|(_, key)| {
+                    seal::unjoined(&own, key, &joined.signer, (&joined.nonce, &joined.sealed)).ok()
+                });
+            if let Some(pin) = pin {
+                joins.pins.insert((pin.room, pin.invite), pin.inviter);
+            }
+        }
+        joins.opened = log.joined().len();
+        joins.pins.len() != before
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn joined(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
+        if self.stale() || !self.unlocked() {
+            return Ok(false);
+        }
+        let Some(own) = self.account.as_ref().map(|account| account.root) else {
+            return Ok(false);
+        };
+        let (Some(ring), Some(log)) = (self.rings.get(&own), self.holdings.accounts.get(&own))
+        else {
+            return Ok(false);
+        };
+        if !log.sealable() || !ring.settled(log.length()) {
+            return Ok(false);
+        }
+        let Some(tip) = log.digests().last().copied() else {
+            return Ok(false);
+        };
+        let opened = self.open_joins();
+        let Some(joins) = self.joins.as_ref().map(|joins| &joins.pins) else {
+            return Ok(false);
+        };
+        let rooms: Vec<Option<Digest>> = self
+            .links
+            .keys()
+            .map(|(name, _)| {
+                self.audiences
+                    .get(name)
+                    .and_then(|audience| audience.ring.root())
+            })
+            .collect();
+        let mut paid = Vec::new();
+        let mut owed = Vec::new();
+        for (((name, invite), link), room) in self.links.iter_mut().zip(rooms) {
+            let Some(room) = room else {
+                continue;
+            };
+            if joins.get(&(room, *invite)) == Some(&link.root) {
+                paid.push((name.clone(), *invite));
+                continue;
+            }
+            link.owe = match link.owe {
+                Owe::Asked(at) | Owe::Refused(at) if at != tip => Owe::Owed,
+                Owe::Asked(at) => Owe::Refused(at),
+                owe => owe,
+            };
+            if link.owe == Owe::Owed {
+                owed.push((
+                    name.clone(),
+                    seal::Pin {
+                        room,
+                        invite: *invite,
+                        inviter: link.root,
+                    },
+                ));
+            }
+        }
+        let unlinked = opened || !paid.is_empty();
+        for key in paid {
+            self.unkept.unlinked.push(key.1);
+            self.links.remove(&key);
+        }
+        let Some(key) = self
+            .account
+            .as_ref()
+            .filter(|_| !owed.is_empty())
+            .map(|account| account.opened.0.clone())
+        else {
+            return Ok(unlinked);
+        };
+        let device = self.device.key();
+        let ops = owed
+            .iter()
+            .map(|(_, pin)| seal::joined(entropy, &own, &key, &device, pin))
+            .collect::<Result<Vec<Op>, seal::SealError>>()?;
+        self.propose(&own, ops, Vec::new())?;
+        for (name, pin) in owed {
+            if let Some(link) = self.links.get_mut(&(name, pin.invite)) {
+                link.owe = Owe::Asked(tip);
+            }
+        }
+        Ok(true)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
