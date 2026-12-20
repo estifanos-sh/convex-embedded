@@ -1,8 +1,8 @@
 //! docs/spec/sync/peers.yaml, Projected, Room, Keyrings
 
 use super::{
-    BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, StorageError,
-    Stream, Value, Writer, filed, frames, units,
+    BTreeMap, BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Scope,
+    StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
@@ -234,11 +234,42 @@ impl Rooms {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
+        let rules: Vec<_> = self
+            .held
+            .iter()
+            .map(|(scope, room)| (scope.clone(), room.stream.rule()))
+            .collect();
         self.event(store, |event, streams, _| {
-            let again: BTreeSet<(String, String)> = event.unswitch()?.into_iter().collect();
+            // docs/spec/sync/peers.yaml, Released, Departed
+            let resolve =
+                once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted()));
+            let mut again: BTreeMap<Scope, BTreeSet<(String, String)>> = BTreeMap::new();
+            for (table, row) in event.unswitch()? {
+                let image = super::stored(store, &table, &row)?;
+                let mut claimed = false;
+                for (scope, rule) in &rules {
+                    if rule(&resolve, &table, &row, image.as_ref())? {
+                        claimed = true;
+                        again
+                            .entry(scope.clone())
+                            .or_default()
+                            .insert((table.clone(), row.clone()));
+                    }
+                }
+                if !claimed {
+                    for (scope, _) in &rules {
+                        again
+                            .entry(scope.clone())
+                            .or_default()
+                            .insert((table.clone(), row.clone()));
+                    }
+                }
+            }
             let mut moved = Moved::default();
-            for (_, stream) in streams {
-                moved.join(stream.again_in(event, &again)?);
+            for (scope, stream) in streams {
+                if let Some(rows) = again.get(scope) {
+                    moved.join(stream.again_in(event, rows)?);
+                }
             }
             Ok(moved)
         })
