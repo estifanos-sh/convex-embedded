@@ -352,31 +352,6 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
-    "steps": [
-      {
-        "op": "draft",
-        "at": 1
-      },
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "block",
-        "at": 0,
-        "page": 2
-      }
-    ],
-    "owner": "engine (T-01a291c9), rift/carried",
-    "cause": "online, a block inserted into Alice's sample page, which the deployment's own code inserted plain: refused for good, as the sample keystroke and title rows are; no device roots the sample space, so no keyring names it (fields/sealed.yaml, Rooted, Unkeyed)"
-  },
-  {
-    "side": "oracle",
     "class": "lost | the deployment holds no block # device # made by blocks:split amid stall",
     "steps": [
       {

@@ -1125,9 +1125,9 @@ impl Rooms {
                 }
                 loop {
                     self.world.settle()?;
-                    let opened = self.watches;
+                    let issued = (self.watches, self.seated.len());
                     self.collect()?;
-                    if self.watches == opened {
+                    if (self.watches, self.seated.len()) == issued {
                         break;
                     }
                 }
