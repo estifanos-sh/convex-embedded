@@ -1,0 +1,836 @@
+//! `oracle <notes pack> <socket> <dir> [<n> <first seed> | replay <steps>]`: the whole-system
+//! oracle's room world, `n` histories drawn in process from seeds `first seed..`, each failure
+//! class shrunk and printed with its replay, and the classes `reds.json` lists replayed from their
+//! steps (`tape.rs`).
+//!
+//! The world is the notes demo where it ships: two accounts' real kernel cores over the demo's
+//! pack, on file-backed stores, signed in to its deployment's own functions in process
+//! (`socket.mjs notes`), Alice's shared space with Bob seated in its room, links played in process
+//! ([`spaced::space`]). Every event between them is a choice the driver makes, never an order the
+//! world fixes: a device's host turn (its socket exchanged with the deployment, its host effects
+//! answered, its frames sent), the frames and link events its co-member sent taken, the
+//! deployment's answers to the queries a commit moved, a network change, a relaunch and a power
+//! cut; beside the demo's own calls. No timer stands between them (Principle 3), so these are every
+//! order the product can take.
+//!
+//! Checked after every step, from what the devices show and their calls answer:
+//!
+//! - **whole**: a page `pages:get` shows has its `meta`, which `pages:create` inserted in the same
+//!   transaction (Principle 1);
+//! - **written**: a write the demo makes to a page or block its device shows is never refused or
+//!   failed (Principle 5);
+//!
+//! and at `quiet`, both devices online and the world settled: **lost**, the deployment holds every
+//! page and block either device made and still holds; **online**, each device's open view shows
+//! its page, and its blocks as the deployment holds them; **kept**, no view shows a block the
+//! deployment does not hold.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use serde::{Deserialize, Serialize};
+use value::Value;
+
+use super::{World, object, request};
+
+mod tape;
+
+/// The first watch id this world hands out, past every one `spaced` uses.
+const WATCHES: u32 = 1_000;
+const PAGES: usize = 5;
+const BLOCKS: usize = 10;
+const DEVICES: usize = 2;
+/// The steps a history takes at most.
+pub(super) const STEPS: u32 = 24;
+
+/// One step. Per device: 15 kinds, and `quiet`: 31 actions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub(super) enum Act {
+    /// `pages:create` in the space, its view opened at once as the demo's editor opens it.
+    Page {
+        at: usize,
+    },
+    /// The page view of `page` opened.
+    Open {
+        at: usize,
+        page: usize,
+    },
+    /// The page view of `page` closed.
+    Close {
+        at: usize,
+        page: usize,
+    },
+    /// A keystroke in `page`'s title (`pages:editTitle`).
+    Title {
+        at: usize,
+        page: usize,
+    },
+    /// `pages:trash` of `page`.
+    Trash {
+        at: usize,
+        page: usize,
+    },
+    /// `blocks:insert` at the top of `page`.
+    Block {
+        at: usize,
+        page: usize,
+    },
+    /// A keystroke at the end of `block` (`blocks:type`).
+    Type {
+        at: usize,
+        block: usize,
+    },
+    /// Enter at the end of `block` (`blocks:split`).
+    Split {
+        at: usize,
+        block: usize,
+    },
+    /// `blocks:remove` of `block`.
+    Remove {
+        at: usize,
+        block: usize,
+    },
+    Network {
+        at: usize,
+        online: bool,
+    },
+    /// Device `at`'s host turn: its socket exchanged with the deployment while online, its host
+    /// effects answered, its frames and link events queued at its co-member.
+    Serve {
+        at: usize,
+    },
+    /// The frames and link events device `at`'s co-member sent it, taken.
+    Take {
+        at: usize,
+    },
+    /// The deployment hands device `at` the commits that moved its queries.
+    Moved {
+        at: usize,
+    },
+    /// Device `at`'s app relaunched: its core closed and a fresh one opened on its store.
+    Relaunch {
+        at: usize,
+    },
+    /// Device `at`'s power cut: its core ended with no close, and a fresh one opened.
+    Crash {
+        at: usize,
+    },
+    /// Both online, every turn taken until the world is quiet.
+    Quiet,
+}
+
+/// A page the history made, the id its call returned, and each device's view of it.
+struct Page {
+    id: Value,
+    views: [Option<(u32, u32)>; DEVICES],
+    title: [String; DEVICES],
+    trashed: bool,
+}
+
+struct Block {
+    page: usize,
+    key: String,
+    /// The text the demo's editor shows of the block on each device, as it last typed it.
+    text: [String; DEVICES],
+    removed: bool,
+    /// The block it was split from: a removal of that one, landing first, refuses the split.
+    from: Option<usize>,
+}
+
+/// One history's world.
+pub(super) struct Rooms {
+    world: World,
+    space: Value,
+    pages: Vec<Page>,
+    blocks: Vec<Block>,
+    /// Calls that have not settled, each `(device, call, what it was)`.
+    pending: Vec<(usize, u32, String)>,
+    /// Every check that failed, its name and what it found.
+    failed: Vec<(&'static str, String)>,
+    watches: u32,
+}
+
+impl Rooms {
+    pub(super) fn open(pack: &str, program: &str, dir: &Path) -> Result<Self, String> {
+        drop(std::fs::remove_dir_all(dir));
+        super::super::device::entropy_reset();
+        let (mut world, space, held) = super::spaced::space(pack, program, dir)?;
+        let first = super::spaced::id(&mut world.socket, "pages", 0)?;
+        let mut blocks = Vec::new();
+        for key in held {
+            let Value::String(key) = key else {
+                return Err("a block key that is no string".to_owned());
+            };
+            blocks.push(Block {
+                page: 0,
+                key,
+                text: [String::new(), String::new()],
+                removed: false,
+                from: None,
+            });
+        }
+        let mut rooms = Self {
+            world,
+            space,
+            pages: vec![Page {
+                id: first,
+                views: [None, None],
+                title: [String::new(), String::new()],
+                trashed: false,
+            }],
+            blocks,
+            pending: Vec::new(),
+            failed: Vec::new(),
+            watches: WATCHES,
+        };
+        for at in 0..DEVICES {
+            rooms.view(at, 0)?;
+        }
+        rooms.world.settle()?;
+        Ok(rooms)
+    }
+
+    fn online(&self, at: usize) -> bool {
+        self.world.peers.get(at).is_some_and(|peer| peer.online)
+    }
+
+    /// Starts `name` on device `at` and hands the core nothing more: the call settles now, as a
+    /// device run does, or once the turns it waits for are taken.
+    fn call(&mut self, at: usize, name: &str, args: &Value) -> Result<Option<Value>, String> {
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let call = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, name, args),
+        }])?;
+        if let Some(answer) = peer.driven.settled(call) {
+            return Ok(self.answered(at, name, answer));
+        }
+        self.pending.push((at, call, name.to_owned()));
+        Ok(None)
+    }
+
+    fn answered(&mut self, at: usize, name: &str, answer: CoreAnswer) -> Option<Value> {
+        match answer {
+            CoreAnswer::Returned { value } => Value::decode(&value).ok(),
+            // The handler's own `ConvexError` (a block another device removed first) is Convex's
+            // answer; a typed Embedded code or a failed call is the device's.
+            CoreAnswer::Threw { failure } if failure.code.is_none() => None,
+            CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => {
+                self.failed.push((
+                    "written",
+                    format!(
+                        "device {at} {name}: {} {}",
+                        failure.code.unwrap_or_default(),
+                        failure.message
+                    ),
+                ));
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// The calls that settled since the last step.
+    fn collect(&mut self) {
+        for (at, call, name) in std::mem::take(&mut self.pending) {
+            let settled = self
+                .world
+                .peers
+                .get_mut(at)
+                .and_then(|peer| peer.driven.settled(call));
+            match settled {
+                Some(answer) => drop(self.answered(at, &name, answer)),
+                None => self.pending.push((at, call, name)),
+            }
+        }
+    }
+
+    fn view(&mut self, at: usize, page: usize) -> Result<(), String> {
+        let Some(id) = self.pages.get(page).map(|page| page.id.clone()) else {
+            return Ok(());
+        };
+        let (get, blocks) = (self.watches, self.watches + 1);
+        self.watches += 2;
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+        peer.driven.drive(vec![
+            CoreInput::Watch {
+                watch: get,
+                provider,
+                request: request(CallKind::Query, "pages:get", &object(&[("id", id.clone())])),
+                hosted: true,
+            },
+            CoreInput::Watch {
+                watch: blocks,
+                provider,
+                request: request(
+                    CallKind::Query,
+                    "pages:blocks",
+                    &object(&[("id", id), ("paginationOpts", opts)]),
+                ),
+                hosted: true,
+            },
+        ])?;
+        if let Some(view) = self
+            .pages
+            .get_mut(page)
+            .and_then(|page| page.views.get_mut(at))
+        {
+            *view = Some((get, blocks));
+        }
+        Ok(())
+    }
+
+    fn unview(&mut self, at: usize, page: usize) -> Result<(), String> {
+        let Some(view) = self
+            .pages
+            .get_mut(page)
+            .and_then(|page| page.views.get_mut(at))
+        else {
+            return Ok(());
+        };
+        let Some((get, blocks)) = view.take() else {
+            return Ok(());
+        };
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        peer.driven.drive(vec![
+            CoreInput::Unwatch { watch: get },
+            CoreInput::Unwatch { watch: blocks },
+        ])
+    }
+
+    /// The last answer device `at`'s core published to subscriber `watch`.
+    fn answer(&self, at: usize, watch: u32) -> Option<&CoreAnswer> {
+        self.world
+            .peers
+            .get(at)?
+            .driven
+            .published
+            .as_ref()?
+            .iter()
+            .rev()
+            .find(|publication| publication.subscribers.contains(&watch))?
+            .answer
+            .as_ref()
+    }
+
+    /// What device `at`'s view of `page` last answered, `pages:get` or `pages:blocks`.
+    fn shown(&self, at: usize, page: usize, blocks: bool) -> Option<Value> {
+        let (get, listed) = self.pages.get(page)?.views.get(at).copied().flatten()?;
+        match self.answer(at, if blocks { listed } else { get })? {
+            CoreAnswer::Returned { value } => Value::decode(value).ok(),
+            _ => None,
+        }
+    }
+
+    /// Whether device `at`'s view of `page` shows the page.
+    fn shows(&self, at: usize, page: usize) -> bool {
+        matches!(
+            self.shown(at, page, false),
+            Some(Value::Object(ref shown)) if shown.get("page").is_some_and(|page| *page != Value::Null)
+        )
+    }
+
+    /// The block `key` as device `at`'s view of its page lists it.
+    fn listed(&self, at: usize, block: usize) -> Option<Object> {
+        let made = self.blocks.get(block)?;
+        let shown = self.shown(at, made.page, true)?;
+        keyed(&shown, &made.key).cloned()
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one world: each action is its own arm"
+    )]
+    fn act(&mut self, act: &Act) -> Result<(), String> {
+        let space = self.space.clone();
+        match *act {
+            Act::Page { at } => {
+                let made = self.call(
+                    at,
+                    "pages:create",
+                    &object(&[
+                        ("space", space),
+                        ("parent", Value::Null),
+                        ("after", Value::Null),
+                        ("title", Value::String(String::new())),
+                    ]),
+                )?;
+                if let Some(id) = made {
+                    self.pages.push(Page {
+                        id,
+                        views: [None, None],
+                        title: [String::new(), String::new()],
+                        trashed: false,
+                    });
+                    self.view(at, self.pages.len() - 1)?;
+                }
+            }
+            Act::Open { at, page } => self.view(at, page)?,
+            Act::Close { at, page } => self.unview(at, page)?,
+            Act::Title { at, page } => {
+                let Some((id, base)) = self
+                    .pages
+                    .get(page)
+                    .and_then(|made| Some((made.id.clone(), made.title.get(at)?.clone())))
+                else {
+                    return Ok(());
+                };
+                let typed = format!("{base}t");
+                self.call(
+                    at,
+                    "pages:editTitle",
+                    &object(&[
+                        ("space", space),
+                        ("id", id),
+                        ("title", Value::String(typed.clone())),
+                        ("base", Value::String(base)),
+                    ]),
+                )?;
+                if let Some(title) = self.pages.get_mut(page).and_then(|p| p.title.get_mut(at)) {
+                    *title = typed;
+                }
+            }
+            Act::Trash { at, page } => {
+                let Some(id) = self.pages.get(page).map(|made| made.id.clone()) else {
+                    return Ok(());
+                };
+                self.call(at, "pages:trash", &object(&[("id", id)]))?;
+                if let Some(made) = self.pages.get_mut(page) {
+                    made.trashed = true;
+                }
+            }
+            Act::Block { at, page } => {
+                let Some(id) = self.pages.get(page).map(|made| made.id.clone()) else {
+                    return Ok(());
+                };
+                let key = format!("oracle-{}", self.blocks.len());
+                let made = self.call(
+                    at,
+                    "blocks:insert",
+                    &object(&[
+                        ("space", space),
+                        ("page", id),
+                        ("parent", Value::Null),
+                        ("after", Value::Null),
+                        ("key", Value::String(key.clone())),
+                        ("type", Value::String("paragraph".to_owned())),
+                        ("props", object(&[])),
+                        ("text", Value::String(String::new())),
+                    ]),
+                )?;
+                if made.is_some() {
+                    self.blocks.push(Block {
+                        page,
+                        key,
+                        text: [String::new(), String::new()],
+                        removed: false,
+                        from: None,
+                    });
+                }
+            }
+            Act::Type { at, block } => {
+                let Some((key, base)) = self.typed(at, block) else {
+                    return Ok(());
+                };
+                let typed = format!("{base}z");
+                self.call(
+                    at,
+                    "blocks:type",
+                    &object(&[
+                        ("space", space),
+                        ("block", Value::String(key)),
+                        ("text", Value::String(typed.clone())),
+                        ("base", Value::String(base)),
+                    ]),
+                )?;
+                if let Some(text) = self.blocks.get_mut(block).and_then(|b| b.text.get_mut(at)) {
+                    *text = typed;
+                }
+            }
+            Act::Split { at, block } => {
+                let Some((key, base)) = self.typed(at, block) else {
+                    return Ok(());
+                };
+                let page = self.blocks.get(block).map_or(0, |made| made.page);
+                let split = format!("oracle-{}", self.blocks.len());
+                let end = u32::try_from(base.encode_utf16().count()).unwrap_or(u32::MAX);
+                let made = self.call(
+                    at,
+                    "blocks:split",
+                    &object(&[
+                        ("space", space),
+                        ("block", Value::String(key)),
+                        ("key", Value::String(split.clone())),
+                        ("at", Value::Float64(f64::from(end))),
+                        ("type", Value::String("paragraph".to_owned())),
+                        ("props", object(&[])),
+                        ("base", Value::String(base)),
+                    ]),
+                )?;
+                if made.is_some() {
+                    self.blocks.push(Block {
+                        page,
+                        key: split,
+                        text: [String::new(), String::new()],
+                        removed: false,
+                        from: Some(block),
+                    });
+                }
+            }
+            Act::Remove { at, block } => {
+                let Some(key) = self.blocks.get(block).map(|made| made.key.clone()) else {
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "blocks:remove",
+                    &object(&[("blocks", Value::Array(vec![Value::String(key)]))]),
+                )?;
+                if let Some(made) = self.blocks.get_mut(block) {
+                    made.removed = true;
+                }
+            }
+            Act::Network { at, online } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                peer.online = online;
+                peer.driven.drive(vec![CoreInput::Network { online }])?;
+            }
+            Act::Serve { at } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let inbox = std::mem::take(&mut peer.inbox);
+                let served = self.world.serve(at);
+                if let Some(peer) = self.world.peers.get_mut(at) {
+                    let arrived = std::mem::replace(&mut peer.inbox, inbox);
+                    peer.inbox.extend(arrived);
+                }
+                served?;
+            }
+            Act::Take { at } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let inbox = std::mem::take(&mut peer.inbox);
+                peer.driven.drive(inbox)?;
+            }
+            Act::Moved { at } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                if peer.online && peer.socket.is_some() {
+                    self.world.socket.seat(peer.session);
+                    self.world.socket.moved(&mut peer.driven)?;
+                }
+            }
+            Act::Relaunch { at } | Act::Crash { at } => {
+                let online = self.online(at);
+                let crash = matches!(act, Act::Crash { .. });
+                // The fresh core starts replicating as a host's open starts it, whatever the
+                // network; the network reaches it as its own input.
+                self.world.relaunched(at, online, &mut |mut driven| {
+                    if crash {
+                        driven.relaunch_crashed(true)
+                    } else {
+                        driven.relaunch_between(true, &|_| Ok(()))?;
+                        Ok(driven)
+                    }
+                })?;
+                // The app's process went with its core: its calls answer no one, and it opens
+                // its views again as it reopens its screens.
+                self.pending.retain(|(device, ..)| *device != at);
+                let open: Vec<usize> = (0..self.pages.len())
+                    .filter(|page| self.pages[*page].views[at].is_some())
+                    .collect();
+                for page in open {
+                    self.pages[page].views[at] = None;
+                    self.view(at, page)?;
+                }
+            }
+            Act::Quiet => {
+                for at in 0..DEVICES {
+                    if !self.online(at) {
+                        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                        peer.online = true;
+                        peer.driven
+                            .drive(vec![CoreInput::Network { online: true }])?;
+                    }
+                }
+                self.world.settle()?;
+                self.collect();
+                self.quiet()?;
+            }
+        }
+        self.collect();
+        Ok(())
+    }
+
+    /// Block `block`'s key and the text device `at`'s editor shows of it.
+    fn typed(&self, at: usize, block: usize) -> Option<(String, String)> {
+        let made = self.blocks.get(block)?;
+        Some((made.key.clone(), made.text.get(at)?.clone()))
+    }
+
+    /// Whether device `at` has a turn to take: its socket's frames, its host's effects, the
+    /// marker writes it asked.
+    fn busy(&self, at: usize) -> bool {
+        self.world.peers.get(at).is_some_and(|peer| {
+            let driven = &peer.driven;
+            !driven.wire.is_empty()
+                || !peer.marks.is_empty()
+                || driven.heard.as_ref().is_some_and(|heard| !heard.is_empty())
+                || driven
+                    .peered
+                    .as_ref()
+                    .is_some_and(|peered| !peered.is_empty())
+                || driven.others.as_ref().is_some_and(|others| {
+                    others
+                        .iter()
+                        .any(|effect| !matches!(effect, CoreEffect::Peers { .. }))
+                })
+        })
+    }
+
+    /// Every step the world can take now, each with its weight: the demo's calls only on what its
+    /// device shows, as its screens offer them.
+    pub(super) fn choices(&self) -> Vec<(Act, u32)> {
+        let mut choices = vec![(Act::Quiet, 1)];
+        for at in 0..DEVICES {
+            let online = self.online(at);
+            choices.push((
+                Act::Network {
+                    at,
+                    online: !online,
+                },
+                1,
+            ));
+            choices.push((Act::Relaunch { at }, 1));
+            choices.push((Act::Crash { at }, 1));
+            if self.pages.len() < PAGES {
+                choices.push((Act::Page { at }, 1));
+            }
+            if self.busy(at) {
+                choices.push((Act::Serve { at }, 4));
+            }
+            if self
+                .world
+                .peers
+                .get(at)
+                .is_some_and(|peer| !peer.inbox.is_empty())
+            {
+                choices.push((Act::Take { at }, 4));
+            }
+            if online {
+                choices.push((Act::Moved { at }, 2));
+            }
+            for (page, made) in self.pages.iter().enumerate() {
+                if made.views[at].is_none() {
+                    choices.push((Act::Open { at, page }, 1));
+                    continue;
+                }
+                choices.push((Act::Close { at, page }, 1));
+                if !self.shows(at, page) {
+                    continue;
+                }
+                choices.push((Act::Title { at, page }, 1));
+                if !made.trashed && page > 0 {
+                    choices.push((Act::Trash { at, page }, 1));
+                }
+                if self.blocks.len() < BLOCKS {
+                    choices.push((Act::Block { at, page }, 1));
+                }
+            }
+            for block in 0..self.blocks.len() {
+                if self.listed(at, block).is_none() {
+                    continue;
+                }
+                choices.push((Act::Type { at, block }, 2));
+                if self.blocks.len() < BLOCKS {
+                    choices.push((Act::Split { at, block }, 1));
+                }
+                choices.push((Act::Remove { at, block }, 1));
+            }
+        }
+        choices
+    }
+
+    /// What a quiet world must show: the deployment holds every page and block made and not
+    /// taken away (**lost**), and each device shows each page it views, and each block of it as
+    /// the deployment holds it (**online**), and no block the deployment does not hold (**kept**).
+    fn quiet(&mut self) -> Result<(), String> {
+        // A device answers its own local ids, which the deployment's rows do not carry, and the
+        // socket runs a trashed page's expiry at once: the untrashed pages are counted.
+        let held = self
+            .world
+            .socket
+            .rows("pages")?
+            .iter()
+            .filter(|row| row.get("trashedAt").is_none_or(serde_json::Value::is_null))
+            .count();
+        let made = self.pages.iter().filter(|made| !made.trashed).count();
+        if held < made {
+            self.failed.push((
+                "lost",
+                format!("the deployment holds {held} untrashed pages of the {made} made"),
+            ));
+        }
+        let blocks = self.world.socket.rows("blocks")?;
+        for (block, made) in self.blocks.iter().enumerate() {
+            let held = blocks
+                .iter()
+                .any(|row| row["key"].as_str() == Some(&made.key));
+            if !held && !self.gone(block) && !self.pages[made.page].trashed {
+                self.failed.push((
+                    "lost",
+                    format!(
+                        "the deployment holds no block {} (pushes failed {:?}, traces {:?}, shown {:?}, sent {:?})",
+                        made.key,
+                        self.world.socket.failed,
+                        self.world.peers.iter().map(|peer| peer.traces.clone()).collect::<Vec<_>>(),
+                        (0..DEVICES).map(|at| self.listed(at, block).is_some()).collect::<Vec<_>>(),
+                        self.world.socket.sent,
+                    ),
+                ));
+            }
+        }
+        for (page, made) in self.pages.iter().enumerate() {
+            for at in 0..DEVICES {
+                if made.views[at].is_none() || made.trashed {
+                    continue;
+                }
+                if !self.shows(at, page) {
+                    self.failed.push((
+                        "online",
+                        format!("device {at} shows no page {page} once the world is quiet"),
+                    ));
+                }
+            }
+        }
+        for (block, made) in self.blocks.iter().enumerate() {
+            let Some(row) = blocks
+                .iter()
+                .find(|row| row["key"].as_str() == Some(&made.key))
+            else {
+                for at in 0..DEVICES {
+                    if self.listed(at, block).is_some() {
+                        self.failed.push((
+                            "kept",
+                            format!(
+                                "device {at} shows block {} the deployment does not hold",
+                                made.key
+                            ),
+                        ));
+                    }
+                }
+                continue;
+            };
+            for at in 0..DEVICES {
+                if self.pages[made.page].views[at].is_none() || !self.shows(at, made.page) {
+                    continue;
+                }
+                let shown = self
+                    .listed(at, block)
+                    .and_then(|listed| match listed.get("text") {
+                        Some(Value::String(text)) => Some(text.clone()),
+                        _ => None,
+                    });
+                let held = row["text"].as_str().map(str::to_owned);
+                if shown != held {
+                    self.failed.push((
+                        "online",
+                        format!(
+                            "device {at} shows block {} as {shown:?}, the deployment holds {held:?}",
+                            made.key
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether block `block`, or one it was split from, was removed.
+    fn gone(&self, block: usize) -> bool {
+        let mut at = Some(block);
+        while let Some(made) = at.and_then(|block| self.blocks.get(block)) {
+            if made.removed {
+                return true;
+            }
+            at = made.from;
+        }
+        false
+    }
+
+    /// The first check that failed: its name and what it found.
+    pub(super) fn check(&self) -> Option<(&'static str, String)> {
+        if let Some((name, found)) = self.failed.first() {
+            return Some((*name, found.clone()));
+        }
+        for page in 0..self.pages.len() {
+            for at in 0..DEVICES {
+                let Some(Value::Object(shown)) = self.shown(at, page, false) else {
+                    continue;
+                };
+                let held = shown.get("page").is_some_and(|page| *page != Value::Null);
+                if held && shown.get("meta").is_none_or(|meta| *meta == Value::Null) {
+                    return Some((
+                        "whole",
+                        format!("device {at} shows page {page} with no meta"),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// The step `act` taken and checked: the check that failed, if one did.
+    pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
+        self.act(act)?;
+        Ok(self.check())
+    }
+}
+
+use value::Object;
+
+/// The object in `value` whose `key` is `key`.
+fn keyed<'a>(value: &'a Value, key: &str) -> Option<&'a Object> {
+    match value {
+        Value::Object(fields) => {
+            if matches!(fields.get("key"), Some(Value::String(found)) if found == key) {
+                return Some(fields);
+            }
+            fields.values().find_map(|field| keyed(field, key))
+        }
+        Value::Array(items) => items.iter().find_map(|item| keyed(item, key)),
+        _ => None,
+    }
+}
+
+/// Where the histories run: the notes pack, the socket program and a directory each
+/// history's stores go under.
+#[derive(Clone)]
+pub(super) struct Notes {
+    pub(super) pack: String,
+    pub(super) program: String,
+    pub(super) dir: PathBuf,
+}
+
+impl Notes {
+    pub(super) fn open(&self) -> Result<Rooms, String> {
+        Rooms::open(&self.pack, &self.program, &self.dir)
+    }
+}
+
+pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program), Some(dir)) = (args.first(), args.get(1), args.get(2)) else {
+        eprintln!(
+            "usage: bench-core scale oracle <notes pack> <socket.mjs> <dir> [<n> <first seed> | replay <steps>]"
+        );
+        return ExitCode::FAILURE;
+    };
+    let notes = Notes {
+        pack: pack.clone(),
+        program: program.clone(),
+        dir: PathBuf::from(dir),
+    };
+    tape::run(&notes, args.get(3..).unwrap_or_default())
+}

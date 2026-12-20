@@ -187,6 +187,16 @@ interface Classed {
   readonly cause: string;
 }
 
+/** A room world class listed in `reds.json` (`bench-core scale oracle` reads it, replaying its
+ * steps): not a growth row. */
+interface Replayed {
+  readonly side: string;
+  readonly class: string;
+  readonly steps: readonly object[];
+  readonly owner: string;
+  readonly cause: string;
+}
+
 /** A paired step listed in `reds.json` (`bench-core scale paired` reads it): not a growth row. */
 interface Stepped {
   readonly side: string;
@@ -221,7 +231,7 @@ class Baseline {
   readonly #seen = new Set<Listed>();
 
   constructor(side: string) {
-    const rows: readonly (Listed | Classed | Stepped | Scaled | Harnessed)[] = reds;
+    const rows: readonly (Listed | Classed | Replayed | Stepped | Scaled | Harnessed)[] = reds;
     this.#listed = rows.flatMap((row) =>
       "class" in row || "step" in row || "item" in row || "harness" in row || row.side !== side
         ? []

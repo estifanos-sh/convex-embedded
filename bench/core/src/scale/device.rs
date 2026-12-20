@@ -770,6 +770,12 @@ pub(crate) fn now(step: u32) -> Time {
 static OPENS: AtomicU64 = AtomicU64::new(0);
 
 /// docs/engineering/shape.yaml, Entropy: each open's seed differs, as a host's system entropy does.
+/// Opens' seeds counted from the first again, so a world built anew draws the seeds it drew
+/// before (`paired/oracle.rs`: a trial replays from its tape alone).
+pub(crate) fn entropy_reset() {
+    OPENS.store(0, Ordering::Relaxed);
+}
+
 pub(crate) fn entropy() -> [u8; 32] {
     let mut seed = [7; 32];
     seed[..8].copy_from_slice(&OPENS.fetch_add(1, Ordering::Relaxed).to_le_bytes());

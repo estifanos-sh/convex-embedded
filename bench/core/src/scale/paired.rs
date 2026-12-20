@@ -126,6 +126,7 @@ use super::heavy::Socket;
 pub(super) mod answers;
 pub(super) mod created;
 pub(super) mod demoted;
+pub(super) mod oracle;
 pub(super) mod purged;
 pub(super) mod spaced;
 
@@ -887,6 +888,18 @@ impl World {
         online: bool,
         relaunch: &mut dyn FnMut(Driven) -> Result<Driven, String>,
     ) -> Result<(), String> {
+        self.relaunched(at, online, relaunch)?;
+        self.settle()
+    }
+
+    /// Device `at`'s core relaunched by `relaunch`, its links ended at the far end, and booted:
+    /// nothing else takes a turn.
+    fn relaunched(
+        &mut self,
+        at: usize,
+        online: bool,
+        relaunch: &mut dyn FnMut(Driven) -> Result<Driven, String>,
+    ) -> Result<(), String> {
         let ended: Vec<((usize, u32), (usize, u32))> = self
             .links
             .iter()
@@ -911,7 +924,7 @@ impl World {
         peer.online = online;
         peer.boot()?;
         self.peers.insert(at, peer);
-        self.settle()
+        Ok(())
     }
 
     /// The deployment refuses device `at`'s sockets, its open one ended, or takes them again,

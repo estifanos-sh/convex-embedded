@@ -376,7 +376,11 @@ fn watch(world: &mut World, at: usize, space: &Value, page: &Value) -> Result<()
     clippy::too_many_lines,
     reason = "one scenario: the space, its invite, its member and their blocks"
 )]
-fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, Value, [Value; 2]), String> {
+pub(super) fn space(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+) -> Result<(World, Value, [Value; 2]), String> {
     let mut world = World {
         socket: Socket::serving(program, "notes")?,
         peers: Vec::new(),

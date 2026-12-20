@@ -1,0 +1,236 @@
+//! The oracle's driver: each history drawn in process from its own seed, a failure's class shrunk
+//! to the fewest steps that still fail it, and a history replayed from its printed steps.
+//!
+//! `<n> <first seed>` draws `n` histories from seeds `first seed..`, shrinks the first history of
+//! each failure class `reds.json` does not list, and replays each listed class's steps, which must
+//! still fail it; `replay <steps>` takes a printed history's steps (JSON) again.
+
+use std::process::ExitCode;
+
+use super::{Act, Notes, STEPS};
+
+/// A history's steps and the check that failed it, if one did.
+type Ran = (Vec<Act>, Option<(&'static str, String)>);
+
+/// `SplitMix64`, the tape's one source of choices.
+struct Tape(u64);
+
+impl Tape {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// An index into `weights` drawn in proportion to them.
+    fn draw(&mut self, weights: &[u32]) -> usize {
+        let total: u64 = weights.iter().map(|weight| u64::from(*weight)).sum();
+        let mut at = self.next() % total.max(1);
+        for (index, weight) in weights.iter().enumerate() {
+            if at < u64::from(*weight) {
+                return index;
+            }
+            at -= u64::from(*weight);
+        }
+        0
+    }
+}
+
+/// A failure's class: its check and what it found with every number erased, so one defect met at
+/// another page, block or device is one class.
+fn class(check: &str, found: &str) -> String {
+    let mut erased = String::with_capacity(found.len());
+    for char in found.chars() {
+        if char.is_ascii_digit() {
+            if !erased.ends_with('#') {
+                erased.push('#');
+            }
+        } else {
+            erased.push(char);
+        }
+    }
+    format!("{check} | {erased}")
+}
+
+/// One history drawn from `seed`, checked after every step.
+fn drawn(notes: &Notes, seed: u64) -> Result<Ran, String> {
+    let mut rooms = notes.open()?;
+    let mut tape = Tape(seed);
+    let mut steps = Vec::new();
+    for _ in 0..STEPS {
+        let choices = rooms.choices();
+        let weights: Vec<u32> = choices.iter().map(|(_, weight)| *weight).collect();
+        let Some((act, _)) = choices.into_iter().nth(tape.draw(&weights)) else {
+            break;
+        };
+        let failed = stepped(&mut rooms, &act);
+        steps.push(act);
+        if failed.is_some() {
+            return Ok((steps, failed));
+        }
+    }
+    Ok((steps, None))
+}
+
+/// `act` taken, its check's failure, or the act's own error as the `act` check.
+fn stepped(rooms: &mut super::Rooms, act: &Act) -> Option<(&'static str, String)> {
+    rooms.step(act).unwrap_or_else(|error| Some(("act", error)))
+}
+
+/// `steps` taken again in a fresh world, each only where the world offers it then: the steps
+/// taken and the failure they reached.
+fn replayed(notes: &Notes, steps: &[Act]) -> Result<Ran, String> {
+    let mut rooms = notes.open()?;
+    let mut taken = Vec::new();
+    for act in steps {
+        if !rooms.choices().iter().any(|(offered, _)| offered == act) {
+            continue;
+        }
+        let failed = stepped(&mut rooms, act);
+        taken.push(act.clone());
+        if failed.is_some() {
+            return Ok((taken, failed));
+        }
+    }
+    Ok((taken, None))
+}
+
+/// `steps` cut down while they still fail as class `key`: chunks deleted at halving sizes, then
+/// single steps. The shortest history found.
+fn shrunk(notes: &Notes, mut steps: Vec<Act>, key: &str) -> Result<Vec<Act>, String> {
+    let mut chunk = steps.len().div_ceil(2);
+    while chunk >= 1 {
+        let mut from = 0;
+        let mut cut = false;
+        while from < steps.len() {
+            let mut fewer = steps.clone();
+            fewer.drain(from..(from + chunk).min(steps.len()));
+            match replayed(notes, &fewer)? {
+                (taken, Some((check, found)))
+                    if class(check, &found) == key && taken.len() < steps.len() =>
+                {
+                    steps = taken;
+                    cut = true;
+                }
+                _ => from += chunk,
+            }
+        }
+        if !cut {
+            chunk /= 2;
+        }
+    }
+    Ok(steps)
+}
+
+/// The classes `reds.json` lists (an `oracle` row naming its `class`, the `steps` that reach it,
+/// its owner and cause): a listed class is reported, not failed, and a listed row whose steps no
+/// longer fail it fails, its row stale. Only the integrator adds a row; its owner's fix deletes it.
+fn listed() -> Option<Vec<(String, Vec<Act>, String)>> {
+    let rows = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../../../../../../packages/embedded/bench/oracle/reds.json"
+    ))
+    .ok()?;
+    let text = |row: &serde_json::Value, key: &str| row.get(key)?.as_str().map(str::to_owned);
+    rows.as_array()?
+        .iter()
+        .filter(|row| row.get("side").and_then(serde_json::Value::as_str) == Some("oracle"))
+        .map(|row| {
+            let steps = serde_json::from_value(row.get("steps")?.clone()).ok()?;
+            Some((text(row, "class")?, steps, text(row, "owner")?))
+        })
+        .collect()
+}
+
+pub(super) fn run(notes: &Notes, args: &[String]) -> ExitCode {
+    let ran = match args.first().map(String::as_str) {
+        Some("replay") => args
+            .get(1)
+            .ok_or_else(|| "replay takes the steps".to_owned())
+            .and_then(|steps| serde_json::from_str::<Vec<Act>>(steps).map_err(|e| e.to_string()))
+            .and_then(|steps| replayed(notes, &steps))
+            .map(|(steps, failed)| {
+                let steps = serde_json::to_string(&steps).unwrap_or_default();
+                if let Some((check, found)) = failed {
+                    println!("oracle: replayed {steps}: {check}: {found}");
+                    return false;
+                }
+                println!("oracle: replayed {steps}: every check held");
+                true
+            }),
+        Some(n) => {
+            let n: u64 = n.parse().unwrap_or(300);
+            let from: u64 = args.get(1).and_then(|seed| seed.parse().ok()).unwrap_or(1);
+            searched(notes, from, n)
+        }
+        None => searched(notes, 1, 300),
+    };
+    match ran {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `n` histories from seeds `from..`, then the listed reds: whether every class was listed and
+/// every listed one still fails.
+fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
+    let listed = listed().ok_or("packages/embedded/bench/oracle/reds.json does not decode")?;
+    let mut classes: Vec<(String, Vec<u64>)> = Vec::new();
+    let mut steps_taken = 0;
+    let mut held = true;
+    for seed in from..from.saturating_add(n) {
+        let (steps, failed) = drawn(notes, seed)?;
+        steps_taken += steps.len();
+        let Some((check, found)) = failed else {
+            continue;
+        };
+        let key = class(check, &found);
+        if let Some((_, seeds)) = classes.iter_mut().find(|(held, _)| *held == key) {
+            seeds.push(seed);
+            continue;
+        }
+        classes.push((key.clone(), vec![seed]));
+        if listed.iter().any(|(class, ..)| *class == key) {
+            continue;
+        }
+        held = false;
+        let shrunk = shrunk(notes, steps, &key)?;
+        println!(
+            "oracle: seed {seed}: {check}: {found}\n  replay: {}",
+            serde_json::to_string(&shrunk).unwrap_or_default()
+        );
+    }
+    for (key, seeds) in &classes {
+        let owner = listed
+            .iter()
+            .find(|(class, ..)| class == key)
+            .map(|(.., owner)| owner);
+        let shown: Vec<String> = seeds.iter().take(12).map(u64::to_string).collect();
+        println!(
+            "class {key}: {} seed(s): {}{}",
+            seeds.len(),
+            shown.join(" "),
+            owner.map_or_else(String::new, |owner| format!("; listed, owner {owner}"))
+        );
+    }
+    for (key, steps, owner) in &listed {
+        let (_, failed) = replayed(notes, steps)?;
+        if failed.is_none_or(|(check, found)| class(check, &found) != key.as_str()) {
+            held = false;
+            println!(
+                "class RED {key} (owner {owner}) is no longer red: delete its row in bench/oracle/reds.json"
+            );
+        }
+    }
+    println!(
+        "oracle: {n} histories from seed {from}, {steps_taken} steps, {} failure class(es), {} listed",
+        classes.len(),
+        listed.len()
+    );
+    Ok(held)
+}

@@ -60,7 +60,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             same histories on the device's real held state, its store crashed
                             and reopened, held to the Lean token model (bench-store twin),
                             and two principals' real cores sharing a room over that deployment
-                            (bench-core scale paired), one room's streams over real keys and
+                            (bench-core scale paired), --n histories of the notes demo's room
+                            world drawn on two members' real cores, each class shrunk to its
+                            replay (bench-core scale oracle), one room's streams over real keys and
                             a store and its overlay (bench-peer rooms all, fingers), and the
                             sealer's rooms (bench-core scale rooms);
                             then on each side the growth sweep, the quadratic gate: each size
@@ -303,6 +305,30 @@ const fail = (what: string, failures: readonly string[]): void => {
 const deviceArtifacts = async (): Promise<void> => {
   await workspace.build("packer");
   await workspace.build("icu");
+};
+
+/** The notes demo's pack in `stores`, compiled as a native build compiles it and signed with the
+ * bench's key. */
+const notesPack = async (stores: string): Promise<string> => {
+  await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
+  const key = join(stores, "notes.pem");
+  writeFileSync(key, signingKey, { mode: 0o600 });
+  await workspace.must(
+    "node",
+    [
+      join(workspace.package, "dist/internal/platform.mjs"),
+      "pack",
+      join(workspace.root, "demos/notes"),
+      stores,
+      "notes",
+      "--convex",
+      "convex",
+      "--local",
+      "local",
+    ],
+    { env: workspace.environment({ CONVEX_EMBEDDED_SIGNING_KEY_FILE: key }) },
+  );
+  return join(stores, "notes.pack");
 };
 
 /** Build what a Node race loads: the package, the addon, and the race's own Node build. */
@@ -1289,26 +1315,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
   const stores = mkdtempSync(join(workspace.scratch, "scale-"));
   const temporary = join(stores, "temporary");
   mkdirSync(temporary);
-  // The notes demo's pack, compiled as a native build compiles it and signed with the bench's key.
-  await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
-  const key = join(stores, "notes.pem");
-  writeFileSync(key, signingKey, { mode: 0o600 });
-  await workspace.must(
-    "node",
-    [
-      join(workspace.package, "dist/internal/platform.mjs"),
-      "pack",
-      join(workspace.root, "demos/notes"),
-      stores,
-      "notes",
-      "--convex",
-      "convex",
-      "--local",
-      "local",
-    ],
-    { env: workspace.environment({ CONVEX_EMBEDDED_SIGNING_KEY_FILE: key }) },
-  );
-  const notes = join(stores, "notes.pack");
+  const notes = await notesPack(stores);
   const [store, driver, merge, core] = ["store", "driver", "merge", "core"].map((domain) =>
     join(workspace.target, `trace/bench-${domain}`),
   );
@@ -1633,6 +1640,24 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("paired", paired);
+      // The notes demo's room world: --n histories from --seed drawn on two members' real cores,
+      // each failure class shrunk to its replay, and the classes reds.json lists replayed
+      // (`bench/core/src/scale/paired/oracle.rs`).
+      const rooms = mkdtempSync(join(workspace.scratch, "room-world-"));
+      const world = await workspace.run(
+        join(workspace.target, "trace/bench-core"),
+        [
+          "scale",
+          "oracle",
+          await notesPack(rooms),
+          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
+          join(rooms, "world"),
+          String(n),
+          String(seed),
+        ],
+        { cwd: workspace.package },
+      );
+      judge("room world", world);
       // A join's results through the device's decode and rebuild (`bench/core/src/scale/joins.rs`).
       const joins = await workspace.run(
         join(workspace.target, "trace/bench-core"),
