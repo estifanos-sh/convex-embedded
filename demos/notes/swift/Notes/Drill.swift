@@ -856,10 +856,11 @@ extension Drill {
     }
   }
 
-  /// Scrolls the largest visible list to its end and back, `speed` points a frame. At the end it
-  /// presses More pages as a person would while `level` can load more, waits for that page to land,
-  /// and turns at the first frame at the end in which the list grew no further. Only frames that
-  /// moved the list are counted; `pages` counts the pages it asked for.
+  /// Scrolls the largest visible list to its end and back, `speed` points a frame. At the end,
+  /// while `level` has more, it waits for the next page to land, asking for it as a person would
+  /// unless the list's own last row already did, and turns at the first frame at the end in which
+  /// the list grew no further. Only frames that moved the list are counted; `pages` counts the
+  /// pages that landed at the end, each logged with the rows it rendered.
   private func scroll(_ speed: CGFloat, _ level: Pages<PageRow>?) async {
     let log = Self.scaleLog
     let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
@@ -892,10 +893,15 @@ extension Drill {
       let bottom = scroller.contentSize.height - scroller.bounds.height + scroller.adjustedContentInset.bottom
       if down {
         if offset >= bottom {
-          if let level, level.status == .canLoadMore {
-            level.loadMore()
-            pages += 1
+          if let level, level.more, level.failed == nil {
+            let landing = rendered.counts
+            let asked = ContinuousClock.now
+            if level.status == .canLoadMore { level.loadMore() }
             await until { level.status != .loadingMore || level.failed != nil }
+            let waited = Self.ms(asked)
+            pages += 1
+            _ = await ticker.next()
+            log.notice("drill scale landed \(pages, privacy: .public) rows \(level.results.count, privacy: .public) waited \(waited, format: .fixed(precision: 1), privacy: .public) renders \(self.rendered.delta(landing), privacy: .public)")
             reached = nil
           } else if reached == bottom {
             down = false
