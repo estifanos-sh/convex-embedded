@@ -27,9 +27,5 @@ serde_json = { workspace = true }
 storage = { workspace = true, features = ["counters"] }
 value = { workspace = true, features = ["counters"] }
 
-[features]
-# The interpreter tally (`runtime/tally`) for `scale interpreted`; never in a shipped build.
-tally = ["runtime/tally"]
-
 [lints]
 workspace = true

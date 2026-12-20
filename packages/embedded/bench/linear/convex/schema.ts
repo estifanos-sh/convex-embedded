@@ -191,8 +191,8 @@ export default defineEmbeddedSchema({
     spent: v.optional(v.any()),
     owner: v.optional(v.id("parents")),
   }).index("by_run", ["run", "n"]),
-  // The `hosted schedule` gate's rows (`bench/core/src/scale/device.rs`): each names the job its
-  // replicated mutation scheduled of a hosted one.
+  // The rows of the hosted schedule: each names the job its replicated mutation scheduled of a
+  // hosted one.
   deferred: replicatedTable({
     run: v.string(),
     job: v.optional(v.id("_scheduled_functions")),

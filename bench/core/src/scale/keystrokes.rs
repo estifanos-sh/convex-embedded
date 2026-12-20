@@ -1,6 +1,6 @@
-//! `keystrokes <pack> [dir]`: what one keystroke into a row of a long list costs the core while every
-//! page of the list is watched, at `n` and `10n` rows, over the bench application's pack. A
-//! deployment played in process holds the rows and answers each page's open and watch
+//! `keystrokes <pack> <socket> [dir]`: what one keystroke into a row of a long list costs the core while every
+//! page of the list is watched, at `n` and `10n` rows, over the bench application's pack. The
+//! bench application's deployment in process (`heavy.rs`) holds the rows and answers each page's open and watch
 //! (docs/spec/sync/pages.yaml, Watch), so every page pins and a keystroke reads its page
 //! through the own-write overlay (docs/spec/queries/pagination.yaml, Unpinned keeps an unpinned
 //! page loading online). The keystrokes are counted online, with the network then turned off, and
@@ -34,10 +34,11 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreInput};
 use value::{Object, Value};
 
 use super::device::{Driven, request};
+use super::heavy::Socket;
 use bench_trace::phases;
 
 use crate::HEAP;
@@ -86,179 +87,6 @@ fn answered(driven: &Driven, watch: u32) -> Option<Value> {
         })
 }
 
-/// The deployment the core speaks to: `count` rows of the run, whose pages it opens and
-/// watches, and whose pushes it never answers, so a row the device writes stays its own.
-struct Deployment {
-    count: u32,
-    socket: u32,
-    version: u64,
-    served: super::driver::Served,
-}
-
-impl Deployment {
-    fn id(at: u32) -> String {
-        super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX))
-    }
-
-    /// The deployment's cursor past the row `at`, sealed beside its stand
-    /// (docs/spec/sync/pages.yaml, Stand).
-    fn cursor(at: u32) -> String {
-        format!(
-            r#"{{\"k\":[[{at}],[{at}],[\"{}\"]],\"e\":\"{}\"}}"#,
-            Self::id(at),
-            Self::sealed(at)
-        )
-    }
-
-    fn sealed(at: u32) -> String {
-        format!("s{at}")
-    }
-
-    fn unsealed(token: &str) -> Option<u64> {
-        token.strip_prefix('s')?.parse().ok()
-    }
-
-    /// The page an open of `numItems` rows from `cursor` answers, ending at the row `end` names
-    /// when it is pinned.
-    fn page(&self, open: &serde_json::Value) -> String {
-        let options = &open["args"]["paginationOpts"];
-        let items = options["numItems"].as_u64().unwrap_or(0);
-        let start = options["cursor"]
-            .as_str()
-            .and_then(Self::unsealed)
-            .map_or_default(|last| last + 1);
-        let last = u64::from(self.count) - 1;
-        let end = match &open["end"] {
-            serde_json::Value::Null if open.get("end").is_some() => last,
-            end => end["cursor"]
-                .as_str()
-                .and_then(Self::unsealed)
-                .or_else(|| {
-                    end["rowId"]
-                        .as_str()
-                        .and_then(|id| (start..=last).find(|at| Self::id(at32(*at)) == id))
-                })
-                .unwrap_or_else(|| (start + items - 1).min(last)),
-        };
-        let (mut members, mut changes, mut skeleton, mut spliced) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for (index, at) in (start..=end).enumerate() {
-            let id = Self::id(at32(at));
-            members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
-            changes.push(format!(
-                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:{}"}}}}"#,
-                "x".repeat(60)
-            ));
-            skeleton.push("null");
-            spliced.push(format!(
-                r#"{{"path":"/page/{index}","table":"watch","rowId":"{id}"}}"#
-            ));
-        }
-        format!(
-            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultHash":"{start}"}}"#,
-            members.join(","),
-            changes.join(","),
-            skeleton.join(","),
-            start + items > u64::from(self.count),
-            Self::cursor(at32(end)),
-            spliced.join(",")
-        )
-    }
-
-    fn reply(&mut self, message: &str) -> Result<Option<String>, String> {
-        let frame: serde_json::Value =
-            serde_json::from_str(message).map_err(|error| error.to_string())?;
-        match frame["type"].as_str() {
-            Some("ModifyQuerySet") => {
-                let new = frame["newVersion"].as_u64().unwrap_or(0);
-                let mut updates = Vec::new();
-                for add in frame["modifications"].as_array().into_iter().flatten() {
-                    if add["type"] != "Add" {
-                        continue;
-                    }
-                    let query = add["queryId"].as_u64().unwrap_or(0);
-                    let request = &add["args"][0]["request"];
-                    let value = match request["kind"].as_str() {
-                        Some("open") => {
-                            let value = format!(
-                                r#"{{"pages":[{}],"spans":[{{"at":0,"cursor":{}}}]}}"#,
-                                self.page(request),
-                                request["args"]["paginationOpts"]["cursor"]
-                            );
-                            self.served.keep(&value);
-                            value
-                        }
-                        Some("identity") => super::driver::signed_out(),
-                        _ => match self.served.answer(query, request) {
-                            Some(answer) => answer?,
-                            None => continue,
-                        },
-                    };
-                    updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
-                    ));
-                }
-                let text = format!(
-                    r#"{{"type":"Transition","startVersion":{{"querySet":{},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{new},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
-                    frame["baseVersion"].as_u64().unwrap_or(0),
-                    super::driver::timestamp(self.version),
-                    super::driver::timestamp(self.version + 1),
-                    updates.join(",")
-                );
-                self.version += 1;
-                Ok(Some(text))
-            }
-            Some("Mutation") => {
-                let id = frame["requestId"].as_u64().unwrap_or(0);
-                let request = &frame["args"][0]["request"];
-                let result = match request["kind"].as_str() {
-                    Some("batch") => r#"{"answers":[],"room":8192,"trace":{"segments":[],"read":0,"written":0,"contexts":0}}"#.to_owned(),
-                    _ => return Ok(None),
-                };
-                Ok(Some(format!(
-                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
-                )))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// Answers every frame the core sent until it sends none.
-    fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
-        loop {
-            let mut replies = Vec::new();
-            for effect in std::mem::take(&mut driven.wire) {
-                match effect {
-                    CoreEffect::Connect { socket, .. } => {
-                        self.socket = socket;
-                        replies.push(CoreInput::Connected {
-                            socket,
-                            failure: None,
-                        });
-                    }
-                    CoreEffect::Send { message, .. } => {
-                        if let Some(text) = self.reply(&message)? {
-                            replies.push(CoreInput::Frame {
-                                socket: self.socket,
-                                text: text.into(),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if replies.is_empty() {
-                return Ok(());
-            }
-            driven.drive(replies)?;
-        }
-    }
-}
-
-fn at32(at: u64) -> u32 {
-    u32::try_from(at).unwrap_or(u32::MAX)
-}
-
 /// Where the keystrokes are typed.
 #[derive(Clone, Copy, PartialEq)]
 enum Venue {
@@ -281,6 +109,7 @@ enum Venue {
 )]
 fn typed(
     pack: &str,
+    program: &str,
     dir: &Path,
     count: u32,
     venue: Venue,
@@ -289,14 +118,24 @@ fn typed(
     let watched = venue != Venue::Unwatched;
     let pinned = matches!(venue, Venue::Online | Venue::Offline);
     let mut driven = Driven::opened(pack, dir, pinned, &|_| Ok(()))?;
-    let mut deployment = Deployment {
-        count,
-        socket: 0,
-        version: 0,
-        served: super::driver::Served::default(),
+    let mut deployment = if pinned {
+        Some(Socket::open(program)?)
+    } else {
+        None
     };
-    if pinned {
-        deployment.answer(&mut driven)?;
+    if let Some(socket) = deployment.as_mut() {
+        for from in (0..count).step_by(SEEDED) {
+            socket.write(
+                SEED,
+                &serde_json::json!({
+                    "run": RUN,
+                    "count": SEEDED.min(usize::try_from(count - from).unwrap_or(SEEDED)),
+                    "bytes": 64,
+                    "from": from,
+                }),
+            )?;
+        }
+        socket.answer(&mut driven)?;
     } else {
         driven.drive(vec![CoreInput::Network { online: false }])?;
         driven.call(
@@ -328,7 +167,9 @@ fn typed(
             request: request(CallKind::Query, "watch:paged", &args),
             hosted: true,
         }])?;
-        deployment.answer(&mut driven)?;
+        if let Some(socket) = deployment.as_mut() {
+            socket.answer(&mut driven)?;
+        }
         let answer = answered(&driven, page).ok_or("a page answered nothing")?;
         if answer.get("isDone") == Some(&Value::Boolean(true)) {
             break;
@@ -340,7 +181,9 @@ fn typed(
     }
     if venue == Venue::Offline {
         driven.drive(vec![CoreInput::Network { online: false }])?;
-        deployment.answer(&mut driven)?;
+        if let Some(socket) = deployment.as_mut() {
+            socket.answer(&mut driven)?;
+        }
     }
     let mut body = String::from("0:");
     let mut keystroke = |driven: &mut Driven| {
@@ -373,6 +216,9 @@ fn typed(
     let operations = driven.core.store_operations() - operations;
     let runs = driven.core.watch_runs() - runs;
     let keyspaces = keystroked(&mut driven, &mut keystroke, keystrokes)?;
+    if let Some(socket) = deployment {
+        socket.close();
+    }
     Ok(Typed {
         phases,
         keyspaces,
@@ -772,6 +618,8 @@ fn rewrites(pack: &str, dir: &Path) -> Result<bool, String> {
 }
 
 const SEED: &str = "watch:seed";
+/// The rows one seeding call of the deployment inserts.
+const SEEDED: usize = 500;
 
 fn seeded(pack: &str, dir: &Path) -> Result<(), String> {
     let mut driven = Driven::opened(pack, &dir.join("probe"), false, &|_| Ok(()))?;
@@ -896,7 +744,7 @@ fn floors(
     clippy::too_many_lines,
     reason = "a harness: one run from open to its counts"
 )]
-fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
+fn gates(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     seeded(pack, dir)?;
     bench_trace::phased();
     let ids = 10_000;
@@ -935,6 +783,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     for size in [n, 10 * n] {
         let typed = typed(
             pack,
+            program,
             &dir.join("unwatched"),
             size,
             Venue::Unwatched,
@@ -964,8 +813,22 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         );
     }
     let (few, many) = (
-        typed(pack, &dir.join("few"), n, Venue::Online, keystrokes)?,
-        typed(pack, &dir.join("many"), n, Venue::Online, 10 * keystrokes)?,
+        typed(
+            pack,
+            program,
+            &dir.join("few"),
+            n,
+            Venue::Online,
+            keystrokes,
+        )?,
+        typed(
+            pack,
+            program,
+            &dir.join("many"),
+            n,
+            Venue::Online,
+            10 * keystrokes,
+        )?,
     );
     println!(
         "typing key buffers kept, {keystrokes} and {} keystrokes: {} and {} buffers of {} and {} bytes",
@@ -988,8 +851,8 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         (Venue::Offline, "every page pinned, offline", "offline"),
         (Venue::Device, "every page unpinned, offline", "device"),
     ] {
-        let small = typed(pack, &dir.join("n"), n, venue, keystrokes)?;
-        let large = typed(pack, &dir.join("10n"), 10 * n, venue, keystrokes)?;
+        let small = typed(pack, program, &dir.join("n"), n, venue, keystrokes)?;
+        let large = typed(pack, program, &dir.join("10n"), 10 * n, venue, keystrokes)?;
         report(label, n, &small, keystrokes);
         report(label, 10 * n, &large, keystrokes);
         pass &= floors(name, n, keystrokes, &unwatched, &small, &large);
@@ -1019,14 +882,18 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench-core scale keystrokes <pack> [dir]");
+        eprintln!("usage: bench-core scale keystrokes <pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
+    let Some(program) = args.get(1) else {
+        eprintln!("usage: bench-core scale keystrokes <pack> <socket.mjs> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
         || std::env::temp_dir().join("typing-harness"),
         std::path::PathBuf::from,
     );
-    let gated = gates(pack, &dir);
+    let gated = gates(pack, program, &dir);
     std::fs::remove_dir_all(&dir).ok();
     match gated {
         Ok(true) => ExitCode::SUCCESS,

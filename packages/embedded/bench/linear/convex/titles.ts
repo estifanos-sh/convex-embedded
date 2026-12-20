@@ -130,7 +130,7 @@ export const open = replicated.query({
 /**
  * `runs` runs under `run`, each three titles carrying the body `n` and, in a run of its own, a
  * control row carrying `m`, and one more control carrying `shut`: each run's first title and its
- * control, by id (`bench/core/src/scale/withheld.rs`).
+ * control, by id.
  */
 export const stand = replicated.mutation({
   args: { run: v.string(), from: v.number(), runs: v.number() },
@@ -229,8 +229,7 @@ export const named = replicated.query({
 
 /**
  * A title `n` 100 of `run` carrying its control row's body, refused where the run has no control
- * row: a write behind a check of a row its caller may not hold
- * (`bench/core/src/scale/checked.rs`).
+ * row: a write behind a check of a row its caller may not hold.
  */
 export const guarded = replicated.mutation({
   args: { run: v.string(), title: v.string() },

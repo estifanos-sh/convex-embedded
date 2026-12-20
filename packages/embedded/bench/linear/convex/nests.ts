@@ -602,7 +602,7 @@ export const rolls = replicated.mutation({
 
 /**
  * The run's row `n` with its optional held text `second` written, or removed where `second` is
- * absent (`bench/core/src/scale/removed.rs`).
+ * absent.
  */
 export const second = replicated.mutation({
   args: { run: v.string(), n: v.number(), second: v.optional(v.string()) },

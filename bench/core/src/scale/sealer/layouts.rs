@@ -11,7 +11,7 @@ use seal::layout::{Anchor, Body, Entry, Header, Member, Name, Named, Op, Public,
 use serde_json::{Map, Value as Json, json};
 use value::{Hex, Reader};
 
-use super::{carried, ops};
+use super::{frozen, ops};
 
 /// Each vector's layout, its name and its frozen bytes.
 const VECTORS: [(&str, &str, &str); 27] = [
@@ -34,14 +34,14 @@ const VECTORS: [(&str, &str, &str); 27] = [
     ("op", "INVITE", ops::INVITE),
     ("op", "INVITED", ops::INVITED),
     ("op", "ANCHOR", ops::ANCHOR),
-    ("entry", "ENTRY", carried::ENTRY),
-    ("entry", "KEYED", carried::KEYED),
-    ("wrap", "WRAP", carried::WRAP),
+    ("entry", "ENTRY", frozen::ENTRY),
+    ("entry", "KEYED", frozen::KEYED),
+    ("wrap", "WRAP", frozen::WRAP),
     ("wrap", "ESCROW", ops::ESCROW),
-    ("sender", "SENDER", carried::SENDER),
-    ("value", "VALUE", carried::VALUE),
-    ("row", "ROW", carried::ROW),
-    ("file", "FILE_HEADER", carried::FILE_HEADER),
+    ("sender", "SENDER", frozen::SENDER),
+    ("value", "VALUE", frozen::VALUE),
+    ("row", "ROW", frozen::ROW),
+    ("file", "FILE_HEADER", frozen::FILE_HEADER),
 ];
 
 fn hex(bytes: &[u8]) -> Json {

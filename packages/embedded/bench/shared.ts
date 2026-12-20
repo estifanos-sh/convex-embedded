@@ -102,7 +102,7 @@ function token(answer: unknown): Tokens {
  * conflicts are the plain path's ({@link Return}). B's socket comes back only once A is idle,
  * every push of its keystrokes answered: A's writes return before their pushes land, so a push
  * of A's still on the wire as B returns commits after B's and leaves A's last name, as plain
- * Convex's last commit does (`bench/core/src/scale/shared.rs`, `lazy`), not a write lost.
+ * Convex's last commit does, not a write lost.
  */
 export class SharedCheck {
   constructor(

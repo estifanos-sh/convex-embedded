@@ -81,7 +81,7 @@ export const body = replicated.query({
   },
 });
 
-/** Row `n` of `run` whole, beside the control row `${run}:ctl`'s body alone (`bench/core/src/scale/unheld.rs`). */
+/** Row `n` of `run` whole, beside the control row `${run}:ctl`'s body alone. */
 export const labeled = replicated.query({
   args: { run: v.string(), n: v.number() },
   handler: async (ctx, { run, n }) => {
@@ -97,7 +97,7 @@ export const labeled = replicated.query({
   },
 });
 
-/** Row `n` of `run` whole, beside the caller `getAuthUserId` answers (`bench/core/src/scale/unheld.rs`). */
+/** Row `n` of `run` whole, beside the caller `getAuthUserId` answers. */
 export const signed = replicated.query({
   args: { run: v.string(), n: v.number() },
   handler: async (ctx, { run, n }) => {

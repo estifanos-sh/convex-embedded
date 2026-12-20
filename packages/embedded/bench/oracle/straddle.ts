@@ -1,5 +1,5 @@
 /**
- * The `straddle` parity stage's component calls (`bench/core/src/scale/parity.rs`), run by the
+ * The `straddle` parity stage's component calls, run by the
  * oracle's socket over the component's own tables: a writer's call files `records` receipts in one
  * document while its acknowledgement stands within it, a flip halves that document around its last
  * record, and the device then acknowledges every record, scheduling the retire a settle schedules

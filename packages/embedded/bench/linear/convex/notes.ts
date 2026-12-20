@@ -27,7 +27,7 @@ export const create = replicated.mutation({
 
 /**
  * A note of `run` inserted holding the rich text `text` and `items` list items, and, with `edit`,
- * that text typed at its start in the same call (`bench/core/src/scale/seeded.rs`).
+ * that text typed at its start in the same call.
  */
 export const born = replicated.mutation({
   args: { run: v.string(), text: v.string(), items: v.number(), edit: v.optional(v.string()) },
@@ -309,7 +309,7 @@ export const text = replicated.query({
   },
 });
 
-/** The first note of `run`, whole (`bench/core/src/scale/seeded.rs`). */
+/** The first note of `run`, whole. */
 export const first = replicated.query({
   args: { run: v.string() },
   handler: async (ctx, { run }) =>

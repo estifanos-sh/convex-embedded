@@ -78,7 +78,7 @@ type Kinds = { run: string; text: string };
  *    identity read's answer on the reconnect names the moved epoch ({@link Identity}), and once
  *    replication reports its end every call answers `EMBEDDED_STORE_ENDED` rather than waiting
  *    for a reopen that will not come. The push of the device's that precedes the answer is
- *    refused `EMBEDDED_PROTOCOL_MISMATCH` ({@link Pushed}), which `bench-core scale epochs` holds.
+ *    refused `EMBEDDED_PROTOCOL_MISMATCH` ({@link Pushed}).
  */
 export class EpochsCheck {
   constructor(private readonly setting: Venue) {}

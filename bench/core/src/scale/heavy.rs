@@ -1,28 +1,19 @@
-//! `heavy <pack> <socket> [dir]`: the reads check's `heavy` stage (`packages/embedded/bench/reads.ts`)
-//! in process, over the deployment's own code: the core speaks to the bench application's
-//! deployment behind one sync socket (`packages/embedded/bench/oracle/socket.ts`, run as `node
-//! <socket>`), whose `embedded:push` replays the device's records and whose `embedded:pull` answers
-//! its reads. Cut, the device writes `n` rows (`reads:bulk`, 100 a call) and runs a query taking
-//! them; raised, its pushes settle, then it watches the same query hosted: the watch must be
-//! handed the deployment's count (docs/spec/queries/watches.yaml, Online; Principle 4), at 210
-//! and 2,100 rows.
+//! The bench application's deployment in process: the core speaks to it through one sync socket
+//! (`packages/embedded/bench/oracle/socket.ts`, run as `node <socket>`), whose `embedded:push`
+//! replays the device's records and whose `embedded:pull` answers its reads.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-use binding::{CallKind, CoreEffect, CoreInput};
-use value::{Object, Value};
+use binding::{CoreEffect, CoreInput};
 
-use super::device::{Driven, request};
+use super::device::Driven;
 
 /// Which mutations' responses [`Socket::answering_late`] keeps back, by their request's kind, and
 /// the responses it kept.
 type Late<'a> = (&'a dyn Fn(&str) -> bool, &'a mut Vec<CoreInput<'static>>);
 
-/// The rows one `reads:bulk` call inserts.
-const BATCH: u32 = 100;
 /// The exchanges the core and the socket may trade before the gate calls the run unquiet.
 const ROUNDS: usize = 10_000;
 /// The session [`Socket::read`] speaks for, no device core's.
@@ -54,7 +45,6 @@ pub(super) struct Socket {
     /// What the deployment answered that [`Self::framed`] has not handed the core yet.
     queued: std::collections::VecDeque<CoreInput<'static>>,
     /// Whether the last frame [`Self::framed`] handed was a mutation's response.
-    responded: bool,
     /// The deployment's session every line speaks for, one a device core, and the socket each
     /// other session's core last connected.
     session: u32,
@@ -101,7 +91,6 @@ impl Socket {
             failed: Vec::new(),
             early: false,
             queued: std::collections::VecDeque::new(),
-            responded: false,
             session: 0,
             seated: BTreeMap::new(),
             breaks: false,
@@ -130,75 +119,6 @@ impl Socket {
         serde_json::from_str(&answer).map_err(|error| format!("the socket answered {error}"))
     }
 
-    /// The scheduled jobs the deployment ran so far, by function name.
-    pub(super) fn ran(&mut self) -> Result<BTreeMap<String, u64>, String> {
-        let answer = self.line(r#"{"ran":true}"#)?;
-        Ok(answer["ran"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, runs)| runs.as_u64().map(|runs| (name.clone(), runs)))
-            .collect())
-    }
-
-    /// The scheduled jobs the deployment ran so far, and the documents they read and wrote.
-    pub(super) fn jobs(&mut self) -> Result<(u64, u64, u64), String> {
-        let answer = self.line(r#"{"ran":true}"#)?;
-        let count = |key: &str| answer["jobs"][key].as_u64().unwrap_or(0);
-        Ok((count("runs"), count("read"), count("written")))
-    }
-
-    /// The documents the deployment's scheduled jobs of function `name` read and wrote so far.
-    pub(super) fn spent(&mut self, name: &str) -> Result<(u64, u64), String> {
-        let answer = self.line(r#"{"ran":true}"#)?;
-        let count = |key: &str| answer["jobs"]["spent"][name][key].as_u64().unwrap_or(0);
-        Ok((count("read"), count("written")))
-    }
-
-    /// The jobs the deployment's releases ran whose reads an earlier job of the same release wrote
-    /// into, each one Convex, running a release's jobs at once, would retry, by function name.
-    pub(super) fn conflicted(&mut self) -> Result<BTreeMap<String, u64>, String> {
-        let answer = self.line(r#"{"ran":true}"#)?;
-        Ok(answer["jobs"]["conflicted"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, runs)| runs.as_u64().map(|runs| (name.clone(), runs)))
-            .collect())
-    }
-
-    /// The runs of the core's subscriptions so far that a commit since each one's last run wrote
-    /// into what it read, the runs Convex makes, by the request's kind (an `embedded:pull`'s) or
-    /// the function's path.
-    pub(super) fn invalidated(&mut self) -> Result<BTreeMap<String, u64>, String> {
-        let answer = self.line(r#"{"pulls":true}"#)?;
-        Ok(answer["pulls"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(kind, runs)| {
-                runs["invalidated"]
-                    .as_u64()
-                    .map(|runs| (kind.clone(), runs))
-            })
-            .collect())
-    }
-
-    /// The runs of the core's subscriptions so far and the documents they read, by the request's
-    /// kind (an `embedded:pull`'s) or the function's path.
-    pub(super) fn pulls(&mut self) -> Result<BTreeMap<String, (u64, u64)>, String> {
-        let answer = self.line(r#"{"pulls":true}"#)?;
-        Ok(answer["pulls"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(kind, runs)| {
-                let count = |key: &str| runs[key].as_u64().unwrap_or(0);
-                (kind.clone(), (count("runs"), count("read")))
-            })
-            .collect())
-    }
-
     /// The runs of the core's subscriptions of `kind` so far, the documents they read, the index
     /// ranges they spent and the component calls they made.
     pub(super) fn pulled(&mut self, kind: &str) -> Result<[u64; 4], String> {
@@ -210,15 +130,6 @@ impl Socket {
             count("ranges"),
             count("components"),
         ])
-    }
-
-    /// The runs of the core's `embedded:pull` `identity` subscription so far that answered
-    /// `diverged` (docs/spec/sync/drift.yaml, Diverged).
-    pub(super) fn diverged(&mut self) -> Result<u64, String> {
-        let answer = self.line(r#"{"pulls":true}"#)?;
-        Ok(answer["pulls"]["identity"]["diverged"]
-            .as_u64()
-            .unwrap_or(0))
     }
 
     /// The bytes of the values the deployment handed session `seat` so far, by the request's kind
@@ -243,22 +154,6 @@ impl Socket {
     pub(super) fn settles(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"settles":true}"#)?;
         Ok(answer["settles"].as_array().cloned().unwrap_or_default())
-    }
-
-    /// The bytes every committed mutation of the deployment wrote so far, summed over its tables.
-    pub(super) fn written(&mut self) -> Result<u64, String> {
-        Ok(self.tables_written()?.values().sum())
-    }
-
-    /// The bytes every committed mutation of the deployment wrote so far, by table.
-    pub(super) fn tables_written(&mut self) -> Result<BTreeMap<String, u64>, String> {
-        let answer = self.line(r#"{"written":true}"#)?;
-        Ok(answer["written"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(table, bytes)| bytes.as_u64().map(|bytes| (table.clone(), bytes)))
-            .collect())
     }
 
     /// How many documents the deployment's `table` holds.
@@ -392,43 +287,6 @@ impl Socket {
         self.exchange(r#"{"hold":true}"#).map(drop)
     }
 
-    /// Runs every job the held scheduler kept, the core's session handed a transition after each,
-    /// then answers the core until it asks for nothing.
-    pub(super) fn release(&mut self, driven: &mut Driven) -> Result<(), String> {
-        let socket = self.current;
-        let frames = self.exchange(r#"{"release":true}"#)?;
-        driven.drive(
-            frames
-                .into_iter()
-                .map(|text| CoreInput::Frame {
-                    socket,
-                    text: text.into(),
-                })
-                .collect(),
-        )?;
-        self.answer(driven).map(drop)
-    }
-
-    /// Runs every job the held scheduler kept, the core's session handed a transition after each,
-    /// nothing else answered: whether a job ran.
-    pub(super) fn freed(&mut self, driven: &mut Driven) -> Result<bool, String> {
-        let socket = self.current;
-        let frames = self.exchange(r#"{"release":true}"#)?;
-        if frames.is_empty() {
-            return Ok(false);
-        }
-        driven.drive(
-            frames
-                .into_iter()
-                .map(|text| CoreInput::Frame {
-                    socket,
-                    text: text.into(),
-                })
-                .collect(),
-        )?;
-        Ok(true)
-    }
-
     /// Hands the core's session a transition to the newest commit unasked, as Convex's sync worker
     /// hands each session another client's commit that moved one of its queries: nothing else
     /// answered.
@@ -470,80 +328,10 @@ impl Socket {
         }
     }
 
-    /// Replaces every table of the deployment with what `{"snapshot": true}` kept, as `convex
-    /// import --replace-all` of an export does, handing the core's session the transition to it.
-    pub(super) fn restore(&mut self, driven: &mut Driven) -> Result<(), String> {
-        let socket = self.current;
-        let frames = self.exchange(r#"{"restore":true}"#)?;
-        driven.drive(
-            frames
-                .into_iter()
-                .map(|text| CoreInput::Frame {
-                    socket,
-                    text: text.into(),
-                })
-                .collect(),
-        )
-    }
-
     /// Runs every job the held scheduler kept, answering the frames the core's session would be
     /// handed, none of them handed yet.
     pub(super) fn released(&mut self) -> Result<Vec<String>, String> {
         self.exchange(r#"{"release":true}"#)
-    }
-
-    /// The frames the deployment answers `message`, a frame the core sent on its socket, none of
-    /// them handed to the core yet.
-    pub(super) fn sent(&mut self, message: &str) -> Result<Vec<String>, String> {
-        self.exchange(&serde_json::json!({ "frame": message }).to_string())
-    }
-
-    /// Hands the deployment `line`, one of the socket's own commands (`wedge`, `rotate`,
-    /// `refuse`), answered no frames.
-    pub(super) fn tell(&mut self, line: &serde_json::Value) -> Result<(), String> {
-        self.exchange(&line.to_string()).map(drop)
-    }
-
-    /// Fails every later mutation of `path` untyped, as Convex answers a mutation whose error is
-    /// deterministic (a transaction limit), or none once `path` is `None`.
-    pub(super) fn fail(&mut self, path: Option<&str>) -> Result<(), String> {
-        self.exchange(&serde_json::json!({ "fail": path }).to_string())
-            .map(drop)
-    }
-
-    /// Loses the transaction of every later mutation that calls `path`, as a nested call crossing
-    /// a Convex limit as its module loads does: Convex closes the socket with 1011 and the limit's
-    /// code rather than answer. None once `path` is `None`.
-    pub(super) fn lose(&mut self, path: Option<&str>) -> Result<(), String> {
-        self.exchange(&serde_json::json!({ "lose": path }).to_string())
-            .map(drop)
-    }
-
-    /// Closes the core's socket with 1011 and `reason` at its next mutation, which never runs, as
-    /// Convex closes it when another call on it lost its transaction while that mutation waited.
-    pub(super) fn closing(&mut self, reason: &str) -> Result<(), String> {
-        self.exchange(&serde_json::json!({ "close": reason }).to_string())
-            .map(drop)
-    }
-
-    /// Replaces the component's `contracts` table with one row, as an operator's `convex import
-    /// --replace` of it does, the epoch with the rest: the transition the core's session is handed
-    /// for it.
-    pub(super) fn stamp(
-        &mut self,
-        wire: &str,
-        reset: bool,
-    ) -> Result<Vec<CoreInput<'static>>, String> {
-        let socket = self.current;
-        let line = serde_json::json!({ "stamp": { "wire": wire, "reset": reset } });
-        Ok(self
-            .exchange(&line.to_string())?
-            .into_iter()
-            .map(|text| CoreInput::Frame {
-                socket,
-                text: text.into(),
-            })
-            .collect())
     }
 
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
@@ -613,130 +401,6 @@ impl Socket {
         self.reply(effect, &|_| false, None, &mut replies)?;
         if !replies.is_empty() {
             self.deliver(driven, replies)?;
-        }
-        Ok(true)
-    }
-
-    /// Hands the core one frame the deployment answered, each in a run of its own as a socket's
-    /// messages arrive apart, answering the first socket or frame the core asked for once none is
-    /// left: whether there was anything to hand.
-    pub(super) fn framed(&mut self, driven: &mut Driven) -> Result<bool, String> {
-        let Some(next) = self.next(driven)? else {
-            return Ok(false);
-        };
-        if !next.is_empty() {
-            driven.drive(next)?;
-        }
-        Ok(true)
-    }
-
-    /// The next frame [`Self::framed`] would hand the core, unhanded, the deployment's exchange
-    /// for it already run: `None` once nothing is left, and no input where the core's effect
-    /// asked for no answer.
-    pub(super) fn next(
-        &mut self,
-        driven: &mut Driven,
-    ) -> Result<Option<Vec<CoreInput<'static>>>, String> {
-        if self.queued.is_empty() {
-            if driven.wire.is_empty() {
-                return Ok(None);
-            }
-            let effect = driven.wire.remove(0);
-            let mut replies = Vec::new();
-            self.reply(effect, &|_| false, None, &mut replies)?;
-            self.queued.extend(replies);
-        }
-        let input = self.queued.pop_front();
-        if let Some(CoreInput::Frame { text, .. }) = &input {
-            self.responded = text.starts_with(r#"{"type":"MutationResponse""#);
-        }
-        Ok(Some(input.into_iter().collect()))
-    }
-
-    /// Hands the core one frame at a time ([`Self::framed`]) until a mutation's response was the
-    /// last, the frames after it still unhanded: whether one was.
-    pub(super) fn framed_answer(&mut self, driven: &mut Driven) -> Result<bool, String> {
-        self.responded = false;
-        while !self.responded {
-            if !self.framed(driven)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    /// Answers as [`Self::answer`] does until the core sends an `embedded:push`, which the
-    /// deployment runs and whose answer is lost with the socket, closed under it before any frame
-    /// the deployment answered reaches the core: whether one was sent.
-    pub(super) fn lost(&mut self, driven: &mut Driven) -> Result<bool, String> {
-        for _ in 0..ROUNDS {
-            let effects = std::mem::take(&mut driven.wire);
-            if effects.is_empty() {
-                return Ok(false);
-            }
-            let mut replies = Vec::new();
-            for effect in effects {
-                if let CoreEffect::Send { socket, message } = &effect
-                    && *socket == self.current
-                    && serde_json::from_str::<serde_json::Value>(message)
-                        .is_ok_and(|frame| pushed_kind(&frame).is_some())
-                {
-                    *self.sent.entry("lost push".to_owned()).or_default() += 1;
-                    self.exchange(&serde_json::json!({ "frame": message }).to_string())?;
-                    self.current = u32::MAX;
-                    replies.push(CoreInput::Closed {
-                        socket: *socket,
-                        reason: "the network went with the push's answer".to_owned(),
-                        code: None,
-                    });
-                    driven.drive(replies)?;
-                    return Ok(true);
-                }
-                self.reply(effect, &|_| false, None, &mut replies)?;
-            }
-            if !replies.is_empty() {
-                driven.drive(replies)?;
-            }
-        }
-        Err("the core never sent a push".to_owned())
-    }
-
-    /// Drops what the deployment answered that the core was not handed, as a closed socket does.
-    pub(super) fn drop_queued(&mut self) {
-        self.queued.clear();
-    }
-
-    /// Answers every frame the core sent at once, as Convex's sync worker takes up every message
-    /// waiting before it computes its next transition: each mutation's response, then one
-    /// transition to the newest commit holding every query any of them moved. Whether the core
-    /// had asked for anything.
-    pub(super) fn batched(&mut self, driven: &mut Driven) -> Result<bool, String> {
-        let effects = std::mem::take(&mut driven.wire);
-        if effects.is_empty() {
-            return Ok(false);
-        }
-        let mut replies = Vec::new();
-        let mut messages = Vec::new();
-        for effect in effects {
-            match effect {
-                CoreEffect::Send { socket, message } if socket == self.current => {
-                    messages.push(message);
-                }
-                effect => self.reply(effect, &|_| false, None, &mut replies)?,
-            }
-        }
-        if !messages.is_empty() {
-            let socket = self.current;
-            let line = serde_json::json!({ "batch": messages }).to_string();
-            for text in self.exchange(&line)? {
-                replies.push(CoreInput::Frame {
-                    socket,
-                    text: text.into(),
-                });
-            }
-        }
-        if !replies.is_empty() {
-            driven.drive(replies)?;
         }
         Ok(true)
     }
@@ -883,121 +547,6 @@ fn doubled(value: &mut serde_json::Value) -> bool {
             found
         }
         _ => false,
-    }
-}
-
-/// What the device answered its own run of the query, and each answer its hosted watch was
-/// handed in order, `None` loading.
-struct Heavy {
-    asked: Option<Value>,
-    handed: Vec<Option<Value>>,
-    sent: BTreeMap<String, u64>,
-}
-
-fn heavy(pack: &str, program: &str, dir: &Path, rows: u32, ask: bool) -> Result<Heavy, String> {
-    let mut driven = Driven::opened(
-        pack,
-        &dir.join(format!("heavy-{rows}-{ask}")),
-        true,
-        &|_| Ok(()),
-    )?;
-    let mut socket = Socket::open(program)?;
-    let ran = (|| -> Result<(Option<Value>, Vec<Option<Value>>), String> {
-        socket.answer(&mut driven)?;
-        driven.drive(vec![CoreInput::Network { online: false }])?;
-        socket.answer(&mut driven)?;
-        for from in (0..rows).step_by(BATCH as usize) {
-            let mut bulk = Object::new();
-            bulk.insert("run", Value::String("r:bulk".to_owned()));
-            bulk.insert("from", Value::Float64(f64::from(from)));
-            bulk.insert("count", Value::Float64(f64::from(BATCH)));
-            driven.call(CallKind::Mutation, "reads:bulk", &Value::Object(bulk))?;
-        }
-        let mut taken = Object::new();
-        taken.insert("run", Value::String("r:bulk".to_owned()));
-        taken.insert("count", Value::Float64(f64::from(rows)));
-        let args = Value::Object(taken);
-        let asked = if ask {
-            driven.call(CallKind::Query, "reads:heavy", &args)?
-        } else {
-            Some(Value::Float64(f64::from(rows)))
-        };
-        driven.drive(vec![CoreInput::Network { online: true }])?;
-        socket.answer(&mut driven)?;
-        driven.published = Some(Vec::new());
-        driven.drive(vec![CoreInput::Watch {
-            watch: 1,
-            provider: 0,
-            request: request(CallKind::Query, "reads:heavy", &args),
-            hosted: true,
-        }])?;
-        socket.answer(&mut driven)?;
-        let mut handed = Vec::new();
-        for publication in driven.published.take().into_iter().flatten() {
-            if !publication.subscribers.contains(&1) {
-                continue;
-            }
-            handed.push(match publication.answer {
-                Some(binding::CoreAnswer::Returned { value }) => {
-                    Some(Value::decode(&value).map_err(|_| "an undecodable answer".to_owned())?)
-                }
-                Some(
-                    binding::CoreAnswer::Threw { failure }
-                    | binding::CoreAnswer::Failed { failure },
-                ) => Some(Value::String(failure.message)),
-                _ => None,
-            });
-        }
-        Ok((asked, handed))
-    })();
-    let sent = std::mem::take(&mut socket.sent);
-    socket.close();
-    let (asked, handed) = ran?;
-    Ok(Heavy {
-        asked,
-        handed,
-        sent,
-    })
-}
-
-pub(crate) fn run(args: &[String]) -> ExitCode {
-    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale heavy <pack> <socket.mjs> [dir]");
-        return ExitCode::FAILURE;
-    };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/heavy"),
-        std::path::PathBuf::from,
-    );
-    let mut pass = true;
-    for (rows, ask) in [(210, true), (2_100, true), (210, false), (2_100, false)] {
-        let count = Some(Value::Float64(f64::from(rows)));
-        match heavy(pack, program, &dir, rows, ask) {
-            Ok(heavy) => {
-                let answered = heavy.handed.last() == Some(&count) && heavy.asked == count;
-                pass &= answered;
-                println!(
-                    "gate {}",
-                    serde_json::json!({
-                        "gate": format!("a hosted watch taking the {rows} rows the device wrote{} is handed the deployment's count", if ask { " and ran the query over" } else { "" }),
-                        "asked": format!("{:?}", heavy.asked),
-                        "handed": format!("{:?}", heavy.handed),
-                        "sent": heavy.sent,
-                        "pass": answered,
-                    })
-                );
-            }
-            Err(error) => {
-                pass = false;
-                eprintln!("heavy {rows}: {error}");
-            }
-        }
-    }
-    std::fs::remove_dir_all(&dir).ok();
-    if pass {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
     }
 }
 

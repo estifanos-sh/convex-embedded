@@ -5,8 +5,7 @@ import { replicated } from "./_embedded/deferred";
 import type { Cancel } from "../../../../../docs/spec/mutations/scheduler.yaml";
 
 /**
- * The `hosted schedule` gate (`bench/core/src/scale/device.rs`): a replicated mutation that
- * schedules a hosted one, and one that cancels it ({@link Cancel}).
+ * A replicated mutation that schedules a hosted one, and one that cancels it ({@link Cancel}).
  */
 
 const ping = makeFunctionReference<"mutation", { run: string }>("deferredJobs:ping");

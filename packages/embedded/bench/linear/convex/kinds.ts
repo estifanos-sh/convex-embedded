@@ -111,7 +111,7 @@ export const fill = replicated.mutation({
 
 /**
  * `runs` runs under `run`, each one row holding a tree of three items and, in a run of its own, a
- * control row whose `derived` reads `m` (`bench/core/src/scale/withheld.rs`).
+ * control row whose `derived` reads `m`.
  */
 export const stand = replicated.mutation({
   args: { run: v.string(), from: v.number(), runs: v.number() },
@@ -237,7 +237,7 @@ export const paged = replicated.query({
       .paginate(paginationOpts),
 });
 
-/** The run's `watch` rows a page at a time, beside `notes` read by id (`bench-core scale device`'s `slotted`). */
+/** The run's `watch` rows a page at a time, beside `notes` read by id. */
 export const slots = replicated.query({
   args: { run: v.string(), notes: v.array(v.id("watch")), paginationOpts: paginationOptsValidator },
   handler: async (ctx, { run, notes, paginationOpts }) => ({

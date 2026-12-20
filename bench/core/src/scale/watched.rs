@@ -178,8 +178,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             unlanded(pack, &dir, 200)?,
         );
         let (landed, landed_large) = (
-            super::stand::landing(pack, &dir.join("watched-landing-20"), 20)?,
-            super::stand::landing(pack, &dir.join("watched-landing-200"), 200)?,
+            super::landed::landing(pack, &dir.join("watched-landing-20"), 20)?,
+            super::landed::landing(pack, &dir.join("watched-landing-200"), 200)?,
         );
         pass &= super::one(
             "R4",
