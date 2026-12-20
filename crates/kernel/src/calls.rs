@@ -257,12 +257,17 @@ impl Calls {
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     pub(crate) fn took(&mut self, settled: &[u32]) -> u32 {
-        let (blocked, loading, deferred) = (&self.blocked, &self.loading, &self.deferred);
+        if self.untaken.is_empty() {
+            return 0;
+        }
+        let settled: BTreeSet<u32> = settled.iter().copied().collect();
+        let loading: BTreeSet<u32> = self.loading.iter().map(|waiting| waiting.call).collect();
+        let (blocked, deferred) = (&self.blocked, &self.deferred);
         let before = self.untaken.len();
         self.untaken.retain(|call| {
             !settled.contains(call)
                 && !blocked.places.contains_key(call)
-                && !loading.iter().any(|waiting| waiting.call == *call)
+                && !loading.contains(call)
                 && !deferred.contains_key(call)
         });
         u32::try_from(before - self.untaken.len()).unwrap_or(u32::MAX)

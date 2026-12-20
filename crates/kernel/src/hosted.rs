@@ -101,14 +101,74 @@ struct Query {
     stand: Stand,
 }
 
+/// docs/spec/runtime/kernel.yaml, Mapped
+#[derive(Default)]
+struct Rows {
+    rows: BTreeMap<(String, String), Vec<Parked>>,
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    actions: BTreeMap<u32, (String, String)>,
+}
+
+impl Rows {
+    fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    fn park(&mut self, row: (String, String), parked: Parked) {
+        let held = self.rows.entry(row.clone()).or_default();
+        match &parked {
+            Parked::Watch(watch)
+                if held
+                    .iter()
+                    .any(|held| matches!(held, Parked::Watch(other) if other == watch)) =>
+            {
+                return;
+            }
+            Parked::Action(asked) => {
+                self.actions.insert(asked.call, row);
+            }
+            Parked::Mutation(_) | Parked::Watch(_) => {}
+        }
+        held.push(parked);
+    }
+
+    fn take(&mut self, row: &(String, String)) -> Option<Vec<Parked>> {
+        let parked = self.rows.remove(row)?;
+        for parked in &parked {
+            if let Parked::Action(asked) = parked {
+                self.actions.remove(&asked.call);
+            }
+        }
+        Some(parked)
+    }
+
+    fn drain(&mut self) -> impl Iterator<Item = Parked> + use<> {
+        self.actions.clear();
+        std::mem::take(&mut self.rows).into_values().flatten()
+    }
+
+    fn abandon(&mut self, call: u32) {
+        let Some(row) = self.actions.remove(&call) else {
+            return;
+        };
+        let Some(parked) = self.rows.get_mut(&row) else {
+            return;
+        };
+        parked.retain(|parked| !matches!(parked, Parked::Action(asked) if asked.call == call));
+        if parked.is_empty() {
+            self.rows.remove(&row);
+        }
+    }
+}
+
 /// docs/spec/runtime/kernel.yaml, Sessioned
 #[derive(Default)]
 pub(crate) struct Hosted {
-    waiting: Vec<Asked>,
+    waiting: BTreeMap<u32, Asked>,
     /// docs/spec/runtime/kernel.yaml, Mapped
-    awaiting: BTreeMap<(String, String), Vec<Parked>>,
+    awaiting: Rows,
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    sessions: Vec<Asked>,
+    sessions: BTreeMap<u32, Asked>,
     mutations: Vec<Asked>,
     /// docs/spec/runtime/kernel.yaml, Barred
     deferred: Vec<(Asked, i64)>,
@@ -141,7 +201,8 @@ enum Mapped {
 
 impl Hosted {
     pub(crate) fn ask(&mut self, call: u32, path: String, args: Value, provider: Option<u32>) {
-        self.waiting.push(Asked::new(call, path, args, provider));
+        self.waiting
+            .insert(call, Asked::new(call, path, args, provider));
         self.stirred = true;
     }
 
@@ -211,7 +272,7 @@ impl Hosted {
         if self.awaiting.is_empty() {
             return;
         }
-        if let Some(parked) = self.awaiting.remove(&(table.to_owned(), id.to_owned())) {
+        if let Some(parked) = self.awaiting.take(&(table.to_owned(), id.to_owned())) {
             self.unpark(parked);
         }
     }
@@ -219,7 +280,9 @@ impl Hosted {
     fn unpark(&mut self, parked: Vec<Parked>) {
         for parked in parked {
             match parked {
-                Parked::Action(asked) => self.waiting.push(asked),
+                Parked::Action(asked) => {
+                    self.waiting.insert(asked.call, asked);
+                }
                 Parked::Mutation(asked) => self.mutations.push(asked),
                 Parked::Watch(watch) => {
                     if self.queries.contains_key(&watch) {
@@ -232,15 +295,7 @@ impl Hosted {
     }
 
     fn park(&mut self, row: (String, String), parked: Parked) {
-        let held = self.awaiting.entry(row).or_default();
-        if let Parked::Watch(watch) = &parked
-            && held
-                .iter()
-                .any(|held| matches!(held, Parked::Watch(other) if other == watch))
-        {
-            return;
-        }
-        held.push(parked);
+        self.awaiting.park(row, parked);
     }
 
     /// docs/spec/runtime/kernel.yaml, Mapped
@@ -248,13 +303,14 @@ impl Hosted {
         let start = ("_storage".to_owned(), String::new());
         let files: Vec<(String, String)> = self
             .awaiting
+            .rows
             .range(start..)
             .map(|(file, _)| file)
             .take_while(|(table, _)| table == "_storage")
             .cloned()
             .collect();
         for file in files {
-            if let Some(parked) = self.awaiting.remove(&file) {
+            if let Some(parked) = self.awaiting.take(&file) {
                 self.unpark(parked);
             }
         }
@@ -343,15 +399,9 @@ impl Hosted {
     }
 
     pub(crate) fn abandon(&mut self, call: u32) {
-        self.waiting.retain(|asked| asked.call != call);
-        self.sessions.retain(|asked| asked.call != call);
-        self.awaiting.retain(|_, parked| {
-            parked.retain(|parked| match parked {
-                Parked::Action(asked) => asked.call != call,
-                Parked::Mutation(_) | Parked::Watch(_) => true,
-            });
-            !parked.is_empty()
-        });
+        self.waiting.remove(&call);
+        self.sessions.remove(&call);
+        self.awaiting.abandon(call);
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/sync/reset.md, Carried
@@ -365,10 +415,11 @@ impl Hosted {
                 .into_iter()
                 .map(|(asked, _)| (asked.call, asked)),
         );
-        let parked = std::mem::take(&mut ended.awaiting).into_values().flatten();
-        for parked in parked {
+        for parked in ended.awaiting.drain() {
             match parked {
-                Parked::Action(asked) => self.waiting.push(asked),
+                Parked::Action(asked) => {
+                    self.waiting.insert(asked.call, asked);
+                }
                 Parked::Mutation(asked) => self.mutations.push(asked),
                 Parked::Watch(_) => {}
             }
@@ -439,21 +490,21 @@ impl Core {
     /// docs/spec/sync/hosted.yaml, Ids
     fn send_actions(&mut self, open: bool, deployed: Deployed) {
         if !open || matches!(deployed, Deployed::None | Deployed::Refused) {
-            for parked in std::mem::take(&mut self.hosted.awaiting).into_values() {
-                for parked in parked {
-                    match parked {
-                        Parked::Action(asked) => self.hosted.waiting.push(asked),
-                        Parked::Mutation(asked) => self.hosted.mutations.push(asked),
-                        Parked::Watch(watch) => {
-                            self.hosted.unsent.insert(watch);
-                        }
+            for parked in self.hosted.awaiting.drain() {
+                match parked {
+                    Parked::Action(asked) => {
+                        self.hosted.waiting.insert(asked.call, asked);
+                    }
+                    Parked::Mutation(asked) => self.hosted.mutations.push(asked),
+                    Parked::Watch(watch) => {
+                        self.hosted.unsent.insert(watch);
                     }
                 }
             }
             let sessions = std::mem::take(&mut self.hosted.sessions);
             self.hosted.waiting.extend(sessions);
         }
-        for asked in std::mem::take(&mut self.hosted.waiting) {
+        for asked in std::mem::take(&mut self.hosted.waiting).into_values() {
             #[cfg(feature = "counters")]
             self.hosted.visit();
             if !open {
@@ -484,7 +535,9 @@ impl Core {
                     client.action(asked.call, asked.path, args, asked.provider);
                 }
                 (_, Deployed::Reachable) => {
-                    self.hosted.sessions.push(Asked { args, ..asked });
+                    self.hosted
+                        .sessions
+                        .insert(asked.call, Asked { args, ..asked });
                 }
                 (_, Deployed::Unreachable) => {
                     self.outbox
