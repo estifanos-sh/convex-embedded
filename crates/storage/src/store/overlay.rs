@@ -43,7 +43,6 @@ impl Txn<'_> {
             rendered.placed.extend(shown.placed);
             rendered.left.extend(shown.left);
             rendered.unlanded.extend(shown.unlanded);
-            rendered.unpaired.extend(shown.unpaired);
             if shown.moved {
                 rendered.moved = true;
                 moved.push((row.table.clone(), row.id.clone()));
@@ -146,16 +145,12 @@ impl Txn<'_> {
         else {
             let mut rendered = Rendered::default();
             rendered.unlanded.push((table.to_owned(), id.to_owned()));
-            self.room_unpaired((table, id), &mut rendered)?;
             return Ok(rendered);
         };
         let mut rendered = Rendered {
             moved,
             ..Rendered::default()
         };
-        if inserted {
-            self.room_unpaired((table, id), &mut rendered)?;
-        }
         if !present {
             self.fields_hidden((table, id), &logged)?;
             return Ok(rendered);
@@ -186,20 +181,6 @@ impl Txn<'_> {
             rendered.moved |= self.fields_logged((table, id), &logged, inserted)?;
         }
         Ok(rendered)
-    }
-
-    /// docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, First
-    fn room_unpaired(
-        &self,
-        (table, id): (&str, &str),
-        rendered: &mut Rendered,
-    ) -> Result<(), StorageError> {
-        if let Some(row) = value::RowId::decode(id)
-            && matches!(self.id_resolve(table, row)?, crate::Locus::Unbound(_))
-        {
-            rendered.unpaired.push((table.to_owned(), id.to_owned()));
-        }
-        Ok(())
     }
 
     fn room_row(
@@ -281,9 +262,6 @@ impl Txn<'_> {
             self.origin_standing_count(before, standing)?;
         } else {
             self.origin_standing_write((table, id), projection, standing)?;
-        }
-        if before.rowed.is_some() != standing.rowed.is_some() {
-            self.id_unpaired(table, id, standing.rowed.is_some())?;
         }
         if !layered && !self.row_has_pending_edit(table, id)? {
             self.origin_base_forget(table, id)?;

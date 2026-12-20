@@ -231,21 +231,12 @@ impl Client {
     ) {
         watches.paired(moved.paired.iter().map(String::as_str), outbox);
         watches.placed(&moved.rows, outbox, broken);
-        if moved.placed.is_empty()
-            && moved.left.is_empty()
-            && moved.followed.is_empty()
-            && moved.unpaired.is_empty()
-        {
+        if moved.placed.is_empty() && moved.left.is_empty() && moved.followed.is_empty() {
             return;
         }
         self.driver.followed(now, moved.followed);
         self.driver.placed(now, moved.placed);
         self.driver.left(now, moved.left);
-        let unpaired = moved.unpaired.into_iter();
-        (self.driver).unpaired(
-            now,
-            unpaired.map(|row| (row, remote::Unpaired::Held)).collect(),
-        );
         for effect in self.driver.effects() {
             self.release(effect, store, outbox, watches, broken);
         }
@@ -629,8 +620,6 @@ impl Client {
         (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
         brought: Vec<Arrived<'_>>,
     ) {
-        // docs/spec/runtime/dispatch.yaml, Formed
-        self.driver.unpaired(now, watches.unnamed());
         let mut frames = VecDeque::from(brought);
         for (at, socket, text) in std::mem::take(&mut self.frames).into_iter().rev() {
             frames.push_front((at, socket, Cow::Owned(text)));

@@ -38,9 +38,8 @@ table is not empty and holds no `|`, and the check is summed over the UTF-8 `Tex
 
 ## Settled
 
-The settlement answering the hosted id, or a resolve naming an id the device minted
-(docs/spec/sync/pages.yaml, Echo), files the pair, the row's id mapping from its minted id to its
-hosted one, and writes nothing else for the id (First): the row keeps its document, index,
+The settlement answering the hosted id files the pair, the row's id mapping from its minted id to
+its hosted one, and writes nothing else for the id (First): the row keeps its document, index,
 order and search entries, head, pending change, revisions, fields and accepted base under its
 minted id, and no row naming it changes. It still adopts the deployment's row, its
 `_creationTime` with it (docs/spec/mutations/commit/timestamps.yaml, Creation). The row's held

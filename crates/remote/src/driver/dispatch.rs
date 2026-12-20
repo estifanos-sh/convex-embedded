@@ -47,8 +47,6 @@ struct Call {
     carried: usize,
     reply: Reply,
     sent_at: u64,
-    /// docs/spec/sync/pages.yaml, Echo
-    born: Option<Born>,
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Batched
     held: bool,
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Batched
@@ -113,7 +111,6 @@ impl Call {
         // docs/spec/fields/log.yaml, Prepared
         let holds = sent.iter().any(|envelope| !envelope.held.is_empty());
         Self {
-            born: Born::of(&sent),
             request,
             carried: sent.len(),
             sent,
@@ -126,68 +123,6 @@ impl Call {
             retired,
             sealing,
         }
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    fn bearing(&self) -> Option<&Born> {
-        self.born.as_ref().filter(|born| {
-            self.sent
-                .front()
-                .is_some_and(|(front, _)| front.counter <= born.counter)
-        })
-    }
-}
-
-/// docs/spec/sync/pages.yaml, Echo
-#[derive(Default)]
-struct Born {
-    counter: u64,
-    minted: BTreeSet<(String, String)>,
-}
-
-impl Born {
-    fn of(sent: &Sent) -> Option<Self> {
-        let mut born: Option<Self> = None;
-        for envelope in sent.iter() {
-            if envelope.inserts.is_empty() {
-                continue;
-            }
-            let held = born.get_or_insert_with(Self::default);
-            held.counter = envelope.counter;
-            held.minted.extend(
-                envelope
-                    .inserts
-                    .iter()
-                    .map(|insert| (insert.table.clone(), insert.local_id.clone())),
-            );
-        }
-        born
-    }
-
-    fn join(&mut self, other: &Self) {
-        self.counter = self.counter.max(other.counter);
-        self.minted.extend(other.minted.iter().cloned());
-    }
-}
-
-/// docs/spec/sync/pages.yaml, Echo
-#[derive(Clone, Copy)]
-pub(crate) struct Echo<'a> {
-    call: Option<&'a Born>,
-    crossed: Option<&'a Born>,
-    fenced: bool,
-}
-
-impl Echo<'_> {
-    pub(crate) fn minted(&self) -> impl Iterator<Item = &(String, String)> {
-        [self.call, self.crossed]
-            .into_iter()
-            .flatten()
-            .flat_map(|born| born.minted.iter())
-    }
-
-    pub(crate) const fn fenced(&self) -> bool {
-        self.fenced
     }
 }
 
@@ -539,8 +474,6 @@ impl Answers {
 #[derive(Default)]
 pub(crate) struct PushLane {
     call: Option<Call>,
-    /// docs/spec/sync/pages.yaml, Echo
-    crossed: Option<Born>,
     /// docs/spec/sync/push.yaml, Durable
     acked: Option<u64>,
     answers: Answers,
@@ -761,14 +694,6 @@ impl PushLane {
         for request in self.dropped.drain(..) {
             session.base.forget(request);
         }
-        if let Some(born) = self
-            .call
-            .as_ref()
-            .filter(|call| matches!(call.reply, Reply::Wire) && session.base.handed(call.request))
-            .and_then(Call::bearing)
-        {
-            self.crossed.get_or_insert_with(Born::default).join(born);
-        }
         if let Some((limit, request)) = session.lost.take() {
             self.lost(session, &limit, request);
         }
@@ -798,9 +723,6 @@ impl PushLane {
         let Some(call) = self.call.take() else {
             return;
         };
-        if let Some(born) = call.bearing() {
-            self.crossed.get_or_insert_with(Born::default).join(born);
-        }
         session.ops.answered(call.request);
         if session.base.handed(call.request) {
             self.dropped.push(call.request);
@@ -1169,15 +1091,6 @@ impl PushLane {
         self.call.as_ref().map_or_default(|call| call.sent.len())
     }
 
-    /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn echo(&self, fenced: bool) -> Echo<'_> {
-        Echo {
-            call: self.call.as_ref().and_then(Call::bearing),
-            crossed: self.crossed.as_ref(),
-            fenced,
-        }
-    }
-
     /// docs/spec/sync/push.yaml, Lost
     #[expect(
         clippy::too_many_lines,
@@ -1253,7 +1166,6 @@ impl PushLane {
                     }
                     // docs/spec/mutations/admission.yaml, Counter
                     Effect::Resend => {
-                        self.crossed = None;
                         break 'answers;
                     }
                     Effect::Forget => return Err(RemoteError::Epoch),
@@ -1269,7 +1181,6 @@ impl PushLane {
                                 backlog: wait.backlog,
                             };
                         }
-                        self.crossed = None;
                         break 'answers;
                     }
                     _ => continue,
@@ -1317,7 +1228,6 @@ impl PushLane {
             first = false;
             self.resent.answered(wire);
             if !call.retired {
-                self.crossed.take_if(|crossed| wire >= crossed.counter);
                 self.answers.settled(fences, wire);
             }
             call.sent.pop();
@@ -1541,7 +1451,6 @@ impl PushLane {
             held.respelled(unkeyed);
         }
         self.resent = Resent::default();
-        self.crossed = None;
         self.reclaimed = None;
         self.acked = None;
         self.answers = Answers::default();
@@ -1557,7 +1466,6 @@ impl PushLane {
             return Ok(());
         }
         self.resent = Resent::default();
-        self.crossed = None;
         let (reclaimed, answered, begun) = session.store.step(Partition, |store| {
             Ok((
                 store.fields().reclaim()?,
@@ -1747,7 +1655,6 @@ impl PushLane {
     /// docs/spec/sync/remote.yaml, Batched
     fn drained(&mut self) {
         self.resent = Resent::default();
-        self.crossed = None;
     }
 
     /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Sealed

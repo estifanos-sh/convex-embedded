@@ -930,8 +930,6 @@ pub struct Deployment {
     /// carries beside its own.
     pub born: Option<(String, String)>,
     pub mints: BTreeMap<String, String>,
-    /// The `resolve` answers held back while some.
-    pub resolves: Option<Vec<(u64, String)>>,
     pub feeds: Vec<String>,
     /// The ends the driver reported.
     pub ended: usize,
@@ -946,8 +944,6 @@ pub struct Deployment {
     pub markers: Option<&'static str>,
     /// The request of each push the driver sent, in order.
     pub requests: Vec<serde_json::Value>,
-    /// The bytes of every `resolve` request's arguments.
-    pub resolved: usize,
     /// The op of each GET of a hosted file the driver asked, in order.
     pub downloads: Vec<u32>,
 }
@@ -980,7 +976,6 @@ impl Deployment {
             std::mem::take(&mut self.mints),
         ));
         drop((
-            std::mem::take(&mut self.resolves),
             std::mem::take(&mut self.feeds),
             std::mem::take(&mut self.held),
             std::mem::take(&mut self.requests),
@@ -1049,7 +1044,6 @@ impl Deployment {
             results: 0,
             born: None,
             mints: BTreeMap::new(),
-            resolves: None,
             feeds: Vec::new(),
             ended: 0,
             clocked: 0,
@@ -1057,14 +1051,8 @@ impl Deployment {
             held: BTreeMap::new(),
             markers: Some(r#"{"markers":[]}"#),
             requests: Vec::new(),
-            resolved: 0,
             downloads: Vec::new(),
         }
-    }
-
-    /// The resolves the driver sent and the rows they named.
-    pub const fn resolves(&self) -> (u64, u64) {
-        self.driver.resolves()
     }
 
     /// The `rows` subscription that watches the page `id` now.
@@ -1126,13 +1114,6 @@ impl Deployment {
                 storage::CURRENT_WIRE_CONTRACT_ID
             ),
         ))
-    }
-
-    /// The rows a room placed that no pair names, handed to the driver as the core hands it a
-    /// render's (docs/spec/sync/peers.yaml, Placed).
-    pub fn unpaired(&mut self, rows: Vec<(String, String)>) {
-        let rows = rows.into_iter().map(|row| (row, remote::Unpaired::Held));
-        self.driver.unpaired(value::Time::ZERO, rows.collect());
     }
 
     /// The keyring reads `reads` handed to the driver as the core's keys want them, `reloaded`
@@ -1212,6 +1193,48 @@ impl Deployment {
         answer
     }
 
+    /// docs/spec/fields/lineage.yaml, Inline: each page row this deployment's replay inserted
+    /// under a minted id names that id as its lineage, as the deployment's rows carry it.
+    fn lineaged(&self, answer: &str) -> String {
+        fn name(value: &mut serde_json::Value, lineages: &BTreeMap<&str, &str>) {
+            match value {
+                serde_json::Value::Object(fields) => {
+                    let lineage = fields
+                        .get("rowId")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|_| fields.contains_key("fields"))
+                        .and_then(|row| lineages.get(row));
+                    if let Some(lineage) = lineage {
+                        let lineage = serde_json::Value::String((*lineage).to_owned());
+                        fields.insert("lineage".to_owned(), lineage);
+                    }
+                    for inner in fields.values_mut() {
+                        name(inner, lineages);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for inner in items {
+                        name(inner, lineages);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.mints.is_empty() {
+            return answer.to_owned();
+        }
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(answer) else {
+            return answer.to_owned();
+        };
+        let lineages = self
+            .mints
+            .iter()
+            .map(|(minted, hosted)| (hosted.as_str(), minted.as_str()))
+            .collect();
+        name(&mut value, &lineages);
+        value.to_string()
+    }
+
     /// Holds `page`, an open's or a re-run's page answer, as the page `at` reads now.
     pub fn keep(&mut self, at: usize, page: &str) {
         if let Ok(page) = serde_json::from_str(page) {
@@ -1230,7 +1253,8 @@ impl Deployment {
         let modifications = updates
             .iter()
             .map(|(query, value)| {
-                let value = self.spanning(*query, value);
+                let spanned = self.spanning(*query, value);
+                let value = self.lineaged(&spanned);
                 format!(
                     r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":{lines}}}"#
                 )
@@ -1455,22 +1479,6 @@ impl Deployment {
         Ok(())
     }
 
-    fn resolve_answer(&self, request: &serde_json::Value) -> String {
-        let named = request["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|row| {
-                row["lineage"]
-                    .as_str()
-                    .and_then(|lineage| self.mints.get(lineage))
-                    .map_or_else(|| "null".to_owned(), |hosted| format!(r#""{hosted}""#))
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(r#"{{"named":[{named}]}}"#)
-    }
-
     fn opened(&mut self, open: &serde_json::Value, hash: &str) -> String {
         self.opens += 1;
         let at = open["args"]["n"].as_u64().unwrap_or(0);
@@ -1677,14 +1685,6 @@ impl Deployment {
                             self.reads.insert(query, request.clone());
                         }
                         Some("identity") => updates.extend(self.identified(query)),
-                        Some("resolve") => {
-                            self.resolved += request.to_string().len();
-                            let answer = self.resolve_answer(request);
-                            match &mut self.resolves {
-                                Some(held) => held.push((query, answer)),
-                                None => updates.push((query, answer)),
-                            }
-                        }
                         Some("rerun") => {
                             if self.reasked.contains(&query) {
                                 continue;

@@ -15,22 +15,6 @@ use crate::{RemoteError, RemoteResult};
 /// docs/spec/sync/remote.yaml, Tabled
 pub(crate) type OpId = u32;
 
-/// docs/spec/sync/pages.yaml, Echo
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pair {
-    Unnamed,
-    Ended,
-}
-
-/// docs/spec/sync/pages.yaml, Echo
-pub(crate) type Pairs = BTreeMap<(String, String), Pair>;
-
-/// docs/spec/sync/pages.yaml, Echo
-struct Stood {
-    stamp: u64,
-    rows: Pairs,
-}
-
 /// docs/spec/sync/remote.yaml, Tabled
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Waiter {
@@ -56,10 +40,6 @@ pub(crate) enum Waiter {
     Stamp,
     /// docs/spec/sync/reset.md, Adopted
     Epoch,
-    /// docs/spec/sync/pages.yaml, Echo
-    Resolve,
-    /// docs/spec/sync/pages.yaml, Echo
-    Unnamed,
     /// docs/spec/fields/sealed.yaml, Looked
     Lookup { call: u64, count: u32 },
     /// docs/spec/sync/peers.yaml, Members
@@ -162,8 +142,6 @@ pub struct Operations {
     opens: BTreeMap<QueryId, (SubscriberId, Waiter)>,
     answered: u64,
     parked: Vec<(SubscriberId, Waiter, u64)>,
-    /// docs/spec/sync/pages.yaml, Echo
-    standing: BTreeMap<SubscriberId, Stood>,
     /// docs/spec/sync/remote.yaml, Resets
     held: Vec<(Waiter, UdfPath, SerializedArgs)>,
     mutations: BTreeMap<SessionRequestSeqNumber, Waiter>,
@@ -227,7 +205,6 @@ impl Operations {
         self.opens.clear();
         self.answered = 0;
         self.parked.clear();
-        self.standing.clear();
         self.held.clear();
         self.mutations.clear();
     }
@@ -479,39 +456,6 @@ impl Operations {
         self.parked.push((subscriber, waiter, stamp));
     }
 
-    /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn stand(&mut self, subscriber: SubscriberId, stamp: u64, rows: Pairs) {
-        self.standing.insert(subscriber, Stood { stamp, rows });
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn unnamed(&mut self, subscriber: SubscriberId) -> Option<Pairs> {
-        self.standing
-            .remove(&subscriber)
-            .map(|standing| standing.rows)
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn left(&mut self, rows: &[(String, String)]) -> Vec<SubscriberId> {
-        let mut ended = Vec::new();
-        self.standing.retain(|subscriber, standing| {
-            for row in rows {
-                if let Some(pairing) = standing.rows.get_mut(row) {
-                    *pairing = Pair::Ended;
-                }
-            }
-            let waiting = standing
-                .rows
-                .values()
-                .any(|pairing| *pairing == Pair::Unnamed);
-            if !waiting {
-                ended.push(*subscriber);
-            }
-            waiting
-        });
-        ended
-    }
-
     /// docs/spec/sync/remote.yaml, Resets; docs/spec/sync/reset.md, Held
     pub(crate) fn hold(&mut self, waiter: Waiter, path: UdfPath, args: SerializedArgs) {
         self.held.push((waiter, path, args));
@@ -522,7 +466,6 @@ impl Operations {
         self.parked
             .iter()
             .any(|(_, waiter, _)| !matches!(waiter, Waiter::Epoch))
-            || !self.standing.is_empty()
             || self
                 .host
                 .values()
@@ -574,21 +517,13 @@ impl Operations {
 
     /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn unparked(&mut self, results: &QueryResults) -> Option<(SubscriberId, Waiter)> {
-        let newer = |subscriber: &SubscriberId, stamp: u64| {
-            results.stamp(subscriber).is_some_and(|newer| newer > stamp)
-        };
-        if let Some(at) = self
-            .parked
-            .iter()
-            .position(|(subscriber, _, stamp)| newer(subscriber, *stamp))
-        {
-            let (subscriber, waiter, _) = self.parked.swap_remove(at);
-            return Some((subscriber, waiter));
-        }
-        self.standing
-            .iter()
-            .find(|(subscriber, standing)| newer(subscriber, standing.stamp))
-            .map(|(subscriber, _)| (*subscriber, Waiter::Unnamed))
+        let at = self.parked.iter().position(|(subscriber, _, stamp)| {
+            results
+                .stamp(subscriber)
+                .is_some_and(|newer| newer > *stamp)
+        })?;
+        let (subscriber, waiter, _) = self.parked.swap_remove(at);
+        Some((subscriber, waiter))
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
@@ -652,7 +587,6 @@ impl Operations {
             + self.queries.len()
             + self.opens.len()
             + self.parked.len()
-            + self.standing.len()
             + self.held.len()
             + self.mutations.len()
     }

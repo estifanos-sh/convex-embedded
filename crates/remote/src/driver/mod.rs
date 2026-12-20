@@ -141,13 +141,6 @@ pub enum Part {
     Paged,
 }
 
-/// docs/spec/sync/pages.yaml, Echo
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unpaired {
-    Held,
-    Left,
-}
-
 /// docs/spec/sync/push.yaml, Forward; docs/spec/storage/outbox.md, Twice
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forward {
@@ -611,26 +604,6 @@ impl RemoteDriver {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/fields/lineage.yaml, Unpaired
-    pub fn unpaired(&mut self, now: value::Time, rows: Vec<((String, String), Unpaired)>) {
-        let (held, left): (Vec<_>, Vec<_>) = rows
-            .into_iter()
-            .partition(|(_, unpaired)| *unpaired == Unpaired::Held);
-        let left: Vec<_> = left.into_iter().map(|(row, _)| row).collect();
-        self.pulls.leave(&left);
-        let ended = self.session.ops.left(&left);
-        for subscriber in &ended {
-            self.session.base.take(*subscriber);
-        }
-        if self
-            .pulls
-            .place(held.into_iter().map(|(row, _)| row).collect())
-            || !ended.is_empty()
-        {
-            self.event(now, Event::Listed);
-        }
-    }
-
     /// docs/spec/sync/peers.yaml, Ranked
     pub fn left(&mut self, now: value::Time, left: Vec<storage::LeftHeld>) {
         if !left.is_empty() {
@@ -701,13 +674,6 @@ impl RemoteDriver {
         if self.carries.carry(records) {
             self.event(now, Event::Listed);
         }
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn resolves(&self) -> (u64, u64) {
-        self.pulls.resolves()
     }
 
     /// docs/spec/sync/remote.yaml, Relayed
@@ -1916,9 +1882,6 @@ impl RemoteDriver {
         parked: bool,
         tick: &mut RemoteTick,
     ) -> RemoteResult<Next> {
-        if matches!(waiter, Waiter::Resolve | Waiter::Unnamed) {
-            return self.resolved(subscriber, waiter, tick);
-        }
         let identity = matches!(
             waiter,
             Waiter::Identity { .. } | Waiter::Stamp | Waiter::Epoch
@@ -2005,28 +1968,6 @@ impl RemoteDriver {
         Ok(result.map_or(Next::Transition, |result| {
             Self::continued_step(waiter, result)
         }))
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    fn resolved(
-        &mut self,
-        subscriber: crate::sync::SubscriberId,
-        waiter: Waiter,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<Next> {
-        let results = self.session.base.latest_results();
-        let stamp = results.stamp(&subscriber).unwrap_or_default();
-        let Some(result) = results.get(&subscriber).cloned() else {
-            return Ok(Next::Transition);
-        };
-        let standing =
-            (self.pulls).answered_resolve(&mut self.session, (subscriber, waiter), result, tick)?;
-        if let Some(asked) = standing {
-            self.session.ops.stand(subscriber, stamp, asked);
-        } else {
-            self.session.base.take(subscriber);
-        }
-        Ok(Next::Transition)
     }
 
     /// docs/spec/fields/sealed.yaml, Looked
@@ -2146,7 +2087,6 @@ impl RemoteDriver {
             Waiter::Seed { open } => {
                 self.pulls.feeds.opened(&mut self.session, open, result)?;
             }
-            Waiter::Resolve | Waiter::Unnamed => {}
             Waiter::Lookup { call, count } => self.looked(call, count, &result, tick)?,
             Waiter::Upload => {
                 let next = !self.replay.fenced();
@@ -2447,8 +2387,7 @@ impl RemoteDriver {
                 .advance(&mut self.session, &mut self.pulls, false)?,
         );
         self.rows_fence_release();
-        let echo = self.pushes.echo(self.replay.fenced());
-        let Some(written) = self.pulls.write_next(&mut self.session, echo)? else {
+        let Some(written) = self.pulls.write_next(&mut self.session)? else {
             return Ok(Next::Held(landed || (fenced && !self.replay.fenced())));
         };
         let (written, moved) = self.complete_write(written)?;

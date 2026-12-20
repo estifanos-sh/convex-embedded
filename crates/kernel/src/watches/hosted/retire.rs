@@ -141,10 +141,6 @@ impl Watches {
                 watches.remove(&watch);
                 if watches.is_empty() {
                     moving.rows.remove(&id);
-                    // docs/spec/sync/pages.yaml, Echo
-                    if matches!(value::RowId::decode(&id), Some(value::RowId::Minted { .. })) {
-                        (self.hosts.unnamed).insert((table.clone(), id), remote::Unpaired::Left);
-                    }
                 }
             }
             if let Some(count) = moving.watches.get_mut(&watch) {

@@ -149,31 +149,6 @@ impl Txn<'_> {
             }))
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
-    pub(super) fn id_unpaired(
-        &self,
-        table: &str,
-        id: &str,
-        placed: bool,
-    ) -> Result<(), StorageError> {
-        let Some(row @ value::RowId::Minted { .. }) = value::RowId::decode(id) else {
-            return Ok(());
-        };
-        if !matches!(self.id_resolve(table, row)?, Locus::Unbound(_)) {
-            return Ok(());
-        }
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.unpaired_write(&identity, table, id, placed))
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
-    pub(super) fn id_unpaired_read(&self, table: &str) -> Result<Vec<String>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.unpaired(&identity, table))
-    }
-
     /// docs/spec/fields/lineage.yaml, Pair; docs/spec/storage/ids.md, First
     pub(crate) fn id_name(
         &self,
@@ -200,11 +175,6 @@ impl Txn<'_> {
             // docs/spec/storage/ids.md, Settled
             let placed =
                 own.is_some() || self.doc_has(table, minted)? || self.room_rowed(table, minted)?;
-            if placed {
-                let identity = self.identity_key.read();
-                self.driver
-                    .keys(&mut |keys| keys.unpaired_write(&identity, table, minted, false))?;
-            }
             hosted_ids.push(hosted.to_owned());
             match (placed, self.doc_has(table, hosted)?) {
                 (true, false) => {

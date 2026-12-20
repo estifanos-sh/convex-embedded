@@ -96,7 +96,6 @@ pub(crate) enum Table {
     RoomFacts = 128,
     FieldWindow = 131,
     RemoteHeldPrintsByRow = 132,
-    Unpaired = 133,
     Sourced = 134,
 }
 
@@ -110,7 +109,7 @@ impl Table {
         Self::FileHolds,
     ];
 
-    pub(crate) const GENERATION: [Self; 65] = [
+    pub(crate) const GENERATION: [Self; 64] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -139,7 +138,6 @@ impl Table {
         Self::RemoteHeldPages,
         Self::RemoteHeldPrints,
         Self::RemoteHeldPrintsByRow,
-        Self::Unpaired,
         Self::Sourced,
         Self::ResultsByMember,
         Self::RemoteSettled,
@@ -179,7 +177,7 @@ impl Table {
     ];
 
     /// docs/spec/storage/migration.md, Carried
-    pub(crate) const CARRIED: [Self; 47] = [
+    pub(crate) const CARRIED: [Self; 46] = [
         Self::FieldMeta,
         Self::FieldWindow,
         Self::FieldBases,
@@ -195,7 +193,6 @@ impl Table {
         Self::FieldUnanswered,
         Self::IdMappings,
         Self::IdMappingsDeletedByConvex,
-        Self::Unpaired,
         Self::Sourced,
         Self::Lineages,
         Self::Refs,

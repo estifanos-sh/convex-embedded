@@ -84,10 +84,6 @@ const pullRequestValidator = () =>
       ),
     }),
     v.object({ kind: v.literal("contract") }),
-    v.object({
-      kind: v.literal("resolve"),
-      rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
-    }),
     /** {@link Looked} */
     v.object({
       kind: v.literal("lookup"),
@@ -179,7 +175,6 @@ const pullReturnsValidator = () =>
       }),
     }),
     v.object({ contracts: v.record(v.string(), v.string()), release: v.string() }),
-    v.object({ named: v.array(v.union(v.string(), v.null())) }),
     /** {@link Looked} */
     v.object({ looked: v.array(v.union(v.string(), v.null())) }),
     /** {@link Members} */
@@ -387,16 +382,13 @@ export class Pull {
         ...(args.record === undefined ? {} : { record: args.record }),
       });
     }
-    if (args.kind === "markers") {
-      const { markers, ...admitted } = await ctx.runQuery(component.chunks.markers, {
-        writer: args.writer,
-      });
-      return {
-        markers: markers.map(({ _id, field, flipped }) => ({ id: _id, field, flipped })),
-        ...admitted,
-      };
-    }
-    return { named: await ctx.runQuery(component.fields.named, { rows: args.rows }) };
+    const { markers, ...admitted } = await ctx.runQuery(component.chunks.markers, {
+      writer: args.writer,
+    });
+    return {
+      markers: markers.map(({ _id, field, flipped }) => ({ id: _id, field, flipped })),
+      ...admitted,
+    };
   }
 
   /** {@link Follow}, {@link Unlanded} */

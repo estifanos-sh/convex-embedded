@@ -200,12 +200,6 @@ A deleted mapping's hosted id, other than a row's own, is indexed under
 `[IdMappingsDeletedByConvex][identity][table][hosted id][creation time][local id]`, where
 several may name one, the one created last ending its range.
 
-A row a room frame placed under its author's minted id, while the row stands and no id mapping or
-lineage pair names it, is indexed `[Unpaired][identity][table][minted id]` → empty, the id packed:
-a page write's resolve reads the rows of its tables there (docs/spec/sync/pages.yaml, Echo). The
-render that places the row writes it, and the render that lets the row go or the pair's filing
-deletes it, each in its own commit.
-
 A landed row whose unit names, as a cell's source, a room frame the device does not hold is
 indexed `[Sourced][identity][frame digest][table][hosted id]` → empty: the landing writes it,
 and the frame's arrival reads it, lands the row again and deletes it in the commit that takes the

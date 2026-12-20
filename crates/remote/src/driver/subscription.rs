@@ -6,21 +6,8 @@ use std::sync::Arc;
 
 use storage::AuthoritativeRow;
 
-use super::{
-    RemoteSubscription,
-    dispatch::Echo,
-    feeds::Feeds,
-    ops::{Pair, Pairs, Waiter},
-    scope::Scope,
-    session::{Session, contract_failure, function_result_error},
-};
-use crate::{
-    ChangedRow, RemoteError, RemoteResult, RemoteTick,
-    codec::Object,
-    fields::Spans,
-    protocol, pull,
-    sync::{FunctionResult, Timestamp, Value},
-};
+use super::{RemoteSubscription, feeds::Feeds, scope::Scope, session::Session};
+use crate::{ChangedRow, RemoteError, RemoteResult, RemoteTick, pull, sync::Timestamp};
 
 pub(crate) struct PendingRemoteWrite {
     pub subscription: String,
@@ -40,38 +27,6 @@ pub(crate) enum RemoteWrite {
     Supersede {
         subscription: String,
     },
-}
-
-impl RemoteWrite {
-    fn each<'a>(
-        &'a self,
-        row: &mut dyn FnMut(&'a AuthoritativeRow) -> RemoteResult<bool>,
-    ) -> RemoteResult<()> {
-        let pages: &mut dyn Iterator<Item = &'a storage::RemotePageWrite> = match self {
-            Self::Held { writes, .. } => &mut writes.iter().map(|held| &held.page),
-            Self::Result(page) => &mut std::iter::once(&**page),
-            Self::SubscriptionDelete | Self::Supersede { .. } => return Ok(()),
-        };
-        for projection in pages.flat_map(|page| &page.projections) {
-            if !row(projection)? {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    fn name(&mut self, named: &BTreeMap<String, String>) {
-        let pages: &mut dyn Iterator<Item = &mut storage::RemotePageWrite> = match self {
-            Self::Held { writes, .. } => &mut writes.iter_mut().map(|held| &mut held.page),
-            Self::Result(page) => &mut std::iter::once(&mut **page),
-            Self::SubscriptionDelete | Self::Supersede { .. } => return,
-        };
-        for row in pages.flat_map(|page| &mut page.projections) {
-            if let Some(lineage) = named.get(&row.server_document_id) {
-                row.local_document_id = Some(lineage.clone());
-            }
-        }
-    }
 }
 
 pub(crate) struct Settle {
@@ -174,56 +129,16 @@ impl WriteQueue {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Echo
-#[derive(Default)]
-struct Resolve {
-    asked: Option<(u64, Minted)>,
-    answered: Option<(u64, BTreeMap<String, String>)>,
-    refused: Option<u64>,
-    queued: Option<BTreeSet<(String, String)>>,
-    /// docs/spec/sync/peers.yaml, Placed
-    fresh: BTreeSet<(String, String)>,
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    sent: (u64, u64),
-}
-
-/// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
-type Minted = BTreeMap<(String, String), bool>;
-
 #[derive(Default)]
 pub(crate) struct PullLane {
     pub scope: Scope,
     pub writes: WriteQueue,
     pub feeds: Feeds,
-    resolve: Resolve,
     /// docs/spec/sync/remote.yaml, Transited
     pub paged: super::held::Paged,
 }
 
 impl PullLane {
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(crate) const fn resolves(&self) -> (u64, u64) {
-        self.resolve.sent
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed
-    pub(crate) fn place(&mut self, rows: Vec<(String, String)>) -> bool {
-        let mut armed = false;
-        for row in rows {
-            armed |= self.resolve.fresh.insert(row);
-        }
-        armed
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn leave(&mut self, rows: &[(String, String)]) {
-        for row in rows {
-            self.resolve.fresh.remove(row);
-        }
-    }
-
     /// docs/spec/sync/remote.yaml, Staged
     pub(crate) fn prepare_page(
         session: &Session,
@@ -341,254 +256,13 @@ impl PullLane {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Echo
-    fn unknown(
-        resolve: &mut Resolve,
-        session: &Session,
-        write: &RemoteWrite,
-        echo: Echo<'_>,
-    ) -> RemoteResult<Minted> {
-        if !echo.fenced() {
-            resolve.queued = None;
-        } else if resolve.queued.is_none() {
-            resolve.queued = Some(session.store.step(Partition, |store| {
-                let queue = store.remote().envelope();
-                let mut minted = BTreeSet::new();
-                let mut queued = queue.after(None)?;
-                while let Some(item) = queued.take() {
-                    minted.extend(
-                        item.push
-                            .inserts
-                            .iter()
-                            .map(|insert| (insert.table.clone(), insert.local_id.clone())),
-                    );
-                    queued = queue.after(Some(item.push.commit_seq))?;
-                }
-                Ok(minted)
-            })?);
-        }
-        let mut tables = BTreeSet::new();
-        write.each(&mut |row| {
-            tables.insert(row.table.as_str());
-            Ok(true)
-        })?;
-        let unmapped = session.store.step(Partition, |store| {
-            let mut unmapped = false;
-            write.each(&mut |row| {
-                if let Some(id) = value::RowId::decode(&row.server_document_id) {
-                    unmapped = store.id().mapping(&row.table, id)?.is_none();
-                }
-                Ok(!unmapped)
-            })?;
-            Ok(unmapped)
-        })?;
-        if !unmapped {
-            return Ok(Minted::new());
-        }
-        let mut minted: Minted = echo
-            .minted()
-            .chain(resolve.queued.iter().flatten())
-            .filter(|(table, _)| tables.contains(table.as_str()))
-            .map(|row| (row.clone(), false))
-            .collect();
-        session.store.step(Partition, |store| {
-            for table in &tables {
-                for id in store.id().unpaired(table)? {
-                    minted.insert(((*table).to_owned(), id), true);
-                }
-            }
-            Ok(())
-        })?;
-        Ok(minted)
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    fn resolved(
-        &mut self,
-        session: &mut Session,
-        generation: u64,
-        minted: Minted,
-    ) -> RemoteResult<bool> {
-        if self
-            .resolve
-            .answered
-            .as_ref()
-            .is_some_and(|(through, _)| *through >= generation)
-        {
-            return Ok(true);
-        }
-        if self
-            .resolve
-            .refused
-            .is_some_and(|through| self.writes.generation <= through)
-        {
-            return Ok(false);
-        }
-        self.ask(session, minted)?;
-        Ok(false)
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    fn ask(&mut self, session: &mut Session, minted: Minted) -> RemoteResult<()> {
-        if minted.is_empty() {
-            return Ok(());
-        }
-        let rows = minted
-            .keys()
-            .map(|(table, lineage)| {
-                Object::default()
-                    .text("table", table)
-                    .text("lineage", lineage)
-                    .finish()
-            })
-            .collect();
-        let args = Object::default()
-            .text("kind", "resolve")
-            .value("rows", Value::Array(rows))
-            .request();
-        session.said()?;
-        session.query(Waiter::Resolve, protocol::pull_function()?, args)?;
-        #[cfg(feature = "counters")]
-        {
-            self.resolve.sent.0 += 1;
-            self.resolve.sent.1 += u64::try_from(minted.len()).unwrap_or(u64::MAX);
-        }
-        for row in minted.keys() {
-            self.resolve.fresh.remove(row);
-        }
-        self.resolve.asked = Some((self.writes.generation, minted));
-        Ok(())
-    }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn answered_resolve(
-        &mut self,
-        session: &mut Session,
-        (subscriber, waiter): (crate::sync::SubscriberId, Waiter),
-        result: FunctionResult,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<Option<Pairs>> {
-        let asking = matches!(waiter, Waiter::Resolve);
-        let asked = if asking {
-            self.resolve.asked.take().map(|(through, asked)| {
-                let pairings = asked
-                    .into_iter()
-                    .map(|(row, placed)| (row, if placed { Pair::Unnamed } else { Pair::Ended }))
-                    .collect();
-                (through, pairings)
-            })
-        } else {
-            session.ops.unnamed(subscriber).map(|asked| (0, asked))
-        };
-        let Some((through, mut asked)) = asked else {
-            return Ok(None);
-        };
-        let FunctionResult::Value(value) = result else {
-            if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, &result) {
-                return Err(error);
-            }
-            tick.diagnostic(function_result_error(storage::WIRE_ENDPOINT_PULL, &result).cause());
-            if asking {
-                self.resolve.refused = Some(through);
-            }
-            return Ok(None);
-        };
-        let hosted = Spans::exact(value.bytes(), "resolve answer", &["named"])?.array("named")?;
-        if hosted.len() != asked.len() {
-            return Err(RemoteError::protocol(
-                "a resolve answer names another count of ids",
-            ));
-        }
-        let mut named = BTreeMap::new();
-        let mut paired = Vec::new();
-        for ((row, pairing), hosted) in asked.iter_mut().zip(hosted) {
-            match Value::decode(hosted) {
-                Ok(Value::String(hosted)) => {
-                    if *pairing == Pair::Unnamed {
-                        paired.push(storage::RemoteIdMap {
-                            table: row.0.clone(),
-                            server_document_id: hosted.clone(),
-                            local_document_id: row.1.clone(),
-                        });
-                        *pairing = Pair::Ended;
-                    }
-                    named.insert(hosted, row.1.clone());
-                }
-                Ok(Value::Null) => {}
-                _ => return Err(RemoteError::protocol("a resolve answer names a non-id")),
-            }
-        }
-        if asking {
-            self.resolve.refused = None;
-            self.resolve.answered = Some((through, named));
-        }
-        let standing = asked
-            .values()
-            .any(|pairing| *pairing == Pair::Unnamed)
-            .then_some(asked);
-        if paired.is_empty() {
-            return Ok(standing);
-        }
-        // docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, Named
-        let filed = session
-            .store
-            .step(Partition, |store| Ok(store.id().name(&paired)?))?;
-        tick.paired.extend(filed.hosted);
-        let commit = filed.commit;
-        for pair in paired {
-            tick.row(ChangedRow {
-                table: pair.table,
-                id: pair.local_document_id,
-                fields: Vec::new(),
-                paged: false,
-                deleted: false,
-            });
-        }
-        if let Some(commit) = &commit {
-            tick.committed(commit);
-        }
-        Ok(standing)
-    }
-
     /// docs/spec/sync/pages.yaml, Echo, Untaken
-    pub(crate) fn write_next(
-        &mut self,
-        session: &mut Session,
-        echo: Echo<'_>,
-    ) -> RemoteResult<Option<Written>> {
-        if self.resolve.asked.is_some() {
-            return Ok(None);
-        }
-        let Some((generation, front)) = self.writes.front() else {
-            let alone: Minted = self
-                .resolve
-                .fresh
-                .iter()
-                .map(|row| (row.clone(), true))
-                .collect();
-            self.ask(session, alone)?;
-            return Ok(None);
-        };
-        if matches!(front.write, RemoteWrite::Held { .. }) {
-            return self.write_held(session, generation, echo);
-        }
-        let minted = Self::unknown(&mut self.resolve, session, &front.write, echo)?;
-        let resolving = !minted.is_empty();
-        if resolving && !self.resolved(session, generation, minted)? {
-            return Ok(None);
-        }
-        if resolving
-            && let Some((_, named)) = &self.resolve.answered
-            && let Some((key, _)) = self.writes.order.front()
-            && let Some((_, pending)) = self.writes.pending.get_mut(key)
-        {
-            pending.write.name(named);
-        }
+    pub(crate) fn write_next(&mut self, session: &mut Session) -> RemoteResult<Option<Written>> {
         let Some((_, pending)) = self.writes.front() else {
             return Ok(None);
         };
         let result = match &pending.write {
-            RemoteWrite::Held { .. } => return Ok(None),
+            RemoteWrite::Held { .. } => return self.write_held(session),
             RemoteWrite::Result(page) => session
                 .store
                 .step(Partition, |store| Ok(store.remote().page().write(&**page)))?,
@@ -618,15 +292,8 @@ impl PullLane {
     }
 
     /// docs/spec/sync/pages.yaml, Echo, Untaken
-    fn write_held(
-        &mut self,
-        session: &mut Session,
-        generation: u64,
-        echo: Echo<'_>,
-    ) -> RemoteResult<Option<Written>> {
+    fn write_held(&mut self, session: &mut Session) -> RemoteResult<Option<Written>> {
         let mut keys = Vec::new();
-        let mut through = generation;
-        let mut all = Minted::new();
         for (key, staged) in &self.writes.order {
             let Some((_, pending)) = self
                 .writes
@@ -639,26 +306,7 @@ impl PullLane {
             let RemoteWrite::Held { .. } = &pending.write else {
                 break;
             };
-            through = through.max(*staged);
-            all.extend(Self::unknown(
-                &mut self.resolve,
-                session,
-                &pending.write,
-                echo,
-            )?);
             keys.push(key.clone());
-        }
-        if !all.is_empty() {
-            if !self.resolved(session, through, all)? {
-                return Ok(None);
-            }
-            if let Some((_, named)) = &self.resolve.answered {
-                for key in &keys {
-                    if let Some((_, pending)) = self.writes.pending.get_mut(key) {
-                        pending.write.name(named);
-                    }
-                }
-            }
         }
         let batch: Vec<&[storage::RemoteHeldWrite]> = keys
             .iter()

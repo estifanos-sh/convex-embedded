@@ -310,8 +310,6 @@ pub(super) struct Hosts {
     fresh: bool,
     /// docs/spec/runtime/dispatch.yaml, Formed
     moved: BTreeSet<Watch>,
-    /// docs/spec/runtime/dispatch.yaml, Formed; docs/spec/sync/pages.yaml, Echo
-    unnamed: BTreeMap<(String, String), remote::Unpaired>,
     results: BTreeSet<String>,
     refused: BTreeSet<String>,
     /// docs/spec/queries/watches.yaml, Paged

@@ -158,8 +158,11 @@ impl Watches {
                 continue;
             };
             touched.insert((table.to_owned(), local.clone()));
-            let Some(hosted) = Self::hosted_id(step, table, id)? else {
-                return Ok(false);
+            // docs/spec/storage/ids.md, Behind
+            let hosted = match Self::hosted_id(step, table, id)? {
+                Some(hosted) => hosted,
+                None if !Self::pending(step, table, id)? => continue,
+                None => return Ok(false),
             };
             if let Some(slot) = args.pointer_mut(&pointer) {
                 *slot = Value::String(hosted);
@@ -175,18 +178,6 @@ impl Watches {
         id: value::RowId<'_>,
     ) -> Result<Option<String>, StorageError> {
         Ok(step.id().resolve(table, id)?.hosted())
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Formed; docs/spec/sync/pages.yaml, Echo
-    pub(super) fn nameless(
-        step: &storage::Step<'_>,
-        table: &str,
-        id: &str,
-    ) -> Result<bool, StorageError> {
-        let Some(row @ value::RowId::Minted { .. }) = value::RowId::decode(id) else {
-            return Ok(false);
-        };
-        Ok(Self::hosted_id(step, table, row)?.is_none() && !Self::pending(step, table, row)?)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed

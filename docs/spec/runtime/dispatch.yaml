@@ -370,14 +370,15 @@ Formed:
     A watch's hosted subscription is formed in the identity partition the store stands in from its
     arguments: each local id its validator types, and its pagination cursor's boundary row and the
     index values read there, mapped to hosted ids, with the end its `endCursor` or its journal
-    pinned. Until each such row has a hosted twin it waits, filed under the rows whose mapping it
-    read, for the settlement that maps one; a minted id no write of the device may map, another
-    replica's it never named, is asked of the deployment's resolve (sync/pages.yaml, Echo), so the
-    watch forms once it names it. A pinned end whose row has none is left out until it does. A watch stays filed under those rows until it closes, and a remote change to one of them,
+    pinned. A row the device's own unsettled write inserts waits, filed under the rows whose mapping
+    it read, for the settlement that maps it; any other minted id goes as it is, which the
+    deployment maps as it maps a call's (storage/ids.md, Behind), and a pinned end whose row has no
+    hosted twin is left out until it does. A watch stays filed under those rows until it closes,
+    and a remote change to one of them,
     or to its whole table, or a move of the partition forms it again; a change to collaborative
     fields alone moves no id or cursor row. A failure to form is reported once per distinct message,
     the watch held unformed until the next write, and a function of the device alone forms none.
-  from: [Scoped, storage/ids.Settled, sync/pages.Echo, principles.Events]
+  from: [Scoped, storage/ids.Settled, storage/ids.Behind, principles.Events]
 
 Served:
   rule: >-
@@ -457,9 +458,9 @@ Localized:
     its minted id by that id, any other by the id its row is filed under; a list item's or tree
     node's `_id` names no row. The answer's skeleton and the rows a run spliced into it translate by
     this one rule. A hosted id the store maps to no row yet, or whose table number it has not learned,
-    is kept as a wait of the answer that only a pair naming that id ends: a pair filed from a resolve,
-    a page or a room's landing (storage/ids.md, First), or a settlement; a row landing under the id
-    itself changes nothing and wakes nothing. Each collaborative value is read at the seq the result names, and
+    is kept as a wait of the answer that only a pair naming that id ends: a pair filed from a page
+    or a room's landing (storage/ids.md, First), or a settlement; a row landing under the id itself
+    changes nothing and wakes nothing. Each collaborative value is read at the seq the result names, and
     the answer waits while the store holds one at another. Rows the device deleted leave their
     arrays, an object's field the run does not return is absent, an array's places are the copy's,
     and the answer is written once at its size from the skeleton and rows, never a copy of either.

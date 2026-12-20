@@ -182,12 +182,3 @@ Lookup:
     its transaction holds ranges and documents for is refused `EMBEDDED_INADMISSIBLE`
     `limitExceeded` with Convex's text before any is read, writing nothing.
   from: [Unhosted, runtime/limits/transactions.Replay, principles.OnePath]
-
-Unpaired:
-  rule: >-
-    A device that writes a hosted id it holds no pair for (one a plain field, an argument or another
-    query named) authors it as it is, and the deployment names that row by its lineage (Unhosted),
-    so the record merges rather than Heads; the feed entry it authored carries the pair
-    (storage/ids.md, Named), both replicas render the same hosted ids, and each later write from
-    either merges alike.
-  from: [Unhosted, Pair, fields/merge.Merged]

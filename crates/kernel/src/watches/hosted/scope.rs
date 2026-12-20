@@ -198,14 +198,6 @@ impl Watches {
         let mut touched = BTreeSet::new();
         let walk = registry.declared(function)?.walk.as_ref();
         let formed = self.form(step, watch, walk, &mut touched)?;
-        if formed.is_none() {
-            for (table, id) in &touched {
-                if Self::nameless(step, table, id)? {
-                    (self.hosts.unnamed)
-                        .insert((table.clone(), id.clone()), remote::Unpaired::Held);
-                }
-            }
-        }
         // docs/spec/runtime/dispatch.yaml, Formed
         self.file(watch, touched);
         let Some(formed) = formed else {

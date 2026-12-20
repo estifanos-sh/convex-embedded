@@ -33,8 +33,8 @@ Paused:
     sends its own (its push files nothing the identity does not own: PartitionedLane,
     mutations/admission.yaml, Bound); a transfer in flight ends, a download's bytes installing only
     for a record the partition already holds, by its digest, and the walk of those records going on;
-    the ids a `resolve` named are kept in memory for a page write, which waits; the store's own
-    followed fields are taken up; and the deployment's own queries publish to the host, never to
+    the store's own followed fields are taken up; and the deployment's own queries publish to the
+    host, never to
     the store. The pause ends only on the identity's answer, the provider failing to give a token,
     `stop` or another change.
   from:
