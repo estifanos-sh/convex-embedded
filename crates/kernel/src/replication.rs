@@ -16,6 +16,17 @@ use crate::client::{Caller, Client, Negotiation, Owner, Read, Report, exited};
 use crate::watches::Link;
 use crate::{ClientState, Core, done, failed, stage};
 
+/// Whether the deployment's envelope names this build's `wire`: the one lane the core holds.
+///
+/// docs/spec/sync/upgrade.yaml, Held
+#[derive(Default)]
+enum Lane {
+    #[default]
+    Current,
+    /// docs/spec/sync/replication.yaml, Mismatch
+    Held { failure: Failure },
+}
+
 #[derive(Default)]
 pub(crate) struct Replication {
     /// docs/spec/runtime/kernel.yaml, Supervised
@@ -31,8 +42,7 @@ pub(crate) struct Replication {
     uploads: Option<usize>,
     fault: Option<Fault>,
     terminal: Option<Failure>,
-    /// docs/spec/sync/replication.yaml, Mismatch
-    mismatched: Option<Failure>,
+    wire: Lane,
     connections: u32,
     status: Option<Status>,
     /// docs/spec/mutations/online.yaml, Offline
@@ -132,16 +142,12 @@ impl Replication {
 
     /// docs/spec/sync/replication.yaml, Unaccepted
     pub(crate) const fn mismatched(&self) -> bool {
-        self.mismatched.is_some()
+        matches!(self.wire, Lane::Held { .. })
     }
 
     /// docs/spec/sync/status.yaml, Paused
     fn paused(&self) -> Option<binding::Paused> {
         self.pending.as_ref()?.paused.map(binding::Paused::from)
-    }
-
-    fn ended(&self) -> Option<&Failure> {
-        self.terminal.as_ref().or(self.mismatched.as_ref())
     }
 
     /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/status.yaml, Failed
@@ -641,7 +647,10 @@ impl Core {
             }
             Read::Accepted(accepted) => {
                 self.negotiated(provider, std::slice::from_ref(&accepted));
-                if self.replication.mismatched.take().is_some() {
+                if matches!(
+                    std::mem::take(&mut self.replication.wire),
+                    Lane::Held { .. }
+                ) {
                     self.hosted.stir();
                     let mut stage = stage(
                         (&self.store, &mut self.broken),
@@ -707,8 +716,8 @@ impl Core {
 
     /// docs/spec/sync/replication.yaml, Mismatch, Unaccepted
     fn mismatch(&mut self, failure: Failure) {
-        if self.replication.mismatched.as_ref() != Some(&failure) {
-            self.replication.mismatched = Some(failure);
+        if !matches!(&self.replication.wire, Lane::Held { failure: held } if *held == failure) {
+            self.replication.wire = Lane::Held { failure };
             self.hosted.stir();
             let mut stage = stage(
                 (&self.store, &mut self.broken),
@@ -812,8 +821,11 @@ impl Core {
             (ReplicationPhase::Offline, None, Link::Offline)
         } else if closed {
             (ReplicationPhase::Closed, None, Link::Failed)
-        } else if let Some(ended) = replication.ended() {
+        } else if let Some(ended) = &replication.terminal {
             (ReplicationPhase::Error, Some(ended), Link::Failed)
+        } else if replication.mismatched() {
+            // docs/spec/sync/upgrade.yaml, Shown
+            (ReplicationPhase::Offline, None, Link::Failed)
         } else if !online {
             (ReplicationPhase::Offline, None, Link::Offline)
         } else if let Some(held) = replication.held() {
@@ -842,7 +854,7 @@ impl Core {
             connection_retries: retries.max(u32::from(!online)),
             inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
             inflight_actions: u32::try_from(actions).unwrap_or(u32::MAX),
-            mismatched: !closed && replication.mismatched.is_some(),
+            mismatched: !closed && replication.mismatched(),
             ended: replication.failed(closed),
             paused: replication.paused().filter(|_| live && !closed && !reopen),
         };

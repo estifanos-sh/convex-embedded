@@ -66,6 +66,14 @@ Held:
       principles.Events,
       principles.Convex,
     ]
+  machine:
+    states:
+      Current: {}
+      Held: { holds: { failure: opaque } }
+    inputs: { Same: {}, Differ: {} }
+    transitions:
+      Current: { Same: Current, Differ: Held }
+      Held: { Same: Current, Differ: Held }
 
 Shown:
   rule: >-

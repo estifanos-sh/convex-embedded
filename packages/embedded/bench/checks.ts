@@ -287,7 +287,7 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  * - `open`: {@link Order}: a dropped page sends nothing, a first page's read carries the snapshot
  *   of the body it discloses, and the body and rows show after one round trip each (`open.ts`).
  * - `mismatch`: {@link Identities} (a deployment of another wire contract), in each
- *   direction: replication reads `EMBEDDED_PROTOCOL_MISMATCH` while every held query and query
+ *   direction: replication reads `offline` with no failure while every held query and query
  *   call answers the store and the deployment's own functions run, a write is kept unsent, one
  *   connection and one identity read per connection event, and a deploy of the device's contract
  *   attaches it with no reconnect and lands the write (`mismatch.ts`).

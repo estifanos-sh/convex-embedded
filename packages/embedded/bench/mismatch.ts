@@ -22,7 +22,7 @@ const kept = makeFunctionReference<"query">("sequencer:kept");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const pull = makeFunctionReference<"query">("embedded:pull");
 
-const MISMATCH = "EMBEDDED_PROTOCOL_MISMATCH";
+const HELD = "offline";
 
 type Json = Record<string, unknown>;
 type Row = { n: number; body: string };
@@ -65,8 +65,8 @@ interface Observed {
  * 0. `held`: the device lands the run's rows on a build of the deployment's contract.
  * 1. `refusal`: reopened against the other contract, the held query answers every row and never
  *    an error, a query call answers them too, a watch and a mutation of the deployment's own
- *    answer, and replication reads `error` with the code and both contracts, after one connection
- *    and one identity read.
+ *    answer, and replication reads `offline` with no failure, the hold no error names
+ *    (docs/spec/sync/upgrade.yaml, Shown), after one connection and one identity read.
  * 2. `write`: a replicated mutation commits on the device and stays queued there, unsent: the
  *    deployment holds none of it, and replication counts it in flight.
  * 3. `reconnect`: the network drops and returns: that connects once more and reads the identity
@@ -175,7 +175,7 @@ export class MismatchCheck {
       () => {},
       (error) => errors.push(code(error)),
     );
-    await device.replication((state) => state.status === "error");
+    await device.replication((state) => state.status === "offline");
     await device.reach((state) => state.protocol === "mismatched");
     const protocolMismatched = device.protocol();
     const heldRows = ((await device.until(rows, args, all)) as Row[]).length;
@@ -197,7 +197,7 @@ export class MismatchCheck {
       () => "answered",
       (error: unknown) => code(error),
     );
-    const statusCode = replicationCode(device.state());
+    const statusCode = held(device.state());
     const data = replicationData(device.state());
 
     phase = "write";
@@ -214,7 +214,7 @@ export class MismatchCheck {
     await device.online(true);
     await reread;
     const reconnected = { ...counts };
-    const reconnectCode = replicationCode(device.state());
+    const reconnectCode = held(device.state());
     const protocolReconnected = device.protocol();
 
     phase = "deploy";
@@ -256,7 +256,7 @@ export class MismatchCheck {
       ...(deployedMutation === "answered"
         ? []
         : [`a mutation of the deployment's answered ${deployedMutation}`]),
-      ...(statusCode === MISMATCH ? [] : [`replication reads error ${statusCode}`]),
+      ...(statusCode === HELD ? [] : [`replication reads ${statusCode}, not ${HELD}`]),
       ...(inflightMutations >= 1 ? [] : ["the kept write is not counted in flight"]),
       ...(heldByDeployment === 0 ? [] : ["the deployment holds a write sent while mismatched"]),
       ...(mismatched.connects === 1 && mismatched.identities === 1
@@ -269,9 +269,7 @@ export class MismatchCheck {
         : [
             `the reconnect left ${reconnected.connects} connections and ${reconnected.identities} identity reads, not 2 each`,
           ]),
-      ...(reconnectCode === MISMATCH
-        ? []
-        : [`after the reconnect replication reads ${reconnectCode}`]),
+      ...(reconnectCode === HELD ? [] : [`after the reconnect replication reads ${reconnectCode}`]),
       ...(deployed.connects === reconnected.connects
         ? []
         : [`the deploy connected ${deployed.connects - reconnected.connects} times`]),
@@ -321,6 +319,14 @@ function code(error: unknown): string {
 
 function replicationData(state: unknown): unknown {
   return record(record(record(state)?.replication)?.error)?.data;
+}
+
+/** A hold reads `offline` with no failure, never an error (docs/spec/sync/upgrade.yaml, Shown). */
+function held(state: unknown): string {
+  const replication = record(record(state)?.replication);
+  const status = text(replication?.status) ?? "none";
+  const failure = text(record(replication?.error)?.code);
+  return failure === undefined ? status : `${status} ${failure}`;
 }
 
 function replicationCode(state: unknown): string | undefined {

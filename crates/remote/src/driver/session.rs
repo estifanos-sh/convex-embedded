@@ -829,7 +829,7 @@ impl Session {
         if self.contract.is_none() {
             self.contract = Some(self.base.subscribe_serialized(
                 protocol::pull_function()?.into_udf_path(),
-                protocol::contract_args(&self.config.runtime.contract_id),
+                protocol::contract_args(),
             ));
         }
         Ok(())
@@ -1199,13 +1199,26 @@ impl Session {
         Ok(())
     }
 
-    /// docs/spec/sync/contracts.yaml, Said
+    /// The envelope's answer holds the session when it names another `wire` than this build's.
+    ///
+    /// docs/spec/sync/contracts.yaml, Said; docs/spec/sync/upgrade.yaml, Envelope, Held
     pub(crate) fn contract_refused(&self) -> Option<RemoteError> {
         let result = self.base.latest_results().get(&self.contract?)?;
-        if matches!(result, FunctionResult::Value(_)) {
+        let FunctionResult::Value(value) = result else {
+            return contract_failure(WIRE_ENDPOINT_PULL, result);
+        };
+        let value = match value.value() {
+            Ok(value) => value,
+            Err(error) => return Some(error),
+        };
+        let wire = value
+            .get("contracts")
+            .and_then(|contracts| contracts.get("wire"))
+            .and_then(Value::as_str);
+        if wire == Some(self.config.runtime.contract_id.as_str()) {
             return None;
         }
-        contract_failure(WIRE_ENDPOINT_PULL, result)
+        Some(held(wire))
     }
 
     /// docs/spec/sync/replication.yaml, Mismatch
@@ -1264,6 +1277,17 @@ impl Session {
             .clone_from(&accepted.contract_id);
         Ok(())
     }
+}
+
+/// docs/spec/sync/upgrade.yaml, Held
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn held(wire: Option<&str>) -> RemoteError {
+    RemoteError::mismatch(format!(
+        "{WIRE_ENDPOINT_PULL} contract names the deployment's wire {}, not this build's {CURRENT_WIRE_CONTRACT_ID}",
+        wire.unwrap_or("(none)")
+    ))
 }
 
 /// docs/spec/sync/replication.yaml, Mismatch

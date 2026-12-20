@@ -51,7 +51,7 @@ type Kinds = { run: string; text: string };
  *    epoch it never read, as a deployment rolled to another build answers (`tamper.ts`,
  *    `rotated`; the identity read answers again only once the deployment's answer moves, which the
  *    tamper does not, so the store opens again, {@link Identity}): replication reads
- *    `error` `EMBEDDED_PROTOCOL_MISMATCH`, each watch answers the store, never that error
+ *    `offline` with no failure (docs/spec/sync/upgrade.yaml, Shown), each watch answers the store
  *    ({@link Unaccepted}), and the store keeps both rows; disarmed, the device goes online and idle
  *    with them.
  * 2. `carried`: the deployment's state is reset while the device is offline, and the device comes
@@ -164,8 +164,11 @@ export class EpochsCheck {
       },
       (error) => errors.page.push(code(error)),
     );
-    await a.replication((state) => state.status === "error");
-    const replicationCode = text(record(record(record(a.state())?.replication)?.error)?.code);
+    await a.replication((state) => state.status === "offline");
+    await a.reach((state) => state.protocol === "mismatched");
+    const replication = record(record(a.state())?.replication);
+    const replicationCode =
+      text(record(replication?.error)?.code) ?? text(replication?.status) ?? "none";
     await new Promise<void>((resolve) => {
       watched = () => {
         if (answered.rows >= 0 && answered.page) resolve();
@@ -190,8 +193,8 @@ export class EpochsCheck {
     await a.idle();
     rotated.local = (await a.query(issue, { id: kept })) !== null;
     rotated.replicated = ((await a.query(rows, { run })) as Kinds[]).length;
-    if (replicationCode !== MISMATCH)
-      failures.push(`${stage}: replication read ${replicationCode}, not ${MISMATCH}`);
+    if (replicationCode !== "offline")
+      failures.push(`${stage}: replication read ${replicationCode}, not offline with no failure`);
     if (mismatched !== "answered")
       failures.push(`${stage}: a device-only query answered ${mismatched} during the mismatch`);
     if (!rotated.local) failures.push(`${stage}: the store lost its device-only row`);

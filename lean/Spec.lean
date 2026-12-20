@@ -35,3 +35,4 @@ import Spec.sync.peers.Connection
 import Spec.sync.peers.Seat
 import Spec.sync.peers.Frame
 import Spec.sync.replication.Attach
+import Spec.sync.upgrade.Held

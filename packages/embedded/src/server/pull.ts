@@ -9,7 +9,6 @@ import {
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
-  wireContractId,
   selectWireContractId,
 } from "../contract/wire";
 import { ReplicaWriter } from "../component/replicawriter";
@@ -20,12 +19,7 @@ import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 import { statusAnswerValidator } from "../component/status";
 import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
-import {
-  contractValidator,
-  followedValidator,
-  startedValidator,
-  unstartedValidator,
-} from "./batch";
+import { followedValidator, startedValidator, unstartedValidator } from "./batch";
 import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
@@ -40,7 +34,7 @@ import {
 import { Principal } from "./principal";
 import { Relays } from "./relays";
 import type { Said } from "../../../../docs/spec/sync/contracts.yaml";
-import type { Serves } from "../../../../docs/spec/sync/upgrade.yaml";
+import type { Envelope, Serves } from "../../../../docs/spec/sync/upgrade.yaml";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
@@ -63,7 +57,7 @@ import type {
 
 /**
  * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Spent},
- * {@link Members}, {@link Homes}, {@link Said}
+ * {@link Members}, {@link Homes}, {@link Said}, {@link Envelope}
  */
 const pullRequestValidator = () =>
   v.union(
@@ -79,8 +73,8 @@ const pullRequestValidator = () =>
         }),
       ),
     }),
-    /** {@link Said} */
-    v.object({ kind: v.literal("contract"), contract: contractValidator() }),
+    /** frozen: every version asks it so */
+    v.object({ kind: v.literal("contract") }),
     v.object({
       kind: v.literal("resolve"),
       rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
@@ -162,7 +156,8 @@ const pullReturnsValidator = () =>
         class: v.string(),
       }),
     }),
-    v.null(),
+    /** the envelope: an open record, read by name */
+    v.object({ contracts: v.record(v.string(), v.string()) }),
     v.object({ named: v.array(v.union(v.string(), v.null())) }),
     /** {@link Members} */
     v.object({
@@ -301,10 +296,7 @@ export class Pull {
       };
     }
     /** {@link Serves} */
-    if (args.kind === "contract") {
-      wireContractId(args.contract);
-      return null;
-    }
+    if (args.kind === "contract") return { contracts: { wire: CURRENT_WIRE_CONTRACT_ID } };
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     if (args.kind === "owed") {
