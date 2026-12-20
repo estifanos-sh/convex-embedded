@@ -1579,7 +1579,11 @@ Ranked:
     never split two cells, one shown on each (`record_whole`). Whole records hold within one room, for no rank crosses rooms: a record writing two
     rooms can show in one room's offline view and not in the other's, and a record a newer snapshot
     of one row decided and an older one of another row did not shows on the older row until that
-    row's next landing, each the one difference of answers this rule keeps (`answers_split`). A
+    row's next landing. Neither shows a stand-in: a record the deployment applied is the
+    deployment's, so the older row's next landing shows it as it stands and no device sees a
+    difference; one it refused leaves at that landing, as a refused write's rows go back to the
+    deployment's answer and Convex's own client rolls an optimistic write back when its mutation
+    fails (principles.Convex, principles.NoLoss; sync/pages.yaml, Rejected). A
     device lands an answer's units by the row's name in each room its store's image of the row
     names; units for a row its store holds no image of yet, or no room it holds names, are kept by
     the row's name, the latest answer's of each unit, and land in the turn the row lands or a room
@@ -1602,6 +1606,8 @@ Ranked:
       Forked,
       fields/conflicts.Framed,
       mutations/settlement.Written,
+      sync/pages.Rejected,
+      principles.Convex,
       principles.Deterministic,
       principles.NoLoss,
       principles.Cost,
