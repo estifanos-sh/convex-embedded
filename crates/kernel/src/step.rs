@@ -390,7 +390,7 @@ impl Core {
         );
         let peers = &mut self.peers;
         let carrying = (self.broken).read(&self.store, &mut self.budgets.peer_carry, |store| {
-            peers.carry(store, client)
+            peers.carry(store, client, &self.replication)
         });
         if let Some(carrying) = carrying.filter(|carrying| !carrying.is_empty()) {
             client.carry(

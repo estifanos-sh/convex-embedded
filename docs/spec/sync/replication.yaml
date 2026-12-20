@@ -10,8 +10,8 @@ Identity:
 Mismatch:
   rule: >-
     A deployment of another wire contract, or one release apart (its envelope names another `wire`,
-    its `embedded:pull` refuses the identity read or names no such function), met by the envelope,
-    the identity read or any later round trip it refuses so, holds the device
+    its `embedded:pull` refuses the identity read or names no such function), met in whichever of
+    its answers the device reads first (sync/upgrade.yaml, Judged), holds the device
     (sync/upgrade.yaml, Held): replication reports `offline` with no failure and the status's
     `protocol` naming which side is behind (sync/upgrade.yaml, Behind), never an error. Only the embedded lanes stop (pages, pushes, feeds, uploads and
     snapshots); the session stays open and its identity read subscribed, so its next answer (a
@@ -20,6 +20,7 @@ Mismatch:
   from:
     [
       sync/contracts.Identities,
+      sync/upgrade.Judged,
       sync/hosted.Session,
       principles.Convex,
       principles.Typed,

@@ -119,6 +119,11 @@ impl Replication {
         matches!(self.attach, Attach::Attached { .. })
     }
 
+    /// docs/spec/sync/peers.yaml, Carried
+    pub(crate) const fn up(&self, connected: bool) -> bool {
+        connected && self.attached() && !self.mismatched()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/peers.yaml, Gated
     /// docs/spec/sync/upgrade.yaml, Dependency
     pub(crate) fn runtime(&self) -> Option<(&str, &str)> {
@@ -274,6 +279,10 @@ impl Core {
         self.replication.terminal = None;
         self.hosted.stir();
         if self.replication.options.as_ref() != Some(&options) {
+            // docs/spec/sync/upgrade.yaml, Held
+            if (self.replication.options.as_ref()).is_none_or(|before| before.url != options.url) {
+                self.replication.wire = Lane::Current;
+            }
             self.replication.options = Some(options);
             self.restart();
         }

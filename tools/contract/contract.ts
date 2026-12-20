@@ -306,7 +306,7 @@ export class Contract {
     if (name === "wire") {
       declared = { surface: data.surface, limits: data.limits, digest: data.digest };
     } else if (name === "link") {
-      declared = { limits: data.limits, digest: data.digest };
+      declared = { digest: data.digest };
     } else if (name === "host" || name === "storage") {
       declared = { binding: data.binding, limits: data.limits, digest: data.digest };
       if (name === "storage") declared.files = data.files;

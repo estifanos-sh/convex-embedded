@@ -13,6 +13,7 @@ use storage::{EmbeddedStore, Owed, StorageError};
 
 use crate::client::Client;
 use crate::outbox::Outbox;
+use crate::replication::Replication;
 use crate::rooms::{Approval, Reach, Rooms};
 use crate::slot::Slot;
 
@@ -374,6 +375,7 @@ impl Peers {
         &mut self,
         store: &storage::Step<'_>,
         client: &mut Client,
+        replication: &Replication,
     ) -> Result<Vec<remote::Carry>, StorageError> {
         for answer in client.carried() {
             if answer.rejected {
@@ -386,7 +388,8 @@ impl Peers {
                 );
             }
         }
-        self.rooms.custody(store, client.connected())
+        self.rooms
+            .custody(store, replication.up(client.connected()))
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened

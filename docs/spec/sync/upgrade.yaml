@@ -11,7 +11,11 @@ Lanes:
     a peer, `browser` the tabs sharing a store, `runtime` a pack against its engine, and the store's
     layout. A change to what a lane's bytes mean rotates that lane alone, so a peer release (an iroh
     upgrade among them, sync/contracts.yaml, Linked) holds no device from its deployment and a
-    rotation of the deployment's protocol holds no link between two devices.
+    rotation of the deployment's protocol holds no link between two devices. A lane digests what
+    its own bytes are made of and nothing else: `wire` the deployment's surface and the Convex
+    limits it is held to, `link` the link machine, its transport's releases and groups; the
+    sequence engine's records and frames, and the digests that name them, cross both a deployment
+    and a peer, so both lanes digest them and a change to them rotates both.
   from: [sync/contracts.Identities, sync/contracts.Derived, principles.OnePath, principles.Cost]
 
 Envelope:
@@ -81,6 +85,16 @@ Held:
     transitions:
       Current: { Same: Current, Differ: Held }
       Held: { Same: Current, Differ: Held }
+
+Judged:
+  rule: >-
+    One judge decides a hold: the deployment's code, whose verdict the envelope states. The
+    identity read and every later round trip run under that same code, the identity read in the
+    transition that carries the envelope's answer (Negotiated), so none can disagree with it: a
+    refusal of theirs met before the envelope's answer is that verdict met early, a refusal alone
+    naming no side (Behind), and the identity read accepting this build's contract is the envelope
+    naming its `wire`, which ends the hold. The device weighs no answer against another.
+  from: [Envelope, Negotiated, Behind, Held, principles.OnePath]
 
 Shown:
   rule: >-

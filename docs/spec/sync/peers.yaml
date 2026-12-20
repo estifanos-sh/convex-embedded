@@ -969,7 +969,8 @@ Carried:
     are its author's device's
     (mutations/admission.yaml, Carried), goes once to one linked device of its account that takes
     records, the one it already hands them to or else the least author. An end takes them while
-    its own lane is up, telling each link so (`lane`) as it opens and on each change; a later link
+    its own lane is up, its session open and attached and not held by the envelope
+    (sync/upgrade.yaml, Held), telling each link so (`lane`) as it opens and on each change; a later link
     to the same device takes over from an earlier one, which may be half open, and a record handed
     over a link that ends, or to an end whose lane fell, is handed again. Its host pushes the
     records it takes as carried batches under the replica and root their author pushes them as,
@@ -992,6 +993,7 @@ Carried:
       principles.Cost,
       principles.Events,
       principles.NoLoss,
+      sync/upgrade.Held,
     ]
 
 Indexed:
