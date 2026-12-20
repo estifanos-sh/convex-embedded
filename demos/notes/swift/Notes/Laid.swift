@@ -18,10 +18,11 @@ enum Laid {
     { store in
       let above = parent.flatMap { row(store, page, $0) }
       let before = after.flatMap { row(store, page, $0) }
-      guard (parent == nil || above != nil), (after == nil || before != nil) else { return }
+      guard row(store, page, key) == nil, (parent == nil || above != nil), (after == nil || before != nil)
+      else { return }
       let under = above?["_id"]?.string
       let block = made(space: space, page: page, parent: under, key: key, type: type, props: props, text: text)
-      rows(store, page) { held, first in first ? held + [block] : held }
+      rows(store, page) { held, last in last ? held + [block] : held }
       let place = before?["_id"]?.string
       orders(store, page) { within($0, space: space, page: page, parent: under, id: minted(key), after: place) }
     }
@@ -33,14 +34,14 @@ enum Laid {
     page: String, from: String, at: Int, key: String, type: String, props: [String: JSON], base: String
   ) -> Update {
     { store in
-      guard let source = row(store, page, from), let content = Rich(source["content"]),
+      guard row(store, page, key) == nil, let source = row(store, page, from), let content = Rich(source["content"]),
         let id = source["_id"]?.string, let space = source["space"]?.string
       else { return }
       let (head, tail) = cut(content, at: at, base: base)
       let parent = source["parent"]?.string
       let block = made(space: space, page: page, parent: parent, key: key, type: type, props: props, text: tail.text)
-      rows(store, page) { held, first in
-        held.map { $0["_id"]?.string == id ? written($0, head) : $0 } + (first ? [block] : [])
+      rows(store, page) { held, last in
+        held.map { $0["_id"]?.string == id ? written($0, head) : $0 } + (last ? [block] : [])
       }
       orders(store, page) { within($0, space: space, page: page, parent: parent, id: minted(key), after: id) }
     }
@@ -101,13 +102,16 @@ enum Laid {
   }
 
   /// `page`'s block rows as each `pages:blocks` page holds them, edited by `edit` and laid again;
-  /// `first` names the page read from the start, which a new row joins.
+  /// `last` names the last page loaded, the one no other page continues from, which a new row joins.
   private static func rows(_ store: OptimisticLocalStore, _ page: String, _ edit: ([JSON], Bool) -> [JSON]) {
-    for query in store.getAllQueries("pages:blocks", yielding: JSON.self)
-    where query.args.decode("id", as: String.self) == page {
+    let pages = store.getAllQueries("pages:blocks", yielding: JSON.self).filter {
+      $0.args.decode("id", as: String.self) == page && $0.value?["page"] != nil
+    }
+    let cursors = Set(pages.compactMap { $0.args.decode("paginationOpts", as: JSON.self)?["cursor"]?.string })
+    for query in pages {
       guard case .object(var value)? = query.value, case .array(let held)? = value["page"] else { continue }
-      let first = query.args.decode("paginationOpts", as: JSON.self)?["cursor"] == .null
-      value["page"] = .array(edit(held, first))
+      let last = value["continueCursor"]?.string.map { !cursors.contains($0) } ?? true
+      value["page"] = .array(edit(held, last))
       store.setQuery("pages:blocks", args: query.args, to: JSON.object(value))
     }
   }

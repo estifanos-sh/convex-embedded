@@ -30,10 +30,10 @@ object Laid {
     ): OptimisticLocalStore.() -> Unit = {
         val above = parent?.let { row(this, page, it) }
         val before = after?.let { row(this, page, it) }
-        if ((parent == null || above != null) && (after == null || before != null)) {
+        if (row(this, page, key) == null && (parent == null || above != null) && (after == null || before != null)) {
             val under = above?.text("_id")
             val block = made(JsonPrimitive(space.raw), page, under, key, type, json(props), text)
-            rows(this, page) { held, first -> if (first) held + block else held }
+            rows(this, page) { held, last -> if (last) held + block else held }
             orders(this, page) { within(it, JsonPrimitive(space.raw), page, under, minted(key), before?.text("_id")) }
         }
     }
@@ -48,15 +48,15 @@ object Laid {
         props: Map<String, Any?>,
         base: String,
     ): OptimisticLocalStore.() -> Unit = {
-        val source = row(this, page, from)
+        val source = row(this, page, from)?.takeIf { row(this, page, key) == null }
         val content = source?.let { rich(it["content"]) }
         val id = source?.text("_id")
         if (source != null && content != null && id != null) {
             val (head, tail) = cut(content, at, base)
             val parent = source.text("parent")
             val block = made(source["space"] ?: JsonNull, page, parent, key, type, json(props), tail.text)
-            rows(this, page) { held, first ->
-                held.map { if (it.text("_id") == id) written(it, head) else it } + if (first) listOf(block) else emptyList()
+            rows(this, page) { held, last ->
+                held.map { if (it.text("_id") == id) written(it, head) else it } + if (last) listOf(block) else emptyList()
             }
             orders(this, page) { within(it, source["space"] ?: JsonNull, page, parent, minted(key), id) }
         }
@@ -137,15 +137,18 @@ object Laid {
 
     /**
      * `page`'s block rows as each `pages:blocks` page holds them, edited by `edit` and laid again;
-     * `first` names the page read from the start, which a new row joins.
+     * `last` names the last page loaded, the one no other page continues from, which a new row joins.
      */
     private fun rows(store: OptimisticLocalStore, page: PageId, edit: (List<JsonElement>, Boolean) -> List<JsonElement>) {
-        for (query in store.getAllQueries<JsonElement>("pages:blocks")) {
-            if (query.args.get<String>("id") != page.raw) continue
+        val pages = store.getAllQueries<JsonElement>("pages:blocks").filter {
+            it.args.get<String>("id") == page.raw && (it.value as? JsonObject)?.get("page") is JsonArray
+        }
+        val cursors = pages.mapNotNull { it.args.get<JsonElement>("paginationOpts")?.text("cursor") }.toSet()
+        for (query in pages) {
             val value = query.value as? JsonObject ?: continue
             val held = value["page"] as? JsonArray ?: continue
-            val first = (query.args.get<JsonElement>("paginationOpts") as? JsonObject)?.get("cursor") == JsonNull
-            store.setQuery<JsonElement>("pages:blocks", query.args, JsonObject(value + ("page" to JsonArray(edit(held, first)))))
+            val last = value.text("continueCursor")?.let { it !in cursors } ?: true
+            store.setQuery<JsonElement>("pages:blocks", query.args, JsonObject(value + ("page" to JsonArray(edit(held, last)))))
         }
     }
 
