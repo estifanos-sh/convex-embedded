@@ -23,7 +23,6 @@ mod op {
     pub(super) const IDENTITY: u32 = 7;
     pub(super) const FILE_URL: u32 = 8;
     pub(super) const FILE_METADATA: u32 = 9;
-    pub(super) const ENVIRONMENT: u32 = 10;
     pub(super) const FUNCTION_METADATA: u32 = 11;
     pub(super) const TRANSACTION_METRICS: u32 = 12;
     pub(super) const DEPLOYMENT_METADATA: u32 = 13;
@@ -407,7 +406,7 @@ impl Stub {
                     _ => Value::Null,
                 }
             }
-            op::IDENTITY | op::FILE_URL | op::FILE_METADATA | op::ENVIRONMENT => Value::Null,
+            op::IDENTITY | op::FILE_URL | op::FILE_METADATA => Value::Null,
             op::FUNCTION_METADATA => object(vec![
                 ("name", text(&self.function)),
                 ("componentPath", text("")),

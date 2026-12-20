@@ -65,7 +65,6 @@ pub(crate) mod op {
     pub(crate) const IDENTITY: u32 = 7;
     pub(crate) const FILE_URL: u32 = 8;
     pub(crate) const FILE_METADATA: u32 = 9;
-    pub(crate) const ENVIRONMENT: u32 = 10;
     pub(crate) const FUNCTION_METADATA: u32 = 11;
     pub(crate) const TRANSACTION_METRICS: u32 = 12;
     pub(crate) const DEPLOYMENT_METADATA: u32 = 13;
@@ -467,7 +466,6 @@ impl<'a, 'e> Session<'a, 'e> {
             op::IDENTITY => self.state.identity.clone().unwrap_or(Value::Null),
             op::FILE_URL => self.file_url(argument)?,
             op::FILE_METADATA => self.file_metadata(argument)?,
-            op::ENVIRONMENT => Value::Null,
             op::FUNCTION_METADATA => self.function_metadata(),
             op::TRANSACTION_METRICS => self.state.meter.metrics(),
             op::DEPLOYMENT_METADATA => self.deployment_metadata()?,

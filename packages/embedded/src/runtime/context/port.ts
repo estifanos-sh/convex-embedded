@@ -24,8 +24,6 @@ export const Op = {
   // docs/spec/runtime/shim.yaml, Asked
   fileMetadata: 9,
   // docs/spec/runtime/shim.yaml, Asked
-  environment: 10,
-  // docs/spec/runtime/shim.yaml, Asked
   functionMetadata: 11,
   // docs/spec/runtime/shim.yaml, Asked
   transactionMetrics: 12,
