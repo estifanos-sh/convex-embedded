@@ -56,10 +56,12 @@ impl Mark {
 type Queued = Box<Writer<'static>>;
 
 /// docs/spec/mutations/online.yaml, Offline
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Tracked {
     Called,
-    Reopened,
+    /// docs/spec/storage/outbox.md, Forwarded
+    Forwarded(String),
+    /// docs/spec/storage/outbox.md, Forwarded, Reconcile
+    Reopened(String),
 }
 
 /// docs/spec/storage/durability.md, Marker
@@ -120,7 +122,7 @@ pub struct Outbox {
     pub(crate) fan: Fan,
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/mutations/online.yaml, Offline
     tracked: BTreeMap<u32, Tracked>,
-    ended: Vec<u32>,
+    ended: Vec<(u32, Option<String>)>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     settled: Vec<u32>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/kernel.yaml, Released
@@ -308,8 +310,13 @@ impl Outbox {
             return self.reopened(answer);
         }
         let tracked = self.tracked.remove(&call);
-        if tracked.is_some() {
-            self.ended.push(call);
+        let reopened = matches!(tracked, Some(Tracked::Reopened(_)));
+        if let Some(tracked) = tracked {
+            let durable = match tracked {
+                Tracked::Called => None,
+                Tracked::Forwarded(durable) | Tracked::Reopened(durable) => Some(durable),
+            };
+            self.ended.push((call, durable));
         }
         if let Some(joined) = self.joined.remove(&call) {
             if matches!(answer, CoreAnswer::Left) {
@@ -329,7 +336,7 @@ impl Outbox {
             trace.settled(call, &answer);
         }
         // docs/spec/mutations/online.yaml, Offline
-        if tracked == Some(Tracked::Reopened) {
+        if reopened {
             return self.reopened(answer);
         }
         let client = self.callers.remove(&call);
@@ -368,13 +375,34 @@ impl Outbox {
         self.tracked.entry(call).or_insert(Tracked::Called);
     }
 
+    /// docs/spec/storage/outbox.md, Forwarded
+    pub(crate) fn forward(&mut self, call: u32, durable: String) {
+        self.tracked.insert(call, Tracked::Forwarded(durable));
+    }
+
     /// docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn reopen(&mut self, call: u32) {
-        self.tracked.insert(call, Tracked::Reopened);
+    pub(crate) fn reopens(&self, call: u32) -> bool {
+        matches!(self.tracked.get(&call), Some(Tracked::Reopened(_)))
+    }
+
+    /// docs/spec/storage/outbox.md, Reconcile; docs/spec/storage/outbox.md, Forwarded
+    pub(crate) fn durable(&self) -> Vec<&str> {
+        self.tracked
+            .values()
+            .filter_map(|tracked| match tracked {
+                Tracked::Called => None,
+                Tracked::Forwarded(durable) | Tracked::Reopened(durable) => Some(durable.as_str()),
+            })
+            .collect()
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn reopen(&mut self, call: u32, durable: String) {
+        self.tracked.insert(call, Tracked::Reopened(durable));
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn ended(&mut self) -> Vec<u32> {
+    pub(crate) fn ended(&mut self) -> Vec<(u32, Option<String>)> {
         std::mem::take(&mut self.ended)
     }
 

@@ -141,10 +141,10 @@ impl Core {
     }
 
     pub(super) fn coordinate(&mut self) {
-        for call in self.outbox.ended() {
+        for (call, durable) in self.outbox.ended() {
             self.unbar(&[call]);
             // docs/spec/mutations/online.yaml, Offline
-            if let Some(durable) = self.hosted.delivered(call)
+            if let Some(durable) = durable
                 && self.phase == Phase::Open
                 && let Err(error) = self.stored(&mut |step| step.outbox().forwarded(&durable))
             {

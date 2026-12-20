@@ -261,9 +261,12 @@ impl Core {
         };
         let provider = crate::provider_of(&request.stand);
         let asked = crate::hosted::Asked::new(call, request.name.clone(), args, provider);
-        self.hosted
-            .mutate(asked.kept(receipt).forwarded(durable, replica), barrier);
+        self.hosted.mutate(
+            asked.kept(receipt).forwarded(durable.clone(), replica),
+            barrier,
+        );
         self.bar(call);
+        self.outbox.forward(call, durable);
         self.calls.defer(call, request, arrival);
     }
 

@@ -10,6 +10,7 @@ use storage::{Batch, Carried, Opened, Owed, Requeued, Restored, StorageError};
 use crate::broken::{Refusal, Took};
 use crate::handlers::Handlers;
 use crate::hosted::Hosted;
+use crate::outbox::Outbox;
 use crate::step::Decided;
 use value::Time;
 
@@ -210,8 +211,10 @@ impl Core {
             let took = self.broken.step(
                 &self.store,
                 owed,
-                &mut (&mut self.handlers, &mut self.hosted),
-                |carry, (handlers, hosted), step| carried(carry, handlers.as_mut(), hosted, step),
+                &mut (&mut self.handlers, &mut self.hosted, &self.outbox),
+                |carry, (handlers, hosted, waiting), step| {
+                    carried(carry, (handlers.as_mut(), hosted, waiting), step)
+                },
             );
             let next = match took {
                 Took::Landed(carry, landed) => match self.carry_landed(carry, landed) {
@@ -240,12 +243,12 @@ impl Core {
 
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/runtime/tabs.yaml, Suspended
     fn relaunched(&mut self, waiting: Vec<(Carried, storage::Forward, storage::Forwarded)>) {
-        for (call, request) in self.hosted.relaunch(waiting) {
+        for (call, durable, request) in self.hosted.relaunch(waiting) {
             self.bar(call);
             if let Some(replay) = &request.replay {
                 self.scope.relaunched(call, crate::hosted::kept(replay));
             }
-            self.outbox.reopen(call);
+            self.outbox.reopen(call, durable);
             self.calls.carried(call, request);
         }
     }
@@ -507,13 +510,12 @@ impl Core {
 /// docs/spec/storage/outbox.md, Reconcile
 fn carried(
     carry: &Carry,
-    handlers: Option<&mut Handlers>,
-    hosted: &mut Hosted,
+    (handlers, hosted, waiting): (Option<&mut Handlers>, &mut Hosted, &Outbox),
     step: &storage::Step<'_>,
 ) -> Result<Landed, StorageError> {
     let outbox = step.outbox();
     match carry {
-        Carry::Requeue => outbox.carry(&hosted.durable()).map(Landed::Carried),
+        Carry::Requeue => outbox.carry(&waiting.durable()).map(Landed::Carried),
         Carry::Replay(left) => {
             let (Some(handlers), Some(call)) = (handlers, left.front()) else {
                 return Ok(Landed::Done);

@@ -15,20 +15,6 @@ const LOST: &str = "Connection lost while action was in flight";
 /// docs/spec/mutations/online.yaml, Offline
 const RELAUNCHED: u32 = 0xC000_0000;
 
-/// docs/spec/mutations/online.yaml, Offline
-enum Forward {
-    Called(String),
-    Reopened(String),
-}
-
-impl Forward {
-    fn durable(&self) -> &str {
-        match self {
-            Self::Called(durable) | Self::Reopened(durable) => durable,
-        }
-    }
-}
-
 /// docs/spec/runtime/kernel.yaml, Mapped
 pub(crate) struct Asked {
     call: u32,
@@ -278,8 +264,6 @@ pub(crate) struct Hosted {
     /// docs/spec/runtime/kernel.yaml, Barred
     placing: BTreeMap<u32, Asked>,
     /// docs/spec/mutations/online.yaml, Offline
-    forwards: BTreeMap<u32, Forward>,
-    /// docs/spec/mutations/online.yaml, Offline
     relaunches: u32,
     queries: BTreeMap<u32, Query>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -316,17 +300,16 @@ impl Hosted {
     pub(crate) fn relaunch(
         &mut self,
         waiting: Vec<(Carried, storage::Forward, storage::Forwarded)>,
-    ) -> Vec<(u32, CallRequest)> {
+    ) -> Vec<(u32, String, CallRequest)> {
         let mut placed: Vec<(Asked, i64)> = Vec::with_capacity(waiting.len());
         let mut requests = Vec::with_capacity(waiting.len());
         for (carried, forward, forwarded) in waiting {
             let call = RELAUNCHED + self.relaunches;
             self.relaunches += 1;
             let receipt = forward.receipt;
-            self.forwards
-                .insert(call, Forward::Reopened(carried.id.clone()));
             requests.push((
                 call,
+                carried.id.clone(),
                 CallRequest {
                     kind: binding::CallKind::Mutation,
                     name: carried.path.clone(),
@@ -362,30 +345,6 @@ impl Hosted {
         self.deferred = placed;
         self.stirred = true;
         requests
-    }
-
-    /// docs/spec/mutations/online.yaml, Offline
-    fn reopened(&self, call: u32) -> bool {
-        matches!(self.forwards.get(&call), Some(Forward::Reopened(_)))
-    }
-
-    /// docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn delivered(&mut self, call: u32) -> Option<String> {
-        self.forwards.remove(&call).map(|forward| match forward {
-            Forward::Called(durable) | Forward::Reopened(durable) => durable,
-        })
-    }
-
-    /// docs/spec/storage/outbox.md, Reconcile; docs/spec/storage/outbox.md, Forwarded
-    pub(crate) fn durable(&self) -> Vec<&str> {
-        self.forwards.values().map(Forward::durable).collect()
-    }
-
-    fn bar(&mut self, asked: Asked, barrier: i64) {
-        self.barriers.push_back((asked.call, barrier));
-        self.barred.insert(asked.call);
-        self.deferred.push((asked, barrier));
-        self.stirred = true;
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
@@ -469,11 +428,10 @@ impl Hosted {
 
     /// docs/spec/runtime/kernel.yaml, Sessioned, Barred; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn mutate(&mut self, asked: Asked, barrier: i64) {
-        if let Some((durable, _)) = &asked.forward {
-            self.forwards
-                .insert(asked.call, Forward::Called(durable.clone()));
-        }
-        self.bar(asked, barrier);
+        self.barriers.push_back((asked.call, barrier));
+        self.barred.insert(asked.call);
+        self.deferred.push((asked, barrier));
+        self.stirred = true;
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -568,7 +526,6 @@ impl Hosted {
         self.waiting.append(&mut ended.waiting);
         self.waiting.append(&mut ended.sessions);
         self.mutations.append(&mut ended.mutations);
-        self.forwards.append(&mut ended.forwards);
         self.relaunches = self.relaunches.max(ended.relaunches);
         self.stirred = true;
     }
@@ -697,7 +654,7 @@ impl Core {
             let (mut forwarded, mut waiting) = (Vec::new(), Vec::new());
             for (asked, barrier) in std::mem::take(&mut self.hosted.deferred) {
                 // docs/spec/mutations/online.yaml, Offline
-                if open && matches!(deployed, Deployed::None) && self.hosted.reopened(asked.call) {
+                if open && matches!(deployed, Deployed::None) && self.outbox.reopens(asked.call) {
                     waiting.push((asked, barrier));
                 } else if asked.forward.is_some() {
                     forwarded.push(asked.call);
