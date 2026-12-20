@@ -5,10 +5,7 @@ import Observation
 /// Where the detail shows, or the compact stack pushes.
 enum Route: Hashable {
   case space(SpaceID)
-  /// A page and the space it was opened in. The space is carried, never found again from the
-  /// page ids its tree lists: a page this device made is opened by its minted id, and once its
-  /// write settles the tree lists it under its hosted id (docs/spec/storage/ids.md, Reached), as
-  /// the React Native and Android routes carry it.
+  /// A page and the space it was opened in, as the React Native and Android routes carry it.
   case page(PageID, SpaceID)
   case trash
   case settings
@@ -121,7 +118,7 @@ final class Workspace {
   }
 
   /// The page `id` names, opened once and held for the rest of the session, so it opens again at
-  /// once and offline.
+  /// once; offline, a page opened again reads what the store holds (docs/spec/sync/pages.yaml, Held).
   func page(_ id: PageID, in space: SpaceModel) -> PageModel {
     if let held = opened[id] { return held }
     let page = PageModel(id: id, space: space, workspace: self)
