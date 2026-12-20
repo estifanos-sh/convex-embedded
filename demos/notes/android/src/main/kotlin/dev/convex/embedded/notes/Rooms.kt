@@ -77,7 +77,7 @@ private fun shareRefusal(error: Throwable): Minted =
     when (codeOf(error)) {
         EmbeddedErrorCode.UNHELD, EmbeddedErrorCode.OFFLINE -> Minted.Offline
         EmbeddedErrorCode.INVALID_ARGUMENT ->
-            Minted.Failed(Failure.Said("Sample spaces don’t carry invite keys. Create a space with New space to share."))
+            Minted.Failed(Failure.Said("This device doesn’t hold this space’s keys yet, so it can’t make an invite link."))
         else -> Minted.Failed(explain(error))
     }
 
@@ -86,7 +86,7 @@ private fun joinRefusal(error: Throwable): Failure =
         codeOf(error) == EmbeddedErrorCode.UNHELD || codeOf(error) == EmbeddedErrorCode.OFFLINE ->
             Failure.Said("You’re offline. Join once you’re back online.")
         codeOf(error) == EmbeddedErrorCode.INVALID_ARGUMENT || appCode(error) == "NOT_FOUND" ->
-            Failure.Said("Someone else joined with this link, or it was turned off.")
+            Failure.Said("This link was already used or turned off, or you’re already in this space.")
         else -> explain(error)
     }
 

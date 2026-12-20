@@ -198,7 +198,7 @@ fun StoppedDialog(failure: ClientException.EmbeddedException, unsent: Int, close
             Column {
                 Text(
                     (if (unsent > 0) "${counted(unsent, "edit")} saved on this phone. " else "") +
-                        "You can keep writing. Sync resumes when the network returns or you reopen the app.",
+                        "You can keep writing. Sync starts again when you reopen the app and it signs you in.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

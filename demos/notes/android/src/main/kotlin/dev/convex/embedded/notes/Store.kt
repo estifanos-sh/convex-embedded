@@ -108,10 +108,10 @@ fun explain(error: Throwable): Failure {
     return code?.let(Sentences.failed::get)?.let(Failure::Said) ?: Failure.Unsaid(code)
 }
 
-/** A failure of `keys.unlock`: a code it doesn't take is one for another account, or mistyped. */
+/** A failure of `keys.unlock`: a code that matches no unused link or recovery code of this account. */
 fun unlocking(error: Throwable): Failure =
     if (codeOf(error) == EmbeddedErrorCode.INVALID_ARGUMENT) {
-        Failure.Said("That code isn’t for this account. Check it and try again.")
+        Failure.Said("That code doesn’t match an unused code for this account. Check it and try again.")
     } else {
         explain(error)
     }
