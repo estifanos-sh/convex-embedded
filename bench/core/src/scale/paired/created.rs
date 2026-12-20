@@ -27,7 +27,7 @@ use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
 use super::spaced::id;
-use super::{Driven, Peer, Socket, World, object, request, token};
+use super::{Driven, Peer, Socket, World, object, paginated, request, token};
 
 const ME: u32 = 40;
 const SPACES: u32 = 41;
@@ -179,9 +179,9 @@ fn world(
         at,
         &[
             (ME, "people:me", object(&[])),
-            (SPACES, "spaces:list", object(&[])),
+            (SPACES, "spaces:list", paginated(&[])),
             (SPACE, "spaces:get", object(&[("id", space.clone())])),
-            (LIST, "pages:list", object(&[("space", space.clone())])),
+            (LIST, "pages:list", paginated(&[("space", space.clone())])),
             (
                 RECENT,
                 "local/recent:list",
@@ -302,7 +302,7 @@ fn pressed(
             (
                 base + 5,
                 "members:list",
-                object(&[("space", space.clone())]),
+                paginated(&[("space", space.clone())]),
             ),
         ];
         let from = publications(&world, at);

@@ -37,7 +37,7 @@ use std::process::ExitCode;
 use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
-use super::{Driven, Peer, Socket, URL, World, object, request, token};
+use super::{Driven, Peer, Socket, URL, World, object, page_rows, paginated, request, token};
 
 const DEPTHS: [u64; 3] = [1, 19, 1_000];
 /// The rounds of every device's turn the return may take before the world is called stalled.
@@ -507,7 +507,7 @@ pub(super) fn space(
         request: request(
             CallKind::Query,
             "members:list",
-            &object(&[("space", space.clone())]),
+            &paginated(&[("space", space.clone())]),
         ),
         hosted: true,
     }])?;
@@ -906,8 +906,8 @@ fn follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
 }
 
 /// F3, in a fresh world: Alice's second device, approved by its request, watches the page list
-/// (`pages:list`, the whole list, as the demo's sidebar does) of a private space her first device
-/// made after, whose titles are sealed; the deployment resets the second device's socket and
+/// (`pages:list`, its first page, as the demo's space list asks it) of a private space her first
+/// device made after, whose titles are sealed; the deployment resets the second device's socket and
 /// refuses the next while its network stays up, and the first, online, creates a page: its frame
 /// crosses the link and the second device's list, answering from its store as a device whose
 /// socket is lost does, shows it, never a loading or refused list (sync/status.yaml, States;
@@ -961,7 +961,7 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
     first.driven.drive(vec![CoreInput::Watch {
         watch: SPACES,
         provider,
-        request: request(CallKind::Query, "spaces:list", &object(&[])),
+        request: request(CallKind::Query, "spaces:list", &paginated(&[])),
         hosted: true,
     }])?;
     world.settle()?;
@@ -993,10 +993,8 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
             Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
             _ => None,
         })
-        .and_then(|shown| match shown {
-            Value::Array(spaces) => Some(spaces.len()),
-            _ => None,
-        });
+        .and_then(page_rows)
+        .map(|spaces| spaces.len());
     let page = |world: &mut World, title: &str| {
         world.call(
             0,
@@ -1054,7 +1052,7 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
             request: request(
                 CallKind::Query,
                 "pages:list",
-                &object(&[("space", space.clone())]),
+                &paginated(&[("space", space.clone())]),
             ),
             hosted: true,
         },
@@ -1098,9 +1096,7 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
             }
             _ => return Err("loading".to_owned()),
         };
-        let Value::Array(pages) = shown else {
-            return Err("no pages".to_owned());
-        };
+        let pages = page_rows(shown).ok_or("no pages")?;
         Ok(pages
             .iter()
             .map(|row| {

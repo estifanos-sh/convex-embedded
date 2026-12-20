@@ -19,7 +19,7 @@ use value::Value;
 
 use super::purged::{rejected, shown, watch};
 use super::spaced::id;
-use super::{Driven, Peer, Socket, URL, World, object, token};
+use super::{Driven, Peer, Socket, URL, World, object, paginated, token};
 
 const MEMBERS: u32 = 40;
 const REFUSED: u32 = 41;
@@ -138,13 +138,13 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), String
 
 fn demote(pack: &str, program: &str, dir: &Path, flow: Flow) -> Result<Vec<String>, String> {
     let (mut world, space) = space(pack, program, dir)?;
-    let at = object(&[("space", space)]);
+    let at = [("space", space)];
     watch(
         &mut world,
         1,
         &[
-            (MEMBERS, "members:list", at.clone()),
-            (REFUSED, "members:refused", at),
+            (MEMBERS, "members:list", paginated(&at)),
+            (REFUSED, "members:refused", object(&at)),
         ],
     )?;
     let (bob, carol, dan) = (

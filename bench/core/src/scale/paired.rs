@@ -168,6 +168,24 @@ fn object(entries: &[(&str, Value)]) -> Value {
     Value::Object(object)
 }
 
+/// A notes list's arguments as its client's `usePaginatedQuery` asks its first page: `entries`
+/// with `paginationOpts`, every notes list being paginated.
+fn paginated(entries: &[(&str, Value)]) -> Value {
+    let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+    object(&[entries, &[("paginationOpts", opts)]].concat())
+}
+
+/// The rows of a paginated list's answer, `None` when it is no page.
+fn page_rows(answer: Value) -> Option<Vec<Value>> {
+    match answer {
+        Value::Object(mut result) => match result.remove("page") {
+            Some(Value::Array(rows)) => Some(rows),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// One device: its core, the host's slots and endpoint, and what the host saw.
 struct Peer {
     user: &'static str,

@@ -20,7 +20,7 @@ use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
 use super::spaced::id;
-use super::{Driven, Peer, Socket, URL, World, object, request, token};
+use super::{Driven, Peer, Socket, URL, World, object, paginated, request, token};
 
 const BLOCKS: u32 = 24;
 const OUTLINE: u32 = 25;
@@ -108,7 +108,11 @@ fn space(pack: &str, program: &str, dir: &Path, viewed: bool) -> Result<(World, 
     watch(
         &mut world,
         0,
-        &[(MEMBERS, "members:list", object(&[("space", space.clone())]))],
+        &[(
+            MEMBERS,
+            "members:list",
+            paginated(&[("space", space.clone())]),
+        )],
     )?;
     world.call(
         0,
@@ -126,7 +130,7 @@ fn space(pack: &str, program: &str, dir: &Path, viewed: bool) -> Result<(World, 
         (
             TRASHED,
             "pages:trashed",
-            object(&[("space", space.clone())]),
+            paginated(&[("space", space.clone())]),
         ),
         (ME, "people:me", object(&[])),
     ];
@@ -376,7 +380,7 @@ fn visit(
 ) -> Result<(), String> {
     if matches!(flow, Flow::Rn | Flow::RnHome) {
         // Home stays mounted under the page and holds the spaces Recent reads each visit's space in.
-        watch(world, 0, &[(SPACES, "spaces:list", object(&[]))])?;
+        watch(world, 0, &[(SPACES, "spaces:list", paginated(&[]))])?;
         watch(world, 0, viewed)?;
         // The page view records the visit Home's Recent, and so its card, lists the page by.
         world.call(
