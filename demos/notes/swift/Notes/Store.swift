@@ -283,8 +283,9 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
 
   private(set) var results: [Item] = []
   private var state: State = .unanswered(first: true)
-  /// How many times the results or the status moved: a reader compares it with the last it read.
-  @ObservationIgnored private(set) var answers = 0
+  /// How many times the results or the status moved: a reader compares it with the last it read,
+  /// and observes the list by it without reading the results.
+  private(set) var answers = 0
   @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
   @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
   @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []

@@ -398,15 +398,63 @@ final class SpaceModel: Identifiable {
   }
 
   /// The tree as the sidebar shows it: the top level, and under each expanded page its level, each
-  /// followed by the row that reads its next page while more remain.
-  var tree: [TreeItem] {
-    var items: [TreeItem] = []
-    lay(nil, above: [], into: &items)
-    return items
+  /// followed by the line that reads its next page while more remain. `lay()` brings it up to date.
+  @ObservationIgnored private(set) var lines: [TreeItem] = []
+  /// How many times `lay()` ran: a view holding it is laid again each time.
+  @ObservationIgnored private(set) var laid = 0
+  /// The line of each top-level page, and where the top level's own lines end.
+  @ObservationIgnored private var starts: [Int] = []
+  @ObservationIgnored private var closed = 0
+  /// What the lines were laid from beyond the top level: the pages expanded, and each expanded
+  /// level's answers.
+  @ObservationIgnored private var laidOpen: Set<PageID> = []
+  @ObservationIgnored private var laidLevels: [PageID: Int] = [:]
+  /// The first line a lay rewrote since the last `take()`, nil while none did.
+  @ObservationIgnored private var rewrote: Int?
+
+  /// Lays the lines again from the first top-level page whose read moved, so a landing page costs
+  /// its own rows; a change under an expanded page, or to what is expanded, lays them all.
+  @discardableResult
+  func lay() -> Int {
+    let top = level(nil)
+    let results = top.results
+    var from = min(top.take(), starts.count)
+    var moved = expanded != laidOpen
+    for (parent, answers) in laidLevels where level(parent).answers != answers { moved = true }
+    if moved {
+      from = 0
+      laidOpen = expanded
+      laidLevels = [:]
+    }
+    let line = from < starts.count ? starts[from] : closed
+    lines.removeSubrange(line...)
+    starts.removeSubrange(from...)
+    var previous = from > 0 ? results[from - 1].id : nil
+    for page in results[from...] {
+      starts.append(lines.count)
+      lines.append(.page(TreeRow(row: page, above: [], previous: previous)))
+      if expanded.contains(page.id) { lay(page.id, above: [page.id], into: &lines) }
+      previous = page.id
+    }
+    closed = lines.count
+    switch top.status {
+    case .canLoadMore, .loadingMore: lines.append(.more(parent: nil, depth: 0))
+    case .loadingFirstPage, .exhausted: break
+    }
+    rewrote = min(rewrote ?? line, line)
+    laid += 1
+    return lines.count
   }
 
-  private func lay(_ parent: PageID?, above: [PageID], into items: inout [TreeItem]) {
+  /// The first line a lay rewrote since the last call, then none.
+  func take() -> Int {
+    defer { rewrote = nil }
+    return min(rewrote ?? lines.count, lines.count)
+  }
+
+  private func lay(_ parent: PageID, above: [PageID], into items: inout [TreeItem]) {
     let level = level(parent)
+    laidLevels[parent] = level.answers
     var previous: PageID?
     for page in level.results {
       items.append(.page(TreeRow(row: page, above: above, previous: previous)))
