@@ -74,6 +74,8 @@ if (values.axes === "pages,blocks,history,spaces,devices") axes.add("web");
 const SAMPLES = Number(values.samples);
 /** How many rows a list asks for a page, as the apps do. */
 const LIST = 50;
+/** The rows a page of `pages:children` asks, as each client's tree asks them (`SpaceModel.BATCH`). */
+const CHILDREN = 50;
 
 // ---- numbers ---------------------------------------------------------------------------------
 
@@ -582,6 +584,7 @@ const pagesAxis = async (size: number): Promise<void> => {
     `pages ${size} level`,
   );
   await cold.ask("drop", { tag: "level" });
+  await childrenScrolled(cold, id, size, "cold");
   report({
     axis: "pages",
     size,
@@ -667,6 +670,7 @@ const pagesAxis = async (size: number): Promise<void> => {
     },
     `pages ${size} warm`,
   );
+  await childrenScrolled(cold, id, size, "warm");
   await cold.ask("close");
   const offline = await (async () => {
     const start = await cold.start(false);
@@ -994,6 +998,48 @@ const pageRanges = async (size: number): Promise<void> => {
     ...(page.code === undefined
       ? {}
       : { red: `the page is refused ${page.code} where plain Convex answers the handler` }),
+  });
+};
+
+/**
+ * `space`'s top level scrolled to its end on `held`, as each client's tree scrolls it: each page key is answered once while nothing changes (queries/watches.yaml, Holds), so a
+ * key answered again is red.
+ */
+const childrenScrolled = async (
+  held: Device,
+  space: string,
+  size: number,
+  store: string,
+): Promise<void> => {
+  await held.ask("answers");
+  const children = await timed(`pages ${size} ${store} children`, () =>
+    held.ask<{ pages: number[]; bytes: number[]; rows: number }>("scroll", {
+      tag: "children",
+      name: "pages:children",
+      args: { space, parent: null },
+      numItems: CHILDREN,
+    }),
+  );
+  await held.ask("idle");
+  const perPage = Object.entries(await held.ask<Record<string, number>>("answers")).filter(
+    ([tag]) => tag.startsWith("children#"),
+  );
+  for (const [tag] of perPage) await held.ask("drop", { tag });
+  const again = perPage.filter(([, count]) => count > 1);
+  if (process.env.ANSWERS === "1")
+    console.error(`children ${store} again ${JSON.stringify(again)}`);
+  report({
+    axis: "pages",
+    size,
+    operation: `${store}: pages:children scrolled to its end (${CHILDREN} rows a page)`,
+    ms: spread(children.pages.slice(1)),
+    counted: {
+      pages: children.pages.length,
+      rows: children.rows,
+      answers: perPage.reduce((sum, [, count]) => sum + count, 0),
+      "pages answered again": again.length,
+    },
+    ...(again.length === 0 ? {} : { red: `${again.length} page keys answered more than once` }),
   });
 };
 
