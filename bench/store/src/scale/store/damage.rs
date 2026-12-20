@@ -276,7 +276,7 @@ pub struct Unpaid {
     pub store_ended: bool,
 }
 
-/// Commits of 8 KiB rows on a disk whose segment writes fail (`FILES.fill`), `per` a turn, each
+/// Commits of 8 KiB rows on a disk that refuses every segment write (`FILES.refuse`), `per` a turn, each
 /// turn's maintenance stepped as `Instance::maintain` steps it and a failure owed as
 /// `Broken::owe` owes it: the first unread, the same step failing again the store's end. A
 /// `mended` disk takes segment writes again once the first step failed.
@@ -304,7 +304,7 @@ pub fn unpaid(dir: &Path, per: usize, turns: usize, mended: bool) -> Result<Unpa
     };
     let mut unread = false;
     let mut at = 0;
-    storage::FILES.fill(64 * 1024);
+    storage::FILES.refuse(Some(lsm::counted::Class::Segment));
     for turn in 0..turns {
         for _ in 0..per {
             super::start(&store)?;
@@ -333,7 +333,7 @@ pub fn unpaid(dir: &Path, per: usize, turns: usize, mended: bool) -> Result<Unpa
             match committed {
                 Ok(_) => out.accepted += 1,
                 Err(error) => {
-                    storage::FILES.fill(0);
+                    storage::FILES.refuse(None);
                     return Err(error);
                 }
             }
@@ -354,7 +354,7 @@ pub fn unpaid(dir: &Path, per: usize, turns: usize, mended: bool) -> Result<Unpa
                 out.code.get_or_insert_with(|| error.code());
                 out.failed.get_or_insert((turn, out.accepted));
                 if mended {
-                    storage::FILES.fill(0);
+                    storage::FILES.refuse(None);
                 }
                 if error.rereads() && !unread {
                     unread = true;
@@ -370,7 +370,7 @@ pub fn unpaid(dir: &Path, per: usize, turns: usize, mended: bool) -> Result<Unpa
             break;
         }
     }
-    storage::FILES.fill(0);
+    storage::FILES.refuse(None);
     store.close().ok();
     Ok(out)
 }

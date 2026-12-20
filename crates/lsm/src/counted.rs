@@ -108,6 +108,7 @@ const SIZES: usize = 8;
 pub struct Counts {
     classes: [[AtomicU64; 9]; Class::ALL.len()],
     full: AtomicU64,
+    refused: AtomicU64,
     failing: AtomicU64,
 }
 
@@ -123,6 +124,7 @@ impl Counts {
         Self {
             classes: [const { [const { AtomicU64::new(0) }; 9] }; Class::ALL.len()],
             full: AtomicU64::new(0),
+            refused: AtomicU64::new(0),
             failing: AtomicU64::new(0),
         }
     }
@@ -130,6 +132,14 @@ impl Counts {
     /// docs/spec/storage/lsm.yaml, Counted
     pub fn fill(&self, bytes: u64) {
         self.full.store(bytes, Ordering::Relaxed);
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    pub fn refuse(&self, class: Option<Class>) {
+        self.refused.store(
+            class.map_or_default(|class| class as u64 + 1),
+            Ordering::Relaxed,
+        );
     }
 
     pub fn fail_after(&self, operations: Option<u64>) {
@@ -262,7 +272,8 @@ impl File for CountedFile {
         }
         let end = at + bytes.len() as u64;
         let room = self.counts.full.load(Ordering::Relaxed);
-        if room > 0 && end.saturating_sub(size) > room {
+        let refused = self.counts.refused.load(Ordering::Relaxed) == self.class as u64 + 1;
+        if refused || (room > 0 && end.saturating_sub(size) > room) {
             return Err(Error::Full {
                 file: self.class.label().to_owned(),
                 detail: "the disk is full".to_owned(),

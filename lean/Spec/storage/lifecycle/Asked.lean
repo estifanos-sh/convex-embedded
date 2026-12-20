@@ -21,6 +21,8 @@ inductive Step : State → Input → State → Prop where
       Step .Rest .Hand .Handed
   | Rest_Fail_Failed :
       Step .Rest .Fail .Failed
+  | Rest_Stepped_Rest :
+      Step .Rest .Stepped .Rest
   | Rest_Wrote_Rest :
       Step .Rest .Wrote .Rest
   | Handed_Hand_Handed :

@@ -329,9 +329,12 @@ impl Engine {
             exhausted
         };
         job.spans = spans;
+        if job.builder.flushed_to() == flushed && self.state()?.asked.failed() {
+            job.builder.spill()?;
+        }
         let wrote = job.builder.flushed_to() - flushed;
         if wrote > 0 {
-            self.wrote();
+            self.wrote()?;
         }
         if finished && wrote > 0 && wrote + job.builder.sealing() > budget as u64 {
             job.resume = Resume::Drained;
@@ -355,7 +358,7 @@ impl Engine {
         })?;
         let segment = sealed.finish(&self.cache);
         drop(run);
-        self.wrote();
+        self.wrote()?;
         Ok((written, segment, members))
     }
 

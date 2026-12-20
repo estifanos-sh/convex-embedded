@@ -329,6 +329,14 @@ impl Builder {
         self.unit.len() + TAG
     }
 
+    /// docs/spec/storage/lifecycle.yaml, Asked
+    pub(crate) fn spill(&mut self) -> Result<(), Error> {
+        if self.out.is_empty() {
+            return Ok(());
+        }
+        self.flush()
+    }
+
     fn flush(&mut self) -> Result<(), Error> {
         self.file.write(self.at, &self.out)?;
         self.at += self.out.len() as u64;

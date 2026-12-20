@@ -168,7 +168,7 @@ impl Engine {
             let owed = usize::try_from(state.debt).unwrap_or(usize::MAX);
             (state.stage, budget.max(owed.min(STEP)))
         };
-        let stepped = self.retried(&mut work, phase, budget);
+        let stepped = self.stepped(&mut work, phase, budget);
         let mut state = self.state()?;
         let result = match stepped {
             Err(Error::Indeterminate) => {
@@ -203,24 +203,11 @@ impl Engine {
         result
     }
 
-    /// docs/spec/storage/maintenance.md, Backpressure, Bounded; docs/spec/storage/end.md, Failed
-    fn retried(&self, work: &mut Work, phase: Stage, budget: usize) -> Result<usize, Error> {
-        let mut done = 0;
-        loop {
-            let slice = self.stepped(work, phase, budget)?;
-            done += slice;
-            let state = self.state()?;
-            if slice == 0 || !state.asked.failed() || self.pending(&state) == 0 {
-                return Ok(done);
-            }
-        }
-    }
-
     /// docs/spec/storage/lifecycle.yaml, Asked
-    pub(super) fn wrote(&self) {
-        if let Ok(mut state) = self.state() {
-            state.asked = state.asked.wrote();
-        }
+    pub(super) fn wrote(&self) -> Result<(), Error> {
+        let mut state = self.state()?;
+        state.asked = state.asked.wrote();
+        Ok(())
     }
 
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/close.md, Steps

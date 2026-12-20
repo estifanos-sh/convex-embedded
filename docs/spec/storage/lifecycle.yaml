@@ -287,11 +287,12 @@ Asked:
     Whether a maintenance step the engine asked for has not run yet, at most one outstanding, and
     whether a maintenance write failed, a commit's payment or a step's, since the last one that
     landed: at rest, handed, failed, or handed and failed. A step that runs leaves it unhanded; a
-    failure stands until a maintenance write lands (a segment's block or seal, or a freeze's
-    manifest), so no commit pays while it stands, and a step that runs while it stands works on
-    until a write lands or fails (storage/maintenance.md, Bounded) rather than answer success with
-    the failed write not reached: the next step surfaces the failure as its own, or gets past it,
-    and its owner's second failure of that step ends the store (storage/end.md, Failed).
+    failure stands until a segment's write lands (a block or its seal), so no commit pays while it
+    stands, and a step that runs while it stands is still one slice (storage/maintenance.md,
+    Bounded) that ends by writing the blocks it built, rather than answer success with no write
+    tried: each step surfaces the failure as its own, or gets past it, and its owner's second
+    failure of that step ends the store (storage/end.md, Failed). A freeze's manifest is no
+    segment's write and leaves a failure standing.
   from: [storage/maintenance.Machine, storage/end.Failed, principles.NoLoss]
   machine:
     states:
@@ -301,7 +302,7 @@ Asked:
       HandedFailed: {}
     inputs: { Hand: {}, Fail: {}, Stepped: {}, Wrote: {} }
     transitions:
-      Rest: { Hand: Handed, Fail: Failed, Wrote: Rest }
+      Rest: { Hand: Handed, Fail: Failed, Stepped: Rest, Wrote: Rest }
       Handed: { Hand: Handed, Fail: HandedFailed, Stepped: Rest, Wrote: Handed }
       Failed: { Hand: HandedFailed, Fail: Failed, Stepped: Failed, Wrote: Rest }
       HandedFailed: { Hand: HandedFailed, Fail: HandedFailed, Stepped: Failed, Wrote: Handed }
