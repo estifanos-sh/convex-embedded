@@ -11,7 +11,6 @@ export const SEAL_DECLARATION = {
       tag: "kind",
       variants: {
         account: { user: "str" },
-        audience: { table: "str", row: "str" },
         row: { table: "str", row: "str", keyed: "bool" },
       },
     },

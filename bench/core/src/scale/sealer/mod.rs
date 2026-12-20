@@ -251,9 +251,10 @@ fn audience_with(
 ) -> Result<(Vec<Entry>, Key), SealError> {
     let own = owner.root()?;
     let mut ops = vec![Op::Root {
-        name: Name::Audience {
+        name: Name::Row {
             table: TABLE.to_owned(),
             row: row.to_owned(),
+            keyed: true,
         },
         member: Member {
             kind: Kind::Account,

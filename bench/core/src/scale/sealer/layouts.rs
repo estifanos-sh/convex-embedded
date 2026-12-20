@@ -14,9 +14,8 @@ use value::{Hex, Reader};
 use super::{frozen, ops};
 
 /// Each vector's layout, its name and its frozen bytes.
-const VECTORS: [(&str, &str, &str); 27] = [
+const VECTORS: [(&str, &str, &str); 26] = [
     ("op", "ROOT_ACCOUNT", ops::ROOT_ACCOUNT),
-    ("op", "ROOT_AUDIENCE", ops::ROOT_AUDIENCE),
     ("op", "ROOT_ROW", ops::ROOT_ROW),
     ("op", "ADD_DEVICE", ops::ADD_DEVICE),
     ("op", "REMOVE_DEVICE", ops::REMOVE_DEVICE),
@@ -63,7 +62,6 @@ fn anchor(anchor: &Anchor) -> Json {
 fn name(name: &Name) -> Json {
     match name {
         Name::Account { user } => json!({ "kind": "account", "user": user }),
-        Name::Audience { table, row } => json!({ "kind": "audience", "table": table, "row": row }),
         Name::Row { table, row, keyed } => {
             json!({ "kind": "row", "table": table, "row": row, "keyed": keyed })
         }

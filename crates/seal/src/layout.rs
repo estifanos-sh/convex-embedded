@@ -71,10 +71,6 @@ pub enum Name {
     Account {
         user: String,
     },
-    Audience {
-        table: String,
-        row: String,
-    },
     Row {
         table: String,
         row: String,
@@ -86,7 +82,6 @@ impl Name {
     pub fn encode(&self, out: &mut Writer) {
         match self {
             Self::Account { .. } => self.encode_account(out),
-            Self::Audience { .. } => self.encode_audience(out),
             Self::Row { .. } => self.encode_row(out),
         }
     }
@@ -101,30 +96,19 @@ impl Name {
     }
 
     #[inline(never)]
-    fn encode_audience(&self, out: &mut Writer) {
-        let Self::Audience { table, row } = self else {
-            return;
-        };
-        out.u64(1);
-        out.str(table);
-        out.str(row);
-    }
-
-    #[inline(never)]
     fn encode_row(&self, out: &mut Writer) {
         let Self::Row { table, row, keyed } = self else {
             return;
         };
-        out.u64(2);
+        out.u64(1);
         out.str(table);
         out.str(row);
         out.bool(*keyed);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(3)? {
+        Ok(match input.tag(2)? {
             0 => Self::decode_account(input)?,
-            1 => Self::decode_audience(input)?,
             _ => Self::decode_row(input)?,
         })
     }
@@ -132,14 +116,6 @@ impl Name {
     #[inline(never)]
     fn decode_account(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Account { user: input.str()? })
-    }
-
-    #[inline(never)]
-    fn decode_audience(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Audience {
-            table: input.str()?,
-            row: input.str()?,
-        })
     }
 
     #[inline(never)]

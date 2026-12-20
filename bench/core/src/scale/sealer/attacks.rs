@@ -657,10 +657,11 @@ fn named(seed: Digest, n: usize) -> Result<u64, String> {
     let mut vault = vault(seed, "named", n)?;
     let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
     let length = vault.deployment.entries.len();
+    let member = vault.others.first().ok_or("a vault with no member")?;
     let entry = Entry::signed(
-        &vault.owner.device,
+        &member.device,
         head(&vault.deployment)?,
-        Some(vault.owner.anchor().map_err(fail)?),
+        Some(member.anchor().map_err(fail)?),
         Op::Named {
             row: "another".to_owned(),
         },

@@ -588,9 +588,10 @@ impl Audience {
             members[0].anchor()?,
             &mut log,
             Op::Root {
-                name: Name::Audience {
+                name: Name::Row {
                     table: table.to_owned(),
                     row: row.to_owned(),
+                    keyed: true,
                 },
                 member: Member {
                     kind: Kind::Account,
@@ -1099,9 +1100,10 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
 
     let forger = acts.device()?;
     let row = "k57a2rxtq5ah8sx7cn1n6jd2hd7rprh3";
-    let named = Name::Audience {
+    let named = Name::Row {
         table: "teams".to_owned(),
         row: row.to_owned(),
+        keyed: true,
     };
     let mut puppet = Vec::new();
     acts.audience(

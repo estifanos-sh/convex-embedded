@@ -343,7 +343,7 @@ impl Log {
                 tenure.insert(member.key, vec![(0, u64::MAX)]);
                 signers.insert(member.key);
             }
-            (Name::Audience { .. } | Name::Row { .. }, Kind::Account, Some(anchor), None) => {
+            (Name::Row { .. }, Kind::Account, Some(anchor), None) => {
                 pending.push((first.body.signer, anchor.clone()));
                 joining.push((member.key, first.body.signer, 0, Vec::new()));
             }
@@ -458,7 +458,7 @@ impl Log {
                 }
                 self.tips.push(tip);
             }
-            Name::Audience { .. } | Name::Row { .. } => {
+            Name::Row { .. } => {
                 self.audience(entry, &tip, held)?;
                 self.tips.push(tip);
             }
@@ -753,12 +753,12 @@ impl Log {
         };
         // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Generation
         let keyless = match &self.name {
-            Name::Row { keyed: true, .. } => false,
+            Name::Row { keyed: true, .. } | Name::Account { .. } => false,
             Name::Row { keyed: false, .. } if Self::keyed_form(&entry.body.op) => {
                 return Err(SealError::unadmitted("a keyed entry in a keyless audience"));
             }
             Name::Row { keyed: false, .. } if matches!(entry.body.op, Op::Named { .. }) => true,
-            _ => {
+            Name::Row { keyed: false, .. } => {
                 newest.is_none()
                     && matches!(
                         &entry.body.op,
@@ -1580,12 +1580,8 @@ impl Log {
     pub fn names(&self, name: &Name) -> bool {
         match (&self.name, name) {
             (
-                Name::Audience { table, row } | Name::Row { table, row, .. },
-                Name::Audience {
-                    table: asked,
-                    row: id,
-                }
-                | Name::Row {
+                Name::Row { table, row, .. },
+                Name::Row {
                     table: asked,
                     row: id,
                     ..
@@ -1961,10 +1957,6 @@ fn reaches(recipient: &Public) -> Result<[u8; 32], SealError> {
 
 fn bounded(op: &Op) -> Result<(), SealError> {
     let fits = match op {
-        Op::Root {
-            name: Name::Audience { table, row },
-            ..
-        } => table.len() <= Limits::IDENTIFIER_LENGTH && row.len() <= Limits::LONGEST_ID,
         Op::Root {
             name: Name::Row { table, row, .. },
             ..

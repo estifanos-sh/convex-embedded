@@ -2,7 +2,7 @@
 
 use super::{
     Deleted, Digest, Found, HANDLE, KEY_ID, KeyringDeleted, Keys, Log, Name, Resolve, Ring,
-    Successor, Unopened, sender_of,
+    Successor, Unopened, audience_name, sender_of,
 };
 
 impl Keys {
@@ -80,10 +80,7 @@ impl Keys {
             .audiences
             .get(name)
             .ok_or_else(|| wait("verified keyring"))?;
-        let named = Name::Audience {
-            table: name.0.clone(),
-            row: name.1.clone(),
-        };
+        let named = audience_name(name);
         let Some(account) = account else {
             return Err(match self.unkeyed() {
                 Some(true) => Unopened::Unheld("account key of this device"),

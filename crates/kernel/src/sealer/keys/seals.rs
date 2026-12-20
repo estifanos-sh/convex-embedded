@@ -2,7 +2,7 @@
 
 use super::{
     Audience, Bound, Digest, Entropy, HANDLE, Hex, Holder, KEY_ID, Key, KeyringSender,
-    KeyringUnsent, Keys, Name, Place, Resolve, Sender, Unopened, encoded,
+    KeyringUnsent, Keys, Name, Place, Resolve, Sender, Unopened, audience_name, encoded,
 };
 
 impl Keys {
@@ -164,10 +164,7 @@ impl Keys {
                 Unopened::Unheld(what)
             }
         };
-        let named = Name::Audience {
-            table: name.0.clone(),
-            row: name.1.clone(),
-        };
+        let named = audience_name(name);
         let held = self
             .audiences
             .get(name)

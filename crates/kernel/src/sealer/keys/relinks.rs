@@ -3,7 +3,8 @@
 use super::{
     Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Generation, Grantee, Hex, Key,
     KeyringEntry, KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Owed,
-    Recipient, Ringed, Rooted, STAGED, Successor, Value, Wrap, encoded, kind_byte, marked, text,
+    Recipient, Ringed, Rooted, STAGED, Successor, Value, Wrap, audience_name, encoded, kind_byte,
+    marked, text,
 };
 
 impl Keys {
@@ -118,17 +119,7 @@ impl Keys {
                 .apart()
                 .filter_map(|signer| log.signs_for(&*self.holdings, signer))
                 .collect();
-            if apart.contains(&own)
-                || log
-                    .rooted(
-                        &Name::Audience {
-                            table: name.0.clone(),
-                            row: name.1.clone(),
-                        },
-                        &own,
-                    )
-                    .is_err()
-            {
+            if apart.contains(&own) || log.rooted(&audience_name(name), &own).is_err() {
                 continue;
             }
             let members: Vec<Grantee> = log

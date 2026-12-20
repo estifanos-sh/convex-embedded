@@ -8,8 +8,8 @@ use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Generation, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap,
     Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Ringed, Rooted, Signed,
-    Successor, Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte, kind_name, owing,
-    rescuer, text,
+    Successor, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed, kind_byte,
+    kind_name, owing, rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -488,15 +488,7 @@ impl Keys {
                 }
                 (_, Some(log)) => {
                     if !audience.ring.settled(log.length())
-                        || (log
-                            .rooted(
-                                &Name::Audience {
-                                    table: name.0.clone(),
-                                    row: name.1.clone(),
-                                },
-                                &account,
-                            )
-                            .is_ok()
+                        || (log.rooted(&audience_name(&name), &account).is_ok()
                             && !self.trusted(&name, log, &account, &resolve))
                     {
                         continue;

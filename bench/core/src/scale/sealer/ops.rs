@@ -51,17 +51,11 @@ pub(super) const ROOT_ACCOUNT: &str = "\
     1065f4c4c5dfddbbd90291ebdb5d02ebfbdf6c25e67419d3f66f59c1241821bf\
     db366f180bb846231d3ff8c7019b31";
 
-/// docs/spec/sync/keys.yaml, Rooted: the `Root` of the audience `teams`, `row-of-the-vector`, its
-/// member the account `[36; 32]`, with no public.
-pub(super) const ROOT_AUDIENCE: &str = "\
-    0001057465616d7311726f772d6f662d7468652d766563746f72032424242424\
-    24242424242424242424242424242424242424242424242424242400";
-
 /// docs/spec/sync/keys.yaml, Rooted, Generation, Hosted: the `Root` of the keyed audience row
-/// `teams`, `row-of-the-vector`, its member the account `[36; 32]`, with no public: the third
+/// `teams`, `row-of-the-vector`, its member the account `[36; 32]`, with no public: the second
 /// `Name`, its keyed byte after the row.
 pub(super) const ROOT_ROW: &str = "\
-    0002057465616d7311726f772d6f662d7468652d766563746f72010324242424\
+    0001057465616d7311726f772d6f662d7468652d766563746f72010324242424\
     2424242424242424242424242424242424242424242424242424242400";
 
 /// docs/spec/sync/seal.yaml, Entries: the `Add` of the device of seed `[37; 32]` with its public,

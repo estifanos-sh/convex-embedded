@@ -198,8 +198,7 @@ Generation:
     device write plaintext to it; every verifier and the component's append refuse a `Key` in a
     log whose `row` root states it keyless, and a verifier refuses there an account's `Add` with no
     `recipient`, and an account's `Add` with one before the first `Key` of a log whose root states
-    it keyed. An `audience` root's log is keyless while it holds no `Key` and its entries take the
-    keyless forms, as the versions that wrote it read it, I is still a member, and D is a device of I where the
+    it keyed. I is still a member, and D is a device of I where the
     entry is anchored in I's log (Anchored), I being the account whose log holds the anchor's tip,
     never one D's key was copied into; so a device removed from its account acts in an audience at
     most until the audience is re-keyed to the account's next generation, or, keyless, re-anchored

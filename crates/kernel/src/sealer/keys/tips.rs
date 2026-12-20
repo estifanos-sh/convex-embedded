@@ -38,7 +38,7 @@ fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
                 matches!(
                     first.body.op,
                     Op::Root {
-                        name: Name::Audience { .. } | Name::Row { .. },
+                        name: Name::Row { .. },
                         ..
                     }
                 )
