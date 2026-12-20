@@ -41,6 +41,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                                           in each browser's store worker (bench/slot)
                               nearby      a Chromium and a WebKit device linking by key through a
                                           local relay and a gated relay (bench/runner/nearby.ts)
+                              slow        the fold's gate at 2000 steps and the LSM's scale rows, which
+                                          take over 40 CPU-minutes and 8 minutes: the integrator's
+                                          scale gates run them once on main
                               enterprise  the notes demo at enterprise scale on a private local
                                           backend, each size axis at N and at 10N (bench/scale.ts)
   --side deployment|device  with --race oracle: one side alone (default both)
@@ -61,6 +64,7 @@ const GROUPS = [
   "host",
   "nearby",
   "enterprise",
+  "slow",
 ] as const;
 type Group = (typeof GROUPS)[number];
 const DEFAULT: readonly Group[] = ["parity", "store", "crypto", "costs", "peer"];
@@ -243,18 +247,15 @@ const oracleRace = async (prefix: string): Promise<void> => {
 };
 
 /**
- * Hold the order-independent fold to its laws and its two ports to one output: the Rust gate
- * folds every causal order alike, filters to exactly a frontier's fold and refuses exactly the
- * closure of its roots at `n` and `10n` with 2, 3 and 10 writers, typing at a text's and a list's
- * end and front costs one log factor at `n` and `10n`, and every line of each trace both ports
- * replay must match.
+ * Hold the order-independent fold to its laws and its two ports to one output: typing at a
+ * text's and a list's end and front costs one log factor at `n` and `10n`, and every line of each
+ * trace both ports replay must match. The fold's own gate is the `slow` row.
  */
 const foldParity = async (runner: string, prefix: string, say: string[]): Promise<string[]> => {
   const harness = built("bench-merge");
   const folder = join(workspace.scratch, "folds");
   mkdirSync(folder, { recursive: true });
   const traced = (...rest: string[]) => workspace.job(harness, ["merge", "fold", ...rest]);
-  const gate = workspace.job(harness, ["merge", "fold", "gate", "2000", "2", "3", "10"]);
   const typing = traced("typing", "2000");
   const generated = Folds.TRACES.map(([seed, steps, writers, purged]) => {
     const path = join(folder, `fold-${seed}-${steps}-${writers}${purged ? "-purged" : ""}.json`);
@@ -284,15 +285,10 @@ const foldParity = async (runner: string, prefix: string, say: string[]): Promis
   const red: string[] = [];
   for (const [place, ran] of written.entries())
     if (ran.code !== 0) red.push(`a fold trace (${place}) exited ${ran.code}`);
-  for (const [name, job] of [
-    ["fold-gate", gate],
-    ["fold-typing", typing],
-  ] as const) {
-    const done = await job;
-    writeFileSync(at(prefix, `${name}.jsonl`), done.output);
-    say.push(done.output.trim());
-    if (done.code !== 0) red.push(`${name} exited ${done.code}`);
-  }
+  const done = await typing;
+  writeFileSync(at(prefix, "fold-typing.jsonl"), done.output);
+  say.push(done.output.trim());
+  if (done.code !== 0) red.push(`fold-typing exited ${done.code}`);
   const paths = [...generated.map((each) => each.path), cycles, floored, reopened];
   const [rust, typescript] = await Promise.all([
     workspace.job(harness, ["merge", "fold", "replay", ...paths]),
@@ -398,6 +394,26 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
   ];
 };
 
+/**
+ * The Rust gate folds every causal order alike, filters to exactly a frontier's fold and refuses
+ * exactly the closure of its roots at `n` and `10n` with 2, 3 and 10 writers.
+ */
+const foldGate = async (prefix: string): Promise<string[]> => {
+  await workspace.cargo("-p", "bench-merge", "--profile", "trace");
+  const gate = await workspace.job(built("bench-merge"), [
+    "merge",
+    "fold",
+    "gate",
+    "2000",
+    "2",
+    "3",
+    "10",
+  ]);
+  writeFileSync(at(prefix, "fold-gate.jsonl"), gate.output);
+  console.log(gate.output.trim());
+  return gate.code === 0 ? [] : [`fold-gate exited ${gate.code}`];
+};
+
 /** The fold and chunk parity between the Rust and TypeScript ports, over the engine's laws. */
 const parityRace = async (prefix: string): Promise<string[]> => {
   await workspace.cargo("-p", "bench-merge", "--profile", "trace");
@@ -448,7 +464,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["store cipher", store, ["scale", "cipher", stores], "store"],
     ["search scale", store, ["scale", "search", stores], "store"],
     ["index order", store, ["scale", "order", stores], "store"],
-    ["lsm scale", store, ["scale", "lsm"], "store"],
+    ["lsm scale", store, ["scale", "lsm"], "slow"],
     ["lsm tails", store, ["scale", "tails"], "store"],
     ["memtable scale", store, ["scale", "memtable"], "store"],
     ["outbox scale", store, ["scale", "outbox"], "store"],
@@ -550,6 +566,7 @@ const tableRows = async (groups: ReadonlySet<Group>): Promise<Ran[]> => {
 const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<void> => {
   const failures: string[] = [];
   if (groups.has("parity")) failures.push(...(await parityRace(prefix)));
+  if (groups.has("slow")) failures.push(...(await foldGate(prefix)));
   if (groups.has("host")) failures.push(...(await hostRace(prefix)));
   if (groups.has("peer")) failures.push(...(await peerRace()));
   if (groups.has("nearby")) failures.push(...(await nearbyRace()));
