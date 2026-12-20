@@ -977,10 +977,7 @@ impl View {
             pieces.push((piece.first, piece.len));
             at += u64::from(piece.len);
         }
-        if pieces
-            .windows(2)
-            .all(|pair| pair[0].0 + pair[0].1 == pair[1].0)
-        {
+        if pieces.len() < 2 {
             return Ok(());
         }
         let cells = hi - lo;
