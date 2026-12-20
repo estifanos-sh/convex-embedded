@@ -141,6 +141,13 @@ pub enum Part {
     Paged,
 }
 
+/// docs/spec/sync/pages.yaml, Echo
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unpaired {
+    Held,
+    Left,
+}
+
 /// docs/spec/sync/remote.yaml, Called
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -591,8 +598,21 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/pages.yaml, Echo; docs/spec/fields/lineage.yaml, Unpaired
-    pub fn unpaired(&mut self, now: value::Time, rows: Vec<(String, String)>) {
-        if self.pulls.place(rows) {
+    pub fn unpaired(&mut self, now: value::Time, rows: Vec<((String, String), Unpaired)>) {
+        let (held, left): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|(_, unpaired)| *unpaired == Unpaired::Held);
+        let left: Vec<_> = left.into_iter().map(|(row, _)| row).collect();
+        self.pulls.leave(&left);
+        let ended = self.session.ops.left(&left);
+        for subscriber in &ended {
+            self.session.base.take(*subscriber);
+        }
+        if self
+            .pulls
+            .place(held.into_iter().map(|(row, _)| row).collect())
+            || !ended.is_empty()
+        {
             self.event(now, Event::Listed);
         }
     }
@@ -1981,7 +2001,7 @@ impl RemoteDriver {
         let standing =
             (self.pulls).answered_resolve(&mut self.session, (subscriber, waiter), result, tick)?;
         if let Some(asked) = standing {
-            self.session.ops.park_unnamed(subscriber, stamp, asked);
+            self.session.ops.stand(subscriber, stamp, asked);
         } else {
             self.session.base.take(subscriber);
         }

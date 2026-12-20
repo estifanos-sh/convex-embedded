@@ -272,7 +272,7 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed; docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn unnamed(&mut self) -> Vec<(String, String)> {
+    pub(crate) fn unnamed(&mut self) -> Vec<((String, String), remote::Unpaired)> {
         std::mem::take(&mut self.hosts.unnamed)
             .into_iter()
             .collect()

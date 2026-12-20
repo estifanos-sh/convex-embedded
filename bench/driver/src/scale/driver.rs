@@ -1587,7 +1587,8 @@ impl Deployment {
     /// The rows a room placed that no pair names, handed to the driver as the core hands it a
     /// render's (docs/spec/sync/peers.yaml, Placed).
     pub fn unpaired(&mut self, rows: Vec<(String, String)>) {
-        self.driver.unpaired(value::Time::ZERO, rows);
+        let rows = rows.into_iter().map(|row| (row, remote::Unpaired::Held));
+        self.driver.unpaired(value::Time::ZERO, rows.collect());
     }
 
     /// The keyring reads `reads` handed to the driver as the core's keys want them, `reloaded`

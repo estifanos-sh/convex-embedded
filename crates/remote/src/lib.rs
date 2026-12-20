@@ -27,7 +27,7 @@ pub use driver::clock::{Cause, Wake};
 pub use driver::{
     AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Home,
     Input, KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Lent, Operations,
-    RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription, Route,
+    RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription, Route, Unpaired,
 };
 pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};
 pub use push::{Hosted, RuntimeWireIdentity};

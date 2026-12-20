@@ -221,7 +221,11 @@ impl Client {
         self.driver.followed(now, moved.followed);
         self.driver.placed(now, moved.placed);
         self.driver.left(now, moved.left);
-        self.driver.unpaired(now, moved.unpaired);
+        let unpaired = moved.unpaired.into_iter();
+        (self.driver).unpaired(
+            now,
+            unpaired.map(|row| (row, remote::Unpaired::Held)).collect(),
+        );
         for effect in self.driver.effects() {
             self.release(effect, store, outbox, watches, broken);
         }

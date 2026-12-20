@@ -10,7 +10,7 @@ use super::{
     RemoteSubscription,
     dispatch::Echo,
     feeds::Feeds,
-    ops::Waiter,
+    ops::{Pair, Pairs, Waiter},
     scope::Scope,
     session::{Session, contract_failure, function_result_error},
 };
@@ -213,6 +213,13 @@ impl PullLane {
             armed |= self.resolve.fresh.insert(row);
         }
         armed
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo
+    pub(crate) fn leave(&mut self, rows: &[(String, String)]) {
+        for row in rows {
+            self.resolve.fresh.remove(row);
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Staged
@@ -458,14 +465,20 @@ impl PullLane {
         (subscriber, waiter): (crate::sync::SubscriberId, Waiter),
         result: FunctionResult,
         tick: &mut RemoteTick,
-    ) -> RemoteResult<Option<Minted>> {
+    ) -> RemoteResult<Option<Pairs>> {
         let asking = matches!(waiter, Waiter::Resolve);
         let asked = if asking {
-            self.resolve.asked.take()
+            self.resolve.asked.take().map(|(through, asked)| {
+                let pairings = asked
+                    .into_iter()
+                    .map(|(row, placed)| (row, if placed { Pair::Unnamed } else { Pair::Ended }))
+                    .collect();
+                (through, pairings)
+            })
         } else {
             session.ops.unnamed(subscriber).map(|asked| (0, asked))
         };
-        let Some((through, asked)) = asked else {
+        let Some((through, mut asked)) = asked else {
             return Ok(None);
         };
         let FunctionResult::Value(value) = result else {
@@ -486,20 +499,20 @@ impl PullLane {
         }
         let mut named = BTreeMap::new();
         let mut paired = Vec::new();
-        let mut unnamed = false;
-        for ((row, placed), hosted) in asked.iter().zip(hosted) {
+        for ((row, pairing), hosted) in asked.iter_mut().zip(hosted) {
             match Value::decode(hosted) {
                 Ok(Value::String(hosted)) => {
-                    if *placed {
+                    if *pairing == Pair::Unnamed {
                         paired.push(storage::RemoteIdMap {
                             table: row.0.clone(),
                             server_document_id: hosted.clone(),
                             local_document_id: row.1.clone(),
                         });
+                        *pairing = Pair::Ended;
                     }
                     named.insert(hosted, row.1.clone());
                 }
-                Ok(Value::Null) => unnamed |= *placed,
+                Ok(Value::Null) => {}
                 _ => return Err(RemoteError::protocol("a resolve answer names a non-id")),
             }
         }
@@ -507,7 +520,10 @@ impl PullLane {
             self.resolve.refused = None;
             self.resolve.answered = Some((through, named));
         }
-        let standing = unnamed.then_some(asked);
+        let standing = asked
+            .values()
+            .any(|pairing| *pairing == Pair::Unnamed)
+            .then_some(asked);
         if paired.is_empty() {
             return Ok(standing);
         }

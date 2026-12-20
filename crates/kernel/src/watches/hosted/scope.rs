@@ -201,7 +201,8 @@ impl Watches {
         if formed.is_none() {
             for (table, id) in &touched {
                 if Self::nameless(step, table, id)? {
-                    self.hosts.unnamed.insert((table.clone(), id.clone()));
+                    (self.hosts.unnamed)
+                        .insert((table.clone(), id.clone()), remote::Unpaired::Held);
                 }
             }
         }

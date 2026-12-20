@@ -481,9 +481,10 @@ Echo:
     (storage/ids.md, First). A page write so waits on no answer but its own, and pages land in the
     order they were read and none in part. A hosted answer naming a hosted id no mapping names
     waits on one `embedded:pull` `resolve` of those ids, whose answer names each one's lineage, or
-    `null`; a resolve that leaves a placed or watched row `null` stays subscribed, and the
-    deployment's next answer, once that row's insert commits, names it, so the wait ends on that
-    event and nothing asks again; a resolve the deployment refuses lands nothing: a refusal of the wire contract ends
+    `null`; a resolve that leaves a placed or watched row `null` stays subscribed, each answer
+    filing only the rows still `null` before it, and the deployment's next answer, once that row's
+    insert commits, names it, so the wait ends on that event and nothing asks again; it ends when
+    every such row is named or has left every watch, whose close unsubscribes it; a resolve the deployment refuses lands nothing: a refusal of the wire contract ends
     replication as a page's does (sync/contracts.yaml), and any other is a diagnostic on its turn,
     the answer held until a later page or settlement files the mapping; nothing asks again on a
     clock, and the socket's close re-sends it as Convex's client re-sends a query. An answer naming
