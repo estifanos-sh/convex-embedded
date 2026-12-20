@@ -3,7 +3,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aes::Aes256;
-use aes::cipher::{Array, BlockCipherEncrypt as _, KeyInit as _};
+use aes::cipher::consts::U16;
+use aes::cipher::typenum::Unsigned as _;
+use aes::cipher::{
+    Array, BlockCipherEncBackend, BlockCipherEncClosure, BlockCipherEncrypt as _, BlockSizeUser,
+    KeyInit as _, ParBlocks,
+};
 use ghash::GHash;
 use ghash::universal_hash::UniversalHash as _;
 use zeroize::Zeroize as _;
@@ -13,8 +18,6 @@ pub const NONCE: usize = 12;
 /// docs/spec/storage/lsm.yaml, Sealed
 pub const TAG: usize = 16;
 const BLOCK: usize = 16;
-/// docs/spec/storage/lsm.yaml, Sealed
-const LANES: usize = 8;
 /// docs/spec/storage/lsm.yaml, Sealed
 const DATA: usize = 1 + 16 + 32;
 
@@ -293,19 +296,8 @@ impl Keys {
         let rest = &mut data[take..];
         let whole = rest.len() / BLOCK * BLOCK;
         let (blocks, tail) = rest.split_at_mut(whole);
-        for lanes in blocks.chunks_mut(BLOCK * LANES) {
-            let mut stream = [Array::from([0u8; BLOCK]); LANES];
-            let count = lanes.len() / BLOCK;
-            for block in &mut stream[..count] {
-                *block = Array::from(self.next());
-            }
-            aes.encrypt_blocks(&mut stream[..count]);
-            for (bytes, key) in lanes.chunks_mut(BLOCK).zip(&stream) {
-                xor(bytes, key);
-            }
-            for key in &mut stream {
-                key.zeroize();
-            }
+        if !blocks.is_empty() {
+            aes.encrypt_with_backend(Keyed { keys: self, blocks });
         }
         if !tail.is_empty() {
             let mut key = Array::from(self.next());
@@ -322,6 +314,40 @@ impl Keys {
         let mut block = self.base;
         block[BLOCK - 4..].copy_from_slice(&self.counter.to_be_bytes());
         block
+    }
+}
+
+/// docs/spec/storage/lsm.yaml, Sealed
+struct Keyed<'a> {
+    keys: &'a mut Keys,
+    blocks: &'a mut [u8],
+}
+
+impl BlockSizeUser for Keyed<'_> {
+    type BlockSize = U16;
+}
+
+impl BlockCipherEncClosure for Keyed<'_> {
+    fn call<B: BlockCipherEncBackend<BlockSize = U16>>(self, backend: &B) {
+        let batch = B::ParBlocksSize::USIZE;
+        let mut stream = ParBlocks::<B>::default();
+        for lanes in self.blocks.chunks_mut(BLOCK * batch) {
+            let count = lanes.len() / BLOCK;
+            for block in &mut stream[..count] {
+                *block = Array::from(self.keys.next());
+            }
+            if count == batch {
+                backend.encrypt_par_blocks((&mut stream).into());
+            } else {
+                backend.encrypt_tail_blocks((&mut stream[..count]).into());
+            }
+            for (bytes, key) in lanes.chunks_mut(BLOCK).zip(stream.iter()) {
+                xor(bytes, key);
+            }
+        }
+        for key in &mut stream {
+            key.zeroize();
+        }
     }
 }
 

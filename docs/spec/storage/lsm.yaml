@@ -148,10 +148,10 @@ Pooled:
 
 Sealed:
   rule: >-
-    The cipher is AES-256-GCM over each unit in place (storage/cipher.md, Units): the keystream
-    made eight counter blocks at a time, which the AES instructions pipeline, and GHASH taking every
-    whole block of a call at once, a message sealed in one call or across many with its tag at the
-    end. A key is the store's secret and 32 fresh bytes of the open, its counted nonces' salt and
+    The cipher is AES-256-GCM over each unit in place (storage/cipher.md, Units): a call's keystream
+    made with the round keys loaded once, as many counter blocks at a time as the processor's AES
+    backend takes at once, and GHASH taking every whole block of a call at once, a message sealed in
+    one call or across many with its tag at the end. A key is the store's secret and 32 fresh bytes of the open, its counted nonces' salt and
     the id a store it creates takes. A unit's additional data, at most 49 bytes on the stack, begins
     with its kind, so no tag holds for a unit of another kind, then the store's id (zeros for a
     manifest slot, which holds it) and where it lies (storage/cipher.md, Data). A segment's
