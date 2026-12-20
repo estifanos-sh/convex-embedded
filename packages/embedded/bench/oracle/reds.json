@@ -887,7 +887,7 @@
     "cause": "a refused write keeps its rejected revision (crates/storage/src/store/revision.rs; docs/spec/mutations/revisions.yaml, Archive, Own). Unkept, Alice's offline purge, refused NOT_TRASHED once Bob's restore lands first, shows nothing on her page view's rev:newest"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -940,7 +940,7 @@
     ],
     "entropy": 0,
     "owner": "seed-replay (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "Bob purges a trashed page offline while Alice restores it: the purge's replay is refused NOT_TRASHED, and Bob's driver exits EMBEDDED_DESYNC, the deployment's disclosed members naming the page's meta row, which has no projection head, so every view of his fails"
+    "cause": "990d7c00: a refused delete of a row only room frames placed keeps its hosted id"
   },
   {
     "side": "oracle",
