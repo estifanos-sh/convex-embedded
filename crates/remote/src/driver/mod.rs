@@ -2607,7 +2607,6 @@ impl RemoteDriver {
         match written {
             storage::HeldWritten::Landed(results) => {
                 for (page, result) in pages.into_iter().zip(results) {
-                    self.pulls.paged.moved.extend(page.moved);
                     let tracked = self.rows.tracks(&page.page_id);
                     let rewritten = !result.projection.committed.is_empty()
                         || (tracked && result.result_changed.is_some());

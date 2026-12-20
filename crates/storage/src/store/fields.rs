@@ -2088,9 +2088,21 @@ impl Txn<'_> {
         let members = self
             .driver
             .keys(&mut |keys| keys.memberships(&identity, subscription))?;
+        self.fields_named(&members)
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn fields_named(
+        &self,
+        members: &[RemoteMember],
+    ) -> Result<Vec<String>, StorageError> {
         let mut names = Vec::new();
         for member in members {
-            let runtime = self.store().runtime(&member.table)?;
+            let runtime = match self.store().runtime(&member.table) {
+                Ok(runtime) => runtime,
+                Err(StorageError::InvalidIdent(_)) => continue,
+                Err(error) => return Err(error),
+            };
             if runtime.def.merge_fields.is_empty() {
                 continue;
             }

@@ -80,7 +80,7 @@ pub(crate) struct Settle {
     /// docs/spec/sync/remote.yaml, Staged
     pub kept: bool,
     /// docs/spec/sync/driver.yaml, Follow
-    pub moved: Vec<String>,
+    pub carried: Vec<storage::RemoteMember>,
 }
 
 /// docs/spec/sync/remote.yaml, Staged
@@ -650,9 +650,26 @@ impl PullLane {
                 _ => None,
             })
             .collect();
-        let outcomes = session
-            .store
-            .step(Partition, |store| Ok(store.remote().held().write(&batch)))?;
+        let carried: Vec<storage::RemoteMember> = keys
+            .iter()
+            .filter_map(|key| match &self.writes.pending.get(key)?.1.write {
+                RemoteWrite::Held { pages, .. } => Some(pages),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|page| page.carried.iter().cloned())
+            .collect();
+        let (outcomes, named) = session.store.step(Partition, |store| {
+            let outcomes = store.remote().held().write(&batch);
+            // docs/spec/sync/driver.yaml, Follow
+            let named = if outcomes.is_ok() {
+                store.fields().named(&carried)?
+            } else {
+                Vec::new()
+            };
+            Ok((outcomes, named))
+        })?;
+        self.paged.moved.extend(named);
         let outcomes = match outcomes {
             Err(error)
                 if !error.refuses()

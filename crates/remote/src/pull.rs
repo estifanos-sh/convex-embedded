@@ -487,6 +487,23 @@ impl PullTail {
 }
 
 impl PullPage {
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn carried(&self) -> Vec<storage::RemoteMember> {
+        let changed = self.changes.iter().map(|change| storage::RemoteMember {
+            table: change.row.table.clone(),
+            server_document_id: change.row.id.clone(),
+        });
+        let removed = self
+            .removed
+            .iter()
+            .flat_map(|(removed, _)| removed)
+            .map(|member| storage::RemoteMember {
+                table: member.table.to_string(),
+                server_document_id: member.id.to_string(),
+            });
+        changed.chain(removed).collect()
+    }
+
     /// docs/spec/sync/pages.yaml, Lean
     fn listed(
         changes: &[PullChange],

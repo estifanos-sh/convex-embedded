@@ -4815,7 +4815,7 @@ impl RowsLane {
             }
             let read_at = page.read_at;
             pulls.paged.take(&page.changes)?;
-            let moved = pulls.paged.moving(&page);
+            let carried = page.carried();
             let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key)?;
             if let Some(took) = split.as_mut().and_then(|rows| rows.remove(&page_id)) {
                 write.holdings.extend(took);
@@ -4833,7 +4833,7 @@ impl RowsLane {
                 pull_changes,
                 read_at,
                 kept,
-                moved,
+                carried,
             });
             subscription = key;
         }

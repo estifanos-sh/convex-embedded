@@ -100,22 +100,13 @@ impl Paged {
     }
 
     /// docs/spec/sync/driver.yaml, Follow
-    pub(crate) fn moving(&self, page: &pull::PullPage) -> Vec<String> {
-        let carried = page
-            .changes
-            .iter()
-            .map(|change| (change.row.table.as_str(), change.row.id.as_str()));
-        let removed = page
-            .removed
-            .iter()
-            .flat_map(|(removed, _)| removed)
-            .map(|member| (&*member.table, &*member.id));
-        carried
-            .chain(removed)
-            .filter_map(|(table, row)| self.rows.get(table)?.get(row))
-            .flatten()
-            .map(|placed| placed.name.clone())
-            .collect()
+    fn unplace(&mut self, (table, row): &Row) {
+        if let Some(rows) = self.rows.get_mut(table) {
+            rows.remove(row);
+            if rows.is_empty() {
+                self.rows.remove(table);
+            }
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -558,32 +549,37 @@ impl Watch {
 
     /// docs/spec/queries/watches.yaml, Late
     fn tell(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<()> {
-        while let Some(row) = self.stirred.first().cloned() {
-            let asked = matches!(
-                self.follows.get(&row).map(|followed| &followed.follow),
-                Some(Follow::Asked { .. })
-            );
-            let key = |row: &Row| storage::RowKey {
-                table: row.0.clone(),
-                document_id: row.1.clone(),
-            };
-            if asked && !self.told.contains_key(&row) {
-                let mut fields = Vec::new();
-                for name in self.names(&row) {
-                    if let Some((place, ..)) = Self::placed(session, name)? {
-                        fields.push(place.name);
-                    }
-                }
-                tick.events
-                    .push(crate::TickEvent::Behind(key(&row), fields.clone()));
-                self.told.insert(row.clone(), fields);
-            } else if !asked && let Some(fields) = self.told.remove(&row) {
-                tick.events
-                    .push(crate::TickEvent::Caught(key(&row), fields));
-            }
-            self.stirred.pop_first();
+        if self.stirred.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        session.store.step(Partition, |store| {
+            while let Some(row) = self.stirred.first().cloned() {
+                let asked = matches!(
+                    self.follows.get(&row).map(|followed| &followed.follow),
+                    Some(Follow::Asked { .. })
+                );
+                let key = |row: &Row| storage::RowKey {
+                    table: row.0.clone(),
+                    document_id: row.1.clone(),
+                };
+                if asked && !self.told.contains_key(&row) {
+                    let mut fields = Vec::new();
+                    for name in self.names(&row) {
+                        if let Some((place, ..)) = Self::placed(store, name)? {
+                            fields.push(place.name);
+                        }
+                    }
+                    tick.events
+                        .push(crate::TickEvent::Behind(key(&row), fields.clone()));
+                    self.told.insert(row, fields);
+                } else if !asked && let Some(fields) = self.told.remove(&row) {
+                    tick.events
+                        .push(crate::TickEvent::Caught(key(&row), fields));
+                }
+                self.stirred.pop_first();
+            }
+            Ok(())
+        })
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -958,7 +954,7 @@ impl Watch {
         paged: &mut Paged,
     ) -> RemoteResult<()> {
         let mut names = self.deferred.clone();
-        names.append(&mut paged.moved);
+        names.extend(paged.moved.iter().cloned());
         let mut writers = BTreeSet::from([held.writer]);
         if let Some(changed) = held.dirtied() {
             names.extend(changed.iter().cloned());
@@ -972,33 +968,47 @@ impl Watch {
             }));
         }
         // docs/spec/fields/feeds.yaml, Reasked
-        let mut plans = Vec::with_capacity(names.len());
-        for name in names {
-            let mut next = held.wants(&name);
-            // docs/spec/sync/driver.yaml, Follow
-            if next.chunks.is_none()
-                && held.control(&name).is_some()
-                && self
-                    .asked
-                    .get(&name)
-                    .is_none_or(|(asker, _)| *asker == held.writer)
-                && Self::disclosed(session, &name)?
-            {
-                next.chunks = held.control(&name);
-            }
-            let asks = Self::reads(&name, &next, held.writer);
-            let placement = if asks.iter().any(|want| {
-                matches!(want, Want::Chunks(..))
-                    && (!self.open.contains_key(want) || self.refused(&name))
-            }) {
-                Self::placed(session, &name)?
-            } else {
-                None
-            };
-            plans.push((name, next, asks, placement));
+        let (stored, plain): (Vec<String>, Vec<String>) =
+            names.into_iter().partition(|name| held.holds(name));
+        let mut plans = Vec::with_capacity(stored.len() + plain.len());
+        if !stored.is_empty() {
+            session.store.step(Partition, |store| {
+                for name in stored {
+                    let mut next = held.wants(&name);
+                    // docs/spec/sync/driver.yaml, Follow
+                    if next.chunks.is_none()
+                        && held.control(&name).is_some()
+                        && self
+                            .asked
+                            .get(&name)
+                            .is_none_or(|(asker, _)| *asker == held.writer)
+                        && Self::disclosed(store, &name)?
+                    {
+                        next.chunks = held.control(&name);
+                    }
+                    let asks = Self::reads(&name, &next, held.writer);
+                    let placement = if asks.iter().any(|want| {
+                        matches!(want, Want::Chunks(..))
+                            && (!self.open.contains_key(want) || self.refused(&name))
+                    }) {
+                        Self::placed(store, &name)?
+                    } else {
+                        None
+                    };
+                    plans.push((name, next, asks, placement));
+                }
+                Ok(())
+            })?;
         }
+        for name in plain {
+            let next = held.wants(&name);
+            let asks = Self::reads(&name, &next, held.writer);
+            plans.push((name, next, asks, None));
+        }
+        plans.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         held.changed();
         self.deferred.clear();
+        paged.moved.clear();
         for (name, next, asks, mut placement) in plans {
             if held.placing(&name) {
                 self.placing.insert(name.clone());
@@ -1194,41 +1204,37 @@ impl Watch {
     }
 
     /// docs/spec/sync/remote.yaml, Transited
-    fn placed(session: &Session, name: &str) -> RemoteResult<Option<Placement>> {
-        session.store.step(Partition, |store| {
-            let (place, _) = store.fields().held(&[], |holds| {
-                Ok(holds.places.get(name).cloned().map(|place| {
-                    let field = holds.fields.get(name);
-                    let unwritten = field.and_then(storage::held::Field::unwritten);
-                    let origin = field.and_then(storage::held::Field::origin);
-                    (place, unwritten, origin)
-                }))
-            })?;
-            let Some((place, unwritten, origin)) = place else {
-                return Ok(None);
-            };
-            let row = super::dispatch::hosted_id_of(store, &place.table, &place.row)?
-                .unwrap_or_else(|| place.row.clone());
-            let grant = store
-                .fields()
-                .grant(&place.table, &place.row, &place.name)?;
-            Ok(Some((place, row, grant, unwritten, origin)))
-        })
+    fn placed(store: &storage::Step<'_>, name: &str) -> RemoteResult<Option<Placement>> {
+        let (place, _) = store.fields().held(&[], |holds| {
+            Ok(holds.places.get(name).cloned().map(|place| {
+                let field = holds.fields.get(name);
+                let unwritten = field.and_then(storage::held::Field::unwritten);
+                let origin = field.and_then(storage::held::Field::origin);
+                (place, unwritten, origin)
+            }))
+        })?;
+        let Some((place, unwritten, origin)) = place else {
+            return Ok(None);
+        };
+        let row = super::dispatch::hosted_id_of(store, &place.table, &place.row)?
+            .unwrap_or_else(|| place.row.clone());
+        let grant = store
+            .fields()
+            .grant(&place.table, &place.row, &place.name)?;
+        Ok(Some((place, row, grant, unwritten, origin)))
     }
 
     /// docs/spec/sync/driver.yaml, Follow
-    fn disclosed(session: &Session, name: &str) -> RemoteResult<bool> {
-        session.store.step(Partition, |store| {
-            let (place, _) = store
+    fn disclosed(store: &storage::Step<'_>, name: &str) -> RemoteResult<bool> {
+        let (place, _) = store
+            .fields()
+            .held(&[], |holds| Ok(holds.places.get(name).cloned()))?;
+        Ok(match place {
+            Some(place) => !store
                 .fields()
-                .held(&[], |holds| Ok(holds.places.get(name).cloned()))?;
-            Ok(match place {
-                Some(place) => !store
-                    .fields()
-                    .disclosers(&place.table, &place.row)?
-                    .is_empty(),
-                None => false,
-            })
+                .disclosers(&place.table, &place.row)?
+                .is_empty(),
+            None => false,
         })
     }
 
@@ -1246,6 +1252,7 @@ impl Watch {
     }
 
     /// docs/spec/sync/driver.yaml, Follow
+    #[expect(clippy::too_many_lines, reason = "docs/spec/sync/driver.yaml, Follow")]
     fn refollow(
         &mut self,
         session: &mut Session,
@@ -1293,6 +1300,7 @@ impl Watch {
         }
         self.stirred.insert(row.clone());
         if versions.is_empty() {
+            paged.unplace(&row);
             if let Some(followed) = self.follows.get_mut(&row) {
                 followed.follow = Follow::Unasked;
                 if followed.names.is_empty() {
@@ -1302,11 +1310,16 @@ impl Watch {
             self.waiting.remove(&row);
             return Ok(());
         }
+        let placements = session.store.step(Partition, |store| {
+            versions
+                .keys()
+                .map(|name| Self::placed(store, name))
+                .collect::<RemoteResult<Vec<_>>>()
+        })?;
         let mut fields = Vec::with_capacity(versions.len());
         let mut grants = Vec::with_capacity(versions.len());
-        for (name, version) in &versions {
-            let Some((place, hosted, grant, unwritten, origin)) = Self::placed(session, name)?
-            else {
+        for ((name, version), placement) in versions.iter().zip(placements) {
+            let Some((place, hosted, grant, unwritten, origin)) = placement else {
                 self.deferred.insert(name.clone());
                 return Ok(());
             };
