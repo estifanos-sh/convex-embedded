@@ -286,11 +286,11 @@ impl Keys {
                 owed,
                 calls: calls.clone(),
             };
+            self.sign(appended, rooting(owed));
             // docs/spec/sync/keys.yaml, Hosted
             if value::Minted::decode(&name.1).is_some() {
                 self.rooted(rooting(Vec::new()))?;
             }
-            self.sign(appended, rooting(owed));
             return Ok(());
         }
         let key = Key::fresh(entropy)?;
@@ -370,18 +370,15 @@ impl Keys {
             self.sent(call);
         }
         let (appended, _) = self.paged(paged, key.id(), last, 0, (wraps, 0));
-        // docs/spec/sync/keys.yaml, Hosted; docs/spec/fields/sealed.yaml, Unkeyed
-        if value::Minted::decode(&name.1).is_some() {
-            self.rooted(Rooted {
-                name: Some(name.clone()),
-                root,
-                tip,
-                entries: stored.clone(),
-                opened: Some((key.clone(), key.holder()?, wrap.clone())),
-                owed: Vec::new(),
-                calls: Vec::new(),
-            })?;
-        }
+        let eager = Rooted {
+            name: Some(name.clone()),
+            root,
+            tip,
+            entries: stored.clone(),
+            opened: Some((key.clone(), key.holder()?, wrap.clone())),
+            owed: Vec::new(),
+            calls: Vec::new(),
+        };
         let calls = self.calls_since(first);
         self.sign(
             appended,
@@ -395,6 +392,10 @@ impl Keys {
                 calls,
             },
         );
+        // docs/spec/sync/keys.yaml, Hosted; docs/spec/fields/sealed.yaml, Unkeyed
+        if value::Minted::decode(&name.1).is_some() {
+            self.rooted(eager)?;
+        }
         Ok(())
     }
 }

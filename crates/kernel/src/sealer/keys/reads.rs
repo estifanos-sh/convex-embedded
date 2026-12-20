@@ -509,6 +509,14 @@ impl Keys {
             let Some(ordered) = audience.ring.ordered.as_ref() else {
                 continue;
             };
+            // docs/spec/sync/keys.yaml, Ordered, Hosted
+            if audience
+                .ring
+                .root()
+                .is_some_and(|root| self.signing.contains_key(&root))
+            {
+                continue;
+            }
             if verified >= ordered.length
                 || audience.ring.split()
                 || audience.ring.length() < ordered.length

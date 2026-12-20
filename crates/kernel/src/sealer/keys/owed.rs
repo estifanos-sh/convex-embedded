@@ -461,23 +461,17 @@ impl Keys {
             return self.answered_proposal(root);
         }
         // docs/spec/sync/keys.yaml, Hosted; docs/spec/fields/sealed.yaml, Unkeyed
-        if value::Minted::decode(row).is_some() {
-            let eager = opened
+        let installed = value::Minted::decode(row).is_some().then(|| Rooted {
+            name: Some(name.clone()),
+            root,
+            tip,
+            entries: entries.clone(),
+            opened: opened
                 .as_ref()
-                .and_then(|(key, _, wrap)| Some((key.clone(), key.holder().ok()?, wrap.clone())));
-            let installed = self.rooted(Rooted {
-                name: Some(name.clone()),
-                root,
-                tip,
-                entries: entries.clone(),
-                opened: eager,
-                owed: Vec::new(),
-                calls: Vec::new(),
-            });
-            if installed.is_err() {
-                return self.answered_proposal(root);
-            }
-        }
+                .and_then(|(key, _, wrap)| Some((key.clone(), key.holder().ok()?, wrap.clone()))),
+            owed: Vec::new(),
+            calls: Vec::new(),
+        });
         self.hold_signed(Signed::Asked(Rooted {
             name: Some(name),
             root,
@@ -487,6 +481,10 @@ impl Keys {
             owed,
             calls,
         }));
+        if installed.is_some_and(|installed| self.rooted(installed).is_err()) {
+            self.unsign(&root);
+            self.answered_proposal(root);
+        }
     }
 
     /// docs/spec/sync/sealer.yaml, Owes
