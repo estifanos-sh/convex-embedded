@@ -103,7 +103,7 @@ const REFUSE: &str = "refuse";
 /// A held device's close before its reopen, its counts judged by `twin tails` per byte of what it
 /// closes: the entry bytes held unfolded and the bytes the merges under way owe
 /// (docs/spec/storage/close.md, Steps), as the engine states them before the close. The growth
-/// sweep judges its file bytes so too, its other counters a close at a time.
+/// sweep judges every counter so too, for what a close closes grows with the axis.
 const CLOSE: &str = "close:held";
 /// The held device's open after its close, which runs a due compaction of the outbox whole, its
 /// writes within the bytes the open read (docs/spec/storage/outbox.md, Compact).
@@ -557,7 +557,7 @@ fn judge(
         {
             let units = |sample: &Sample| {
                 let records = sample.records.max(1) as f64;
-                if LANDS.contains(op) || (*op == CLOSE && *counter == "file bytes") {
+                if LANDS.contains(op) || *op == CLOSE {
                     records * sample.bytes.max(1) as f64
                 } else {
                     records

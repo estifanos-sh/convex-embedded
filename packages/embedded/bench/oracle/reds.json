@@ -1,15 +1,6 @@
 [
   {
     "side": "device",
-    "kind": "map",
-    "axis": "items",
-    "op": "close:held",
-    "counter": "allocated",
-    "growth": 2.2,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
     "kind": "text",
     "axis": "writers",
     "op": "push",
