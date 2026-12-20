@@ -9,7 +9,7 @@ use storage::{
 };
 use value::Object;
 
-use super::{DRAFTS, NOTES, keeper, keeping, note, notes, settle, stage};
+use super::{DRAFTS, NOTES, keeper, keeping, note, notes, number, settle, stage};
 
 pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, StorageError> {
     store.run().start(RunStart {
@@ -45,7 +45,8 @@ pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, Stor
 
 /// docs/spec/sync/pages.yaml, Rejected: `n` rows each inserted, then deleted, by two queued
 /// mutations; the insert settles applied with no answer naming its row, and the delete is refused.
-/// The rows whose refusal settles, which a desync stops short of.
+/// The rows whose refusal settles showing the plain field the insert wrote, the deployment's
+/// answer advanced by it, before any page answers the row.
 pub fn unheaded(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-unheaded-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
@@ -78,7 +79,7 @@ pub fn unheaded(dir: &Path, n: usize) -> Result<u64, StorageError> {
                 schedules: Vec::new(),
                 projections: Vec::new(),
                 revisions: std::sync::Arc::from(Vec::new()),
-                committed_at: None,
+                committed_at: Some(1),
             },
         )?;
         let refused = settle(
@@ -97,10 +98,18 @@ pub fn unheaded(dir: &Path, n: usize) -> Result<u64, StorageError> {
             },
         );
         match refused {
-            Ok(()) => settled += 1,
+            Ok(()) => {}
             Err(StorageError::Desync { .. }) => break,
             Err(error) => return Err(error),
         }
+        let shown = match store.doc().image(NOTES, &note(at))? {
+            Some(Value::Object(row)) => row.get("text") == Some(&number(at)),
+            _ => false,
+        };
+        if !shown {
+            break;
+        }
+        settled += 1;
     }
     Ok(settled)
 }

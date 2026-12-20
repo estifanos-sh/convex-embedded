@@ -114,7 +114,7 @@ fn unheaded(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     Ok(whole(
         "F65",
-        "a refused delete of a row whose applied insert no answer named: refusals settled",
+        "a refused delete of a row whose applied insert no answer named: rows shown as inserted",
         "rows",
         n as u64,
         (

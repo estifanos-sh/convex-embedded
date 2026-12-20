@@ -453,13 +453,18 @@ Rejected:
     the plain fields the record's run wrote (sync/peers.yaml, Effects), the fields it set taking
     their values and those it unset leaving, every other field as last answered, until a page
     answers the row: a refusal never shows the row as it stood before that record, nor a value
-    another writer's write rendered into the row as the deployment's. A row no answer of the
-    deployment holds, one only room frames placed (sync/peers.yaml, Placed) among them, has none
+    another writer's write rendered into the row as the deployment's. A row an applied record
+    inserted that its answer did not carry, settling behind a later pending write, takes that
+    answer at the insert's settlement, under the hosted id the answer gave it, so a refusal of
+    the later write shows the inserted row, never an absent row standing in for one the
+    deployment applied (principles.Deterministic). A row no answer of the deployment holds and
+    no applied record inserted, one only room frames placed (sync/peers.yaml, Placed), has none
     to go back to: a refused delete of it leaves it to the frames that place it, if any, and keeps
     its hosted id in the commit that settles the refusal, so the deployment's next answer naming
     the row lands it whole, never a missing answer read as a desync nor a deletion the deployment
     refused read as settled.
-  from: [Release, principles.NoLoss, sync/peers.Effects, sync/peers.Placed]
+  from:
+    [Release, principles.NoLoss, principles.Deterministic, sync/peers.Effects, sync/peers.Placed]
 
 Newer:
   rule: >-

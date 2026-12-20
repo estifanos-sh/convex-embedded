@@ -307,6 +307,14 @@ impl Txn<'_> {
                     (None, _) => None,
                 };
                 if let Some(advance) = advance {
+                    if born.contains(&(table, row_id)) {
+                        self.remote_settle_headed(
+                            table,
+                            row_id,
+                            settlement.expected_commit_seq,
+                            (at, settlement.now_ms),
+                        )?;
+                    }
                     self.origin_base_advance(table, row_id, advance, *creation_time)?;
                 }
                 if self.remote_settle_unanswered(
@@ -329,6 +337,41 @@ impl Txn<'_> {
             committed.extend(restored);
         }
         Ok(committed)
+    }
+
+    /// docs/spec/sync/pages.yaml, Rejected
+    fn remote_settle_headed(
+        &self,
+        table: &str,
+        local_id: &str,
+        expected_commit_seq: i64,
+        (at, now_ms): (i64, i64),
+    ) -> Result<(), StorageError> {
+        if self.remote_doc_read(table, local_id)?.is_some()
+            || self
+                .dirty_updated(table, local_id)?
+                .is_none_or(|updated| updated == expected_commit_seq)
+        {
+            return Ok(());
+        }
+        let Some(hosted) = self
+            .id_read(table, local_id)?
+            .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+        else {
+            return Ok(());
+        };
+        self.remote_doc_write(&RowHead {
+            table: table.to_owned(),
+            local_document_id: local_id.to_owned(),
+            current_rev_id: "main".to_owned(),
+            server_document_id: hosted,
+            held: false,
+            born: true,
+            server_base: None,
+            logical_clock: at,
+            updated_time: now_ms,
+        })?;
+        self.origin_base_dropped(table, local_id)
     }
 
     /// docs/spec/storage/layout.md, Accepted
