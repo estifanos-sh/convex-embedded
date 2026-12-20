@@ -20,8 +20,8 @@ import { Hex } from "../lib/digest";
 import { Seal } from "../lib/seal";
 import { hostedError } from "../lib/error";
 import { Limit } from "../lib/limit";
-import { record as recordOf } from "../lib/record";
 import { DocumentSize } from "../lib/size";
+import { EMBEDDED, Embedded, type Unit } from "../schema/embedded";
 import { decodeValue } from "../runtime/context/values";
 import { Writer } from "../sequence/writer";
 import { emptyValue } from "../sequence/schema";
@@ -213,6 +213,7 @@ export class Call {
     const held = HeldKind.decode(kind);
     const value = held === undefined ? null : valueOf(row, name, held);
     const entry = entryOf(row, name);
+    const entries = Embedded.decode(row).shown;
     const at = framed.get(`${key}\u0000${name}`) ?? { base: 0, stored: 0 };
     const stood = row?.[name] !== undefined;
     const room = row === null ? undefined : this.installation.room(table, rowId, row);
@@ -220,7 +221,7 @@ export class Call {
       value,
       digest: digest(value),
       ...(entry === undefined ? {} : { entry }),
-      ...(row?.embedded === undefined ? {} : { entries: row.embedded }),
+      ...(entries === undefined ? {} : { entries }),
       bytes: row === null ? 0 : DocumentSize.value(row),
       rest: Folds.rest(row, name),
       present: stood,
@@ -247,7 +248,8 @@ export class Call {
       const row = this.#rows.get(key) ?? null;
       if (row === null) continue;
       const framed: Record<string, unknown> = { ...row };
-      const entries: Record<string, unknown> = { ...recordOf(row.embedded) };
+      const embedded = Embedded.decode(row);
+      const entries: Record<string, unknown> = { ...embedded.versions };
       const stored = new Map<string, number>();
       for (const name of held) {
         const value: unknown = row[name];
@@ -255,7 +257,11 @@ export class Call {
         delete framed[name];
         delete entries[name];
       }
-      const base = DocumentSize.value({ ...framed, embedded: entries });
+      const kept = embedded.with(entries).value;
+      const base = DocumentSize.value({
+        ...framed,
+        ...(kept === undefined ? {} : { embedded: kept }),
+      });
       for (const [name, bytes] of stored) out.set(`${key}\u0000${name}`, { base, stored: bytes });
     }
     return out;
@@ -311,6 +317,12 @@ export class Call {
           patch.patch[name] = before[name];
       }
     }
+    const units = new Map<string, Unit[]>();
+    for (const { table, rowId, unit } of final.units) {
+      const key = Call.#key({ table, rowId });
+      held(table, rowId);
+      units.set(key, [...(units.get(key) ?? []), unit]);
+    }
     for (const [key, { table, rowId, patch, versions }] of patches) {
       if (gone.has(key)) continue;
       const id = db.normalizeId(table, rowId);
@@ -319,13 +331,14 @@ export class Call {
       const row = read === undefined || read === null ? await db.get(table, id) : read;
       if (row === null) continue;
       // {@link Versioned}
+      const written = units.get(key) ?? [];
+      const held = Embedded.decode(
+        Object.hasOwn(patch, EMBEDDED) ? { [EMBEDDED]: patch[EMBEDDED] } : row,
+      );
       const embedded =
-        Object.keys(versions).length === 0
+        Object.keys(versions).length === 0 && written.length === 0
           ? undefined
-          : decodeValue({
-              ...recordOf(Object.hasOwn(patch, "embedded") ? patch.embedded : row.embedded),
-              ...versions,
-            });
+          : decodeValue(held.with({ ...held.versions, ...versions }).placing(written).value ?? {});
       await db.patch(table, id, {
         ...patch,
         ...(embedded === undefined ? {} : { embedded }),

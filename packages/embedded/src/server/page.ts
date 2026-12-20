@@ -549,13 +549,10 @@ export class Page {
     rows: readonly { table: string; rowId: string }[] = [],
   ): Promise<{ bounds: Bounds; scoped: Pick<Ask, "scoped"> }> {
     const { page } = this.installation.component.rows;
-    const { units, ...ring } = await ctx.runQuery(
-      page,
-      rows.length === 0 ? {} : { rows: [...rows] },
-    );
     return {
-      bounds: new Bounds(ctx, page, ring),
-      scoped: units === undefined || units.length === 0 ? {} : { scoped: units },
+      bounds: new Bounds(ctx, page, await ctx.runQuery(page, {})),
+      scoped:
+        rows.length === 0 ? {} : { scoped: rows.map(({ table, rowId }) => ({ table, rowId })) },
     };
   }
 

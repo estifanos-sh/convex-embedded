@@ -26,7 +26,7 @@ import { Run } from "./run";
 import { Declared } from "./declared";
 import { emptyValue, unnamedValue } from "../sequence/schema";
 import { Folds } from "./folds";
-import { EMBEDDED } from "../schema/table";
+import { EMBEDDED, Embedded, type Unit, type Written as Rendered } from "../schema/embedded";
 import { entryOf, Settles, shows, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Remint } from "./remint";
@@ -35,6 +35,7 @@ import { type Entry, Writes } from "./writes";
 import type { Atomicity, Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Faithful, Hosted, Removed } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
+import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Hosted as HostedReset, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
 
@@ -130,12 +131,20 @@ export class Mutation {
       );
       const handles =
         writes.length === 0 && bump.length === 0 ? undefined : await Settles.handles();
-      const rooms = [...run.capture.cells].flatMap(([key, cells]) => {
+      const rooms = [];
+      for (const [key, cells] of run.capture.cells) {
         const [table = "", rowId = ""] = key.split("\u0000");
-        if (!this.installation.roomed(table) || cells.size === 0) return [];
+        if (!this.installation.roomed(table) || cells.size === 0) continue;
         const room = this.installation.room(table, rowId, run.capture.left(table, rowId));
-        return [{ table, rowId, ...(typeof room === "string" ? { room } : {}), cells: [...cells] }];
-      });
+        const { units } = Embedded.decode(await run.capture.found(table, rowId));
+        rooms.push({
+          table,
+          rowId,
+          ...(typeof room === "string" ? { room } : {}),
+          cells: [...cells],
+          ...(units.length === 0 ? {} : { units: [...units] }),
+        });
+      }
       const { renders } = await this.hold(ctx, run.capture, writes, handles);
       if (logged.length > 0 || bump.length > 0)
         Meter.held(
@@ -147,7 +156,7 @@ export class Mutation {
         );
       const appended =
         logged.length === 0 && bump.length === 0 && rooms.length === 0
-          ? { logged: [], named: [], woken: [] }
+          ? { logged: [], named: [], woken: [], units: [] }
           : await ctx.runMutation(component.fields.hosted, {
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               bump,
@@ -177,6 +186,7 @@ export class Mutation {
       }
       for (const { table, rowId } of rows.values())
         await new Settles(ctx.scheduler).logged(table, rowId);
+      await this.units(run.capture, renders, held?.units ?? []);
       await run.capture.render(renders);
       await run.capture.unseat();
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
@@ -197,7 +207,7 @@ export class Mutation {
     const { component } = this.installation;
     const renders: Render[] = [];
     const rows: HostedRow[] = [];
-    const entries = new Map<string, { table: string; rowId: string; value: object }>();
+    const entries = new Map<string, { table: string; rowId: string; value: Embedded }>();
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
       const kind = HeldKind.decode(declared);
       if (inserted || kind === undefined) continue;
@@ -247,19 +257,41 @@ export class Mutation {
             shows(await capture.known(table, rowId), field, kind, folded.value))
         )
           renders.push({ table, rowId, field, value: folded.value });
-        const stored: unknown = row?.[EMBEDDED];
-        const held = entries.get(key) ?? {
-          table,
-          rowId,
-          value: typeof stored === "object" && stored !== null ? stored : {},
-        };
-        held.value = { ...held.value, [field]: folded.version };
+        const held = entries.get(key) ?? { table, rowId, value: Embedded.decode(row) };
+        held.value = held.value.with({ ...held.value.versions, [field]: folded.version });
         entries.set(key, held);
       }
     }
     for (const { table, rowId, value } of entries.values())
-      renders.push({ table, rowId, field: EMBEDDED, value });
+      renders.push({ table, rowId, field: EMBEDDED, value: value.value ?? {} });
     return { renders, hosted: rows };
+  }
+
+  /** {@link Ranked} */
+  private async units(
+    capture: Capture,
+    renders: Render[],
+    written: readonly Rendered[],
+  ): Promise<void> {
+    const rows = new Map<string, { table: string; rowId: string; units: Unit[] }>();
+    for (const { table, rowId, unit } of written) {
+      const key = `${table}\u0000${rowId}`;
+      const held = rows.get(key) ?? { table, rowId, units: [] };
+      held.units.push(unit);
+      rows.set(key, held);
+    }
+    for (const { table, rowId, units } of rows.values()) {
+      const at = renders.findIndex(
+        (render) => render.table === table && render.rowId === rowId && render.field === EMBEDDED,
+      );
+      const base =
+        at === -1
+          ? Embedded.decode(await capture.found(table, rowId))
+          : Embedded.decode({ [EMBEDDED]: renders[at]?.value });
+      const value = base.placing(units).value ?? {};
+      if (at === -1) renders.push({ table, rowId, field: EMBEDDED, value });
+      else renders.splice(at, 1, { table, rowId, field: EMBEDDED, value });
+    }
   }
 
   refusal(value: unknown, ids: HostedIds): string | undefined {

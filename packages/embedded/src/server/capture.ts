@@ -11,7 +11,7 @@ import type {
 
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
-import { EMBEDDED } from "../schema/table";
+import { EMBEDDED, Embedded } from "../schema/embedded";
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
@@ -299,7 +299,7 @@ export class Capture implements HostedWriter {
       return await this.turn.after(() => this.writer().insert(table, handed));
     ensureReplicatedTable(this.installation.tableNames, table);
     const declared = this.installation.mergeFields.get(table);
-    const value = Capture.#unversioned(declared, owned(handed));
+    const value = Capture.#unversioned(owned(handed));
     if (declared !== undefined)
       for (const field of declared.keys()) {
         const held = fieldValue(value, field);
@@ -458,16 +458,14 @@ export class Capture implements HostedWriter {
     named: (field: string) => boolean,
   ): void {
     if (current === null) return;
-    const merged = this.installation.mergeFields.get(table);
-    if (merged === undefined) return;
-    for (const field of merged.keys()) {
+    if (named(EMBEDDED))
+      if (Object.hasOwn(current, EMBEDDED)) plain[EMBEDDED] = current[EMBEDDED];
+      else Reflect.deleteProperty(plain, EMBEDDED);
+    for (const field of this.installation.mergeFields.get(table)?.keys() ?? []) {
       if (!named(field) || Veiled.decode(plain[field]) !== undefined) continue;
       const held = fieldValue(current, field);
       if (held !== undefined) assignField(plain, field, held);
     }
-    if (!named(EMBEDDED)) return;
-    if (Object.hasOwn(current, EMBEDDED)) plain[EMBEDDED] = current[EMBEDDED];
-    else Reflect.deleteProperty(plain, EMBEDDED);
   }
 
   async replace(
@@ -800,7 +798,7 @@ export class Capture implements HostedWriter {
       out.set(at, {
         digest: this.digest(table, rowId, name, value),
         rest: Folds.rest(current, name),
-        ...(current[EMBEDDED] === undefined ? {} : { entries: current[EMBEDDED] }),
+        ...Capture.#entries(current),
         bytes: DocumentSize.value(current),
       });
     }
@@ -1168,7 +1166,10 @@ export class Capture implements HostedWriter {
     const roomed = this.installation.roomed(table);
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
-      return queried ? values : values.map((value) => Value.clone(value));
+      return values.map((value) => {
+        const held = queried ? value : Value.clone(value);
+        return Object.hasOwn(held, EMBEDDED) ? Capture.#unversioned({ ...held }) : held;
+      });
     const out: GenericDocument[] = [];
     const mergeFields = declared === undefined ? [] : [...declared.keys()];
     const viewed =
@@ -1178,7 +1179,8 @@ export class Capture implements HostedWriter {
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
       this.lineages.learn(table, rowId);
-      const row: GenericDocument = declared === undefined ? value : { ...value };
+      const row: GenericDocument =
+        declared === undefined && !Object.hasOwn(value, EMBEDDED) ? value : { ...value };
       if (declared !== undefined) {
         const key = memberKey(table, rowId);
         this.#miss(table, rowId, key);
@@ -1202,19 +1204,21 @@ export class Capture implements HostedWriter {
           this.#snapshot.delete(key);
         }
         this.#read.add(key);
-        const handed = Capture.#unversioned(declared, Value.clone(row));
+        const handed = Capture.#unversioned(Value.clone(row));
         out.push(roomed ? this.#watch(table, rowId, handed, met) : handed);
         continue;
       }
-      const versions: unknown = declared === undefined ? undefined : row[EMBEDDED];
-      Capture.#unversioned(declared, row);
+      const embedded = Embedded.decode(row);
+      Capture.#unversioned(row);
       const captured: QueryRow = {
         table,
         rowId,
         fields: row,
         mergeFields: mergeFields.filter((field) => Veiled.decode(row[field]) === undefined),
       };
+      const versions = embedded.shown;
       if (versions !== undefined) captured.embedded = versions;
+      if (embedded.units.length > 0) captured.units = [...embedded.units];
       this.#members.set(rowId, captured);
       /** {@link Owned} */
       out.push(this.#tracked(rowId, declared, Value.clone(row)));
@@ -1223,12 +1227,14 @@ export class Capture implements HostedWriter {
   }
 
   /** {@link Versioned} */
-  static #unversioned(
-    this: void,
-    declared: ReadonlyMap<string, unknown> | undefined,
-    row: GenericDocument,
-  ): GenericDocument {
-    if (declared !== undefined) Reflect.deleteProperty(row, EMBEDDED);
+  static #entries(this: void, row: GenericDocument): { entries?: Record<string, unknown> } {
+    const entries = Embedded.decode(row).shown;
+    return entries === undefined ? {} : { entries };
+  }
+
+  /** {@link Versioned} */
+  static #unversioned(this: void, row: GenericDocument): GenericDocument {
+    Reflect.deleteProperty(row, EMBEDDED);
     return row;
   }
 

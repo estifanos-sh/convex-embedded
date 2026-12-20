@@ -10,6 +10,7 @@ import { v } from "convex/values";
 
 import type { Version } from "../component/chunked/version";
 import { DocumentSize } from "../lib/size";
+import { EMBEDDED, Embedded } from "../schema/embedded";
 import type { Hold, Slice } from "../../../../docs/spec/fields/log.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
@@ -54,14 +55,11 @@ export class Folds {
 
   static rest(this: void, row: GenericDocument | null, name: string): number {
     if (row === null) return 0;
-    const entries: unknown = row.embedded;
+    const embedded = Embedded.decode(row);
     return DocumentSize.value({
       ...row,
       [name]: "",
-      embedded: {
-        ...(typeof entries === "object" && entries !== null ? entries : {}),
-        [name]: ENTRY,
-      },
+      [EMBEDDED]: embedded.with({ ...embedded.versions, [name]: ENTRY }).value ?? {},
     });
   }
 }

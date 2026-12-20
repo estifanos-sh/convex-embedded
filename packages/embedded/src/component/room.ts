@@ -17,6 +17,7 @@ import { Replicas } from "./sequenced/replicas";
 import { type Framed, Frames } from "./frames";
 import type { Taken } from "./chunked/fold";
 import type { Doc, Id, MutationCtx } from "./server";
+import { type Unit, unitValidator, type Written } from "../schema/embedded";
 import type {
   Departed,
   Ranked,
@@ -59,6 +60,8 @@ export const roomUnitValidator = () =>
     unit: v.string(),
     room: v.optional(v.string()),
     cells: v.array(v.string()),
+    /** {@link Ranked} */
+    holds: v.optional(v.array(unitValidator())),
   });
 export type RoomUnit = Infer<ReturnType<typeof roomUnitValidator>>;
 
@@ -112,15 +115,22 @@ export class Room {
   readonly #keys = new Map<string, { key: CryptoKey; era: Era } | null>();
   readonly #frames: Frames;
   /** {@link Ranked} */
-  #units:
-    | Map<
-        string,
-        { held: Doc<"roomUnits"> | null; row: Omit<Doc<"roomUnits">, "_id" | "_creationTime"> }
-      >
-    | undefined;
+  readonly #units = new Map<string, Written>();
+  /** {@link Ranked} */
+  readonly #held = new Map<string, readonly Unit[]>();
 
   constructor(private readonly ctx: MutationCtx) {
     this.#frames = new Frames(ctx.db);
+  }
+
+  /** {@link Ranked} */
+  holds(table: string, rowId: string, units: readonly Unit[]): void {
+    this.#held.set(`${table}\u0000${rowId}`, units);
+  }
+
+  /** {@link Ranked} */
+  get written(): Written[] {
+    return [...this.#units.values()];
   }
 
   /** {@link Ranked} */
@@ -378,15 +388,10 @@ export class Room {
     const last = records.at(-1);
     if (last === undefined) return;
     const key = `${table}\u0000${rowId}\u0000${unit}`;
-    const rendered = this.#units?.get(key);
-    const stored =
-      rendered === undefined
-        ? await this.ctx.db
-            .query("roomUnits")
-            .withIndex("by_unit", (q) => q.eq("table", table).eq("rowId", rowId).eq("unit", unit))
-            .unique()
-        : rendered.held;
-    const held = rendered === undefined ? stored : rendered.row;
+    const held =
+      this.#units.get(key)?.unit ??
+      this.#held.get(`${table}\u0000${rowId}`)?.find((each) => each.unit === unit) ??
+      null;
     const marks =
       held === null ? new Marks() : Marks.decode(new Reader(new Uint8Array(held.marks)));
     for (const { frame } of records)
@@ -422,36 +427,21 @@ export class Room {
         : Writer.encode((out) => arrival.encode(out), REFERENCE).slice().buffer
       : held?.epoch;
     const placed = room ?? held?.room;
-    const row = {
+    this.#units.set(key, {
       table,
       rowId,
-      unit,
-      ...(placed === undefined ? {} : { room: placed }),
-      ...(epoch === undefined ? {} : { epoch }),
-      marks: Writer.encode((out) => marks.encode(out)).slice().buffer,
-      sources: Writer.encode((out) => {
-        out.count(kept.length);
-        for (const source of kept) out.raw(source);
-      }).slice().buffer,
-      cells: cellsOut,
-    };
-    if (this.#units !== undefined) this.#units.set(key, { held: stored, row });
-    else if (stored === null) await this.ctx.db.insert("roomUnits", row);
-    else await this.ctx.db.replace("roomUnits", stored._id, row);
-  }
-
-  /** {@link Ranked} */
-  defer(): void {
-    this.#units ??= new Map();
-  }
-
-  /** {@link Ranked} */
-  async close(): Promise<void> {
-    const units = [...(this.#units?.values() ?? [])];
-    this.#units = undefined;
-    for (const { held, row } of units)
-      if (held === null) await this.ctx.db.insert("roomUnits", row);
-      else await this.ctx.db.replace("roomUnits", held._id, row);
+      unit: {
+        unit,
+        ...(placed === undefined ? {} : { room: placed }),
+        ...(epoch === undefined ? {} : { epoch }),
+        marks: Writer.encode((out) => marks.encode(out)).slice().buffer,
+        sources: Writer.encode((out) => {
+          out.count(kept.length);
+          for (const source of kept) out.raw(source);
+        }).slice().buffer,
+        cells: cellsOut,
+      },
+    });
   }
 
   /** {@link Ranked} */

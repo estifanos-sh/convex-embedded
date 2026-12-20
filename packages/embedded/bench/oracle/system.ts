@@ -323,7 +323,7 @@ export class System {
       _id: PLACE.rowId,
       _creationTime: 0,
       [PLACE.name]: row.value,
-      ...(row.entry === undefined ? {} : { embedded: { [PLACE.name]: row.entry } }),
+      ...(row.entry === undefined ? {} : { embedded: { versions: { [PLACE.name]: row.entry } } }),
     };
   }
 
@@ -1312,10 +1312,12 @@ export class System {
     const entry = entryOf(
       {
         embedded: {
-          [PLACE.name]:
-            Reflect.get(Object(folded), "entered") === true
-              ? Reflect.get(Object(folded), "version")
-              : undefined,
+          versions: {
+            [PLACE.name]:
+              Reflect.get(Object(folded), "entered") === true
+                ? Reflect.get(Object(folded), "version")
+                : undefined,
+          },
         },
       },
       PLACE.name,

@@ -3,8 +3,8 @@ import type { TableDefinition } from "convex/server";
 import { asObjectValidator, v } from "convex/values";
 import type { GenericValidator, ObjectType, Validator, VObject } from "convex/values";
 
-import { versionValidator } from "../component/chunked/version";
 import { EmbeddedDefinitionError } from "../lib/error";
+import { EMBEDDED, embeddedValidator } from "./embedded";
 import { Annotated, audienceMeta, fieldMeta, keyedMeta, readersMeta, sealedMeta } from "./meta";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
@@ -49,20 +49,10 @@ export function replicatedTable(
 /** {@link Versioned} */
 function versioned(validator: GenericValidator): GenericValidator {
   if (validator.kind !== "object") return validator;
-  const fields = Object.entries(validator.fields);
-  if (!fields.some(([, field]) => fieldMeta.decode(field) !== undefined)) return validator;
   if (Object.hasOwn(validator.fields, EMBEDDED))
-    throw new EmbeddedDefinitionError(
-      `replicatedTable field ${EMBEDDED} is reserved beside a collaborative field`,
-    );
-  return v.object({
-    ...validator.fields,
-    [EMBEDDED]: v.optional(v.record(v.string(), versionValidator())),
-  });
+    throw new EmbeddedDefinitionError(`replicatedTable field ${EMBEDDED} is reserved`);
+  return v.object({ ...validator.fields, [EMBEDDED]: v.optional(embeddedValidator()) });
 }
-
-/** {@link Versioned} */
-export const EMBEDDED = "embedded";
 
 /** {@link Local} */
 export function localTable<DocumentSchema extends EmbeddedDocument>(

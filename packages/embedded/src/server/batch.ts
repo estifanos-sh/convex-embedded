@@ -27,6 +27,7 @@ import { carriedValidator } from "../component/carried";
 import { droppedValidator } from "../component/sequenced/collect";
 import { roomClaimValidator, roomFrameValidator } from "../component/room";
 import { pairValidator, versionValidator } from "../component/chunked/version";
+import { writtenValidator } from "../schema/embedded";
 import { enteredValidator, heldLeftValidator, placeValidator } from "../component/chunked/heads";
 import { nextValidator, statusValidator } from "../component/status";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
@@ -763,6 +764,8 @@ export const finalValidator = () =>
     left: stepValidator().fields.left,
     gone: v.array(rowValidator()),
     born: v.array(rowValidator()),
+    /** docs/spec/sync/peers.yaml, Ranked */
+    units: v.array(writtenValidator()),
   });
 export type Final = Infer<ReturnType<typeof finalValidator>>;
 

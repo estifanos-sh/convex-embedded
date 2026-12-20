@@ -489,17 +489,6 @@ export default defineSchema({
   })
     .index("by_record", ["writer", "counter"])
     .index("by_digest", ["digest"]),
-  /** {@link Ranked} */
-  roomUnits: defineTable({
-    table: v.string(),
-    rowId: v.string(),
-    unit: v.string(),
-    marks: v.bytes(),
-    sources: v.bytes(),
-    cells: v.array(v.object({ cell: v.string(), source: v.number() })),
-    room: v.optional(v.string()),
-    epoch: v.optional(v.bytes()),
-  }).index("by_unit", ["table", "rowId", "unit"]),
   /** {@link SupersededLaw} */
   superseded: defineTable({
     digest: v.string(),

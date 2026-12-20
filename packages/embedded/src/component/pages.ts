@@ -2,7 +2,6 @@ import { v, type Infer } from "convex/values";
 
 import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Stand, Stateless } from "../../../../docs/spec/sync/pages.yaml";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 const orderValidator = () => v.union(v.literal("asc"), v.literal("desc"));
 
@@ -55,22 +54,3 @@ const pageFields = () => ({
 export const pageInputValidator = () => v.object(pageFields());
 
 export type PageInput = Infer<ReturnType<typeof pageInputValidator>>;
-
-/** {@link Ranked} */
-export const unitsValidator = () =>
-  v.array(
-    v.object({
-      table: v.string(),
-      rowId: v.string(),
-      units: v.array(
-        v.object({
-          unit: v.string(),
-          marks: v.bytes(),
-          sources: v.bytes(),
-          cells: v.array(v.object({ cell: v.string(), source: v.number() })),
-          epoch: v.optional(v.bytes()),
-        }),
-      ),
-    }),
-  );
-export type Units = Infer<ReturnType<typeof unitsValidator>>;

@@ -23,7 +23,7 @@
  * mutation's run counts every read of a room row its claims need. A member reads the home relays of the listed devices its audience seats among the keys
  * it names, and of no other key; a caller the audience does not name is refused ({@link Homes}).
  */
-import { ConvexError, v } from "convex/values";
+import { ConvexError, type ObjectType, v } from "convex/values";
 
 import { Folder } from "../../src/component/chunked/fold";
 import { Log } from "../../src/component/chunked/log";
@@ -32,7 +32,7 @@ import { ConvexStore, stored } from "../../src/component/chunked/store";
 import { Keyrings } from "../../src/component/keyring";
 import { homeValidator } from "../../src/component/listed";
 import { Room } from "../../src/component/room";
-import { internalMutation } from "../../src/component/server";
+import { internalMutation, type MutationCtx } from "../../src/component/server";
 import { Hasher, Hex } from "../../src/lib/digest";
 import { Domain } from "../../src/lib/domain";
 import { EmbeddedDefinitionError } from "../../src/lib/error";
@@ -48,6 +48,7 @@ import { Clones } from "../../src/server/clones";
 import { Watched } from "../../src/server/watched";
 import { Page } from "../../src/server/page";
 import { defineEmbeddedSchema } from "../../src/schema/define";
+import { Embedded, type Unit, type Written, writtenValidator } from "../../src/schema/embedded";
 import { replicatedTable } from "../../src/schema/table";
 import { e } from "../../src/schema/values";
 import { Writer } from "../../src/sequence/writer";
@@ -77,263 +78,281 @@ const frameValidator = v.object({ room: v.string(), header: v.bytes(), signature
 const cellValidator = v.object({ table: v.string(), rowId: v.string(), cell: v.string() });
 
 /** One act of a room's deployment state, in a transaction of its own. */
-const act = internalMutation({
-  args: {
-    op: v.union(
-      v.literal("render"),
-      v.literal("admit"),
-      v.literal("claim"),
-      v.literal("blind"),
-      v.literal("pass"),
-      v.literal("supersede"),
-      v.literal("moved"),
-      v.literal("audience"),
-      v.literal("synthesize"),
-      v.literal("folded"),
-      v.literal("hold"),
-      v.literal("fold"),
-      v.literal("release"),
-      v.literal("claims"),
-      v.literal("seated"),
-      v.literal("logs"),
-      v.literal("unlist"),
+const actArgs = {
+  op: v.union(
+    v.literal("render"),
+    v.literal("admit"),
+    v.literal("claim"),
+    v.literal("blind"),
+    v.literal("pass"),
+    v.literal("supersede"),
+    v.literal("moved"),
+    v.literal("audience"),
+    v.literal("synthesize"),
+    v.literal("folded"),
+    v.literal("hold"),
+    v.literal("fold"),
+    v.literal("release"),
+    v.literal("claims"),
+    v.literal("seated"),
+    v.literal("logs"),
+    v.literal("unlist"),
+  ),
+  writer: v.string(),
+  counter: v.number(),
+  frames: v.array(frameValidator),
+  unit: v.optional(v.object({ table: v.string(), rowId: v.string(), unit: v.string() })),
+  cells: v.array(cellValidator),
+  read: v.array(v.string()),
+  claimed: v.optional(v.object({ writer: v.string(), counter: v.number() })),
+  root: v.optional(v.string()),
+  hosted: v.optional(v.literal(true)),
+  room: v.optional(v.string()),
+  arrives: v.optional(v.boolean()),
+  taken: v.optional(v.array(v.object({ writer: v.string(), counter: v.number() }))),
+  seats: v.optional(
+    v.array(v.object({ user: v.string(), root: v.string(), key: v.string(), member: v.boolean() })),
+  ),
+  logs: v.optional(
+    v.array(
+      v.object({
+        root: v.string(),
+        user: v.optional(v.string()),
+        table: v.optional(v.string()),
+        row: v.optional(v.string()),
+        entries: v.array(v.bytes()),
+      }),
     ),
-    writer: v.string(),
-    counter: v.number(),
-    frames: v.array(frameValidator),
-    unit: v.optional(v.object({ table: v.string(), rowId: v.string(), unit: v.string() })),
-    cells: v.array(cellValidator),
-    read: v.array(v.string()),
-    claimed: v.optional(v.object({ writer: v.string(), counter: v.number() })),
-    root: v.optional(v.string()),
-    hosted: v.optional(v.literal(true)),
-    room: v.optional(v.string()),
-    arrives: v.optional(v.boolean()),
-    taken: v.optional(v.array(v.object({ writer: v.string(), counter: v.number() }))),
-    seats: v.optional(
-      v.array(
-        v.object({ user: v.string(), root: v.string(), key: v.string(), member: v.boolean() }),
-      ),
-    ),
-    logs: v.optional(
-      v.array(
-        v.object({
-          root: v.string(),
-          user: v.optional(v.string()),
-          table: v.optional(v.string()),
-          row: v.optional(v.string()),
-          entries: v.array(v.bytes()),
-        }),
-      ),
-    ),
-  },
-  returns: v.number(),
-  handler: async (ctx, args) => {
-    const room = new Room(ctx);
-    switch (args.op) {
-      case "audience": {
-        const left = await ctx.db.insert("keyrings", {
-          root: "bb".repeat(32),
-          table: "spaces",
-          row: "s0",
-          head: "",
-          length: 0,
-          generations: 0,
-          status: { kind: "keyed", key: "k0" },
-        });
-        const current = await ctx.db.insert("keyrings", {
-          root: ROOT,
-          table: "spaces",
-          row: ROOM,
-          head: "",
-          length: 0,
-          generations: 0,
-          status: { kind: "keyed", key: "k1" },
-        });
-        const bytes = new ArrayBuffer(0);
-        await ctx.db.insert("senders", { keyring: left, key: "k0", sender: LEFT, bytes });
-        await ctx.db.insert("senders", { keyring: current, key: "k1", sender: CURRENT, bytes });
-        return 0;
-      }
-      case "seated": {
-        const audience = await ctx.db.insert("keyrings", {
-          root: args.root ?? "",
-          table: "spaces",
-          row: "s9",
+  ),
+};
+
+async function acted(
+  ctx: MutationCtx,
+  args: ObjectType<typeof actArgs>,
+  room: Room,
+): Promise<number> {
+  switch (args.op) {
+    case "audience": {
+      const left = await ctx.db.insert("keyrings", {
+        root: "bb".repeat(32),
+        table: "spaces",
+        row: "s0",
+        head: "",
+        length: 0,
+        generations: 0,
+        status: { kind: "keyed", key: "k0" },
+      });
+      const current = await ctx.db.insert("keyrings", {
+        root: ROOT,
+        table: "spaces",
+        row: ROOM,
+        head: "",
+        length: 0,
+        generations: 0,
+        status: { kind: "keyed", key: "k1" },
+      });
+      const bytes = new ArrayBuffer(0);
+      await ctx.db.insert("senders", { keyring: left, key: "k0", sender: LEFT, bytes });
+      await ctx.db.insert("senders", { keyring: current, key: "k1", sender: CURRENT, bytes });
+      return 0;
+    }
+    case "seated": {
+      const audience = await ctx.db.insert("keyrings", {
+        root: args.root ?? "",
+        table: "spaces",
+        row: "s9",
+        head: "",
+        length: 0,
+        generations: 0,
+        status: { kind: "staged" },
+      });
+      let at = 0;
+      for (const { user, root, key, member } of args.seats ?? []) {
+        const account = await ctx.db.insert("keyrings", {
+          root,
+          user,
           head: "",
           length: 0,
           generations: 0,
           status: { kind: "staged" },
         });
-        let at = 0;
-        for (const { user, root, key, member } of args.seats ?? []) {
-          const account = await ctx.db.insert("keyrings", {
-            root,
-            user,
-            head: "",
-            length: 0,
-            generations: 0,
-            status: { kind: "staged" },
-          });
-          await ctx.db.insert("seats", { keyring: account, member: key, joined: true });
-          if (!member) continue;
-          await ctx.db.insert("entries", {
-            keyring: audience,
-            at,
-            bytes: new ArrayBuffer(0),
-            generations: 0,
-            member: root,
-          });
-          at += 1;
-        }
-        return at;
-      }
-      case "logs":
-        for (const { entries, ...named } of args.logs ?? []) {
-          const last = entries.at(-1);
-          const keyring = await ctx.db.insert("keyrings", {
-            ...named,
-            head:
-              last === undefined
-                ? ""
-                : Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(new Uint8Array(last)).finish()),
-            length: entries.length,
-            generations: 0,
-            status: { kind: "staged" },
-          });
-          for (const [at, bytes] of entries.entries())
-            await ctx.db.insert("entries", { keyring, at, bytes, generations: 0 });
-        }
-        return args.logs?.length ?? 0;
-      case "unlist":
-        for (const listed of await ctx.db
-          .query("directory")
-          .withIndex("by_writer", (q) => q.eq("writer", args.writer))
-          .collect())
-          await ctx.db.delete("directory", listed._id);
-        return 0;
-      case "moved":
-        await room.moved([{ table: "spaces", row: ROOM, handle: args.root ?? "" }]);
-        return 0;
-      case "admit":
-        return (await room.admit(args.writer, args.counter, args.frames)).length;
-      case "render": {
-        const [frame] = await room.admit(args.writer, args.counter, args.frames);
-        if (frame === undefined || args.unit === undefined) return 0;
-        await room.render(
-          { ...args.unit, ...(args.room === undefined ? {} : { room: args.room }) },
-          [
-            {
-              writer: args.writer,
-              counter: args.counter,
-              frame: { scope: SCOPE, reference: frame.reference, arrives: args.arrives === true },
-            },
-          ],
-          args.cells.map(({ cell }) => cell),
-        );
-        return 1;
-      }
-      case "synthesize":
-        if (args.unit === undefined) return 0;
-        await room.render(
-          args.unit,
-          [args.hosted === true ? {} : { writer: args.writer, counter: args.counter }],
-          args.cells.map(({ cell }) => cell),
-        );
-        return 1;
-      case "folded":
-        if (args.unit === undefined) return 0;
-        await room.folded({ ...args.unit, name: args.unit.unit }, args.taken ?? [], ROOM);
-        return 1;
-      case "hold": {
-        if (args.unit === undefined) return 0;
-        const { table, rowId, unit: name } = args.unit;
-        const field = `${table}|${rowId}|${name}`;
-        const store = new ConvexStore(ctx);
-        await new Log(store, store).write({
-          writer: args.writer,
-          rows: [
-            {
-              field,
-              rowId,
-              name,
-              records: stored(
-                new Records([{ counter: 1, record: args.counter, ops: [] }]).encode(args.writer),
-              ),
-              last: 1,
-              seq: args.counter + 1,
-              wake: "w",
-            },
-          ],
-          forget: [],
+        await ctx.db.insert("seats", { keyring: account, member: key, joined: true });
+        if (!member) continue;
+        await ctx.db.insert("entries", {
+          keyring: audience,
+          at,
+          bytes: new ArrayBuffer(0),
+          generations: 0,
+          member: root,
         });
-        return 1;
+        at += 1;
       }
-      case "fold": {
-        if (args.unit === undefined) return 0;
-        const { table, rowId, unit: name } = args.unit;
-        const field = `${table}|${rowId}|${name}`;
-        const store = new ConvexStore(ctx);
-        const asked: number[] = [];
-        const folding = new Folder(store, {
-          order: {
-            ranks: async (writer, counters, named) => {
-              asked.push(...counters);
-              return await room.ranks(writer, counters, named);
-            },
-          },
-          room: ROOM,
-        });
-        await folding.run({
-          field,
-          table,
-          rowId,
-          name,
-          kind: { kind: "text" },
-          value: "",
-          rest: 0,
-        });
-        await room.folded({ table, rowId, name }, folding.taken, ROOM);
-        return asked.length === 1 ? (asked[0] ?? 0) : -asked.length;
-      }
-      case "release":
-        return await room.release(args.writer, args.counter);
-      case "claims":
-        return (
-          await ctx.db
-            .query("superseded")
-            .withIndex("by_claimed", (q) => q.eq("claimed", args.writer))
-            .collect()
-        ).length;
-      case "claim": {
-        const [frame] = args.frames;
-        if (frame === undefined || args.claimed === undefined) return 0;
-        return await room.claim(
-          { writer: args.writer, counter: args.counter },
-          [{ ...args.claimed, frame, cells: args.cells }],
-          new Set(args.cells.map((cell) => Room.cell(cell))),
-          new Set(args.read),
-        );
-      }
-      case "blind":
-        return await room.claim(
-          { writer: args.writer, counter: args.counter },
-          [],
-          new Set(args.cells.map((cell) => Room.cell(cell))),
-          new Set(args.read),
-        );
-      case "pass": {
-        const [frame] = args.frames;
-        if (frame === undefined || args.claimed === undefined) return 0;
-        await room.pass(args.writer, [{ ...args.claimed, frame, cells: args.cells }]);
-        return 0;
-      }
-      case "supersede": {
-        const frames = await room.admit(args.writer, args.counter, args.frames);
-        await room.supersede(frames, args.cells, true);
-        return 0;
-      }
+      return at;
     }
+    case "logs":
+      for (const { entries, ...named } of args.logs ?? []) {
+        const last = entries.at(-1);
+        const keyring = await ctx.db.insert("keyrings", {
+          ...named,
+          head:
+            last === undefined
+              ? ""
+              : Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(new Uint8Array(last)).finish()),
+          length: entries.length,
+          generations: 0,
+          status: { kind: "staged" },
+        });
+        for (const [at, bytes] of entries.entries())
+          await ctx.db.insert("entries", { keyring, at, bytes, generations: 0 });
+      }
+      return args.logs?.length ?? 0;
+    case "unlist":
+      for (const listed of await ctx.db
+        .query("directory")
+        .withIndex("by_writer", (q) => q.eq("writer", args.writer))
+        .collect())
+        await ctx.db.delete("directory", listed._id);
+      return 0;
+    case "moved":
+      await room.moved([{ table: "spaces", row: ROOM, handle: args.root ?? "" }]);
+      return 0;
+    case "admit":
+      return (await room.admit(args.writer, args.counter, args.frames)).length;
+    case "render": {
+      const [frame] = await room.admit(args.writer, args.counter, args.frames);
+      if (frame === undefined || args.unit === undefined) return 0;
+      await room.render(
+        { ...args.unit, ...(args.room === undefined ? {} : { room: args.room }) },
+        [
+          {
+            writer: args.writer,
+            counter: args.counter,
+            frame: { scope: SCOPE, reference: frame.reference, arrives: args.arrives === true },
+          },
+        ],
+        args.cells.map(({ cell }) => cell),
+      );
+      return 1;
+    }
+    case "synthesize":
+      if (args.unit === undefined) return 0;
+      await room.render(
+        args.unit,
+        [args.hosted === true ? {} : { writer: args.writer, counter: args.counter }],
+        args.cells.map(({ cell }) => cell),
+      );
+      return 1;
+    case "folded":
+      if (args.unit === undefined) return 0;
+      await room.folded({ ...args.unit, name: args.unit.unit }, args.taken ?? [], ROOM);
+      return 1;
+    case "hold": {
+      if (args.unit === undefined) return 0;
+      const { table, rowId, unit: name } = args.unit;
+      const field = `${table}|${rowId}|${name}`;
+      const store = new ConvexStore(ctx);
+      await new Log(store, store).write({
+        writer: args.writer,
+        rows: [
+          {
+            field,
+            rowId,
+            name,
+            records: stored(
+              new Records([{ counter: 1, record: args.counter, ops: [] }]).encode(args.writer),
+            ),
+            last: 1,
+            seq: args.counter + 1,
+            wake: "w",
+          },
+        ],
+        forget: [],
+      });
+      return 1;
+    }
+    case "fold": {
+      if (args.unit === undefined) return 0;
+      const { table, rowId, unit: name } = args.unit;
+      const field = `${table}|${rowId}|${name}`;
+      const store = new ConvexStore(ctx);
+      const asked: number[] = [];
+      const folding = new Folder(store, {
+        order: {
+          ranks: async (writer, counters, named) => {
+            asked.push(...counters);
+            return await room.ranks(writer, counters, named);
+          },
+        },
+        room: ROOM,
+      });
+      await folding.run({
+        field,
+        table,
+        rowId,
+        name,
+        kind: { kind: "text" },
+        value: "",
+        rest: 0,
+      });
+      await room.folded({ table, rowId, name }, folding.taken, ROOM);
+      return asked.length === 1 ? (asked[0] ?? 0) : -asked.length;
+    }
+    case "release":
+      return await room.release(args.writer, args.counter);
+    case "claims":
+      return (
+        await ctx.db
+          .query("superseded")
+          .withIndex("by_claimed", (q) => q.eq("claimed", args.writer))
+          .collect()
+      ).length;
+    case "claim": {
+      const [frame] = args.frames;
+      if (frame === undefined || args.claimed === undefined) return 0;
+      return await room.claim(
+        { writer: args.writer, counter: args.counter },
+        [{ ...args.claimed, frame, cells: args.cells }],
+        new Set(args.cells.map((cell) => Room.cell(cell))),
+        new Set(args.read),
+      );
+    }
+    case "blind":
+      return await room.claim(
+        { writer: args.writer, counter: args.counter },
+        [],
+        new Set(args.cells.map((cell) => Room.cell(cell))),
+        new Set(args.read),
+      );
+    case "pass": {
+      const [frame] = args.frames;
+      if (frame === undefined || args.claimed === undefined) return 0;
+      await room.pass(args.writer, [{ ...args.claimed, frame, cells: args.cells }]);
+      return 0;
+    }
+    case "supersede": {
+      const frames = await room.admit(args.writer, args.counter, args.frames);
+      await room.supersede(frames, args.cells, true);
+      return 0;
+    }
+  }
+}
+
+/** docs/spec/sync/peers.yaml, Ranked */
+const act = internalMutation({
+  args: { ...actArgs, units: v.array(writtenValidator()) },
+  returns: v.object({ answered: v.number(), units: v.array(writtenValidator()) }),
+  handler: async (ctx, { units, ...args }) => {
+    const room = new Room(ctx);
+    const held = new Map<string, { table: string; rowId: string; units: Unit[] }>();
+    for (const { table, rowId, unit } of units) {
+      const key = `${table}\u0000${rowId}`;
+      const row = held.get(key) ?? { table, rowId, units: [] };
+      row.units.push(unit);
+      held.set(key, row);
+    }
+    for (const { table, rowId, units: holds } of held.values()) room.holds(table, rowId, holds);
+    const answered = await acted(ctx, args, room);
+    return { answered, units: room.written };
   },
 });
 
@@ -361,6 +380,8 @@ export class Roomed {
   readonly costs: string[] = [];
   #held = true;
   #anchor: { length: number; log: Uint8Array } = { length: 1, log: new Uint8Array(32) };
+  /** docs/spec/sync/peers.yaml, Ranked: the units the rows hold, as their reserved fields would. */
+  readonly #units = new Map<string, Written>();
 
   constructor() {
     this.#registry = new Registry(new Versions());
@@ -502,13 +523,23 @@ export class Roomed {
 
   async #act(args: Record<string, unknown>): Promise<string> {
     try {
-      const answered = await this.#registry.mutation("roomed:act", {
+      const answered: unknown = await this.#registry.mutation("roomed:act", {
         frames: [],
         cells: [],
         read: [],
         ...args,
+        units: [...this.#units.values()],
       });
-      return `ok ${String(answered)}`;
+      const units: unknown = Reflect.get(Object(answered), "units");
+      for (const written of Array.isArray(units) ? units : []) {
+        const decoded = Roomed.#written(written);
+        if (decoded !== undefined)
+          this.#units.set(
+            `${decoded.table}\u0000${decoded.rowId}\u0000${decoded.unit.unit}`,
+            decoded,
+          );
+      }
+      return `ok ${String(Reflect.get(Object(answered), "answered"))}`;
     } catch (error) {
       if (!(error instanceof ConvexError)) throw error;
       const data: unknown = error.data;
@@ -524,8 +555,28 @@ export class Roomed {
       );
   }
 
+  #rows(table: string, rowId: string): { units: Unit[] }[] {
+    return [
+      {
+        units: [...this.#units.values()].flatMap((written) =>
+          written.table === table && written.rowId === rowId ? [written.unit] : [],
+        ),
+      },
+    ];
+  }
+
+  static #written(this: void, value: unknown): Written | undefined {
+    const table: unknown = Reflect.get(Object(value), "table");
+    const rowId: unknown = Reflect.get(Object(value), "rowId");
+    const unit: unknown = Reflect.get(Object(value), "unit");
+    const [held] = Embedded.decode({ embedded: { units: [unit] } }).units;
+    return typeof table === "string" && typeof rowId === "string" && held !== undefined
+      ? { table, rowId, unit: held }
+      : undefined;
+  }
+
   async #marks(table: string, rowId: string, unit: string): Promise<Marks | undefined> {
-    const rows: unknown = await this.#registry.query("rows:units", { rows: [{ table, rowId }] });
+    const rows = this.#rows(table, rowId);
     if (!Array.isArray(rows)) return undefined;
     for (const row of rows) {
       const units: unknown = Reflect.get(Object(row), "units");
@@ -541,7 +592,7 @@ export class Roomed {
 
   /** The turn of the arrival the row's plain unit states as its epoch, -1 for none. */
   async #epoch(table: string, rowId: string): Promise<number> {
-    const rows: unknown = await this.#registry.query("rows:units", { rows: [{ table, rowId }] });
+    const rows = this.#rows(table, rowId);
     if (!Array.isArray(rows)) return -1;
     for (const row of rows) {
       const units: unknown = Reflect.get(Object(row), "units");
@@ -556,7 +607,7 @@ export class Roomed {
   }
 
   async #source(table: string, rowId: string, unit: string, cell: string): Promise<number> {
-    const rows: unknown = await this.#registry.query("rows:units", { rows: [{ table, rowId }] });
+    const rows = this.#rows(table, rowId);
     if (!Array.isArray(rows)) return -1;
     for (const row of rows) {
       const units: unknown = Reflect.get(Object(row), "units");
@@ -585,7 +636,7 @@ export class Roomed {
     unit: string,
     cell: string,
   ): Promise<Reference | undefined> {
-    const rows: unknown = await this.#registry.query("rows:units", { rows: [{ table, rowId }] });
+    const rows = this.#rows(table, rowId);
     if (!Array.isArray(rows)) return undefined;
     for (const row of rows) {
       const units: unknown = Reflect.get(Object(row), "units");

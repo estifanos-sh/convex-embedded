@@ -10,7 +10,6 @@ import { Value } from "../client/value";
 import { Writer } from "../lib/writer";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
-import { unitsValidator } from "../component/pages";
 import { Lineage } from "../component/sequenced/lineage";
 import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
@@ -117,7 +116,7 @@ export const askValidator = () =>
     /** {@link Withholds} */
     withholds: v.optional(v.bytes()),
     /** {@link Scope} */
-    scoped: v.optional(unitsValidator()),
+    scoped: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
@@ -320,20 +319,17 @@ export class Answer {
     scoped: NonNullable<Ask["scoped"]>,
     sized: Sized,
   ): Promise<void> {
-    const roomed = rows.filter(({ table }) => this.installation.roomed(table));
-    const named = new Map(scoped.map((held) => [memberKey(held.table, held.rowId), held]));
-    const plain = rows.flatMap(({ table, rowId }) => {
-      const held = this.installation.roomed(table) ? undefined : named.get(memberKey(table, rowId));
-      return held === undefined ? [] : [held];
-    });
-    if (roomed.length === 0 && plain.length === 0) return;
-    const units =
-      roomed.length === 0
+    const named = new Set(scoped.map(({ table, rowId }) => memberKey(table, rowId)));
+    let roomed = false;
+    const units = rows.flatMap(({ table, rowId, units }) => {
+      const room = this.installation.roomed(table);
+      roomed ||= room;
+      return units === undefined || (!room && !named.has(memberKey(table, rowId)))
         ? []
-        : await this.ctx.runQuery(this.installation.component.rows.units, {
-            rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
-          });
-    await sized.set("rooms", Answer.rooms([...units, ...plain]).slice().buffer);
+        : [{ table, rowId, units }];
+    });
+    if (!roomed && units.length === 0) return;
+    await sized.set("rooms", Answer.rooms(units).slice().buffer);
   }
 
   static #change(this: void, { row, files, text }: Sent): Answered["changes"][number] {

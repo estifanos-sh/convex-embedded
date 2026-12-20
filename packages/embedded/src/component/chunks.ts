@@ -53,7 +53,6 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Unnamed, Write } from "../../../../docs/spec/fields/hosted.yaml";
-import { Room } from "./room";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
@@ -353,11 +352,10 @@ export const fold = mutation({
   handler: async (ctx, { refused, room, ...args }): Promise<Answer> => {
     const reset = await Reset.settles(ctx.db, args.field);
     if (!reset.folds) return { kind: "idle" };
-    const rooms = new Room(ctx);
-    const folding = new Folder(
-      new ConvexStore(ctx),
-      room === undefined ? undefined : { order: rooms, room },
-    );
+    // docs/spec/sync/peers.yaml, Ranked
+    if (room !== undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "an orphaned log's fold names no room");
+    const folding = new Folder(new ConvexStore(ctx), undefined);
     const answer = await folding
       .run({ ...args, kind: ensureKind(args.kind) }, undefined, Folder.flip(refused))
       .catch((error: unknown) => {
@@ -365,7 +363,6 @@ export const fold = mutation({
           throw new ConvexError({ code: "EMBEDDED_INVARIANT", embeddedFlip: true });
         throw error;
       });
-    if (room !== undefined) await rooms.folded(args, folding.taken, room);
     await Reset.wake(ctx, reset.waits);
     return answer;
   },

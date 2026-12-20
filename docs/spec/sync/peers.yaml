@@ -1465,7 +1465,9 @@ Ranked:
     room row has a source; an answer carries a row's distinct sources once, each cell naming its
     own by index. Each fold unit of a room row, its plain fields, which the push
     that writes them renders, and each collaborative field, which its fold renders
-    (fields/sequencer.yaml, Lag; fields/merge.yaml, Holds), keeps beside its cells' sources one mark
+    (fields/sequencer.yaml, Lag; fields/merge.yaml, Holds), lives in the row's reserved field
+    (runtime/schema.yaml, Versioned), so an answer reads a row's units from the row it returns and
+    a page of rows costs no read beyond its rows; it keeps beside its cells' sources one mark
     a `(scope, author)` whose record it took in (Scope): one past the greatest room turn of that
     author's records
     its render took in, applied or refused, so a frame of that author is decided at the unit's

@@ -21,6 +21,7 @@ import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { crossAnswerValidator, crossingValidator } from "../server/batch";
+import { unitValidator, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { cursorValidator, tailedValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
@@ -755,6 +756,8 @@ const hostedValidator = () =>
       ),
       named: v.array(namedValidator()),
       woken: v.array(v.string()),
+      /** {@link Ranked} */
+      units: v.array(writtenValidator()),
     }),
   );
 
@@ -774,6 +777,8 @@ export const hosted = mutation({
             rowId: v.string(),
             room: v.optional(v.string()),
             cells: v.array(v.string()),
+            /** {@link Ranked} */
+            units: v.optional(v.array(unitValidator())),
           }),
         ),
       ),
@@ -786,11 +791,13 @@ export const hosted = mutation({
     ctx,
     { writes, bump, handles, rooms },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
-    const room = new Rooms(ctx);
-    for (const { table, rowId, room: named, cells } of rooms ?? [])
-      await room.render({ table, rowId, unit: "", room: named }, [{}], cells);
     if (!(await Stamp.stands(ctx, handles)))
       return (await Stamp.reminting(ctx.db)) === undefined ? null : "reminting";
+    const room = new Rooms(ctx);
+    for (const { table, rowId, room: named, cells, units } of rooms ?? []) {
+      room.holds(table, rowId, units ?? []);
+      await room.render({ table, rowId, unit: "", room: named }, [{}], cells);
+    }
     await Secret.open(ctx.db);
     const snapshot = ctx.meta.getSnapshotTs();
     const stale: Infer<ReturnType<typeof compiledValidator>> =
@@ -854,7 +861,7 @@ export const hosted = mutation({
       } else if (written !== undefined) await writing.shown(field, written.digest);
       if (adopted?.row !== undefined || written?.row !== undefined) woken.add(field);
     }
-    return { logged, named, woken: [...woken] };
+    return { logged, named, woken: [...woken], units: room.written };
   },
 });
 
@@ -1130,6 +1137,8 @@ const foldedValidator = () =>
     more: v.boolean(),
     term: v.number(),
     control: v.optional(v.id("rowControls")),
+    /** {@link Ranked} */
+    units: v.array(writtenValidator()),
   });
 type Folded = Infer<ReturnType<typeof foldedValidator>>;
 
@@ -1148,6 +1157,8 @@ const foldArgs = () => ({
   /** The room the row is in, by its audience row's id ({@link Ranked}): each unit its fold renders
    * takes its marks and its cells' sources, a synthesized one for a record no frame of it made. */
   room: v.optional(v.string()),
+  /** {@link Ranked} */
+  units: v.optional(v.array(unitValidator())),
   fields: v.array(declaredValidator()),
   /** The row's held fields, whose lines a push logs with no control. */
   holds: v.optional(v.array(holdValidator())),
@@ -1191,8 +1202,11 @@ export const fold = mutation({
         more: false,
         term: 0,
         ...(control === null ? {} : { control: control._id }),
+        units: [],
       };
-    const answer = await settled(ctx, args, control);
+    const rooms = new Rooms(ctx);
+    rooms.holds(args.table, args.rowId, args.units ?? []);
+    const answer = { ...(await settled(ctx, args, control, rooms)), units: rooms.written };
     const waits = reset.waits?.field;
     const waiting = waits === undefined ? null : await controls.field(waits);
     if (
@@ -1333,7 +1347,8 @@ const settled = async (
   ctx: MutationCtx,
   args: ObjectType<ReturnType<typeof foldArgs>>,
   control: Doc<"rowControls">,
-): Promise<Folded> => {
+  rooms: Rooms,
+): Promise<Omit<Folded, "units">> => {
   const { table, rowId, job } = args;
   const limit = args.limit ?? Number.POSITIVE_INFINITY;
   const snapshot = ctx.meta.getSnapshotTs();
@@ -1359,7 +1374,7 @@ const settled = async (
     more: boolean,
     term: number,
     kept: readonly Kept[] = [],
-  ): Promise<Folded> => {
+  ): Promise<Omit<Folded, "units">> => {
     const opened = fields.opened;
     return {
       held: [...kept],
@@ -1533,7 +1548,6 @@ const settled = async (
     const { cuts, shows } = await field.fold(ctx.db, slice, true);
     folds.push({ ref, cuts, shows });
   }
-  const rooms = new Rooms(ctx);
   for (const { ref, name } of fields.opened)
     await rooms.render({ table, rowId, unit: name }, references.get(ref) ?? [], [name]);
   const more = end.kind === "stopped" || upTo < snapshot;

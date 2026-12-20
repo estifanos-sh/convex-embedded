@@ -18,6 +18,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { validateJson } from "../client/validate";
+import { Embedded } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/writer";
 import { decodeNamed } from "../sequence/room/scope";
@@ -776,12 +777,14 @@ export class Replays {
       if (!installation.roomed(table) && !accounted) continue;
       const left = capture.left(table, rowId);
       const room = installation.room(table, rowId, left);
+      const { units: holds } = Embedded.decode(left);
       units.push({
         table,
         rowId,
         unit: "",
         ...(typeof room === "string" ? { room } : {}),
         cells: [...cells],
+        ...(holds.length === 0 ? {} : { holds: [...holds] }),
       });
       for (const declared of installation.sealed.get(table) ?? []) {
         const value = left?.[declared.field];

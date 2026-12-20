@@ -20,9 +20,9 @@ import {
 import { Unpushed } from "../../src/component/chunked/unpushed";
 import { digest } from "../../src/component/chunked/version";
 import { heldAnswerValidator } from "../../src/component/sequenced/answers";
-import { record as recordOf } from "../../src/lib/record";
 import { DocumentSize } from "../../src/lib/size";
 import { decodeValue } from "../../src/runtime/context/values";
+import { Embedded } from "../../src/schema/embedded";
 import { emptyValue } from "../../src/sequence/schema";
 import { equalValues } from "../../src/sequence/values";
 import { Capture, type Owed } from "../../src/server/capture";
@@ -255,7 +255,9 @@ export class Carried {
       const embedded =
         Object.keys(versions).length === 0
           ? undefined
-          : decodeValue({ ...recordOf(row.embedded), ...versions });
+          : decodeValue(
+              Embedded.decode(row).with({ ...Embedded.decode(row).versions, ...versions }).value,
+            );
       await this.ctx.db.patch(table, id, {
         ...owed?.plain,
         ...patch,
@@ -277,6 +279,7 @@ export class Carried {
     const value =
       held === undefined ? null : valueOf(row ?? this.#rows.get(key) ?? null, name, held);
     const entry = entryOf(row, name);
+    const entries = Embedded.decode(row).shown;
     const at = framed.get(`${key}\u0000${name}`) ?? { base: 0, stored: 0 };
     const stood = row?.[name] !== undefined;
     const room = row === null ? undefined : this.installation.room(table, rowId, row);
@@ -284,7 +287,7 @@ export class Carried {
       value,
       digest: digest(value),
       ...(entry === undefined ? {} : { entry }),
-      ...(row?.embedded === undefined ? {} : { entries: row.embedded }),
+      ...(entries === undefined ? {} : { entries }),
       bytes: row === null ? 0 : DocumentSize.value(row),
       rest: Folds.rest(row, name),
       present: left === "removed" ? false : left === "wrote" || stood,
@@ -311,7 +314,8 @@ export class Carried {
       const row = this.#born.has(key) ? null : (this.#rows.get(key) ?? null);
       if (row === null) continue;
       const framed: Record<string, unknown> = { ...row };
-      const entries: Record<string, unknown> = { ...recordOf(row.embedded) };
+      const embedded = Embedded.decode(row);
+      const entries: Record<string, unknown> = { ...embedded.versions };
       const stored = new Map<string, number>();
       for (const name of held) {
         const value: unknown = row[name];
@@ -319,7 +323,11 @@ export class Carried {
         delete framed[name];
         delete entries[name];
       }
-      const base = DocumentSize.value({ ...framed, embedded: entries });
+      const kept = embedded.with(entries).value;
+      const base = DocumentSize.value({
+        ...framed,
+        ...(kept === undefined ? {} : { embedded: kept }),
+      });
       for (const [name, bytes] of stored) out.set(`${key}\u0000${name}`, { base, stored: bytes });
     }
     return out;

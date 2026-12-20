@@ -178,6 +178,7 @@ const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Pro
     await room.pass(writer, pushed.claims ?? []);
     return;
   }
+  for (const { table, rowId, holds } of pushed.units ?? []) room.holds(table, rowId, holds ?? []);
   const rows = new Set((pushed.units ?? []).map(({ table, rowId }) => `${table}\u0000${rowId}`));
   const units = [
     ...(pushed.units ?? []).filter(({ cells }) => cells.length > 0),
@@ -484,7 +485,6 @@ export class Cross {
     this.#room = new Rooms(ctx);
     this.#insertions = new Insertions(ctx.db);
     this.#fences = new Fences(ctx);
-    this.#room.defer();
   }
 
   async run(): Promise<CrossAnswer> {
@@ -905,7 +905,6 @@ export class Cross {
     }
     const folded = heads === undefined ? undefined : await heads.log(admissions);
     if (last) {
-      await this.#room.close();
       await admissions.file();
       await admissions.close();
     }
@@ -1191,6 +1190,7 @@ export class Cross {
         left: [...this.#left.values()],
         gone: [...this.#gone.values()],
         born: [...this.#bornRows.values()],
+        units: this.#room.written,
       },
     };
   }

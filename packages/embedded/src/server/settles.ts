@@ -11,6 +11,7 @@ import type { GenericId, Value } from "convex/values";
 import type { Version } from "../component/chunked/version";
 import type { Handles } from "../component/handles";
 import { LIMITS } from "../lib/limits";
+import { Embedded } from "../schema/embedded";
 import { type Kind, emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Transport } from "./transport";
@@ -105,9 +106,7 @@ export class Settles {
 
 /** {@link Versioned} */
 export function entryOf(row: GenericDocument | null, name: string): Version | undefined {
-  const entries: unknown = row?.embedded;
-  if (typeof entries !== "object" || entries === null) return undefined;
-  const entry: unknown = Reflect.get(entries, name);
+  const entry: unknown = Embedded.decode(row).versions[name];
   if (typeof entry !== "object" || entry === null) return undefined;
   const counter: unknown = Reflect.get(entry, "counter");
   const nonce: unknown = Reflect.get(entry, "nonce");

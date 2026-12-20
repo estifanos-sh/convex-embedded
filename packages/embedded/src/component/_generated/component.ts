@@ -583,6 +583,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           room?: string;
           rowId: string;
           table: string;
+          units?: Array<{
+            cells: Array<{ cell: string; source: number }>;
+            epoch?: ArrayBuffer;
+            marks: ArrayBuffer;
+            room?: string;
+            sources: ArrayBuffer;
+            unit: string;
+          }>;
         },
         {
           control?: string;
@@ -647,6 +655,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           more: boolean;
           rows: number;
           term: number;
+          units: Array<{
+            rowId: string;
+            table: string;
+            unit: {
+              cells: Array<{ cell: string; source: number }>;
+              epoch?: ArrayBuffer;
+              marks: ArrayBuffer;
+              room?: string;
+              sources: ArrayBuffer;
+              unit: string;
+            };
+          }>;
         },
         Name
       >;
@@ -676,6 +696,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             room?: string;
             rowId: string;
             table: string;
+            units?: Array<{
+              cells: Array<{ cell: string; source: number }>;
+              epoch?: ArrayBuffer;
+              marks: ArrayBuffer;
+              room?: string;
+              sources: ArrayBuffer;
+              unit: string;
+            }>;
           }>;
           writes: Array<{
             digest: string;
@@ -753,6 +781,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               log: string;
             }>;
             named: Array<{ id: string; lineage: string; table: string }>;
+            units: Array<{
+              rowId: string;
+              table: string;
+              unit: {
+                cells: Array<{ cell: string; source: number }>;
+                epoch?: ArrayBuffer;
+                marks: ArrayBuffer;
+                room?: string;
+                sources: ArrayBuffer;
+                unit: string;
+              };
+            }>;
             woken: Array<string>;
           },
         Name
@@ -1142,6 +1182,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               rowId: string;
               table: string;
               value?: any;
+            }>;
+            units: Array<{
+              rowId: string;
+              table: string;
+              unit: {
+                cells: Array<{ cell: string; source: number }>;
+                epoch?: ArrayBuffer;
+                marks: ArrayBuffer;
+                room?: string;
+                sources: ArrayBuffer;
+                unit: string;
+              };
             }>;
             woken: Array<Array<{ rowId: string; table: string }>>;
           };
@@ -2157,23 +2209,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       page: FunctionReference<
         "query",
         "internal",
-        { rows?: Array<{ rowId: string; table: string }> },
-        {
-          caps: ArrayBuffer;
-          key: ArrayBuffer;
-          mac: ArrayBuffer;
-          units?: Array<{
-            rowId: string;
-            table: string;
-            units: Array<{
-              cells: Array<{ cell: string; source: number }>;
-              epoch?: ArrayBuffer;
-              marks: ArrayBuffer;
-              sources: ArrayBuffer;
-              unit: string;
-            }>;
-          }>;
-        },
+        {},
+        { caps: ArrayBuffer; key: ArrayBuffer; mac: ArrayBuffer },
         Name
       >;
       span: FunctionReference<
@@ -2181,23 +2218,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {},
         { caps: ArrayBuffer; key: ArrayBuffer; mac: ArrayBuffer },
-        Name
-      >;
-      units: FunctionReference<
-        "query",
-        "internal",
-        { rows: Array<{ rowId: string; table: string }> },
-        Array<{
-          rowId: string;
-          table: string;
-          units: Array<{
-            cells: Array<{ cell: string; source: number }>;
-            epoch?: ArrayBuffer;
-            marks: ArrayBuffer;
-            sources: ArrayBuffer;
-            unit: string;
-          }>;
-        }>,
         Name
       >;
     };
