@@ -1,7 +1,7 @@
 use super::super::{
-    AuthoritativeApplyResult, AuthoritativeRow, CommitResult, FxHashSet, IdMappingContent, Ident,
-    OriginKind, RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, RowHead, StorageError, Txn,
+    AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
+    FxHashSet, IdMappingContent, Ident, OriginKind, RemoteMember, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, StorageError, Txn, WriteBatch,
 };
 use crate::push::Image;
 use crate::types::RowKey;
@@ -625,7 +625,9 @@ impl Txn<'_> {
             return Ok((reroot, None));
         }
         let projection = self.remote_doc_read(table, local_id)?;
+        let roomed = self.room_rowed(table, local_id)?;
         if projection.is_none()
+            && !roomed
             && matches!(
                 self.id_content(table, local_id)?,
                 Some(IdMappingContent::Deleted { convex_id: Some(_) })
@@ -646,7 +648,7 @@ impl Txn<'_> {
         let accepted_row = accepted.map(|(row, _)| row);
         let reroot = if !retain {
             None
-        } else if self.room_rowed(table, local_id)? {
+        } else if roomed {
             let image = self.room_archive(mutation_id, (table, local_id), accepted_row.as_ref())?;
             self.archive_row_image(mutation_id, Some(&image), table, local_id, now_ms)?
         } else {
@@ -658,8 +660,27 @@ impl Txn<'_> {
                     archived_rev_id,
                 })
         };
+        // docs/spec/sync/pages.yaml, Rejected
+        let revived = if roomed && projection.is_none() {
+            self.id_revived(table, local_id, now_ms)?
+        } else {
+            Vec::new()
+        };
         let hosted = projection.filter(|_| accepted_row.is_some());
-        let restored = self.adopt_accepted_row(table, local_id, accepted_row, now_ms)?;
+        let mut restored = self.adopt_accepted_row(table, local_id, accepted_row, now_ms)?;
+        if !revived.is_empty() {
+            let commit = self.commit(
+                &mut WriteBatch {
+                    id_mappings: revived,
+                    ..WriteBatch::default()
+                },
+                &CommitOptions {
+                    source: CommitSource::Remote,
+                    ..CommitOptions::default()
+                },
+            )?;
+            restored.get_or_insert(commit);
+        }
         if let Some(head) = hosted.as_ref().filter(|head| saved_held && !head.held) {
             self.remote_doc_write(&RowHead {
                 held: true,
