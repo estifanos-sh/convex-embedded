@@ -1432,6 +1432,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core query set", core, ["scale", "queried", pack, socket, join(stores, "queried")]],
     ["core spaced keystroke", core, ["scale", "spaced", notes, socket, join(stores, "spaced")]],
     ["core created page", core, ["scale", "created", notes, socket, join(stores, "created")]],
+    ["core followed rows", core, ["scale", "followed", notes, socket, join(stores, "followed")]],
     ["core removed held text", core, ["scale", "removed", pack, socket, join(stores, "removed")]],
     ["core seeded", core, ["scale", "seeded", pack, socket, join(stores, "seeded")]],
     ["core born", core, ["scale", "born", pack, socket, join(stores, "born")]],

@@ -206,7 +206,11 @@ Follow:
     query returns the row again; ungranted while a field of the row holds no capability, asked
     under no query and waiting on its row until a page carrying the row hands one or the device
     goes offline; unheld once offline refused it (fields/feeds.yaml, Reasked), until a page
-    carrying the row hands a capability. An answer or refusal for another
+    carrying the row hands a capability. The row leaves (`Left`) once no held page discloses it
+    (fields/feeds.yaml, Durable) and no write of this device waits on one of its fields, read when
+    a landed page carries or removes the row, a page closes, or the write settles, so the follows a
+    device holds track the rows its held queries return, never the rows it wrote; a page
+    disclosing the row again returns it (`Returned`). An answer or refusal for another
     query is stale. A field the device holds no version of, or one below the field's floor, is
     answered with its chunks whole, which land as records past a version do (`collect_same`). A
     chunk answer waits unread while its writer's markers read stands failed, and is lifted on the

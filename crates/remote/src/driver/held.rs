@@ -81,6 +81,8 @@ pub(crate) struct Paged {
     values: crate::held::Rows,
     /// docs/spec/sync/remote.yaml, Transited
     pub(crate) taken: u64,
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) moved: BTreeSet<String>,
 }
 
 impl Paged {
@@ -95,6 +97,25 @@ impl Paged {
             Some(held) => *held = placed,
             None => fields.push(placed),
         }
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn moving(&self, page: &pull::PullPage) -> Vec<String> {
+        let carried = page
+            .changes
+            .iter()
+            .map(|change| (change.row.table.as_str(), change.row.id.as_str()));
+        let removed = page
+            .removed
+            .iter()
+            .flat_map(|(removed, _)| removed)
+            .map(|member| (&*member.table, &*member.id));
+        carried
+            .chain(removed)
+            .filter_map(|(table, row)| self.rows.get(table)?.get(row))
+            .flatten()
+            .map(|placed| placed.name.clone())
+            .collect()
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -937,6 +958,7 @@ impl Watch {
         paged: &mut Paged,
     ) -> RemoteResult<()> {
         let mut names = self.deferred.clone();
+        names.append(&mut paged.moved);
         let mut writers = BTreeSet::from([held.writer]);
         if let Some(changed) = held.dirtied() {
             names.extend(changed.iter().cloned());
@@ -953,11 +975,14 @@ impl Watch {
         let mut plans = Vec::with_capacity(names.len());
         for name in names {
             let mut next = held.wants(&name);
+            // docs/spec/sync/driver.yaml, Follow
             if next.chunks.is_none()
+                && held.control(&name).is_some()
                 && self
                     .asked
                     .get(&name)
-                    .is_some_and(|(asker, last)| last.chunks.is_some() && *asker == held.writer)
+                    .is_none_or(|(asker, _)| *asker == held.writer)
+                && Self::disclosed(session, &name)?
             {
                 next.chunks = held.control(&name);
             }
@@ -1188,6 +1213,22 @@ impl Watch {
                 .fields()
                 .grant(&place.table, &place.row, &place.name)?;
             Ok(Some((place, row, grant, unwritten, origin)))
+        })
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn disclosed(session: &Session, name: &str) -> RemoteResult<bool> {
+        session.store.step(Partition, |store| {
+            let (place, _) = store
+                .fields()
+                .held(&[], |holds| Ok(holds.places.get(name).cloned()))?;
+            Ok(match place {
+                Some(place) => !store
+                    .fields()
+                    .disclosers(&place.table, &place.row)?
+                    .is_empty(),
+                None => false,
+            })
         })
     }
 

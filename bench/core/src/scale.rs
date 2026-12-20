@@ -413,6 +413,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("demoted") => paired::demoted::run(&args[1..]),
         Some("purged") => paired::purged::run(&args[1..]),
         Some("created") => paired::created::run(&args[1..]),
+        Some("followed") => paired::followed::run(&args[1..]),
         Some("oracle") => paired::oracle::run(&args[1..]),
         Some("answers") => paired::answers::run(&args[1..]),
         Some("heavy") => heavy::run(&args[1..]),

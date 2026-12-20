@@ -126,6 +126,7 @@ use super::heavy::Socket;
 pub(super) mod answers;
 pub(super) mod created;
 pub(super) mod demoted;
+pub(super) mod followed;
 pub(super) mod oracle;
 pub(super) mod purged;
 pub(super) mod spaced;

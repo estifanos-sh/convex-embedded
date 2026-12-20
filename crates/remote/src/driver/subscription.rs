@@ -79,6 +79,8 @@ pub(crate) struct Settle {
     pub read_at: Option<Timestamp>,
     /// docs/spec/sync/remote.yaml, Staged
     pub kept: bool,
+    /// docs/spec/sync/driver.yaml, Follow
+    pub moved: Vec<String>,
 }
 
 /// docs/spec/sync/remote.yaml, Staged
@@ -562,6 +564,10 @@ impl PullLane {
                 .store
                 .step(Partition, |store| Ok(store.remote().page().write(&**page)))?,
             RemoteWrite::SubscriptionDelete => session.store.step(Partition, |store| {
+                // docs/spec/sync/driver.yaml, Follow
+                self.paged
+                    .moved
+                    .extend(store.fields().disclosed(&pending.subscription)?);
                 Ok(store.remote().subscription().delete(&pending.subscription))
             })?,
             RemoteWrite::Supersede { subscription } => session.store.step(Partition, |store| {
