@@ -6,6 +6,7 @@ import { Blob, type BlobPart, decodeBlobPart } from "../blobs/blob";
 import { FormData } from "../blobs/form";
 import { stringOf } from "../blobs/string";
 import type { Forms } from "./forms";
+import type { Headers } from "./headers";
 import type { Fetched } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Fetched} */
@@ -28,6 +29,48 @@ export const collect = async (
   await read();
   return new Blob(chunks, { type });
 };
+
+/** {@link Fetched} */
+export interface Bodied {
+  readonly headers: Headers;
+  _markBodyUsed(method: string): void;
+  _blob(): Promise<Blob>;
+}
+
+/** {@link Fetched} */
+export class Reads {
+  constructor(readonly forms: Forms) {}
+
+  async blob(body: Bodied): Promise<Blob> {
+    body._markBodyUsed("blob");
+    return await body._blob();
+  }
+
+  async text(body: Bodied): Promise<string> {
+    body._markBodyUsed("text");
+    const blob = await body._blob();
+    return blob.text();
+  }
+
+  async json(body: Bodied): Promise<unknown> {
+    body._markBodyUsed("json");
+    const blob = await body._blob();
+    const text = await blob.text();
+    return JSON.parse(text);
+  }
+
+  async arrayBuffer(body: Bodied): Promise<ArrayBuffer> {
+    body._markBodyUsed("arrayBuffer");
+    const blob = await body._blob();
+    return blob.arrayBuffer();
+  }
+
+  async formData(body: Bodied): Promise<FormData> {
+    body._markBodyUsed("formData");
+    const blob = await body._blob();
+    return this.forms.decode(blob, body.headers.get("content-type"));
+  }
+}
 
 /** {@link Fetched} */
 export const used = (method: string, owner: string): TypeError =>

@@ -6,7 +6,7 @@ import { inspect, readable } from "../../chunks";
 import type { Blob } from "../blobs/blob";
 import type { FormData } from "../blobs/form";
 import { stringOf } from "../blobs/string";
-import { collect, decodeBody, extractBody, used } from "./body";
+import { collect, decodeBody, extractBody, Reads, used } from "./body";
 import type { Forms } from "./forms";
 import { named } from "../events/name";
 import { Headers } from "./headers";
@@ -90,6 +90,7 @@ export class Requests {
 
   define(): RequestConstructor {
     const forms = this.forms;
+    const reads = new Reads(forms);
     const uncatchable = this.uncatchable;
 
     class Request {
@@ -234,34 +235,24 @@ export class Requests {
         return this._bodyUsed;
       }
 
-      async blob(): Promise<Blob> {
-        this._markBodyUsed("blob");
-        return await this._blob();
+      blob(): Promise<Blob> {
+        return reads.blob(this);
       }
 
-      async text(): Promise<string> {
-        this._markBodyUsed("text");
-        const blob = await this._blob();
-        return blob.text();
+      text(): Promise<string> {
+        return reads.text(this);
       }
 
-      async json(): Promise<unknown> {
-        this._markBodyUsed("json");
-        const blob = await this._blob();
-        const text = await blob.text();
-        return JSON.parse(text);
+      json(): Promise<unknown> {
+        return reads.json(this);
       }
 
-      async arrayBuffer(): Promise<ArrayBuffer> {
-        this._markBodyUsed("arrayBuffer");
-        const blob = await this._blob();
-        return blob.arrayBuffer();
+      arrayBuffer(): Promise<ArrayBuffer> {
+        return reads.arrayBuffer(this);
       }
 
-      async formData(): Promise<FormData> {
-        this._markBodyUsed("formData");
-        const blob = await this._blob();
-        return forms.decode(blob, this._headers.get("content-type"));
+      formData(): Promise<FormData> {
+        return reads.formData(this);
       }
 
       get redirect(): string {

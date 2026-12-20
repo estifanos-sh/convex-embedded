@@ -1,6 +1,7 @@
 import { Options } from "../intl/options";
 import { Brand } from "./brand";
-import { Core, Made } from "./core";
+import { Core } from "./core";
+import { Made } from "./made";
 import { Duration } from "./duration";
 import type { TemporalRecord } from "./natives";
 import { ZonedDateTime } from "./zoned-date-time";
@@ -13,23 +14,20 @@ const LIMIT = 8_640_000_000_000_000_000_000n;
 
 /** {@link Laid} */
 export class Instant {
-  readonly #core: Core;
-  readonly #value: object;
+  readonly #made: Made;
 
   static readonly brand = new Brand<Instant>("Instant", "Instant", (value) =>
-    typeof value === "object" && value !== null && #value in value
-      ? { self: value, core: value.#core, value: value.#value }
+    typeof value === "object" && value !== null && #made in value
+      ? { self: value, core: value.#made.core, value: value.#made.value }
       : undefined,
   );
 
   constructor(context: Core | Made, epochNanoseconds?: unknown) {
     if (context instanceof Made) {
-      this.#core = context.core;
-      this.#value = context.value;
+      this.#made = context;
       return;
     }
-    this.#core = context;
-    this.#value = Instant.nanoseconds(context, Instant.bigint(epochNanoseconds));
+    this.#made = new Made(context, Instant.nanoseconds(context, Instant.bigint(epochNanoseconds)));
   }
 
   /** {@link Laid} */
@@ -95,20 +93,14 @@ export class Instant {
     return core.natives.temporalCall("compare", left, right, undefined, {});
   }
 
-  #call(op: string, other?: object, record: TemporalRecord = {}): object {
-    return this.#core.object(
-      this.#core.natives.temporalCall(op, this.#value, other, undefined, record),
-    );
-  }
-
   add(duration: unknown): Instant {
     const self = Instant.brand.receive(this, "add");
-    return Instant.made(self.#core, self.#call("add", self.#core.duration(duration)));
+    return Instant.made(self.#made.core, self.#made.moved("add", duration));
   }
 
   subtract(duration: unknown): Instant {
     const self = Instant.brand.receive(this, "subtract");
-    return Instant.made(self.#core, self.#call("subtract", self.#core.duration(duration)));
+    return Instant.made(self.#made.core, self.#made.moved("subtract", duration));
   }
 
   until(other: unknown, options?: unknown): Duration {
@@ -120,9 +112,9 @@ export class Instant {
   }
 
   #difference(op: string, other: unknown, options: unknown): Duration {
-    const target = this.#core.instant(other);
-    const settings = Core.difference(options, `${NAME}.prototype.${op}`);
-    return Duration.made(this.#core, this.#call(op, target, settings));
+    const target = this.#made.core.instant(other);
+    const method = `${NAME}.prototype.${op}`;
+    return Duration.made(this.#made.core, this.#made.difference(op, target, options, method));
   }
 
   round(roundTo: unknown): Instant {
@@ -138,26 +130,20 @@ export class Instant {
     const smallestUnit = Core.unit(options, "smallestUnit", true) ?? "nanosecond";
     Core.validate(smallestUnit, "time");
     return Instant.made(
-      self.#core,
-      self.#call("round", undefined, { roundingIncrement, roundingMode, smallestUnit }),
+      self.#made.core,
+      self.#made.call("round", undefined, { roundingIncrement, roundingMode, smallestUnit }),
     );
   }
 
   equals(other: unknown): unknown {
     const self = Instant.brand.receive(this, "equals");
-    const target = self.#core.instant(other);
-    return self.#core.natives.temporalCall("equals", self.#value, target, undefined, {});
+    return self.#made.ask("equals", self.#made.core.instant(other));
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
-    const self = Instant.brand.receive(this, "toLocaleString");
-    return self.#core.localized(
-      self,
-      locales,
-      options,
-      "DateTimeFormat",
-      "Temporal.Instant.prototype.toLocaleString",
-    );
+    return Instant.brand
+      .receive(this, "toLocaleString")
+      .#made.localized(this, locales, options, NAME);
   }
 
   toString(options?: unknown): unknown {
@@ -172,27 +158,30 @@ export class Instant {
     Core.validate(smallest, "time");
     if (smallest === "hour") throw new RangeError("smallestUnit value is out of range.");
     if (smallest !== undefined) record.smallestUnit = smallest;
-    if (zone !== undefined) record.timeZone = self.#core.timeZone(zone);
-    return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, record);
+    if (zone !== undefined) record.timeZone = self.#made.core.timeZone(zone);
+    return self.#made.core.natives.temporalCall(
+      "toString",
+      self.#made.value,
+      undefined,
+      undefined,
+      record,
+    );
   }
 
   toJSON(): unknown {
-    const self = Instant.brand.receive(this, "toJSON");
-    return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
+    return Instant.brand.receive(this, "toJSON").#made.json();
   }
 
   valueOf(): never {
-    throw new TypeError(
-      `Do not use ${NAME}.prototype.valueOf; use ${NAME}.prototype.compare for comparison.`,
-    );
+    throw Made.unordered(NAME);
   }
 
   toZonedDateTimeISO(timeZone: unknown): ZonedDateTime {
     const self = Instant.brand.receive(this, "toZonedDateTimeISO");
-    const zone = self.#core.timeZone(timeZone);
+    const zone = self.#made.core.timeZone(timeZone);
     return ZonedDateTime.made(
-      self.#core,
-      self.#call("toZonedDateTimeISO", undefined, { timeZone: zone }),
+      self.#made.core,
+      self.#made.call("toZonedDateTimeISO", undefined, { timeZone: zone }),
     );
   }
 }

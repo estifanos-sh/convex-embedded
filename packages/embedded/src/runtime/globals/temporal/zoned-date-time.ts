@@ -1,6 +1,7 @@
 import { Options } from "../intl/options";
 import { Brand } from "./brand";
-import { Core, Made } from "./core";
+import { Core } from "./core";
+import { Made } from "./made";
 import { Duration } from "./duration";
 import { Instant } from "./instant";
 import type { TemporalRecord } from "./natives";
@@ -13,12 +14,11 @@ const NAME = "Temporal.ZonedDateTime";
 
 /** {@link Laid} */
 export class ZonedDateTime {
-  readonly #core: Core;
-  readonly #value: object;
+  readonly #made: Made;
 
   static readonly brand = new Brand<ZonedDateTime>("ZonedDateTime", "ZonedDateTime", (value) =>
-    typeof value === "object" && value !== null && #value in value
-      ? { self: value, core: value.#core, value: value.#value }
+    typeof value === "object" && value !== null && #made in value
+      ? { self: value, core: value.#made.core, value: value.#made.value }
       : undefined,
   );
 
@@ -29,20 +29,21 @@ export class ZonedDateTime {
     calendar?: unknown,
   ) {
     if (context instanceof Made) {
-      this.#core = context.core;
-      this.#value = context.value;
+      this.#made = context;
       return;
     }
-    this.#core = context;
     const ns = Instant.checked(Instant.bigint(epochNanoseconds));
     if (typeof timeZone !== "string") throw Core.type("Time zone must be string");
     const zone = Core.text(context.natives.temporalParse("TimeZoneIdentifier", timeZone, null));
     const id = context.canonical(calendar);
-    this.#value = context.natives.temporalMake("ZonedDateTime", {
-      ns: ns.toString(),
-      timeZone: zone,
-      calendar: id,
-    });
+    this.#made = new Made(
+      context,
+      context.natives.temporalMake("ZonedDateTime", {
+        ns: ns.toString(),
+        timeZone: zone,
+        calendar: id,
+      }),
+    );
   }
 
   static made(core: Core, value: object): ZonedDateTime {
@@ -65,35 +66,24 @@ export class ZonedDateTime {
     return core.natives.temporalCall("compare", left, right, undefined, {});
   }
 
-  #call(op: string, other?: object, record: TemporalRecord = {}): object {
-    return this.#core.object(
-      this.#core.natives.temporalCall(op, this.#value, other, undefined, record),
-    );
-  }
-
   with(fields: unknown, options?: unknown): ZonedDateTime {
     const self = ZonedDateTime.brand.receive(this, "with");
     const method = `${NAME}.prototype.with`;
-    const partial = Core.partial(fields);
-    if (partial === undefined)
-      throw Core.type("Argument to with() must contain some date/time fields.");
-    const calendar = self.#core.calendarId(self.#value);
-    const record = self.#core.fields(
-      calendar,
-      partial,
-      { day: true, month: true, year: true, time: true, offset: true },
-      "partial",
-    );
+    const wanted = { day: true, month: true, year: true, time: true, offset: true };
+    const record = self.#made.partial(fields, wanted);
     record.disambiguation = Core.disambiguation(options, method);
     record.offsetOption = Core.offsetOption(options, "prefer", method);
     record.overflow = Core.overflow(options, method);
-    return ZonedDateTime.made(self.#core, self.#call("with", undefined, record));
+    return ZonedDateTime.made(self.#made.core, self.#made.call("with", undefined, record));
   }
 
   withCalendar(calendar: unknown): ZonedDateTime {
     const self = ZonedDateTime.brand.receive(this, "withCalendar");
-    const id = self.#core.calendar(calendar);
-    return ZonedDateTime.made(self.#core, self.#call("withCalendar", undefined, { calendar: id }));
+    const id = self.#made.core.calendar(calendar);
+    return ZonedDateTime.made(
+      self.#made.core,
+      self.#made.call("withCalendar", undefined, { calendar: id }),
+    );
   }
 
   withPlainTime(time?: unknown): ZonedDateTime {
@@ -101,16 +91,16 @@ export class ZonedDateTime {
     const held =
       time === undefined
         ? undefined
-        : self.#core.time(time, undefined, `${NAME}.prototype.withPlainTime`);
-    return ZonedDateTime.made(self.#core, self.#call("withPlainTime", held));
+        : self.#made.core.time(time, undefined, `${NAME}.prototype.withPlainTime`);
+    return ZonedDateTime.made(self.#made.core, self.#made.call("withPlainTime", held));
   }
 
   withTimeZone(timeZone: unknown): ZonedDateTime {
     const self = ZonedDateTime.brand.receive(this, "withTimeZone");
-    const zone = self.#core.timeZone(timeZone);
+    const zone = self.#made.core.timeZone(timeZone);
     return ZonedDateTime.made(
-      self.#core,
-      self.#call("withTimeZone", undefined, { timeZone: zone }),
+      self.#made.core,
+      self.#made.call("withTimeZone", undefined, { timeZone: zone }),
     );
   }
 
@@ -123,9 +113,8 @@ export class ZonedDateTime {
   }
 
   #add(op: string, duration: unknown, options: unknown): ZonedDateTime {
-    const other = this.#core.duration(duration);
-    const overflow = Core.overflow(options, `${NAME}.prototype.${op}`);
-    return ZonedDateTime.made(this.#core, this.#call(op, other, { overflow }));
+    const method = `${NAME}.prototype.${op}`;
+    return ZonedDateTime.made(this.#made.core, this.#made.added(op, duration, options, method));
   }
 
   until(other: unknown, options?: unknown): Duration {
@@ -138,48 +127,31 @@ export class ZonedDateTime {
 
   #difference(op: string, other: unknown, options: unknown): Duration {
     const method = `${NAME}.prototype.since`;
-    const target = this.#core.zonedDateTime(other, undefined, method);
-    const mine = this.#core.calendarId(this.#value);
-    if (mine !== this.#core.calendarId(target)) {
-      throw new RangeError("Mismatched calendars.");
-    }
-    const settings = Core.difference(options, method);
-    return Duration.made(this.#core, this.#call(op, target, settings));
+    const target = this.#made.core.zonedDateTime(other, undefined, method);
+    return Duration.made(
+      this.#made.core,
+      this.#made.calendarDifference(op, target, options, method),
+    );
   }
 
   round(roundTo: unknown): ZonedDateTime {
     const self = ZonedDateTime.brand.receive(this, "round");
-    const options = Core.roundTo(
-      roundTo,
-      "Temporal.PlainDateTime.prototype.round",
-      "Must specify a roundTo parameter.",
-      "roundTo must be an object.",
-    );
-    const roundingIncrement = Core.increment(options);
-    const roundingMode = Core.mode(options, "halfExpand");
-    const smallestUnit = Core.unit(options, "smallestUnit", true) ?? "nanosecond";
-    Core.validate(smallestUnit, "time", "day");
     return ZonedDateTime.made(
-      self.#core,
-      self.#call("round", undefined, { roundingIncrement, roundingMode, smallestUnit }),
+      self.#made.core,
+      self.#made.rounded(roundTo, "Temporal.PlainDateTime.prototype.round", "day"),
     );
   }
 
   equals(other: unknown): unknown {
     const self = ZonedDateTime.brand.receive(this, "equals");
-    const target = self.#core.zonedDateTime(other, undefined, `${NAME}.prototype.equals`);
-    return self.#core.natives.temporalCall("equals", self.#value, target, undefined, {});
+    const method = `${NAME}.prototype.equals`;
+    return self.#made.ask("equals", self.#made.core.zonedDateTime(other, undefined, method));
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
-    const self = ZonedDateTime.brand.receive(this, "toLocaleString");
-    return self.#core.localized(
-      self,
-      locales,
-      options,
-      "DateTimeFormat",
-      "Temporal.ZonedDateTime.prototype.toLocaleString",
-    );
+    return ZonedDateTime.brand
+      .receive(this, "toLocaleString")
+      .#made.localized(this, locales, options, NAME);
   }
 
   toString(options?: unknown): unknown {
@@ -195,23 +167,26 @@ export class ZonedDateTime {
     Core.validate(smallest, "time");
     if (smallest === "hour") throw Core.range("smallestUnit cannot be Hour.");
     if (smallest !== undefined) record.smallestUnit = smallest;
-    return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, record);
+    return self.#made.core.natives.temporalCall(
+      "toString",
+      self.#made.value,
+      undefined,
+      undefined,
+      record,
+    );
   }
 
   toJSON(): unknown {
-    const self = ZonedDateTime.brand.receive(this, "toJSON");
-    return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
+    return ZonedDateTime.brand.receive(this, "toJSON").#made.json();
   }
 
   valueOf(): never {
-    throw new TypeError(
-      `Do not use ${NAME}.prototype.valueOf; use ${NAME}.prototype.compare for comparison.`,
-    );
+    throw Made.unordered(NAME);
   }
 
   startOfDay(): ZonedDateTime {
     const self = ZonedDateTime.brand.receive(this, "startOfDay");
-    return ZonedDateTime.made(self.#core, self.#call("startOfDay"));
+    return ZonedDateTime.made(self.#made.core, self.#made.call("startOfDay"));
   }
 
   getTimeZoneTransition(direction: unknown): ZonedDateTime | null {
@@ -231,29 +206,35 @@ export class ZonedDateTime {
     if (chosen !== "next" && chosen !== "previous") {
       throw new RangeError(`Value ${chosen} out of range for ${method} options property direction`);
     }
-    const next = self.#core.natives.temporalCall("transition", self.#value, undefined, undefined, {
-      direction: chosen,
-    });
-    return next === null ? null : ZonedDateTime.made(self.#core, self.#core.object(next));
+    const next = self.#made.core.natives.temporalCall(
+      "transition",
+      self.#made.value,
+      undefined,
+      undefined,
+      {
+        direction: chosen,
+      },
+    );
+    return next === null ? null : ZonedDateTime.made(self.#made.core, self.#made.core.object(next));
   }
 
   toInstant(): Instant {
     const self = ZonedDateTime.brand.receive(this, "toInstant");
-    return Instant.made(self.#core, self.#call("toInstant"));
+    return Instant.made(self.#made.core, self.#made.call("toInstant"));
   }
 
   toPlainDate(): PlainDate {
     const self = ZonedDateTime.brand.receive(this, "toPlainDate");
-    return PlainDate.made(self.#core, self.#call("toPlainDate"));
+    return PlainDate.made(self.#made.core, self.#made.call("toPlainDate"));
   }
 
   toPlainTime(): PlainTime {
     const self = ZonedDateTime.brand.receive(this, "toPlainTime");
-    return PlainTime.made(self.#core, self.#call("toPlainTime"));
+    return PlainTime.made(self.#made.core, self.#made.call("toPlainTime"));
   }
 
   toPlainDateTime(): PlainDateTime {
     const self = ZonedDateTime.brand.receive(this, "toPlainDateTime");
-    return PlainDateTime.made(self.#core, self.#call("toPlainDateTime"));
+    return PlainDateTime.made(self.#made.core, self.#made.call("toPlainDateTime"));
   }
 }

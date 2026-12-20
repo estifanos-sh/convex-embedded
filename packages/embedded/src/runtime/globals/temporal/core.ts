@@ -15,14 +15,6 @@ import { ZonedDateTime } from "./zoned-date-time";
 import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Laid} */
-export class Made {
-  constructor(
-    readonly core: Core,
-    readonly value: object,
-  ) {}
-}
-
-/** {@link Laid} */
 export type Group = "date" | "time" | "datetime";
 
 /** {@link Laid} */
@@ -589,13 +581,21 @@ export class Core {
     return this.natives.temporalMake("TimePartial", record);
   }
 
+  #parsed(kind: string, item: string, options: unknown, method: string): object {
+    this.natives.temporalParse(kind, item, null);
+    Core.overflow(options, method);
+    return this.object(this.natives.temporalParse(kind, item, {}));
+  }
+
+  #partial(kind: string, item: object, wanted: Wanted, options: unknown, method: string): object {
+    const record = this.fields(this.calendarOrIso(item), item, wanted, "none");
+    record.overflow = Core.overflow(options, method);
+    return this.natives.temporalMake(kind, record);
+  }
+
   /** {@link Laid} */
   date(item: unknown, options: unknown, method: string): object {
-    if (typeof item === "string") {
-      this.natives.temporalParse("PlainDate", item, null);
-      Core.overflow(options, method);
-      return this.object(this.natives.temporalParse("PlainDate", item, {}));
-    }
+    if (typeof item === "string") return this.#parsed("PlainDate", item, options, method);
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("Date argument must be object or string.");
     const own = PlainDate.brand.value(item);
@@ -608,19 +608,18 @@ export class Core {
       Core.overflow(options, method);
       return this.object(this.natives.temporalCall("toPlainDate", from, undefined, undefined, {}));
     }
-    const calendar = this.calendarOrIso(object);
-    const record = this.fields(calendar, object, { day: true, month: true, year: true }, "none");
-    record.overflow = Core.overflow(options, method);
-    return this.natives.temporalMake("DatePartial", record);
+    return this.#partial(
+      "DatePartial",
+      object,
+      { day: true, month: true, year: true },
+      options,
+      method,
+    );
   }
 
   /** {@link Laid} */
   dateTime(item: unknown, options: unknown, method: string): object {
-    if (typeof item === "string") {
-      this.natives.temporalParse("PlainDateTime", item, null);
-      Core.overflow(options, method);
-      return this.object(this.natives.temporalParse("PlainDateTime", item, {}));
-    }
+    if (typeof item === "string") return this.#parsed("PlainDateTime", item, options, method);
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("DateTime argument must be object or string.");
     const own = PlainDateTime.brand.value(item);
@@ -642,24 +641,13 @@ export class Core {
         this.natives.temporalCall("toPlainDateTime", date, undefined, undefined, {}),
       );
     }
-    const calendar = this.calendarOrIso(object);
-    const record = this.fields(
-      calendar,
-      object,
-      { day: true, month: true, year: true, time: true },
-      "none",
-    );
-    record.overflow = Core.overflow(options, method);
-    return this.natives.temporalMake("DateTimePartial", record);
+    const wanted = { day: true, month: true, year: true, time: true };
+    return this.#partial("DateTimePartial", object, wanted, options, method);
   }
 
   /** {@link Laid} */
   yearMonth(item: unknown, options: unknown, method: string): object {
-    if (typeof item === "string") {
-      this.natives.temporalParse("PlainYearMonth", item, null);
-      Core.overflow(options, method);
-      return this.object(this.natives.temporalParse("PlainYearMonth", item, {}));
-    }
+    if (typeof item === "string") return this.#parsed("PlainYearMonth", item, options, method);
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("YearMonth argument must be object or string.");
     const own = PlainYearMonth.brand.value(item);
@@ -667,19 +655,12 @@ export class Core {
       Core.overflow(options, method);
       return own;
     }
-    const calendar = this.calendarOrIso(object);
-    const record = this.fields(calendar, object, { month: true, year: true }, "none");
-    record.overflow = Core.overflow(options, method);
-    return this.natives.temporalMake("YearMonthPartial", record);
+    return this.#partial("YearMonthPartial", object, { month: true, year: true }, options, method);
   }
 
   /** {@link Laid} */
   monthDay(item: unknown, options: unknown, method: string): object {
-    if (typeof item === "string") {
-      this.natives.temporalParse("PlainMonthDay", item, null);
-      Core.overflow(options, method);
-      return this.object(this.natives.temporalParse("PlainMonthDay", item, {}));
-    }
+    if (typeof item === "string") return this.#parsed("PlainMonthDay", item, options, method);
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("MonthDay argument must be object or string.");
     const own = PlainMonthDay.brand.value(item);
@@ -687,10 +668,13 @@ export class Core {
       Core.overflow(options, method);
       return own;
     }
-    const calendar = this.calendarOrIso(object);
-    const record = this.fields(calendar, object, { day: true, month: true, year: true }, "none");
-    record.overflow = Core.overflow(options, method);
-    return this.natives.temporalMake("MonthDayPartial", record);
+    return this.#partial(
+      "MonthDayPartial",
+      object,
+      { day: true, month: true, year: true },
+      options,
+      method,
+    );
   }
 
   /** {@link Laid} */

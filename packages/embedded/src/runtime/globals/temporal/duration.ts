@@ -1,6 +1,7 @@
 import { Options } from "../intl/options";
 import { Brand } from "./brand";
-import { Core, Made } from "./core";
+import { Core } from "./core";
+import { Made } from "./made";
 import type { TemporalRecord } from "./natives";
 import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
@@ -21,22 +22,19 @@ const FIELDS = [
 
 /** {@link Laid} */
 export class Duration {
-  readonly #core: Core;
-  readonly #value: object;
+  readonly #made: Made;
 
   static readonly brand = new Brand<Duration>("Duration", undefined, (value) =>
-    typeof value === "object" && value !== null && #value in value
-      ? { self: value, core: value.#core, value: value.#value }
+    typeof value === "object" && value !== null && #made in value
+      ? { self: value, core: value.#made.core, value: value.#made.value }
       : undefined,
   );
 
   constructor(context: Core | Made, ...fields: unknown[]) {
     if (context instanceof Made) {
-      this.#core = context.core;
-      this.#value = context.value;
+      this.#made = context;
       return;
     }
-    this.#core = context;
     const record: TemporalRecord = {};
     FIELDS.forEach((name, at) => {
       const value = fields[at];
@@ -46,7 +44,7 @@ export class Duration {
         throw Core.range("Integer out of range.");
       record[name] = number;
     });
-    this.#value = context.natives.temporalMake("Duration", record);
+    this.#made = new Made(context, context.natives.temporalMake("Duration", record));
   }
 
   static made(core: Core, value: object): Duration {
@@ -73,40 +71,37 @@ export class Duration {
     return core.relativeTo(object);
   }
 
-  #call(op: string, other?: object, record: TemporalRecord = {}, relativeTo?: object): object {
-    return this.#core.object(
-      this.#core.natives.temporalCall(op, this.#value, other, relativeTo, record),
-    );
-  }
-
   with(fields: unknown): Duration {
     const self = Duration.brand.receive(this, "with");
     const record = Core.durationFields(fields);
     for (const name of FIELDS) {
       if (record[name] === undefined)
-        record[name] = Number(self.#core.natives.temporalGet(self.#value, name));
+        record[name] = Number(self.#made.core.natives.temporalGet(self.#made.value, name));
     }
-    return Duration.made(self.#core, self.#core.natives.temporalMake("PartialDuration", record));
+    return Duration.made(
+      self.#made.core,
+      self.#made.core.natives.temporalMake("PartialDuration", record),
+    );
   }
 
   negated(): Duration {
     const self = Duration.brand.receive(this, "negated");
-    return Duration.made(self.#core, self.#call("negated"));
+    return Duration.made(self.#made.core, self.#made.call("negated"));
   }
 
   abs(): Duration {
     const self = Duration.brand.receive(this, "abs");
-    return Duration.made(self.#core, self.#call("abs"));
+    return Duration.made(self.#made.core, self.#made.call("abs"));
   }
 
   add(other: unknown): Duration {
     const self = Duration.brand.receive(this, "add");
-    return Duration.made(self.#core, self.#call("add", self.#core.duration(other)));
+    return Duration.made(self.#made.core, self.#made.moved("add", other));
   }
 
   subtract(other: unknown): Duration {
     const self = Duration.brand.receive(this, "subtract");
-    return Duration.made(self.#core, self.#call("subtract", self.#core.duration(other)));
+    return Duration.made(self.#made.core, self.#made.moved("subtract", other));
   }
 
   round(roundTo: unknown): Duration {
@@ -120,13 +115,13 @@ export class Duration {
     const record: TemporalRecord = {};
     const largest = Core.unit(options, "largestUnit", false);
     if (largest !== undefined) record.largestUnit = largest;
-    const relativeTo = self.#core.relativeTo(options.object);
+    const relativeTo = self.#made.core.relativeTo(options.object);
     record.roundingIncrement = Core.increment(options);
     record.roundingMode = Core.mode(options, "halfExpand");
     const smallest = Core.unit(options, "smallestUnit", false);
     Core.validate(smallest, "datetime");
     if (smallest !== undefined) record.smallestUnit = smallest;
-    return Duration.made(self.#core, self.#call("round", undefined, record, relativeTo));
+    return Duration.made(self.#made.core, self.#made.call("round", undefined, record, relativeTo));
   }
 
   total(totalOf: unknown): unknown {
@@ -138,15 +133,17 @@ export class Duration {
       "totalOf must be an object.",
       "unit",
     );
-    const relativeTo = self.#core.relativeTo(options.object);
+    const relativeTo = self.#made.core.relativeTo(options.object);
     const unit = Core.unit(options, "unit", true) ?? "nanosecond";
     Core.validate(unit, "datetime");
-    return self.#core.natives.temporalCall("total", self.#value, undefined, relativeTo, { unit });
+    return self.#made.core.natives.temporalCall("total", self.#made.value, undefined, relativeTo, {
+      unit,
+    });
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
     const self = Duration.brand.receive(this, "toLocaleString");
-    return self.#core.localized(
+    return self.#made.core.localized(
       self,
       locales,
       options,
@@ -158,9 +155,9 @@ export class Duration {
   toString(options?: unknown): unknown {
     const self = Duration.brand.receive(this, "toString");
     const read = Options.object(options, `${NAME}.prototype.toString`);
-    return self.#core.natives.temporalCall(
+    return self.#made.core.natives.temporalCall(
       "toString",
-      self.#value,
+      self.#made.value,
       undefined,
       undefined,
       Core.rounding(read),
@@ -168,13 +165,10 @@ export class Duration {
   }
 
   toJSON(): unknown {
-    const self = Duration.brand.receive(this, "toJSON");
-    return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
+    return Duration.brand.receive(this, "toJSON").#made.json();
   }
 
   valueOf(): never {
-    throw new TypeError(
-      `Do not use ${NAME}.prototype.valueOf; use ${NAME}.prototype.compare for comparison.`,
-    );
+    throw Made.unordered(NAME);
   }
 }

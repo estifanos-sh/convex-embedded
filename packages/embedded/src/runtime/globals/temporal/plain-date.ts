@@ -1,6 +1,6 @@
-import { Options } from "../intl/options";
 import { Brand } from "./brand";
-import { Core, Made } from "./core";
+import { Core } from "./core";
+import { Made } from "./made";
 import { Duration } from "./duration";
 import { PlainDateTime } from "./plain-date-time";
 import { PlainMonthDay } from "./plain-month-day";
@@ -12,12 +12,11 @@ const NAME = "Temporal.PlainDate";
 
 /** {@link Laid} */
 export class PlainDate {
-  readonly #core: Core;
-  readonly #value: object;
+  readonly #made: Made;
 
   static readonly brand = new Brand<PlainDate>("PlainDate", "PlainDate", (value) =>
-    typeof value === "object" && value !== null && #value in value
-      ? { self: value, core: value.#core, value: value.#value }
+    typeof value === "object" && value !== null && #made in value
+      ? { self: value, core: value.#made.core, value: value.#made.value }
       : undefined,
   );
 
@@ -29,17 +28,18 @@ export class PlainDate {
     calendar?: unknown,
   ) {
     if (context instanceof Made) {
-      this.#core = context.core;
-      this.#value = context.value;
+      this.#made = context;
       return;
     }
-    this.#core = context;
     const year = Core.truncation(isoYear);
     const month = Core.truncation(isoMonth);
     const day = Core.truncation(isoDay);
     const id = context.canonical(calendar);
     if (!PlainDate.iso(year, month, day)) throw Core.range("Invalid ISO date.");
-    this.#value = context.natives.temporalMake("PlainDate", { year, month, day, calendar: id });
+    this.#made = new Made(
+      context,
+      context.natives.temporalMake("PlainDate", { year, month, day, calendar: id }),
+    );
   }
 
   /** {@link Laid} */
@@ -65,24 +65,14 @@ export class PlainDate {
     return core.natives.temporalCall("compare", left, right, undefined, {});
   }
 
-  #call(
-    op: string,
-    other?: object,
-    record: Record<string, string | number | boolean> = {},
-  ): object {
-    return this.#core.object(
-      this.#core.natives.temporalCall(op, this.#value, other, undefined, record),
-    );
-  }
-
   toPlainYearMonth(): PlainYearMonth {
     const self = PlainDate.brand.receive(this, "toPlainYearMonth");
-    return PlainYearMonth.made(self.#core, self.#call("toPlainYearMonth"));
+    return PlainYearMonth.made(self.#made.core, self.#made.call("toPlainYearMonth"));
   }
 
   toPlainMonthDay(): PlainMonthDay {
     const self = PlainDate.brand.receive(this, "toPlainMonthDay");
-    return PlainMonthDay.made(self.#core, self.#call("toPlainMonthDay"));
+    return PlainMonthDay.made(self.#made.core, self.#made.call("toPlainMonthDay"));
   }
 
   add(duration: unknown, options?: unknown): PlainDate {
@@ -95,32 +85,27 @@ export class PlainDate {
 
   #add(op: string, duration: unknown, options: unknown): PlainDate {
     const method = `${NAME}.prototype.${op}`;
-    const other = this.#core.duration(duration);
-    const overflow = Core.overflow(options, method);
-    return PlainDate.made(this.#core, this.#call(op, other, { overflow }));
+    return PlainDate.made(this.#made.core, this.#made.added(op, duration, options, method));
   }
 
   with(fields: unknown, options?: unknown): PlainDate {
     const self = PlainDate.brand.receive(this, "with");
-    const method = `${NAME}.prototype.with`;
-    const partial = Core.partial(fields);
-    if (partial === undefined)
-      throw Core.type("Argument to with() must contain some date/time fields.");
-    const calendar = self.#core.calendarId(self.#value);
-    const record = self.#core.fields(
-      calendar,
-      partial,
+    const value = self.#made.with(
+      fields,
+      options,
       { day: true, month: true, year: true },
-      "partial",
+      `${NAME}.prototype.with`,
     );
-    record.overflow = Core.overflow(options, method);
-    return PlainDate.made(self.#core, self.#call("with", undefined, record));
+    return PlainDate.made(self.#made.core, value);
   }
 
   withCalendar(calendar: unknown): PlainDate {
     const self = PlainDate.brand.receive(this, "withCalendar");
-    const id = self.#core.calendar(calendar);
-    return PlainDate.made(self.#core, self.#call("withCalendar", undefined, { calendar: id }));
+    const id = self.#made.core.calendar(calendar);
+    return PlainDate.made(
+      self.#made.core,
+      self.#made.call("withCalendar", undefined, { calendar: id }),
+    );
   }
 
   until(other: unknown, options?: unknown): Duration {
@@ -133,19 +118,17 @@ export class PlainDate {
 
   #difference(op: string, other: unknown, options: unknown): Duration {
     const method = `${NAME}.prototype.${op}`;
-    const target = this.#core.date(other, undefined, method);
-    const mine = this.#core.calendarId(this.#value);
-    if (mine !== this.#core.calendarId(target)) {
-      throw new RangeError("Mismatched calendars.");
-    }
-    const settings = Core.difference(options, method);
-    return Duration.made(this.#core, this.#call(op, target, settings));
+    const target = this.#made.core.date(other, undefined, method);
+    return Duration.made(
+      this.#made.core,
+      this.#made.calendarDifference(op, target, options, method),
+    );
   }
 
   equals(other: unknown): unknown {
     const self = PlainDate.brand.receive(this, "equals");
-    const target = self.#core.date(other, undefined, `${NAME}.prototype.equals`);
-    return self.#core.natives.temporalCall("equals", self.#value, target, undefined, {});
+    const method = `${NAME}.prototype.equals`;
+    return self.#made.ask("equals", self.#made.core.date(other, undefined, method));
   }
 
   toPlainDateTime(time?: unknown): PlainDateTime {
@@ -153,13 +136,13 @@ export class PlainDate {
     const held =
       time === undefined
         ? undefined
-        : self.#core.time(time, undefined, "Temporal.PlainDate.toPlainDateTime");
-    return PlainDateTime.made(self.#core, self.#call("toPlainDateTime", held));
+        : self.#made.core.time(time, undefined, "Temporal.PlainDate.toPlainDateTime");
+    return PlainDateTime.made(self.#made.core, self.#made.call("toPlainDateTime", held));
   }
 
   toZonedDateTime(item: unknown): ZonedDateTime {
     const self = PlainDate.brand.receive(this, "toZonedDateTime");
-    const core = self.#core;
+    const core = self.#made.core;
     let timeZone: string;
     let time: unknown;
     const object = Core.receiver(item);
@@ -178,37 +161,25 @@ export class PlainDate {
       time === undefined
         ? undefined
         : core.time(time, undefined, "Temporal.PlainDate.toZonedDateTime");
-    return ZonedDateTime.made(core, self.#call("toZonedDateTime", held, { timeZone }));
+    return ZonedDateTime.made(core, self.#made.call("toZonedDateTime", held, { timeZone }));
   }
 
   toString(options?: unknown): unknown {
     const self = PlainDate.brand.receive(this, "toString");
-    const read = Options.object(options, `${NAME}.prototype.toString`);
-    const calendarName = Core.calendarName(read);
-    return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {
-      calendarName,
-    });
+    return self.#made.named(options, `${NAME}.prototype.toString`);
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
-    const self = PlainDate.brand.receive(this, "toLocaleString");
-    return self.#core.localized(
-      self,
-      locales,
-      options,
-      "DateTimeFormat",
-      "Temporal.PlainDate.prototype.toLocaleString",
-    );
+    return PlainDate.brand
+      .receive(this, "toLocaleString")
+      .#made.localized(this, locales, options, NAME);
   }
 
   toJSON(): unknown {
-    const self = PlainDate.brand.receive(this, "toJSON");
-    return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
+    return PlainDate.brand.receive(this, "toJSON").#made.json();
   }
 
   valueOf(): never {
-    throw new TypeError(
-      `Do not use ${NAME}.prototype.valueOf; use ${NAME}.prototype.compare for comparison.`,
-    );
+    throw Made.unordered(NAME);
   }
 }
