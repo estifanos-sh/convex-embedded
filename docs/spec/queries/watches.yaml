@@ -62,7 +62,7 @@ Rewritten:
     never answered by its earlier agreement with it, its own write's overlay included (Overlay):
     the write may move a row out of the copy while the store keeps it for another page.
   from: [Online, Overlay, principles.Deterministic]
-  checked: [withheld, landed]
+  checked: [withheld]
 
 Connected:
   rule: >-
@@ -334,7 +334,7 @@ Overlay:
     that threw: the copy cannot be read whole, and the watch waits as for one a field holds back
     (Holds), offline the run answering.
   from: [Unsettled, OwnWrites, Holds]
-  checked: [reads, landed, readlag]
+  checked: [reads, readlag]
 
 Settled:
   rule: >-
@@ -531,7 +531,6 @@ Ordered:
     UTF-8 order, as the deployment hands a plain Convex client a query's result: a key an edit adds
     lands in that order, never after the keys the answer held.
   from: [Shared, principles.Convex]
-  checked: [landed]
   source:
     - name: Convex
       what: a returned value is a ConvexObject, a BTreeMap of its fields, packed as JSON in that order

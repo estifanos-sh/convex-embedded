@@ -138,4 +138,3 @@ Durable:
     each field under the newest it held. The page's write also keeps which held pages disclose each
     field, so a reopen costs the fields followed, never a field held and not followed.
   from: [fields/log.Followed, principles.NoLoss, principles.Cost]
-  checked: [install]

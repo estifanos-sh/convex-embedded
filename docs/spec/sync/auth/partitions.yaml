@@ -37,7 +37,6 @@ Unpushed:
     The left partition's unpushed writes stay there and land once, under their own principal: a
     later session of the same user lands them.
   from: [Partition, principles.NoLoss]
-  checked: [online]
 
 Clear:
   rule: >-

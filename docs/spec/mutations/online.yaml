@@ -43,7 +43,7 @@ Barrier:
       principles.Typed,
       sync/replication.Mismatch,
     ]
-  checked: [unlanded, landed, nested, mismatch]
+  checked: [unlanded, nested, mismatch]
 
 Offline:
   rule: >-

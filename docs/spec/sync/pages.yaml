@@ -423,7 +423,6 @@ Release:
     query lists none while it fails (Subscribed): each row it held stays only while another held
     query lists it or its birth holds it.
   from: [Held, principles.Deterministic]
-  checked: [online]
 
 Quiet:
   rule: >-

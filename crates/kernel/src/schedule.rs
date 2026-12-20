@@ -255,7 +255,8 @@ impl Schedule {
         self.conclude(store, calls, broken);
     }
 
-    /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
+    /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed;
+    /// docs/spec/sync/auth/partitions.yaml, Fenced
     fn conclude(&mut self, store: &EmbeddedStore, calls: &Calls, broken: &mut Broken) {
         let owed = match std::mem::replace(&mut self.leased, Lease::free()) {
             Lease::Ended(owed) => owed,

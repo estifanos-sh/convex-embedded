@@ -26,7 +26,7 @@ Archive:
       fields/log.Prepared,
       fields/log.Unlisted,
     ]
-  checked: [settled, plain, untyped, handles, held]
+  checked: [settled, plain, untyped, held]
 
 AfterImage:
   rule: >-
@@ -94,7 +94,6 @@ Origin:
     settling transaction, `code` and `data`: the thrown `ConvexError` data, or
     `{ refusal: "limitExceeded" }` when inadmissible.
   from: [Archive, principles.Typed]
-  checked: [handles]
 
 Sequenced:
   rule: >-
@@ -102,7 +101,6 @@ Sequenced:
     from the archiving feed entry; any other Head or `none`, a held `replaced` among them, names no
     code or data.
   from: [Origin, fields/merge.Refused]
-  checked: [handles]
 
 Mutation:
   rule: >-

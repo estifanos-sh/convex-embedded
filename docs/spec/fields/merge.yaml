@@ -58,7 +58,6 @@ Head:
     one per written field (empty where `B` stands), the answer naming those the record did not
     carry, and the device archives what it showed as a `rejected` revision once the entry lands.
   from: [Reads, principles.Convex, principles.NoLoss]
-  checked: [head]
 
 None:
   rule: A run writing nothing new is `none`; its plain writes apply, archived the same way.
@@ -74,7 +73,6 @@ Refused:
     carries the failure; data past Convex's document size in the log page is refused
     `limitExceeded` without it, so no data keeps a record queued.
   from: [Head, principles.NoLoss, principles.Typed]
-  checked: [refuse]
 
 Row:
   rule: >-
@@ -125,7 +123,7 @@ Cut:
     Convex runs a mutation on what the last one committed. A row's held fields land at one bound, its settle and its
     hold folding them together (fields/log.yaml, Slice, Hold).
   from: [principles.Convex, principles.Deterministic, Record, Frontier, fields/log.Cursor]
-  checked: [torn, pending, row, cutfold]
+  checked: [cutfold]
 
 Named:
   rule: >-
@@ -259,7 +257,6 @@ Answered:
     `pending_cut`, `carried_prefix`). A record whose run wrote at head a field it carried no row of
     reaches that field by the feed alone (fields/log.yaml, Written).
   from: [Unsettled, Head, Cut, fields/ids.Mismatch]
-  checked: [pending]
 
 Unheld:
   rule: >-

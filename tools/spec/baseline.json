@@ -43,30 +43,12 @@
   },
   "dead": [],
   "unknown": [
-    "spec/fields/feeds.yaml#Durable: install",
     "spec/fields/log.yaml#Reread: landed",
     "spec/fields/log.yaml#Unrendered: row",
-    "spec/fields/merge.yaml#Answered: pending",
-    "spec/fields/merge.yaml#Cut: pending",
-    "spec/fields/merge.yaml#Cut: row",
-    "spec/fields/merge.yaml#Cut: torn",
-    "spec/fields/merge.yaml#Head: head",
-    "spec/fields/merge.yaml#Refused: refuse",
-    "spec/mutations/delete.yaml#Collected: collect",
-    "spec/mutations/online.yaml#Barrier: landed",
-    "spec/mutations/revisions.yaml#Archive: handles",
-    "spec/mutations/revisions.yaml#Origin: handles",
-    "spec/mutations/revisions.yaml#Sequenced: handles",
-    "spec/queries/watches.yaml#Ordered: landed",
-    "spec/queries/watches.yaml#Overlay: landed",
-    "spec/queries/watches.yaml#Rewritten: landed",
-    "spec/sync/auth/partitions.yaml#Unpushed: online",
-    "spec/sync/pages.yaml#Release: online",
     "spec/sync/peers.yaml#Advertised: nearby",
     "spec/sync/peers.yaml#Book: nearby",
     "spec/sync/peers.yaml#Dialed: nearby",
-    "spec/sync/peers.yaml#Members: nearby",
-    "spec/sync/peers.yaml#Placed: row"
+    "spec/sync/peers.yaml#Members: nearby"
   ],
   "explicit": []
 }

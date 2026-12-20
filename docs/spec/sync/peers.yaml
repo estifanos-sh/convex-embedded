@@ -134,7 +134,7 @@ Placed:
       principles.Deterministic,
       principles.Cost,
     ]
-  checked: [row, paged]
+  checked: [paged]
   source:
     - name: Conflict-free replicated data types
       what: a last-writer-wins register per field under a total order, a delete the top of the semilattice

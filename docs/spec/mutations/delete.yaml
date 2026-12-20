@@ -7,7 +7,6 @@ Collected:
     as any refusal (mutations/revisions.yaml, Archive); rows that name the deleted one never
     cascade, as Convex deletes nothing a reference names.
   from: [mutations/revisions.Archive, principles.Convex, principles.Cost]
-  checked: [collect]
 
 Gone:
   rule: >-
