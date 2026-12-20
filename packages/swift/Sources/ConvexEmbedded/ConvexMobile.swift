@@ -8,6 +8,7 @@ import Foundation
 import os
 
 /// docs/spec/runtime/swift.yaml, Shape, Routed, Started
+// docs/spec/runtime/swift.yaml, Authed
 public class ConvexClient: @unchecked Sendable {
   let opening: Opener
   /// docs/spec/fields/base.yaml, Device
@@ -256,12 +257,12 @@ private final class AuthSession<T>: @unchecked Sendable {
     operations.yield { now in (.asked(login, previous: now.previous), {}) }
   }
 
-  func loginFailed(_ login: Login, on client: ConvexClient) async {
+  func loginFailed(_ login: Login, on opening: Opener) async {
     try? await perform { now in
       guard case .asked(let asked, let previous) = now, asked === login else { return (now, .success(())) }
       if case .signedIn = previous {
         do {
-          try await client.setAuthCallback(provider: nil)
+          try await opening.authorize(nil)
         } catch {
           dump(error)
         }
@@ -272,12 +273,12 @@ private final class AuthSession<T>: @unchecked Sendable {
 
   /// docs/spec/runtime/swift.yaml, Authed
   func install(
-    _ bridge: AuthTokenProviderBridge, authData: T, for login: Login, on client: ConvexClient
+    _ bridge: AuthTokenProviderBridge, authData: T, for login: Login, on opening: Opener
   ) async throws {
     try await perform { now in
       guard case .asked(let asked, let previous) = now, asked === login else { return (now, .failure(CancellationError())) }
       do {
-        try await client.setAuthCallback(provider: bridge)
+        try await opening.authorize(bridge)
         return (.settled(.signedIn(login, bridge, authData)), .success(()))
       } catch {
         return (.settled(previous), .failure(error))
@@ -286,10 +287,10 @@ private final class AuthSession<T>: @unchecked Sendable {
   }
 
   /// docs/spec/runtime/swift.yaml, Authed
-  func clear(on client: ConvexClient) async throws {
+  func clear(on opening: Opener) async throws {
     try await perform { now in
       do {
-        try await client.setAuthCallback(provider: nil)
+        try await opening.authorize(nil)
         return (.settled(.signedOut), .success(()))
       } catch {
         return (now, .failure(error))
@@ -298,16 +299,16 @@ private final class AuthSession<T>: @unchecked Sendable {
   }
 
   /// docs/spec/runtime/swift.yaml, Authed
-  func pushToken(_ token: String?, on client: ConvexClient) {
+  func pushToken(_ token: String?, on opening: Opener) {
     operations.yield { now in
       do {
         if let token {
           guard case .settled(.signedIn(let login, let current, let data)) = now else { return (now, {}) }
           let next = AuthTokenProviderBridge(token: token, getValidToken: current.getValidToken)
-          try await client.setAuthCallback(provider: next)
+          try await opening.authorize(next)
           return (.settled(.signedIn(login, next, data)), {})
         }
-        try await client.setAuthCallback(provider: nil)
+        try await opening.authorize(nil)
       } catch {
         dump(error)
       }
@@ -330,6 +331,7 @@ private final class AuthSession<T>: @unchecked Sendable {
 }
 
 /// docs/spec/runtime/swift.yaml, Shape
+// docs/spec/runtime/swift.yaml, Authed
 public class ConvexClientWithAuth<T: Sendable>: ConvexClient, @unchecked Sendable {
   private let authProvider: any AuthProvider<T>
   private let authSession = AuthSession<T>()
@@ -364,7 +366,7 @@ public class ConvexClientWithAuth<T: Sendable>: ConvexClient, @unchecked Sendabl
   public func logout() async {
     do {
       try await authProvider.logout()
-      try await authSession.clear(on: self)
+      try await authSession.clear(on: opening)
     } catch {
       dump(error)
     }
@@ -379,7 +381,7 @@ public class ConvexClientWithAuth<T: Sendable>: ConvexClient, @unchecked Sendabl
       authData = try await strategy(idTokenHandler)
     } catch {
       dump(error)
-      await authSession.loginFailed(login, on: self)
+      await authSession.loginFailed(login, on: opening)
       return Result.failure(error)
     }
     let token = authProvider.extractIdToken(from: authData)
@@ -394,7 +396,7 @@ public class ConvexClientWithAuth<T: Sendable>: ConvexClient, @unchecked Sendabl
       }
     )
     do {
-      try await authSession.install(bridge, authData: authData, for: login, on: self)
+      try await authSession.install(bridge, authData: authData, for: login, on: opening)
       return Result.success(authData)
     } catch {
       dump(error)
@@ -405,9 +407,8 @@ public class ConvexClientWithAuth<T: Sendable>: ConvexClient, @unchecked Sendabl
   /// docs/spec/runtime/swift.yaml, Authed
   private func onIdTokenHandler() -> @Sendable (String?) -> Void {
     // docs/spec/runtime/swift.yaml, Authed
-    { [weak self] token in
-      guard let self else { return }
-      authSession.pushToken(token, on: self)
+    { [opening, weak authSession] token in
+      authSession?.pushToken(token, on: opening)
     }
   }
 

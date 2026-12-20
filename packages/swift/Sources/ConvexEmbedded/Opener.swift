@@ -30,12 +30,6 @@ extension ConvexClient {
     }
   }
 
-  /// docs/spec/runtime/swift.yaml, Authed
-  func setAuthCallback(provider: AuthTokenProvider?) async throws {
-    let source: TokenSource? = provider.map { held in { refresh in try await held.fetchToken(forceRefresh: refresh) } }
-    try await hosted { try await $0.install(source) }
-  }
-
   /// docs/spec/mutations/optimistic.yaml, Plain
   var optimism: Optimism { taken.optimism }
 
@@ -92,12 +86,12 @@ extension ConvexClient {
 
   /// docs/spec/runtime/swift.yaml, Codec
   private static func encode(_ args: [String: String]) throws -> [UInt8] {
-    var text = "{"
-    for (name, json) in args {
-      if text.utf8.count > 1 { text += "," }
-      text += try String(decoding: JSONEncoder().encode(name), as: UTF8.self) + ":" + json
-    }
     do {
+      var text = "{"
+      for (name, json) in args {
+        if text.utf8.count > 1 { text += "," }
+        text += try String(decoding: JSONEncoder().encode(name), as: UTF8.self) + ":" + json
+      }
       return try Core.value(json: text + "}")
     } catch {
       throw failure(error)
@@ -211,6 +205,17 @@ actor Opener {
     } catch {
       if case .asked(let asked) = phase, asked == opening { phase = .idle }
       throw error
+    }
+  }
+
+  /// docs/spec/runtime/swift.yaml, Authed
+  nonisolated func authorize(_ provider: AuthTokenProvider?) async throws {
+    let source: TokenSource? = provider.map { held in { refresh in try await held.fetchToken(forceRefresh: refresh) } }
+    let device = try await device()
+    do {
+      try await device.install(source)
+    } catch {
+      throw ConvexClient.failure(error)
     }
   }
 

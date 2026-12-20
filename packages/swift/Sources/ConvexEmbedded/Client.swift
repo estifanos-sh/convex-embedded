@@ -78,15 +78,6 @@ public protocol AuthTokenProvider: AnyObject {
   func fetchToken(forceRefresh: Bool) async throws -> String?
 }
 
-/// docs/spec/runtime/swift.yaml, Published
-public protocol QuerySubscriber: AnyObject {
-  /// docs/spec/runtime/swift.yaml, Thrown
-  func onError(message: String, value: String?)
-
-  /// docs/spec/runtime/swift.yaml, Shape
-  func onUpdate(value: String)
-}
-
 public protocol SubscriptionHandleProtocol: AnyObject {
   func cancel()
 }
@@ -117,43 +108,4 @@ protocol ConnectionStateSubscriber: WebSocketStateSubscriber {
   func onProtocolChange(state: ProtocolState)
   func onPausedChange(_ paused: Paused?)
   func onFailureChange(failure: ClientError?)
-}
-
-/// docs/spec/runtime/swift.yaml, Shape
-public protocol MobileConvexClientProtocol: AnyObject {
-  func action(name: String, args: [String: String]) async throws -> String
-
-  func mutation(name: String, args: [String: String]) async throws -> String
-
-  func query(name: String, args: [String: String]) async throws -> String
-
-  /// docs/spec/runtime/swift.yaml, Authed
-  func setAuth(token: String?) async throws
-
-  /// docs/spec/runtime/swift.yaml, Authed
-  func setAuthCallback(provider: AuthTokenProvider?) async throws
-
-  /// docs/spec/runtime/swift.yaml, Published
-  func subscribe(name: String, args: [String: String], subscriber: QuerySubscriber) async throws
-    -> SubscriptionHandle
-
-  /// docs/spec/runtime/swift.yaml, Flushed
-  func flush() async throws
-
-  /// docs/spec/runtime/swift.yaml, Cleared
-  func clear() async throws
-
-  /// docs/spec/runtime/swift.yaml, Closed
-  func close() async throws
-}
-
-extension MobileConvexClientProtocol {
-  /// docs/spec/runtime/swift.yaml, Storeless
-  public func flush() async throws {}
-
-  /// docs/spec/runtime/swift.yaml, Storeless
-  public func clear() async throws {}
-
-  /// docs/spec/runtime/swift.yaml, Storeless
-  public func close() async throws {}
 }

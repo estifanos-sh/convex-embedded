@@ -3,21 +3,20 @@
 
 Shape:
   rule: >-
-    The library is convex-swift's `ConvexMobile` API under its own module name, `ConvexEmbedded`, so an
-    app can link both packages: `ConvexClient`, `ConvexClientWithAuth`,
-    `AuthProvider`, `AuthState`, `ConvexEncodable` and the decoding wrappers keep the SDK's names,
-    signatures and documentation (`ConvexMobile.swift`, `Encoding.swift` and `Decoding.swift` are
-    the SDK's, Apache License 2.0, per the root `NOTICE`), and the types the SDK takes from its UniFFI module
-    (`MobileConvexClientProtocol`, `ClientError`, `WebSocketState`, `QuerySubscriber`,
-    `SubscriptionHandle`, `AuthTokenProvider`) are declared in `Client.swift` with the same names
-    and shapes, spelled as the SDK spells them, so code written against convex-swift compiles
-    against this package unchanged. It adds only what the device needs: a `store` parameter
-    (`EmbeddedStore`), `ClientError.EmbeddedError`, `flush`, `clear`, `close`,
+    The library is convex-swift's `ConvexMobile` API under its own module name, `ConvexEmbedded`, so
+    an app can link both packages: `ConvexClient`, `ConvexClientWithAuth`, `AuthProvider`,
+    `AuthState`, `ConvexEncodable` and the decoding wrappers keep the SDK's names, signatures and
+    documentation (`ConvexMobile.swift`, `Encoding.swift` and `Decoding.swift` are the SDK's, Apache
+    License 2.0, per the root `NOTICE`), and the types its public API names from its UniFFI module
+    (`ClientError`, `WebSocketState`, `SubscriptionHandle`, `AuthTokenProvider`) are declared in
+    `Client.swift` with the same names and shapes, so code written against convex-swift's public API
+    compiles against this package unchanged. One `ConvexClient` runs every call over the device's
+    core; there is no second client beneath it. It adds only what the device needs: a `store`
+    parameter (`EmbeddedStore`), `ClientError.EmbeddedError`, `flush`, `clear`, `close`,
     `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers`, `watchTransitions` and
     `mutation(_:with:optimisticUpdate:)` with its `OptimisticLocalStore` (Optimistic), each marked
-    "Not in convex-swift" where it is public. Its `Convex-Client` header
-    reports `convexMobileVersion`. `MobileConvexClientProtocol` marshals JSON text: each argument is
-    the Convex JSON text of one value, and each result is Convex JSON text.
+    "Not in convex-swift" where it is public. Its `Convex-Client` header reports
+    `convexMobileVersion`.
   from: [principles.Convex]
 
 Routed:
@@ -55,9 +54,7 @@ Thrown:
     (errors/codes.yaml, Bridged); `ServerError(msg:)` for any other error a handler threw; and
     `InternalError(msg:)` only for the application's own arguments a subscription cannot encode or
     a subscription value that is not its type. A returning call whose result is not its type
-    throws the `DecodingError`. A `QuerySubscriber`'s `onError` takes the message and the data's
-    JSON text (nil for any other error), which drop the code, so the library's own subscribers hear
-    the typed failure whole.
+    throws the `DecodingError`.
   from: [Shape, errors/codes.Typed, errors/codes.Bridged, principles.Typed]
 
 Started:
@@ -97,13 +94,6 @@ Cleared:
     erases the whole store and its outbox, has no counterpart.
   from: [Started, principles.NoLoss, sync/status.Inflight]
 
-Storeless:
-  rule: >-
-    A `MobileConvexClientProtocol` with no store of its own (convex-swift's own client) answers
-    `flush`, `clear` and `close` at once, doing nothing: it has nothing to make durable, clear or
-    close.
-  from: [Shape]
-
 Published:
   rule: >-
     `subscribe` holds the query for its publisher until the publisher's last subscriber stops
@@ -121,14 +111,13 @@ Connection:
     `connecting` otherwise (connecting, waiting on the reconnect backoff, or offline), each change
     once, a new subscriber hearing only changes after it subscribes, and a client with no deployment
     never connecting. `watchConnectionState` publishes Convex's `ConnectionState`, the current one
-    first, as a Kotlin `StateFlow` replays it, then each one whose facts moved: the socket's facts
-    from any client's `WebSocketStateSubscriber`, the in-flight facts and the oldest request's time
-    from the store's own client alone, each write the device committed and the deployment has not
-    settled a mutation in flight from its commit, so a client is synced only while its socket is
-    open and nothing is in flight; the core's status less what Convex's `ConnectionState` does not
-    carry (sync/status.yaml, Hosts). `watchProtocol` and `watchFailure` publish the deployment's
-    wire contract and the failure replication ended by, the current value first (sync/status.yaml,
-    Protocol, Failed).
+    first, as a Kotlin `StateFlow` replays it, then each one whose facts moved, all read from the
+    core's status: the socket's facts, the in-flight facts and the oldest request's time, each write
+    the device committed and the deployment has not settled a mutation in flight from its commit, so
+    a client is synced only while its socket is open and nothing is in flight; the core's status
+    less what Convex's `ConnectionState` does not carry (sync/status.yaml, Hosts). `watchProtocol`
+    and `watchFailure` publish the deployment's wire contract and the failure replication ended by,
+    the current value first (sync/status.yaml, Protocol, Failed).
   from: [Started, sync/status.Hosts, sync/status.Inflight, sync/status.Protocol, sync/status.Failed]
 
 Authed:
@@ -350,8 +339,8 @@ Followed:
     subscriber once it is read and landed once for all of them, each subscriber holding the same
     node getting the same landed node (queries/watches.yaml, Fan, Shared), and none while it loads;
     a subscriber that cannot land the edits tells the core it holds no answer (queries/watches.yaml,
-    Unheld). A typed subscriber decodes the tree, any other reads its Convex JSON, each on the
-    host's queue, and the result is handed on the main thread with the rest of its turn's answers.
+    Unheld). The subscriber decodes the tree on the host's queue, and the result is handed on the
+    main thread with the rest of its turn's answers.
   from: [queries/watches.Fan, queries/watches.Shared, queries/watches.Unheld, Handed]
 
 Codec:
@@ -373,14 +362,13 @@ Rooms:
     scope's completed member links, the `EMBEDDED_PEER_REFUSED` reason (sync/peers.yaml, Gated) the
     latest link was refused for until a link opens, and the rooms the device is seated in. The host
     tells the core when the report gains its first reader and loses its last, the core reporting
-    only while one observes it (sync/peers.yaml, Observed), so nothing is published before the
-    first report and a client whose calls reach no store of the device publishes nothing. Links
-    reach members on the local network through Bonjour, which needs the app's
+    only while one observes it (sync/peers.yaml, Observed), so nothing is published before the first
+    report. Links reach members on the local network through Bonjour, which needs the app's
     `NSLocalNetworkUsageDescription` and `_convex-embedded._udp` in `NSBonjourServices`. A
-    `PeerRoom` is the audience row's id, each member account but the device
-    alone by the user id its verified keyring log names, `deepest` (sync/peers.yaml, Checked) and
-    `convicted` (sync/peers.yaml, Forked); a `PeerMember` the turns of its devices held and heard
-    of, and the user whose device carries them (sync/peers.yaml, Fingers).
+    `PeerRoom` is the audience row's id, each member account but the device alone by the user id its
+    verified keyring log names, `deepest` (sync/peers.yaml, Checked) and `convicted`
+    (sync/peers.yaml, Forked); a `PeerMember` the turns of its devices held and heard of, and the
+    user whose device carries them (sync/peers.yaml, Fingers).
   from:
     [
       sync/peers.Observed,
