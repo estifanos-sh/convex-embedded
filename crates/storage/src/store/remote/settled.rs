@@ -145,12 +145,7 @@ impl Txn<'_> {
             return Ok(false);
         };
         // docs/spec/sync/pages.yaml, Release, Dropped
-        if let Some(mut head) = self.remote_doc_read(&member.table, &local_id)?
-            && head.born
-        {
-            head.born = false;
-            self.remote_doc_write(&head)?;
-        }
+        self.remote_listed(member)?;
         if self.row_has_pending_edit(&member.table, &local_id)? {
             self.origin_base_dropped(&member.table, &local_id)?;
             return Ok(false);

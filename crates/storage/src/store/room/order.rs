@@ -994,6 +994,22 @@ impl Room {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked, Released
+    fn restate(&mut self, record: (Author, u32), from: Principal, to: Principal) {
+        let Some(frame) = self
+            .frames
+            .get_mut(&record)
+            .filter(|frame| frame.principal == from)
+        else {
+            return;
+        };
+        let was = frame.absorbed();
+        frame.principal = to;
+        if frame.absorbed() != was {
+            self.lodge(record);
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked
     fn lodge(&mut self, record: (Author, u32)) {
         let Some(frame) = self.frames.get(&record) else {
@@ -1361,16 +1377,10 @@ impl Room {
     /// docs/spec/sync/peers.yaml, Released
     pub fn answered(&mut self, writer: &[u8; 17], counter: u64) {
         if let Some(key) = self.principals.get(&(*writer, counter)).copied()
-            && let Some(held) = self.frames.get_mut(&key)
+            && self.frames.contains_key(&key)
         {
-            let lodged = held.principal == Principal::Owed && held.under > 0;
-            if held.principal == Principal::Owed {
-                held.principal = Principal::Named;
-            }
+            self.restate(key, Principal::Owed, Principal::Named);
             self.unsettled.insert(key);
-            if lodged {
-                self.lodge(key);
-            }
         }
     }
 
@@ -1384,14 +1394,7 @@ impl Room {
 
     /// docs/spec/sync/peers.yaml, Released
     pub fn owe(&mut self, author: Author, turn: u32) {
-        if let Some(held) = self.frames.get_mut(&(author, turn))
-            && held.principal == Principal::Named
-        {
-            held.principal = Principal::Owed;
-            if held.under > 0 {
-                self.lodge((author, turn));
-            }
-        }
+        self.restate((author, turn), Principal::Named, Principal::Owed);
     }
 
     #[must_use]
