@@ -314,8 +314,8 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
     }
   }
 
-  /// Whether a page after the first is still to read, or reading.
-  var more: Bool { status == .canLoadMore || status == .loadingMore }
+  /// Whether a page after the first is still to read, or reading; a failed one is neither.
+  var more: Bool { failed == nil && (status == .canLoadMore || status == .loadingMore) }
 
   var failed: Failure? {
     if case .failed(let failure, _) = state { failure } else { nil }

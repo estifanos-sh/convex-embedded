@@ -246,29 +246,44 @@ struct Chevron: View {
 }
 
 /// What closes a paginated list: once it scrolls into view, as a lazy row appears, it reads the
-/// next page, and it shows that read while it loads. Keyed by each of its reads' answers, which
-/// only grow, so it appears again after each page, an empty one too, while the list still ends on
-/// screen.
+/// next page, and it shows that read while it loads, or its failure with a retry. Keyed by each of
+/// its reads' answers, which only grow, so it appears again after each page, an empty one too,
+/// while the list still ends on screen.
 struct Further: View {
-  let more: Bool
+  /// Where the list ends: a page ahead to read, a later page that failed, or every page read.
+  enum End {
+    case ahead
+    case failed(Failure, reopen: () -> Void)
+    case read
+  }
+
+  let end: End
   let answers: [Int]
   let load: () -> Void
 
   init(more: Bool, answers: [Int], load: @escaping () -> Void) {
-    self.more = more
+    end = more ? .ahead : .read
     self.answers = answers
     self.load = load
   }
 
   init<Item>(_ pages: Pages<Item>) {
-    more = pages.more
+    end =
+      if let failed = pages.failed { .failed(failed, reopen: { pages.reopen() }) }
+      else if pages.more { .ahead }
+      else { .read }
     answers = [pages.answers]
     load = { pages.loadMore() }
   }
 
   var body: some View {
-    if more {
+    switch end {
+    case .ahead:
       ProgressView().frame(maxWidth: .infinity).id(answers).onAppear(perform: load)
+    case .failed(let failure, let reopen):
+      FailureRow(failure: failure, dismiss: reopen)
+    case .read:
+      EmptyView()
     }
   }
 }
