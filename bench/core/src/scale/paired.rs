@@ -1678,6 +1678,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     bypassed(&mut world, judged);
     borne(&mut world, judged)?;
     stray(&mut world, judged)?;
+    relayed(&mut world, judged)?;
     stamped(&mut world, judged)?;
     spread(&mut world, judged)?;
     orphaned(&mut world, judged)?;
@@ -4281,6 +4282,90 @@ fn borne(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         created.is_ok() && settled.is_ok() && matches!(stowed, Some(Ok(_))) && carried == 1,
         format!(
             "alice created an open vault: {}; it landed as {landed:?}; the deployment's plain pay into it then: {}; records carrying a root {carried}",
+            created.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
+            stowed.map_or_else(|| "never landed".to_owned(), |stowed| stowed.map_or_else(|error| error, |_| "written".to_owned())),
+        ),
+    );
+    Ok(())
+}
+
+/// `relayed`: Alice, offline, creates an open vault, which roots it keyless, while Bob, online
+/// and linked to her, carries her record to the deployment without its root, which never leaves
+/// her keyring store. Back online, her own push of the record carries the root and is answered as
+/// a receipt of the copy Bob landed: the component appends the root then, since Alice authored the
+/// record and no root names the vault, so the deployment's own plain pay into the vault is admitted
+/// (docs/spec/sync/keys.yaml, Borne).
+fn relayed(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    let run = format!("{RUN}-relayed");
+    world.network(0, false)?;
+    world.network(1, false)?;
+    world.socket.heard = Some(Vec::new());
+    let created = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[
+            ("run", Value::String(run.clone())),
+            ("open", Value::Boolean(true)),
+        ]),
+    );
+    let mut landed = None;
+    for _ in 0..ROUNDS {
+        landed = world
+            .socket
+            .rows("vaults")?
+            .into_iter()
+            .find(|row| row["run"].as_str() == Some(run.as_str()))
+            .and_then(|row| row["_id"].as_str().map(ToOwned::to_owned));
+        if landed.is_some() || !world.serve(1)? {
+            break;
+        }
+    }
+    world.network(0, true)?;
+    let settled = world.settle();
+    world.network(1, true)?;
+    let landed = landed.or(world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(ToOwned::to_owned)));
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let relays = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| {
+            frame["type"] == "Mutation"
+                && frame["udfPath"] == "embedded:push"
+                && frame["args"][0]["request"]["carried"] == true
+        })
+        .count();
+    let rings = world
+        .socket
+        .rows("keyrings")?
+        .into_iter()
+        .filter(|ring| {
+            ring["status"]["kind"] == "keyless"
+                && landed
+                    .as_deref()
+                    .is_some_and(|hosted| ring["row"].as_str() == Some(hosted))
+        })
+        .count();
+    let stowed = landed.as_ref().map(|vault| {
+        world.socket.write(
+            "paired:stow",
+            &serde_json::json!({ "vault": vault, "pay": { "owner": "alice", "salary": 5.0 } }),
+        )
+    });
+    judged.check(
+        "relayed",
+        created.is_ok()
+            && settled.is_ok()
+            && relays > 0
+            && rings == 1
+            && matches!(stowed, Some(Ok(_))),
+        format!(
+            "alice created an open vault offline: {}; bob carried it ({relays} relayed push(es)), it landed as {landed:?}; keyless rings of it {rings}; the deployment's plain pay into it then: {}",
             created.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
             stowed.map_or_else(|| "never landed".to_owned(), |stowed| stowed.map_or_else(|error| error, |_| "written".to_owned())),
         ),

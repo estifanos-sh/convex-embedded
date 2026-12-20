@@ -17,6 +17,8 @@ import type { Place } from "../component/chunked/heads";
 import { Taken } from "../component/sequenced/taken";
 import type { WireContractId } from "../contract/wire";
 import { Hex } from "../lib/digest";
+import { Reader } from "../lib/reader";
+import { readEntry } from "../lib/sealed";
 import { Seal } from "../lib/seal";
 import { hostedError } from "../lib/error";
 import { Limit } from "../lib/limit";
@@ -69,6 +71,7 @@ import type {
 } from "../../../../docs/spec/sync/push.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
 
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -134,11 +137,67 @@ export class Call {
       } catch (thrown) {
         error = await Runs.refusal(ctx, thrown, undefined);
       }
-    if (error === undefined) return { pushed: await this.#named(pushed) };
+    if (error === undefined) {
+      const resent = await this.#borne(pushed);
+      return { pushed: await this.#named(pushed), ...(resent === undefined ? {} : { resent }) };
+    }
     const gone = await this.#gone(
       (pushed.failed?.gone ?? []).filter(({ table }) => installation.kinds.has(table)),
     );
     return { pushed, unrun: { error, gone } };
+  }
+
+  /** {@link Borne} */
+  async #borne(pushed: Entry): Promise<NonNullable<Crossed["resent"]> | undefined> {
+    const { ctx, installation, request } = this;
+    if (pushed.roots === undefined || request.partition !== undefined) return undefined;
+    const principal = await Principal.open(ctx);
+    if (principal === undefined) return undefined;
+    const lineages = this.#lineages;
+    const minted = Inserts.decode(pushed.inserts);
+    const roots = pushed.roots.map(({ entries }) => {
+      const [first] = entries;
+      return first === undefined ? undefined : readEntry(new Reader(new Uint8Array(first))).body.op;
+    });
+    await lineages.find(
+      [
+        ...minted.map(({ localId }) => localId),
+        ...roots.flatMap((op) =>
+          op?.op === "root" && op.name.kind === "row" ? [op.name.row] : [],
+        ),
+      ],
+      "",
+    );
+    const admitted = new Set<string>();
+    for (const { table, localId } of minted) {
+      const readers = installation.memberships.get(table);
+      const id = ctx.db.normalizeId(table, lineages.spelled(localId) ?? localId);
+      if (readers === undefined || id === null) continue;
+      const row = await ctx.db.get(id);
+      const audience = row?.[readers.audience];
+      if (row?.[readers.field] === principal.name && typeof audience === "string")
+        admitted.add(`${readers.table}\u0000${audience}`);
+    }
+    for (const op of roots) {
+      if (op?.op !== "root") continue;
+      if (op.name.kind !== "row") return undefined;
+      const { table, row, keyed } = op.name;
+      const id = ctx.db.normalizeId(table, lineages.spelled(row) ?? row);
+      const stands = id === null ? null : await ctx.db.get(id);
+      if (id === null || stands === null) return undefined;
+      const rooted = await ctx.runQuery(installation.component.keyrings.rooted, { table, row: id });
+      if (rooted !== "unrooted") return undefined;
+      const placed = installation.placements.keyed[table];
+      if (
+        !keyed &&
+        (placed === undefined ||
+          stands[placed.field] === undefined ||
+          stands[placed.field] === placed.keyed ||
+          !admitted.has(`${table}\u0000${id}`))
+      )
+        return undefined;
+    }
+    return pushed.roots.map((root) => ({ principal: principal.name, ...root }));
   }
 
   /** {@link FieldRef}, {@link Shared} */

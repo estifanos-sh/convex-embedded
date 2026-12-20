@@ -1140,8 +1140,10 @@ Borne:
     no push carries, and the replay refuses the record unless the audience row stands with its
     `e.keyed` field stating keyless and the record inserted its caller's own membership of it, and
     the component refuses it while any root, staged, keyed, succeeded or keyless, names the row
-    under its hosted id or its lineage. Signing in, which any user can, roots nothing keyless. A record the deployment refuses appends no root, and a record a
-    receipt answers appended its roots when it ran. The push's answer, whatever it holds, answers
+    under its hosted id or its lineage. Signing in, which any user can, roots nothing keyless. A record the deployment refuses appends no root. A peer's
+    carried copy of a record holds no root, so a peer roots no row; when the record's own author
+    pushes it afterwards and a receipt of that copy answers it, the component appends the roots
+    that push carries, checked as its replay checks them, while no root names their rows. The push's answer, whatever it holds, answers
     the call as unanswered, so the device reads the log and the root is ordered as Ordered states
     for a root whose append a session ended unanswered: a log holding it orders it, and otherwise
     its calls are sent again as they were signed, as an append of their own, never carried twice.

@@ -1048,14 +1048,14 @@ export class Cross {
   /** {@link Resend}, {@link Born} */
   async #resent(at: number): Promise<number | "end"> {
     await this.#flush(false);
-    const resent: Sent[] = [];
-    for (const { pushed } of this.args.records.slice(at)) {
-      if (this.#through === undefined || pushed.counter > this.#through) break;
-      resent.push(pushed);
+    const resent: (typeof this.args.records)[number][] = [];
+    for (const entry of this.args.records.slice(at)) {
+      if (this.#through === undefined || entry.pushed.counter > this.#through) break;
+      resent.push(entry);
     }
     const admissions = this.#admissions;
     let answered = 0;
-    for (const pushed of resent) {
+    for (const { pushed, resent: roots } of resent) {
       const told = (await admissions.next(await this.#claimed(pushed))).answer();
       if (told === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a resent record its admission row admits to run");
@@ -1065,6 +1065,8 @@ export class Cross {
       }
       this.#answer({ ...told, rows: [] });
       answered += 1;
+      // docs/spec/sync/keys.yaml, Borne
+      for (const root of roots ?? []) await new Keyrings(this.ctx).append(this.ctx, root, true);
       if (Outcome.cuts(told.outcome, { kind: "pushed" })) {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
         break;
