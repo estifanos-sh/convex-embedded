@@ -1,9 +1,7 @@
-// The bench's synced password manager: one software passkey a run user holds, in a file named
-// for the user in the directory `PASSKEYS`, which every device of that user signs with as iCloud
-// Keychain or Google Password Manager would hand it to a user's second phone: the Node host here,
-// an iOS simulator through the bench's credential provider (`bench/passkeys/ios`), which reads and
-// writes the same files. Only the passkey is shared; each device keeps its
-// own device keys. It answers the WebAuthn options Convex Auth's `start` mutations return with the
+// The enterprise-scale run's password manager: one software passkey a run user holds, in a file
+// named for the user, which every device of that user signs with as iCloud Keychain or Google
+// Password Manager would hand it to a user's second phone. Only the passkey is shared; each device
+// keeps its own device keys. It answers the WebAuthn options Convex Auth's `start` mutations return with the
 // JSON its `finish` mutations take, so a device signs in through the ceremony the notes apps ship
 // (`demos/notes/convex/auth.ts`). Never shipped: `bench/` alone imports it.
 import { createHash, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
@@ -14,9 +12,6 @@ import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
 import { record, text } from "../../src/lib/record.ts";
-
-/** The directory of the run users' passkeys, a path every simulator of the host reads too. */
-export const PASSKEYS = "/tmp/convex-embedded-passkeys";
 
 /**
  * The credential the file holds once a device of its user signed up: its id, the relying party's

@@ -1,10 +1,10 @@
-// node --import ./packages/embedded/bench/p2p/hook.ts packages/embedded/bench/scale/device.ts \
+// node --import ./packages/embedded/bench/scale/hook.ts packages/embedded/bench/scale/device.ts \
 //   <application> <url> <passkey> <origin> <name>
 //
 // One notes device on the Node addon for `bench/scale.ts`, driven by one JSON request a line on
 // stdin and answering one JSON line a request on stdout (`{ id, ...answer }`), so the harness
 // times each operation in the process that runs it and reads that process's memory. It signs in
-// as `<name>` with the run user's software passkey (`bench/p2p/passkey.ts`). Never shipped.
+// as `<name>` with the run user's software passkey (`bench/scale/passkey.ts`). Never shipped.
 import { createInterface } from "node:readline";
 
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
@@ -12,7 +12,7 @@ import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
 import { record, text } from "../../src/lib/record.ts";
-import { Passkey, type Tokens } from "../p2p/passkey.ts";
+import { Passkey, type Tokens } from "./passkey.ts";
 
 type Args = Record<string, Value>;
 
@@ -328,7 +328,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       (answer) => void process.stdout.write(`${JSON.stringify({ id: request.id, answer })}\n`),
       (error: unknown) =>
         void process.stdout.write(
-          `${JSON.stringify({ id: request.id, error: error instanceof Error ? `${request.op}: ${error.stack ?? error.message}` : String(error) })}\n`,
+          `${JSON.stringify({ id: request.id, error: error instanceof Error ? `${String(request.op)}: ${error.stack ?? error.message}` : String(error) })}\n`,
         ),
     );
   if (request.parallel === true) void run();

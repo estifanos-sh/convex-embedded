@@ -1,4 +1,4 @@
-// node --import ./packages/embedded/bench/p2p/hook.ts packages/embedded/bench/scale.ts [options]
+// node --import ./packages/embedded/bench/scale/hook.ts packages/embedded/bench/scale.ts [options]
 //
 // The notes demo at enterprise scale: a private local backend (`tools/backend.ts`) holding the
 // demo, seeded through the deployment's own functions as a signed-in user calls them, and Node
@@ -45,8 +45,8 @@ import type { Value } from "convex/values";
 import { Backend } from "../../../tools/backend.ts";
 import { signingKey } from "./benchkey.ts";
 import { LogTail } from "./logtail.ts";
-import { exec } from "./p2p/host.ts";
-import { Passkey, type Tokens } from "./p2p/passkey.ts";
+import { exec } from "./scale/exec.ts";
+import { Passkey, type Tokens } from "./scale/passkey.ts";
 import { Functions, type Window } from "./runner/functions.ts";
 import { PAGE } from "../../../demos/notes/lib/workspace.ts";
 import { MUTATIONS, PAGED, SCROLL, Web } from "./scale/web.ts";
@@ -211,8 +211,8 @@ const logs = LogTail.open(
   logPath,
 );
 
-// The demo's generated module with its device-only modules by absolute URL, as `bench/p2p.ts`
-// packs it for its Node device.
+// The demo's generated module with its device-only modules by absolute URL, as the platform's
+// `pack` command lays it out for a Node device.
 const keyFile = join(scratch, "pack.pem");
 writeFileSync(keyFile, signingKey);
 const packed = join(scratch, "app");
@@ -312,7 +312,7 @@ class Device {
       process.execPath,
       [
         "--import",
-        join(ROOT, "packages/embedded/bench/p2p/hook.ts"),
+        join(ROOT, "packages/embedded/bench/scale/hook.ts"),
         join(ROOT, "packages/embedded/bench/scale/device.ts"),
         application,
         backend.url,
