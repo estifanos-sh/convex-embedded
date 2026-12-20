@@ -218,7 +218,7 @@ pub fn backlogged() -> bool {
 fn outbox(held: usize, rounds: usize) -> Result<(), Error> {
     bench_trace::phased();
     let (mut append, mut step) = (Series::default(), Series::default());
-    storage::tails(held, rounds, &mut |name, counts, run| {
+    crate::probe::tails(held, rounds, &mut |name, counts, run| {
         let series = if name == "append" {
             &mut append
         } else {

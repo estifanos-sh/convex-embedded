@@ -453,7 +453,7 @@ fn appended(size: usize, title: bool) -> Result<([u64; 4], phases::Totals), Stri
     let keystrokes = 20;
     let mut usage = None;
     let mut split = Vec::new();
-    let typed = storage::typed(size, keystrokes, title, &mut |appends| {
+    let typed = bench_store::probe::typed(size, keystrokes, title, &mut |appends| {
         phases::clear();
         let (used, appended) = HEAP.measure(appends);
         split = phases::take();

@@ -1,14 +1,14 @@
 use std::sync::{Mutex, MutexGuard};
 
 #[derive(Default)]
-pub(crate) struct Guarded<T>(Mutex<T>);
+pub struct Guarded<T>(Mutex<T>);
 
 impl<T> Guarded<T> {
     pub(crate) const fn new(value: T) -> Self {
         Self(Mutex::new(value))
     }
 
-    pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
+    pub fn lock(&self) -> MutexGuard<'_, T> {
         #[cfg(feature = "counters")]
         let guard = lsm::counted::locked(&self.0, "store lock wait");
         #[cfg(not(feature = "counters"))]

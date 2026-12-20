@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use rustc_hash::FxHashSet;
 use value::{Object, Value};
 
-use super::{Driver, engine};
-use crate::error::StorageError;
-use crate::guarded::Guarded;
-use crate::outbox::{COPY, Filed, Frame, Keep, Outbox, names};
+use storage::StorageError;
+use storage::driver::{Driver, engine};
+use storage::guarded::Guarded;
+use storage::outbox::{COPY, Filed, Frame, Keep, Outbox, names};
 
 const LOG: usize = 4;
 const TABLE: &str = "drafts";
@@ -330,7 +330,7 @@ impl Play {
             id.clone(),
             identity.to_owned(),
             "probe:write",
-            &crate::outbox::probe_args(&[("body", &"y".repeat(size))]),
+            &super::outbox::probe_args(&[("body", &"y".repeat(size))]),
             &[],
             &[],
             None,
@@ -469,7 +469,7 @@ fn start(memory: &lsm::MemoryIo, tape: &Arc<Tape>) -> Result<Driver, StorageErro
     let driver = Driver::named(
         &io,
         "cuts",
-        Outbox::open(Driver::four(files)?, crate::outbox::keyed())?,
+        Outbox::open(Driver::four(files)?, super::outbox::keyed())?,
         &lsm::bench_key(),
     )?;
     driver.begin_setup()?;
@@ -708,7 +708,7 @@ fn verify(
         file.write(0, image).map_err(engine)?;
         files.push(file);
     }
-    let mut outbox = Outbox::open(Driver::four(files)?, crate::outbox::keyed())?;
+    let mut outbox = Outbox::open(Driver::four(files)?, super::outbox::keyed())?;
     let (mut kept, mut restored, mut shelved, mut bound) = (
         FxHashSet::default(),
         FxHashSet::default(),

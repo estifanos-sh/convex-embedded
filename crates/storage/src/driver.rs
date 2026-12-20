@@ -1,3 +1,18 @@
+#![cfg_attr(
+    not(feature = "counters"),
+    expect(
+        unreachable_pub,
+        reason = "the bench's probes reach these through `counters` (bench/store/src/probe.rs)"
+    )
+)]
+#![cfg_attr(
+    feature = "counters",
+    expect(
+        clippy::must_use_candidate,
+        reason = "the probes' hooks, public only with `counters`"
+    )
+)]
+
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -10,10 +25,6 @@ use crate::keyspace::names::Names;
 use crate::outbox::{Frame, Handoff, Items, Latest, Outbox, Pinned, RESERVE};
 
 #[cfg(feature = "counters")]
-mod cuts;
-#[cfg(feature = "counters")]
-pub use cuts::{Cuts, cuts};
-#[cfg(feature = "counters")]
 mod misheld;
 #[cfg(feature = "counters")]
 pub use misheld::{Misheld, misheld};
@@ -21,7 +32,7 @@ pub use misheld::{Misheld, misheld};
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn engine(error: lsm::Error) -> StorageError {
+pub fn engine(error: lsm::Error) -> StorageError {
     match error {
         lsm::Error::Indeterminate | lsm::Error::Withdrawn => {
             StorageError::CommitIndeterminate(Box::new(StorageError::Engine(error)))
@@ -56,7 +67,7 @@ fn unset() -> StorageError {
 /// docs/spec/storage/close.md, Steps
 /// docs/spec/storage/lifecycle.yaml, Store
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Life {
+pub enum Life {
     Unset,
     Setup,
     Laid,
@@ -69,7 +80,7 @@ pub(crate) enum Life {
 /// docs/spec/storage/end.md, Corrupt
 /// docs/spec/storage/lifecycle.yaml, End
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum End {
+pub enum End {
     Failed,
     Corrupt,
 }
@@ -154,7 +165,7 @@ impl Life {
 }
 
 // docs/spec/storage/segments.md, Admission, Sorted
-const BACKLOG: u64 = 4 * 1024 * 1024;
+pub const BACKLOG: u64 = 4 * 1024 * 1024;
 const CACHE: usize = 8 * 1024 * 1024;
 
 const STORE: &str = "store";
@@ -180,10 +191,10 @@ pub(crate) enum Scope {
     Nested,
 }
 
-pub(crate) struct Driver {
+pub struct Driver {
     engine: Arc<lsm::Engine>,
     arenas: Arenas,
-    open: Guarded<Open>,
+    pub open: Guarded<Open>,
     // docs/spec/storage/lifecycle.yaml, Stepped
     stepped: RefCell<Stepped>,
     names: Guarded<Names>,
@@ -194,7 +205,7 @@ pub(crate) struct Driver {
     full: AtomicBool,
     due: AtomicU64,
     /// docs/spec/storage/outbox.md, Batch
-    outbox: Arc<Guarded<Outbox>>,
+    pub outbox: Arc<Guarded<Outbox>>,
     #[cfg(feature = "counters")]
     unsynced: AtomicBool,
     /// docs/spec/storage/durability.md, Asked
@@ -281,7 +292,7 @@ impl lsm::Journal for Journal {
     }
 }
 
-enum Open {
+pub enum Open {
     Idle {
         frames: Vec<Frame>,
     },
@@ -295,7 +306,7 @@ enum Open {
 }
 
 impl Open {
-    fn txn(&mut self) -> Option<&mut lsm::Transaction> {
+    pub fn txn(&mut self) -> Option<&mut lsm::Transaction> {
         match self {
             Self::Begun { txn, .. } => Some(txn),
             Self::Idle { .. } => None,
@@ -326,7 +337,7 @@ pub(crate) struct Savepoint {
 
 impl Driver {
     /// docs/spec/storage/cipher.md, Key
-    pub(crate) fn open(path: &str, key: &lsm::Key) -> Result<Self, StorageError> {
+    pub fn open(path: &str, key: &lsm::Key) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
         if path.starts_with(":memory:") {
             return Self::named(&io, Self::name(path), Self::outbox(path, false, key)?, key);
@@ -384,7 +395,7 @@ impl Driver {
         }
     }
 
-    fn four(files: Vec<Arc<dyn lsm::File>>) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
+    pub fn four(files: Vec<Arc<dyn lsm::File>>) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
         files
             .try_into()
             .map_err(|_| StorageError::Invariant("the outbox is four files".to_owned()))
@@ -508,7 +519,7 @@ impl Driver {
         path.rsplit(['/', '\\']).next().unwrap_or(path)
     }
 
-    fn named(
+    pub fn named(
         io: &Arc<dyn lsm::Io>,
         name: &str,
         outbox: Outbox,
@@ -602,7 +613,7 @@ impl Driver {
         self.outbox.lock().batched()
     }
 
-    pub(crate) fn counters(&self) -> lsm::Counters {
+    pub fn counters(&self) -> lsm::Counters {
         self.engine.counters()
     }
 
@@ -641,7 +652,7 @@ impl Driver {
         }
     }
 
-    pub(crate) fn due(&self) -> u64 {
+    pub fn due(&self) -> u64 {
         self.due.swap(0, Ordering::AcqRel)
     }
 
@@ -649,7 +660,7 @@ impl Driver {
         self.due.load(Ordering::Acquire)
     }
 
-    pub(crate) fn step(&self, frames: u64) -> Result<(u64, u64), StorageError> {
+    pub fn step(&self, frames: u64) -> Result<(u64, u64), StorageError> {
         self.live()?;
         let reserved = {
             let mut outbox = self.outbox.lock();
@@ -668,7 +679,7 @@ impl Driver {
         ))
     }
 
-    pub(crate) fn synchronous(&self, full: bool) {
+    pub fn synchronous(&self, full: bool) {
         self.full.store(full, Ordering::Release);
     }
 
@@ -681,7 +692,7 @@ impl Driver {
     }
 
     /// docs/spec/storage/durability.md, Fence
-    pub(crate) fn fence(&self, ordered: bool) -> Result<(), StorageError> {
+    pub fn fence(&self, ordered: bool) -> Result<(), StorageError> {
         self.live()?;
         if self.transaction_active() {
             return Err(StorageError::Invariant(
@@ -710,7 +721,7 @@ impl Driver {
     }
 
     /// docs/spec/storage/durability.md, Asked
-    pub(crate) fn fence_ask(&self) -> Result<(), StorageError> {
+    pub fn fence_ask(&self) -> Result<(), StorageError> {
         self.live()?;
         let mut outbox = self.outbox.lock();
         match &mut outbox.fencing {
@@ -722,7 +733,7 @@ impl Driver {
     }
 
     /// docs/spec/storage/durability.md, Asked
-    pub(crate) fn fence_hand(&self) -> Option<Fence> {
+    pub fn fence_hand(&self) -> Option<Fence> {
         let mut outbox = self.outbox.lock();
         if !matches!(outbox.fencing, Handoff::Asked) {
             return None;
@@ -747,7 +758,7 @@ impl Driver {
     }
 
     /// docs/spec/storage/durability.md, Asked
-    pub(crate) fn fence_take(&self) -> Result<(), StorageError> {
+    pub fn fence_take(&self) -> Result<(), StorageError> {
         let mut outbox = self.outbox.lock();
         let Handoff::Handed {
             number,
@@ -826,7 +837,7 @@ impl Driver {
         error
     }
 
-    pub(crate) fn life(&self) -> Life {
+    pub fn life(&self) -> Life {
         self.life.read()
     }
 
@@ -867,7 +878,7 @@ impl Driver {
         )
     }
 
-    pub(crate) fn close_step(&self, durable: bool) -> Result<bool, StorageError> {
+    pub fn close_step(&self, durable: bool) -> Result<bool, StorageError> {
         {
             let mut open = self.open.lock();
             if let Some((_, mut frames)) = open.end() {
@@ -939,7 +950,7 @@ impl Driver {
         self.life.read() == Life::Laid
     }
 
-    pub(crate) fn ended(&self) -> bool {
+    pub fn ended(&self) -> bool {
         matches!(self.life.read(), Life::Ended(_) | Life::Freed(_))
     }
 
@@ -955,7 +966,7 @@ impl Driver {
         self.moved(Event::Found);
     }
 
-    pub(crate) fn begin_setup(&self) -> Result<(), StorageError> {
+    pub fn begin_setup(&self) -> Result<(), StorageError> {
         self.begin_with(true)
     }
 
@@ -1007,7 +1018,7 @@ impl Driver {
         }
     }
 
-    pub(crate) fn begin(&self) -> Result<(), StorageError> {
+    pub fn begin(&self) -> Result<(), StorageError> {
         self.begin_with(false)
     }
 
@@ -1033,7 +1044,7 @@ impl Driver {
         Ok(())
     }
 
-    pub(crate) fn commit(&self) -> Result<(), StorageError> {
+    pub fn commit(&self) -> Result<(), StorageError> {
         self.live()?;
         if let Err(error) = self.checked() {
             return Err(error.with_rollback(self.rollback()));
@@ -1159,7 +1170,7 @@ impl Driver {
         Ok(())
     }
 
-    pub(crate) fn outbox_stage(&self, frame: Frame) -> Result<(), StorageError> {
+    pub fn outbox_stage(&self, frame: Frame) -> Result<(), StorageError> {
         let mut open = self.open.lock();
         let Open::Begun { frames, .. } = &mut *open else {
             drop(open);
@@ -1178,7 +1189,7 @@ impl Driver {
         Ok(())
     }
 
-    pub(crate) fn outbox_keep(
+    pub fn outbox_keep(
         &self,
         work: &mut dyn FnMut(&mut Outbox) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
@@ -1187,7 +1198,7 @@ impl Driver {
     }
 
     /// docs/spec/storage/outbox.md, Kept
-    pub(crate) fn outbox_keeping(
+    pub fn outbox_keeping(
         &self,
         items: &mut dyn FnMut() -> Result<usize, StorageError>,
     ) -> Result<usize, StorageError> {
@@ -1211,13 +1222,13 @@ impl Driver {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn outbox_unleave(&self, identity: &str) -> Result<(), StorageError> {
+    pub fn outbox_unleave(&self, identity: &str) -> Result<(), StorageError> {
         self.outbox_keep(&mut |outbox| outbox.unleft(identity))?;
         self.outbox_land()
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn outbox_open(
+    pub fn outbox_open(
         &self,
         identity: &str,
     ) -> Result<Option<(Items, Latest, Pinned)>, StorageError> {
@@ -1230,7 +1241,7 @@ impl Driver {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn outbox_shelve(
+    pub fn outbox_shelve(
         &self,
         pinned: &Pinned,
         identity: &str,
@@ -1253,7 +1264,7 @@ impl Driver {
         Ok(())
     }
 
-    pub(crate) fn outbox_read<T>(&self, work: &mut dyn FnMut(&mut Outbox) -> T) -> T {
+    pub fn outbox_read<T>(&self, work: &mut dyn FnMut(&mut Outbox) -> T) -> T {
         work(&mut self.outbox.lock())
     }
 
@@ -1402,7 +1413,7 @@ impl Driver {
         self.engine.snapshot().map_err(|error| self.failed(error))
     }
 
-    pub(crate) fn pinned(&self) -> Result<(lsm::Transaction, Option<u64>), StorageError> {
+    pub fn pinned(&self) -> Result<(lsm::Transaction, Option<u64>), StorageError> {
         let stamp = self.kept.lock().stamp();
         Ok((self.snapshot()?, stamp))
     }
@@ -1436,565 +1447,4 @@ impl Driver {
         }
         Ok(out)
     }
-}
-
-#[cfg(feature = "counters")]
-pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
-    let path = ":memory:fenced";
-    let driver = Driver::open(path, &lsm::bench_key())?;
-    driver.begin_setup()?;
-    if let Some(txn) = driver.open.lock().txn() {
-        txn.write(b"fenced", vec![1]);
-    }
-    driver.outbox_stage(Frame::call(
-        "fenced".to_owned(),
-        "probe".to_owned(),
-        "probe:write",
-        &value::Value::Object(value::Object::new()),
-        &[],
-        &[],
-        None,
-    ))?;
-    driver.commit()?;
-    let before = crate::FILES.read();
-    driver.fence(ordered)?;
-    let after = crate::FILES.read();
-    Ok(before
-        .iter()
-        .zip(after)
-        .fold((0, 0), |(syncs, orders), (before, after)| {
-            let done = after.since(*before);
-            (syncs + done.syncs, orders + done.orders)
-        }))
-}
-
-/// docs/spec/storage/maintenance.md, Fenced
-#[cfg(feature = "counters")]
-pub fn drained(n: usize) -> Result<(u64, u64), StorageError> {
-    let path = ":memory:drained";
-    let driver = Driver::open(path, &lsm::bench_key())?;
-    let at = lsm::counted::Class::ALL
-        .iter()
-        .position(|class| *class == lsm::counted::Class::Outbox)
-        .unwrap_or(0);
-    let orders = || crate::FILES.read()[at].orders;
-    let commit = |key: usize, size: usize| -> Result<(), StorageError> {
-        driver.begin_setup()?;
-        if let Some(txn) = driver.open.lock().txn() {
-            txn.write(format!("drained{key:08}").as_bytes(), vec![7; size]);
-        }
-        driver.commit()
-    };
-    commit(0, 1)?;
-    driver.fence_ask()?;
-    let fence = driver
-        .fence_hand()
-        .ok_or_else(|| StorageError::Invariant("the probe's fence was not handed".to_owned()))?;
-    let size = usize::try_from(2 * BACKLOG).unwrap_or(usize::MAX) / n;
-    let before = orders();
-    for key in 1..=n {
-        commit(key, size)?;
-    }
-    let out = orders() - before;
-    fence.sync();
-    driver.fence_take()?;
-    let before = orders();
-    while driver.step(u64::MAX)?.1 > 0 {}
-    Ok((out, orders() - before))
-}
-
-/// docs/spec/storage/maintenance.md, Fenced; docs/spec/storage/segments.md, Clear
-#[cfg(feature = "counters")]
-pub fn cleared(n: usize) -> Result<(u64, u64), StorageError> {
-    let driver = Driver::open(":memory:cleared", &lsm::bench_key())?;
-    let size = usize::try_from(BACKLOG).unwrap_or(usize::MAX) / n;
-    let commit = |key: usize, value: Option<usize>| -> Result<(), StorageError> {
-        driver.begin_setup()?;
-        if let Some(txn) = driver.open.lock().txn() {
-            let key = format!("cleared{key:08}");
-            match value {
-                Some(size) => txn.write(key.as_bytes(), vec![7; size]),
-                None => txn.delete(key.as_bytes()),
-            }
-        }
-        driver.commit()
-    };
-    for key in 0..2 * n {
-        commit(key, Some(size))?;
-    }
-    while driver.step(u64::MAX)?.1 > 0 {}
-    for key in 0..2 * n {
-        commit(key, None)?;
-    }
-    driver.fence_ask()?;
-    let fence = driver
-        .fence_hand()
-        .ok_or_else(|| StorageError::Invariant("the probe's fence was not handed".to_owned()))?;
-    for key in 2 * n..4 * n {
-        commit(key, Some(size / 2))?;
-    }
-    let out = driver.counters().clears;
-    fence.sync();
-    driver.fence_take()?;
-    while driver.step(u64::MAX)?.1 > 0 {}
-    for key in 4 * n..6 * n {
-        commit(key, Some(size / 2))?;
-    }
-    while driver.step(u64::MAX)?.1 > 0 {}
-    Ok((out, driver.counters().planned))
-}
-
-#[cfg(feature = "counters")]
-#[derive(Clone, Copy, Default)]
-pub struct Synced {
-    pub syncs: u64,
-    pub orders: u64,
-}
-
-#[cfg(feature = "counters")]
-#[derive(Clone, Copy, Default)]
-pub struct Committed {
-    pub commits: Synced,
-    pub steps: Synced,
-    pub fence: Synced,
-}
-
-/// docs/spec/storage/durability.md, Commit
-#[cfg(feature = "counters")]
-pub fn committed(path: &str, commits: usize, full: bool) -> Result<Committed, StorageError> {
-    let driver = Driver::open(path, &lsm::bench_key())?;
-    driver.synchronous(full);
-    let since = |before: &[lsm::counted::Tally; lsm::counted::Class::ALL.len()],
-                 into: &mut Synced| {
-        for (before, after) in before.iter().zip(crate::FILES.read()) {
-            let done = after.since(*before);
-            into.syncs += done.syncs;
-            into.orders += done.orders;
-        }
-    };
-    let mut counted = Committed::default();
-    let row = vec![7; 256];
-    for at in 0..commits {
-        if at == 0 {
-            driver.begin_setup()?;
-        } else {
-            driver.begin()?;
-        }
-        if let Some(txn) = driver.open.lock().txn() {
-            txn.write(format!("row{at:08}").into_bytes(), row.clone());
-        }
-        driver.outbox_stage(Frame::call(
-            format!("call{at:08}"),
-            "probe".to_owned(),
-            "probe:write",
-            &value::Value::Object(value::Object::new()),
-            &[],
-            &[],
-            None,
-        ))?;
-        let before = crate::FILES.read();
-        driver.commit()?;
-        since(&before, &mut counted.commits);
-        let before = crate::FILES.read();
-        let due = driver.due();
-        if due > 0 {
-            driver.step(due)?;
-        }
-        since(&before, &mut counted.steps);
-    }
-    let before = crate::FILES.read();
-    driver.fence(false)?;
-    since(&before, &mut counted.fence);
-    Ok(counted)
-}
-
-/// docs/spec/storage/lifecycle.yaml, Shut
-#[cfg(feature = "counters")]
-pub struct Reopened {
-    pub written: u64,
-    pub syncs: u64,
-    pub size: u64,
-}
-
-/// docs/spec/storage/lifecycle.yaml, Shut
-#[cfg(feature = "counters")]
-pub fn shut(path: &str, calls: usize, closed: bool) -> Result<(), StorageError> {
-    let title = value::Value::String("t".repeat(1024));
-    let driver = Driver::open(path, &lsm::bench_key())?;
-    for at in 0..calls.div_ceil(100) {
-        if at == 0 {
-            driver.begin_setup()?;
-        } else {
-            driver.begin()?;
-        }
-        for call in at * 100..calls.min(at * 100 + 100) {
-            let mut args = value::Object::new();
-            args.insert("title", title.clone());
-            driver.outbox_stage(Frame::call(
-                format!("call{call:08}"),
-                "probe".to_owned(),
-                "probe:write",
-                &value::Value::Object(args),
-                &[],
-                &[],
-                None,
-            ))?;
-        }
-        driver.commit()?;
-    }
-    driver.fence(false)?;
-    while closed && !driver.close_step(true)? {}
-    Ok(())
-}
-
-/// docs/spec/storage/lifecycle.yaml, Shut
-#[cfg(feature = "counters")]
-pub fn reopened(path: &str) -> Result<Reopened, StorageError> {
-    let before = crate::FILES.read()[lsm::counted::Class::Outbox as usize];
-    let driver = Driver::open(path, &lsm::bench_key())?;
-    let done = crate::FILES.read()[lsm::counted::Class::Outbox as usize].since(before);
-    let size = driver.outbox.lock().log().0.size().map_err(engine)?;
-    Ok(Reopened {
-        written: done.bytes,
-        syncs: done.syncs,
-        size,
-    })
-}
-
-#[cfg(feature = "counters")]
-struct Breaker {
-    io: Arc<lsm::MemoryIo>,
-    armed: Arc<AtomicBool>,
-    growing: bool,
-}
-
-#[cfg(feature = "counters")]
-impl lsm::Io for Breaker {
-    fn open(&self, name: &str) -> Result<Arc<dyn lsm::File>, lsm::Error> {
-        Ok(Arc::new(FailingFile {
-            file: lsm::Io::open(self.io.as_ref(), name)?,
-            failing: Arc::clone(&self.armed),
-            growing: self.growing,
-        }))
-    }
-
-    fn delete(&self, name: &str) -> Result<(), lsm::Error> {
-        self.io.delete(name)
-    }
-
-    fn has(&self, name: &str) -> Result<bool, lsm::Error> {
-        self.io.has(name)
-    }
-
-    fn names(&self) -> Result<Vec<String>, lsm::Error> {
-        self.io.names()
-    }
-}
-
-#[cfg(feature = "counters")]
-struct FailingFile {
-    file: Arc<dyn lsm::File>,
-    failing: Arc<AtomicBool>,
-    growing: bool,
-}
-
-#[cfg(feature = "counters")]
-impl lsm::File for FailingFile {
-    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
-        self.file.read(at, buffer)
-    }
-
-    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
-        if self.failing.load(Ordering::Acquire) {
-            if self.growing {
-                if at + bytes.len() as u64 <= self.file.size()? {
-                    return self.file.write(at, bytes);
-                }
-                if let Some((_, landed)) = bytes.split_last() {
-                    self.file.write(at, landed)?;
-                }
-            }
-            return Err(lsm::Error::Io {
-                file: "log".to_owned(),
-                detail: "an input/output error".to_owned(),
-            });
-        }
-        self.file.write(at, bytes)
-    }
-
-    fn sync(&self) -> Result<(), lsm::Error> {
-        self.file.sync()
-    }
-
-    fn order(&self) -> Result<(), lsm::Error> {
-        self.file.order()
-    }
-
-    fn size(&self) -> Result<u64, lsm::Error> {
-        self.file.size()
-    }
-
-    fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
-        self.file.truncate(size)
-    }
-}
-
-/// docs/spec/storage/outbox.md, Order
-#[cfg(feature = "counters")]
-pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
-    let memory = Arc::new(lsm::MemoryIo::new());
-    let names = crate::outbox::names("withdrawn");
-    let files = |io: &dyn lsm::Io| -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
-        Ok([
-            io.open(&names[0]).map_err(engine)?,
-            io.open(&names[1]).map_err(engine)?,
-            io.open(&names[2]).map_err(engine)?,
-            io.open(&names[3]).map_err(engine)?,
-        ])
-    };
-    let failing = Arc::new(AtomicBool::new(false));
-    let io: Arc<dyn lsm::Io> = Arc::new(Breaker {
-        io: Arc::clone(&memory),
-        armed: Arc::clone(&failing),
-        growing: false,
-    });
-    let driver = Driver::named(
-        &io,
-        "withdrawn",
-        Outbox::open(files(io.as_ref())?, crate::outbox::keyed())?,
-        &lsm::bench_key(),
-    )?;
-    let write = |key: &str| {
-        if let Some(txn) = driver.open.lock().txn() {
-            txn.write(key.as_bytes(), vec![1]);
-        }
-    };
-    driver.begin_setup()?;
-    write("setup");
-    driver.commit()?;
-    let ids: Vec<String> = (0..calls).map(|at| format!("call{at}")).collect();
-    for id in &ids {
-        driver.begin()?;
-        write(id);
-        driver.outbox_stage(Frame::call(
-            id.clone(),
-            "probe".to_owned(),
-            "probe:write",
-            &value::Value::Object(value::Object::new()),
-            &[],
-            &[],
-            None,
-        ))?;
-        driver.commit()?;
-    }
-    failing.store(true, Ordering::Release);
-    driver.begin()?;
-    write("settlement");
-    for id in &ids {
-        driver.outbox_stage(Frame::Settled(id.clone()))?;
-    }
-    if driver.commit().is_ok() {
-        return Err(StorageError::Invariant(
-            "the probe's failing outbox took a commit".to_owned(),
-        ));
-    }
-    let ended = driver.ended();
-    drop(driver);
-    let mut outbox = Outbox::open(files(memory.as_ref())?, crate::outbox::keyed())?;
-    let live = ids
-        .iter()
-        .filter(|id| outbox.holds(id).unwrap_or(false))
-        .count();
-    Ok((live, ended))
-}
-
-/// docs/spec/storage/outbox.md, Batch
-#[cfg(feature = "counters")]
-fn noise(seed: &str, bytes: usize) -> Vec<u8> {
-    let mut state = seed.bytes().fold(0x9E37_79B9_7F4A_7C15_u64, |state, byte| {
-        (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
-    }) | 1;
-    (0..bytes)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state.to_le_bytes()[0]
-        })
-        .collect()
-}
-
-#[cfg(feature = "counters")]
-pub struct Filled {
-    pub lost: usize,
-    pub doubled: usize,
-    pub split: usize,
-    pub answered: (usize, usize, usize),
-    pub ended: bool,
-    pub served: bool,
-}
-
-/// docs/spec/storage/outbox.md, Withdrawn
-#[cfg(feature = "counters")]
-pub fn filled(calls: usize) -> Result<Filled, StorageError> {
-    let memory = Arc::new(lsm::MemoryIo::new());
-    let full = Arc::new(AtomicBool::new(false));
-    let open = || -> Result<Driver, StorageError> {
-        let io: Arc<dyn lsm::Io> = Arc::new(Breaker {
-            io: Arc::clone(&memory),
-            armed: Arc::clone(&full),
-            growing: true,
-        });
-        let names = crate::outbox::names("filled");
-        let files = [
-            io.open(&names[0]).map_err(engine)?,
-            io.open(&names[1]).map_err(engine)?,
-            io.open(&names[2]).map_err(engine)?,
-            io.open(&names[3]).map_err(engine)?,
-        ];
-        Driver::named(
-            &io,
-            "filled",
-            Outbox::open(files, crate::outbox::keyed())?,
-            &lsm::bench_key(),
-        )
-    };
-    let commit = |driver: &Driver, id: &str, bytes: usize| -> Result<(), StorageError> {
-        driver.begin()?;
-        if let Some(txn) = driver.open.lock().txn() {
-            txn.write(id.as_bytes(), noise(id, bytes));
-        }
-        driver.outbox_stage(Frame::call(
-            id.to_owned(),
-            "probe".to_owned(),
-            "probe:write",
-            &value::Value::Object(value::Object::new()),
-            &[],
-            &[],
-            None,
-        ))?;
-        driver.commit()
-    };
-    let driver = open()?;
-    driver.begin_setup()?;
-    if let Some(txn) = driver.open.lock().txn() {
-        txn.write(b"setup", vec![1]);
-    }
-    driver.commit()?;
-    let mut answers: Vec<(String, Option<&'static str>)> = Vec::new();
-    for at in 0..calls {
-        let id = format!("call{at}");
-        commit(&driver, &id, 1024)?;
-        answers.push((id, None));
-    }
-    full.store(true, Ordering::Release);
-    let mut answered = (0, 0, 0);
-    for at in 0..64 {
-        if driver.ended() {
-            break;
-        }
-        let id = format!("late{at}");
-        let code = commit(&driver, &id, 4096).err().map(|error| error.code());
-        match code {
-            None => answered.0 += 1,
-            Some("EMBEDDED_COMMIT_INDETERMINATE") => answered.2 += 1,
-            Some(_) => answered.1 += 1,
-        }
-        answers.push((id, code));
-    }
-    let ended = driver.ended();
-    drop(driver);
-    let served = open().is_ok();
-    full.store(false, Ordering::Release);
-    let driver = open()?;
-    driver.begin()?;
-    let (mut lost, mut doubled, mut split) = (0, 0, 0);
-    for (id, code) in &answers {
-        let live = driver.outbox_read(&mut |outbox| outbox.holds(id))?;
-        let held = match driver.open.lock().txn() {
-            Some(txn) => txn.read(id.as_bytes()).map_err(engine)?.is_some(),
-            None => false,
-        };
-        match code {
-            None => lost += usize::from(!(live && held)),
-            Some("EMBEDDED_COMMIT_INDETERMINATE") => split += usize::from(live != held),
-            Some(_) => doubled += usize::from(live || held),
-        }
-    }
-    Ok(Filled {
-        lost,
-        doubled,
-        split,
-        answered,
-        ended,
-        served,
-    })
-}
-
-/// docs/spec/storage/close.md, Settled
-#[cfg(feature = "counters")]
-pub struct Unclosed {
-    pub failed: Option<&'static str>,
-    pub refused: Option<&'static str>,
-    pub fenced: bool,
-    pub closed: bool,
-    pub again: bool,
-}
-
-#[cfg(feature = "counters")]
-pub fn unclosed(rows: usize) -> Result<Unclosed, StorageError> {
-    let memory = Arc::new(lsm::MemoryIo::new());
-    let failing = Arc::new(AtomicBool::new(false));
-    let io: Arc<dyn lsm::Io> = Arc::new(Breaker {
-        io: Arc::clone(&memory),
-        armed: Arc::clone(&failing),
-        growing: false,
-    });
-    let names = crate::outbox::names("unclosed");
-    let files = [
-        io.open(&names[0]).map_err(engine)?,
-        io.open(&names[1]).map_err(engine)?,
-        io.open(&names[2]).map_err(engine)?,
-        io.open(&names[3]).map_err(engine)?,
-    ];
-    let driver = Driver::named(
-        &io,
-        "unclosed",
-        Outbox::open(files, crate::outbox::keyed())?,
-        &lsm::bench_key(),
-    )?;
-    for at in 0..=rows {
-        if at == 0 {
-            driver.begin_setup()?;
-        } else {
-            driver.begin()?;
-        }
-        if let Some(txn) = driver.open.lock().txn() {
-            txn.write(format!("row{at:08}").into_bytes(), noise("unclosed", 256));
-        }
-        driver.commit()?;
-    }
-    failing.store(true, Ordering::Release);
-    let mut failed = None;
-    while failed.is_none() {
-        match driver.close_step(true) {
-            Ok(true) => break,
-            Ok(false) => {}
-            Err(error) => failed = Some(error.code()),
-        }
-    }
-    let refused = driver.begin().err().map(|error| error.code());
-    let fenced = driver.life() == Life::Fenced;
-    failing.store(false, Ordering::Release);
-    let mut closed = false;
-    while !closed {
-        closed = driver.close_step(true)?;
-    }
-    Ok(Unclosed {
-        failed,
-        refused,
-        fenced,
-        closed: driver.life() == Life::Closed,
-        again: driver.close_step(true).is_ok_and(|closed| closed),
-    })
 }

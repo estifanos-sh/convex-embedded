@@ -112,12 +112,13 @@ use super::store::{
 
 fn grown(n: usize) -> Result<bool, String> {
     let (small, large) = (
-        storage::grown(n).map_err(|error| error.to_string())?,
-        storage::grown(10 * n).map_err(|error| error.to_string())?,
+        crate::probe::grown(n).map_err(|error| error.to_string())?,
+        crate::probe::grown(10 * n).map_err(|error| error.to_string())?,
     );
     let rounds = (n as u64, 10 * n as u64);
-    let law =
-        |grown: &storage::Grown| grown.appended / storage::RESERVE as u64 + grown.compactions + 1;
+    let law = |grown: &crate::probe::Grown| {
+        grown.appended / storage::outbox::RESERVE as u64 + grown.compactions + 1
+    };
     let pass = small.extends <= law(&small) && large.extends <= law(&large);
     println!(
         "{}",
@@ -157,10 +158,10 @@ fn paced(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let large = 64 * 1024 * 1024;
     let (small, big) = (
-        storage::paced(n, large).map_err(fail)?,
-        storage::paced(10 * n, large).map_err(fail)?,
+        crate::probe::paced(n, large).map_err(fail)?,
+        crate::probe::paced(10 * n, large).map_err(fail)?,
     );
-    let room = |live: u64| live.max(storage::RESERVE as u64);
+    let room = |live: u64| live.max(storage::outbox::RESERVE as u64);
     let pass = small.0 <= room(small.1) && big.0 <= room(big.1);
     println!(
         "{}",
@@ -186,8 +187,8 @@ fn paced(n: usize) -> Result<bool, String> {
 fn emptied(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::emptied(n).map_err(fail)?,
-        storage::emptied(10 * n).map_err(fail)?,
+        crate::probe::emptied(n).map_err(fail)?,
+        crate::probe::emptied(10 * n).map_err(fail)?,
     );
     let pass = small.0 == 0 && large.0 == 0 && small.1 > 0 && large.1 > 0;
     println!(
@@ -213,8 +214,8 @@ fn emptied(n: usize) -> Result<bool, String> {
 fn drained(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::drained(n).map_err(fail)?,
-        storage::drained(10 * n).map_err(fail)?,
+        crate::probe::drained(n).map_err(fail)?,
+        crate::probe::drained(10 * n).map_err(fail)?,
     );
     let pass = small.0 == 0 && large.0 == 0 && small.1 > 0 && large.1 > 0;
     println!(
@@ -241,8 +242,8 @@ fn drained(n: usize) -> Result<bool, String> {
 fn uncleared(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::cleared(n).map_err(fail)?,
-        storage::cleared(8 * n).map_err(fail)?,
+        crate::probe::cleared(n).map_err(fail)?,
+        crate::probe::cleared(8 * n).map_err(fail)?,
     );
     let pass = small.0 == 0 && large.0 == 0;
     println!(
@@ -266,7 +267,7 @@ fn uncleared(n: usize) -> Result<bool, String> {
 fn fenced() -> Result<bool, String> {
     let mut pass = true;
     for (ordered, name) in [(false, "fence"), (true, "fence after an arena's order")] {
-        let (syncs, orders) = storage::fenced(ordered).map_err(|error| error.to_string())?;
+        let (syncs, orders) = crate::probe::fenced(ordered).map_err(|error| error.to_string())?;
         let held = syncs == 1;
         println!(
             "{}",
@@ -292,13 +293,13 @@ fn fenced() -> Result<bool, String> {
 /// interleaved at `n` commits, their wall a commit printed beside them.
 fn durable(n: usize, rounds: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness").join("durable");
-    let run = |commits: usize, full: bool| -> Result<(storage::Committed, u128), String> {
+    let run = |commits: usize, full: bool| -> Result<(crate::probe::Committed, u128), String> {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         let path = dir.join("store").to_string_lossy().into_owned();
         let began = std::time::Instant::now();
         let counted =
-            storage::committed(&path, commits, full).map_err(|error| error.to_string())?;
+            crate::probe::committed(&path, commits, full).map_err(|error| error.to_string())?;
         Ok((counted, began.elapsed().as_nanos()))
     };
     let (normal, normal_large) = (run(n, false)?.0, run(10 * n, false)?.0);
@@ -400,8 +401,8 @@ fn each(item: &str, name: &str, (small, large): (bool, bool)) -> bool {
 fn full(n: usize) -> Result<bool, String> {
     let mut pass = true;
     for (grow, name) in [(false, "at its compaction"), (true, "at its write")] {
-        let small = storage::refused(n, grow).map_err(|error| error.to_string())?;
-        let large = storage::refused(10 * n, grow).map_err(|error| error.to_string())?;
+        let small = crate::probe::refused(n, grow).map_err(|error| error.to_string())?;
+        let large = crate::probe::refused(10 * n, grow).map_err(|error| error.to_string())?;
         pass &= super::none(
             "F5",
             &format!("outbox full disk, {name}: failed calls live at reopen"),
@@ -417,8 +418,8 @@ fn full(n: usize) -> Result<bool, String> {
 /// Whether its calls stay live is this gate's (an answer
 /// refused on a disk refusing every write leaves its call in the next open's queue).
 fn withdrawn(n: usize) -> Result<bool, String> {
-    let small = storage::withdrawn(n).map_err(|error| error.to_string())?;
-    let large = storage::withdrawn(10 * n).map_err(|error| error.to_string())?;
+    let small = crate::probe::withdrawn(n).map_err(|error| error.to_string())?;
+    let large = crate::probe::withdrawn(10 * n).map_err(|error| error.to_string())?;
     Ok(each(
         "F6",
         "outbox withdrawn settlement: instance ended",
@@ -431,7 +432,7 @@ fn withdrawn(n: usize) -> Result<bool, String> {
 /// goes on to its end and a second close answers as the first.
 fn unclosed(n: usize) -> Result<bool, String> {
     let held = |rows: usize| -> Result<bool, String> {
-        let unclosed = storage::unclosed(rows).map_err(|error| error.to_string())?;
+        let unclosed = crate::probe::unclosed(rows).map_err(|error| error.to_string())?;
         println!(
             "F53 close cut short at {rows} rows: unit {}, commit {}, fenced {}, closed {}, again {}",
             unclosed.failed.unwrap_or("none"),
@@ -458,14 +459,14 @@ fn unclosed(n: usize) -> Result<bool, String> {
 /// `rounds` > 0 times both, interleaved, at `n` and `10n` calls of a KiB.
 fn reopened(n: usize, rounds: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness").join("reopened");
-    let run = |calls: usize, closed: bool| -> Result<(storage::Reopened, u128), String> {
+    let run = |calls: usize, closed: bool| -> Result<(crate::probe::Reopened, u128), String> {
         let fail = |error: storage::StorageError| error.to_string();
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         let path = dir.join("store").to_string_lossy().into_owned();
-        storage::shut(&path, calls, closed).map_err(fail)?;
+        crate::probe::shut(&path, calls, closed).map_err(fail)?;
         let began = std::time::Instant::now();
-        let reopened = storage::reopened(&path).map_err(fail)?;
+        let reopened = crate::probe::reopened(&path).map_err(fail)?;
         Ok((reopened, began.elapsed().as_nanos()))
     };
     let (closed, closed_large) = (run(n, true)?.0, run(10 * n, true)?.0);
@@ -509,10 +510,10 @@ fn reopened(n: usize, rounds: usize) -> Result<bool, String> {
 }
 
 fn filled(n: usize) -> Result<bool, String> {
-    let small = storage::filled(n).map_err(|error| error.to_string())?;
-    let large = storage::filled(10 * n).map_err(|error| error.to_string())?;
+    let small = crate::probe::filled(n).map_err(|error| error.to_string())?;
+    let large = crate::probe::filled(10 * n).map_err(|error| error.to_string())?;
     let item = "F13";
-    let serving = |filled: &storage::Filled| filled.answered.1 > 0 && !filled.ended;
+    let serving = |filled: &crate::probe::Filled| filled.answered.1 > 0 && !filled.ended;
     let mut pass = each(
         item,
         "store on a full disk: commits answered failure, the instance serving on",
@@ -980,8 +981,8 @@ fn filed() -> Result<bool, String> {
 fn cuts(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::cuts(n).map_err(fail)?,
-        storage::cuts(10 * n).map_err(fail)?,
+        crate::probe::cuts(n).map_err(fail)?,
+        crate::probe::cuts(10 * n).map_err(fail)?,
     );
     Ok(held_cuts(
         n,
@@ -1204,30 +1205,30 @@ fn moves(n: usize) -> Result<bool, String> {
         "outbox two moves with no fence: items the durable index names unread",
         "items",
         n as u64,
-        storage::moved(n).map_err(fail)?,
-        storage::moved(10 * n).map_err(fail)?,
+        crate::probe::moved(n).map_err(fail)?,
+        crate::probe::moved(10 * n).map_err(fail)?,
     ) & super::none(
         "F22",
         "outbox a failed keep over its compaction's move: items its index names unread",
         "items",
         n as u64,
-        storage::unkept_moved(n).map_err(fail)?,
-        storage::unkept_moved(10 * n).map_err(fail)?,
+        crate::probe::unkept_moved(n).map_err(fail)?,
+        crate::probe::unkept_moved(10 * n).map_err(fail)?,
     ) & super::none(
         "F22",
         "outbox a rename's compaction: writes reading another base",
         "calls",
         n as u64,
-        storage::rebased(n).map_err(fail)?,
-        storage::rebased(10 * n).map_err(fail)?,
+        crate::probe::rebased(n).map_err(fail)?,
+        crate::probe::rebased(10 * n).map_err(fail)?,
     ))
 }
 
 fn pins(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::unlaid(n).map_err(fail)?,
-        storage::unlaid(10 * n).map_err(fail)?,
+        crate::probe::unlaid(n).map_err(fail)?,
+        crate::probe::unlaid(10 * n).map_err(fail)?,
     );
     let mut pass = each(
         "F25",
@@ -1259,8 +1260,8 @@ fn pins(n: usize) -> Result<bool, String> {
         large.retried,
     );
     let (small, large) = (
-        storage::withdrawn_pinned(n).map_err(fail)?,
-        storage::withdrawn_pinned(10 * n).map_err(fail)?,
+        crate::probe::withdrawn_pinned(n).map_err(fail)?,
+        crate::probe::withdrawn_pinned(10 * n).map_err(fail)?,
     );
     pass &= super::none(
         "F25",
@@ -1284,8 +1285,8 @@ fn pins(n: usize) -> Result<bool, String> {
 fn extents(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::extents(n).map_err(fail)?,
-        storage::extents(10 * n).map_err(fail)?,
+        crate::probe::extents(n).map_err(fail)?,
+        crate::probe::extents(10 * n).map_err(fail)?,
     );
     let mut pass = true;
     for (name, one, ten) in [
@@ -1321,8 +1322,8 @@ fn extents(n: usize) -> Result<bool, String> {
 fn rewritten(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::rewritten(n).map_err(fail)?,
-        storage::rewritten(10 * n).map_err(fail)?,
+        crate::probe::rewritten(n).map_err(fail)?,
+        crate::probe::rewritten(10 * n).map_err(fail)?,
     );
     Ok(super::none(
         "F27",
@@ -1353,8 +1354,8 @@ fn rewritten(n: usize) -> Result<bool, String> {
 fn rewritten_torn(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::rewritten_torn(n).map_err(fail)?,
-        storage::rewritten_torn(10 * n).map_err(fail)?,
+        crate::probe::rewritten_torn(n).map_err(fail)?,
+        crate::probe::rewritten_torn(10 * n).map_err(fail)?,
     );
     let mut pass = true;
     for (name, at) in [
@@ -1379,8 +1380,8 @@ fn rewritten_torn(n: usize) -> Result<bool, String> {
 fn resynced(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::resynced(n).map_err(fail)?,
-        storage::resynced(10 * n).map_err(fail)?,
+        crate::probe::resynced(n).map_err(fail)?,
+        crate::probe::resynced(10 * n).map_err(fail)?,
     );
     let rounds = (n as u64, 10 * n as u64);
     let pass = small.0 + small.1 == rounds.0 - 1 && large.0 + large.1 == rounds.1 - 1;
@@ -1404,8 +1405,8 @@ fn resynced(n: usize) -> Result<bool, String> {
 fn unread_page(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::unread_page(n).map_err(fail)?,
-        storage::unread_page(10 * n).map_err(fail)?,
+        crate::probe::unread_page(n).map_err(fail)?,
+        crate::probe::unread_page(10 * n).map_err(fail)?,
     );
     let mut pass = super::none(
         "F26",
@@ -1539,8 +1540,8 @@ fn damaged(n: usize) -> Result<bool, String> {
     let mut pass = true;
     for (length, name) in [(false, "payload"), (true, "length")] {
         let (small, large) = (
-            storage::rotted(n, length).map_err(fail)?,
-            storage::rotted(10 * n, length).map_err(fail)?,
+            crate::probe::rotted(n, length).map_err(fail)?,
+            crate::probe::rotted(10 * n, length).map_err(fail)?,
         );
         pass &= super::none(
             "F23",
@@ -1576,8 +1577,8 @@ fn damaged(n: usize) -> Result<bool, String> {
 fn rebound(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::rebound(n).map_err(fail)?,
-        storage::rebound(10 * n).map_err(fail)?,
+        crate::probe::rebound(n).map_err(fail)?,
+        crate::probe::rebound(10 * n).map_err(fail)?,
     );
     let flat = super::flat(
         "F19",
@@ -1605,8 +1606,8 @@ fn unemptied(n: usize) -> Result<bool, String> {
         "outbox reopened: bytes the kept file left holds after a sync",
         "bytes",
         n as u64,
-        storage::unemptied(n).map_err(fail)?,
-        storage::unemptied(10 * n).map_err(fail)?,
+        crate::probe::unemptied(n).map_err(fail)?,
+        crate::probe::unemptied(10 * n).map_err(fail)?,
     ))
 }
 
@@ -1645,11 +1646,11 @@ fn resumes(held: usize) -> Result<bool, String> {
 fn sealed(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::sealed(n).map_err(fail)?,
-        storage::sealed(10 * n).map_err(fail)?,
+        crate::probe::sealed(n).map_err(fail)?,
+        crate::probe::sealed(10 * n).map_err(fail)?,
     );
     let size = n as u64;
-    let both = |at: &dyn Fn(&storage::Sealed) -> u64| (at(&small), at(&large));
+    let both = |at: &dyn Fn(&crate::probe::Sealed) -> u64| (at(&small), at(&large));
     let mut pass = super::none(
         "F31",
         "sealed: plaintext found in the four files",
@@ -1748,8 +1749,8 @@ fn equal(item: &str, name: &str, unit: &str, n: u64, at: (u64, u64), want: (u64,
 fn rejoined(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::rejoined(n).map_err(fail)?,
-        storage::rejoined(10 * n).map_err(fail)?,
+        crate::probe::rejoined(n).map_err(fail)?,
+        crate::probe::rejoined(10 * n).map_err(fail)?,
     );
     let size = n as u64;
     let pass = super::none(
@@ -1779,8 +1780,8 @@ fn rekept(n: usize) -> Result<bool, String> {
         "rows",
         n as u64,
         (
-            storage::rekept(n).map_err(fail)?,
-            storage::rekept(10 * n).map_err(fail)?,
+            crate::probe::rekept(n).map_err(fail)?,
+            crate::probe::rekept(10 * n).map_err(fail)?,
         ),
     ))
 }
@@ -1792,8 +1793,8 @@ fn unopened(n: usize) -> Result<bool, String> {
     let mut pass = true;
     for (place, name) in [(0, "region"), (2, "header copy")] {
         let (small, large) = (
-            storage::unopened(n, place).map_err(fail)?,
-            storage::unopened(10 * n, place).map_err(fail)?,
+            crate::probe::unopened(n, place).map_err(fail)?,
+            crate::probe::unopened(10 * n, place).map_err(fail)?,
         );
         pass &= super::none(
             "F47",
@@ -1839,10 +1840,10 @@ fn unjoined(n: usize) -> Result<bool, String> {
         (2, "F51", "newer headers"),
     ] {
         let (small, large) = (
-            storage::unjoined(n, place).map_err(fail)?,
-            storage::unjoined(10 * n, place).map_err(fail)?,
+            crate::probe::unjoined(n, place).map_err(fail)?,
+            crate::probe::unjoined(10 * n, place).map_err(fail)?,
         );
-        let rows: [Row<storage::Unjoined>; 6] = [
+        let rows: [Row<crate::probe::Unjoined>; 6] = [
             (gate, "opens refused, of four", "opens", |at| at.refused),
             (
                 gate,
@@ -1895,8 +1896,8 @@ fn retired(n: usize) -> Result<bool, String> {
         "unretired: bytes the kept files hold after the fence that follows an index naming none",
         "bytes",
         size,
-        storage::unretired(n).map_err(fail)?,
-        storage::unretired(10 * n).map_err(fail)?,
+        crate::probe::unretired(n).map_err(fail)?,
+        crate::probe::unretired(10 * n).map_err(fail)?,
     );
     pass &= equal(
         "F49",
@@ -1904,14 +1905,14 @@ fn retired(n: usize) -> Result<bool, String> {
         "reads",
         size,
         (
-            storage::missed(n).map_err(fail)?,
-            storage::missed(10 * n).map_err(fail)?,
+            crate::probe::missed(n).map_err(fail)?,
+            crate::probe::missed(10 * n).map_err(fail)?,
         ),
         (1, 1),
     );
     let (small, large) = (
-        storage::unguarded(n).map_err(fail)?,
-        storage::unguarded(10 * n).map_err(fail)?,
+        crate::probe::unguarded(n).map_err(fail)?,
+        crate::probe::unguarded(10 * n).map_err(fail)?,
     );
     pass &= super::none(
         "F50",
@@ -1934,8 +1935,8 @@ fn retired(n: usize) -> Result<bool, String> {
 fn misread(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::misread(n).map_err(fail)?,
-        storage::misread(10 * n).map_err(fail)?,
+        crate::probe::misread(n).map_err(fail)?,
+        crate::probe::misread(10 * n).map_err(fail)?,
     );
     let size = n as u64;
     let other = |code: &str| u64::from(code != "EMBEDDED_STORAGE");
@@ -1964,8 +1965,8 @@ fn misread(n: usize) -> Result<bool, String> {
 fn misbound(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::misbound(n).map_err(fail)?,
-        storage::misbound(10 * n).map_err(fail)?,
+        crate::probe::misbound(n).map_err(fail)?,
+        crate::probe::misbound(10 * n).map_err(fail)?,
     );
     let size = n as u64;
     let refused = super::none(
@@ -1989,8 +1990,8 @@ fn misbound(n: usize) -> Result<bool, String> {
 fn misjoined(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
-        storage::misjoined(n).map_err(fail)?,
-        storage::misjoined(10 * n).map_err(fail)?,
+        crate::probe::misjoined(n).map_err(fail)?,
+        crate::probe::misjoined(10 * n).map_err(fail)?,
     );
     let size = n as u64;
     let want = (size / 2 + size, 5 * size + 10 * size);
@@ -2020,13 +2021,13 @@ fn guessed(n: usize) -> Result<bool, String> {
         "guessed: region checksums a guess of the payloads confirms",
         "regions",
         n as u64,
-        storage::guessed(n).map_err(fail)?,
-        storage::guessed(10 * n).map_err(fail)?,
+        crate::probe::guessed(n).map_err(fail)?,
+        crate::probe::guessed(10 * n).map_err(fail)?,
     ))
 }
 
 fn mixed() -> Result<bool, String> {
-    let (revived, lost) = storage::mixed().map_err(|error| error.to_string())?;
+    let (revived, lost) = crate::probe::mixed().map_err(|error| error.to_string())?;
     let pass = super::none(
         "F37",
         "mixed: settled calls read live from two lays of one epoch a power cut mixed",
@@ -2077,7 +2078,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         };
     }
-    let revived = match (storage::torn(n), storage::torn(10 * n)) {
+    let revived = match (crate::probe::torn(n), crate::probe::torn(10 * n)) {
         (Ok(small), Ok(large)) => (small as u64, large as u64),
         (Err(error), _) | (_, Err(error)) => {
             eprintln!("outbox: {error}");

@@ -96,7 +96,7 @@ fn calls(path: &str) -> Result<(String, Vec<u8>, Vec<usize>), StorageError> {
         .max_by_key(|(_, bytes)| epoch(bytes))
         .ok_or_else(|| StorageError::Invariant("the image holds no file of calls".to_owned()))?;
     let mut frames = Vec::new();
-    let mut at = storage::FRAMES;
+    let mut at = storage::outbox::FRAMES;
     while let Some(length) = bytes
         .get(at..at + 4)
         .and_then(|length| <[u8; 4]>::try_from(length).ok())

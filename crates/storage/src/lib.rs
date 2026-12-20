@@ -5,10 +5,16 @@ mod chunks;
 pub mod clock;
 mod contract;
 mod data;
+#[cfg(feature = "counters")]
+pub mod driver;
+#[cfg(not(feature = "counters"))]
 mod driver;
 mod error;
 mod fields;
 mod files;
+#[cfg(feature = "counters")]
+pub mod guarded;
+#[cfg(not(feature = "counters"))]
 mod guarded;
 pub mod held;
 pub mod json;
@@ -16,6 +22,9 @@ mod keyspace;
 mod objects;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
+#[cfg(feature = "counters")]
+pub mod outbox;
+#[cfg(not(feature = "counters"))]
 mod outbox;
 mod owed;
 pub mod query;
@@ -29,10 +38,7 @@ pub use contract::{
 };
 pub use driver::Fence;
 #[cfg(feature = "counters")]
-pub use driver::{
-    Committed, Cuts, Filled, Misheld, Reopened, Synced, Unclosed, cleared, committed, cuts,
-    drained, fenced, filled, misheld, reopened, shut, unclosed, withdrawn,
-};
+pub use driver::{Misheld, misheld};
 pub use error::{StorageError, panic_message};
 pub use fields::{Asked, Cursor, Fed, Follow, Followed, Stand, Tail, TailRow, Unshown};
 pub use keyspace::book::{Addresses, Member};
@@ -48,13 +54,6 @@ pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::{Carried, Restored};
-#[cfg(feature = "counters")]
-pub use outbox::{
-    FRAMES, Grown, Measure, RESERVE, Sealed, Typed, Unjoined, emptied, extents, grown, guessed,
-    misbound, misjoined, misread, missed, mixed, moved, paced, rebased, rebound, refused, rejoined,
-    rekept, resynced, rewritten, rewritten_torn, rotted, sealed, tails, torn, typed, unemptied,
-    unguarded, unjoined, unkept_moved, unlaid, unopened, unread_page, unretired, withdrawn_pinned,
-};
 pub use owed::Owed;
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "counters")]
