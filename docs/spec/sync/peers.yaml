@@ -415,9 +415,9 @@ Admitted:
     directory lists its key under some principal (Members): any principal's, so the members of a
     room between different people pass too. The relay is ours, built on the iroh-relay 1.7.0
     library and configured by one URL, the deployment's: its `AccessControl::on_connect` subscribes,
-    through the Convex Rust client, to the component's public query `listed(key)`, one read of the
-    directory's index on key, so an answer costs one logarithmic read whatever the directory holds,
-    and admits the connection on its first value `true`; a later `false` closes it through the
+    through the Convex Rust client, to the application's `embedded:admit(key)`, which reads the
+    component's query `listed(key)`, one read of the directory's index on key, so an answer costs
+    one logarithmic read whatever the directory holds, and admits the connection on its first value `true`; a later `false` closes it through the
     server's `clients().disconnect(key, conn)`, and `on_disconnect` drops the subscription, so a key
     unlisted is cut off in the event that delivers its commit, never at a clock, and a connection
     admitted between the answer and its registration is closed by its own revocation handle. No

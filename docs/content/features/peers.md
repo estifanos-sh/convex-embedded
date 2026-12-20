@@ -137,13 +137,13 @@ it lets a device connect only while your deployment's directory lists that devic
 drops the connection as soon as the directory stops listing it. Devices hold no relay token, and
 browsers need none either.
 
-1. Export `listed` beside `push` and `pull` in `convex/embedded.ts`:
+1. Export `admit` beside `push` and `pull` in `convex/embedded.ts`:
 
    ```ts
-   export const { push, pull, listed } = embedded;
+   export const { push, pull, admit } = embedded;
    ```
 
-   `embedded:listed` answers `true` if any user's directory lists a key, and `false` if not, with
+   `embedded:admit` answers `true` if any user's directory lists a key, and `false` if not, with
    one indexed read.
 
 2. Build the relay with `node tools/build.ts relay`, which writes
@@ -165,7 +165,7 @@ browsers need none either.
    npx convex env set CONVEX_EMBEDDED_RELAYS https://relay-use1.example.com,https://relay-euc1.example.com
    ```
 
-For each connection the relay holds one subscription to `embedded:listed` for the device's key. It
+For each connection the relay holds one subscription to `embedded:admit` for the device's key. It
 admits the connection on the first `true`, and closes it on the next answer that is not, which
 arrives when the transaction that removed the device commits. Removing a device from its account
 (`keys.remove`) and retiring a replica both delete its directory row in that transaction, so the
@@ -175,7 +175,7 @@ again.
 
 You don't need a shared secret between the relay and the deployment. A device's key is public
 anyway: every relay it connects to, every peer it dials and every host on its local network sees
-it. So `listed` only tells a caller whether a key it already knows belongs to one of your devices.
+it. So `admit` only tells a caller whether a key it already knows belongs to one of your devices.
 It never reveals which user the device belongs to, and nobody can find keys by guessing among
 2^256 of them.
 

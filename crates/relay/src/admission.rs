@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Admitted; docs/spec/sync/relay.yaml, Listed, Registered
+//! docs/spec/sync/peers.yaml, Admitted; docs/spec/sync/relay.yaml, Admit, Registered
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,8 +11,8 @@ use iroh_relay::server::{Access, AccessControl, ClientRequest, ConnectionId};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-/// docs/spec/sync/relay.yaml, Listed
-const LISTED: &str = "embedded:listed";
+/// docs/spec/sync/relay.yaml, Admit
+const ADMIT: &str = "embedded:admit";
 
 /// docs/spec/sync/relay.yaml, Registered
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,7 +32,7 @@ type Connections = Arc<Mutex<HashMap<ConnectionId, Connection>>>;
 
 pub(crate) struct Admission {
     client: ConvexClient,
-    /// docs/spec/sync/relay.yaml, Listed
+    /// docs/spec/sync/relay.yaml, Admit
     registry: watch::Receiver<Option<Clients>>,
     connections: Connections,
 }
@@ -57,7 +57,7 @@ impl Admission {
     }
 }
 
-fn listed(answer: Option<&FunctionResult>) -> bool {
+fn admits(answer: Option<&FunctionResult>) -> bool {
     matches!(answer, Some(FunctionResult::Value(Value::Boolean(true))))
 }
 
@@ -108,10 +108,10 @@ impl AccessControl for Admission {
         };
         let mut client = self.client.clone();
         let args = BTreeMap::from([("key".to_owned(), Value::String(hex(&key)))]);
-        let Ok(mut subscription) = client.subscribe(LISTED, args).await else {
+        let Ok(mut subscription) = client.subscribe(ADMIT, args).await else {
             return denied();
         };
-        if !listed(subscription.next().await.as_ref()) {
+        if !admits(subscription.next().await.as_ref()) {
             return denied();
         }
         self.connections
@@ -128,7 +128,7 @@ impl AccessControl for Admission {
         let connections = Arc::clone(&self.connections);
         let watch = tokio::spawn(async move {
             while let Some(answer) = subscription.next().await {
-                if !listed(Some(&answer)) {
+                if !admits(Some(&answer)) {
                     revoke(&connections, &clients, id);
                 }
             }

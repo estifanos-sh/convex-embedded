@@ -4,7 +4,7 @@
 Served:
   rule: >-
     `convex-embedded-relay <deployment> <bind> <url>...` is the iroh-relay 1.7.0 server with one
-    access control (Listed). It serves plain HTTP on `bind`, behind the operator's TLS proxy, and
+    access control (Admit). It serves plain HTTP on `bind`, behind the operator's TLS proxy, and
     offers relay protocol v3 alone over the URLs devices dial it by; it answers the
     deployment through one Convex Rust client opened before the server spawns. The proxy must offer
     the hybrid X25519MLKEM768, the one key exchange a device offers (sync/contracts.yaml, Linked).
@@ -19,10 +19,10 @@ Apart:
     `target/relay`.
   from: [Served, principles.OnePath]
 
-Listed:
+Admit:
   rule: >-
     A connection's admission waits for the server's clients, which exist once the server spawned,
-    then subscribes to `embedded:listed`, the application's export of the component's `listed`
+    then subscribes to `embedded:admit`, the application's export of the component's `listed`
     (`convex/embedded.ts`), with its key as 64 lowercase hexadecimal digits, and is admitted on the
     subscription's first value only when that value is `true`. A server that never published its
     clients, a subscription that fails, an error and any value but `true` deny it with the reason
@@ -38,7 +38,7 @@ Registered:
     its registration then closes, so a key unlisted between the admission and the registration is
     cut off by that registration's event, never a clock. A disconnect forgets the connection and
     aborts its subscription's task.
-  from: [Listed, sync/peers.Admitted, principles.Events, principles.Explicit]
+  from: [Admit, sync/peers.Admitted, principles.Events, principles.Explicit]
 
 Stopped:
   rule: >-

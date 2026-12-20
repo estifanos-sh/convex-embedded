@@ -5,7 +5,7 @@ import type { Installation } from "./installation";
 import type { Admitted } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link Admitted} */
-export class Listed {
+export class Admit {
   readonly query: RegisteredQuery<"public", { key: string }, Promise<boolean>>;
 
   constructor(installation: Installation) {

@@ -12,4 +12,4 @@ const embedded = defineEmbedded({
   schema,
 });
 
-export const { push, pull, listed } = embedded;
+export const { push, pull, admit } = embedded;

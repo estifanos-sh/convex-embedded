@@ -135,12 +135,12 @@ const embedded = defineEmbedded({
   schema,
 });
 
-export const { push, pull, listed } = embedded;
+export const { push, pull, admit } = embedded;
 ```
 
 Devices replicate through `embedded:push` and `embedded:pull`, so the module is
 `convex/embedded.ts` and exports `push` and `pull` under these names; a relay you run admits
-devices through `embedded:listed` ([Running a relay](/features/peers#running-a-relay)). Its manifest
+devices through `embedded:admit` ([Running a relay](/features/peers#running-a-relay)). Its manifest
 names every function a device may run, which a device's write or page names.
 `convex/_embedded/contract.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
 never edit it by hand.
