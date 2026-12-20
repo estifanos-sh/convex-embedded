@@ -1648,10 +1648,6 @@ impl Sealer {
             return Ok(None);
         };
         let keyed = self.keyed_doc(audience, &doc);
-        // docs/spec/sync/keys.yaml, Borne
-        if !keyed {
-            return Ok(Some(row.to_owned()));
-        }
         let Some(keys) = self.held.keys_mut() else {
             return Ok(None);
         };

@@ -1132,10 +1132,10 @@ Attributed:
 
 Borne:
   rule: >-
-    A root rides with the record that inserts its carrier, never alone. A keyless root's carrier is
-    the insert of this device's user's own membership of the audience row, and nothing else; a
-    keyed root this device signs for an audience row its own run inserted is carried by that row's
-    insert. While this device's account can sign, the push holding the carrier, and every push
+    A root rides with the record that inserts its carrier, never alone. A root this device signs for
+    an audience row its own run inserted is carried by that row's insert, signed in the run so the
+    run's sealed writes have it; one for an audience row whose membership of this device's user its
+    run inserted is carried by that membership's insert. While this device's account can sign, the push holding the carrier, and every push
     queued after it, waits until the root is signed, a local event; the push then carries the
     root's append call and every sender record signed under that root before its call is answered
     (`g`), which the deployment appends through the component, in order, as the pushing device's
