@@ -20,6 +20,10 @@ const ROOM: RunRoom = RunRoom {
 };
 
 fn schema(dimensions: usize) -> StoreSchema {
+    indexed(dimensions, true)
+}
+
+fn indexed(dimensions: usize, index: bool) -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
         tables: vec![std::sync::Arc::new(TableDef {
@@ -30,12 +34,16 @@ fn schema(dimensions: usize) -> StoreSchema {
             document: None,
             indexes: Vec::new(),
             search_indexes: Vec::new(),
-            vector_indexes: vec![VectorIndexDef {
-                name: INDEX.to_owned(),
-                field: "embedding".to_owned(),
-                dimensions,
-                filters: vec!["space".to_owned()],
-            }],
+            vector_indexes: if index {
+                vec![VectorIndexDef {
+                    name: INDEX.to_owned(),
+                    field: "embedding".to_owned(),
+                    dimensions,
+                    filters: vec!["space".to_owned()],
+                }]
+            } else {
+                Vec::new()
+            },
             staged_vectors: Vec::new(),
         })],
     }
@@ -54,6 +62,31 @@ fn open(dir: &Path, label: &str, dimensions: usize) -> Result<EmbeddedStore, Sto
     )?;
     store.migration().prepare(&schema(dimensions))?;
     Ok(store)
+}
+
+/// The rows' documents alone, the same fill without the vector index, which the index's build
+/// time is measured against.
+fn unindexed(dir: &Path, rows: usize, dimensions: usize) -> Result<(f64, u64), StorageError> {
+    let label = format!("scale-vector-unindexed-{rows}-{dimensions}");
+    let path = fresh(dir, &label);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&indexed(dimensions, false))?;
+    let began = Instant::now();
+    fill(&store, (0, rows), dimensions, &|_| "a")?;
+    let filled = began.elapsed().as_secs_f64();
+    drop(store);
+    let disk = stored(&dir.join(&label));
+    std::fs::remove_dir_all(dir.join(&label))
+        .map_err(|error| StorageError::Invariant(error.to_string()))?;
+    Ok((filled, disk))
 }
 
 fn embedding(at: usize, dimensions: usize) -> Vec<f64> {
@@ -157,11 +190,24 @@ fn search(
     dimensions: usize,
     space: Option<&str>,
 ) -> Result<Vec<storage::VectorHit>, StorageError> {
+    queried(store, usize::MAX / 3, dimensions, space)
+}
+
+fn narrowed(at: usize, dimensions: usize) -> Vec<f32> {
     #[expect(clippy::cast_possible_truncation, reason = "Convex narrows to f32")]
-    let vector = embedding(usize::MAX / 3, dimensions)
+    embedding(at, dimensions)
         .into_iter()
         .map(|element| element as f32)
-        .collect();
+        .collect()
+}
+
+fn queried(
+    store: &EmbeddedStore,
+    query: usize,
+    dimensions: usize,
+    space: Option<&str>,
+) -> Result<Vec<storage::VectorHit>, StorageError> {
+    let vector = narrowed(query, dimensions);
     store.doc().vector().search(&VectorSpec {
         table: ROWS.to_owned(),
         index: INDEX.to_owned(),
@@ -345,6 +391,69 @@ fn trimmed() {
     }
 }
 
+/// docs/spec/search/vector.yaml, Exact: the share of the true top 10 that each of `queries`
+/// searches returns, the truth a cosine over the f32 vectors summed in f64 here, apart from the
+/// store, in one pass over the rows.
+fn recall(
+    store: &EmbeddedStore,
+    rows: usize,
+    dimensions: usize,
+    queries: usize,
+) -> Result<f64, StorageError> {
+    let norm = |vector: &[f32]| {
+        vector
+            .iter()
+            .map(|&x| f64::from(x) * f64::from(x))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let probes: Vec<(usize, Vec<f32>)> = (0..queries)
+        .map(|query| usize::MAX / 3 - query)
+        .map(|at| (at, narrowed(at, dimensions)))
+        .collect();
+    let lengths: Vec<f64> = probes.iter().map(|(_, probe)| norm(probe)).collect();
+    let mut best: Vec<Vec<(f64, usize)>> = vec![Vec::with_capacity(11); queries];
+    for row in 0..rows {
+        let vector = narrowed(row, dimensions);
+        let length = norm(&vector);
+        for (((_, probe), probe_length), best) in probes.iter().zip(&lengths).zip(&mut best) {
+            let dot: f64 = vector
+                .iter()
+                .zip(probe)
+                .map(|(&x, &y)| f64::from(x) * f64::from(y))
+                .sum();
+            best.push((dot / (length * probe_length), row));
+            best.sort_by(|a, b| b.0.total_cmp(&a.0));
+            best.truncate(10);
+        }
+    }
+    let (mut found, mut wanted) = (0usize, 0usize);
+    for ((at, _), best) in probes.iter().zip(&best) {
+        let truth: std::collections::BTreeSet<String> = best
+            .iter()
+            .map(|&(_, row)| crate::fixture::minted(ROWS, row))
+            .collect();
+        let hits = queried(store, *at, dimensions, Some("a"))?;
+        found += hits.iter().filter(|hit| truth.contains(&hit.id)).count();
+        wanted += truth.len();
+    }
+    #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
+    Ok(found as f64 / wanted.max(1) as f64)
+}
+
+fn stored(path: &Path) -> u64 {
+    std::fs::read_dir(path).map_or(0, |entries| {
+        entries
+            .flatten()
+            .map(|entry| match entry.metadata() {
+                Ok(meta) if meta.is_dir() => stored(&entry.path()),
+                Ok(meta) => meta.len(),
+                Err(_) => 0,
+            })
+            .sum()
+    })
+}
+
 /// docs/spec/search/cost.yaml, Scale
 pub fn measure(
     dir: &Path,
@@ -352,6 +461,7 @@ pub fn measure(
     dimensions: usize,
     rounds: usize,
 ) -> Result<(), StorageError> {
+    let (alone, alone_disk) = unindexed(dir, rows, dimensions)?;
     let store = open(
         dir,
         &format!("scale-vector-measure-{rows}-{dimensions}"),
@@ -361,6 +471,18 @@ pub fn measure(
     fill(&store, (0, rows), dimensions, &|_| "a")?;
     let filled = began.elapsed().as_secs_f64();
     held(&store, "after the fill")?;
+    let label = format!("scale-vector-measure-{rows}-{dimensions}");
+    let disk = stored(&dir.join(&label));
+    println!(
+        "vector disk: {disk} B on disk after the fill, {} B a row, of which the documents alone \
+         {} B a row; a row's document {} B, its raw f32 vector {} B; the documents alone fill in \
+         {alone:.1} s, so the index builds in {:.1} s",
+        disk / rows.max(1) as u64,
+        alone_disk / rows.max(1) as u64,
+        row(0, dimensions, "a").len(),
+        4 * dimensions,
+        filled - alone,
+    );
     let mut times = Vec::with_capacity(rounds);
     let (read, scored) = (
         storage::VECTORED[0].load(Ordering::Relaxed),
@@ -389,6 +511,8 @@ pub fn measure(
         work_done += rewrite(&store, at * (rows / 32), dimensions)?;
         writes.push(began.elapsed().as_secs_f64() * 1e3);
     }
+    let recalled = recall(&store, rows, dimensions, 10)?;
+    println!("vector recall: {recalled:.4} of the true top 10 over 10 queries");
     let first = times.first().copied().unwrap_or_default();
     let warm = times.get_mut(1..).unwrap_or_default();
     let (p50, p99) = (percentile(warm, 0.5), percentile(warm, 0.99));
