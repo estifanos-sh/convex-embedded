@@ -11,6 +11,7 @@ import { fits } from "./lib/room";
 import { attach } from "./lib/attachments";
 import { copied, cut, joined, plainRich, stripped } from "./lib/blocks";
 import { mapped, marked, scalarAt, typed, type Rich } from "../lib/rich";
+import { between } from "./lib/order";
 import { blockRow } from "./lib/rows";
 import { sealedFile, sealedProps, sealedRich, sealedText, sealedValue } from "./schema";
 import type { Value } from "convex/values";
@@ -24,13 +25,13 @@ type PageId = GenericId<"pages">;
 type SpaceId = GenericId<"spaces">;
 
 // Every intent an editor sends about a page's body. A block's place is its `parent` (absent at
-// the top level) and its id in that parent's `orders` row. A replay reads a collaborative order as
-// the device read it, and a plain field and an index as the deployment holds them, so each write
-// that takes a block from an order checks the two agree: where a concurrent writer moved the block
-// first they part, and the write throws rather than leave the block in two orders or none; its
-// device keeps it as a rejected revision. A structural edit reads and writes the order rows it
-// changes and the blocks it moves, never the row of the block it edits under, which a keystroke
-// there writes. A write that moves a block's text to another row (`split`, `merge`) or deletes it
+// the top level) and its `order` among the blocks under that parent (`lib/order.ts`), read and
+// written as plain fields of its own row: a replay reads them as the deployment holds them, so a
+// block placed after another goes between that block and the one that follows it now, and a write
+// naming a neighbour that has moved under another parent throws rather than place the block where
+// the device no longer showed it; its device keeps it as a rejected revision. A structural edit
+// writes the rows of the blocks it places, and a parent's `nested` when it gains its first child or
+// loses its last. A write that moves a block's text to another row (`split`, `merge`) or deletes it
 // (`remove`) reads the text as the device read it, so it checks `stamp` first: where another
 // writer changed the text unseen, acting on what the device saw would drop that writer's text, and
 // it throws. Offsets an editor sends count UTF-16 units, as its native input does; a row's marks
@@ -44,15 +45,8 @@ type SpaceId = GenericId<"spaces">;
 
 const kindValidator = { type: v.string(), props: sealedProps };
 
-/**
- * An order a block sits in: the page's top level, or a block's children. `above` is the parent's
- * own parent; `write` makes the row with a parent's first child.
- */
-type Level = {
-  ids: BlockId[];
-  above: BlockId | undefined;
-  write: (ids: BlockId[]) => Promise<unknown>;
-};
+/** The blocks under a parent of a page (the top level when absent), in their order. */
+const LEVEL = "by_page_and_parent_and_order";
 
 function missing(id: string): ConvexError<{ code: string; id: string }> {
   return new ConvexError({ code: "NOT_FOUND", id });
@@ -109,107 +103,119 @@ async function sibling(ctx: MutationCtx, key: string, page: PageId) {
 
 /** The parent `key` names in `page`, the body when null. */
 async function under(ctx: MutationCtx, key: string | null, page: PageId) {
-  return key === null ? undefined : (await sibling(ctx, key, page))._id;
+  return key === null ? undefined : await sibling(ctx, key, page);
 }
 
-/** The block a new one goes after, first when null: one no longer there has moved. */
-async function following(ctx: MutationCtx, key: string | null): Promise<BlockId | null> {
+/**
+ * The block a block goes after under `parent` in `page`, first when null: one no longer there, or
+ * under another parent now, has moved.
+ */
+async function following(
+  ctx: MutationCtx,
+  key: string | null,
+  page: PageId,
+  parent: Block | undefined,
+): Promise<Block | null> {
   if (key === null) return null;
   const block = await keyed(ctx, key);
-  if (block === null) throw moved(key);
-  return block._id;
+  if (block === null || block.page !== page || block.parent !== parent?._id) throw moved(key);
+  return block;
 }
 
-/** The `orders` row of `parent`'s children in `page`, the top level's when `parent` is absent. */
-async function row(ctx: MutationCtx, page: PageId, parent: BlockId | undefined) {
+/** The first block under `parent` in `page` whose order follows `order`, the first of all when null. */
+async function next(
+  ctx: MutationCtx,
+  page: PageId,
+  parent: BlockId | undefined,
+  order: string | null,
+): Promise<Block | null> {
   return await ctx.db
-    .query("orders")
-    .withIndex("by_page_and_parent", (q) => q.eq("page", page).eq("parent", parent))
+    .query("blocks")
+    .withIndex(LEVEL, (q) =>
+      order === null
+        ? q.eq("page", page).eq("parent", parent)
+        : q.eq("page", page).eq("parent", parent).gt("order", order),
+    )
+    .first();
+}
+
+/** The last block under `parent` in `page`. */
+async function last(ctx: MutationCtx, page: PageId, parent: BlockId | undefined) {
+  return await ctx.db
+    .query("blocks")
+    .withIndex(LEVEL, (q) => q.eq("page", page).eq("parent", parent))
+    .order("desc")
+    .first();
+}
+
+/** The block before `block` among its siblings. */
+async function prior(ctx: MutationCtx, block: Block) {
+  return await ctx.db
+    .query("blocks")
+    .withIndex(LEVEL, (q) =>
+      q.eq("page", block.page).eq("parent", block.parent).lt("order", block.order),
+    )
+    .order("desc")
     .first();
 }
 
 /**
- * The order of `parent`'s children in `page`. Only a parent with no row yet, before its first
- * child, is read for its own place.
+ * The order that puts a block under `parent` in `page` after `after` (first when null), read from
+ * `after` and the block that follows it now: no other row.
  */
-async function level(ctx: MutationCtx, page: PageId, parent: BlockId | undefined): Promise<Level> {
-  const found = await row(ctx, page, parent);
-  if (found !== null)
-    return {
-      ids: [...found.blocks],
-      above: found.above,
-      write: (ids) => ctx.db.patch(found._id, { blocks: ids }),
-    };
-  if (parent === undefined) throw missing(page);
-  const block = await ctx.db.get(parent);
-  if (block === null || block.page !== page) throw missing(parent);
-  return {
-    ids: [],
-    above: block.parent,
-    write: (ids) =>
-      ctx.db.insert("orders", {
-        space: block.space,
-        page,
-        parent,
-        ...(block.parent === undefined ? {} : { above: block.parent }),
-        blocks: ids,
-      }),
-  };
-}
-
-/** Convex's longest array (docs.convex.dev/production/state/limits), so an order row's longest. */
-const ITEMS = 8192;
-
-/** `ids` with `id` placed after `after`, or first when `after` is null. */
-function placed(ids: readonly BlockId[], id: BlockId, after: BlockId | null): BlockId[] {
-  if (ids.length >= ITEMS) throw new ConvexError({ code: "FULL", id });
-  const at = after === null ? 0 : ids.indexOf(after) + 1;
-  if (at === 0 && after !== null) throw moved(after);
-  return [...ids.slice(0, at), id, ...ids.slice(at)];
-}
-
-/** The order `block` sits in, which must hold it. */
-async function home(ctx: MutationCtx, block: Block): Promise<Level> {
-  const found = await level(ctx, block.page, block.parent);
-  if (!found.ids.includes(block._id)) throw moved(block._id);
-  return found;
+async function placed(
+  ctx: MutationCtx,
+  page: PageId,
+  parent: BlockId | undefined,
+  after: Block | null,
+): Promise<string> {
+  const low = after?.order ?? null;
+  return between(low, (await next(ctx, page, parent, low))?.order ?? null);
 }
 
 /**
- * The blocks whose `parent` is `id`, as the deployment holds them: as many as its `orders` row
- * lists, which a Convex array holds at most 8,192 of (docs.convex.dev/production/state/limits).
+ * Where a new block of `page` goes: under the block keyed `above` (the body when null) after the
+ * one keyed `before` (first when null), with the stamp its write carries.
  */
-async function children(ctx: MutationCtx, id: BlockId): Promise<Block[]> {
+async function made(
+  ctx: MutationCtx,
+  space: SpaceId,
+  page: PageId,
+  above: string | null,
+  before: string | null,
+): Promise<{ edited: Edited; parent: Block | undefined; order: string }> {
+  const edited = await live(ctx, space, page);
+  const parent = await under(ctx, above, page);
+  const after = await following(ctx, before, page, parent);
+  return { edited, parent, order: await placed(ctx, page, parent?._id, after) };
+}
+
+/** `parent` gains a child. */
+async function adopted(ctx: MutationCtx, parent: Block | undefined): Promise<void> {
+  if (parent !== undefined && parent.nested !== true)
+    await ctx.db.patch(parent._id, { nested: true });
+}
+
+/** `parent` loses a child, and with its last one its `nested`. */
+async function orphaned(ctx: MutationCtx, page: PageId, parent: BlockId | undefined) {
+  if (parent !== undefined && (await next(ctx, page, parent, null)) === null)
+    await ctx.db.patch(parent, { nested: undefined });
+}
+
+/** The blocks under `id` in their order, as the deployment holds them. */
+async function children(ctx: MutationCtx, page: PageId, id: BlockId): Promise<Block[]> {
   const found: Block[] = [];
   for await (const child of ctx.db
     .query("blocks")
-    .withIndex("by_parent", (q) => q.eq("parent", id)))
+    .withIndex(LEVEL, (q) => q.eq("page", page).eq("parent", id)))
     found.push(child);
   return found;
 }
 
-/** The children `block` lists, as the device read them. */
-async function listed(ctx: MutationCtx, block: Block): Promise<BlockId[]> {
-  return (await row(ctx, block.page, block._id))?.blocks ?? [];
-}
-
-/** Throws when `parent` is `id` or beneath it, walking up through the order rows. */
-async function outside(ctx: MutationCtx, page: PageId, id: BlockId, parent: BlockId | undefined) {
-  for (let at = parent; at !== undefined; at = (await level(ctx, page, at)).above) {
+/** Throws when `parent` is `id` or beneath it, walking up through the blocks above it. */
+async function outside(ctx: MutationCtx, id: BlockId, parent: BlockId | undefined) {
+  for (let at = parent; at !== undefined; at = (await ctx.db.get(at))?.parent)
     if (at === id) throw new ConvexError({ code: "CYCLE", id });
-  }
-}
-
-/** `id`'s parent becomes `parent`, in its row and as its children's order row names it. */
-async function reparent(
-  ctx: MutationCtx,
-  page: PageId,
-  id: BlockId,
-  parent: BlockId | undefined,
-): Promise<void> {
-  await ctx.db.patch(id, { parent });
-  const own = await row(ctx, page, id);
-  if (own !== null) await ctx.db.patch(own._id, { above: parent });
 }
 
 /** Throws when another writer changed the block's text since the device read it. */
@@ -217,87 +223,52 @@ function seen(block: Block): void {
   if (block.stamp !== block.seen.stamp) throw moved(block._id);
 }
 
-/** Places `block` after `after` under `parent`, taking it from the order it sits in. */
+/** Places `block`, with what is under it, after `after` under `parent` (the body when absent). */
 async function relocate(
   ctx: MutationCtx,
   block: Block,
-  parent: BlockId | undefined,
-  after: BlockId | null,
+  parent: Block | undefined,
+  after: Block | null,
 ): Promise<void> {
-  const from = await home(ctx, block);
-  if (parent === block.parent) {
-    await from.write(
-      placed(
-        from.ids.filter((id) => id !== block._id),
-        block._id,
-        after,
-      ),
-    );
-    return;
-  }
-  await outside(ctx, block.page, block._id, parent);
-  const to = await level(ctx, block.page, parent);
-  if (to.ids.includes(block._id)) throw moved(block._id);
-  await from.write(from.ids.filter((id) => id !== block._id));
-  await to.write(placed(to.ids, block._id, after));
-  await reparent(ctx, block.page, block._id, parent);
+  if (after?._id === block._id) throw moved(block._id);
+  const to = parent?._id;
+  if (to !== block.parent) await outside(ctx, block._id, to);
+  await ctx.db.patch(block._id, { parent: to, order: await placed(ctx, block.page, to, after) });
+  if (to === block.parent) return;
+  await orphaned(ctx, block.page, block.parent);
+  await adopted(ctx, parent);
 }
 
 /**
- * Deletes `block` and every block beneath it, each as the device saw it: a block another writer
- * edited or moved beneath it unseen is kept, and the write throws. One transaction, so that check
- * holds for the whole subtree: one larger than Convex's limits hold is refused whole ({@link fits}).
+ * Deletes `block` and every block beneath it, each as the device saw its text: a block another
+ * writer edited unseen is kept, and the write throws. One transaction, so that check holds for the
+ * whole subtree: one larger than Convex's limits hold is refused whole ({@link fits}).
  */
 async function drop(ctx: MutationCtx, block: Block): Promise<void> {
   await fits(ctx, block._id);
   seen(block);
-  const own = await row(ctx, block.page, block._id);
-  const listed = new Set(own?.blocks);
-  for await (const child of ctx.db
-    .query("blocks")
-    .withIndex("by_parent", (q) => q.eq("parent", block._id))) {
-    if (!listed.has(child._id)) throw moved(child._id);
-    await drop(ctx, child);
-  }
+  for (const child of await children(ctx, block.page, block._id)) await drop(ctx, child);
   await fits(ctx, block._id);
-  if (own !== null) await ctx.db.delete(own._id);
   await ctx.db.delete(block._id);
-}
-
-/** The children `block` leaves to the block it merges into: those it listed and holds, then any new. */
-async function orphans(ctx: MutationCtx, block: Block): Promise<BlockId[]> {
-  const shown = await listed(ctx, block);
-  const held = (await children(ctx, block._id)).map((child) => child._id);
-  const holds = new Set(held);
-  const shows = new Set(shown);
-  return [
-    ...shown.filter((child) => holds.has(child)),
-    ...held.filter((child) => !shows.has(child)),
-  ];
 }
 
 /**
  * Merges `block` into `into`: `block`'s children follow `into`'s own, in `block`'s place when it was
- * one of them, and `block` leaves its order and the page. One write a child, as many as one order
- * row lists, at most Convex's 8,192 ({@link ITEMS}); `FULL`, writing nothing, when `into`'s order
- * would hold more.
+ * one of them, and `block` leaves the page. One write a child.
  */
 async function absorb(ctx: MutationCtx, block: Block, into: Block): Promise<void> {
-  await outside(ctx, block.page, block._id, into._id);
-  const order = await home(ctx, block);
-  const left = await orphans(ctx, block);
-  const own = block.parent === into._id ? order : await level(ctx, block.page, into._id);
-  const at = own.ids.indexOf(block._id);
-  const merged =
-    at >= 0 ? [...own.ids.slice(0, at), ...left, ...own.ids.slice(at + 1)] : [...own.ids, ...left];
-  if (merged.length > ITEMS) throw new ConvexError({ code: "FULL", id: into._id });
-  if (at >= 0 || left.length > 0) await own.write(merged);
-  if (block.parent !== into._id)
-    await order.write(order.ids.filter((child) => child !== block._id));
-  for (const child of left) await reparent(ctx, block.page, child, into._id);
-  const gone = await row(ctx, block.page, block._id);
-  if (gone !== null) await ctx.db.delete(gone._id);
+  await outside(ctx, block._id, into._id);
+  const left = await children(ctx, block.page, block._id);
+  const inside = block.parent === into._id;
+  let low = inside ? block.order : ((await last(ctx, block.page, into._id))?.order ?? null);
+  const high = inside ? ((await next(ctx, block.page, into._id, low))?.order ?? null) : null;
+  for (const child of left) {
+    low = between(low, high);
+    await ctx.db.patch(child._id, { parent: into._id, order: low });
+  }
   await ctx.db.delete(block._id);
+  if (left.length > 0) await adopted(ctx, into);
+  await orphaned(ctx, block.page, block.parent);
 }
 
 /** A block row, whole, as the device holds it: a private block's text and props opened for its reader. */
@@ -450,15 +421,13 @@ export const insert = replicated.mutation({
   },
   returns: v.id("blocks"),
   handler: async (ctx, { space, page, parent: above, after: before, key, type, props, text }) => {
-    const edited = await live(ctx, space, page);
-    const parent = await under(ctx, above, page);
-    const after = await following(ctx, before);
-    const order = await level(ctx, page, parent);
+    const { edited, parent, order } = await made(ctx, space, page, above, before);
     const content = await ctx.open([text], ([typed]) => ({ text: typed, marks: [] }));
     const id = await ctx.db.insert("blocks", {
       space,
       page,
-      ...(parent === undefined ? {} : { parent }),
+      ...(parent === undefined ? {} : { parent: parent._id }),
+      order,
       key,
       type,
       props,
@@ -467,7 +436,7 @@ export const insert = replicated.mutation({
       seen: {},
       ...edited,
     });
-    await order.write(placed(order.ids, id, after));
+    await adopted(ctx, parent);
     return id;
   },
 });
@@ -496,15 +465,13 @@ export const image = replicated.mutation({
     ctx,
     { space, page, parent: above, after: before, key, token, file, type, props },
   ) => {
-    const edited = await live(ctx, space, page);
-    const parent = await under(ctx, above, page);
-    const after = await following(ctx, before);
-    const order = await level(ctx, page, parent);
+    const { edited, parent, order } = await made(ctx, space, page, above, before);
     await attach(ctx, { space, page, token, file });
     const id = await ctx.db.insert("blocks", {
       space,
       page,
-      ...(parent === undefined ? {} : { parent }),
+      ...(parent === undefined ? {} : { parent: parent._id }),
+      order,
       key,
       type,
       props,
@@ -513,7 +480,7 @@ export const image = replicated.mutation({
       seen: {},
       ...edited,
     });
-    await order.write(placed(order.ids, id, after));
+    await adopted(ctx, parent);
     return id;
   },
 });
@@ -538,7 +505,7 @@ export const split = replicated.mutation({
     const { block, edited } = await editable(ctx, named, space);
     const id = block._id;
     seen(block);
-    const order = await home(ctx, block);
+    const order = await placed(ctx, block.page, block.parent, block);
     const head = await ctx.open(
       [block.content, base],
       ([current, shown]) => cut(current, at, shown).head,
@@ -552,6 +519,7 @@ export const split = replicated.mutation({
       space,
       page: block.page,
       ...(block.parent === undefined ? {} : { parent: block.parent }),
+      order,
       key,
       type,
       props,
@@ -560,14 +528,13 @@ export const split = replicated.mutation({
       seen: {},
       ...edited,
     });
-    await order.write(placed(order.ids, created, id));
     return created;
   },
 });
 
 /**
  * Backspace at a block's start: its text and marks join the end of `into`'s, its children follow
- * `into`'s (in its place when it was one of them), and it leaves its order and the page.
+ * `into`'s (in its place when it was one of them), and it leaves the page.
  */
 export const merge = replicated.mutation({
   args: { block: v.string(), into: v.string() },
@@ -597,7 +564,8 @@ export const move = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { block: named, parent, after }) => {
     const { block } = await editable(ctx, named);
-    await relocate(ctx, block, await under(ctx, parent, block.page), await following(ctx, after));
+    const above = await under(ctx, parent, block.page);
+    await relocate(ctx, block, above, await following(ctx, after, block.page, above));
     return null;
   },
 });
@@ -608,11 +576,9 @@ export const indent = replicated.mutation({
   returns: v.boolean(),
   handler: async (ctx, { block: named }) => {
     const { block } = await editable(ctx, named);
-    const order = await home(ctx, block);
-    const before = order.ids[order.ids.indexOf(block._id) - 1];
-    if (before === undefined) return false;
-    const under = await level(ctx, block.page, before);
-    await relocate(ctx, block, before, under.ids.at(-1) ?? null);
+    const before = await prior(ctx, block);
+    if (before === null) return false;
+    await relocate(ctx, block, before, await last(ctx, block.page, before._id));
     return true;
   },
 });
@@ -624,13 +590,16 @@ export const outdent = replicated.mutation({
   handler: async (ctx, { block: named }) => {
     const { block } = await editable(ctx, named);
     if (block.parent === undefined) return false;
-    const order = await home(ctx, block);
-    await relocate(ctx, block, order.above, block.parent);
+    const parent = await ctx.db.get(block.parent);
+    if (parent === null) throw moved(block._id);
+    const above = parent.parent === undefined ? undefined : await ctx.db.get(parent.parent);
+    if (above === null) throw moved(block._id);
+    await relocate(ctx, block, above, parent);
     return true;
   },
 });
 
-/** Deletes the blocks and everything beneath them, each leaving its order. */
+/** Deletes the blocks and everything beneath them. */
 export const remove = replicated.mutation({
   args: { blocks: v.array(v.string()) },
   returns: v.null(),
@@ -638,9 +607,8 @@ export const remove = replicated.mutation({
     for (const named of blocks) {
       if ((await keyed(ctx, named)) === null) continue;
       const { block } = await editable(ctx, named);
-      const order = await home(ctx, block);
-      await order.write(order.ids.filter((child) => child !== block._id));
       await drop(ctx, block);
+      await orphaned(ctx, block.page, block.parent);
     }
     return null;
   },

@@ -13,14 +13,17 @@
 //
 //   --axes pages,blocks,history,spaces,devices   the axes to run (default all)
 //   --pages 800,8000        pages in one space
-//   --blocks 400,4000       blocks on one page, scrolled 64 a page
+//   --blocks 400,4000       blocks on one page: opened, scrolled 64 a page, edited remotely, typed,
+//                           inserted at its end, pasted into; two offline devices inserting between
+//                           the same two blocks
 //   --history 1000,10000    edits of one block, and a body of 64 KiB beside it
 //   --spaces 10,100,1000    private spaces of one user, --fill pages each; at each size the deployment's
 //                           page of spaces:list is red when refused, its ranges a space reported
 //   --fill 10               pages in each space of the spaces axis, at least one, sealed on the
 //                           device that made it
-//   --bulk                  seed all but the last --samples pages of an axis but spaces through the
-//                           internal `samples:filled`, many to a transaction, rather than a create a call
+//   --bulk                  seed all but the last --samples pages or blocks of an axis but spaces
+//                           through the internal `samples:filled` or `samples:appended`, many to a
+//                           transaction, rather than a create or insert a call
 //   --devices 5,50          devices holding one space while another writes
 //   --web 300,3000          pages in a space the web demo shows, scrolls and adds to
 //   --samples 50            creates, keystrokes and remote changes measured a size
@@ -1289,7 +1292,17 @@ const pagesAxis = async (size: number): Promise<void> => {
   await cold.end();
 };
 
-/** One page of `size` blocks: seeding, scrolling it 64 a page, opening it, and typing in it. */
+/** The text the blocks axis seeds its `at`th block with. */
+const paragraph = (at: number): string =>
+  `Paragraph ${at}: ${"the quick brown fox jumps over the lazy dog ".repeat(4)}`;
+
+/** Blocks one `samples:appended` transaction writes. */
+const APPENDED = 500;
+
+/**
+ * One page of `size` blocks: opening it, scrolling it 64 blocks a page, another writer's edit shown,
+ * typing, inserting at its end and pasting into it.
+ */
 const blocksAxis = async (size: number): Promise<void> => {
   const owner = await writing();
   const id = await space(owner, `Blocks ${size}`);
@@ -1300,8 +1313,31 @@ const blocksAxis = async (size: number): Promise<void> => {
   const ms: number[] = [];
   let after: string | null = null;
   const keys: string[] = [];
+  const bulk = values.bulk ? Math.max(0, size - SAMPLES) : 0;
+  const prefix = `${crypto.randomUUID()}-`;
+  for (let at = 0; at < bulk; at += APPENDED) {
+    const answer = await fetch(`${backend.url}/api/mutation`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Convex ${backend.key}` },
+      body: JSON.stringify({
+        path: "samples:appended",
+        args: {
+          page,
+          from: at,
+          count: Math.min(APPENDED, bulk - at),
+          prefix,
+          text: "the quick brown fox jumps over the lazy dog ".repeat(4),
+        },
+        format: "json",
+      }),
+    });
+    const body = record(await answer.json());
+    if (body?.status !== "success") throw new Error(`samples:appended: ${JSON.stringify(body)}`);
+  }
+  for (let at = 0; at < bulk; at++) keys.push(`${prefix}${at}`);
+  after = keys.at(-1) ?? null;
   await timed(`blocks ${size} seed`, async () => {
-    for (let at = 0; at < size; at++) {
+    for (let at = bulk; at < size; at++) {
       const key = crypto.randomUUID();
       const began = performance.now();
       await hosted.mutation("blocks:insert", {
@@ -1312,7 +1348,7 @@ const blocksAxis = async (size: number): Promise<void> => {
         key,
         type: "paragraph",
         props: {},
-        text: `Paragraph ${at}: ${"the quick brown fox jumps over the lazy dog ".repeat(4)}`,
+        text: paragraph(at),
       });
       ms.push(performance.now() - began);
       after = key;
@@ -1320,9 +1356,14 @@ const blocksAxis = async (size: number): Promise<void> => {
     }
   });
   report(
-    { axis: "blocks", size, operation: "seed blocks:insert (hosted)", ms: spread(ms) },
+    {
+      axis: "blocks",
+      size,
+      operation: "insert at the page's end, blocks:insert (hosted)",
+      ms: spread(ms),
+    },
     `blocks ${size} seed`,
-    size,
+    size - bulk,
   );
 
   const reader = device();
@@ -1333,11 +1374,14 @@ const blocksAxis = async (size: number): Promise<void> => {
   const queries: [string, string, Record<string, Value>][] = [
     ["get", "pages:get", { id: page }],
     ["edited", "pages:edited", { id: page }],
-    ["outline", "pages:outline", { id: page }],
     ...(process.env.SKIP_NEWEST === "1"
       ? []
       : [["newest", "rev:newest", { id: page }] as [string, string, Record<string, Value>]]),
-    ["first", "pages:blocks", { id: page, paginationOpts: { numItems: 64, cursor: null } }],
+    [
+      "first",
+      "pages:blocks",
+      { id: page, parent: null, paginationOpts: { numItems: 64, cursor: null } },
+    ],
   ];
   const open = await timed(`blocks ${size} open`, () =>
     Promise.all(
@@ -1373,7 +1417,7 @@ const blocksAxis = async (size: number): Promise<void> => {
     {
       axis: "blocks",
       size,
-      operation: "note open (all five queries answered)",
+      operation: "note open (every query answered)",
       ms: spread([Math.max(...open.map((one) => one.ms))]),
       counted: { bytes: open.reduce((sum, one) => sum + one.bytes, 0) },
     },
@@ -1383,7 +1427,7 @@ const blocksAxis = async (size: number): Promise<void> => {
     reader.ask<{ pages: number[]; bytes: number[]; rows: number }>("scroll", {
       tag: "scroll",
       name: "pages:blocks",
-      args: { id: page },
+      args: { id: page, parent: null },
       numItems: 64,
     }),
   );
@@ -1410,15 +1454,44 @@ const blocksAxis = async (size: number): Promise<void> => {
     operation: "scrolled to the end: device memory MiB",
     counted: { rss: await memory(reader) },
   });
+  const changes: number[] = [];
+  const answered: number[] = [];
+  await timed(`blocks ${size} remote`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const needle = `Edited ${size}-${at}`;
+      const shown = reader.until("first", needle);
+      const began = performance.now();
+      await hosted.mutation("blocks:type", {
+        space: id,
+        block: keys[at] ?? "",
+        text: needle,
+        base: paragraph(at),
+      });
+      const seen = await shown;
+      changes.push(performance.now() - began);
+      answered.push(seen.answers);
+    }
+  });
+  report(
+    {
+      axis: "blocks",
+      size,
+      operation: "remote edit shown",
+      ms: spread(changes),
+      counted: { answersPerChange: spread(answered).p50 },
+    },
+    `blocks ${size} remote`,
+    SAMPLES,
+  );
   await reader.end();
   // The editor as the space's maker holds it: the sidebar's spaces, the page and its first 64
   // blocks.
   await Promise.all([
     owner.hold("spaces", "spaces:list", { paginationOpts: { numItems: PAGE, cursor: null } }),
     owner.hold("get", "pages:get", { id: page }),
-    owner.hold("outline", "pages:outline", { id: page }),
     owner.hold("first", "pages:blocks", {
       id: page,
+      parent: null,
       paginationOpts: { numItems: 64, cursor: null },
     }),
   ]);
@@ -1454,7 +1527,113 @@ const blocksAxis = async (size: number): Promise<void> => {
     `blocks ${size} keystroke`,
     SAMPLES,
   );
+  // A paste of SAMPLES blocks after a block the editor shows, as it inserts a copy: one insert a
+  // block, each after the last.
+  const paste = await timed(`blocks ${size} paste`, async () => {
+    const began = performance.now();
+    let previous = keys[32] ?? null;
+    for (let at = 0; at < SAMPLES; at++) {
+      const pasted = crypto.randomUUID();
+      await owner.mutate("blocks:insert", {
+        space: id,
+        page,
+        parent: null,
+        after: previous,
+        key: pasted,
+        type: "paragraph",
+        props: {},
+        text: `Pasted ${at}`,
+      });
+      previous = pasted;
+    }
+    const called = performance.now() - began;
+    await owner.ask("idle");
+    return called;
+  });
+  report(
+    {
+      axis: "blocks",
+      size,
+      operation: `paste ${SAMPLES} blocks mid-page on device (calls)`,
+      ms: spread([paste]),
+    },
+    `blocks ${size} paste`,
+    SAMPLES,
+  );
   await owner.ask("release");
+  await concurrentInserts(id, page, keys[0] ?? "", keys[1] ?? "", size);
+};
+
+/**
+ * Two devices of the account, each offline, insert one block between the same two blocks of the
+ * page and come back online one after the other: red unless both blocks land between those two,
+ * with distinct order keys, in one order every device reads alike.
+ */
+const concurrentInserts = async (
+  space: string,
+  page: string,
+  low: string,
+  high: string,
+  size: number,
+): Promise<void> => {
+  const made: string[] = [];
+  const devices = [device(), device()];
+  for (const [at, each] of devices.entries()) {
+    await each.start();
+    await linked(each);
+    await each.hold("first", "pages:blocks", {
+      id: page,
+      parent: null,
+      paginationOpts: { numItems: 8, cursor: null },
+    });
+    await each.ask("close");
+    await each.start(false);
+    const key = `offline-${at}-${crypto.randomUUID()}`;
+    await each.mutate("blocks:insert", {
+      space,
+      page,
+      parent: null,
+      after: low,
+      key,
+      type: "paragraph",
+      props: {},
+      text: `Offline ${at}`,
+    });
+    made.push(key);
+    await each.ask("close");
+  }
+  for (const each of devices) {
+    await each.start();
+    await each.ask("idle");
+  }
+  const args = { id: page, parent: null, paginationOpts: { numItems: 8, cursor: null } };
+  const listed = (answer: unknown): string[] => {
+    const rows = record(answer)?.page;
+    return (Array.isArray(rows) ? rows : []).map(
+      (row) => `${text(record(row)?.key)}@${text(record(row)?.order)}`,
+    );
+  };
+  const deployed = listed(await hosted.query("pages:blocks", args));
+  const read: string[][] = [];
+  for (const each of devices) {
+    await each.hold("settled", "pages:blocks", args);
+    for (const key of made) await each.until("settled", key);
+    read.push(listed(await each.ask<unknown>("read", { tag: "settled" })));
+  }
+  const keyed = deployed.map((each) => each.split("@")[0] ?? "");
+  const keys = deployed.map((each) => each.split("@")[1] ?? "");
+  const inside = keyed.slice(keyed.indexOf(low) + 1, keyed.indexOf(high));
+  const distinct = new Set(keys).size === keys.length;
+  const placed = inside.length === made.length && made.every((key) => inside.includes(key));
+  const alike = read.every((each) => JSON.stringify(each) === JSON.stringify(deployed));
+  console.log(`concurrent inserts ${size}: ${JSON.stringify(deployed.slice(0, 4))}`);
+  report({
+    axis: "blocks",
+    size,
+    operation: `two offline devices insert between the same blocks: ${placed && distinct && alike ? "distinct keys, one order" : "RED"}`,
+    counted: { placed: placed ? 1 : 0, distinct: distinct ? 1 : 0, alike: alike ? 1 : 0 },
+  });
+  for (const each of devices) await each.end();
 };
 
 /** One block edited `size` times beside a 64 KiB body: opening its page, and typing on. */
@@ -1515,9 +1694,9 @@ const historyAxis = async (size: number): Promise<void> => {
   const open = await timed(`history ${size} open`, async () =>
     Promise.all([
       reader.hold("get", "pages:get", { id: page }),
-      reader.hold("outline", "pages:outline", { id: page }),
       reader.hold("first", "pages:blocks", {
         id: page,
+        parent: null,
         paginationOpts: { numItems: 64, cursor: null },
       }),
     ]),
@@ -1543,6 +1722,7 @@ const historyAxis = async (size: number): Promise<void> => {
     owner.hold("get", "pages:get", { id: page }),
     owner.hold("first", "pages:blocks", {
       id: page,
+      parent: null,
       paginationOpts: { numItems: 64, cursor: null },
     }),
   ]);
@@ -1994,6 +2174,7 @@ const freshAxis = async (size: number): Promise<void> => {
       owner.hold(`get-${at}`, "pages:get", { id: page }),
       owner.hold(`first-${at}`, "pages:blocks", {
         id: page,
+        parent: null,
         paginationOpts: { numItems: 64, cursor: null },
       }),
     ]);

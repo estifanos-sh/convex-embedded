@@ -130,9 +130,15 @@ const schema = defineEmbeddedSchema({
     space: e.audience(v.id("spaces")),
     // A block's revisions belong to its page, so the page reads its blocks' newest in one range.
     page: e.scope(v.id("pages")),
-    // The block whose `orders` row lists this one; absent at the top level. A replay reads it as
-    // the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
+    // The block this one sits under, absent at the top level, and its place among its siblings
+    // (`lib/order.ts`): a replay reads both as the deployment holds them, so `blocks.ts` places a
+    // block between the neighbours it has now and two devices placing one between the same two get
+    // distinct keys, in the order their writes land.
     parent: v.optional(v.id("blocks")),
+    order: v.string(),
+    // Whether any block sits under this one, so a reader asks for its children only where there are
+    // some: written by the structural edit that gives a block its first child or takes its last.
+    nested: v.optional(v.boolean()),
     // The key the creating client made the block under: every write names the block by it, so a
     // write called before the block's insert lands names it as the optimistic row does.
     key: v.string(),
@@ -158,24 +164,8 @@ const schema = defineEmbeddedSchema({
     .index("by_key", ["key"])
     .index("by_page", ["page"])
     .index("by_page_and_editedAt", ["page", "editedAt"])
-    .index("by_parent", ["parent"])
+    .index("by_page_and_parent_and_order", ["page", "parent", "order"])
     .searchIndex("search_text", { searchField: "text", filterFields: ["space"] }),
-  // A page's block order: its top level (no `parent`), and the children of each block that has
-  // had any. Apart from the blocks, as tags are apart from the page, so a structural edit under a
-  // block writes this row and a keystroke in it writes the block's: neither conflicts with the
-  // other (docs/spec/fields/log.yaml, Hold). A block's row is made with its first child and
-  // deleted with the block.
-  orders: replicatedTable({
-    space: e.audience(v.id("spaces")),
-    page: v.id("pages"),
-    parent: v.optional(v.id("blocks")),
-    // `parent`'s own parent, as its block's `parent` holds it: an edit under `parent` walks up
-    // through these rows, never reading a block a keystroke writes.
-    above: v.optional(v.id("blocks")),
-    // docs/spec/fields/kinds.yaml, Normalized: at most Convex's 8,192 items an array, past which
-    // `blocks.ts` refuses a block as `FULL`.
-    blocks: e.list(v.id("blocks")),
-  }).index("by_page_and_parent", ["page", "parent"]),
   // A stored file on a page, found by the token its block names, whose props hold its name: its
   // bytes sealed to a private space's members, plain in a shared one.
   files: replicatedTable({ ...attached, file: sealedFile })
@@ -189,6 +179,8 @@ const schema = defineEmbeddedSchema({
     block: v.id("blocks"),
     revId: v.string(),
     parent: v.optional(v.id("blocks")),
+    order: v.string(),
+    nested: v.optional(v.boolean()),
     key: v.string(),
     type: v.string(),
     content: savedRich,
@@ -197,16 +189,6 @@ const schema = defineEmbeddedSchema({
     seen: v.object({ stamp: v.optional(v.number()) }),
     stamp: v.optional(v.number()),
     table: v.optional(v.any()),
-  }).index("by_page_and_revId", ["page", "revId"]),
-  // A savepoint's block orders, by value, beside its `savedBlocks`.
-  savedOrders: replicatedTable({
-    space: e.audience(v.id("spaces")),
-    page: v.id("pages"),
-    order: v.id("orders"),
-    revId: v.string(),
-    parent: v.optional(v.id("blocks")),
-    above: v.optional(v.id("blocks")),
-    blocks: v.array(v.id("blocks")),
   }).index("by_page_and_revId", ["page", "revId"]),
   // This device's favorites and the pages it opened last: never replicated.
   pins: localTable({ page: v.id("pages") }).index("by_page", ["page"]),

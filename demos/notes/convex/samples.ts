@@ -29,14 +29,6 @@ type Mark = { from: number; to: number; key: string; value: string | boolean };
 
 const history = revisions("pages");
 
-/** The page's top-level order. */
-async function top(ctx: MutationCtx, page: PageId) {
-  return await ctx.db
-    .query("orders")
-    .withIndex("by_page_and_parent", (q) => q.eq("page", page).eq("parent", undefined))
-    .first();
-}
-
 export const IMAGE = { width: 480, height: 270, name: "launch-timeline.png" };
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -298,11 +290,7 @@ class Writer {
       updatedAt: at,
     });
     await this.ctx.db.insert("meta", { space, page, tags: [] });
-    await this.ctx.db.insert("orders", {
-      space,
-      page,
-      blocks: await this.blocks(space, page, undefined, drafts),
-    });
+    await this.blocks(space, page, undefined, drafts);
     return page;
   }
 
@@ -311,9 +299,10 @@ class Writer {
     page: PageId,
     parent: BlockId | undefined,
     drafts: Draft[],
-  ): Promise<BlockId[]> {
-    const ids: BlockId[] = [];
+  ): Promise<void> {
+    let order: string | null = null;
     for (const draft of drafts) {
+      order = between(order, null);
       const text = draft.text ?? "";
       const props =
         draft.image === true
@@ -323,6 +312,8 @@ class Writer {
         space,
         page,
         ...(parent === undefined ? {} : { parent }),
+        order,
+        ...(draft.children === undefined ? {} : { nested: true }),
         key: `${page}-${this.#placed++}`,
         type: draft.type,
         props: await this.ctx.open([], () => props),
@@ -333,17 +324,8 @@ class Writer {
       });
       if (draft.marks !== undefined)
         this.marked.push({ id, content: { text, marks: draft.marks } });
-      if (draft.children !== undefined)
-        await this.ctx.db.insert("orders", {
-          space,
-          page,
-          parent: id,
-          ...(parent === undefined ? {} : { above: parent }),
-          blocks: await this.blocks(space, page, id, draft.children),
-        });
-      ids.push(id);
+      if (draft.children !== undefined) await this.blocks(space, page, id, draft.children);
     }
-    return ids;
   }
 
   private async attach(
@@ -395,7 +377,14 @@ export const workspace = replicated.internalMutation({
     for (const [index, seed] of SPACES.entries()) await writer.space(seed, now - index * DAY);
     const page = writer.showcase;
     if (page === undefined) return true;
-    const first = (await top(ctx, page))?.blocks[0];
+    const first = (
+      await ctx.db
+        .query("blocks")
+        .withIndex("by_page_and_parent_and_order", (q) =>
+          q.eq("page", page).eq("parent", undefined),
+        )
+        .first()
+    )?._id;
     for (const [index, comment] of COMMENTS.entries()) {
       const showcase = await ctx.db.get(page);
       if (showcase === null) return true;
@@ -466,7 +455,6 @@ export const filled = replicated.internalMutation({
         updatedAt: readTime(),
       });
       await ctx.db.insert("meta", { space, page, tags: [] });
-      await ctx.db.insert("orders", { space, page, blocks: [] });
     }
     return null;
   },
@@ -485,6 +473,48 @@ export const lock = replicated.internalMutation({
       .withIndex("by_page", (q) => q.eq("page", page))
       .unique();
     if (meta !== null) await ctx.db.patch(meta._id, { locked: locked || undefined });
+    return null;
+  },
+});
+
+/**
+ * `count` top-level paragraphs after the last block of `page`, the `at`th keyed `<prefix><at>` and
+ * holding `text` with its number: the scale harness's bulk seed of a long page, `count` sized by
+ * its caller to stay inside Convex's per-transaction write limits.
+ */
+export const appended = replicated.internalMutation({
+  args: {
+    page: v.id("pages"),
+    from: v.number(),
+    count: v.number(),
+    prefix: v.string(),
+    text: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { page, from, count, prefix, text }) => {
+    const held = await ctx.db.get(page);
+    if (held === null) return null;
+    const last = await ctx.db
+      .query("blocks")
+      .withIndex("by_page_and_parent_and_order", (q) => q.eq("page", page).eq("parent", undefined))
+      .order("desc")
+      .first();
+    let order = last?.order ?? null;
+    for (let at = from; at < from + count; at++) {
+      order = between(order, null);
+      const typed = `Paragraph ${at}: ${text}`;
+      await ctx.db.insert("blocks", {
+        space: held.space,
+        page,
+        order,
+        key: `${prefix}${at}`,
+        type: "paragraph",
+        props: await ctx.open([], () => ({})),
+        content: await ctx.open([], () => ({ text: typed, marks: [] })),
+        text: typed,
+        seen: {},
+      });
+    }
     return null;
   },
 });

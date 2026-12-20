@@ -84,6 +84,8 @@ export const blockRow = v.object({
   space: v.id("spaces"),
   page: v.id("pages"),
   parent: v.optional(v.id("blocks")),
+  order: v.string(),
+  nested: v.optional(v.boolean()),
   key: v.string(),
   type: v.string(),
   content: sealedRich,
@@ -94,16 +96,6 @@ export const blockRow = v.object({
   table: v.optional(v.any()),
   editedAt: v.optional(v.number()),
   editedBy: v.optional(v.string()),
-});
-
-export const orderRow = v.object({
-  _id: v.id("orders"),
-  _creationTime: v.number(),
-  space: v.id("spaces"),
-  page: v.id("pages"),
-  parent: v.optional(v.id("blocks")),
-  above: v.optional(v.id("blocks")),
-  blocks: v.array(v.id("blocks")),
 });
 
 const fileFields = {

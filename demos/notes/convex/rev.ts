@@ -80,29 +80,32 @@ export const blocks = replicated.query({
   returns: v.array(savedBlock),
   handler: async (ctx, { id, revId }) => {
     await reach(ctx, id, "viewer");
-    const kept = new Map<GenericId<"blocks">, Omit<Saved, "block" | "depth">>();
+    const levels = new Map<
+      GenericId<"blocks"> | null,
+      (Omit<Saved, "depth"> & { order: string })[]
+    >();
     for await (const row of ctx.db
       .query("savedBlocks")
-      .withIndex("by_page_and_revId", (q) => q.eq("page", id).eq("revId", revId)))
-      kept.set(row.block, {
+      .withIndex("by_page_and_revId", (q) => q.eq("page", id).eq("revId", revId))) {
+      const level = levels.get(row.parent ?? null) ?? [];
+      level.push({
+        block: row.block,
+        order: row.order,
         key: row.key,
         type: row.type,
         content: row.content,
         props: row.props,
         ...(row.table === undefined ? {} : { table: row.table }),
       });
-    const orders = new Map<GenericId<"blocks"> | null, GenericId<"blocks">[]>();
-    for await (const row of ctx.db
-      .query("savedOrders")
-      .withIndex("by_page_and_revId", (q) => q.eq("page", id).eq("revId", revId)))
-      orders.set(row.parent ?? null, row.blocks);
+      levels.set(row.parent ?? null, level);
+    }
     const read: Saved[] = [];
     const walk = (parent: GenericId<"blocks"> | null, depth: number): void => {
-      for (const block of orders.get(parent) ?? []) {
-        const value = kept.get(block);
-        if (value === undefined) continue;
-        read.push({ block, depth, ...value });
-        walk(block, depth + 1);
+      const level = levels.get(parent) ?? [];
+      level.sort((left, right) => (left.order < right.order ? -1 : 1));
+      for (const { order: _, ...value } of level) {
+        read.push({ ...value, depth });
+        walk(value.block, depth + 1);
       }
     };
     walk(null, 0);

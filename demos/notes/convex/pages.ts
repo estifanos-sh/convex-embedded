@@ -15,7 +15,7 @@ import {
 } from "./_embedded/pages";
 import { member } from "./lib/access";
 import { plainText } from "./lib/blocks";
-import { blockRow, metaRow, orderRow, pageRow } from "./lib/rows";
+import { blockRow, metaRow, pageRow } from "./lib/rows";
 import { between } from "./lib/order";
 import { fits, room, steps } from "./lib/room";
 import { sealedText, sealedTitle } from "./schema";
@@ -286,7 +286,6 @@ export const create = replicated.mutation({
       editedBy: writer.user,
     });
     await ctx.db.insert("meta", { space, page: id, tags: [] });
-    await ctx.db.insert("orders", { space, page: id, blocks: [] });
     return id;
   },
 });
@@ -551,7 +550,7 @@ export const expire = replicated.internalMutation({
 const history = revisions("pages");
 
 /**
- * Deletes a deleted page's blocks, orders, files, comments, savepoints and their revisions, then
+ * Deletes a deleted page's blocks, files, comments, savepoints and their revisions, then
  * its subpages, each carrying the deletion on to its own, as many rows as the transaction has
  * {@link room} for; the rest follow in another run.
  */
@@ -562,12 +561,6 @@ export const sweep = replicated.internalMutation({
     const { space, page } = swept;
     if (!(await room(ctx))) return await later(ctx, swept);
     for await (const row of ctx.db.query("blocks").withIndex("by_page", (q) => q.eq("page", page)))
-      if (await room(ctx)) await ctx.db.delete(row._id);
-      else return await later(ctx, swept);
-    if (!(await room(ctx))) return await later(ctx, swept);
-    for await (const row of ctx.db
-      .query("orders")
-      .withIndex("by_page_and_parent", (q) => q.eq("page", page)))
       if (await room(ctx)) await ctx.db.delete(row._id);
       else return await later(ctx, swept);
     if (!(await room(ctx))) return await later(ctx, swept);
@@ -585,12 +578,6 @@ export const sweep = replicated.internalMutation({
     if (!(await room(ctx))) return await later(ctx, swept);
     for await (const row of ctx.db
       .query("savedBlocks")
-      .withIndex("by_page_and_revId", (q) => q.eq("page", page)))
-      if (await room(ctx)) await ctx.db.delete(row._id);
-      else return await later(ctx, swept);
-    if (!(await room(ctx))) return await later(ctx, swept);
-    for await (const row of ctx.db
-      .query("savedOrders")
       .withIndex("by_page_and_revId", (q) => q.eq("page", page)))
       if (await room(ctx)) await ctx.db.delete(row._id);
       else return await later(ctx, swept);
@@ -626,32 +613,23 @@ async function later(
 }
 
 /**
- * A page's block orders, whole: its top level (the row without a `parent`) and the children of each
- * block that has had any.
+ * One level of a page's body: the blocks under `parent` (the top level when null), in their order,
+ * a page at a time. A block whose `nested` is set has a level of its own.
  */
-export const outline = replicated.query({
-  args: { id: v.id("pages") },
-  returns: v.array(orderRow),
-  handler: async (ctx, { id }) => {
-    await reach(ctx, id, "viewer");
-    const rows = [];
-    for await (const row of ctx.db
-      .query("orders")
-      .withIndex("by_page_and_parent", (q) => q.eq("page", id)))
-      rows.push(row);
-    return rows;
-  },
-});
-
-/** A page's blocks, a page at a time: each its type, props and rich text. */
 export const blocks = replicated.query({
-  args: { id: v.id("pages"), paginationOpts: paginationOptsValidator },
+  args: {
+    id: v.id("pages"),
+    parent: v.union(v.id("blocks"), v.null()),
+    paginationOpts: paginationOptsValidator,
+  },
   returns: paginationResultValidator(blockRow),
-  handler: async (ctx, { id, paginationOpts }) => {
+  handler: async (ctx, { id, parent, paginationOpts }) => {
     await reach(ctx, id, "viewer");
     return await ctx.db
       .query("blocks")
-      .withIndex("by_page", (q) => q.eq("page", id))
+      .withIndex("by_page_and_parent_and_order", (q) =>
+        q.eq("page", id).eq("parent", parent ?? undefined),
+      )
       .paginate(paginationOpts);
   },
 });

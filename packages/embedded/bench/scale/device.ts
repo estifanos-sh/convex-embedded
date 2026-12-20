@@ -217,6 +217,11 @@ class Device {
   }
 
   /** Answers per held query since the last `answers`, by tag. */
+  /** The latest answer held as `tag`. */
+  read(tag: string): unknown {
+    return this.held.get(tag)?.last;
+  }
+
   answers(): Record<string, number> {
     const counted: Record<string, number> = {};
     for (const [tag, entry] of this.held) {
@@ -349,6 +354,8 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return device.heap();
     case "answers":
       return device.answers();
+    case "read":
+      return device.read(String(request.tag));
     case "mutate":
       return device.mutate(String(request.name), args);
     case "burst":
