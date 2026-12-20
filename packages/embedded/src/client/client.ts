@@ -446,6 +446,7 @@ export class EmbeddedClient implements QuerySource {
     this.apply({
       local: { status: "unopened" },
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "unopened" },
+      failure: null,
     });
     void started.then(
       (state) => this.apply(this.readyFrame(state)),
@@ -795,6 +796,7 @@ export class EmbeddedClient implements QuerySource {
     this.apply({
       local: { status: "unopened" },
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "unopened" },
+      failure: null,
     });
     const started = this.launch();
     const { life } = this;
@@ -926,13 +928,13 @@ export class EmbeddedClient implements QuerySource {
     return { local: { status: "ready", persisted: persisted.get() } };
   }
 
+  /** {@link Failed} */
   private failLocalStart(cause: unknown): void {
     if (this.ended) return;
     const error = connectionError(cause, "EMBEDDED_RUNTIME");
-    this.apply({ local: { error, status: "failed" } });
-    this.blockReplication(
-      connectionError(cause, "EMBEDDED_RUNTIME", "Embedded runtime failed to start"),
-    );
+    const stopped = connectionError(cause, "EMBEDDED_RUNTIME", "Embedded runtime failed to start");
+    this.apply({ local: { error, status: "failed" }, failure: stopped });
+    this.blockReplication(stopped);
   }
 
   private blockReplication(error: EmbeddedConnectionError): void {
