@@ -1,0 +1,26 @@
+/**
+ * `sweep [kind] [axis]`: the deployment's growth sweep ({@link Growth.sweep}) over every kind and
+ * axis, or over the one named, each failure printed with the line that replays it. `sweep list:fields`
+ * and `sweep tree:fields` are the items axis of a list and a tree whose items declare a
+ * collaborative kind.
+ */
+import { AXES, Growth, KINDS } from "./growth";
+import { FIELDED } from "./fielded";
+
+const [kind, axis] = process.argv.slice(2);
+const say = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
+
+if (FIELDED.some(([name]) => kind === name)) {
+  let red = 0;
+  const { failed } = await Growth.fielded((found) => {
+    red += 1;
+    say(Growth.line(found));
+  }, say);
+  process.exitCode = red + failed === 0 ? 0 : 1;
+} else {
+  const kinds = KINDS.filter((each) => kind === undefined || kind === each);
+  const axes = AXES.map(([each]) => each).filter((each) => axis === undefined || axis === each);
+  process.exitCode = (await Growth.sweep(kinds, axes, say)) ? 0 : 1;
+}

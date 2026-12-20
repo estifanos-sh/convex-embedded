@@ -4,8 +4,8 @@ import { defineConfig } from "vite-plus";
 const source = (path: string): string =>
   fileURLToPath(new URL(`../../src/${path}`, import.meta.url));
 
-/** The oracle (`bench/oracle/main.ts`) and the deployment's socket the core's `heavy` gate speaks to
- * (`bench/oracle/socket.ts`), bundled for Node: `node node_modules/.cache/oracle-build/oracle.mjs`.
+/** The growth sweep (`bench/oracle/sweep.ts`) and the deployment's socket the core's gates speak to
+ * (`bench/oracle/socket.ts`), bundled for Node: `node node_modules/.cache/oracle-build/sweep.mjs`.
  * The bench application reaches the package by its exports, which name `dist`; each resolves to its
  * `tsdown.config.ts` entry instead, so the deployment's server and component modules are one build
  * of `src`, never a `src` component beside a `dist` server a lane did not rebuild. */
@@ -41,7 +41,7 @@ export default defineConfig({
       // oxc-parser finds its native binding beside its own module, never inside a bundle.
       external: ["virtual:convex-embedded", "oxc-parser"],
       input: {
-        oracle: fileURLToPath(new URL("./main.ts", import.meta.url)),
+        sweep: fileURLToPath(new URL("./sweep.ts", import.meta.url)),
         socket: fileURLToPath(new URL("./socket.ts", import.meta.url)),
       },
       output: { entryFileNames: "[name].mjs" },

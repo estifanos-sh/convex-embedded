@@ -1,10 +1,9 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
- * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
+ * device core a Rust gate drives (`bench-core scale`). Its functions are the bench
  * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `kinds`, `nests`,
  * `papers`, `parts`, `settled`, `spreads`, `structured`, `titles`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
- * `embedded:pull` and `_embedded/keyrings`), the `straddle` stage's component calls (`straddle.ts`) and the
- * `paired` stage's deployment write (`paired.ts`), each run by its registered handler over a
+ * `embedded:pull` and `_embedded/keyrings`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
  * query set's change with a transition holding each added query's value, a mutation with its
@@ -146,8 +145,6 @@ import { embeddedManifest as notesManifest } from "../../../../demos/notes/conve
 import notesSchema from "../../../../demos/notes/convex/schema";
 import { pull as notesPull, push as notesPush } from "../../../../demos/notes/convex/embedded";
 import { Registry } from "./registry";
-import * as paired from "./paired";
-import * as straddle from "./straddle";
 import { type Read, type Tabled, type Tables, Versions } from "./store";
 
 /** The prefix of a Convex Auth session's id, the rest its user's. */
@@ -227,8 +224,6 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["_embedded/transport/_settle", settled],
       ["raw", raw],
       ["settledJobs", settledJobs],
-      ["straddle", straddle],
-      ["paired", paired],
       ["_embedded/keyrings", keyrings],
     ],
   },
@@ -385,7 +380,7 @@ class Socket {
 
   /**
    * Convex Auth's session of `sessionId`: the oracle's sessions are named `session-<user>`
-   * (`bench/core/src/scale/paired.rs`), each its user's, so `getAuthUserId` and the principal
+   * (`bench/core/src/scale/paired/oracle.rs`), each its user's, so `getAuthUserId` and the principal
    * read that user as Convex Auth's core answers them.
    */
   static #user(this: void, args: unknown): { userId: string } | null {
