@@ -119,9 +119,10 @@ Empty:
 Versioned:
   rule: >-
     A replicated row's reserved `embedded` field holds what the system keeps of the row in the row
-    itself: its collaborative fields' version entries, which the device reads, and its room units
-    (sync/peers.yaml, Ranked), which only the deployment reads. The transaction that renders an
-    entry or a unit writes it in the patch it writes the row with; no handler reads the field.
+    itself: its collaborative fields' version entries, which the device reads, its lineage and its
+    references' lineages (fields/lineage.yaml, Inline), which a page sends, and its room units
+    (sync/peers.yaml, Ranked), which only the deployment reads. The transaction that writes the row
+    writes them in the same patch; no handler reads the field.
   from: [Collaborative]
 
 Exported:

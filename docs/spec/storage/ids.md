@@ -9,32 +9,24 @@ filed under it or a missing row.
 
 ## First
 
-A store files a row under the first id it met the row by and reads its `_id` as that id for the
-store's life, so no device's `_id` for a row ever changes (`lean/Embedded/First.lean`,
-`run_stable`, `settled_both`; a refile at the insert's settlement changed it, `refiled_changes`).
-For the device that inserted the row that is the id it minted (`inserted_minted`); for every other
-device the id that reached it first: its author's minted id where a room frame brought the row
-before any page (docs/spec/sync/peers.yaml, Placed; `placed_minted`), else the hosted id the page
-brought (`landed_hosted`), and the pair refiles neither (`first_kept`). A device a frame brought
-the row to before any page files the pair as the row's id mapping, and the page lands on the
-placed row through it as the author's settlement does (Settled), and learns the hosted id's table
-number from the pair (Tables); the pair ends a retained answer's wait on the hosted id
-(docs/spec/runtime/dispatch.yaml, Localized). A device a page and a frame both
-brought the row to before its pair holds it twice, once under each id, until the pair folds the
-placed copy into the landed row: in the pair's commit the placed copy's document and standing go,
-the frame's writes render onto the landed row as its cells, and the minted id reaches the landed
-row as a lineage pair (docs/spec/fields/lineage.yaml, Pair). The pair is filed by the insert's
-settlement, a resolve's answer, a feed's pair, or the page's unit landing that names the frame
-which placed the row as a cell's source (docs/spec/sync/pages.yaml, Echo), whichever of the
-landing and the frame reaches the device last: a frame arriving after a landing that names it
-files the pair in the commit that takes it, so the row is never held twice for it. Either id
-reaches the row from anywhere (Reached, `paired_reaches`), and the wire names the row by its hosted id: a push
-binds its ids at dispatch (Bound), and a landing row is localized once. A held field's chunks name
-each row as the write that placed it did (docs/spec/fields/lineage.yaml, Held), so its view may
-name a row this store files under its minted id by the hosted one; the store spells the view as
-it files each row where the view becomes the row's document or a read's value, and judges whether
-the document shows the view in that spelling, so the field's document and every read of it name
-the row as the page of its rows does.
+Every store files a row under its lineage, the id the replica that inserted it minted, else its
+hosted id (docs/spec/fields/lineage.yaml), and reads its `_id` as that id for the store's life, so
+no device's `_id` for a row ever changes and every device reads one `_id` for it, whatever brought
+the row and in whatever order (`lean/Embedded/First.lean`, `run_stable`, `agree`;
+`inserted_lineage`, `landed_lineage`, `placed_lineage`). A row carries its lineage, and the lineage
+of each row its plain `v.id` fields name, beside its fields (docs/spec/fields/lineage.yaml,
+Inline), so a page lands it under its lineage and names each reference by the lineage beside it,
+and a room frame names rows by lineage alike: no row is held twice, and no pair is waited for to
+agree on one (a store filing each row under the first id it met it by filed one row under two ids
+across stores, `first_disagrees`; a refile at the insert's settlement changed the inserting
+device's, `refiled_changes`). A landed row's hosted id is its id mapping, filed by the landing in
+its own commit, and an own insert's by its settlement (Settled); either id reaches the row from
+anywhere (Reached, `paired_reaches`), and the wire names the row by its hosted id: a push binds its
+ids at dispatch (Bound). A held field's chunks name each row as the write that placed it did
+(docs/spec/fields/lineage.yaml, Held), so its view may name a row this store files under its
+lineage by the hosted one; the store spells the view as it files each row where the view becomes
+the row's document or a read's value, and judges whether the document shows the view in that
+spelling, so the field's document and every read of it name the row as the page of its rows does.
 
 ## Minted
 
@@ -52,8 +44,8 @@ order and search entries, head, pending change, revisions, fields and accepted b
 minted id, and no row naming it changes. It still adopts the deployment's row, its
 `_creationTime` with it (docs/spec/mutations/commit/timestamps.yaml, Creation). The row's held
 fields keep their names, and the driver names them on the wire by the hosted id the row maps to
-(docs/spec/fields/lineage.yaml, FieldRef), as it names any row a page landed under a minted id
-(docs/spec/sync/pages.yaml, Echo).
+(docs/spec/fields/lineage.yaml, FieldRef), as it names any row a page landed under its lineage
+(First).
 
 ## Files
 
@@ -72,17 +64,15 @@ reading it names each row it names where the store files that row.
 
 ## Reached
 
-A write stores the id the store files the row it names under: another replica's minted id whose
-row the store files under its hosted id as the hosted id, this device's minted id as written. Any
-call handed either id of a row (`get`, `normalizeId`, a write, any argument) reaches it, through
-the row's id mapping or its lineage. A room's render is such a write (docs/spec/sync/peers.yaml,
-Released): a frame names each row, and each row its values name, by the hosted id its author holds
-the pair of, else as its author's run wrote it, and keeps that name on every link a member sends it
-over after, whichever id that member files the row under, since the name is under the author's
-signature (sync/peers.yaml, Signed), so the row it renders names each another replica
-minted, or this device minted, by the id the store files it under, and records each not yet paired in
-`[Refs]`, as a batch's write does, and an index on the field finds the row by the id its reads
-hold.
+A write stores each id as the lineage of the row it names, which is the id the store files that row
+under (First): a hosted id whose row's mapping the store holds as that row's lineage, every other id
+as written. Any call handed either id of a row (`get`, `normalizeId`, a write, any argument)
+reaches it, through the row's id mapping or its lineage. A room's render is such a write
+(docs/spec/sync/peers.yaml, Released): a frame names each row, and each row its values name, by its
+lineage, under its author's signature (sync/peers.yaml, Signed), so the row it renders names each
+by the id every member files it under, and an index on the field finds the row by the id its reads
+hold. A hosted id that reaches the device out of band, from a hosted answer or an argument, whose
+row the store holds under no mapping, is recorded in `[Refs]` (Unnamed) until a landing files it.
 
 ## Carried
 
@@ -134,19 +124,17 @@ A `get` of an unmapped minted id reads the row filed under it, staged by the run
 ## Unlanded
 
 Another replica's minted id whose row has not landed reads `null`, the query waiting on that id
-until the pull files the row or its pair is named (Unnamed). A hosted id whose table number the
-device has not learned reads `null` alike, recording one key on that id, no scan, and the query
-waits on it until a row is filed under it, whatever its table.
+until a page or a frame files the row under it. A hosted id no mapping names reads `null` alike,
+recording one key on that id, no scan, and the query waits on it until a row is filed whose mapping
+names it, whatever its table.
 
 ## Normalize
 
 `normalizeId` answers a minted spelling of a replicated table as written, or as the id its row is
-filed under, and one this device never minted as the `Behind` id the deployment answers (the hosted
-spelling of its bytes; while the number is unlearned the spelling answers as written, and a query
-reruns once it is learned), whether or not the row exists; a minted
-spelling of `_storage` or `_scheduled_functions` only if this run minted it, else `null`; and a
-hosted id unless its table number, or the table another number names, says another table. Existence
-is never checked.
+filed under, whether or not the row exists, for a minted spelling is a lineage every store files its
+row under (First); a minted spelling of `_storage` or `_scheduled_functions` only if this run
+minted it, else `null`; and a hosted id unless its table number, or the table another number
+names, says another table. Existence is never checked.
 
 ## Spelled
 
@@ -206,23 +194,24 @@ A pair is a fact that never changes, kept until its partition's generation ends:
 device received in a row, an entry or a snapshot. The deployment looks pairs up only for a field whose
 validator types `v.id`, so an open or a feed of any other reads no rendered value and no filing; a
 feed's lookups are metered with its pages, which end where the transaction holds no more room, and
-an open of a field that writes a rendered value, every kind but a text, finds it at the head's seq.
+an open of a field that writes a rendered value, every kind but a text, finds it at the head's seq. A page carries no pair beside its rows: each row
+carries its own lineage and its references' (docs/spec/fields/lineage.yaml, Inline), and its
+landing files the row's mapping in its own commit.
 
 ## Unnamed
 
-A run's render, and the deployment's copy a watch reads back over the store, name each id in a
-collaborative value alike: one another replica minted by the hosted id its pair names (Named). One
-left as it is, no pair naming it yet, is recorded among what the query read, as a `get` that misses
-it is, and a row stored naming it is recorded through its `[Refs]` entry; filing its pair, from a feed answer, a snapshot or a settlement (a page names no lineage),
-rewrites in the same transaction exactly the rows recorded as naming it, each changing for every
-read of it, and runs again exactly the queries that recorded it, whether they answered or are kept.
-A read records one key per such id, a stored row one per id it names, and a pair raises one change:
-no scan. A row's entries are reclaimed when it is deleted, found by one seek of its
-`[RefsByHolder]` prefix; a rewrite leaves them, and the pair that finds a row no longer naming the
-id renames nothing and reruns nothing. An id only a collaborative value names keeps its entry. A
-row's plain fields name their ids again as
-`[RefsByHolder][identity][holder table][holder id][table][id]`. This device's own minted ids are
-never recorded: the store files their rows under them (First), so no pair renames them.
+A run's render, and the deployment's copy a watch reads back over the store, name each id as the
+store files its row: a hosted id by the lineage its row's mapping names. A hosted id left as it is,
+no mapping naming it yet, is recorded among what the query read, as a `get` that misses it is, and
+a row stored naming it is recorded through its `[Refs]` entry; filing its mapping, from a landing,
+a feed answer, a snapshot or a settlement, rewrites in the same transaction exactly the rows
+recorded as naming it, each changing for every read of it, and runs again exactly the queries that
+recorded it, whether they answered or are kept. A read records one key per such id, a stored row
+one per id it names, and a mapping raises one change: no scan. A row's entries are reclaimed when
+it is deleted, found by one seek of its `[RefsByHolder]` prefix; a rewrite leaves them, and the
+mapping that finds a row no longer naming the id renames nothing and reruns nothing. A row's plain
+fields name their ids again as `[RefsByHolder][identity][holder table][holder id][table][id]`. A
+minted id is never recorded: every store files its row under it (First), so no mapping renames it.
 
 ## Cost
 

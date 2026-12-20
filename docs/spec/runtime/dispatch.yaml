@@ -268,12 +268,12 @@ Revised:
 
 Prefixed:
   rule: >-
-    A device mints ids `<table>|<36 hex>`: one random prefix a partition, a counter, then a check,
-    since the deployment binds a prefix to the identity that first inserts under it; the
+    A device mints ids `<table>|<36 hex>`: its writer's prefix (fields/ids.yaml, Prefix), a counter,
+    then a check; the
     deployment's own ids are base32 of a table number, sixteen bytes and a checksum (convex-backend
     `id_v6.rs`). An id this device minted whose row its settlement filed under a hosted id is
     written in a value as that hosted id, so an id an application kept still names its row.
-  from: [storage/ids.Minted, storage/ids.Settled]
+  from: [storage/ids.Minted, storage/ids.Settled, fields/ids.Prefix]
 
 Unpacked:
   rule: >-

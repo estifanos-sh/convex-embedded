@@ -180,8 +180,12 @@ for a deployment holding test data alone, before release.
 
 ## Ids
 
-Each row's `_id` stands, but a list item's or tree node's `_id` is minted again before the reset
-ends (owner, 2026-10-28). The last slice leaves the state cleared, having read, of each field's
+Each row's `_id` stands: on every device it is the row's lineage (storage/ids.md, First), which the
+row carries beside its fields (fields/lineage.yaml, Inline) and the reset leaves standing with
+them. A store emptied for another contract files every row again under its lineage, so a row an
+earlier contract filed under its hosted id on a device that met it by a page reads its lineage from
+then on, the hosted id still reaching it (storage/ids.md, Reached). But a list item's or tree node's
+`_id` is minted again before the reset ends (owner, 2026-10-28). The last slice leaves the state cleared, having read, of each field's
 control it deleted, the size of its dictionary, past every index an `_id` the field held since the
 reset before names; the reset mints under the greater of the greatest and one past the index the
 reset before it minted under, which a row of its own keeps (`minted`) and no reset clears, apart

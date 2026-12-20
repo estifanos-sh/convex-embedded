@@ -83,23 +83,14 @@ Placed:
     still waiting never place, and its author's next frame on the row is tried. A frame is skipped
     only where the member holds it, so an author's frames reaching it in any order each place; a row
     several members deleted keeps every delete on its row's own cell, ordered by rank, and stays
-    deleted until each is retracted. An insert's row is filed under the id its author minted; a
-    verdict frame naming the hosted id its record's run gave the row is only a reason to ask, as a
-    page write holding a row no mapping names is (sync/pages.yaml, Echo): the member files the pair
-    (storage/ids.md, Named) from the deployment's answer to its own resolve, or from a page's unit
-    landing that names the frame as a cell's source (sync/pages.yaml, Echo), a frame the member
-    holds and verified whose body inserted the row under the minted id; never from a link's word,
-    so the row's answer lands on the placed row and not beside it, and a forged pair is never
-    filed, the placed row staying interim until that answer or landing, its author's rejection or
-    the session's close; where the pair finds the hosted row landed too, the placed row folds into
-    the landed one in the pair's commit (storage/ids.md, First): the placed copy's document goes,
-    the frame's writes render onto the landed row as its cells, and both ids reach the landed row,
-    so the row shows once, under the id that reached the member first, the page landing on the
-    placed row through the pair where the frame came first (storage/ids.md, Settled); an insert's
-    frame carries the `_creationTime` its author's insert gave the row, so the
-    placed row holds it before any page does; and the member keeps the minted id's
-    cell as adopted: a later write or delete its author's frames make to the minted id places
-    nothing and holds no cell, the deployment's answers to the author's records carrying it. A held
+    deleted until each is retracted. An insert's row is filed under the id its author minted, its
+    lineage, which every member and every page name it by (storage/ids.md, First): a page landing it
+    before or after the frame lands on the placed row, so the row shows once, under one id, on every
+    member, and no pair, resolve or fold stands between them. A minted id's prefix is its
+    author's writer's (fields/ids.yaml, Prefix), so a member refuses, and faults the link that
+    brings, a frame that inserts under a prefix not its author's, offline as online, and no member
+    can place a row under another's id. An insert's frame carries the `_creationTime` its author's
+    insert gave the row, so the placed row holds it before any page does. A held
     field's record (a set, count, map, keyed list or tree) goes in the frame with the digest of
     the seed its field's head stood on when written, none where a started answer laid it, as the
     rows it was keyed into when written, its writers spelled as names (fields/ids.yaml, Named): name 0 the

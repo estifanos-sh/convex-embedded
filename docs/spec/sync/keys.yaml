@@ -61,18 +61,19 @@ Rooted:
 
 Hosted:
   rule: >-
-    A `row` root names its row by the id its creating device minted (storage/ids.md, Minted), so the
-    device seals to a row it inserted offline before its insert settles. Once the insert settles,
-    that device appends `Named{row}`, the hosted id the row took. A verifier admits one `Named` in
-    a log, only of a `row` root and only signed by the device that signed the root, and reads the
-    log as naming its row by either id from then on (Rooted). The component admits it only where
-    its `mints` page files the root's minted id as inserted under that hosted id (fields/lineage.yaml,
-    Filed), and files the keyring under the hosted id, so a member holding only the hosted id finds
-    it. An envelope binds its root's digest and no row id (fields/sealed.yaml, Bound), so a value
-    sealed before the `Named` opens after it. An audience a device holds by a minted id it has not
-    rooted ends once that id names no row its store holds, a run that minted it superseded, or its
-    row's insert settles: the row's audience is then the one its hosted id names, and the device
-    keeps no read for the minted one (sync/sealer.yaml, Asked).
+    A `row` root names its row by the id its creating device minted (storage/ids.md, Minted), the
+    row's lineage, which every member files the row under (storage/ids.md, First), so the device
+    seals to a row it inserted offline before its insert settles and every member finds the
+    keyring by the id it reads. The component files the keyring under that lineage and under the
+    hosted id its `mints` page names once the insert lands (fields/lineage.yaml, Filed). No device
+    appends `Named{row}`; the logs are frozen (fields/sealed.yaml, Frozen), so a verifier still
+    admits one `Named` in a log written before, only of a `row` root and only signed by the device
+    that signed the root, and reads the log as naming its row by either id from then on (Rooted).
+    An envelope binds its root's digest and no row id (fields/sealed.yaml, Bound), so a value
+    sealed before a `Named` opens after it. An audience a device holds by a minted id it has not
+    rooted ends once that id names no row its store holds or a run that minted it superseded; its
+    row's settled insert leaves it, the lineage every member names the audience by (sync/sealer.yaml,
+    Asked).
   from: [Keyring, Rooted, storage/ids.Minted, fields/lineage.Filed, principles.Authorization]
 
 Trusted:

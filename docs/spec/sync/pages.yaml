@@ -484,39 +484,20 @@ Echo:
     wire, as Convex's client lands a transition whatever mutations are in flight: the device's
     pending writes stand over every row it lands, which becomes only their base
     (queries/watches.yaml, OwnWrites; mutations/replay.yaml, Based). The deployment may answer a
-    page read past a record's commit before the call carrying it is answered, and a row that record
-    inserted, under a hosted id the device has yet to learn, would land beside the one the device
-    minted; a page names no lineage (Stateless), so the device asks, except for a row whose unit
-    landing names, as a cell's source, a frame the device holds and verified, whose body inserted
-    the row under its author's minted id: that landing files the pair in its own commit and folds
-    the placed copy into the landed row (sync/peers.yaml, Placed; storage/ids.md, First), and the
-    device asks nothing for it; a landing naming a frame the device does not hold yet is kept by
-    that frame's digest, and the frame's arrival lands the row again, filing the pair in the
-    commit that takes the frame, so the placed copy never stands beside the landed row. Once a page write holds a row
-    no id mapping names, of a table into which a record that may have committed inserted (one of the
-    call on the wire, of a call a socket that closed before its answer took, or, while the replay
-    fence holds pushes, any queued record, which a call before a crash may have taken), or holding
-    a row another session member inserted that the device placed, whose frame no unit landing of
-    the page names, and no pair files yet (sync/peers.yaml, Placed), the device
-    sends one `embedded:pull` `resolve` naming those records' minted ids of those tables, and the
-    deployment answers each with the hosted id its replay filed it under (fields/lineage.yaml,
-    Carried), or `null`. The page write waits, whole, for that answer, and the writes staged after
-    it wait behind it, so pages land in the order they were read and none in part; it then lands
-    each answered row under the id the device minted. A resolve the deployment refuses lands
-    nothing: a refusal of the wire contract ends replication as a page's does (sync/contracts.yaml),
-    and any other is a diagnostic on its turn, the write held until a later transition stages a
-    page, which asks again, or the record's settlement maps its ids; nothing asks again on a clock.
-    A link's verdict naming the hosted id of a placed row is a reason to ask, never an answer: its
-    rows join one queue that the lane's next resolve names whole, beside a page write's or alone
-    once no page write waits, each row once and only while the device places it unfiled, so any
-    number of verdicts naming the same rows cost one resolve, and the deployment's answer, or a
-    page's unit landing naming the placing frame, alone files the pair; that resolve's wait, as any, ends on its answer or the refusal of it, the
-    socket's close re-sending it as Convex's client re-sends a query.
-    An answer naming another count of ids than asked, or a value neither an id nor `null`, is a
-    protocol error. An answer covers the writes staged before the resolve went: Convex answers a
-    query added after a transition at a timestamp no earlier, so a `null` there means the record had
-    not committed when the page was read, and a write staged later asks again while such a record is
-    unsettled. A record's settlement maps its ids, after which its rows hold none. Until then a row
+    page read past a record's commit before the call carrying it is answered, and a row another
+    session member inserted may land before or after its frame places it: each lands under the
+    lineage it carries (fields/lineage.yaml, Inline), the id its inserting device minted, so it
+    lands on the row the device files under that id, its own insert's or a placed one, never beside
+    it, and its landing files the row's mapping to its hosted id in the same commit
+    (storage/ids.md, First). A page write so waits on no answer but its own, and pages land in the
+    order they were read and none in part. A hosted answer naming a hosted id no mapping names
+    waits on one `embedded:pull` `resolve` of those ids, whose answer names each one's lineage, or
+    `null`; a resolve the deployment refuses lands nothing: a refusal of the wire contract ends
+    replication as a page's does (sync/contracts.yaml), and any other is a diagnostic on its turn,
+    the answer held until a later page or settlement files the mapping; nothing asks again on a
+    clock, and the socket's close re-sends it as Convex's client re-sends a query. An answer naming
+    another count of ids than asked, or a value neither an id nor `null`, is a protocol error. A
+    record's settlement maps its ids, after which its rows hold none. Until then a row
     landed under a minted id is named on the wire by its hosted id, which its page's capability
     seals (fields/lineage.yaml, FieldRef). A job a record scheduled is never a row a page holds:
     a query reads `_scheduled_functions` only through `ctx.db.system`, whose rows no page carries,
@@ -534,6 +515,7 @@ Echo:
       Attempt,
       Stateless,
       fields/lineage.Carried,
+      fields/lineage.Inline,
       queries/watches.OwnWrites,
       mutations/replay.Based,
       mutations/scheduler.Mapped,

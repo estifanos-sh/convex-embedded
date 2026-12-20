@@ -60,11 +60,16 @@ Root:
 
 Prefix:
   rule: >-
-    The first insert under an id prefix binds it to the inserter's owner; a replay claiming an id
-    under another owner's prefix, or another row's lineage or counter, is
-    `EMBEDDED_INVALID_ARGUMENT`. A reclaim's moved records insert under the replica's own prefixes,
-    and two signed-out replicas never share a writer or owner.
-  from: [Root, principles.Authorization, principles.Typed]
+    A replica mints its row ids under its writer's prefix, the first eight bytes of
+    `H(id-prefix, lp(writer))`, so whose an id is reads off the id and the writer alone: the
+    deployment refuses `EMBEDDED_INVALID_ARGUMENT` a replay claiming an id under a prefix not its
+    writer's, or another row's lineage or counter, and a member refuses a frame inserting under one
+    (sync/peers.yaml, Placed), offline as online, with no first-insert binding to race. A reclaim's
+    fresh writer mints under its own prefix and its moved records' ids are renamed to it
+    (sync/reclaim.yaml, Rotate; storage/ids.md, Renamed), and two signed-out replicas never share a
+    writer or prefix. An id so names the replica that minted it, which a held query's rows and a
+    frame's writer already name.
+  from: [Root, Owner, principles.Authorization, principles.Typed]
 
 Named:
   rule: >-

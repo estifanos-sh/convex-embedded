@@ -1,32 +1,30 @@
 /-!
-# A store names a row by the first id it met it under
+# Every store names a row by its lineage
 
 The model of `docs/spec/storage/ids.md, First`. A row inserted where the deployment is not has two
 ids for good: the one its device minted and the one the deployment's insert gave it (Convex picks a
-row's id inside `insert` and takes none from the caller). A store meets a row in one of four ways
-(`Event`): its own insert files it under the id it minted; a page brings it under its hosted id; a
-room frame or a collaborative value brings it under its author's minted id; and a settlement, a
-resolve answering an id the device minted, a page's unit landing naming the frame that placed the
-row, or a feed answer files the pair. A store files the row under the first id it met it by
-(`file`), and the pair refiles nothing (`step`): the one row a page and a frame both brought before
-it stays under the id that came first, the placed copy folding into the landed row where the page
-came first (`docs/spec/sync/peers.yaml, Placed`).
+row's id inside `insert` and takes none from the caller). Its lineage is the minted one; a row the
+deployment inserted has only its hosted id, which is its lineage (`docs/spec/fields/lineage.yaml`).
+A row carries its lineage, so whichever way a store meets it (`Event`), its own insert, a page, a
+room frame or a collaborative value, the store files it under that lineage (`step`), and a pair only
+lets the other id reach it.
 
-- A row filed under an id stays there, whatever arrives after (`name_stable`, `run_stable`), so
-  `_id` is no stand-in that later swaps (`principles.yaml`, Deterministic).
-- The inserting device reads the id it minted (`inserted_minted`), a device a page brought the row
-  to first reads the hosted one (`landed_hosted`), and one a frame brought it to first reads its
-  author's minted id (`placed_minted`); whichever of the two came after, and whenever the pair,
-  changes neither (`first_kept`).
+- The id a store files a row under never changes, whatever arrives after (`name_stable`,
+  `run_stable`), so `_id` is no stand-in that later swaps (`principles.yaml`, Deterministic).
+- Every store that holds a row files it under one id, its lineage, whatever events brought it and
+  in whatever order (`agree`): the inserting device, a device a page brought it to and one a frame
+  brought it to read the same `_id` (`inserted_lineage`, `landed_lineage`, `placed_lineage`).
 - Once the pair is filed, either id reaches the row (`paired_reaches`), and before it the id the
   row is filed under does (`filed_reaches`).
-- The rule before, which refiled a row under its hosted id at its insert's settlement (`refile`),
-  changed the inserting device's `_id` (`refiled_changes`).
+- The rule before, which filed a row under the first id a store met it by (`firstStep`), let two
+  stores file one row under two ids (`first_disagrees`); the one before that, which refiled a row
+  under its hosted id at its insert's settlement (`refile`), changed the inserting device's `_id`
+  (`refiled_changes`).
 -/
 
 namespace Embedded.First
 
-/-- A row's two ids: the one its inserting device minted, and the deployment's. -/
+/-- A row's ids: the one its inserting device minted, and the deployment's. -/
 inductive Id where
   | minted (row : Nat)
   | hosted (row : Nat)
@@ -36,8 +34,12 @@ def Id.row : Id → Nat
   | .minted r => r
   | .hosted r => r
 
+/-- Each row's lineage: its minted id where a replica inserted it, its hosted id where the
+deployment did. A row carries it on every way it travels. -/
+abbrev Lineage := (row : Nat) → { i : Id // i.row = row }
+
 structure Store where
-  /-- Each row the store holds, and the id it files the row under: the first entry for a row. -/
+  /-- Each row the store holds, and the id it files the row under. -/
   filed : List (Nat × Id)
   /-- The rows whose pair the store holds. -/
   paired : List Nat
@@ -51,12 +53,11 @@ def Store.name (s : Store) (r : Nat) : Option Id := s.filed.lookup r
 inductive Event where
   /-- This device inserts the row. -/
   | insert (row : Nat)
-  /-- A page brings the row, under its hosted id. -/
+  /-- A page brings the row, with its lineage. -/
   | land (row : Nat)
-  /-- A room frame or a collaborative value brings the row, under its author's minted id. -/
+  /-- A room frame or a collaborative value brings the row, under its lineage. -/
   | place (row : Nat)
-  /-- The row's pair arrives: its insert's settlement, a resolve's answer, a page's unit landing
-  naming the frame that placed the row, or a feed's pair. -/
+  /-- The row's pair arrives: its insert's settlement, or a feed's or snapshot's pair. -/
   | pair (row : Nat)
 deriving DecidableEq, Repr
 
@@ -67,14 +68,14 @@ def file (s : Store) (r : Nat) (i : Id) : Store :=
 def paired (s : Store) (r : Nat) : Store :=
   if s.paired.contains r then s else { s with paired := r :: s.paired }
 
-/-- First: a row is filed under the id it was met by, and the pair files the pair alone. -/
-def step (s : Store) : Event → Store
-  | .insert r => file s r (.minted r)
-  | .land r => file s r (.hosted r)
-  | .place r => file s r (.minted r)
+/-- First: a row is filed under its lineage, and the pair files the pair alone. -/
+def step (l : Lineage) (s : Store) : Event → Store
+  | .insert r => file s r (l r).1
+  | .land r => file s r (l r).1
+  | .place r => file s r (l r).1
   | .pair r => paired s r
 
-def run (s : Store) (es : List Event) : Store := es.foldl step s
+def run (l : Lineage) (s : Store) (es : List Event) : Store := es.foldl (step l) s
 
 /-- An id reaches the row it names when the store files the row under it, or under the other id
 of a pair the store holds. -/
@@ -105,8 +106,8 @@ theorem paired_name (s : Store) (r' r : Nat) : (paired s r').name r = s.name r :
   split <;> rfl
 
 /-- A row filed under an id stays there. -/
-theorem name_stable (s : Store) (e : Event) (r : Nat) (i : Id) (h : s.name r = some i) :
-    (step s e).name r = some i := by
+theorem name_stable (l : Lineage) (s : Store) (e : Event) (r : Nat) (i : Id)
+    (h : s.name r = some i) : (step l s e).name r = some i := by
   cases e with
   | insert r' => exact file_name s r r' _ _ h
   | land r' => exact file_name s r r' _ _ h
@@ -117,42 +118,79 @@ theorem name_stable (s : Store) (e : Event) (r : Nat) (i : Id) (h : s.name r = s
     exact h
 
 /-- Whatever arrives after, a row filed under an id stays there. -/
-theorem run_stable (es : List Event) (s : Store) (r : Nat) (i : Id) (h : s.name r = some i) :
-    (run s es).name r = some i := by
+theorem run_stable (l : Lineage) (es : List Event) (s : Store) (r : Nat) (i : Id)
+    (h : s.name r = some i) : (run l s es).name r = some i := by
   induction es generalizing s with
   | nil => exact h
-  | cons e es ih => exact ih (step s e) (name_stable s e r i h)
+  | cons e es ih => exact ih (step l s e) (name_stable l s e r i h)
 
 theorem met (s : Store) (r : Nat) (i : Id) (h : s.name r = none) :
     (file s r i).name r = some i := by
   simp only [file, h, Option.isSome_none, Bool.false_eq_true, ite_false]
   simp [Store.name, List.lookup]
 
-/-- The device that inserted a row reads the id it minted, for the store's life. -/
-theorem inserted_minted (es : List Event) (r : Nat) :
-    (run empty (.insert r :: es)).name r = some (.minted r) :=
-  run_stable es _ r _ (met empty r _ rfl)
+/-- Every id a store files is the lineage of the row it files: the invariant `agree` rests on. -/
+def Store.lineaged (l : Lineage) (s : Store) : Prop :=
+  ∀ r i, s.name r = some i → i = (l r).1
 
-/-- A device a page brought the row to first reads its hosted id for the store's life. -/
-theorem landed_hosted (es : List Event) (r : Nat) :
-    (run empty (.land r :: es)).name r = some (.hosted r) :=
-  run_stable es _ r _ (met empty r _ rfl)
+theorem file_lineaged (l : Lineage) (s : Store) (r : Nat) (h : s.lineaged l) :
+    (file s r (l r).1).lineaged l := by
+  intro r' i hi
+  unfold file at hi
+  split at hi
+  · exact h r' i hi
+  · simp only [Store.name, List.lookup] at hi
+    by_cases hr : r' = r
+    · subst hr
+      simp at hi
+      exact hi.symm
+    · have hb : (r' == r) = false := beq_false_of_ne hr
+      simp only [hb] at hi
+      exact h r' i hi
 
-/-- A device a room frame or a collaborative value brought the row to first reads its author's
-minted id, for the store's life. -/
-theorem placed_minted (es : List Event) (r : Nat) :
-    (run empty (.place r :: es)).name r = some (.minted r) :=
-  run_stable es _ r _ (met empty r _ rfl)
+theorem step_lineaged (l : Lineage) (s : Store) (e : Event) (h : s.lineaged l) :
+    (step l s e).lineaged l := by
+  cases e with
+  | insert r | land r | place r => exact file_lineaged l s r h
+  | pair r =>
+    intro r' i hi
+    exact h r' i (by rw [← paired_name s r r']; exact hi)
 
-/-- A device a page and a frame both brought the row to reads the id that came first, the pair
-refiling neither: the hosted id where the page came first, the minted id where the frame did. -/
-theorem first_kept (es : List Event) :
-    (run empty (.land 0 :: .place 0 :: .pair 0 :: es)).name 0 = some (.hosted 0) ∧
-      (run empty (.place 0 :: .land 0 :: .pair 0 :: es)).name 0 = some (.minted 0) :=
-  ⟨landed_hosted (.place 0 :: .pair 0 :: es) 0, placed_minted (.land 0 :: .pair 0 :: es) 0⟩
+theorem run_lineaged (l : Lineage) (es : List Event) (s : Store) (h : s.lineaged l) :
+    (run l s es).lineaged l := by
+  induction es generalizing s with
+  | nil => exact h
+  | cons e es ih => exact ih (step l s e) (step_lineaged l s e h)
 
-theorem paired_kept (s : Store) (e : Event) (r : Nat) (h : s.paired.contains r = true) :
-    (step s e).paired.contains r = true := by
+theorem empty_lineaged (l : Lineage) : empty.lineaged l := by
+  intro r i hi
+  simp [empty, Store.name] at hi
+
+/-- Any two stores that hold a row file it under one id, its lineage, whatever events brought it
+to each and in whatever order. -/
+theorem agree (l : Lineage) (es fs : List Event) (r : Nat) (i j : Id)
+    (hi : (run l empty es).name r = some i) (hj : (run l empty fs).name r = some j) : i = j := by
+  rw [run_lineaged l es empty (empty_lineaged l) r i hi,
+    run_lineaged l fs empty (empty_lineaged l) r j hj]
+
+/-- The device that inserted a row reads its lineage, the id it minted, for the store's life. -/
+theorem inserted_lineage (l : Lineage) (es : List Event) (r : Nat) :
+    (run l empty (.insert r :: es)).name r = some (l r).1 :=
+  run_stable l es _ r _ (met empty r _ rfl)
+
+/-- A device a page brought the row to first reads its lineage, for the store's life. -/
+theorem landed_lineage (l : Lineage) (es : List Event) (r : Nat) :
+    (run l empty (.land r :: es)).name r = some (l r).1 :=
+  run_stable l es _ r _ (met empty r _ rfl)
+
+/-- A device a room frame or a collaborative value brought the row to first reads its lineage,
+for the store's life. -/
+theorem placed_lineage (l : Lineage) (es : List Event) (r : Nat) :
+    (run l empty (.place r :: es)).name r = some (l r).1 :=
+  run_stable l es _ r _ (met empty r _ rfl)
+
+theorem paired_kept (l : Lineage) (s : Store) (e : Event) (r : Nat)
+    (h : s.paired.contains r = true) : (step l s e).paired.contains r = true := by
   cases e with
   | insert r' | land r' | place r' =>
     show (file s r' _).paired.contains r = true
@@ -179,31 +217,30 @@ theorem paired_reaches (s : Store) (r : Nat) (i : Id) (h : s.name r = some i)
   have hm : r ∈ s.paired := by simpa using hp
   simp [Store.reach, Id.row, h, hm]
 
-/-- The settlement of this device's insert: the row keeps its minted id, and its hosted id reaches
-it as well. -/
-theorem settled_both (es : List Event) (r : Nat) :
-    let s := run empty (.insert r :: .pair r :: es)
-    s.name r = some (.minted r) ∧ s.reach (.minted r) = true ∧ s.reach (.hosted r) = true := by
-  have hn := inserted_minted (.pair r :: es) r
-  have hp : (run empty (.insert r :: .pair r :: es)).paired.contains r = true := by
-    have h0 : (step (step empty (.insert r)) (.pair r)).paired.contains r = true := by
-      simp [step, paired, file, empty, Store.name]
-    show (run (step (step empty (.insert r)) (.pair r)) es).paired.contains r = true
-    clear hn
-    generalize step (step empty (.insert r)) (.pair r) = s at h0
-    induction es generalizing s with
-    | nil => exact h0
-    | cons e es ih => exact ih (step s e) (paired_kept s e r h0)
-  exact ⟨hn, (paired_reaches _ r _ hn hp).1, (paired_reaches _ r _ hn hp).2⟩
+/-- The rule before: a store filed a row under the first id it met it by, a page bringing the
+hosted id and a frame its author's minted id. -/
+def firstStep (s : Store) : Event → Store
+  | .insert r => file s r (.minted r)
+  | .land r => file s r (.hosted r)
+  | .place r => file s r (.minted r)
+  | .pair r => paired s r
 
-/-- The rule before: an insert's settlement refiled its row under the hosted id. -/
+/-- Under it, a device a page brought the row to first and one a frame brought it to first file
+one replica-inserted row under two ids. -/
+theorem first_disagrees :
+    (([.land 0, .place 0, .pair 0] : List Event).foldl firstStep empty).name 0 = some (.hosted 0) ∧
+      (([.place 0, .land 0, .pair 0] : List Event).foldl firstStep empty).name 0 =
+        some (.minted 0) := by
+  decide
+
+/-- The rule before that: an insert's settlement refiled its row under the hosted id. -/
 def refile (s : Store) : Event → Store
   | .pair r =>
     match s.name r with
     | some (.minted _) =>
       { s with filed := (r, .hosted r) :: s.filed.filter (·.1 != r), paired := r :: s.paired }
     | _ => paired s r
-  | e => step s e
+  | e => firstStep s e
 
 /-- Under it, the inserting device's `_id` changed at the settlement. -/
 theorem refiled_changes :

@@ -6,12 +6,11 @@ FieldRef:
     A field is named by `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(id) ‖ lp(field)))`, with no
     aliases (a reclaim's writer aliases live in its state), `id` its row's hosted id from the commit
     inserting the row on: a replay's run writes the fields of the rows it inserts under their hosted
-    ids, and a page seals each field's capability over the hosted id it sends, reading nothing. Only
-    the inserting replica files its row's fields under the id it minted, for the store's life
-    (storage/ids.md, First), and once its insert settled or a page landed the row under that id
-    (sync/pages.yaml, Echo) it names them on the wire, in a feed read, an `open` or a push, by the
-    hosted id the row maps to; any other names them only as a page discloses them, so a follow or a
-    write is checked against the capability as it was issued.
+    ids, and a page seals each field's capability over the hosted id it sends, reading nothing. Every
+    store files a row's fields under the row's lineage, for the store's life (storage/ids.md,
+    First), and names them on the wire, in a feed read, an `open` or a push, by the hosted id the
+    row's mapping holds once its insert settled or a page landed it, and only as a page discloses
+    them, so a follow or a write is checked against the capability as it was issued.
   from: [principles.OnePath]
 
 Row:
@@ -70,12 +69,27 @@ Respelled:
 Carried:
   rule: >-
     A replay carries each insert's minted id, recorded beside the hosted row in the transaction
-    inserting it; a page names none (sync/pages.yaml, Stateless): the inserting device learns its
-    row's hosted id from the record's settlement, or, when a page past the record's commit comes
-    first, from a resolve of its minted ids (sync/pages.yaml, Echo); any other device a minted id
-    from the pairs a feed answer or snapshot names (storage/ids.md, Named), or from a page's unit
-    landing naming the frame that inserted the row (sync/peers.yaml, Placed).
-  from: [principles.NoLoss]
+    inserting it, in the row itself (Inline): the inserting device learns its row's hosted id from
+    the record's settlement, or from the page that lands the row first, which names its lineage;
+    any other device learns both ids from the row a page lands, and from the pairs a feed answer or
+    snapshot names (storage/ids.md, Named).
+  from: [Inline, principles.NoLoss]
+
+Inline:
+  rule: >-
+    A replicated row carries, in its embedded field, its lineage and the lineage of each row each
+    of its plain `v.id` fields names, written in the transaction that writes the row, so no row is
+    read without them and a page sends them as the row's own fields, reading nothing more
+    (sync/pages.yaml, Stateless). A device's write fills them from the lineages it holds, reading
+    nothing; a replay and a hosted write resolve each distinct reference the write sets with one
+    read of the row it names, in the writing transaction, and a write that changes a reference
+    rewrites its lineage. A reference naming no row carries its id as written. A row no replicated
+    write gave them, one plain `ctx.db` wrote or one written before its table carried them, is its
+    own lineage and names each reference by the id it holds: nothing rewrites it
+    (principles.NoCompat). The deployment's handlers, and every plain Convex reader, see the row
+    without them (principles.Convex). A lookup at read time would cost a page a read for each
+    distinct reference it names.
+  from: [Row, principles.Convex, principles.Cost, principles.Deterministic, principles.NoCompat]
 
 Filed:
   rule: >-
@@ -83,13 +97,11 @@ Filed:
     argument, a value or a field names finds its hosted row, and files the row's lineage, the
     `insertions` row that is the one way back from its hosted id, only where a collaborative value
     may name the row: a table some replicated table's collaborative field types `v.id` of, which
-    the device and the deployment each derive from the schema alike. Any other row is its own
-    lineage once its insert settles, for no value's bytes hold its minted id: its hosted id names
-    it everywhere, a revision's address (mutations/revisions.yaml, Content) included, and a
-    replicated insert into it writes beside its row only its share of a page, as plain Convex's
-    insert writes the row alone. Within the call that inserted it, and in a call that binds its
-    minted id from an argument, the call's pairs name it by that id, as the device that minted it
-    does while the row is filed under it.
+    the device and the deployment each derive from the schema alike. Any other row's lineage is
+    read off the row (Inline), and a replicated insert into it writes beside its row only its share
+    of a page, as plain Convex's insert writes the row alone. Within the call that inserted it, and
+    in a call that binds its minted id from an argument, the call's pairs name it by that id, as
+    the device that minted it does while the row is filed under it.
     Whether a collaborative field of any replicated table types an id of a table is read from each
     replicated table's declared validator, so no table's runtime is built for the answer.
   from: [Row, Carried, principles.Convex, principles.Cost]
