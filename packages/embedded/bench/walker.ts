@@ -133,7 +133,6 @@ import { SplitCost } from "./walker/split";
 import { AddressCost } from "./walker/addressed";
 import { Scale } from "./walker/scale";
 import { UnplacedRun } from "./walker/unplaced";
-import { NamedSpell } from "./walker/named";
 import { OutcomeTrace } from "./walker/outcome";
 import { PagesTrace } from "./walker/pages";
 import { KeyringAppends } from "./walker/keyrings";
@@ -159,8 +158,6 @@ if (command === "scale") {
     process.exitCode = 1;
 } else if (command === "chunk") {
   if (!ChunkParity.run(rest)) process.exitCode = 1;
-} else if (command === "named" && rest[0] !== undefined) {
-  if (!NamedSpell.run(rest[0])) process.exitCode = 1;
 } else if (command === "fold" && rest[0] === "replay") {
   FoldReplay.run(rest.slice(1));
 } else if (command === "fence" && rest[0] === "emit") {

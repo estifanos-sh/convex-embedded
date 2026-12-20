@@ -12,10 +12,10 @@ use value::Object;
 
 use super::{NOTES, ROOM, io, mutate, note, notes, number, reopen, settle, stage, start};
 
-pub const DRAFTS: &str = "drafts";
-pub const REVISIONS: &str = "__e_revisions";
+pub(super) const DRAFTS: &str = "drafts";
+pub(super) const REVISIONS: &str = "__e_revisions";
 
-pub fn plain(name: &str, placement: TablePlacement) -> std::sync::Arc<TableDef> {
+pub(super) fn plain(name: &str, placement: TablePlacement) -> std::sync::Arc<TableDef> {
     std::sync::Arc::new(TableDef {
         name: name.to_owned(),
         placement,
@@ -27,7 +27,7 @@ pub fn plain(name: &str, placement: TablePlacement) -> std::sync::Arc<TableDef> 
     })
 }
 
-pub fn keeping() -> StoreSchema {
+pub(super) fn keeping() -> StoreSchema {
     let mut schema = notes();
     schema.tables.push(plain(DRAFTS, TablePlacement::Device));
     schema.tables.push(std::sync::Arc::new(TableDef {
@@ -49,7 +49,7 @@ pub fn keeping() -> StoreSchema {
     schema
 }
 
-pub fn retyped() -> StoreSchema {
+pub(super) fn retyped() -> StoreSchema {
     let mut schema = keeping();
     schema.hash = "2".repeat(64);
     let rank = Value::Object(Object::from([
@@ -77,7 +77,7 @@ pub fn retyped() -> StoreSchema {
 
 pub const KEPT_FILE: u64 = (1 << 20) + 4096;
 
-pub fn kept_bytes(at: usize) -> Vec<u8> {
+pub(super) fn kept_bytes(at: usize) -> Vec<u8> {
     let size = if at == 0 {
         usize::try_from(KEPT_FILE).unwrap_or(0)
     } else {
@@ -106,14 +106,14 @@ pub struct Carry {
     pub peak: u64,
 }
 
-pub fn restoring(store: &EmbeddedStore) -> Result<usize, StorageError> {
+pub(super) fn restoring(store: &EmbeddedStore) -> Result<usize, StorageError> {
     store
         .outbox()
         .restore_all()
         .map(|restored| restored.written)
 }
 
-pub fn counted_carry(
+pub(super) fn counted_carry(
     work: impl FnOnce() -> Result<usize, StorageError>,
 ) -> Result<(u64, Carry), StorageError> {
     let before = storage::FILES.read();
@@ -130,7 +130,7 @@ pub fn counted_carry(
     ))
 }
 
-pub fn keeper(
+pub(super) fn keeper(
     dir: &Path,
     name: &str,
     held: usize,
@@ -202,13 +202,13 @@ pub fn keeper(
 }
 
 /// The bytes the outbox's files have read, its files of calls and its kept files alike.
-pub fn outbox_fetched() -> u64 {
+pub(super) fn outbox_fetched() -> u64 {
     let files = storage::FILES.read();
     files[lsm::counted::Class::Outbox as usize].fetched + kept_fetched()
 }
 
 /// The bytes the outbox's kept files have read (docs/spec/storage/outbox.md, Shelved).
-pub fn kept_fetched() -> u64 {
+pub(super) fn kept_fetched() -> u64 {
     storage::FILES.read()[lsm::counted::Class::Kept as usize].fetched
 }
 
@@ -379,13 +379,13 @@ pub fn elsewhere(dir: &Path, held: usize) -> Result<u64, StorageError> {
     Ok(read)
 }
 
-pub fn body(size: usize) -> Value {
+pub(super) fn body(size: usize) -> Value {
     Value::String("x".repeat(size))
 }
 
 /// `size` chars the outbox's packer cannot shrink, so the bytes a write carries are about the
 /// row's own: a full disk then meets them (docs/spec/storage/outbox.md, Batch).
-pub fn noise(size: usize) -> Value {
+pub(super) fn noise(size: usize) -> Value {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
     let text = (0..size)
@@ -399,7 +399,7 @@ pub fn noise(size: usize) -> Value {
     Value::String(text)
 }
 
-pub fn drafted(
+pub(super) fn drafted(
     store: &EmbeddedStore,
     held: usize,
     insert: bool,
@@ -440,7 +440,7 @@ pub fn drafted(
     Ok(())
 }
 
-pub fn older(store: &EmbeddedStore, held: usize) -> Result<u64, StorageError> {
+pub(super) fn older(store: &EmbeddedStore, held: usize) -> Result<u64, StorageError> {
     let mut older = 0;
     for at in 0..held {
         let Some(image) = store
@@ -526,7 +526,7 @@ pub fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
     Ok(left)
 }
 
-pub fn rot(path: &str, frame: usize, length: bool) -> Result<(), StorageError> {
+pub(super) fn rot(path: &str, frame: usize, length: bool) -> Result<(), StorageError> {
     for name in [
         format!("{path}-outbox-kept-0"),
         format!("{path}-outbox-kept-1"),

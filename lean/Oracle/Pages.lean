@@ -11,8 +11,7 @@ seen and fetched on the device, the fence reached, its watch subscribed again, i
 re-run answered, its write landed, untaken, discarded or refused), and now and then one the state
 does not take, which changes nothing. `check <trace>` steps each page's `Embedded.Pages.State` and
 prints one line per event: the page, the state it steps to and the effects of the step.
-`crates/remote/src/driver/pages.rs` (through `bench/driver/src/pages.rs`) and
-`packages/embedded/src/server/pages.ts` (through `packages/embedded/bench/walker/pages.ts`) print
+`packages/embedded/src/server/pages.ts` (through `packages/embedded/bench/walker/pages.ts`) prints
 the same lines over the real steps.
 
 The trace: `domain`, `seed`, `n` and `ops`, each `["read", p, read]` (`read` one of `pieces`,

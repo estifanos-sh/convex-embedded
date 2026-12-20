@@ -1024,7 +1024,7 @@ Indexed:
     dictionary index) names the own item of its counter wherever the view holds that item now,
     for one counter of the field mints every own writer's items: a read taken before a rename,
     a retirement or a landing's re-key writes back as one taken after it, never refused for the
-    spelling it was given (`bench/store/src/twin/followed.rs`). A place
+    spelling it was given. A place
     orders by its position, then its writer's tie (the first 8 bytes of the writer's digest,
     which no naming changes), then its minter, and a key reads its names only once every other
     element of it and its length are equal, which is one writer under its two names: two

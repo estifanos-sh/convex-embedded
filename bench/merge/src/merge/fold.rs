@@ -14,15 +14,6 @@
 //! - `fold typing <n>` counts typing at a text's and a list's end and front at `n` and `10n`;
 //! - `fold write <bytes>...` counts one keystroke's `Fold::write` allocations in a text of `bytes`;
 //! - `fold laws` counts the engine's cost laws at `n` and `10n` as `gate` lines (`fold/laws.rs`);
-//! - `fold dependents [out.json]` replaces a held row under each form of what stands on it, and
-//!   compares the device with a fold that held the replacement from the start;
-//! - `fold unwritten [out.json]` walks each nested field from unwritten through reached and emptied,
-//!   at older frontiers, purged, dropped and replaced;
-//! - `fold enclosed [out.json]` holds a row out at a reopen inside its writer's later delete;
-//! - `fold inverted [out.json]` answers a held row's right origin to before its left origin;
-//! - `fold crossed [out.json]` folds a placement and a move of its right origin in both orders;
-//! - `fold marks [out.json]` marks a seeded text from a lagging frontier, a placed tree item at
-//!   each depth, and a seed's mark overlaid and purged (`fold/marks.rs`);
 //! - `fold sweep <writers> <seed> [purged] [cycles] [seeded] [grouped <steps>] [deep] [out.json]`
 //!   runs one seed of the gate's sweeps and prints its failures;
 //! - `fold trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened]` writes a history's calls on
@@ -42,24 +33,10 @@ use sequence::{Change, Edit, Id, Kind, Step, Values, Writer};
 use serde_json::{Value as Json, json};
 use value::{Limits, Object, Value};
 
-use super::kinds::named;
-
 mod laws;
-mod marks;
-
-mod checks;
-mod held;
 mod sweeps;
 mod traces;
-use checks::{
-    cleared, crossed, cut, cycled, dependents, emptied, enclosed, inverted, readings, restood,
-    scripted, swept, typed,
-};
-use held::{
-    carried, crowded, deepest, heldout, nested, object, outnamed, restored, retirings, tombstone,
-    unheld, waited, woken,
-};
-use sweeps::{gate, grown, unwritten};
+use sweeps::{gate, grown};
 use traces::{drain, replay, seatings, shifted, trace, typing};
 
 type Fail = Box<dyn std::error::Error>;
@@ -3194,22 +3171,62 @@ impl History {
     }
 }
 
+/// docs/spec/fields/merge.yaml, Unheld
+fn unheld(fold: &Fold, writer: &Writer, counter: u64, frontier: &Frontier) -> Vec<(Writer, u64)> {
+    let folded = fold.frontier();
+    let out = |writer: &Writer, counter: u64| {
+        fold.pending(writer, counter) && !fold.holds(writer, counter)
+    };
+    let mut spent: Vec<(Writer, u64)> = (folded.get(writer) + 1..counter)
+        .filter(|counter| out(writer, *counter))
+        .map(|counter| (*writer, counter))
+        .collect();
+    for (named, through) in frontier.entries() {
+        if named != writer {
+            spent.extend(
+                (folded.get(named) + 1..=*through)
+                    .filter(|counter| out(named, *counter))
+                    .map(|counter| (*named, counter)),
+            );
+        }
+    }
+    spent
+}
+
+fn waited(fold: &mut Fold, queue: &mut Vec<(&Row, bool)>) -> Result<(), sequence::Error> {
+    let mut at = 0;
+    while at < queue.len() {
+        let (row, applied) = queue[at];
+        if queue[..at]
+            .iter()
+            .all(|(held, _)| held.writer != row.writer)
+            && fold.ready(row)
+        {
+            queue.remove(at);
+            for (writer, counter) in unheld(fold, &row.writer, row.counter, &row.frontier) {
+                fold.spend(&writer, counter)?;
+            }
+            let held = if applied {
+                fold.apply(row).is_ok()
+            } else {
+                fold.hold(row).is_ok()
+            };
+            if !held {
+                fold.spend(&row.writer, row.counter)?;
+            }
+            at = 0;
+        } else {
+            at += 1;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let result = match args.split_first() {
         Some((command, rest)) if command == "gate" => gate(rest),
-        Some((command, _)) if command == "restored" => restored(),
-        Some((command, rest)) if command == "outnamed" => outnamed(rest.first()),
-        Some((command, _)) if command == "deepest" => deepest(),
         Some((command, rest)) if command == "typing" => typing(rest),
         Some((command, rest)) if command == "laws" => laws::run(rest.first().map(String::as_str)),
-        Some((command, rest)) if command == "dependents" => dependents(rest.first()),
-        Some((command, rest)) if command == "unwritten" => unwritten(rest.first()),
-        Some((command, rest)) if command == "cleared" => cleared(rest.first()),
-        Some((command, rest)) if command == "emptied" => emptied(rest.first()),
-        Some((command, rest)) if command == "enclosed" => enclosed(rest.first()),
-        Some((command, rest)) if command == "inverted" => inverted(rest.first()),
-        Some((command, rest)) if command == "crossed" => crossed(rest.first()),
-        Some((command, rest)) if command == "marks" => marks::run(rest.first()),
         Some((command, rest)) if command == "trace" => trace(rest),
         Some((command, rest)) if command == "replay" => rest.iter().try_fold(true, |agreed, path| {
             for line in replay(path)? {
@@ -3217,7 +3234,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench-merge merge fold gate <steps> <writers>... | deepest | typing <n> | laws [gap|stale] | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | marks [out.json] | outnamed [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | replay <trace.json>...".into()),
+        _ => Err("usage: bench-merge merge fold gate <steps> <writers>... | typing <n> | laws [gap|stale] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

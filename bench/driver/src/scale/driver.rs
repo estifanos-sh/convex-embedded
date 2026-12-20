@@ -416,22 +416,6 @@ pub fn scoped(
     Ok((driver, socket, effects))
 }
 
-/// The row a page holds as `holding`, which names one field of it.
-pub fn disclosing(holding: &storage::PageRow) -> storage::AuthoritativeRow {
-    let id = holding.member.server_document_id.clone();
-    let mut row = Object::new();
-    row.insert("_creationTime", Value::Float64(1.0));
-    storage::AuthoritativeRow {
-        table: "notes".to_owned(),
-        local_document_id: None,
-        server_document_id: id,
-        plain_hash: "h".to_owned(),
-        row: Some(value::Shared::from(&Value::Object(row))),
-        logical_clock: Some(1),
-        received_time: 1,
-    }
-}
-
 /// The id of the mutation the driver last put on the wire.
 pub fn requested(effects: &[Effect]) -> Option<u64> {
     effects.iter().rev().find_map(|effect| {
@@ -444,79 +428,6 @@ pub fn requested(effects: &[Effect]) -> Option<u64> {
         }
         frame["requestId"].as_u64()
     })
-}
-
-/// The engine operations of the turn that sends a push whose arguments name `k` rows a page
-/// landed, each by the id the device holds it under, at the `v.id` paths its validator types:
-/// binding them to the deployment's ids at dispatch (docs/spec/storage/ids.md, Bound).
-fn bound(dir: &Path, k: usize) -> Result<u64, String> {
-    let (store, mut entropy) = store(dir, &format!("bound-{k}"))?;
-    (|| {
-        prepare(&store, &super::refs::schema())?;
-        let rows = (0..k).map(super::refs::pulled).collect::<Vec<_>>();
-        let ids = rows
-            .iter()
-            .map(|row| Value::String(row.server_document_id.clone()))
-            .collect::<Vec<_>>();
-        store.remote().page().write(super::refs::page(rows))?;
-        let mut args = Object::new();
-        args.insert("ids", Value::Array(ids));
-        store.run().start(RunStart {
-            device: false,
-            args: Some(Value::Object(args)),
-            call: None,
-            push: Some(RunPush {
-                mutation_id: "bound".to_owned(),
-                function: "refs:put".to_owned(),
-                id_paths: (0..k).map(|at| format!("/ids/{at}")).collect(),
-                schema_hash: "0".repeat(64),
-                module_graph_hash: "0".repeat(64),
-                handed: None,
-                declared: Vec::new(),
-            }),
-        })?;
-        let mut row = Object::new();
-        row.insert("n", Value::Float64(0.0));
-        store.run().write(
-            &RunWrite::Insert {
-                table: super::refs::REFS.to_owned(),
-                id: crate::fixture::minted(super::refs::REFS, 0),
-                root: true,
-            },
-            RunRoom {
-                read: usize::MAX,
-                written: usize::MAX,
-            },
-            &Value::Object(row).encode(),
-        )?;
-        store.run().finish(RunFinish::Returned {
-            result: None,
-            commit_ts: false,
-            effects: RunEffects::default(),
-            changes: false,
-        })?;
-        Ok::<_, storage::StorageError>(())
-    })()
-    .map_err(|error| error.to_string())?;
-    let held = Arc::clone(&store);
-    let mut driver = open(
-        store,
-        value::Entropy::new(entropy.read()),
-        Operations::default(),
-    )?;
-    let socket = reconnecting(&mut driver)?;
-    let before = held.maintenance().counters().operations;
-    driver.input(
-        value::Time::ZERO,
-        Input::Connected {
-            socket,
-            result: Ok(()),
-        },
-    );
-    if requested(&driver.effects()).is_none() {
-        return Err("the connecting turn sent no push".to_owned());
-    }
-    Ok(held.maintenance().counters().operations - before)
 }
 
 /// The bytes of a pushed mutation's arguments in `dispatch: large envelopes`: a call carries about
@@ -2770,14 +2681,6 @@ pub fn watching(
     split(dir, name, n, partition, 0..0, 0)
 }
 
-/// `watching`, the field rich: what a write follows by the field log, a held text field never
-/// being followed (docs/spec/fields/merge.yaml, Unlogged).
-pub fn watching_rich(dir: &Path, name: &str, n: usize) -> Result<Deployment, String> {
-    let mut deployment = entries_under(dir, name, n, None, &crate::fixture::device::logged())?;
-    deployment.body = Body::Logged;
-    pages(deployment, n, 0..0, 0)
-}
-
 /// `watching`, the entries in `split` each holding `extra` more pages after the first.
 pub fn split(
     dir: &Path,
@@ -3004,16 +2907,6 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
         as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
         "<= 1.6 a byte of row data a carried record adds (floor: 1 copy)",
         5 * large.saturating_sub(small) <= 8 * added,
-    );
-    let (few, many) = (bound(dir, 16)?, bound(dir, 160)?);
-    held &= report(
-        "dispatch: ids bound",
-        "engine operations",
-        16,
-        as_i64(usize::try_from(few).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(many).unwrap_or(usize::MAX)),
-        "<= 20x",
-        many <= 20 * few.max(1),
     );
     Ok(held)
 }
@@ -4336,139 +4229,6 @@ fn sharing(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
-/// The gate of a begin refused beside an open transaction: the open transaction's commit leaves
-/// the creation time and commit sequence it noted (docs/spec/storage/migration.md, Setup).
-fn begun(dir: &Path) -> Result<bool, String> {
-    let (store, _) = laid(dir, "begun")?;
-    let (refused, creation_time, commit_seq) = store
-        .maintenance()
-        .refused_begin()
-        .map_err(|error| error.to_string())?;
-    let holds = refused && creation_time == Some(5.0) && commit_seq == Some(7);
-    println!(
-        "{}",
-        super::gate(
-            "L2",
-            "begun: a refused begin",
-            "marks the commit left",
-            (1, 1),
-            (
-                i64::from(creation_time == Some(5.0)),
-                i64::from(commit_seq == Some(7))
-            ),
-            "both noted",
-            holds
-        )
-    );
-    Ok(holds)
-}
-
-/// docs/spec/storage/close.md, Settled: a close whose own step fails answers, and a second close
-/// answers as the first.
-fn closed(dir: &Path) -> Result<bool, String> {
-    let (store, entropy) = store(dir, "closed")?;
-    (|| {
-        prepare(&store, &schema())?;
-        store.identity().write("unauthenticated", None, None)
-    })()
-    .map_err(|error| error.to_string())?;
-    let (mut driver, _, _) = linked(store, entropy)?;
-    let now = value::Time::ZERO;
-    driver.refuse_close();
-    let mut effects = Vec::new();
-    for call in [2, 3] {
-        driver.input(
-            now,
-            Input::Call {
-                call,
-                command: Command::Close,
-            },
-        );
-        effects.extend(driver.effects());
-    }
-    let answer = |call: u64| {
-        effects.iter().find_map(|effect| match effect {
-            Effect::Answer {
-                call: answered,
-                answer,
-            } if *answered == call => Some(
-                answer
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(remote::RemoteError::code),
-            ),
-            _ => None,
-        })
-    };
-    let (first, second) = (answer(2), answer(3));
-    let ended = effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Ended(Err(_))));
-    Ok(report(
-        "close: a close whose own step fails",
-        "closes unanswered",
-        1,
-        i64::from(first.is_none()),
-        i64::from(second.is_none()),
-        "none, both the one outcome",
-        ended && first.is_some() && first == second,
-    ))
-}
-
-/// docs/spec/storage/close.md, Settled: a close whose own step panics answers, and a second close
-/// answers as the first.
-fn panicked(dir: &Path) -> Result<bool, String> {
-    let (store, entropy) = store(dir, "panicked")?;
-    (|| {
-        prepare(&store, &schema())?;
-        store.identity().write("unauthenticated", None, None)
-    })()
-    .map_err(|error| error.to_string())?;
-    let (mut driver, _, _) = linked(store, entropy)?;
-    let now = value::Time::ZERO;
-    driver.panic_close();
-    let mut effects = Vec::new();
-    for call in [2, 3] {
-        let input = Input::Call {
-            call,
-            command: Command::Close,
-        };
-        if let Err(payload) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver.input(now, input)))
-        {
-            driver.panicked(remote::RemoteExit::panic(payload.as_ref(), None));
-        }
-        effects.extend(driver.effects());
-    }
-    let answer = |call: u64| {
-        effects.iter().find_map(|effect| match effect {
-            Effect::Answer {
-                call: answered,
-                answer,
-            } if *answered == call => Some(
-                answer
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(remote::RemoteError::code),
-            ),
-            _ => None,
-        })
-    };
-    let (first, second) = (answer(2), answer(3));
-    let ended = effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Ended(Err(_))));
-    Ok(report(
-        "close: a close whose own step panics",
-        "closes unanswered",
-        1,
-        i64::from(first.is_none()),
-        i64::from(second.is_none()),
-        "none, both the one outcome",
-        ended && first.is_some() && first == second,
-    ))
-}
-
 /// docs/spec/storage/ids.md, Behind: the inserts a queued record inserting `n` rows, each with a
 /// revision checkpoint, is looked up among as the driver binds it.
 fn places(dir: &Path, n: usize) -> Result<u64, String> {
@@ -4565,98 +4325,6 @@ fn placed(dir: &Path) -> Result<bool, String> {
     ))
 }
 
-/// docs/spec/sync/auth/partitions.yaml, Session: a session whose reconcile has begun authenticates
-/// in place (docs/spec/sync/auth/switch.yaml, Paused), its store then moved to another partition by
-/// something other than its own negotiation, and an entry the application waits on scoped after
-/// the move. The driver ends closed at the move, and asks for no page after it.
-fn fenced(dir: &Path) -> Result<bool, String> {
-    let (store, entropy) = store(dir, "fenced")?;
-    (|| {
-        prepare(&store, &schema())?;
-        store.identity().write("unauthenticated", None, None)
-    })()
-    .map_err(|error| error.to_string())?;
-    let (mut driver, _, _) = scoped(Arc::clone(&store), entropy, vec![listed()])?;
-    let now = value::Time::ZERO;
-    driver.input(
-        now,
-        Input::Call {
-            call: 1,
-            command: Command::Pull {
-                local_progress: false,
-            },
-        },
-    );
-    let begun = adds(&driver.effects());
-    driver.input(
-        now,
-        Input::Call {
-            call: 3,
-            command: Command::Authenticate { provider: None },
-        },
-    );
-    driver.effects();
-    store
-        .identity()
-        .write("user|other", None, None)
-        .map_err(|error| error.to_string())?;
-    let other = RemoteSubscription {
-        pull_args: Value::Object(std::iter::once(("n".to_owned(), Value::Float64(1.0))).collect()),
-        result_cache_key: "notes:list:1".into(),
-        ..(*listed()).clone()
-    };
-    driver.input(
-        now,
-        Input::Call {
-            call: 2,
-            command: Command::Scope(RemoteScope {
-                hold: vec![listed(), Arc::new(other)],
-                leave: Vec::new(),
-            }),
-        },
-    );
-    let effects = driver.effects();
-    let asked = adds(&effects);
-    let ended = effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Ended(Ok(()))));
-    let holds = begun > 0 && asked == 0 && ended;
-    println!(
-        "{}",
-        super::gate(
-            "P6",
-            "fenced: a page asked after the store moved",
-            "queries added",
-            (1, 1),
-            (as_i64(begun), as_i64(asked)),
-            "none after the move, the driver ended closed",
-            holds
-        )
-    );
-    Ok(holds)
-}
-
-/// The queries the `ModifyQuerySet` frames among `effects` add, but the session's contract read.
-fn adds(effects: &[Effect]) -> usize {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
-            _ => None,
-        })
-        .filter(|frame| frame["type"] == "ModifyQuerySet")
-        .map(|frame| {
-            frame["modifications"].as_array().map_or_default(|all| {
-                all.iter()
-                    .filter(|add| {
-                        add["type"] == "Add" && add["args"][0]["request"]["kind"] != "contract"
-                    })
-                    .count()
-            })
-        })
-        .sum()
-}
-
 fn as_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -4681,51 +4349,12 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 44] = [
-    ("closed", closed),
-    ("panicked", panicked),
-    ("unaccepted", super::late::unaccepted_gate),
-    ("unconfirmed", super::late::unconfirmed_gate),
+const GROUPS: [Group; 5] = [
     ("placed", placed),
-    ("token", super::late::token_gate),
-    ("refreshed", super::late::refreshed_gate),
-    ("offline", super::late::offline_gate),
-    ("refetched", super::late::refetched_gate),
-    ("refollowed", super::reopened::paged::refollowed_gate),
-    ("reset", super::late::reset_gate),
     ("held", held),
     ("dispatches", dispatches),
-    ("begun", begun),
-    ("fenced", fenced),
-    ("reopened", super::reopened::run),
-    ("lacked", super::lacked::run),
-    ("rewatch", super::rewatch::run),
-    ("rewatch handover", super::rewatch::handover_gate),
-    ("rewatch taken", super::rewatch::taken_gate),
-    ("rewatch deferral", super::rewatch::deferral_gate),
-    ("rewatch settled", super::rewatch::settled_gate),
-    ("stood", super::stood::run),
-    ("launch", super::launch::run),
-    ("refusal", super::refusal::run),
-    ("commits", super::commits::run),
-    ("remoteloss", super::remoteloss::run),
-    ("woken", super::remoteloss::wakes),
-    ("blind", super::blind::run),
-    ("rekeyed", super::rekeyed::run),
-    ("adopted", super::adopted::run),
-    ("created", super::created::run),
-    ("batches", super::batches::run),
-    ("alone", super::alone::run),
-    ("turns", super::turns::run),
-    ("lagged", super::lagged::run),
-    ("waited", super::waited::run),
-    ("printed", super::printed::gate),
-    ("stranded", super::stranded::run),
-    ("downloaded", super::downloaded::run),
     ("authenticated", |dir| authenticated(dir, 100)),
     ("sharing", sharing),
-    ("roomed", super::roomed::run),
-    ("switched", super::switched::run),
 ];
 
 /// A group that stopped before its last row prints a red gate line naming it and why, so an early

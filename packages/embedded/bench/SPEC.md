@@ -84,7 +84,8 @@ Framed; `bench/runner/oracle.ts`).
 the oracle draws the trace `s` names (default 1) at `n` (default 100) and at `10n`, each port of the
 domain prints its lines for both, and the race prints the first line each port parts at (with the
 trace's op that produced it) and one gate line per port and size, the parity's (no line parts) and
-the control's (some line parts). The staged domain (`lean/Oracle/Staged.lean`, the keyrings'
+the control's (some line parts). The outcome and pages domains have the TypeScript port alone (the
+device's Rust step has none); the staged domain (`lean/Oracle/Staged.lean`, the keyrings'
 staging) has no port yet: its oracle's lines print alone, gated on one line a call.
 The outbox, peer and admit models (`lean/Embedded/Outbox.lean`, `Peer.lean`, `Admit.lean`) keep their
 theorems and proofs and have no trace race: each is one engine, held by `--race oracle`.
@@ -265,7 +266,7 @@ settle and the backend's runs over each launch are reported, docs/spec/sync/page
 its third page is on the wire inserts a row past the list's end, or removes one of its first page:
 every page still loads, 40 rows each, to the deployment's end, and the write lands,
 docs/spec/queries/pagination.yaml, Unpinned, `bench/written.ts`), `kinds`
-(`bench/merge/src/merge/apps.rs`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
+(`bench/walker/apps.ts`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
 `drain`'s returning device, whose pushes pass one read-ahead segment and fold the records of every
 kind at its boundary), `files` (one device
 stores files offline and names each in a row, comes back, then stores a large file and names it at
@@ -476,13 +477,11 @@ after n records each deleting a scalar and marking two under a key of their own,
 list, flat (Q6); a seeded text of n marked by records whose frontier names its writer one counter
 short, flat (Q11); n marks under one key, each over a scalar of its own with a value of its own and
 each record purged, within n log n (Q12); and a purge that covers none of n held marks, flat (Q13)
-(docs/spec/principles.yaml, Cost). The held field's gates (`bench-merge merge chunk held`, `bench/merge/src/merge/chunk/held.rs`) count `storage::held` at n and 10n, each a row `--race merge` runs and reads by its exit code: a held text of 10k and 100k chars (bare `held`), each kind's refold bytes a write (`held kinds`), its runs (`held runs`), and a session's landings: refolds a late status, a release, two names colliding and a hot name's readers (`held late`, `release`, `collide`, `hot`). `merge reach <n>` (`bench/merge/src/merge/reach.rs`)
-adds the `replace` phase: a pending record of n items reseated with one more op, a delete in another
-writer's text, its bytes and blocks an op within 3x from n to 10n.
+(docs/spec/principles.yaml, Cost).
 
 Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk laws` a tree move of a
 1,000-node subtree, 310 allocations and 5,205 bytes written in 3 documents against 63 and 108 for a
-1-node one, each document under the page bound (G20). Measured, not red: a text churned from a peak of 100k holds about 21 B a surviving char in its chunks against 7.6 B typed afresh, log-bounded (survivors are sparse, so each key spells more of its levels; G21 reports the column). A device-side re-key is a later memory lane. In `held kinds` a re-key folds no pending record again: it cuts the view's copy of the re-keyed chunk and re-maps each record that read it to the parts its keys reach, so it costs the chunk and its readers, and the records that never read it cost nothing (`rekey <kind> apart`, 50 of them in the chunk among 100 pending and among 1,000: 59,283 bytes against 60,187 for a text, red past 1.5x). With every pending record in the chunk (`rekey <kind> hot`) it is bounded per reader, 964 bytes at 100 against 626 at 1,000 (the view's cut 376 and the re-map 217 of them at 1,000), and the kind rows count each jump's landing apart from the writes (`landBytes/jump`), bounded by the bytes of the documents it landed (`landBytes/landedByte`, red past 3x): a lone writer's jump lands one chunk that grows with the field until the deployment's bound cuts it (text 346 bytes landed a jump at 1,000 writes against 2,680 at 10,000), and the landing costs a base for its 64 records' fold plus the walk of what it landed (text 168 against 42 bytes a landed byte, list 161 against 45). A set's slots document the deployment's fold splits is cut the same way whether or not the landed records left pending (`split set hot` and `split set apart`, 200 members and 400 joined, bounded as the re-key rows): the split folds only the landed record again, 311,533 bytes at 100 pending against 591,277 at 1,000 with every add in the split document (3,115 and 591 a reader), 304,603 against 305,411 with 50 of them there.
+1-node one, each document under the page bound (G20). Measured, not red: a text churned from a peak of 100k holds about 21 B a surviving char in its chunks against 7.6 B typed afresh, log-bounded (survivors are sparse, so each key spells more of its levels; G21 reports the column).
 
 ### The mobile landing gates
 

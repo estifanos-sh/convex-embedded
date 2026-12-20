@@ -77,7 +77,6 @@ use sequence::chunk::text::{Seg, Span, Text};
 use storage::held::{Chars, Containers, Doc, Flush, Mutation};
 use value::{Object, Value};
 
-use super::heldkinds::Hosted;
 use super::replica::Deployment;
 use super::world::{Out, Random, TIE, fault, writer};
 use crate::HEAP;
@@ -252,35 +251,6 @@ fn places(n: usize) -> Out<Placed> {
     let mut roots = roots(&field.read().map_err(held)?)?;
     roots.insert(n / 2, node(n, Vec::new()));
     placed(&mut field, &crate::nested::flat(&Value::Array(roots)))
-}
-
-/// A list of `2k` plain values; another writer drops its first `k`, then a record authored before
-/// that drop reverses them. Answers the allocations and bytes of the second record's fold.
-fn settle(k: usize) -> Out<(u64, u64)> {
-    let base: Vec<Value> = (0..2 * k).map(int).collect();
-    let kind = Kind::List(Box::new(Kind::Value));
-    let mut author = seeded(kind.clone(), &Value::Array(base.clone()))?;
-    let mut other = seeded(kind, &Value::Array(base.clone()))?;
-    let mut hosted = Hosted::new(&author);
-    let sent = |field: &mut Containers, written: Vec<Value>| -> Out<(i64, Vec<_>)> {
-        let version = field.sequence;
-        field
-            .write(&Value::Array(written), version, 0, Mutation::default())
-            .map_err(held)?
-            .ok_or("the write authors nothing")?;
-        field.mint(1);
-        field.send(1).pop().ok_or_else(|| "nothing sent".to_owned())
-    };
-    let (dropping, drops) = sent(&mut other, base.get(k..).unwrap_or_default().to_vec())?;
-    let mut reversed = base;
-    if let Some(head) = reversed.get_mut(..k) {
-        head.reverse();
-    }
-    let (reversing, moves) = sent(&mut author, reversed)?;
-    hosted.fold(&[(2, dropping, drops)])?;
-    let (usage, folded) = HEAP.measure(|| hosted.fold(&[(1, reversing, moves)]));
-    folded?;
-    Ok((usage.blocks, usage.allocated))
 }
 
 /// A value appended to a list of `n` plain values: the documents its fold flushes, their bytes
@@ -1216,21 +1186,6 @@ fn lines() -> Out<Vec<String>> {
             ("bytes allocated", small.bytes, large.bytes),
         ],
     ));
-    let (small, large) = (settle(1_000)?, settle(10_000)?);
-    for (unit, at, at_m) in [
-        ("allocations", small.0, large.0),
-        ("bytes allocated", small.1, large.1),
-    ] {
-        out.push(gate(
-            "Q9",
-            "settle",
-            unit,
-            (1_000, 10_000),
-            (at, at_m),
-            "<= 20x",
-            at_m <= 20 * at.max(1),
-        ));
-    }
     let (small, large) = (appended(100)?, appended(8_192)?);
     out.extend(flat(
         "G19",

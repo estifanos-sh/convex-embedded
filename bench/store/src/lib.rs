@@ -7,7 +7,6 @@
 )]
 #![expect(
     clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
     reason = "a harness's library: its callers are the bench binaries"
 )]
 #![expect(

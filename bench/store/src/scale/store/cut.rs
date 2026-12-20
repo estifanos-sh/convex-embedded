@@ -3,9 +3,8 @@
 use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
-    Bound, Budget, ColValue, EmbeddedStore, Order, Plan, RemoteIdMap, RemoteSettlementOutcome,
-    RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef,
-    TablePlacement, Value,
+    EmbeddedStore, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema,
+    TableDef, TablePlacement, Value,
 };
 use storage::{MergeFieldDef, MergeFieldKind};
 use value::Object;
@@ -15,7 +14,7 @@ use super::{
 };
 
 /// `notes` with a text field `body`, which the held store holds.
-pub fn bodied() -> StoreSchema {
+pub(super) fn bodied() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
         tables: vec![std::sync::Arc::new(TableDef {
@@ -39,7 +38,7 @@ pub fn bodied() -> StoreSchema {
 
 /// The target a migration cuts `bodied`'s calls by: its rows placed on the device, or a
 /// validator that requires a `rank` none of them wrote.
-pub fn cutting(placed: bool) -> StoreSchema {
+pub(super) fn cutting(placed: bool) -> StoreSchema {
     if placed {
         return local();
     }
@@ -141,7 +140,7 @@ pub fn cut_sent(dir: &Path, held: usize, placed: bool) -> Result<u64, StorageErr
 }
 
 /// A migration of `store` to `schema`, through its cutover.
-pub fn cut_over(store: &EmbeddedStore, schema: &StoreSchema) -> Result<(), StorageError> {
+pub(super) fn cut_over(store: &EmbeddedStore, schema: &StoreSchema) -> Result<(), StorageError> {
     let target = storage::Target::new(schema.clone())?;
     let migration = store.migration();
     let generation = migration.prepare(schema)?.candidate_generation;
@@ -166,7 +165,7 @@ pub struct Checked {
 
 /// A migration of `store` to `schema` in the setup's stage order, ended once `stop` of its
 /// materialization's units ran (never, with `None`): the units it ran, and what its check wrote.
-pub fn migrated(
+pub(super) fn migrated(
     store: &EmbeddedStore,
     schema: &StoreSchema,
     stop: Option<u64>,
@@ -207,7 +206,7 @@ pub fn migrated(
 
 /// Every row of the `held` notes as the store holds it: its document, its head, whether the
 /// device changed it, and what is queued and carried.
-pub fn rows(store: &EmbeddedStore, held: usize) -> Result<Vec<String>, StorageError> {
+pub(super) fn rows(store: &EmbeddedStore, held: usize) -> Result<Vec<String>, StorageError> {
     let mut rows = Vec::with_capacity(held + 2);
     for at in 0..held {
         let id = note(at);
@@ -273,7 +272,11 @@ pub fn resumed(dir: &Path, held: usize) -> Result<(u64, u64, Checked), StorageEr
 }
 
 /// A `bodied` store whose `held` calls each type into the row the call before it inserted.
-pub fn typed(dir: &Path, name: &str, held: usize) -> Result<(String, EmbeddedStore), StorageError> {
+pub(super) fn typed(
+    dir: &Path,
+    name: &str,
+    held: usize,
+) -> Result<(String, EmbeddedStore), StorageError> {
     let path = fresh(dir, name);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
     let store = EmbeddedStore::open(
@@ -356,142 +359,4 @@ pub fn foreign(dir: &Path, held: usize) -> Result<(bool, u64), StorageError> {
         .is_some_and(|error| error.code() == "EMBEDDED_STORE_INCOMPATIBLE");
     std::fs::write(&name, &bytes).map_err(|error| io(&error))?;
     Ok((refused, requeued(&reopen(&path, false)?)?))
-}
-
-/// One push inserting the row `inserted` and making each of `rows` name it as `parent`: its
-/// commit sequence.
-fn naming(
-    store: &EmbeddedStore,
-    mutation: &str,
-    inserted: &str,
-    rows: std::ops::Range<usize>,
-) -> Result<i64, StorageError> {
-    let refs = crate::scale::refs::REFS;
-    store.run().start(RunStart {
-        device: false,
-        args: Some(Value::Object(Object::new())),
-        call: None,
-        push: Some(RunPush {
-            mutation_id: mutation.to_owned(),
-            function: "refs:put".to_owned(),
-            id_paths: Vec::new(),
-            schema_hash: "0".repeat(64),
-            module_graph_hash: "0".repeat(64),
-            handed: None,
-            declared: Vec::new(),
-        }),
-    })?;
-    let mut row = Object::new();
-    row.insert("n", Value::Float64(0.0));
-    store.run().write(
-        &RunWrite::Insert {
-            table: refs.to_owned(),
-            id: inserted.to_owned(),
-            root: true,
-        },
-        ROOM,
-        &Value::Object(row).encode(),
-    )?;
-    for at in rows {
-        let mut row = Object::new();
-        row.insert("parent", Value::String(inserted.to_owned()));
-        store.run().write(
-            &RunWrite::Patch {
-                table: refs.to_owned(),
-                id: super::convex_id(at + 1),
-                unset: Vec::new(),
-                time: None,
-                root: true,
-            },
-            ROOM,
-            &Value::Object(row).encode(),
-        )?;
-    }
-    Ok(store
-        .run()
-        .finish(RunFinish::Returned {
-            result: None,
-            commit_ts: false,
-            effects: RunEffects::default(),
-            changes: false,
-        })?
-        .commit_seq)
-}
-
-/// The rows `by_parent` finds naming `parent`, read at the id the store files that row under, as
-/// a handler handed either of its ids reaches it (docs/spec/storage/ids.md, First, Reached).
-fn parented(store: &EmbeddedStore, parent: &str, most: usize) -> Result<u64, StorageError> {
-    let row = value::RowId::decode(parent)
-        .ok_or_else(|| StorageError::Invariant(format!("{parent} is no row id")))?;
-    let parent = store.id().resolve(crate::scale::refs::REFS, row)?;
-    let answer = store.doc().plan().read(&Plan {
-        table: crate::scale::refs::REFS.to_owned(),
-        index: Some("by_parent".to_owned()),
-        bounds: Some(vec![Bound::Eq {
-            value: ColValue::Text(parent.id().to_owned()),
-        }]),
-        order: Order::Asc,
-        after: None,
-        filters: Vec::new(),
-        declared: Vec::new(),
-        run: None,
-        take: most + 1,
-        page: None,
-        end: None,
-        budget: Budget::default(),
-        hosted: 0,
-    })?;
-    Ok(answer.rows.len() as u64)
-}
-
-/// docs/spec/storage/ids.md, Settled, Reached, Unnamed: `3 * n` rows a page landed, the first
-/// `n` then naming a row one push inserted, the next `n` a row a second push inserted and the
-/// rest left as they landed, the first push settled before its page answered and the second
-/// still queued, migrated through its cutover: the rows a read by the first row's hosted id does
-/// not find, those a read by the second's does not find once its push settles on the cut-over
-/// store, and the rows left as they landed that a read by the row each names does not find alone.
-pub fn named(dir: &Path, n: usize) -> Result<(u64, u64, u64), StorageError> {
-    let refs = crate::scale::refs::REFS;
-    let schema = crate::scale::refs::schema();
-    let store = super::notes::open_with(dir, &format!("scale-cut-named-{n}"), &schema)?;
-    let rows = (0..3 * n).map(crate::scale::refs::pulled).collect();
-    store
-        .remote()
-        .page()
-        .write(crate::scale::refs::page(rows))?;
-    let minted = [0, 1].map(|at| crate::fixture::minted(refs, at));
-    let hosted = [1, 2].map(|at| super::convex_id(3 * n + at));
-    let applied = |at: usize, clock: i64| RemoteSettlementOutcome::Applied {
-        ids: vec![RemoteIdMap {
-            table: refs.to_owned(),
-            server_document_id: hosted[at].clone(),
-            local_document_id: minted[at].clone(),
-        }],
-        dropped: Vec::new(),
-        schedules: Vec::new(),
-        projections: Vec::new(),
-        revisions: std::sync::Arc::from(Vec::new()),
-        committed_at: Some(clock),
-    };
-    let first = naming(&store, "first", &minted[0], 0..n)?;
-    let second = naming(&store, "second", &minted[1], n..2 * n)?;
-    super::settle(&store, "first", first, applied(0, 2))?;
-    let before = parented(&store, &hosted[0], n)?;
-    if before != n as u64 {
-        return Err(StorageError::Invariant(format!(
-            "before the migration {before} of {n} rows read by the hosted id"
-        )));
-    }
-    let mut target = schema;
-    target.hash = "1".repeat(64);
-    cut_over(&store, &target)?;
-    let settled = (n as u64).saturating_sub(parented(&store, &hosted[0], n)?);
-    super::settle(&store, "second", second, applied(1, 3))?;
-    let queued = (n as u64).saturating_sub(parented(&store, &hosted[1], n)?);
-    let mut carried = 0;
-    for at in 2 * n..3 * n {
-        carried += u64::from(parented(&store, &super::convex_id(at), n)? != 1);
-    }
-    store.close()?;
-    Ok((settled, queued, carried))
 }

@@ -21,6 +21,8 @@ use std::time::Instant;
 use serde_json::Value as Json;
 use storage::EmbeddedStore;
 
+mod rows;
+
 use super::history::{History, Random, Step};
 use super::values::KEYS;
 use super::{Kind, Model, System};
@@ -32,6 +34,8 @@ pub(super) enum Axis {
     Records,
     Queued,
     Writers,
+    /// Rows a store holds, not a held field's: the store's own commit and born-row paths.
+    Rows,
 }
 
 impl Axis {
@@ -42,18 +46,20 @@ impl Axis {
             Self::Records => "records",
             Self::Queued => "queued",
             Self::Writers => "writers",
+            Self::Rows => "rows",
         }
     }
 }
 
 /// Each axis's `s` (`growth.ts`, `AXES`): the items past a chunk's bound, a text's at
 /// [`CHARACTERS`].
-const AXES: [(Axis, usize); 5] = [
+const AXES: [(Axis, usize); 6] = [
     (Axis::Items, 400),
     (Axis::History, 100),
     (Axis::Records, 100),
     (Axis::Queued, 100),
     (Axis::Writers, 100),
+    (Axis::Rows, 100),
 ];
 const CHARACTERS: usize = 5000;
 /// A map's `s` on the items axis, in keys (`growth.ts`, `KEYED`).
@@ -129,7 +135,7 @@ const WALKED: &str = "chars walked";
 )]
 const SPLITS: f64 = 2.0 * (storage::held::BOUND.chars / 2) as f64;
 
-const COUNTERS: [&str; 13] = [
+const COUNTERS: [&str; 14] = [
     "allocations",
     "allocated",
     "engine ops",
@@ -143,6 +149,7 @@ const COUNTERS: [&str; 13] = [
     WALL,
     WALKED,
     "keys compared",
+    "rows compared",
 ];
 
 type Spent = [u64; COUNTERS.len()];
@@ -449,7 +456,6 @@ fn history(
         built.take(Step::Reopen { d: 1 }, Some("reopen:held"));
     }
     let history = History {
-        seed: SEED,
         kind,
         size: items,
         devices,
@@ -722,19 +728,19 @@ fn fixed(n: f64) -> String {
 /// [`Baseline`] lists it.
 fn report(
     baseline: &mut Baseline,
-    kind: Kind,
+    kind: &str,
     axis: Axis,
     op: &str,
     counter: &str,
     judged: &Judged,
 ) -> bool {
     let within = baseline
-        .within([kind.name(), axis.name(), op, counter], judged.growth)
+        .within([kind, axis.name(), op, counter], judged.growth)
         .map(Baseline::line);
     println!(
         "growth: {} device {} {} {op} {counter}: {} a op -> {} ({} a unit; units {} -> {}); seed {SEED}, replay: twin growth {} {}{}",
         if within.is_some() { "listed" } else { "RED" },
-        kind.name(),
+        kind,
         axis.name(),
         fixed(judged.small),
         fixed(judged.big),
@@ -746,7 +752,7 @@ fn report(
         },
         fixed(judged.units[0]),
         fixed(judged.units[1]),
-        kind.name(),
+        kind,
         axis.name(),
         within
             .as_ref()
@@ -772,29 +778,37 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
         let mut pairs = 0;
         let mut worst: Option<(String, f64)> = None;
         let mut kinds = 0;
-        for kind in KINDS
+        let subjects: Vec<(&str, Option<Kind>)> = if axis == Axis::Rows {
+            vec![(rows::STORE, None)]
+        } else {
+            KINDS
+                .into_iter()
+                .map(|each| (each.name(), Some(each)))
+                .collect()
+        };
+        for (name, held) in subjects
             .into_iter()
-            .filter(|each| kind.is_none_or(|name| name == each.name()))
+            .filter(|(each, _)| kind.is_none_or(|wanted| wanted == *each))
         {
             kinds += 1;
-            swept.push((kind.name().to_owned(), axis.name().to_owned()));
-            let sized = match (axis, kind) {
-                (Axis::Items, Kind::Text | Kind::Rich) => CHARACTERS,
-                (Axis::Items, Kind::Map) => KEYED,
+            swept.push((name.to_owned(), axis.name().to_owned()));
+            let sized = match (axis, held) {
+                (Axis::Items, Some(Kind::Text | Kind::Rich)) => CHARACTERS,
+                (Axis::Items, Some(Kind::Map)) => KEYED,
                 _ => s,
             };
-            let (small, big) = (
-                run(model, kind, axis, sized, ROUNDS),
-                run(model, kind, axis, 10 * sized, ROUNDS),
-            );
+            let mut at = |size: usize| match held {
+                Some(held) => run(model, held, axis, size, ROUNDS),
+                None => rows::probe(size),
+            };
+            let (small, big) = (at(sized), at(10 * sized));
             let (small, big) = match (small, big) {
                 (Ok(small), Ok(big)) => (small, big),
                 (Err(failure), _) | (_, Err(failure)) => {
                     reds += 1;
-                    failed.push((kind.name().to_owned(), axis.name().to_owned()));
+                    failed.push((name.to_owned(), axis.name().to_owned()));
                     println!(
-                        "growth: RED device {} {}: the history failed its checks: {failure}",
-                        kind.name(),
+                        "growth: RED device {name} {}: the history failed its checks: {failure}",
                         axis.name()
                     );
                     continue;
@@ -804,12 +818,12 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
                 if judged.bound.is_none()
                     && worst.as_ref().is_none_or(|(_, most)| judged.growth > *most)
                 {
-                    worst = Some((format!("{} {op} {counter}", kind.name()), judged.growth));
+                    worst = Some((format!("{name} {op} {counter}"), judged.growth));
                 }
                 if !judged.red() {
                     return;
                 }
-                if report(&mut baseline, kind, axis, op, counter, judged) {
+                if report(&mut baseline, name, axis, op, counter, judged) {
                     known += 1;
                 } else {
                     reds += 1;

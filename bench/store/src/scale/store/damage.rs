@@ -42,7 +42,7 @@ pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, Stor
         .commit_seq)
 }
 
-pub fn applied(store: &EmbeddedStore, mutation: &str, seq: i64) -> Result<(), StorageError> {
+pub(super) fn applied(store: &EmbeddedStore, mutation: &str, seq: i64) -> Result<(), StorageError> {
     settle(
         store,
         mutation,
@@ -61,11 +61,11 @@ pub fn applied(store: &EmbeddedStore, mutation: &str, seq: i64) -> Result<(), St
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-pub fn io(error: &std::io::Error) -> StorageError {
+pub(super) fn io(error: &std::io::Error) -> StorageError {
     StorageError::Invariant(error.to_string())
 }
 
-pub fn newer(path: &str) -> Result<(String, Vec<u8>), StorageError> {
+pub(super) fn newer(path: &str) -> Result<(String, Vec<u8>), StorageError> {
     let epoch = |bytes: &[u8]| {
         bytes
             .get(12..20)
@@ -98,7 +98,7 @@ pub fn image(path: &str, copy: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-pub fn requeued(store: &EmbeddedStore) -> Result<u64, StorageError> {
+pub(super) fn requeued(store: &EmbeddedStore) -> Result<u64, StorageError> {
     let carried = store.outbox().carry()?;
     store.close()?;
     Ok(carried
@@ -107,7 +107,7 @@ pub fn requeued(store: &EmbeddedStore) -> Result<u64, StorageError> {
         .count() as u64)
 }
 
-pub fn unanswered(
+pub(super) fn unanswered(
     dir: &Path,
     name: &str,
     held: usize,
@@ -130,7 +130,7 @@ pub fn unanswered(
     Ok((path, store, seqs))
 }
 
-pub fn reopen(path: &str, emptied: bool) -> Result<EmbeddedStore, StorageError> {
+pub(super) fn reopen(path: &str, emptied: bool) -> Result<EmbeddedStore, StorageError> {
     let inputs = crate::fixture::inputs::Inputs::open(path)?;
     if emptied {
         EmbeddedStore::open_emptied(
@@ -153,7 +153,7 @@ pub fn reopen(path: &str, emptied: bool) -> Result<EmbeddedStore, StorageError> 
     }
 }
 
-pub fn local() -> StoreSchema {
+pub(super) fn local() -> StoreSchema {
     let mut schema = notes();
     schema.hash = "1".repeat(64);
     schema.tables = vec![std::sync::Arc::new(TableDef {
@@ -236,7 +236,7 @@ pub struct Fault {
     pub twice: u64,
 }
 
-pub fn carrying(store: &EmbeddedStore, held: usize) -> Result<usize, StorageError> {
+pub(super) fn carrying(store: &EmbeddedStore, held: usize) -> Result<usize, StorageError> {
     for (at, call) in store.outbox().carry()?.into_iter().enumerate() {
         let inserts = call
             .inserts
@@ -447,7 +447,7 @@ pub struct Cleared {
 
 /// What a store reopened at `path` still owes of the `held` calls: their queued pushes and the
 /// calls its carry queues again.
-pub fn owed(path: &str) -> Result<u64, StorageError> {
+pub(super) fn owed(path: &str) -> Result<u64, StorageError> {
     let store = reopen(path, false)?;
     let queued = store.remote().pending().queued()?.count as u64;
     Ok(queued + requeued(&store)?)
@@ -486,13 +486,13 @@ pub fn cleared(dir: &Path, held: usize) -> Result<Cleared, StorageError> {
     })
 }
 
-pub fn outboxes(path: &str) -> Result<Vec<Vec<u8>>, StorageError> {
+pub(super) fn outboxes(path: &str) -> Result<Vec<Vec<u8>>, StorageError> {
     (0..2)
         .map(|at| std::fs::read(format!("{path}-outbox-{at}")).map_err(|error| io(&error)))
         .collect()
 }
 
-pub fn outbox_ordered() -> u64 {
+pub(super) fn outbox_ordered() -> u64 {
     let files = storage::FILES.read();
     [lsm::counted::Class::Outbox, lsm::counted::Class::Kept]
         .iter()

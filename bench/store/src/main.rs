@@ -1,5 +1,5 @@
 //! `bench-store scale <measure>`: the store domain's gates (`scale.rs`), and `bench-store twin`, the
-//! whole-system oracle's device side (`twin.rs`), driven by
+//! growth sweep's device side (`twin/growth.rs`), driven by
 //! `packages/embedded/bench/run.ts`. Never shipped.
 #![expect(clippy::print_stderr, reason = "a harness: its output is its report")]
 
@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "twin" => twin::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-store scale store | cipher | search | order | seal | lsm | outbox | bench-store twin [count] [from] [all] | seed <n> | replay <json> | cases"
+                "usage: bench-store scale ingest | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds]"
             );
             ExitCode::FAILURE
         }
@@ -27,8 +27,6 @@ fn main() -> ExitCode {
 
 fn scale(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
-        Some("store") => stores(args, &store::run),
-        Some("born") => stores(args, &store::born::run),
         Some("ingest") => stores(args, &store::ingest::run),
         Some("cipher") => stores(args, &cipher::run),
         Some("search") => stores(args, &search::run),
@@ -43,7 +41,7 @@ fn scale(args: &[String]) -> ExitCode {
         Some("outbox") => outbox::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench-store scale store | born | ingest | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails"
+                "usage: bench-store scale ingest | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails"
             );
             ExitCode::FAILURE
         }

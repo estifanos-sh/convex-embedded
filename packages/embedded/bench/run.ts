@@ -53,15 +53,12 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             their lines for it at --n and 10x, line for line against the oracle's,
                             or the whole-field oracle: --n generated histories from --seed run
                             on the chunked component, held to a plain-Convex model, each failure
-                            class shrunk and printed with its replay (bench/oracle), and the
-                            same histories on the device's real held state, its store crashed
-                            and reopened, held to the Lean token model (bench-store twin),
+                            class shrunk and printed with its replay (bench/oracle),
                             and two principals' real cores sharing a room over that deployment
                             (bench-core scale paired), --n histories of the notes demo's room
                             world drawn on two members' real cores, each class shrunk to its
-                            replay (bench-core scale oracle), one room's streams over real keys and
-                            a store and its overlay (bench-peer rooms all, fingers), and the
-                            sealer's rooms (bench-core scale rooms);
+                            replay (bench-core scale oracle), one room's overlay (bench-peer
+                            fingers), and the sealer's rooms (bench-core scale rooms);
                             then on each side the growth sweep, the quadratic gate: each size
                             axis grown tenfold alone, red where an operation's counted work a
                             unit grows more than twofold (bench/oracle/growth.ts), and on
@@ -72,7 +69,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices
   --domain register|staged|outcome|pages
-                            with --race trace: the domain (staged has no port yet)
+                            with --race trace: the domain (staged has no port yet; outcome and pages have the TypeScript port alone)
   --side deployment|device  with --race oracle: one side alone (default both)
   --n N                     with --race trace: the trace's size (default 100); with --race
                             oracle the histories
@@ -880,21 +877,10 @@ const foldParity = async (runner: string, prefix: string, say: string[]): Promis
   const harness = join(workspace.target, "trace/bench-merge");
   const folder = join(workspace.scratch, "folds");
   mkdirSync(folder, { recursive: true });
-  const spelled = join(folder, "named-rows.json");
   const traced = (...rest: string[]) => workspace.job(harness, ["merge", "fold", ...rest]);
-  const made = (name: string, ...rest: string[]) => {
-    const path = join(folder, name);
-    return { path, job: traced(...rest, path) };
-  };
   const gate = workspace.job(harness, ["merge", "fold", "gate", "2000", "2", "3", "10"]);
   const parted = workspace.job("node", ["--no-warnings", runner, "parts", "2000"]);
-  const seeded = workspace.job(harness, ["merge", "seed", "gate", "4", "300", folder]);
   const typing = traced("typing", "2000");
-  const reach = workspace.job(harness, ["merge", "reach", "800"]);
-  const named = workspace.job(harness, ["merge", "named", "2000", spelled]);
-  const ported = named.then(() =>
-    workspace.job("node", ["--no-warnings", runner, "named", spelled]),
-  );
   const generated = Folds.TRACES.map(([seed, steps, writers, purged]) => {
     const path = join(folder, `fold-${seed}-${steps}-${writers}${purged ? "-purged" : ""}.json`);
     const job = existsSync(path)
@@ -911,22 +897,14 @@ const foldParity = async (runner: string, prefix: string, say: string[]): Promis
         ]);
     return { path, job };
   });
-  const standing = made("fold-dependents.json", "dependents");
-  const unwritten = made("fold-unwritten.json", "unwritten");
-  const cleared = made("fold-cleared.json", "cleared");
-  const emptied = made("fold-emptied.json", "emptied");
-  const enclosed = made("fold-enclosed.json", "enclosed");
-  const marked = made("fold-marks.json", "marks");
   const cycles = join(folder, "fold-cycles.json");
   const floored = join(folder, "fold-seeded.json");
   const reopened = join(folder, "fold-reopened.json");
   const cycled = traced("trace", "3", "600", "3", cycles, "cycles");
   const floors = traced("trace", "3", "1200", "3", floored, "seeded");
   const reopens = traced("trace", "5", "1200", "3", reopened, "reopened");
-  const steady = [standing, unwritten, cleared, emptied, enclosed, marked];
   const written = await Promise.all([
     ...generated.map((each) => each.job),
-    ...steady.map((each) => each.job),
     cycled,
     floors,
     reopens,
@@ -940,29 +918,10 @@ const foldParity = async (runner: string, prefix: string, say: string[]): Promis
   if (typed.code !== 0) throw new Error(`fold typing exited ${typed.code}`);
   writeFileSync(at(prefix, "fold-typing.jsonl"), typed.output);
   say.push(typed.output.trim());
-  const reached = await reach;
-  writeFileSync(at(prefix, "fold-reach.jsonl"), reached.output);
-  say.push(reached.output.trim());
-  const spoken = await named;
-  writeFileSync(at(prefix, "named.jsonl"), spoken.output);
-  say.push(spoken.output.trim());
-  const nodal = await ported;
-  say.push(nodal.output.trim());
-  const sown = await seeded;
-  writeFileSync(at(prefix, "seed-gate.jsonl"), sown.output);
-  say.push(sown.output.trim());
   const parts = await parted;
   writeFileSync(at(prefix, "parts-gate.jsonl"), parts.output);
   say.push(parts.output.trim());
-  const paths = [
-    ...generated.map((each) => each.path),
-    ...steady.map((each) => each.path),
-    cycles,
-    floored,
-    join(folder, "seed-text.json"),
-    join(folder, "seed-rich.json"),
-    reopened,
-  ];
+  const paths = [...generated.map((each) => each.path), cycles, floored, reopened];
   const [rust, typescript] = await Promise.all([
     workspace.job(harness, ["merge", "fold", "replay", ...paths]),
     workspace.job("node", [runner, "fold", "replay", ...paths]),
@@ -971,11 +930,7 @@ const foldParity = async (runner: string, prefix: string, say: string[]): Promis
   const folds = new Folds(rust.output, typescript.output);
   say.push(folds.table().text);
   fail("the fold's ports part", folds.failures);
-  return (
-    [gated.code, reached.code, spoken.code, nodal.code, sown.code, parts.code].find(
-      (code) => code !== 0,
-    ) ?? 0
-  );
+  return [gated.code, parts.code].find((code) => code !== 0) ?? 0;
 };
 
 /**
@@ -1007,7 +962,6 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
     ["keyedcost"],
     ["keyedhostile"],
     ["kinds", "100"],
-    ["held"],
   ];
   const parities = [
     ["search", "100"],
@@ -1077,17 +1031,13 @@ const registerPorts = (runner: string, harness: string): Port[] => [
   { name: "typescript", program: "node", args: [runner, "chunk", "oracle"] },
 ];
 
-/** The outcome domain's ports: the device's step (`bench/driver/src/trace.rs`) and the
- * deployment's (`bench/walker/outcome.ts`). */
-const outcomePorts = (runner: string, harness: string): Port[] => [
-  { name: "rust", program: harness, args: ["trace"] },
+/** The outcome domain's port: the deployment's step (`bench/walker/outcome.ts`). */
+const outcomePorts = (runner: string): Port[] => [
   { name: "typescript", program: "node", args: [runner, "outcome"] },
 ];
 
-/** The pages domain's ports: the device's step (`bench/driver/src/pages.rs`) and the
- * deployment's (`bench/walker/pages.ts`). */
-const pagesPorts = (runner: string, harness: string): Port[] => [
-  { name: "rust", program: harness, args: ["pages"] },
+/** The pages domain's port: the deployment's (`bench/walker/pages.ts`). */
+const pagesPorts = (runner: string): Port[] => [
   { name: "typescript", program: "node", args: [runner, "pages"] },
 ];
 
@@ -1127,20 +1077,18 @@ const traceRace = async (
       pass: small === n && large === 10 * n,
     });
   } else {
-    const bench = domain === "outcome" || domain === "pages" ? "bench-driver" : "bench-merge";
-    await workspace.cargo("-p", bench, "--profile", "trace");
-    const harness = join(workspace.target, `trace/${bench}`);
-    if (domain === "register" || domain === "outcome" || domain === "pages")
-      await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
-        cwd: workspace.package,
-      });
+    if (domain === "register") await workspace.cargo("-p", "bench-merge", "--profile", "trace");
+    const harness = join(workspace.target, "trace/bench-merge");
+    await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
+      cwd: workspace.package,
+    });
     const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
     const ports =
       domain === "register"
         ? registerPorts(runner, harness)
         : domain === "outcome"
-          ? outcomePorts(runner, harness)
-          : pagesPorts(runner, harness);
+          ? outcomePorts(runner)
+          : pagesPorts(runner);
     const [small, large] = sizes.map((size) => {
       const source = at(prefix, `${domain}-source-${seed}-${size}.json`);
       oracle.draw(seed, size, source);
@@ -1227,10 +1175,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
   console.log(`merge race steps by cpu (user+sys; wall is noisy under load):\n${table.join("\n")}`);
   quiet(before);
   fail("the chunk core's gates or parity are red", chunked);
-  fail(
-    "the fold's gate is red",
-    gated === 0 ? [] : [at(prefix, "fold-gate.jsonl"), at(prefix, "seed-gate.jsonl")],
-  );
+  fail("the fold's gate is red", gated === 0 ? [] : [at(prefix, "fold-gate.jsonl")]);
 };
 
 /** The scale rows `--race costs` keeps; the outbox selectors it adds run under `outbox scale`. */
@@ -1293,11 +1238,8 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     join(workspace.target, `trace/bench-${domain}`),
   );
   const all = [
-    ["device scale", store, ["scale", "store", stores]],
     ["store cipher", store, ["scale", "cipher", stores]],
     ["store ingest", store, ["scale", "ingest", stores]],
-    ["device fields", driver, ["scale", "fielded", join(stores, "fielded")]],
-    ["device field log", driver, ["scale", "fold", join(stores, "fold")]],
     ["search scale", store, ["scale", "search", stores]],
     ["index order", store, ["scale", "order", stores]],
     ["kinds scale", merge, ["scale", "engine"]],
@@ -1305,8 +1247,8 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["fold laws", merge, ["merge", "fold", "laws"]],
     ["seal scale", store, ["scale", "seal"]],
     ["lsm scale", store, ["scale", "lsm"]],
+    ["lsm tails", store, ["scale", "tails"]],
     ["outbox scale", store, ["scale", "outbox"]],
-    ["store born rows", store, ["scale", "born", join(stores, "born")]],
     ["memtable scale", store, ["scale", "memtable"]],
     ["store misheld key", store, ["scale", "misheld"]],
     ["driver scale", driver, ["scale", "driver"]],
@@ -1315,8 +1257,6 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["driver resident", driver, ["scale", "resident"]],
     ["driver read rows", driver, ["scale", "read", join(stores, "read")]],
     ["driver written rows", driver, ["scale", "written", join(stores, "written")]],
-    ["driver behind page", driver, ["scale", "behind", join(stores, "behind")]],
-    ["driver listed", driver, ["scale", "listed", join(stores, "listed")]],
     ["counter limit", driver, ["scale", "counter", join(stores, "counter")]],
     ["tick scale", core, ["scale", "tick"]],
     ["host scale", core, ["scale", "host"]],
@@ -1562,30 +1502,18 @@ const main = async (): Promise<void> => {
       await workspace.must("lake", ["build", "oracle"], { cwd: join(workspace.root, "lean") });
       await workspace.cargo("-p", "bench-store", "--profile", "trace");
       const harness = join(workspace.target, "trace/bench-store");
-      const code = await workspace.run(harness, ["twin", String(n), String(seed), "all"], {
-        cwd: workspace.root,
-      });
-      judge("twin", code);
-      // The room order's two ports (bench/oracle/rooms.ts) over the same seeds.
-      const parity = `${out("oracle")}.rooms.jsonl`;
-      await workspace.must(harness, ["twin", "rooms", "parity", parity, String(seed), String(n)], {
-        cwd: workspace.root,
-      });
-      const parted = await workspace.run("node", ["--no-warnings", oracle, "rooms", parity], {
-        cwd: workspace.package,
-      });
-      judge("rooms parity", parted);
-      // One room's streams as bytes between real device keys and a real store
-      // (`bench/peer/src/rooms.rs`), and its overlay's degree, heads and routes (`fingers.rs`).
+      // The growth sweep's and the tail gate's device sides (`bench/store/src/twin/growth.rs`).
+      for (const args of [
+        ["twin", "growth"],
+        ["twin", "tails"],
+      ]) {
+        const code = await workspace.run(harness, args, { cwd: workspace.root });
+        judge(`bench-store ${args.join(" ")}`, code);
+      }
+      // One room's overlay: its degree, heads and routes (`bench/peer/src/fingers.rs`).
       await workspace.cargo("-p", "bench-peer", "--profile", "trace");
       const peer = join(workspace.target, "trace/bench-peer");
-      for (const args of [
-        ["rooms", "all", mkdtempSync(join(workspace.scratch, "rooms-"))],
-        ["fingers"],
-      ]) {
-        const code = await workspace.run(peer, args, { cwd: workspace.root });
-        judge(`bench-peer ${args[0] ?? ""}`, code);
-      }
+      judge("bench-peer fingers", await workspace.run(peer, ["fingers"], { cwd: workspace.root }));
       // Two principals' real cores sharing a room over the deployment's own code in process
       // (`bench/core/src/scale/paired.rs`): the bench application's pack and the socket. Its
       // schema is read through the package's build, so the package is built from this tree first.

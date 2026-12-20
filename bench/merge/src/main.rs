@@ -6,17 +6,13 @@
     clippy::print_stderr,
     reason = "a harness: its output is its report"
 )]
-#![expect(
-    clippy::unused_result_ok,
-    reason = "a harness: its scratch directories and report writes are best effort"
-)]
 
 mod merge;
 mod scale;
 
 use std::process::ExitCode;
 
-use bench_trace::{HEAP, KEY, nested};
+use bench_trace::{HEAP, nested};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -26,9 +22,7 @@ fn main() -> ExitCode {
             bench_trace::lines(scale::engine::run())
         }
         _ => {
-            eprintln!(
-                "usage: bench-merge merge chunk ... | fold ... | named ... | reach <n> | seed ... | scale engine"
-            );
+            eprintln!("usage: bench-merge merge chunk ... | fold ... | scale engine");
             ExitCode::FAILURE
         }
     }

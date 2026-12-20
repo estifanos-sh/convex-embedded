@@ -232,7 +232,7 @@ export default defineEmbeddedSchema({
     items: e.list(v.array(v.array(v.int64()))),
     members: e.set(v.string()),
   }).index("by_run", ["run"]),
-  // One row holding every kind, which `kinds` edits as `bench/merge/src/merge/apps.rs` mixes them.
+  // One row holding every kind, which `kinds` edits as `bench/walker/apps.ts` mixes them.
   kinds: replicatedTable({
     run: v.string(),
     derived: v.optional(v.string()),

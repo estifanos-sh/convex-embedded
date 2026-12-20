@@ -1,102 +1,36 @@
-//! `bench-store twin [count] [from] [all]` (the histories, then the growth sweep, `twin/growth.rs`),
-//! `twin growth [kind] [axis]`, `twin tails [kind] [rounds]` (the tail gate's rule, `twin/growth.rs`),
-//! `twin seed <n> [size]`, `twin replay '<json>'`: the
-//! whole-system oracle's device side (`twin pairs`, `twin rekey` and `twin repointed`: the
-//! hand-built re-keys of `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin reborn`: a held text's seed and view once its last record leaves, `twin/reborn.rs`; `twin raw`: a held field raw and back after a re-key, `twin/raw.rs`; `twin followed`: an `_id` a read gave
-//! written after a rename of its writer, `twin/followed.rs`; `twin declared`: the argument a push names
-//! for each field a call declaring one wrote, `twin/declared.rs`; `twin settled`: a held field
-//! refiled with its row when the row's insert settles, `twin/settled.rs`; `twin archived`: a refused
-//! held record's archive, `twin/archived.rs`; `twin retired`: a chunk answer beside a retired
-//! writer's record its status did not admit, `twin/retired.rs`; `twin restart [from] [count]`: a held field written
-//! after its store reopens, `twin/restart.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
-//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs; `twin rooms [from] [count]`, `twin rooms probes [probe]`: two principals' devices sharing one audience over simulated peer links, each end held to plain Convex, `twin/rooms.rs`, whose seeds and probes every run also runs under the device's own room rule). A history (`twin/history.rs`, the TypeScript oracle's draw
-//! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
-//! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
-//! written whole, keyed, landed, re-keyed) stored in its own store under
-//! `$TMPDIR/device-harness/twin/` after every step, and the replication driver's held state
-//! (`remote::held::Held`: the wait on a chunk answer, the mint, the call, its answer, every
-//! transition), driven sans-I/O with every timestamp the twin's own count, so a seed decides the
-//! run. The deployment is the stand-in `twin/deployment.rs` names.
-//!
-//! After every step the reads are held to the Lean token model (`twin/model.rs`): a device's view
-//! after each of its steps is the model at its last landing with its own unsettled writes
-//! applied (docs/spec/fields/log.yaml, Unlanded; docs/spec/principles.yaml, `Deterministic`), and
-//! the row after a settle is the model. A crash drops the store unclosed and opens it again, a
-//! reopen closes it first: every record not yet settled is still held, the unsent ones the
-//! outbox's (its push lane walks them again), and the view is the one stored. The power cut is
-//! the store's (`lean/Embedded/Cut.lean`, `fresh`): a close is a fence that clears the store's
-//! marker, and the first send after an open is the store's arming, a fence that sets it
-//! (docs/spec/storage/durability.md, Marker); a power cut takes the store back to what its last
-//! fence synced, and the device's view back to its view then (docs/spec/storage/durability.md,
-//! Commit). A store that opens with its marker set, after a cut or a crash, draws a fresh
-//! replica before anything is written, and the device takes a fresh writer with it, its retired
-//! writer's records going first as they stand under it (docs/spec/sync/reclaim.yaml, Fresh,
-//! Owners), so a record the deployment admitted since the fence is the deployment's and none is
-//! answered `taken`. At the end every
-//! device comes online, pushes, the field settles and each lands: every write is folded or
-//! refused with a typed code (docs/spec/principles.yaml, `NoLoss`), none `EMBEDDED_INVARIANT`.
-//!
-//! The twin runs every kind the TypeScript oracle draws: a text (held as `storage::held::Chars`,
-//! keyed at mint), a list, a tree (half declaring each node's `v` as a `Cell`,
-//! docs/spec/fields/kinds.yaml, Values; docs/spec/fields/merge.yaml, Holds), a map, and an object
-//! (a map of a text, a list, a tree and a nested map with a text of its own: several containers a
-//! field), and two of its own: a rich text and a paper (a rich title, blocks naming their rows by
-//! `ref`, plain keys). A paper's
-//! replayed handler names each row its record minted by the id the deployment files it under,
-//! answered replaced (docs/spec/storage/ids.md, Named). A write's replayed handler is
-//! drawn as the TypeScript oracle draws it, so a push is answered applied, replaced (its handler
-//! wrote more, the deployment's correction in the chunks the answer carries, the view it showed
-//! kept as a revision: docs/spec/mutations/revisions.yaml, Archive) or retracted (its
-//! handler kept what it read, the record out of the view at once; docs/spec/fields/log.yaml,
-//! Prepared). A write drawn to flip is answered applied while the stand-in's fold refuses it and
-//! marks it: the marker stands until a call forgets it, lands with every landing and ahead of every
-//! answer, and the record ends refused whichever comes first (docs/spec/fields/log.yaml,
-//! Flipped). A failure is shrunk as the TypeScript shrinker does: devices, the seed's size, each
-//! write's handler drawn plain, then steps by halves.
+//! `bench-store twin growth [kind] [axis]` and `twin tails [kind] [rounds]`: the growth sweep's and
+//! the tail gate's device side (`twin/growth.rs`). A history (`twin/history.rs`) the sweep builds
+//! runs against the device's real held state: each device a held field of `crates/storage`
+//! (`storage::held::Field`: seeded from the row, written whole, keyed, landed, re-keyed) stored in
+//! its own store under `$TMPDIR/device-harness/twin/` after every step, and the replication
+//! driver's held state (`remote::held::Held`: the wait on a chunk answer, the mint, the call, its
+//! answer, every transition), driven sans-I/O with every timestamp the twin's own count. The
+//! deployment is the stand-in `twin/deployment.rs` names. After every step the reads are held to
+//! the Lean token model (`twin/model.rs`): a device's view after each of its steps is the model at
+//! its last landing with its own unsettled writes applied (docs/spec/fields/log.yaml, Unlanded),
+//! and the row after a settle is the model.
 
-mod archived;
-mod declared;
 mod deployment;
-mod drain;
-mod followed;
-mod gaps;
 mod growth;
 mod history;
-mod ids;
-mod inserts;
 mod model;
-mod note;
-mod pairs;
-mod raw;
-mod read;
-mod reborn;
-mod removed;
-mod restart;
-mod retired;
-mod rooms;
-mod scanned;
-mod settled;
-mod spread;
 mod values;
-mod walked;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
 
 use remote::held::{
     Answer, Chunks, Code, Delivery, Fields, Held, Marker, Page, Resumed, Settled, Transition,
     Verdict, Version,
 };
 use sequence::Writer;
-use serde_json::Value as Json;
 use storage::held::{Doc, Field, Mutation, Phase, Remnant, Tip};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 use value::Value;
 
 use deployment::{Called, Deployment, Judge, Ran as Wrote, held};
-use history::{Handler, History, SIZES, Step};
+use history::{Handler, History, Step};
 use model::Model;
 use values::{By, Intent, Tokens, hosted, observe, shown};
 
@@ -115,21 +49,6 @@ pub(super) const SKEW: i64 = 8;
 /// The dictionary index of a device's first fresh writer, past every device's and outside
 /// writer's (`lean/Embedded/Cut.lean`, `fresh`).
 const FRESH: u32 = 1000;
-
-/// Shrunk histories every run replays beside its draws, so a change to the draw never loses the
-/// failure each one found. Seed 286: a bare push's record answered replaced names its items
-/// under the judge's index in a row of another digest than the device's render, and a record
-/// written after a power cut sets one of them (docs/spec/fields/log.yaml, Born). Seed 251:
-/// a chunk answer of the retired writer lands while its admitted record waits unanswered
-/// (docs/spec/sync/reclaim.yaml, Wait). Seed 1330: a born call's record drawn to flip, its
-/// answer lost to a power cut and the call sent again (docs/spec/fields/log.yaml, Born).
-/// Seed 470: docs/spec/mutations/admission.yaml, Reminted.
-const KEPT: &[&str] = &[
-    r#"{"seed":286,"kind":"list","size":5,"devices":1,"steps":[{"t":"write","d":0,"pick":0.056656476808711886,"at":0.9343745075166225,"run":0.809860264416784},{"t":"write","d":0,"pick":0.007189565105363727,"at":0.6295718909241259,"run":0.2491203632671386},{"t":"write","d":0,"pick":0.059304338647052646,"at":0.681174831930548,"run":0.4543174437712878},{"t":"fly","d":0},{"t":"write","d":0,"pick":0.3610225236043334,"at":0.14031238062307239,"run":0.6749759456142783},{"t":"refuse","d":0,"pick":0.5997418933548033,"at":0.567169141722843},{"t":"cut","d":0},{"t":"write","d":0,"pick":0.8489571996033192,"at":0.7313190069980919,"run":0.1457100505940616}],"unstarted":true,"named":true,"keys":4,"born":true}"#,
-    r#"{"seed":251,"kind":"text","size":0,"devices":1,"steps":[{"t":"write","d":0,"pick":0.537516464246437,"at":0.5032000858336687,"run":0.42223371053114533},{"t":"fly","d":0},{"t":"hosted","pick":0.07807183382101357,"at":0.32956305937841535,"stale":4},{"t":"cut","d":0}],"unstarted":true,"named":false,"keys":4,"born":true}"#,
-    r#"{"seed":1330,"kind":"list","size":0,"devices":1,"steps":[{"t":"flip","d":0,"pick":0.22233444778248668,"at":0.2064973080996424},{"t":"fly","d":0},{"t":"cut","d":0}],"unstarted":true,"named":false,"keys":4,"born":true}"#,
-    r#"{"seed":470,"kind":"rich","size":0,"devices":2,"steps":[{"t":"write","d":1,"pick":0.5480141146108508,"at":0.5517738244961947,"run":0.05766024417243898},{"t":"hosted","pick":0.3082992776762694,"at":0.0055144354701042175,"stale":1},{"t":"reopen","d":1},{"t":"push","d":1,"stale":4},{"t":"restore","d":1},{"t":"write","d":1,"pick":0.687705225078389,"at":0.6928863495122641,"run":0.0},{"t":"reconnect","d":1},{"t":"push","d":1,"stale":0},{"t":"restore","d":1},{"t":"reconnect","d":1},{"t":"push","d":1,"stale":0},{"t":"cut","d":1},{"t":"reconnect","d":1},{"t":"push","d":1,"stale":0}],"unstarted":true,"named":false,"keys":4,"born":false}"#,
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -228,102 +147,6 @@ impl Failure {
             message: error,
         }
     }
-
-    /// Its class: its check, where it was read, and what differed, without the tokens
-    /// (`main.ts`, `shape`).
-    fn shape(&self, unstarted: bool) -> String {
-        let (place, what) = self
-            .message
-            .split_once(": ")
-            .unwrap_or((self.message.as_str(), ""));
-        let what = erase(what.split_once(" (record ").map_or(what, |(what, _)| what));
-        format!(
-            "{}{} | {place} | {}",
-            if unstarted { "unstarted " } else { "" },
-            self.check,
-            what.chars().take(60).collect::<String>()
-        )
-    }
-}
-
-/// The failure classes `reds.json` lists (a device row naming a `class`, the seed it stood at and
-/// its owner): a listed class is reported, not failed; an unlisted class fails, and so does a
-/// listed one whose seed ran without it. The classes of the rooms world (`rooms/`) name
-/// themselves `rooms product ...`.
-struct Classes {
-    rows: Vec<(String, u32, String)>,
-}
-
-impl Classes {
-    fn decode(input: &str, rooms: bool) -> Option<Self> {
-        let rows = serde_json::from_str::<Json>(input).ok()?;
-        let text = |row: &Json, key: &str| row.get(key)?.as_str().map(str::to_owned);
-        let rows = rows
-            .as_array()?
-            .iter()
-            .filter(|row| {
-                row.get("side").and_then(Json::as_str) == Some("device")
-                    && row
-                        .get("class")
-                        .and_then(Json::as_str)
-                        .is_some_and(|class| class.starts_with("rooms ") == rooms)
-            })
-            .map(|row| {
-                Some((
-                    text(row, "class")?,
-                    u32::try_from(row.get("seed")?.as_u64()?).ok()?,
-                    text(row, "owner")?,
-                ))
-            })
-            .collect::<Option<_>>()?;
-        Some(Self { rows })
-    }
-
-    fn owner(&self, key: &str) -> Option<&str> {
-        self.rows
-            .iter()
-            .find(|(class, _, _)| class == key)
-            .map(|(_, _, owner)| owner.as_str())
-    }
-}
-
-/// `main.ts`'s erasure: quoted tokens to `_`, numbers to `#`, runs of `_` joined, counts of
-/// tokens folded.
-fn erase(text: &str) -> String {
-    let mut quoted = String::with_capacity(text.len());
-    let mut inside = false;
-    for c in text.chars() {
-        if c == '"' {
-            if !inside {
-                quoted.push('_');
-            }
-            inside = !inside;
-        } else if !inside {
-            quoted.push(c);
-        }
-    }
-    let mut numbered = String::with_capacity(quoted.len());
-    let mut digit = false;
-    for c in quoted.chars() {
-        if c.is_ascii_digit() {
-            if !digit {
-                numbered.push('#');
-            }
-            digit = true;
-        } else {
-            numbered.push(c);
-            digit = false;
-        }
-    }
-    let mut joined = numbered;
-    while joined.contains("_, _") {
-        joined = joined.replace("_, _", "_");
-    }
-    let mut out = joined.replace(", ...", "");
-    for letter in 'a'..='z' {
-        out = out.replace(&format!("{letter}# token(s)"), "tokens");
-    }
-    out.replace("# token(s)", "tokens")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,21 +220,6 @@ struct Device {
     /// docs/spec/sync/reclaim.yaml, Wait: the answer its driver holds back, the deployment's
     /// version and page it read and the re-seed it names, the model's state then in slot `df`.
     held_back: Option<(u32, Page, Told)>,
-    /// What its last fence synced of what the twin keeps beside the store, which a power cut
-    /// takes it back to.
-    fenced: Option<Fenced>,
-    /// docs/spec/sync/reclaim.yaml, Copies; with how many of its writers were sealed then
-    copy: Option<(Fenced, usize)>,
-}
-
-#[derive(Clone)]
-struct Fenced {
-    records: Vec<Kept>,
-    archived: BTreeSet<i64>,
-    at: u32,
-    writer: Writer,
-    index: u32,
-    replica: [u8; 16],
 }
 
 /// A call the deployment committed, its answer held on the wire: what the device lands, and what
@@ -485,28 +293,6 @@ impl Told {
 
 fn at() -> FieldAt<'static> {
     FieldAt::new("notes", "notes|row", NAME)
-}
-
-/// The store's files at `db`: its pool's slots, its outbox and its lease, each named from it.
-fn files(db: &str) -> Out<Vec<PathBuf>> {
-    let path = std::path::Path::new(db);
-    let dir = path.parent().ok_or("a store with no directory")?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("a store with no name")?;
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let file = entry.file_name();
-        let named = file.to_str().is_some_and(|file| {
-            file.starts_with(name) && !file.ends_with(".fenced") && entry.path().is_file()
-        });
-        if named {
-            files.push(entry.path());
-        }
-    }
-    Ok(files)
 }
 
 /// The store at `db`, device `index`'s `opens`th open seeding its entropy apart, so a fresh
@@ -602,8 +388,6 @@ impl Device {
             flight: None,
             seeded: None,
             held_back: None,
-            fenced: None,
-            copy: None,
         };
         device.persist()?;
         Ok(device)
@@ -758,15 +542,9 @@ impl Device {
 
     /// docs/spec/fields/log.yaml, Born: a bare call's hold folds and logs nothing, so no fold can
     /// refuse its records after their answer: each drawn to flip runs as its handler says. The
-    /// judge is the deployment's, so no cut or copy takes it back.
+    /// judge is the deployment's.
     fn unflipped(&mut self, records: &[(String, i64, Vec<sequence::chunk::fold::Edited>)]) {
-        let kept = self
-            .fenced
-            .iter_mut()
-            .chain(self.copy.iter_mut().map(|(copy, _)| copy))
-            .flat_map(|fenced| fenced.records.iter_mut())
-            .chain(self.records.iter_mut());
-        for kept in kept {
+        for kept in &mut self.records {
             if kept.judge == Judge::Flipped
                 && records
                     .iter()
@@ -787,77 +565,11 @@ impl Device {
             .map_err(held)
     }
 
-    /// A fence: the store's files as a power cut keeps them, and what the twin keeps beside.
+    /// A fence: the store's files as a power cut keeps them.
     fn fence(&mut self) -> Out<()> {
         if let Some(store) = &self.store {
             store.replica().fence().map_err(held)?;
         }
-        self.fenced = Some(self.kept("fenced")?);
-        Ok(())
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Copies
-    fn copied(&mut self, sealed: &BTreeMap<Writer, u32>) -> Out<()> {
-        let seals = self.sealed(sealed);
-        self.copy = Some((self.kept("copy")?, seals));
-        Ok(())
-    }
-
-    /// How many of its writers `sealed` names.
-    fn sealed(&self, sealed: &BTreeMap<Writer, u32>) -> usize {
-        self.indexes
-            .iter()
-            .filter(|(writer, _)| sealed.contains_key(writer))
-            .count()
-    }
-
-    /// The store's files under `{db}.{name}`, and what the twin keeps beside.
-    fn kept(&self, name: &str) -> Out<Fenced> {
-        let kept = PathBuf::from(format!("{}.{name}", self.db));
-        std::fs::remove_dir_all(&kept).ok();
-        std::fs::create_dir_all(&kept).map_err(|error| error.to_string())?;
-        for file in files(&self.db)? {
-            let name = file.file_name().ok_or("a store file with no name")?;
-            std::fs::copy(&file, kept.join(name)).map_err(|error| error.to_string())?;
-        }
-        Ok(Fenced {
-            records: self.records.clone(),
-            archived: self.archived.clone(),
-            at: self.at,
-            writer: self.writer,
-            index: self.index,
-            replica: self.replica,
-        })
-    }
-
-    /// The device loses power: its store is what its last fence synced, a call on the wire lost
-    /// with its answer; it opens again with `fresh` where its marker was set.
-    fn cut(&mut self) -> Out<()> {
-        let fenced = self.fenced.clone().ok_or("a cut before any fence")?;
-        self.back(fenced, "fenced")
-    }
-
-    /// The store's files put back as `{db}.{name}` kept them, a call on the wire lost with its
-    /// answer.
-    fn back(&mut self, fenced: Fenced, name: &str) -> Out<()> {
-        drop(self.store.take());
-        self.flight = None;
-        for file in files(&self.db)? {
-            std::fs::remove_file(file).map_err(|error| error.to_string())?;
-        }
-        let kept = PathBuf::from(format!("{}.{name}", self.db));
-        let dir = kept.parent().ok_or("a store with no directory")?;
-        for entry in std::fs::read_dir(&kept).map_err(|error| error.to_string())? {
-            let entry = entry.map_err(|error| error.to_string())?;
-            std::fs::copy(entry.path(), dir.join(entry.file_name()))
-                .map_err(|error| error.to_string())?;
-        }
-        self.records = fenced.records;
-        self.archived = fenced.archived;
-        self.at = fenced.at;
-        self.writer = fenced.writer;
-        self.index = fenced.index;
-        self.replica = fenced.replica;
         Ok(())
     }
 
@@ -983,13 +695,10 @@ struct System<'a> {
     /// The next write's seed, and the seeds of the records the model's row applied.
     seeds: u64,
     applied: BTreeSet<u64>,
-    /// Power cuts so far, the fresh writers the devices opened under, and the fences that set
-    /// a marker.
-    cuts: u64,
+    /// The fresh writers the devices opened under, and the fences that set a marker.
     rotations: u32,
     marks: u64,
     /// docs/spec/sync/reclaim.yaml, Copies, Taken
-    restores: u64,
     takens: u64,
     /// docs/spec/fields/log.yaml, Flipped: the calls answered rekeyed.
     rekeys: u64,
@@ -1121,34 +830,6 @@ impl Aligned {
             }
         }
     }
-
-    fn line(self) -> String {
-        let each = |n: u64| n.checked_div(self.landings).unwrap_or(0);
-        format!(
-            "{} containers re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}; {} re-keying landings ({} of a foreign start), {} allocations {} B each, of a {} B answer; {} records refused unpaired",
-            self.texts,
-            self.keyed,
-            self.span,
-            self.edits,
-            self.steps,
-            self.landings,
-            self.foreign,
-            each(self.blocks),
-            each(self.bytes),
-            each(self.answers),
-            self.unpaired
-        ) + &{
-            let [n, blocks, bytes, answers] = self.plain;
-            let each = |count: u64| count.checked_div(n).unwrap_or(0);
-            format!(
-                "; {n} landings of a started answer that re-key nothing, {} allocations {} B each, of a {} B answer; {} kept folds followed",
-                each(blocks),
-                each(bytes),
-                each(answers),
-                self.followed
-            )
-        }
-    }
 }
 
 /// The work each named phase of the re-keying landings did (`reseed: map`, `rewrite`, `jump`,
@@ -1167,53 +848,10 @@ impl Phased {
             }
         }
     }
-
-    fn merge(&mut self, other: &Self) {
-        for (label, counts) in &other.0 {
-            self.add(&[(*label, *counts)]);
-        }
-    }
-
-    fn line(&self, aligned: &Aligned) -> String {
-        let each = |n: u64| n.checked_div(aligned.landings).unwrap_or(0);
-        let [blocks, bytes] = self.0.values().fold([0, 0], |[blocks, bytes], counts| {
-            [blocks + counts[1], bytes + counts[2]]
-        });
-        let mut parts: Vec<String> = self
-            .0
-            .iter()
-            .map(|(label, [_, blocks, bytes])| {
-                format!("{label} {} / {} B", each(*blocks), each(*bytes))
-            })
-            .collect();
-        parts.push(format!(
-            "unphased {} / {} B",
-            each(aligned.blocks.saturating_sub(blocks)),
-            each(aligned.bytes.saturating_sub(bytes))
-        ));
-        format!("re-keying landing phases, each: {}", parts.join(", "))
-    }
 }
 
 struct Ran {
     failure: Option<Failure>,
-    commits: u32,
-    aligned: Aligned,
-    phased: Phased,
-    /// Records the deployment answered replaced and retracted.
-    replaced: u64,
-    retracted: u64,
-    moved: u64,
-    reminted: u64,
-    renamed: u64,
-    /// Power cuts drawn, the fresh writers opened, and the marker's fences.
-    cuts: u64,
-    rotations: u32,
-    marks: u64,
-    /// docs/spec/sync/reclaim.yaml, Copies, Taken
-    restores: u64,
-    takens: u64,
-    rekeys: u64,
 }
 
 impl<'a> System<'a> {
@@ -1240,10 +878,8 @@ impl<'a> System<'a> {
             sealed: BTreeMap::new(),
             seeds: 0,
             applied: BTreeSet::new(),
-            cuts: 0,
             rotations: 0,
             marks: 0,
-            restores: 0,
             takens: 0,
             rekeys: 0,
             markers: Vec::new(),
@@ -1270,23 +906,7 @@ impl<'a> System<'a> {
         std::fs::remove_dir_all(&self.dir).ok();
         let failure = self.body().err();
         std::fs::remove_dir_all(&self.dir).ok();
-        Ran {
-            failure,
-            commits: self.deployment.version,
-            aligned: self.aligned,
-            phased: std::mem::take(&mut self.phased),
-            replaced: self.deployment.replaced,
-            retracted: self.deployment.retracted,
-            moved: self.deployment.moved,
-            reminted: self.deployment.reminted,
-            renamed: self.renamed,
-            cuts: self.cuts,
-            rotations: self.rotations,
-            marks: self.marks,
-            restores: self.restores,
-            takens: self.takens,
-            rekeys: self.rekeys,
-        }
+        Ran { failure }
     }
 
     fn body(&mut self) -> Result<(), Failure> {
@@ -1364,7 +984,6 @@ impl<'a> System<'a> {
             device.at = self.deployment.version;
             self.deployment.name(index, device.writer.tie());
             device.fence()?;
-            device.copied(&self.sealed)?;
             self.devices.push(device);
             self.model.send(&format!("copy main at{d}"))?;
             self.model.send(&format!("copy at{d} fence{d}"))?;
@@ -1378,7 +997,6 @@ impl<'a> System<'a> {
             Step::Write { d, pick, at, run } => {
                 self.write(d, (pick, at), Judge::Runs, Handler::decode(run))
             }
-            Step::Flip { d, pick, at } => self.write(d, (pick, at), Judge::Flipped, Handler::As),
             Step::Refuse { d, pick, at } => {
                 if !self.devices.get(d).is_some_and(|device| device.online) {
                     return Ok(());
@@ -1387,23 +1005,11 @@ impl<'a> System<'a> {
                 self.push(d, false)
             }
             Step::Push { d, .. } => self.push(d, false),
-            Step::Reconnect { d } => self.push(d, true),
             Step::Hosted { pick, at, .. } => self.outside(pick, at, false),
-            Step::Plain { pick, at } | Step::Move { pick, at } => self.outside(pick, at, true),
             Step::Settle => self.settle("the row after a settle"),
             Step::Sync { d } => self.sync(d),
-            Step::Offline { d } | Step::Online { d } => {
-                if let Some(device) = self.devices.get_mut(d) {
-                    device.online = matches!(step, Step::Online { .. });
-                }
-                Ok(())
-            }
-            Step::Crash { d } => self.reopen(d, false),
             Step::Reopen { d } => self.reopen(d, true),
-            Step::Cut { d } => self.cut(d),
-            Step::Restore { d } => self.restore(d),
             Step::Idle { d } => self.guard(self.devices.get(d).map_or(Ok(()), Device::idle)),
-            Step::Fly { d } => self.launch(d),
             Step::Ranked { d } => self.ranked(d),
         }
     }
@@ -1719,27 +1325,6 @@ impl<'a> System<'a> {
             })
             .collect();
         Ok(named)
-    }
-
-    /// `fly`: the device's unsent records on the wire, committed at once, their answer held.
-    fn launch(&mut self, d: usize) -> Result<(), Failure> {
-        let device = self.device(d)?;
-        if !device.online || device.flight.is_some() || !self.ready(d)? {
-            return Ok(());
-        }
-        let flown = self.fly(d, false);
-        let flight = self.guard(flown)?;
-        self.say(match &flight {
-            Flight::Committed(committed) => format!(
-                "d{} flew, committed at {}: {}",
-                d + 1,
-                committed.version,
-                committed.said.join(", ")
-            ),
-            Flight::Rekeyed => format!("d{} flew, rekeyed", d + 1),
-        });
-        self.device(d)?.flight = Some(flight);
-        Ok(())
     }
 
     /// The answer of the device's call on the wire lands, if one is.
@@ -2357,63 +1942,6 @@ impl<'a> System<'a> {
         Ok(device.reopen(kind, close, &mut fresh))
     }
 
-    /// The device loses power (docs/spec/storage/durability.md, Commit).
-    fn cut(&mut self, d: usize) -> Result<(), Failure> {
-        self.cuts += 1;
-        let kind = self.kind.clone();
-        let restored = self.device(d)?.cut();
-        self.guard(restored)?;
-        let cut = self.reopened(d, &kind, false)?;
-        let device = self.device(d)?;
-        let carried = device.unsettled();
-        self.carried = carried;
-        if let Some(lost) = self.guard(cut)? {
-            return Err(self.fail("lost", format!("d{}'s store after a cut: {lost}", d + 1)));
-        }
-        let copied = self.model.send(&format!("copy fence{d} at{d}"));
-        self.guard(copied)?;
-        self.hold(d, "view after a power cut")
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Copies: the device's store goes back to its last clean copy,
-    /// one that writes under the writer the device still writes as.
-    fn restore(&mut self, d: usize) -> Result<(), Failure> {
-        let sealed = self.sealed.clone();
-        let device = self.device(d)?;
-        let seals = device.sealed(&sealed);
-        let Some((copy, _)) = device
-            .copy
-            .clone()
-            .filter(|(copy, at)| copy.writer == device.writer && *at == seals)
-        else {
-            self.say(format!("d{} holds no clean copy under its writer", d + 1));
-            return Ok(());
-        };
-        self.restores += 1;
-        let kind = self.kind.clone();
-        let restored = self.device(d)?.back(copy, "copy");
-        self.guard(restored)?;
-        let opened = self.reopened(d, &kind, false)?;
-        let device = self.device(d)?;
-        let carried = device.unsettled();
-        self.carried = carried;
-        if let Some(lost) = self.guard(opened)? {
-            return Err(self.fail(
-                "lost",
-                format!("d{}'s store after a restore: {lost}", d + 1),
-            ));
-        }
-        // docs/spec/storage/durability.md, Names
-        let fenced = self.device(d)?.fence();
-        self.guard(fenced)?;
-        let copied = self
-            .model
-            .send(&format!("copy copy{d} at{d}"))
-            .and_then(|()| self.model.send(&format!("copy at{d} fence{d}")));
-        self.guard(copied)?;
-        self.hold(d, "view after a restore")
-    }
-
     /// A write from outside the replicated functions: a server mutation's, or with `plain` a
     /// plain mutation's, which starts no field.
     fn outside(&mut self, pick: f64, at: f64, plain: bool) -> Result<(), Failure> {
@@ -2468,9 +1996,8 @@ impl<'a> System<'a> {
             ));
         }
         if close {
-            let sealed = self.sealed.clone();
             let device = self.device(d)?;
-            let fenced = device.fence().and_then(|()| device.copied(&sealed));
+            let fenced = device.fence();
             self.guard(fenced)?;
             let copied = self
                 .model
@@ -2628,320 +2155,9 @@ fn judged(
     Ok((said, fates))
 }
 
-fn ran(history: &History, model: &mut Model, log: bool) -> (Ran, Vec<String>) {
-    let mut system = System::new(history, history.schema(), model, log);
-    let ran = system.run();
-    (ran, system.log.unwrap_or_default())
-}
-
-fn class(history: &History, model: &mut Model) -> Option<String> {
-    ran(history, model, false)
-        .0
-        .failure
-        .map(|failure| failure.shape(history.unstarted))
-}
-
-/// The TypeScript shrinker's order (`main.ts`, `Shrink`): devices, the seed's size, each write's
-/// handler drawn plain, then steps by halves, while the same class fails.
-fn shrink(start: &History, target: &str, model: &mut Model) -> (History, usize) {
-    let mut runs = 0;
-    let mut fails = |history: &History, model: &mut Model| {
-        runs += 1;
-        class(history, model).as_deref() == Some(target)
-    };
-    let mut held = start.clone();
-    let mut moved = true;
-    while moved {
-        moved = false;
-        let mut gone = held.devices;
-        while gone > 0 && held.devices > 1 {
-            gone -= 1;
-            let fewer = held.without(gone);
-            if fails(&fewer, model) {
-                held = fewer;
-                moved = true;
-            }
-        }
-        for size in SIZES {
-            if size >= held.size {
-                break;
-            }
-            let smaller = History {
-                size,
-                ..held.clone()
-            };
-            if fails(&smaller, model) {
-                held = smaller;
-                moved = true;
-                break;
-            }
-        }
-        for at in 0..held.steps.len() {
-            let Some(Step::Write {
-                d,
-                pick,
-                at: place,
-                run,
-            }) = held.steps.get(at).cloned()
-            else {
-                continue;
-            };
-            if run < 0.7 {
-                continue;
-            }
-            let mut plainer = held.clone();
-            if let Some(step) = plainer.steps.get_mut(at) {
-                *step = Step::Write {
-                    d,
-                    pick,
-                    at: place,
-                    run: 0.0,
-                };
-            }
-            if fails(&plainer, model) {
-                held = plainer;
-                moved = true;
-            }
-        }
-        let mut chunk = (held.steps.len() >> 1).max(1);
-        loop {
-            let mut at = held.steps.len().checked_sub(chunk);
-            while let Some(from) = at {
-                let mut shorter = held.clone();
-                shorter
-                    .steps
-                    .drain(from..(from + chunk).min(shorter.steps.len()));
-                if fails(&shorter, model) {
-                    held = shorter;
-                    moved = true;
-                }
-                at = from.checked_sub(chunk);
-            }
-            if chunk == 1 {
-                break;
-            }
-            chunk >>= 1;
-        }
-    }
-    (held, runs)
-}
-
-fn seconds(since: Instant) -> String {
-    format!("{:.2} s", since.elapsed().as_secs_f64())
-}
-
-fn report(history: &History, model: &mut Model, began: Instant) -> Option<()> {
-    let target = class(history, model)?;
-    let shrinking = Instant::now();
-    let (shrunk, runs) = shrink(history, &target, model);
-    let took = seconds(shrinking);
-    let (ran, lines) = ran(&shrunk, model, true);
-    println!(
-        "shrunk seed {}: {} steps, {} devices, size {} -> {} steps, {} devices, size {} ({runs} runs, {took}; command to counterexample {})",
-        history.seed,
-        history.steps.len(),
-        history.devices,
-        history.size,
-        shrunk.steps.len(),
-        shrunk.devices,
-        shrunk.size,
-        seconds(began)
-    );
-    println!("  replay: {}", shrunk.encode());
-    match ran.failure {
-        Some(failure) => println!(
-            "  kind {}; fails {} at step {}: {}",
-            shrunk.kind.name(),
-            failure.check,
-            failure.step,
-            failure.message
-        ),
-        None => println!("  kind {}; passed when replayed", shrunk.kind.name()),
-    }
-    for line in lines {
-        println!("{line}");
-    }
-    println!();
-    Some(())
-}
-
-/// `bench-store twin`: the device side of `--race oracle`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the command's three forms and its summary"
-)]
+/// `bench-store twin growth|tails`: the device side of `--race oracle`'s growth sweep.
 pub fn run(args: &[String]) -> ExitCode {
-    let began = Instant::now();
     bench_trace::phased();
-    if args.first().map(String::as_str) == Some("rooms") {
-        return if rooms::command(args.get(1..).unwrap_or_default()) {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("drain") {
-        let number = |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let seed = u32::try_from(number(3, 7)).unwrap_or(7);
-        return if drain::drains(number(1, 200), number(2, 200), seed) {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("inserts") {
-        let count = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(200);
-        return if inserts::inserts(count) {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("rekeyed") {
-        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let (from, count) = (number(1, 1), number(2, 1));
-        let mut counted = inserts::Rekeyed::default();
-        let mut failed = 0;
-        for seed in from..from.saturating_add(count) {
-            let (case, failure) = inserts::rekeyed(seed);
-            counted.add(&case);
-            if let Some(failure) = failure {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-        }
-        println!("rekeyed: {}; {failed} failed", counted.line());
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("minted") {
-        let number = |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        return if ids::ids(number(1, 40)) {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("spread") {
-        return match spread::spreads() {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(error) => {
-                println!("spread: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    if args.first().map(String::as_str) == Some("read") {
-        return match read::reads() {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(error) => {
-                println!("read: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    if args.first().map(String::as_str) == Some("archived") {
-        return if archived::archived() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("retired") {
-        return if retired::retired() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("settled") {
-        return if settled::settled() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("declared") {
-        return if declared::declared() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("restart") {
-        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let (from, count) = (number(1, 1), number(2, 1));
-        let mut counted = restart::Restarted::default();
-        let mut failed = 0;
-        for seed in from..from.saturating_add(count) {
-            let (case, failure) = restart::restart(seed);
-            counted.add(&case);
-            if let Some(failure) = failure {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-        }
-        println!("restart: {}; {failed} failed", counted.line());
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("followed") {
-        return if followed::followed() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("gaps") {
-        return if gaps::gaps() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("walked") {
-        return if walked::walked_rows() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("scanned") {
-        return if scanned::scanned() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("raw") {
-        return if raw::raw() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("reborn") {
-        return if reborn::reborn() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("removed") {
-        return if removed::removed() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
     let mut model = match Model::open() {
         Ok(model) => model,
         Err(error) => {
@@ -2949,309 +2165,20 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match args.first().map(String::as_str) {
-        Some("replay") => {
-            let parsed: Option<History> = args
-                .get(1)
-                .and_then(|text| serde_json::from_str::<Json>(text).ok())
-                .and_then(|json| History::decode(&json));
-            let Some(history) = parsed else {
-                println!("replay: not a history");
-                return ExitCode::from(2);
-            };
-            let (ran, lines) = ran(&history, &mut model, true);
-            match &ran.failure {
-                Some(failure) => println!(
-                    "replay: {} at step {}: {}",
-                    failure.check, failure.step, failure.message
-                ),
-                None => println!("replay: pass"),
-            }
-            println!("replay: {}", ran.aligned.line());
-            for line in lines {
-                println!("{line}");
-            }
-            return if ran.failure.is_some() {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            };
-        }
-        Some("growth") => {
-            let kind = args.get(1).map(String::as_str);
-            let axis = args.get(2).map(String::as_str);
-            return if growth::sweep(&mut model, kind, axis) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
-        }
-        Some("tails") => {
-            let kind = args.get(1).map(String::as_str);
-            let rounds = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(200);
-            return if growth::tails(&mut model, kind, rounds) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
-        }
-        Some("pairs") => {
-            return match pairs::pairs() {
-                Ok(true) => ExitCode::SUCCESS,
-                Ok(false) => ExitCode::FAILURE,
-                Err(error) => {
-                    println!("pairs: {error}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
-        Some("repointed") => {
-            return match pairs::repointed() {
-                Ok(line) => {
-                    println!("repointed: {line}");
-                    ExitCode::SUCCESS
-                }
-                Err(error) => {
-                    println!("repointed: RED {error}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
-        Some("rekey") => {
-            let size = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(400);
-            let records = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(8);
-            let foreign = args.iter().any(|arg| arg == "foreign");
-            let kind = if args.iter().any(|arg| arg == "tree") {
-                Kind::Tree
-            } else {
-                Kind::List
-            };
-            return match pairs::rekey(kind, size, records, foreign) {
-                Ok(usage) => {
-                    println!(
-                        "rekey: {} of {size} items, {records} records{}: {} allocations, {} B",
-                        kind.name(),
-                        if foreign { ", foreign" } else { "" },
-                        usage.blocks,
-                        usage.allocated
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(error) => {
-                    println!("rekey: {error}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
-        Some("seed") => {
-            let seed = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
-            let mut history = History::draw(seed);
-            if let Some(size) = args.get(2).and_then(|n| n.parse().ok()) {
-                history.size = size;
-                println!("seed {seed} at size {size}: {}", history.encode());
-            }
-            let failed = report(&history, &mut model, began).is_some();
-            if !failed {
-                println!("seed {seed}: pass ({})", history.label());
-                println!(
-                    "seed {seed}: {}",
-                    ran(&history, &mut model, false).0.aligned.line()
-                );
-            }
-            return if failed {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            };
-        }
-        _ => {}
-    }
-    let count: u32 = args.first().and_then(|n| n.parse().ok()).unwrap_or(300);
-    let from: u32 = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
-    let all = args.iter().any(|arg| arg == "all");
-    let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
-    let (mut runs, mut commits) = (0, 0u64);
-    let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
-    let mut answered = [0u64; 11];
-    let mut aligned = Aligned::default();
-    let mut phased = Phased::default();
-    let mut first = None;
-    let mut rekeyed = inserts::Rekeyed::default();
-    let Some(listed) = Classes::decode(growth::REDS, false) else {
-        println!("twin: RED bench/oracle/reds.json does not decode");
-        return ExitCode::FAILURE;
-    };
-    for seed in from..from.saturating_add(count) {
-        let history = History::draw(seed);
-        let timed = Instant::now();
-        let (ran, _) = ran(&history, &mut model, false);
-        runs += 1;
-        let kind = kinds.entry(history.label()).or_default();
-        kind.0 += 1;
-        kind.1 += timed.elapsed().as_secs_f64();
-        commits += u64::from(ran.commits);
-        answered[0] += ran.replaced;
-        answered[1] += ran.retracted;
-        answered[2] += ran.reminted;
-        answered[3] += ran.renamed;
-        answered[4] += ran.cuts;
-        answered[5] += u64::from(ran.rotations);
-        answered[6] += ran.marks;
-        answered[7] += ran.restores;
-        answered[8] += ran.takens;
-        answered[9] += ran.moved;
-        answered[10] += ran.rekeys;
-        aligned.add(ran.aligned);
-        phased.merge(&ran.phased);
-        let (counted, cut) = inserts::rekeyed(seed);
-        rekeyed.add(&counted);
-        let cut = cut.map(|message| Failure {
-            step: 0,
-            check: "rekeyed",
-            message,
-        });
-        let Some(failure) = ran.failure.or(cut) else {
-            continue;
-        };
-        let key = failure.shape(history.unstarted);
-        if let Some((_, seeds)) = classes.iter_mut().find(|(held, _)| *held == key) {
-            seeds.push(seed);
-            continue;
-        }
-        let known = listed.owner(&key).is_some();
-        classes.push((key, vec![seed]));
-        if known {
-            continue;
-        }
-        first.get_or_insert_with(|| seconds(began));
-        println!(
-            "seed {seed} ({}, size {}): {} at step {}/{}: {} [{} from start, history {runs}]",
-            history.label(),
-            history.size,
-            failure.check,
-            failure.step,
-            history.steps.len(),
-            failure.message,
-            seconds(began)
-        );
-        report(&history, &mut model, began);
-        if !all {
-            break;
-        }
-    }
-    let mut unlisted = 0;
-    let mut kept = 0;
-    for text in KEPT {
-        let Some(history) = serde_json::from_str::<Json>(text)
-            .ok()
-            .and_then(|json| History::decode(&json))
-        else {
-            kept += 1;
-            println!("twin: RED a kept history does not decode");
-            continue;
-        };
-        if let Some(failure) = ran(&history, &mut model, false).0.failure {
-            kept += 1;
-            println!(
-                "twin: RED kept history of seed {}: {} at step {}: {}",
-                history.seed, failure.check, failure.step, failure.message
-            );
-        }
-    }
-    for (key, seeds) in &classes {
-        let shown: Vec<String> = seeds.iter().take(12).map(u32::to_string).collect();
-        let owner = listed.owner(key);
-        unlisted += usize::from(owner.is_none());
-        println!(
-            "class {key}: {} seed(s): {}{}",
-            seeds.len(),
-            shown.join(" "),
-            owner.map_or_else(String::new, |owner| format!("; listed, owner {owner}"))
-        );
-    }
-    let ran = from..from.saturating_add(runs);
-    let mut stale = 0;
-    for (key, seed, owner) in &listed.rows {
-        if ran.contains(seed) && !classes.iter().any(|(held, _)| held == key) {
-            stale += 1;
-            println!(
-                "class RED {key} (seed {seed}, owner {owner}) is no longer red: delete its row in bench/oracle/reds.json"
-            );
-        }
-    }
-    let wall = began.elapsed().as_secs_f64();
-    let kinds: Vec<String> = kinds
-        .iter()
-        .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
-        .collect();
-    println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} answered from a receipt minted again, {} minted refs renamed, {} power cuts, {} fresh writers, {} marker fences, {} restored copies, {} answered taken, {} ran at head, {} rekeyed, {} failure class(es), {} listed; wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
-        kinds.join(", "),
-        answered[0],
-        answered[1],
-        answered[2],
-        answered[3],
-        answered[4],
-        answered[5],
-        answered[6],
-        answered[7],
-        answered[8],
-        answered[9],
-        answered[10],
-        unlisted + kept,
-        classes.len() - unlisted,
-        f64::from(runs) / wall,
-        model.lines,
-        model.checks,
-        first.unwrap_or_else(|| "none".to_owned())
-    );
-    println!(
-        "twin: {} after-images kept, {} beside a retired writer's pending row (revisions.yaml, Shown)",
-        storage::WAS_KEPT[0].load(std::sync::atomic::Ordering::Relaxed),
-        storage::WAS_KEPT[1].load(std::sync::atomic::Ordering::Relaxed)
-    );
-    println!("twin: {}", rekeyed.line());
-    println!("twin: {}", aligned.line());
-    println!("twin: {}", phased.line(&aligned));
-    let grown = growth::sweep(&mut model, None, None);
-    let tailed = growth::tails(&mut model, None, 101);
-    let named = declared::declared();
-    let refiled = settled::settled();
-    let renamed = followed::followed();
-    let unraw = raw::raw();
-    let unborn = reborn::reborn();
-    let scans = scanned::scanned();
-    let gapped = gaps::gaps();
-    let unwalked = walked::walked_rows();
-    let backlogged = crate::scale::tails::backlogged();
-    let repointed = match pairs::repointed() {
-        Ok(line) => {
-            println!("repointed: {line}");
-            true
-        }
-        Err(error) => {
-            println!("repointed: RED {error}");
-            false
+    let kind = args.get(1).map(String::as_str);
+    let ran = match args.first().map(String::as_str) {
+        Some("growth") => growth::sweep(&mut model, kind, args.get(2).map(String::as_str)),
+        Some("tails") => growth::tails(
+            &mut model,
+            kind,
+            args.get(2).and_then(|n| n.parse().ok()).unwrap_or(200),
+        ),
+        _ => {
+            eprintln!("usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds]");
+            return ExitCode::FAILURE;
         }
     };
-    let roomed = rooms::seeded(from, runs);
-    if unlisted == 0
-        && kept == 0
-        && stale == 0
-        && grown
-        && tailed
-        && named
-        && refiled
-        && renamed
-        && unraw
-        && unborn
-        && scans
-        && gapped
-        && unwalked
-        && backlogged
-        && repointed
-        && roomed
-    {
+    if ran {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

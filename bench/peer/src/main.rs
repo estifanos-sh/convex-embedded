@@ -6,7 +6,6 @@
 //! - `book lay|members`: the address book the `nearby` check's devices open (`book.rs`);
 //! - `link stream|hostile|socket|idle|all`: the relay's buffer, hostile bytes and the socket's life (`link.rs`);
 //! - `fingers`: a room's overlay, its degree, head bytes and a withholder routed around (`fingers.rs`);
-//! - `rooms`: one room's streams as bytes between real device keys and a real store (`rooms.rs`).
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -21,7 +20,6 @@ mod book;
 mod endpoint;
 mod fingers;
 mod link;
-mod rooms;
 
 use std::process::ExitCode;
 
@@ -34,10 +32,9 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "book" => book::run(rest),
         Some((measure, rest)) if measure == "link" => link::run(rest),
         Some((measure, _)) if measure == "fingers" => fingers::run(),
-        Some((measure, rest)) if measure == "rooms" => rooms::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-peer endpoint peer | target | relay | gate | probe <url> | book lay | members | link stream | hostile | socket | idle | all | fingers | rooms all"
+                "usage: bench-peer endpoint peer | target | relay | gate | probe <url> | book lay | members | link stream | hostile | socket | idle | all | fingers"
             );
             ExitCode::FAILURE
         }

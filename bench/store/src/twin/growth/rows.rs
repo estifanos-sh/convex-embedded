@@ -1,0 +1,210 @@
+//! The rows axis of the growth sweep: the store's own commit paths over `n` rows, which no held
+//! field's history reaches. One pushed mutation inserting `n` rows, each holding a held list whose
+//! one item names no `_id`, which the commit names under the one its first state gives it
+//! (docs/spec/fields/merge.yaml, Assigned), judged by a row's share, its comparisons among them
+//! (`rows compared`); and a replicated commit inserting one row or patching one over `n` rows an
+//! earlier push inserted, judged by what it touched whatever `n` is (`engine ops`, file bytes,
+//! allocations).
+
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+
+use storage::{
+    ColumnDef, EmbeddedStore, IndexDef, MergeFieldDef, MergeFieldKind, RunEffects, RunFinish,
+    RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, Value,
+};
+use value::Object;
+
+use super::{Meter, Probe, Sample, spend};
+use crate::scale::store::{NOTES, mutate, note, open_with};
+
+/// The subject the rows axis names where the other axes name a kind.
+pub(super) const STORE: &str = "store";
+
+const ROOM: storage::RunRoom = storage::RunRoom {
+    read: usize::MAX,
+    written: usize::MAX,
+};
+
+/// `notes` with a held list `items` whose items are plain maps.
+fn listed() -> StoreSchema {
+    let kind = |kind: &str| Object::from([("kind".to_owned(), Value::String(kind.to_owned()))]);
+    let mut item = kind("map");
+    item.insert("keys", Value::Object(Object::new()));
+    let mut shape = kind("list");
+    shape.insert("item", Value::Object(item));
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![std::sync::Arc::new(TableDef {
+            name: NOTES.to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: vec![MergeFieldDef {
+                field: "items".to_owned(),
+                kind: MergeFieldKind::List,
+                optional: false,
+                validator: None,
+                shape: Some(value::Encoded::from(&Value::Object(shape))),
+                member: None,
+            }],
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+        })],
+    }
+}
+
+/// The notes table with one index, as the floor's insert writes.
+fn indexed() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![std::sync::Arc::new(TableDef {
+            name: NOTES.to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: vec![ColumnDef {
+                name: "text".to_owned(),
+                field: Some("text".to_owned()),
+            }],
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: vec![IndexDef {
+                name: "by_text".to_owned(),
+                fields: vec!["text".to_owned()],
+                columns: None,
+            }],
+            search_indexes: Vec::new(),
+        })],
+    }
+}
+
+fn push(store: &EmbeddedStore, mutation: &str) -> Result<(), StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation.to_owned(),
+            function: "notes:put".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: None,
+            declared: Vec::new(),
+        }),
+    })?;
+    Ok(())
+}
+
+fn finish(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
+/// One pushed mutation inserting `n` rows, each with a one-item list naming no `_id`.
+fn inserting(store: &EmbeddedStore, n: usize) -> Result<(), StorageError> {
+    push(store, "born")?;
+    for at in 0..n {
+        let mut item = Object::new();
+        item.insert("title", Value::String(format!("item {at}")));
+        let mut row = Object::new();
+        row.insert("items", Value::Array(vec![Value::Object(item)]));
+        store.run().write(
+            &RunWrite::Insert {
+                table: NOTES.to_owned(),
+                id: note(at),
+                root: true,
+            },
+            ROOM,
+            &Value::Object(row).encode(),
+        )?;
+    }
+    finish(store)
+}
+
+/// One replicated mutation writing `write`.
+fn one(store: &EmbeddedStore, mutation: &str, write: &RunWrite) -> Result<(), StorageError> {
+    push(store, mutation)?;
+    let mut row = Object::new();
+    row.insert("text", Value::Float64(7.0));
+    store
+        .run()
+        .write(write, ROOM, &Value::Object(row).encode())?;
+    finish(store)
+}
+
+/// The sample of `work` on `store`, taken as the operation `op` over `records` units.
+fn sampled(
+    meter: &mut Meter,
+    at: usize,
+    store: &EmbeddedStore,
+    records: u64,
+    work: &mut dyn FnMut() -> Result<(), StorageError>,
+) -> Result<(), String> {
+    let (before, compared) = (Meter::begin(), storage::COMPARED.load(Ordering::Relaxed));
+    let probe = Probe::now(Some(store));
+    work().map_err(|error| error.to_string())?;
+    probe.add(Some(store));
+    spend(&[(
+        13,
+        storage::COMPARED
+            .load(Ordering::Relaxed)
+            .saturating_sub(compared),
+    )]);
+    meter.end(at, before, 0, records);
+    Ok(())
+}
+
+/// The born rows' push and each commit's samples at `n` rows.
+pub(super) fn probe(n: usize) -> Result<BTreeMap<&'static str, Vec<Sample>>, String> {
+    let dir = std::env::temp_dir()
+        .join("device-harness")
+        .join(format!("rows-{}", std::process::id()));
+    let held = |error: StorageError| error.to_string();
+    let mut meter = Meter {
+        labels: vec![
+            Some("born push"),
+            Some("insert commit"),
+            Some("patch commit"),
+        ],
+        samples: BTreeMap::new(),
+    };
+    let store = open_with(&dir, &format!("born-{n}"), &listed()).map_err(held)?;
+    sampled(&mut meter, 0, &store, n as u64, &mut || {
+        inserting(&store, n)
+    })?;
+    for (at, insert) in [(1, true), (2, false)] {
+        let store = open_with(&dir, &format!("commit-{n}-{insert}"), &indexed()).map_err(held)?;
+        mutate(&store, "rows", n, true).map_err(held)?;
+        let warm = RunWrite::Insert {
+            table: NOTES.to_owned(),
+            id: note(n + 1),
+            root: true,
+        };
+        one(&store, "warm", &warm).map_err(held)?;
+        let write = if insert {
+            RunWrite::Insert {
+                table: NOTES.to_owned(),
+                id: note(n),
+                root: true,
+            }
+        } else {
+            RunWrite::Patch {
+                table: NOTES.to_owned(),
+                id: note(0),
+                unset: Vec::new(),
+                time: None,
+                root: true,
+            }
+        };
+        sampled(&mut meter, at, &store, 1, &mut || {
+            one(&store, "commit", &write)
+        })?;
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    Ok(meter.samples)
+}

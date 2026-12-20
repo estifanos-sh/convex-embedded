@@ -224,14 +224,6 @@ impl Deployment {
         }
     }
 
-    /// The incarnations the field's routers hold.
-    pub(super) fn incarnations(&self) -> usize {
-        self.docs
-            .iter()
-            .map(|docs| docs.router.entries().len())
-            .sum()
-    }
-
     /// Whether the field has a first state.
     pub(super) const fn started(&self) -> bool {
         self.started
@@ -677,17 +669,6 @@ impl Deployment {
             .map(|held| held.head.clone())
             .collect();
         self.value = self.render()?;
-        Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Raw: a plain write under `schemaValidation: false` of `value`,
-    /// which the started field's kind does not take: adopted whole, a fold that writes nothing but
-    /// the control, its answers carrying the value in place of the chunks.
-    pub(super) fn raw(&mut self, value: Value) -> Out<()> {
-        self.start()?;
-        self.raw = Some(value.clone());
-        self.value = value;
-        self.version += 1;
         Ok(())
     }
 

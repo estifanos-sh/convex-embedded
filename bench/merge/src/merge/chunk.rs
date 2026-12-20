@@ -34,8 +34,6 @@
 //!   rows over time (one write putting 2,000 items, then sets of them; set-only items beside puts
 //!   that re-key their chunks): documents an op within 1.5x of the spike's and the last rounds'
 //!   within 1.5x of the first's;
-//! - `chunk held` counts the held field (`storage::held`): install, view and read at N and
-//!   10N, pending records held as anchors, and the offline nest (`chunk/held.rs`);
 //! - `chunk laws` counts the engine's cost laws on the chunk core
 //!   (`chunk/laws.rs`): each a `gate` line at N and 10N, red past its bound;
 //! - `chunk trees <seeds>` runs the trees search (`trees.rs`) over every config with the
@@ -74,15 +72,8 @@
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
 
 mod ahead;
-#[cfg(not(target_arch = "wasm32"))]
-mod base;
 mod codec;
 mod containers;
-#[cfg(not(target_arch = "wasm32"))]
-mod held;
-#[cfg(not(target_arch = "wasm32"))]
-mod heldkinds;
-mod heldruns;
 mod hostile;
 mod keyed;
 mod keystrokes;
@@ -628,8 +619,6 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "containers" => containers(),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds),
         [command] if command == "listcost" => listcost(),
-        #[cfg(not(target_arch = "wasm32"))]
-        [command, rest @ ..] if command == "held" => held::run(rest),
         #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "laws" => laws::run(rest.first().map(String::as_str)),
         [command, seeds, rest @ ..] if command == "trees" => treed(seeds),

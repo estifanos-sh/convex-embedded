@@ -1,7 +1,6 @@
 /**
  * The applications the harness drives: one mutation per schema, a function of the value it reads
  * and four numbers, as a replicated mutation's handler is a function of its base and arguments.
- * `bench/merge/src/merge/apps.rs` is the same.
  */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 

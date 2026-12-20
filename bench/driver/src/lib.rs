@@ -1,7 +1,5 @@
 //! The replication driver's gates (`scale.rs`), and the deployment stand-in the core's gates stand
-//! on (`scale::driver`), and the outcome and pages domains' ports of the Lean oracle (`trace.rs`,
-//! `pages.rs`). Its binary is `bench-driver scale <measure>`, `bench-driver trace <trace.json>
-//! [plain]` or `bench-driver pages <trace.json> [plain]`.
+//! on (`scale::driver`). Its binary is `bench-driver scale <measure>`.
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -16,8 +14,6 @@
     reason = "a harness: its scratch directories and report writes are best effort"
 )]
 
-pub mod pages;
 pub mod scale;
-pub mod trace;
 
 use bench_trace::{HEAP, KEY, fixture};

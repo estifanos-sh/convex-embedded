@@ -1397,56 +1397,6 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
     Ok(refusals)
 }
 
-/// Relay: two organisations of `devices` shared devices, `exchanges` exchanges between them, and
-/// one of organisation A's devices revoked, which rotates A and re-keys every exchange of A.
-fn relay(seed: Digest, devices: usize, exchanges: usize) -> Result<Sized, SealError> {
-    let mut acts = Acts {
-        entropy: Entropy::new(seed),
-        count: Count::default(),
-        published: BTreeMap::new(),
-    };
-    let mut a = Account::new(&mut acts, &format!("org{:0>28}", "a"), devices)?;
-    let b = Account::new(&mut acts, &format!("org{:0>28}", "b"), devices)?;
-    let mut held = Holdings::default();
-    let mut all = Vec::with_capacity(exchanges);
-    for index in 0..exchanges {
-        let exchange = Audience::new(&mut acts, "exchanges", &format!("k{index:0>31}"), &[&a, &b])?;
-        held.recipients
-            .insert(*exchange.key.id(), exchange.recipients.clone());
-        all.push(exchange);
-    }
-    for account in [&a, &b] {
-        let log = Log::verify(&account.log, &Holdings::default())?;
-        held.accounts.insert(*log.root(), log);
-    }
-    let mut kept = all
-        .iter()
-        .map(|exchange| Log::verify(&exchange.log, &held))
-        .collect::<Result<Vec<_>, _>>()?;
-    acts.count = Count::default();
-    a.revoke(&mut acts)?;
-    let signer = &a.devices[0];
-    for exchange in &mut all {
-        exchange.rekey(&mut acts, (signer, a.anchor()?), &[&a, &b])?;
-    }
-    let revoke = acts.count;
-    let root = a.root()?;
-    held.accounts
-        .get_mut(&root)
-        .ok_or_else(|| SealError::malformed("organisation A's log"))?
-        .extend(&a.log, &Holdings::default())?;
-    for (exchange, log) in all.iter().zip(&mut kept) {
-        held.recipients
-            .insert(*exchange.key.id(), exchange.recipients.clone());
-        log.extend(&exchange.log, &held)?;
-    }
-    Ok(Sized {
-        acts: vec![("revoke a shared device", revoke)],
-        refusals: Vec::new(),
-        retained: 0,
-    })
-}
-
 /// The handle a value's envelope names `sender` by.
 fn handle(sender: &Key) -> [u8; HANDLE] {
     let mut handle = [0; HANDLE];
@@ -1704,126 +1654,20 @@ const FLAT: [&str; 6] = [
     "remove the current device",
 ];
 
-/// Every act's counters at `n` and `10n` as gate lines, then each act's absolute counts: an act the
-/// design holds fixed (sealing, linking, adding) is held flat, the rest linear.
-/// What a verifier holds of one audience of `members` accounts re-keyed until it has `generations`
-/// generations, no member's recipient changed, so each later `Key` files none
-/// (docs/spec/sync/keys.yaml, Staged): the bytes `Log::verify` leaves live and what it allocated.
-fn resident(seed: Digest, members: usize, generations: usize) -> Result<heap::Usage, SealError> {
-    let mut acts = Acts {
-        entropy: Entropy::new(seed),
-        count: Count::default(),
-        published: BTreeMap::new(),
-    };
-    let accounts = (0..members)
-        .map(|index| Account::new(&mut acts, &format!("user{index:0>27}"), 1))
-        .collect::<Result<Vec<_>, _>>()?;
-    let everyone: Vec<&Account> = accounts.iter().collect();
-    let mut audience = Audience::new(
-        &mut acts,
-        "teams",
-        "k57a2rxtq5ah8sx7cn1n6jd2hd7rprh0",
-        &everyone,
-    )?;
-    let mut held = Holdings::default();
-    held.recipients
-        .insert(*audience.key.id(), audience.recipients.clone());
-    let root = audience.root()?;
-    let signer = &accounts[0].devices[0];
-    for _ in 1..generations {
-        let (key, op) = acts.key(&root, Some(&audience.key), &audience.recipients)?;
-        held.recipients.insert(*key.id(), Vec::new());
-        acts.audience(signer, accounts[0].anchor()?, &mut audience.log, op)?;
-        audience.key = key;
-    }
-    for account in &accounts {
-        let log = Log::verify(&account.log, &held)?;
-        held.accounts.insert(*log.root(), log);
-    }
-    let (usage, log) = bench_trace::HEAP.measure(|| Log::verify(&audience.log, &held));
-    log?;
-    Ok(usage)
-}
-
-/// The verifier's resident audience at one generation and at ten, at `n` and `10n` members: ten
-/// generations hold N + the changes, here none, so no more than 1.6x what one does
-/// (docs/spec/sync/keys.yaml, Generation).
-fn resident_lines(lines: &mut Vec<String>) -> Result<bool, SealError> {
-    let mut pass = true;
-    for (members, seed) in [(10, [6; 32]), (100, [7; 32])] {
-        let one = resident(seed, members, 1)?;
-        let ten = resident(seed, members, 10)?;
-        let live = |usage: &heap::Usage| u64::try_from(usage.live).unwrap_or_default();
-        let held = live(&ten) * 10 <= live(&one) * 16;
-        pass &= held;
-        lines.push(super::gate(
-            format!("seal: a verifier's audience of {members} members"),
-            "resident",
-            "bytes",
-            (1, 10),
-            (live(&one), live(&ten)),
-            "<= 1.6x one generation's",
-            held,
-        ));
-        for (generations, usage) in [(1, one), (10, ten)] {
-            lines.push(format!(
-                "seal: a verifier's audience of {members} members, {generations} generations: live {} bytes ({} a member), allocated {} bytes in {} blocks, peak {}",
-                usage.live,
-                usage.live / i64::try_from(members).unwrap_or(1),
-                usage.allocated,
-                usage.blocks,
-                usage.peak
-            ));
-        }
-    }
-    Ok(pass)
-}
-
 /// The team and Relay at `n` and `10n`.
-fn sizes() -> Result<(Sized, Sized, Sized, Sized), SealError> {
+fn sizes() -> Result<(Sized, Sized), SealError> {
     Ok((
         team([1; 32], 10, 4, 1_000)?,
         team([2; 32], 100, 40, 10_000)?,
-        relay([3; 32], 5, 10)?,
-        relay([4; 32], 50, 100)?,
     ))
-}
-
-/// Relay's revoke with devices and audiences apart: the audiences it rotates and what each
-/// costs, against the devices the rotated account wraps its key to.
-fn revokes(lines: &mut Vec<String>) -> Result<(), SealError> {
-    for (devices, exchanges, seed) in [(5, 100, [8; 32]), (50, 10, [9; 32])] {
-        for (name, at) in &relay(seed, devices, exchanges)?.acts {
-            lines.push(format!(
-                "seal: {name}, {devices} devices and {exchanges} audiences: audiences rotated {}, aead {}; {}",
-                at.appends.saturating_sub(1),
-                at.aead,
-                at.text()
-            ));
-        }
-    }
-    Ok(())
 }
 
 pub fn run() -> Result<Vec<String>, String> {
     let fail = |error: SealError| error.to_string();
     let mut lines = Vec::new();
-    let mut pass = resident_lines(&mut lines).map_err(fail)?;
-    let (small, large, small_relay, large_relay) = match sizes() {
-        Ok(sized) => sized,
-        Err(error) => {
-            for line in &lines {
-                println!("{line}");
-            }
-            return Err(fail(error));
-        }
-    };
-    for ((name, at), (_, at_m)) in small
-        .acts
-        .iter()
-        .chain(&small_relay.acts)
-        .zip(large.acts.iter().chain(&large_relay.acts))
-    {
+    let mut pass = true;
+    let (small, large) = sizes().map_err(fail)?;
+    for ((name, at), (_, at_m)) in small.acts.iter().zip(&large.acts) {
         let flat = FLAT.contains(name);
         for (unit, n, m) in [
             ("bytes", at.bytes, at_m.bytes),
@@ -1852,7 +1696,6 @@ pub fn run() -> Result<Vec<String>, String> {
             at_m.text()
         ));
     }
-    revokes(&mut lines).map_err(fail)?;
     for (unit, n, m) in [
         ("rows", small.retained, large.retained),
         (

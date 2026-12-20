@@ -104,7 +104,7 @@ use super::store::{
     Carry, Unpaid, carry_failing, cleared as probe_cleared, cut as probe_cut,
     cut_held as probe_cut_held, cut_sent as probe_cut_sent, doubled as probe_doubled,
     doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
-    faulted as probe_faulted, filed as probe_filed, foreign as probe_foreign, named as probe_named,
+    faulted as probe_faulted, filed as probe_filed, foreign as probe_foreign,
     relocated as probe_relocated, retyping as probe_retyping, revived as probe_revived,
     rotted as probe_rotted, stranded as probe_stranded, uncarried as probe_uncarried,
     unkept as probe_unkept, unpaid as probe_unpaid, wiped as probe_wiped,
@@ -612,38 +612,6 @@ fn cut_held(dir: &std::path::Path, n: usize) -> Result<bool, String> {
     ) & cut_sent(dir, n)?)
 }
 
-/// storage/ids.md, Settled, Reached, Unnamed: a migration writes each row naming the rows it names
-/// where the store files them.
-fn named(dir: &std::path::Path, n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        probe_named(dir, n).map_err(fail)?,
-        probe_named(dir, 10 * n).map_err(fail)?,
-    );
-    Ok(super::none(
-        "F54",
-        "outbox migration cut over: rows naming a settled row, unread by its hosted id",
-        "rows",
-        n as u64,
-        small.0,
-        large.0,
-    ) & super::none(
-        "F54",
-        "outbox migration cut over: rows naming a queued insert, unread once it settles",
-        "rows",
-        n as u64,
-        small.1,
-        large.1,
-    ) & super::none(
-        "F54",
-        "outbox migration cut over: rows carried as they landed, unread by the row each names",
-        "rows",
-        n as u64,
-        small.2,
-        large.2,
-    ))
-}
-
 /// storage/migration.md, Policy: the cut calls had sent their held records, and the target holds
 /// their field no more as replicated text.
 fn cut_sent(dir: &std::path::Path, n: usize) -> Result<bool, String> {
@@ -765,7 +733,6 @@ fn store(n: usize) -> Result<bool, String> {
         large.2,
     );
     pass &= cut_held(&dir, n)?;
-    pass &= named(&dir, n)?;
     pass &= cleared(&dir, n)?;
     pass &= whole(
         "F12",
@@ -2095,7 +2062,6 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("unpaid") => Some(unpaid(1)),
         Some("reopened") => Some(reopened(10_000, 7)),
         Some("held") => Some(cut_held(&std::env::temp_dir().join("device-harness"), n)),
-        Some("named") => Some(named(&std::env::temp_dir().join("device-harness"), 10)),
         Some("corrupt") => Some(super::corrupt::run(
             &std::env::temp_dir().join("device-harness"),
         )),

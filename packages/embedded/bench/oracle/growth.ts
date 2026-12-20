@@ -186,7 +186,7 @@ interface Listed {
   readonly owner: string;
 }
 
-/** A twin failure class listed in `reds.json` (`bench-store twin` reads it): not a growth row. */
+/** A failure class listed in `reds.json`: not a growth row. */
 interface Classed {
   readonly side: string;
   readonly class: string;

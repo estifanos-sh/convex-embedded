@@ -48,8 +48,7 @@
  * `heads` what a push of a record naming a row's rich text spends, alone and in a walked run, at 1,
  * 4 and 16 rich texts of the row started ({@link Replay.heads}); `apart` three devices' pushes of a
  * held field each of one row, the reads of each that another push or the row's settle lands in
- * beyond the row, at 1 and 10 rounds ({@link Replay.apart}), run once a run; `rooms <path>` the room order's
- * TypeScript port against the lines the Rust port wrote ({@link Rooms}); `admitted` a device's
+ * beyond the row, at 1 and 10 rounds ({@link Replay.apart}), run once a run; `admitted` a device's
  * directory row through its account's `Remove`, `Add` and `Reset` ({@link Admission}); `roomed` the
  * deployment's half of a room ({@link Roomed}); `succeeded` the deployment's admission of a
  * successor root ({@link Successors}), `reskip` among it. Every history's cost is judged as its
@@ -71,7 +70,6 @@ import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
 import { App } from "./app";
 import { Replay, type Settled, type Torn } from "./replay";
-import { Rooms } from "./rooms";
 import reds from "./reds.json";
 import { type Failure, type Ran, System } from "./system";
 import { errorMessage } from "../../src/lib/error";
@@ -1141,7 +1139,6 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "reskip") return (await reskip()) ? 0 : 1;
   if (args[0] === "holds") return (await holds()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
-  if (args[0] === "rooms") return new Rooms(args[1] ?? "").check() ? 0 : 1;
   if (
     args[0] === "growth" &&
     (args[2] === "answered" || args[2] === "args" || args[2] === "judged" || args[1] === "labels")

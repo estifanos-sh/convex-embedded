@@ -29,7 +29,7 @@ pub struct Recovery {
     pub work: lsm::counted::Tally,
 }
 
-pub fn slot(path: &str, name: &str) -> Result<(String, Vec<u8>), StorageError> {
+pub(super) fn slot(path: &str, name: &str) -> Result<(String, Vec<u8>), StorageError> {
     for at in 0..48 {
         let file = if at == 0 {
             path.to_owned()
@@ -51,7 +51,7 @@ pub fn slot(path: &str, name: &str) -> Result<(String, Vec<u8>), StorageError> {
     Err(StorageError::Invariant(format!("no slot names {name}")))
 }
 
-pub fn slots(path: &str, prefix: &str) -> Vec<String> {
+pub(super) fn slots(path: &str, prefix: &str) -> Vec<String> {
     (0..48)
         .filter_map(|at| {
             let file = if at == 0 {
@@ -70,7 +70,7 @@ pub fn slots(path: &str, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn flip(file: &str, bytes: &mut [u8], at: usize) -> Result<(), StorageError> {
+pub(super) fn flip(file: &str, bytes: &mut [u8], at: usize) -> Result<(), StorageError> {
     let byte = bytes.get_mut(at).ok_or_else(|| {
         StorageError::Invariant("the probe's damage lies past the file".to_owned())
     })?;
@@ -78,7 +78,7 @@ pub fn flip(file: &str, bytes: &mut [u8], at: usize) -> Result<(), StorageError>
     std::fs::write(file, bytes).map_err(|error| io(&error))
 }
 
-pub const SLOT: usize = 4096;
+pub(super) const SLOT: usize = 4096;
 
 /// The current file of calls beside the store at `path`, the one whose header names the later
 /// epoch, and where each of its frames starts (docs/spec/storage/outbox.md, Version and Frame).
@@ -109,7 +109,7 @@ fn calls(path: &str) -> Result<(String, Vec<u8>, Vec<usize>), StorageError> {
     Ok((file, bytes, frames))
 }
 
-pub fn arena(path: &str) -> Result<(), StorageError> {
+pub(super) fn arena(path: &str) -> Result<(), StorageError> {
     for name in ["store.blob.0", "store.blob.1"] {
         let (file, mut bytes) = slot(path, name)?;
         if bytes.len() > SLOT + lsm::NONCE + 8 {
@@ -121,7 +121,7 @@ pub fn arena(path: &str) -> Result<(), StorageError> {
     ))
 }
 
-pub fn file(store: &EmbeddedStore, at: usize) -> Result<u64, StorageError> {
+pub(super) fn file(store: &EmbeddedStore, at: usize) -> Result<u64, StorageError> {
     upload(store, at)?;
     let id = crate::fixture::minted("_storage", at);
     let meta = store
@@ -135,21 +135,21 @@ pub fn file(store: &EmbeddedStore, at: usize) -> Result<u64, StorageError> {
         .content)
 }
 
-pub fn chunk(store: &EmbeddedStore, content: u64) -> Result<bool, StorageError> {
+pub(super) fn chunk(store: &EmbeddedStore, content: u64) -> Result<bool, StorageError> {
     let mut out = vec![0; storage::CHUNK_ROOM];
     store
         .file()
         .read_chunk(content, 0, &mut out, &mut |_, _| {})
 }
 
-pub fn carried(carried: &[storage::Carried], prefix: &str) -> u64 {
+pub(super) fn carried(carried: &[storage::Carried], prefix: &str) -> u64 {
     carried
         .iter()
         .filter(|call| call.id.starts_with(prefix))
         .count() as u64
 }
 
-pub fn damage(
+pub(super) fn damage(
     dir: &Path,
     written: &str,
     store: EmbeddedStore,
