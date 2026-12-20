@@ -62,6 +62,7 @@ import { UntypedCheck } from "./untyped";
 import { SearchCheck } from "./search";
 import { SearchHostedCheck } from "./searchhosted";
 import { BatchedCheck } from "./batched";
+import { ConvergePlainCheck } from "./convergeplain";
 import { UnlandedCheck } from "./unlanded";
 import { RemovedCheck } from "./removed";
 import { UnreadCheck } from "./unread";
@@ -148,6 +149,8 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  * holding as many characters as the scale names.
  *
  * - `converge`: three devices type at random places in one note.
+ * - `converge-plain`: `converge`'s control on the same backend, three plain Convex clients
+ *   patching one plain document at the devices' rate (`convergeplain.ts`).
  * - `typists-N`, `typists-N-fields-F`: N devices, typist i in note i mod F.
  * - `drain`: one device offline for `operations` writes while another types, then back online;
  *   timed from its return until every device agrees. In every check a device that settles
@@ -441,6 +444,7 @@ const SPECS: Record<string, Spec> = {
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
   batched: { devices: 0, notes: 0, into: one },
+  "converge-plain": { devices: 0, notes: 0, into: one },
   ties: { devices: 0, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
   forged: { devices: 0, notes: 0, into: one },
@@ -872,6 +876,8 @@ if (workload === "search") {
   await new PulledCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "mismatch") {
   await new MismatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "converge-plain") {
+  await new ConvergePlainCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "batched") {
   await new BatchedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reset") {

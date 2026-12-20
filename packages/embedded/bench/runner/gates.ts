@@ -74,7 +74,7 @@ export class Gates {
     const workload = text(row?.workload);
     const window = this.#functions.windows.find((each) => each.name === name);
     const check = record(report.check) ? report.check : {};
-    const writes = /^typists-|^converge|^hosted/.test(workload);
+    const writes = /^typists-|^converge(?!-plain)|^hosted/.test(workload);
     return [
       ...(writes && window !== undefined ? this.#writes(name, workload, window) : []),
       ...this.#jumps(check),
@@ -143,6 +143,99 @@ export class Gates {
         note,
       });
     return gates;
+  }
+
+  /**
+   * The failures the platform makes on its own: every attempt any function lost on a document of
+   * the component (its log, folds, controls, receipts, admissions), and every `embedded:*` run that
+   * ended in an error or lost its last retry. Plain Convex makes neither for the same application,
+   * so any one is red (docs/spec/sync/push.yaml, Clean).
+   */
+  #internal(workload: string, window: Window): Gate {
+    const own = this.#functions
+      .conflicts(window)
+      .filter((pair) => pair.table.startsWith("embedded/"));
+    const failed = this.#functions
+      .within(window)
+      .filter(
+        (event) =>
+          /^embedded[:/]/.test(text(event.identifier)) &&
+          !event.willRetry &&
+          (Boolean(event.error) || record(event.occInfo)),
+      );
+    const at = sum(own.map((pair) => pair.count)) + failed.length;
+    return {
+      item: "T0",
+      gate: `${workload}: internal failures`,
+      unit: "attempts lost on the component's documents, plus embedded runs failed",
+      n: 0,
+      m: 0,
+      at,
+      atM: failed.length,
+      bound: "0 (atM: embedded runs that failed after their retries)",
+      pass: at === 0,
+      note: own
+        .slice(0, 3)
+        .map((pair) => `${pair.reader} read ${pair.table} written by ${pair.writer}: ${pair.count}`)
+        .join("; "),
+    };
+  }
+
+  /**
+   * `converge` against `converge-plain` in the same race: the attempts its pushes lost on the
+   * application's own rows per keystroke at most plain Convex's on its one document, its pushes'
+   * p50 within plain's and its p99 within twice its p50.
+   */
+  #plainRate(name: string, workload: string, window: Window): Gate[] {
+    if (workload !== "converge") return [];
+    const control = this.#functions.windows.find((each) => each.name === `${name}-plain`);
+    const plainRow = this.#rows.find(([each]) => each === `${name}-plain`)?.[1];
+    if (control === undefined || plainRow === undefined) return [];
+    const keystrokes = Number(
+      records(this.#rows.find(([each]) => each === name)?.[1].rows)[0]?.ops ?? 0,
+    );
+    const plainKeystrokes = Number(records(plainRow.rows)[0]?.ops ?? 0);
+    if (keystrokes === 0 || plainKeystrokes === 0) return [];
+    const ours = sum(
+      this.#functions
+        .conflicts(window)
+        .filter((pair) => side(pair.reader) === "push" && !pair.table.startsWith("embedded/"))
+        .map((pair) => pair.count),
+    );
+    const theirs = this.#conflicts(this.#functions, control, "plain:write").count;
+    const push = this.#functions.functions(window).get("embedded:push");
+    const write = this.#functions.functions(control).get("plain:write");
+    const note =
+      `ours ${keystrokes} keystrokes, ${ours} lost on application rows, push p50/p99 ` +
+      `${push?.p50Ms ?? "-"}/${push?.p99Ms ?? "-"} ms; plain ${plainKeystrokes} keystrokes, ${theirs} ` +
+      `lost, write p50/p99 ${write?.p50Ms ?? "-"}/${write?.p99Ms ?? "-"} ms`;
+    const p50 = push?.p50Ms ?? Infinity;
+    return [
+      {
+        item: "T0",
+        gate: `${workload}: attempts lost on application rows per keystroke, ours then plain Convex's`,
+        unit: "attempts lost per keystroke",
+        n: keystrokes,
+        m: plainKeystrokes,
+        at: round(ours / keystrokes),
+        atM: round(theirs / plainKeystrokes),
+        bound: "ours <= plain",
+        pass: ours / keystrokes <= theirs / plainKeystrokes,
+        note,
+      },
+      {
+        item: "T0",
+        gate: `${workload}: push p50, then plain Convex's write p50 (ms)`,
+        unit: "ms",
+        n: keystrokes,
+        m: plainKeystrokes,
+        at: p50,
+        atM: write?.p50Ms ?? 0,
+        bound: "ours <= plain, and p99 <= 2x p50",
+        pass: p50 <= (write?.p50Ms ?? 0) && (push?.p99Ms ?? Infinity) <= 2 * p50,
+        note,
+      },
+    ];
   }
 
   /** The conflicts within `window` of `reader`'s runs, or of every function's, and those that failed. */
@@ -389,6 +482,7 @@ export class Gates {
     const hosted = this.#functions
       .conflicts(window)
       .filter((c) => side(c.writer) === "app" || side(c.reader) === "app");
+    gates.push(this.#internal(workload, window), ...this.#plainRate(name, workload, window));
     gates.push(
       occ("push x push", pair("push", "push")),
       occ("push x settle", pair("push", "settle")),

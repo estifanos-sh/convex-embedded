@@ -126,7 +126,11 @@ backend or preview, so its resets keep and restore only what it writes, in any o
 runs the product checks (`bench/checks.ts`), the workloads the rebuild is held to, each device a
 Node or Bun process of its own, its store on a worker thread over the addon, typing replicated mutations of the bench's application
 (`bench/linear/convex`) into notes holding `--scales` characters: `converge` (three devices at
-random places in one note), `drain` (one device offline for `--operations` writes while another
+random places in one note), `converge-plain` (`converge`'s control on the same backend: three
+plain Convex clients patching one plain document through `plain:write` at the devices' rate and
+draws, `bench/convergeplain.ts`; run beside `converge`, its window holds `converge` to the
+attempts plain Convex loses on its document per keystroke and to its write's p50, with a p99
+within twice that p50, docs/spec/sync/push.yaml, Clean), `drain` (one device offline for `--operations` writes while another
 types, timed from its return), `drain-text` (`drain` on a plain text, the returning device's pins
 released, so the field's floor passes its base while it is away, `sequencer:stats` witnessing it),
 `late` (a device whose store first opens with no deployment URL inserts its note and types into

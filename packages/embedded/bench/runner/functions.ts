@@ -23,6 +23,7 @@ interface Stats {
   totalMs: number;
   p50Ms: number;
   p90Ms: number;
+  p99Ms: number;
   userP50Ms: number;
   databaseReadDocuments: number;
   databaseReadBytes: number;
@@ -202,6 +203,7 @@ export class Functions {
       totalMs: round(times.reduce((sum, time) => sum + time, 0)),
       p50Ms: round(middle(times)),
       p90Ms: round(times[Math.floor(times.length * 0.9)] ?? 0),
+      p99Ms: round(times[Math.floor(times.length * 0.99)] ?? 0),
       userP50Ms: round(middle(milliseconds("userExecutionTime"))),
       databaseReadDocuments: mean(USAGE[0]),
       databaseReadBytes: mean(USAGE[1]),

@@ -102,6 +102,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
 // The product checks (bench/checks.ts), and beside them any `typists-N` or `typists-N-fields-F`.
 const CHECKS = [
   "converge",
+  "converge-plain",
   "converge-edit",
   "nest",
   "drain",
@@ -707,6 +708,16 @@ const backendRace = async (
           ["env", "set", "CONVEX_EMBEDDED_RELAYS", relay.tap.url],
           { cwd: deployed, env: workspace.environment(backend.env), signal },
         ),
+      );
+    // `EMBEDDED_BENCH_STARTS=1` turns on the deployment's per-syscall lines (`calls.ts`, START), whose
+    // stamps time a push's segments.
+    if (process.env.EMBEDDED_BENCH_STARTS === "1")
+      await stall.guard("env set starts", (signal) =>
+        workspace.must(workspace.bin("convex"), ["env", "set", "EMBEDDED_BENCH_STARTS", "1"], {
+          cwd: deployed,
+          env: workspace.environment(backend.env),
+          signal,
+        }),
       );
     if (plain !== undefined)
       plainProject = await stall.guard("plain deploy", (signal) => deploy(plain, signal));
