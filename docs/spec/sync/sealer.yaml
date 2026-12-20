@@ -154,7 +154,10 @@ Needed:
     names verified and none refused, since the session's identity read last answered, an event
     its answer ends (fields/sealed.yaml, Unkeyed), unless this device signed its root and holds the
     whole log (sync/keys.yaml, Hosted), so no device seals to a member a log it stopped reading has
-    since removed; offline it seals against the kept log. A
+    since removed; offline it seals against the kept log. Online is the host's network state as the
+    core was last told it (sync/remote.yaml, Retried), never that a client runs: a core opened
+    offline, after a relaunch or a power cut, whose session has read nothing, seals against the
+    kept log too, for no answer it could wait on will come. A
     re-key the account's own rotation owes (sync/keys.yaml, Generation) is made in each needed
     audience, and in another once it is needed: until then no device seals to it at the old
     generation, so a removed device reads nothing sealed there after the rotation.
