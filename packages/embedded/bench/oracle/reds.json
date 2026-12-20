@@ -36,6 +36,119 @@
     "owner": "engine (T-01a291c9)"
   },
   {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "push",
+    "counter": "allocations",
+    "growth": 4.3,
+    "owner": "engine (T-01a291c9)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "push",
+    "counter": "allocated",
+    "growth": 4.5,
+    "owner": "engine (T-01a291c9)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "refuse",
+    "counter": "allocations",
+    "growth": 4.6,
+    "owner": "engine (T-01a291c9)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "refuse",
+    "counter": "allocated",
+    "growth": 4.9,
+    "owner": "engine (T-01a291c9)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "refuse",
+    "counter": "file bytes",
+    "growth": 14.2,
+    "owner": "engine (T-01a291c9)",
+    "note": "falls to 1.8x at a 5,000-character base, where a larger constant write dominates"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "sync",
+    "counter": "allocations",
+    "growth": 2.5,
+    "owner": "engine (T-01a291c9)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "sync:held",
+    "counter": "allocations",
+    "growth": 3.6,
+    "owner": "engine (T-01a291c9)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "sync:held",
+    "counter": "allocated",
+    "growth": 3.4,
+    "owner": "engine (T-01a291c9)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "push",
+    "counter": "file bytes",
+    "growth": 2.5,
+    "owner": "engine (T-01a291c9)",
+    "note": "falls below 2x at a 5,000-character base"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "push",
+    "counter": "answer bytes",
+    "growth": 2.2,
+    "owner": "engine (T-01a291c9)",
+    "note": "falls below 2x at a 5,000-character base"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "refuse",
+    "counter": "answer bytes",
+    "growth": 2.2,
+    "owner": "engine (T-01a291c9)",
+    "note": "falls below 2x at a 5,000-character base"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "writers",
+    "op": "sync:held",
+    "counter": "answer bytes",
+    "growth": 2.2,
+    "owner": "engine (T-01a291c9)",
+    "note": "falls below 2x at a 5,000-character base"
+  },
+  {
     "side": "scale",
     "harness": "core spaced keystroke",
     "gate": "a keystroke push reads and writes within 1.6x a plain Convex patch of the rows it touches plus the documents the spec names (principles.Cost)",
