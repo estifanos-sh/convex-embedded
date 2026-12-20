@@ -288,9 +288,6 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
   @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
   @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
   @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []
-  /// The ids `results` lists: a page may repeat a row the page before it listed
-  /// (docs/spec/queries/pagination.yaml, Resumed), which the list keeps once, where it first stood.
-  @ObservationIgnored private var seen = Set<Item.ID>()
   /// The first index of `results` a read rewrote since the last `take()`, nil while none did.
   @ObservationIgnored private var rewrote: Int?
 
@@ -365,7 +362,6 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
       kept += taken[first].given
       first += 1
     }
-    for item in results[kept...] { seen.remove(item.id) }
     taken.removeSubrange(first...)
     var items: [Item] = []
     var loading = false
@@ -376,9 +372,8 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
         failed = page.failed
         break
       }
-      let before = items.count
-      for item in result.page where seen.insert(item.id).inserted { items.append(item) }
-      taken.append((page.answers, items.count - before))
+      items.append(contentsOf: result.page)
+      taken.append((page.answers, result.page.count))
     }
     let atStart = pages.first?.value == nil
     let next: State =
