@@ -10,7 +10,7 @@ import {
   fstatSync,
   mkdtempSync,
   openSync,
-  readFileSync,
+  readSync,
   rmSync,
   watch,
 } from "node:fs";
@@ -195,12 +195,20 @@ export class Backend {
     if (child.exitCode !== null || child.signalCode !== null)
       throw new Error(`convex-local-backend exited ${child.exitCode ?? child.signalCode}`);
     const log = join(this.#scratch, "backend.log");
+    const read = openSync(log, "r");
+    let at = from;
+    let line = "";
     await new Promise<void>((resolve, reject) => {
       const watcher = watch(log);
       const end = (): void => {
         child.off("exit", exited);
         watcher.close();
+        closeSync(read);
         signal?.removeEventListener("abort", aborted);
+      };
+      const failed = (error: Error): void => {
+        end();
+        reject(error);
       };
       const exited = (code: number | null, killed: NodeJS.Signals | null): void => {
         end();
@@ -210,14 +218,21 @@ export class Backend {
         end();
         reject(signal?.reason);
       };
+      // The unfinished last line is carried, since a write can end mid-line.
       const heard = (): void => {
-        if (LISTENING.test(readFileSync(log).subarray(from).toString())) {
+        const appended = Buffer.alloc(Math.max(0, fstatSync(read).size - at));
+        at += readSync(read, appended, 0, appended.length, at);
+        const text = line + appended.toString();
+        if (LISTENING.test(text)) {
           end();
           resolve();
+          return;
         }
+        line = text.slice(text.lastIndexOf("\n") + 1);
       };
       child.once("exit", exited);
       watcher.on("change", heard);
+      watcher.on("error", failed);
       signal?.addEventListener("abort", aborted, { once: true });
       heard();
     });
