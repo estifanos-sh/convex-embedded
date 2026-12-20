@@ -91,24 +91,15 @@ Mismatch:
   from: [Online, principles.Convex, principles.Deterministic, mutations/online.Barrier]
   checked: [mismatch, epochs]
 
-Terminal:
-  rule: >-
-    On any other failure that ends replication (sync/replication.yaml, Terminal), every hosted
-    watch (a replicated function's, never a device-only one's, which reads the store alone), and
-    every watch, call and mutation of the deployment's own, answers that error, never the store's
-    rows, until an identity is accepted; a fault of the driver's own excepted (Faulted).
-  from: [principles.Typed, principles.Deterministic]
-  checked: [terminal]
-
 Faulted:
   rule: >-
     On a fault of the driver's own that ends replication (`EMBEDDED_INVARIANT`, sync/replication.yaml,
     Terminal), the deployment answered nothing the device cannot take, so every hosted watch and
     query call answers as offline (Online), from the store, as on a mismatch (Mismatch), and the
     fault stands on the connection state alone; every watch, call and mutation of the
-    deployment's own answers it, as Terminal states. A driver fault never keeps the application
+    deployment's own answers it (sync/replication.yaml, Terminal). A driver fault never keeps the application
     from its store.
-  from: [Online, Mismatch, Terminal, principles.NoLoss, principles.Deterministic]
+  from: [Online, Mismatch, sync/replication.Terminal, principles.NoLoss, principles.Deterministic]
 
 Call:
   rule: >-

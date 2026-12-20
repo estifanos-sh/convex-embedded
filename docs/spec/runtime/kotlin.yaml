@@ -336,14 +336,7 @@ Lines:
     end and first frame, each by compare-and-set; a superseded line's events reach nothing, a send
     that fails lets its socket go and reports its end once, and a line still connecting is cancelled
     as it is let go of, since OkHttp holds a close until the socket opens.
-  from:
-    [
-      sync/driver.Early,
-      sync/driver.Clocks,
-      sync/driver.Silence,
-      runtime/calls.Socket,
-      principles.Events,
-    ]
+  from: [sync/driver.Early, sync/driver.Clocks, runtime/calls.Socket, principles.Events]
 
 Transferred:
   rule: >-

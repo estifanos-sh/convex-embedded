@@ -32,7 +32,7 @@ socket closed (`nextBackoff`), doubling to a cap, reset only after the session h
 its last reconnect (`hasSyncedPastLastReconnect`). A paused socket during a token change follows
 convex-js's [`AuthenticationManager`](https://github.com/convex/convex-js/blob/main/src/browser/sync/authentication_manager.ts). Inbound backpressure leans on the deployment's own bound,
 convex-backend's [`SYNC_MAX_SEND_TRANSITION_COUNT`](https://github.com/convex/convex-backend/blob/main/crates/common/src/knobs.rs): a device that reads slowly gets fewer, coarser
-transitions and loses nothing (`docs/spec/sync/frames.yaml`, Coarser).
+transitions and loses nothing (`docs/spec/sync/frames.yaml`, Browser).
 
 ## Where it sits
 

@@ -41,7 +41,7 @@ Stamped:
     Each key names whom its call runs as through its epoch, the page's count of `identity.set`
     calls before it, and the page writes one stamp a client and epoch before any key of that epoch,
     so no key is ever unstamped. The stamp is signed out once the page set no source; the issuer
-    and subject of the first token its source yields (unverified, as sync/auth/admit.yaml, Set
+    and subject of the first token its source yields (unverified, as runtime/kernel.yaml, Admitted
     reads them), signed out for a token that is not a JWT naming both, since the deployment refuses
     any other and the session runs signed out (sync/auth/switch.yaml, Refused); and, before any set,
     the store's own identity by its partition key, which the page reads once its worker attaches.

@@ -41,25 +41,18 @@ Unaccepted:
     identity read follows a pause, so an identity answer reaches only a session not yet accepted.
     A provider awaiting the deployment when the mismatch is met, or whose token is read while it
     stands, keeps awaiting it, as it does while the network is down: its calls wait and its watches
-    load (sync/auth/admit.yaml, Set), and `onChange` reports nothing (sync/auth/admit.yaml,
-    Reported), until the identity answer that accepts judges its token; on a device that never
+    load, and `onChange` reports nothing (runtime/kernel.yaml, Admitted), until the identity answer that accepts judges its token; on a device that never
     takes the deployment's code they wait for good, the status's `protocol` saying why
     (sync/upgrade.yaml, Shown), and nothing a call or watch answers names the hold.
   from:
     [
       Mismatch,
-      sync/auth/admit.Set,
-      sync/auth/admit.Reported,
       sync/auth/switch.Paused,
       principles.NoLoss,
       principles.Deterministic,
       principles.Events,
     ]
   checked: [mismatch, epochs]
-
-Ended:
-  rule: An ended store is no mismatch; the core reopens it and replicates on the new instance.
-  from: []
 
 Terminal:
   rule: >-
@@ -68,14 +61,15 @@ Terminal:
     again on the reconnect backoff, as Convex's client reconnects
     only for its socket. An answer of the deployment's the device cannot take (a protocol error, a
     refusal no retry changes) or a fault of the driver's own ends replication with its typed code,
-    reported once in the status and answered by every answer waiting on the deployment
-    (queries/watches.yaml, Terminal), a fault of the driver's own by the deployment's own answers
-    alone, the hosted watches reading the store (queries/watches.yaml, Faulted); the connection
-    state carries a narrower code where the
-    failure has one (`EMBEDDED_INVARIANT` for a fault of the driver's own, as the store's own
-    codes) and `EMBEDDED_REPLICATION` for the rest; local reads and writes go on and committed writes stay in the outbox, counted in
-    flight. Only the host's next `start` or the network coming back up meets the deployment again.
-  from: [Mismatch, Unaccepted, Ended, principles.Convex, principles.Events, principles.NoLoss]
+    reported once in the status. Every hosted watch (a replicated function's, never a device-only
+    one's, which reads the store alone) and every watch, call and mutation of the deployment's own
+    then answers that error, never the store's rows, until an identity is accepted; a fault of the
+    driver's own is answered by the deployment's own alone, the hosted watches reading the store
+    (queries/watches.yaml, Faulted). The connection state carries a narrower code where the failure
+    has one (`EMBEDDED_INVARIANT` for a fault of the driver's own, as the store's own codes) and
+    `EMBEDDED_REPLICATION` for the rest; local reads and writes go on and committed writes stay in
+    the outbox, counted in flight. Only the host's next `start` or the network coming back up meets the deployment again.
+  from: [Mismatch, Unaccepted, principles.Convex, principles.Events, principles.NoLoss]
   checked: [terminal]
 
 Answers:

@@ -35,12 +35,6 @@ Lost:
   from: [Ends]
   checked: [handshake]
 
-Released:
-  rule: >-
-    A socket the core drops while connecting is released by its host at once: a browser opens one
-    connection to a host at a time (RFC 6455, 4.1), so a hung handshake would block the next.
-  from: [principles.Events]
-
 DownAtStart:
   rule: >-
     A page whose network hint is down as it starts its worker says so: the worker dials nothing as it
@@ -54,12 +48,6 @@ Backoff:
     entropy, running only while the network is up, and starting over once the session synced past its
     last reconnect (`hasSyncedPastLastReconnect`); it outlives the client that armed it.
   from: [principles.Convex, principles.Events]
-
-Silence:
-  rule: >-
-    A socket silent 60 s is closed and reconnected; silence counts only while the core waits on the
-    socket, never while backpressure holds a frame.
-  from: [principles.Events, sync/frames.Credit]
 
 Network:
   rule: >-
@@ -85,7 +73,7 @@ Early:
     the socket went, lets it go and dials afresh. A socket no dial adopted goes with the remote's
     close, so the handshake overlaps the store's open and install and never moves when the session
     dials (Installed).
-  from: [Installed, DownAtStart, Released, principles.Events]
+  from: [Installed, DownAtStart, principles.Events]
 
 Modified:
   rule: >-
@@ -264,7 +252,7 @@ Clocks:
     (`serverInactivityThreshold`). `tools/generate.ts` generates `value::Clocks`
     (`crates/value/src/limits.rs`) from `CLOCKS_DECLARATION`, which the core's clocks wait by. It bounds nothing the
     deployment checks, so no contract digests it.
-  from: [Backoff, Silence]
+  from: [Backoff, principles.Events]
 
 Url:
   rule: >-

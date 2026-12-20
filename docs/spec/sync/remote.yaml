@@ -54,25 +54,16 @@ Numbered:
 Clocked:
   rule: >-
     The driver keeps exactly the three clocks Principle 3 leaves, each Convex's own: the reconnect
-    backoff, the silence close of the socket it waits on, and the store's next deadline, whose job
+    backoff, the silence close (60 s) of the socket it waits on, and the store's next deadline, whose job
     is the core's to run. It does their arithmetic over the time each call hands it and names the
     earliest instant it must be woken at, firing what came due, each clock a turn of its own. The
-    backoff's first wait follows how the last connection ended (a key of Convex's
-    `serverDisconnectErrors`, the client's own close, or Convex's default), doubles for each
-    failure in a row up to `Clocks::LONGEST_MS`, is jittered by up to half either way from the top
-    53 bits of the core's entropy, and counts failures until the session syncs past them; while
-    the network is down a wait on it has no instant, and the network coming up ends it at once.
+    backoff, whose waits are Convex's (sync/driver.yaml, Clocks, Backoff), counts failures until the session syncs past
+    them; while the network is down a wait on it has no instant, and the network coming up ends it
+    at once.
     Silence is measured from a connect, an open and each frame taken, only while the core waits on
     that socket, held while a frame waits in the host's queue. A frame that could not be sent
     closes the socket as Convex's `closeAndReconnect("FailedToSendMessage")` does.
-  from:
-    [
-      sync/driver.Clocks,
-      sync/driver.Backoff,
-      sync/driver.Silence,
-      mutations/online.Offline,
-      principles.Events,
-    ]
+  from: [sync/driver.Clocks, sync/driver.Backoff, mutations/online.Offline, principles.Events]
 
 Retried:
   rule: >-

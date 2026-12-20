@@ -164,8 +164,7 @@ Gated:
     deployment can admit it (sync/auth/admit.yaml, First), so no call runs as an identity it was not
     made as. A call taken after the store began to close is refused while those before it run, and
     once it closes the calls waiting for a partition nothing can now enter are refused.
-  from:
-    [sync/auth/admit.Withdrawn, sync/auth/admit.First, runtime/calls.Call, principles.Authorization]
+  from: [Admitted, sync/auth/admit.First, runtime/calls.Call, principles.Authorization]
 
 Loaded:
   rule: >-
@@ -381,7 +380,9 @@ Admitted:
   rule: >-
     The core numbers one token provider for each client that arrives, past the providers of an
     instance that ended, and its calls and watches run as the identity the store holds until its
-    first source. A set source withdraws what the one before admitted; its token is read, a token
+    first source. A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
+    watches load until the next identity is admitted, none running as the old identity or in its
+    partition, and `clear` admits signed out at once, offline. A set source's token is read, a token
     null and null again after a forced refresh naming no one, as Convex's client judges it. The
     identity the store already holds is admitted offline, recognised by the `iss` and `sub` the
     token claims, unverified and never used to accept a new one; any other is the deployment's to
@@ -392,16 +393,11 @@ Admitted:
     failed stays unadmitted, and the next turn reads again and admits it unless its source was
     replaced since (Broken). A
     move of the store, whoever made it, is judged for every provider and runs every watch again;
-    `onChange` reports once per source (sync/auth/admit.yaml, Reported).
-  from:
-    [
-      sync/auth/admit.Set,
-      sync/auth/admit.Clear,
-      sync/auth/admit.First,
-      sync/auth/admit.Reported,
-      Broken,
-      principles.Authorization,
-    ]
+    `onChange` reports once per `set`, for the current source: `true` when admitted, `false` when the
+    provider names no one or the deployment refuses its token (the session then runs signed out);
+    `clear` and a provider awaiting the deployment, a deployment of another contract holding it
+    awaiting too (sync/replication.yaml, Unaccepted), report nothing.
+  from: [Broken, principles.Authorization]
 
 Supervised:
   rule: >-

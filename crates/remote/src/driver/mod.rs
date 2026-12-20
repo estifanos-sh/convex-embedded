@@ -833,7 +833,7 @@ impl RemoteDriver {
         self.rows.sent(subscription)
     }
 
-    /// docs/spec/sync/remote.yaml, Turn
+    /// docs/spec/sync/remote.yaml, Turn; docs/spec/sync/frames.yaml, Credit
     #[must_use]
     pub fn credit(&self, socket: u32) -> bool {
         self.credit == Some(socket)

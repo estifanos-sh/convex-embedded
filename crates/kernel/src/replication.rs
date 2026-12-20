@@ -334,6 +334,7 @@ impl Core {
     }
 
     /// docs/spec/sync/driver.yaml, Installed
+    /// docs/spec/sync/replication.yaml, Identity
     fn wanted(&self) -> bool {
         self.replication.options.is_some()
             && self.is_open()
