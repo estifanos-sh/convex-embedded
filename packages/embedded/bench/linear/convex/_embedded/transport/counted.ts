@@ -7,8 +7,8 @@ import * as $app from "../../counted.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "counted").register(["caught"]);
+const $transports = new Transports($app, "counted").register(["audited", "caught"]);
 
-export const { caught } = $transports;
+export const { audited, caught } = $transports;
 
 export const embeddedRun = new Transports($app, "counted").runs();

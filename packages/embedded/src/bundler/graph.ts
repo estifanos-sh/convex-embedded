@@ -65,7 +65,7 @@ export class ModuleGraph {
         source === undefined ? [] : [...source.refused, ...(local ? source.mutating : [])];
       if (refused.length > 0)
         throw new EmbeddedDefinitionError(
-          `device function ${this.project.relative(entry)} reaches ${this.project.relative(file)}, which uses ${refused.join(", ")} outside a replicated mutation: only the deployment answers a function handle or a component but the embedded one and Convex Auth's getSession, so call it from a replicated mutation, which the deployment decides, or from a function the deployment runs`,
+          `device function ${this.project.relative(entry)} reaches ${this.project.relative(file)}, which uses ${refused.join(", ")} outside a replicated mutation: only the deployment answers a function handle, its audit log or a component but the embedded one and Convex Auth's getSession, so call it from a replicated mutation, which the deployment decides, or from a function the deployment runs`,
         );
     }
     this.reach.set(

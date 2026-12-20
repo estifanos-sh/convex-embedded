@@ -125,7 +125,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       spent: "remote query",
       window: "remote query",
     },
-    counted: { caught: "mutation" },
+    counted: { audited: "mutation", caught: "mutation" },
     ctxheavy: { write: "remote mutation" },
     deferred: {
       cancel: "mutation",

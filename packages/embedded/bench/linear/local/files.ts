@@ -1,8 +1,9 @@
-import { log, makeFunctionReference, signJwt } from "convex/server";
+import { makeFunctionReference, signJwt } from "convex/server";
 import { v, type GenericId } from "convex/values";
 
 import { local } from "../convex/_embedded/local";
-import type { Bundled, Handles, Jwt } from "../../../../../docs/spec/errors/unsupported.yaml";
+import type { Bundled, Jwt } from "../../../../../docs/spec/errors/unsupported.yaml";
+import type { Deployment } from "../../../../../docs/spec/mutations/replay.yaml";
 
 /**
  * A file of `bytes` bytes stored on the device, built of one page's Blob: React Native's `Blob`
@@ -46,25 +47,27 @@ const attach = makeFunctionReference<
 >("attachments:attach");
 
 /**
- * A handle of `attachments:attach`, or an audit log entry: {@link Handles}. The handle is asked as
- * a linked package's `createFunctionHandle` asks it, through convex-js's syscall, which no bundle
- * sees in an application's own text ({@link Bundled}).
+ * A handle of `attachments:attach`, or an audit log entry, which a local function cannot reach
+ * ({@link Deployment}): each asked as a linked package's `createFunctionHandle` or `log.audit` asks
+ * it, through convex-js's syscall, which no bundle sees in an application's own text ({@link Bundled}).
  */
 export const fileSyscall = local.action({
   args: { syscall: v.union(v.literal("handle"), v.literal("audit")) },
   handler: async (_, { syscall }): Promise<string | null> => {
-    if (syscall === "handle") {
-      const asyncSyscall: unknown = Reflect.get(Reflect.get(globalThis, "Convex"), "asyncSyscall");
-      if (typeof asyncSyscall !== "function") return "no asyncSyscall";
-      return String(
-        await Reflect.apply(asyncSyscall, undefined, [
-          "1.0/createFunctionHandle",
-          JSON.stringify({ functionReference: "attachments:attach" }),
-        ]),
-      );
-    }
-    await log.audit({ event: "fileSyscall" });
-    return null;
+    const asyncSyscall: unknown = Reflect.get(Reflect.get(globalThis, "Convex"), "asyncSyscall");
+    if (typeof asyncSyscall !== "function") return "no asyncSyscall";
+    return String(
+      await Reflect.apply(
+        asyncSyscall,
+        undefined,
+        syscall === "handle"
+          ? [
+              "1.0/createFunctionHandle",
+              JSON.stringify({ functionReference: "attachments:attach" }),
+            ]
+          : ["1.0/auditLog", JSON.stringify({ body: { event: "fileSyscall" } })],
+      ),
+    );
   },
 });
 

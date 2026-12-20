@@ -132,10 +132,12 @@ export class Registry {
     private readonly store: Versions,
     private readonly contexts: Readonly<Record<string, number>> = {},
   ) {
-    // convex-js's `createFunctionHandle` is the one syscall the deployment's code makes outside
-    // `ctx` (`performAsyncSyscall`); the oracle answers it with the function's name.
+    // convex-js's `createFunctionHandle` and `log.audit` are the syscalls the deployment's code
+    // makes outside `ctx` (`performAsyncSyscall`); the oracle answers the first with the function's
+    // name and takes the second's line.
     Reflect.set(globalThis, "Convex", {
       asyncSyscall: async (op: string, args: string): Promise<string> => {
+        if (op === "1.0/auditLog") return JSON.stringify(null);
         const name: unknown = Reflect.get(Object(JSON.parse(args)), "name");
         if (op !== "1.0/createFunctionHandle" || typeof name !== "string")
           throw new EmbeddedInvariantError(`oracle: no syscall ${op}`);

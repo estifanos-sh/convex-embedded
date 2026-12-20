@@ -6,7 +6,8 @@
 //! Alice calls `counted:caught`, whose handler catches what its sharded counter call throws:
 //! online, the call lands once and answers what the deployment's run returned, `true`, never the
 //! device run's caught `false`; made offline, it waits across a relaunch and lands once when she
-//! is back online.
+//! is back online. Her `counted:audited`, whose handler catches what `log.audit` throws, answers
+//! the deployment's run's `true` too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -55,6 +56,12 @@ fn forwarded(pack: &str, program: &str, dir: &Path) -> Result<serde_json::Value,
     world.settle()?;
 
     let online = world.call(0, CallKind::Mutation, "counted:caught", &caught("online"));
+    let audited = world.call(
+        0,
+        CallKind::Mutation,
+        "counted:audited",
+        &object(&[("action", Value::String("visited".to_owned()))]),
+    );
     let landed = counted(&mut world, "online")?;
 
     world.network(0, false)?;
@@ -86,7 +93,7 @@ fn forwarded(pack: &str, program: &str, dir: &Path) -> Result<serde_json::Value,
         Err(error) => serde_json::json!(error),
     };
     Ok(serde_json::json!({
-        "online": { "answer": said(&online), "counted": landed },
+        "online": { "answer": said(&online), "counted": landed, "audited": said(&audited) },
         "offline": {
             "settled offline": waited.is_some(),
             "counted offline": before,
@@ -119,6 +126,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     println!("forwarded {found}");
     let pass = found["online"]["answer"] == serde_json::json!(true)
         && found["online"]["counted"] == serde_json::json!(1.0)
+        && found["online"]["audited"] == serde_json::json!(true)
         && found["offline"]["settled offline"] == serde_json::json!(false)
         && found["offline"]["counted offline"] == serde_json::json!(0.0)
         && found["offline"]["counted relaunched offline"] == serde_json::json!(0.0)
@@ -127,7 +135,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         && found["offline"]["counted after it"] == serde_json::json!(2.0);
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "a replicated mutation calling an installed component, its handler catching the device's refusal, is the deployment's to decide: online it lands once with the deployment's answer, offline it waits across a relaunch and lands once (mutations/replay.yaml, Deployment)", "pass": pass })
+        serde_json::json!({ "gate": "a replicated mutation calling an installed component, or log.audit, its handler catching the device's refusal, is the deployment's to decide: online it lands once with the deployment's answer, offline it waits across a relaunch and lands once (mutations/replay.yaml, Deployment)", "pass": pass })
     );
     if pass {
         ExitCode::SUCCESS

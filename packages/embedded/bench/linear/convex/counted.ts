@@ -1,3 +1,4 @@
+import { log } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/counted";
@@ -16,6 +17,23 @@ export const caught = replicated.mutation({
   handler: async (ctx, { name }) => {
     try {
       await ctx.runMutation(components.shardedCounter.public.add, { name, count: 1, shards: 1 });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+});
+
+/**
+ * An audit log line, the handler catching what `log.audit` throws: whether it was written. The
+ * audit log is the deployment's, so as {@link caught} the answer is the deployment's run's, `true`.
+ */
+export const audited = replicated.mutation({
+  args: { action: v.string() },
+  returns: v.boolean(),
+  handler: async (_ctx, { action }) => {
+    try {
+      await log.audit({ action });
       return true;
     } catch {
       return false;

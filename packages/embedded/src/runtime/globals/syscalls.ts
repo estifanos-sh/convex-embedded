@@ -10,7 +10,7 @@ export class Syscalls {
   /** {@link Refused} */
   private refuse(): never {
     return this.globals.engine.natives.run.unsupported(
-      "log.audit answers on the deployment, which holds the audit log: call it in a function the deployment runs.",
+      "getServiceToken and getServiceUrl answer in an action the deployment runs, which holds its services' credentials.",
     );
   }
 
@@ -30,6 +30,7 @@ export class Syscalls {
   private async asyncSyscall(op: unknown, json: unknown): Promise<string> {
     if (op === "1.0/signJwt") return await this.read(Op.signJwt, json);
     if (op === "1.0/createFunctionHandle") return await this.read(Op.handle, json);
+    if (op === "1.0/auditLog") return await this.read(Op.audit, json);
     return this.refuse();
   }
 

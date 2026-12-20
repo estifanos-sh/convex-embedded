@@ -32,9 +32,10 @@ Jwt:
 
 Syscalls:
   rule: >-
-    A device refuses every syscall convex-js makes outside `ctx` but `signJwt` (Jwt) and
-    `createFunctionHandle` (mutations/replay.yaml, Deployment): the audit log `log.audit` writes is
-    the deployment's, and the deployment's run answers as Convex does. One a device run reaches
+    A device refuses every syscall convex-js makes outside `ctx` but `signJwt` (Jwt),
+    `createFunctionHandle` and `log.audit` (mutations/replay.yaml, Deployment): `getServiceToken`
+    and `getServiceUrl` answer in an action with the deployment's service credentials, which never
+    ship to a device, and the deployment's run answers as Convex does. One a device run reaches
     throws `EMBEDDED_UNSUPPORTED`, an error the engine builds, so no application forges that code
     (errors/codes.yaml, Forged).
   from: [principles.Convex, principles.Typed]
@@ -44,7 +45,8 @@ Bundled:
     What a replicated query or a local function would be refused on every device (Syscalls;
     mutations/replay.yaml, Deployment) is refused before it ships where an application's own text
     spells it: a device function whose own closure (runtime/bundler.yaml, Spelled: never a linked
-    package's or a generated file's) imports `createFunctionHandle` from `convex/server` or names
+    package's or a generated file's) imports `createFunctionHandle` from `convex/server`, calls
+    convex/server's `log.audit`, or names
     `components.<mount>` of `_generated/api` for any mount but `embedded` and
     `auth.public.getSession`, outside a replicated mutation's builder call, fails its bundle
     `EMBEDDED_DEFINITION` naming the function, the file and what it uses, so a function that would

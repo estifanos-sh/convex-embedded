@@ -75,6 +75,8 @@ export const Op = {
   fileChunk: 39,
   // docs/spec/runtime/shim.yaml, Asked; docs/spec/mutations/replay.yaml, Deployment
   handle: 40,
+  // docs/spec/runtime/shim.yaml, Asked; docs/spec/mutations/replay.yaml, Deployment
+  audit: 41,
 } as const;
 
 /** {@link Asked} */

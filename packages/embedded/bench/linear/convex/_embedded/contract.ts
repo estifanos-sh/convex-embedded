@@ -118,6 +118,7 @@ const entries = {
     window: { kind: "query", placement: "remote", visibility: "public" },
   },
   counted: {
+    audited: { kind: "mutation", placement: "replicated", visibility: "public" },
     caught: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   ctxheavy: {
@@ -624,7 +625,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "0f46e5b214e7a27bbf3c086cc2578f197d7bf379f6d083d212b0533ae4d7442c";
+export const moduleGraphHash = "1ae6dc290bc8af59926e7ec8397766deebbede56482ae34dc91cca4d8554b006";
 
 export const schemaHash = "939c49c42fa12f64a0a60b1e5075ae2dcd4399e81b0d30584a34b3192214adc6";
 

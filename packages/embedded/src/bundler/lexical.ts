@@ -228,12 +228,15 @@ function refused(
   program: ParseResult["program"],
 ): [string[], string[]] {
   const handles = new Set<string>();
+  const logs = new Set<string>();
   const components = new Set<string>();
   for (const { entries, moduleRequest } of staticImports)
     for (const { importName, isType, localName } of entries) {
       if (isType) continue;
       if (moduleRequest.value === "convex/server" && importName.name === "createFunctionHandle")
         handles.add(localName.value);
+      if (moduleRequest.value === "convex/server" && importName.name === "log")
+        logs.add(localName.value);
       if (GENERATED_API.test(moduleRequest.value) && importName.name === "components")
         components.add(localName.value);
     }
@@ -252,6 +255,10 @@ function refused(
       into.add("createFunctionHandle");
     if (type === "MemberExpression" && Reflect.get(node, "computed") !== true) {
       const path = chain(node);
+      if (path !== undefined && logs.has(path[0] ?? "") && path[1] === "audit") {
+        into.add("log.audit");
+        return;
+      }
       if (path !== undefined && components.has(path[0] ?? "")) {
         const [, mount, ...rest] = path;
         const answered =
