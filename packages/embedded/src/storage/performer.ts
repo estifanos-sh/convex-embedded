@@ -159,7 +159,15 @@ export class Performer {
     }
     for (const effect of effects) if (effect.kind === "took") this.untaken -= effect.writes;
     if (this.untaken > 0) {
-      for (const effect of effects) if (!this.serve(effect)) this.behind.push(effect);
+      try {
+        for (const effect of effects) {
+          if (!this.serve(effect)) this.behind.push(effect);
+          else if (effect.kind === "ended") return { busy: false };
+        }
+      } catch (error) {
+        this.fail(error);
+        return { busy: false };
+      }
       return step;
     }
     if (this.behind.length > 0) effects = this.release(effects);
@@ -244,7 +252,7 @@ export class Performer {
     };
   }
 
-  /** {@link Performed} {@link Taken} */
+  /** {@link Performed} {@link Taken} {@link Ended} */
   private serve(effect: CoreEffect): boolean {
     switch (effect.kind) {
       case "advertise":
@@ -311,6 +319,9 @@ export class Performer {
         return true;
       case "mark":
         this.give({ kind: "marked", op: effect.op });
+        return true;
+      case "ended":
+        this.fail(embeddedFailure(effect.failure));
         return true;
       default:
         return false;
@@ -401,8 +412,6 @@ export class Performer {
       case "migrated":
         this.host.migrate(effect.phase, effect.records);
         return;
-      case "ended":
-        return this.fail(embeddedFailure(effect.failure));
       case "terminal":
         this.host.fault("replication.ended", effect.failure);
         return;

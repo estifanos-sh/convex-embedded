@@ -87,7 +87,9 @@ Performed:
 Ended:
   rule: >-
     The core ends under its host when a turn throws, its reply does not read, or the module under it
-    traps, which the host also declares for what broke outside it: every waiting call is refused
+    traps, which the host also declares for what broke outside it, or when a turn's effects report
+    the core's end, which ends it as it is read, even while the host holds a turn's other effects
+    behind a mutation not yet taken (Performed): every waiting call is refused
     with the end's typed error (`EMBEDDED_RUNTIME` for a failure carrying no code), a write whose
     fate is unknown as indeterminate (storage/end.md, Unknown), the end's listeners are told, a
     listener added later at once, and then every open watch is answered with the error, a worker's
