@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 
-use bench_trace::linear;
+use bench_trace::{gate, linear};
 use binding::{CallKind, CoreEffect, CoreInput};
 use value::{Object, Value};
 
@@ -168,18 +168,16 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         .all(|answered| answered.queued == Some(false) && answered.failures.is_empty());
     let still = emptied.renders <= small.renders && emptied_large.renders <= large.renders;
     println!(
-        "gate {}",
-        serde_json::json!({
-            "item": "core answered pushes",
-            "gate": "an emptied text renders no more views than a text that grows",
-            "unit": "renders",
-            "n": N,
-            "m": 10 * N,
-            "at": emptied.renders,
-            "atM": emptied_large.renders,
-            "bound": [small.renders, large.renders],
-            "pass": still,
-        })
+        "{}",
+        gate(
+            "core answered pushes",
+            "an emptied text renders no more views than a text that grows",
+            "renders",
+            (N, 10 * N),
+            (emptied.renders, emptied_large.renders),
+            &format!("<= {} and <= {}", small.renders, large.renders),
+            still,
+        )
     );
     let grows = linear(
         "core answered pushes",

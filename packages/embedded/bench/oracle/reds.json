@@ -244,6 +244,13 @@
     "cause": "bar 9.4 read, 5.6 written a keystroke (blocks:type plain 4 and 1, plus three field log bases, three rows and a receipt); measured 28.5/24.5 at depth 1, 20.8/11.7 at 19, 16.3/10.6 at 1000 (815.2 read a push of 50.3 records): roomUnits 4.2 a keystroke at 1000 (room.ts render), fieldLog 2.0 (the rich body's log row and its base), roomRecords 1.0; a rich text's record logs and settles on the field log"
   },
   {
+    "side": "scale",
+    "harness": "core answered pushes",
+    "gate": "core answered pushes an emptied text renders no more views than a text that grows",
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "an emptied text renders 1 view at n=20 and 7 at m=200 against a bound of 0 and 0: the growing text renders 0 at both sizes (its bytes gate counts 0 at both too), so either that measurement counts nothing or emptying really renders extra views"
+  },
+  {
     "side": "oracle",
     "class": "lost | the deployment holds no block # device # made by blocks:split amid stall",
     "steps": [
