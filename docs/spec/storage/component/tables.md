@@ -8,6 +8,11 @@ The component holds each collaborative field's log (a rendering row's flag and d
 root, rendered tail, control document, fence, pages, nodes, ids, keys and lists by `fieldRef`, the lineage id of a row a replica inserted offline,
 and each replica's admission row and receipts.
 
+## Crossed
+
+Embedded's hot tables stay in `components.embedded`, and every write or rerun crosses into the
+component exactly once.
+
 ## Schema
 
 No app table's schema gains a field.

@@ -37,29 +37,37 @@ export class SealedArgs {
 
   /** {@link Redacted}, {@link Suited}, {@link Audience}, {@link Rooted} */
   async ensure(capture: Capture, authored: Record<string, unknown>): Promise<void> {
-    const keyless = new Map<string, boolean>();
     for (const { name, audience, inner } of this.#named) {
       const value = authored[name];
       if (value === undefined && this.fields[name]?.isOptional === "optional") continue;
       if (SealedArgs.#envelope(value)) continue;
-      const verdict =
-        keyless.get(audience) ?? (await this.#keyless(capture, audience, authored[audience]));
-      keyless.set(audience, verdict);
-      if (verdict) {
-        try {
-          validateJson(value, inner, name, {
-            holds: (table, id) => capture.normalizeId(table, id) !== null,
-          });
-        } catch (error) {
-          if (error instanceof EmbeddedError) throw hostedError(error.code, error.message);
-          throw error;
-        }
+      const refused = `Argument ${name} is a sealed field: an Embedded client seals it at the call, and any other value is refused unread.`;
+      const validator = this.fields[audience];
+      if (
+        validator !== undefined &&
+        (validator.kind !== "id" || typeof authored[audience] !== "string")
+      )
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
+      let invalid: unknown;
+      try {
+        validateJson(value, inner, name, {
+          holds: (table, id) => capture.normalizeId(table, id) !== null,
+        });
+      } catch (error) {
+        invalid = error instanceof EmbeddedError ? hostedError(error.code, error.message) : error;
+      }
+      if (validator === undefined) {
+        if (invalid !== undefined) throw invalid;
         continue;
       }
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Argument ${name} is a sealed field: an Embedded client seals it at the call, and any other value is refused unread.`,
-      );
+      const id = capture.normalizeId(validator.tableName, String(authored[audience]));
+      if (invalid === undefined) {
+        await capture.audience(validator.tableName, id, true, refused);
+        continue;
+      }
+      throw id !== null && (await capture.keyless(validator.tableName, id))
+        ? invalid
+        : hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
     }
   }
 
@@ -69,15 +77,6 @@ export class SealedArgs {
       const value = authored[name];
       return value instanceof ArrayBuffer ? [value] : [];
     });
-  }
-
-  /** {@link Audience} */
-  async #keyless(capture: Capture, audience: string, row: unknown): Promise<boolean> {
-    const validator = this.fields[audience];
-    if (validator === undefined) return true;
-    if (validator.kind !== "id" || typeof row !== "string") return false;
-    const id = capture.normalizeId(validator.tableName, row);
-    return id !== null && (await capture.keyless(validator.tableName, id));
   }
 
   static #envelope(this: void, value: unknown): boolean {

@@ -3,7 +3,7 @@ import { ConvexError, type Infer, v, type Value } from "convex/values";
 import { internal } from "./_generated/api";
 import { EmbeddedInvariantError, hostedError } from "../lib/error";
 import type { Usage } from "../lib/limit";
-import { internalQuery, mutation, query, type QueryCtx } from "./server";
+import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
@@ -474,7 +474,7 @@ export const passed = query({
   },
 });
 
-type HostedField =
+export type HostedField =
   | "unchanged"
   | { folded: Held; row: { writer: string; index: number; records: ArrayBuffer } };
 
@@ -495,40 +495,86 @@ const eachField =
     return out;
   };
 
+/** {@link Hold} */
+export const hostingFieldValidator = () =>
+  v.object({
+    field: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    name: v.string(),
+    kind: kindValidator(),
+    value: v.any(),
+    rest: v.number(),
+    entry: v.optional(versionValidator()),
+    written: v.any(),
+    seen: v.optional(v.number()),
+  });
+
+export const hostedFieldValidator = () =>
+  v.union(
+    v.literal("unchanged"),
+    v.object({
+      folded: heldValidator(),
+      row: v.object({ writer: v.string(), index: v.number(), records: v.bytes() }),
+    }),
+  );
+
+/** {@link Hold}; {@link HostedLaw} */
+export const hostedFields = async (
+  ctx: MutationCtx,
+  fields: readonly Infer<ReturnType<typeof hostingFieldValidator>>[],
+): Promise<HostedField[]> => {
+  if (fields.length === 0) return [];
+  const snaps: Snap[] = await ctx.runQuery(
+    internal.chunks.hostedState,
+    { fields: fields.map(({ field, kind, value }) => ({ field, kind, value })) },
+    { useStaleSnapshot: true },
+  );
+  const out: HostedField[] = [];
+  for (const [at, { rest, ...args }] of fields.entries()) {
+    const hosted = { ...args, kind: ensureKind(args.kind) };
+    const written = await new Host(new ConvexStore(ctx)).write(hosted, snaps[at]);
+    if (typeof written === "string") {
+      out.push(written);
+      continue;
+    }
+    const { field, table, rowId, name, value, entry } = args;
+    const folding = new Folder(new ConvexStore(ctx, new Map([[field, rowId]])));
+    const folded = await folding.run({
+      field,
+      table,
+      rowId,
+      name,
+      kind: hosted.kind,
+      value,
+      rest,
+      ...(entry === undefined ? {} : { entry }),
+      own: [written],
+    });
+    const index = folding.named(written.writer);
+    if (!folding.held || index === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a hosted run's row its field's fold did not take");
+    out.push({
+      folded:
+        folded.kind === "folded" && folded.shown && folding.unmoved()
+          ? Folder.kept(folded)
+          : folded,
+      row: { writer: written.writer, index, records: written.records },
+    });
+  }
+  return out;
+};
+
 /** {@link Hold}; {@link HostedLaw}; {@link HostedReset}; docs/spec/sync/reset.md, Minted */
 export const hosted = mutation({
   get args() {
-    return {
-      fields: v.array(
-        v.object({
-          field: v.string(),
-          table: v.string(),
-          rowId: v.string(),
-          name: v.string(),
-          kind: kindValidator(),
-          value: v.any(),
-          rest: v.number(),
-          entry: v.optional(versionValidator()),
-          written: v.any(),
-          seen: v.optional(v.number()),
-        }),
-      ),
-      handles: v.optional(handlesValidator()),
-    };
+    return { fields: v.array(hostingFieldValidator()), handles: v.optional(handlesValidator()) };
   },
   get returns() {
     return v.union(
       v.literal("reset"),
       v.object({ reminting: v.number() }),
-      v.array(
-        v.union(
-          v.literal("unchanged"),
-          v.object({
-            folded: heldValidator(),
-            row: v.object({ writer: v.string(), index: v.number(), records: v.bytes() }),
-          }),
-        ),
-      ),
+      v.array(hostedFieldValidator()),
     );
   },
   handler: async (
@@ -539,44 +585,7 @@ export const hosted = mutation({
       const reminting = await Stamp.reminting(ctx.db);
       return reminting === undefined ? "reset" : { reminting: reminting.index ?? 0 };
     }
-    const snaps: Snap[] = await ctx.runQuery(
-      internal.chunks.hostedState,
-      { fields: fields.map(({ field, kind, value }) => ({ field, kind, value })) },
-      { useStaleSnapshot: true },
-    );
-    const out: HostedField[] = [];
-    for (const [at, { rest, ...args }] of fields.entries()) {
-      const hosted = { ...args, kind: ensureKind(args.kind) };
-      const written = await new Host(new ConvexStore(ctx)).write(hosted, snaps[at]);
-      if (typeof written === "string") {
-        out.push(written);
-        continue;
-      }
-      const { field, table, rowId, name, value, entry } = args;
-      const folding = new Folder(new ConvexStore(ctx, new Map([[field, rowId]])));
-      const folded = await folding.run({
-        field,
-        table,
-        rowId,
-        name,
-        kind: hosted.kind,
-        value,
-        rest,
-        ...(entry === undefined ? {} : { entry }),
-        own: [written],
-      });
-      const index = folding.named(written.writer);
-      if (!folding.held || index === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", "a hosted run's row its field's fold did not take");
-      out.push({
-        folded:
-          folded.kind === "folded" && folded.shown && folding.unmoved()
-            ? Folder.kept(folded)
-            : folded,
-        row: { writer: written.writer, index, records: written.records },
-      });
-    }
-    return out;
+    return await hostedFields(ctx, fields);
   },
 });
 

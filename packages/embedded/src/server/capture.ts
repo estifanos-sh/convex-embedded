@@ -89,6 +89,14 @@ export function memberKey(table: string, rowId: string): string {
 }
 
 /** {@link Rendered} */
+/** {@link Rooted} */
+interface Deferred {
+  readonly table: string;
+  readonly row: string;
+  readonly refuse: readonly Root["rooted"][];
+  readonly message: string;
+}
+
 export class Capture implements HostedWriter {
   private readonly real: HostedReader;
   /** {@link Stated} */
@@ -149,6 +157,8 @@ export class Capture implements HostedWriter {
   readonly #inserted = new Map<string, GenericDocument>();
   /** {@link Rooted} */
   readonly #admitted = new Map<GenericId<string>, string>();
+  /** {@link Rooted} */
+  #deferred: Deferred[] | undefined;
   /** {@link Rooted} */
   readonly #roots = new Map<
     string,
@@ -350,7 +360,6 @@ export class Capture implements HostedWriter {
       if (held === undefined || held === null || held instanceof ArrayBuffer) continue;
       const row = moved ? value[sealed.audience] : current?.[sealed.audience];
       const id = typeof row === "string" ? this.real.normalizeId(sealed.table, row) : null;
-      const keyless = id !== null && (await this.keyless(sealed.table, id));
       const enveloped =
         Capture.#filed(sealed.validator) && typeof held === "string"
           ? (
@@ -359,17 +368,53 @@ export class Capture implements HostedWriter {
               })
             ).length > 0
           : false;
-      if (keyless && enveloped)
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `${table}.${sealed.field} names a sealed file in a keyless audience: only a plain file is named there.`,
-        );
-      if (!keyless && !enveloped)
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `${table}.${sealed.field} holds a plain value in a keyed audience: only a keyless audience's sealed field is plain.`,
-        );
+      await this.audience(
+        sealed.table,
+        id,
+        !enveloped,
+        enveloped
+          ? `${table}.${sealed.field} names a sealed file in a keyless audience: only a plain file is named there.`
+          : `${table}.${sealed.field} holds a plain value in a keyed audience: only a keyless audience's sealed field is plain.`,
+      );
     }
+  }
+
+  /** {@link Rooted} */
+  async audience(
+    table: string,
+    id: GenericId<string> | null,
+    keyless: boolean,
+    message: string,
+  ): Promise<void> {
+    const refuse: Root["rooted"][] = keyless ? ["keyed", "unrooted"] : ["keyless"];
+    if (
+      id !== null &&
+      this.installation.placements.keyed[table] !== undefined &&
+      !this.ledger.inserted(id) &&
+      this.#deferred !== undefined
+    ) {
+      this.#deferred.push({ table, row: id, refuse, message });
+      return;
+    }
+    if ((id !== null && (await this.keyless(table, id))) !== keyless)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+  }
+
+  /** {@link Rooted} */
+  deferRoots(): void {
+    this.#deferred = [];
+  }
+
+  /** {@link Rooted} */
+  get audiences(): readonly Deferred[] {
+    return this.#deferred ?? [];
+  }
+
+  /** {@link Rooted} */
+  async audited(): Promise<void> {
+    for (const { table, row, refuse, message } of this.#deferred ?? [])
+      if (refuse.includes(await this.#rooting(table, row)))
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
   }
 
   /** {@link Rooted} */
@@ -431,13 +476,12 @@ export class Capture implements HostedWriter {
   async rooted(): Promise<void> {
     for (const [id, table] of this.#admitted) {
       const lineage = await this.lineages.lineage(table, id);
-      const stands =
-        (await this.stated(table, id)) && (await this.#rooting(table, lineage)) !== "keyed";
-      if (!stands)
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `${table} row ${id} held plain values as keyless, and this transaction commits it keyed or deleted: only a keyless audience's sealed field is plain.`,
-        );
+      const message = `${table} row ${id} held plain values as keyless, and this transaction commits it keyed or deleted: only a keyless audience's sealed field is plain.`;
+      if (!(await this.stated(table, id))) throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+      if (this.#deferred !== undefined)
+        this.#deferred.push({ table, row: lineage, refuse: ["keyed"], message });
+      else if ((await this.#rooting(table, lineage)) === "keyed")
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
     }
   }
 

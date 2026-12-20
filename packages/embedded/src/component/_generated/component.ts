@@ -700,8 +700,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          audiences: Array<{
+            refuse: Array<"keyed" | "keyless" | "unrooted">;
+            row: string;
+            table: string;
+          }>;
           bump: Array<{ rowId: string; table: string }>;
           handles?: { remint: string; run: string };
+          held: Array<{
+            entry?: { counter: number; nonce: string };
+            field: string;
+            kind: any;
+            name: string;
+            rest: number;
+            rowId: string;
+            seen?: number;
+            table: string;
+            value: any;
+            written: any;
+          }>;
           rooms?: Array<{
             cells: Array<string>;
             room?: string;
@@ -739,9 +756,30 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             written?: any;
           }>;
         },
-        | null
-        | "reminting"
+        | { kind: "reset" }
+        | { index: number; kind: "owed" }
+        | { at: number; kind: "refused" }
         | {
+            held: Array<
+              | "unchanged"
+              | {
+                  folded:
+                    | { kind: "idle" }
+                    | {
+                        entered: boolean;
+                        flipped: number;
+                        kind: "folded";
+                        more: boolean;
+                        records: number;
+                        shown: boolean;
+                        value?: any;
+                        version: { counter: number; nonce: string };
+                      }
+                    | { flipped: number; kind: "collected"; more: boolean };
+                  row: { index: number; records: ArrayBuffer; writer: string };
+                }
+            >;
+            kind: "hosted";
             logged: Array<{
               cuts: Array<
                 | {

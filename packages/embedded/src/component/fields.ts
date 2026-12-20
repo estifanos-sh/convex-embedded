@@ -23,6 +23,8 @@ import { Reset } from "./reset";
 import { crossAnswerValidator, crossingValidator, forwardedValidator } from "../server/batch";
 import { unitValidator, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
+import { Keyrings } from "./keyring";
+import { hostedFields, hostedFieldValidator, hostingFieldValidator } from "./chunks";
 import { cursorValidator, tailedValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect } from "./sequenced/collect";
@@ -741,11 +743,18 @@ export const compile = internalQuery({
     await compiling(ctx.db, ctx.meta.getSnapshotTs(), writes, false),
 });
 
+const rootedValidator = () =>
+  v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"));
+
 const hostedValidator = () =>
   v.union(
-    v.null(),
-    v.literal("reminting"),
+    v.object({ kind: v.literal("reset") }),
+    v.object({ kind: v.literal("owed"), index: v.number() }),
+    /** docs/spec/fields/sealed.yaml, Rooted */
+    v.object({ kind: v.literal("refused"), at: v.number() }),
     v.object({
+      kind: v.literal("hosted"),
+      held: v.array(hostedFieldValidator()),
       logged: v.array(
         v.object({
           field: v.string(),
@@ -765,6 +774,12 @@ const hostedValidator = () =>
 export const hosted = mutation({
   get args() {
     return {
+      /** docs/spec/fields/sealed.yaml, Rooted */
+      audiences: v.array(
+        v.object({ table: v.string(), row: v.string(), refuse: v.array(rootedValidator()) }),
+      ),
+      /** {@link Hold} */
+      held: v.array(hostingFieldValidator()),
       writes: v.array(hostingValidator()),
       bump: v.array(rowValidator()),
       handles: v.optional(handlesValidator()),
@@ -789,10 +804,18 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { writes, bump, handles, rooms },
+    { audiences, held, writes, bump, handles, rooms },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
-    if (!(await Stamp.stands(ctx, handles)))
-      return (await Stamp.reminting(ctx.db)) === undefined ? null : "reminting";
+    const keyrings = new Keyrings(ctx);
+    for (const [at, { table, row, refuse }] of audiences.entries())
+      if (refuse.includes(await keyrings.rooted(table, row))) return { kind: "refused", at };
+    if (!(await Stamp.stands(ctx, handles))) {
+      const reminting = await Stamp.reminting(ctx.db);
+      return reminting === undefined
+        ? { kind: "reset" }
+        : { kind: "owed", index: reminting.index ?? 0 };
+    }
+    const hostedHeld = await hostedFields(ctx, held);
     const room = new Rooms(ctx);
     for (const { table, rowId, room: named, cells, units } of rooms ?? []) {
       room.holds(table, rowId, units ?? []);
@@ -861,7 +884,14 @@ export const hosted = mutation({
       } else if (written !== undefined) await writing.shown(field, written.digest);
       if (adopted?.row !== undefined || written?.row !== undefined) woken.add(field);
     }
-    return { logged, named, woken: [...woken], units: room.written };
+    return {
+      kind: "hosted",
+      held: hostedHeld,
+      logged,
+      named,
+      woken: [...woken],
+      units: room.written,
+    };
   },
 });
 

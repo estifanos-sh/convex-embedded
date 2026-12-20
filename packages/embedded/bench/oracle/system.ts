@@ -4,7 +4,7 @@
  * `fields.push` (`component/chunked/heads.ts`: each record prepared on its stale `S`, its declared
  * argument held to `render(S + ops)`, its replayed handler's write judged and corrected where it is
  * not what the ops render, the receipts, the hold and the component's log), each fold it answers
- * written into the row; a server mutation's write is the component's `chunks.hosted` over its stale
+ * written into the row; a server mutation's write is the component's `hostedFields` over its stale
  * `hostedState`, and a settle the fold, each through the {@link Deployment}'s handlers as Convex
  * runs them. A device is the engine's TypeScript port authoring its records over its own view (the
  * head at the version it last synced, adopted, with its own unfolded records applied pending), a
@@ -1260,7 +1260,7 @@ export class System {
     }
   }
 
-  /** A server mutation's write of the field, the component's `chunks.hosted` as
+  /** A server mutation's write of the field, the component's `hostedFields` as
    * `server/mutation.ts` calls it: its `S` read on a snapshot `stale` versions back. */
   async #hosted(pick: number, at: number, stale: number): Promise<void> {
     this.#change((model) => model.adopt());

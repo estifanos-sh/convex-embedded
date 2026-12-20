@@ -19,6 +19,7 @@ import { fieldValue } from "../schema/field";
 import { sealedAudiences } from "../schema/meta";
 import type { Handles } from "../component/handles";
 import type { HostedRow } from "./batch";
+import type { HostedField } from "../component/chunks";
 import type { Capture, Render } from "./capture";
 import type { Installation } from "./installation";
 import type { MutationCtx } from "./replicated";
@@ -115,8 +116,9 @@ export class Mutation {
   ): Promise<{ result: unknown; capture: Capture }> {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
-    await this.declaration.sealed.ensure(run.capture, authored);
+    run.capture.deferRoots();
     try {
+      await this.declaration.sealed.ensure(run.capture, authored);
       const result = await run.handle(this.handler, authored);
       run.opens.unsealed();
       await run.settle();
@@ -145,7 +147,8 @@ export class Mutation {
           ...(units.length === 0 ? {} : { units: [...units] }),
         });
       }
-      const { renders } = await this.hold(ctx, run.capture, writes, handles);
+      const asking = await this.asking(run.capture, writes);
+      const { audiences } = run.capture;
       if (logged.length > 0 || bump.length > 0)
         Meter.held(
           await ctx.meta.getTransactionMetrics(),
@@ -154,16 +157,49 @@ export class Mutation {
             Meter.plus(Meter.fences(bump.length), Meter.times(Meter.UNFENCED, bump.length)),
           ),
         );
-      const appended =
-        logged.length === 0 && bump.length === 0 && rooms.length === 0
-          ? { logged: [], named: [], woken: [], units: [] }
+      // docs/spec/storage/component/tables.md, Crossed
+      const answered =
+        logged.length === 0 &&
+        bump.length === 0 &&
+        rooms.length === 0 &&
+        asking.held.length === 0 &&
+        audiences.length === 0
+          ? undefined
           : await ctx.runMutation(component.fields.hosted, {
+              audiences: audiences.map(({ table, row, refuse }) => ({
+                table,
+                row,
+                refuse: [...refuse],
+              })),
+              held: asking.asked,
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               bump,
               ...(handles === undefined ? {} : { handles }),
               ...(rooms.length === 0 ? {} : { rooms }),
             });
-      const held = appended === "reminting" ? null : appended;
+      if (answered?.kind === "refused")
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          audiences[answered.at]?.message ?? "a sealed write's audience refuses it",
+        );
+      const { renders } = await this.held(
+        run.capture,
+        asking,
+        answered?.kind === "reset"
+          ? "reset"
+          : answered?.kind === "owed"
+            ? { reminting: answered.index }
+            : (answered?.held ?? []),
+      );
+      const appended =
+        answered === undefined
+          ? { logged: [], named: [], woken: [], units: [] }
+          : answered.kind === "reset"
+            ? null
+            : answered.kind === "owed"
+              ? "owed"
+              : answered;
+      const held = appended === "owed" ? null : appended;
       if (held !== null) run.capture.lineages.hand(held.named, []);
       const logs = new Map((held?.logged ?? []).map((entry) => [entry.field, entry]));
       const woken = new Set(held?.woken);
@@ -173,7 +209,7 @@ export class Mutation {
         const log = logs.get(ref);
         const row = inserted ? {} : await run.capture.base(table, rowId);
         const stored =
-          appended === "reminting" && value !== undefined && kind !== undefined
+          appended === "owed" && value !== undefined && kind !== undefined
             ? Remint.bare(kind, value)
             : log === undefined || row === null
               ? value
@@ -192,6 +228,8 @@ export class Mutation {
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
       return { result, capture: run.capture };
     } catch (error) {
+      // docs/spec/fields/sealed.yaml, Rooted
+      await run.capture.audited();
       /** {@link RefusalCodes} */
       throw (await new Meter(ctx).refuse(error)) ?? error;
     }
@@ -204,10 +242,18 @@ export class Mutation {
     writes: readonly Entry[],
     handles?: Handles,
   ): Promise<{ renders: Render[]; hosted: HostedRow[] }> {
+    const asking = await this.asking(capture, writes);
+    if (asking.held.length === 0) return { renders: [], hosted: [] };
     const { component } = this.installation;
-    const renders: Render[] = [];
-    const rows: HostedRow[] = [];
-    const entries = new Map<string, { table: string; rowId: string; value: Embedded }>();
+    const answers = await ctx.runMutation(component.chunks.hosted, {
+      fields: asking.asked,
+      ...(handles === undefined ? {} : { handles }),
+    });
+    return await this.held(capture, asking, answers);
+  }
+
+  /** {@link Hold} */
+  async asking(capture: Capture, writes: readonly Entry[]) {
     const held = [];
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
       const kind = HeldKind.decode(declared);
@@ -215,7 +261,6 @@ export class Mutation {
       const row = await capture.found(table, rowId);
       held.push({ table, rowId, field, ref, value, kind, row });
     }
-    if (held.length === 0) return { renders, hosted: rows };
     const asked = held.map(({ table, rowId, field, ref, value, kind, row }) => {
       const entry = entryOf(row, field);
       const seen = capture.views?.seen(ref);
@@ -232,10 +277,18 @@ export class Mutation {
         ...(seen === undefined ? {} : { seen }),
       };
     });
-    const answers = await ctx.runMutation(component.chunks.hosted, {
-      fields: asked,
-      ...(handles === undefined ? {} : { handles }),
-    });
+    return { held, asked };
+  }
+
+  /** {@link Hold} */
+  async held(
+    capture: Capture,
+    { held, asked }: Awaited<ReturnType<Mutation["asking"]>>,
+    answers: "reset" | { reminting: number } | HostedField[],
+  ): Promise<{ renders: Render[]; hosted: HostedRow[] }> {
+    const renders: Render[] = [];
+    const rows: HostedRow[] = [];
+    const entries = new Map<string, { table: string; rowId: string; value: Embedded }>();
     for (const [at, { table, rowId, field, ref, value, kind, row }] of held.entries()) {
       if (answers === "reset") {
         renders.push({ table, rowId, field, value });
