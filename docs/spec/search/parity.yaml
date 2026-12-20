@@ -32,3 +32,35 @@ Additions:
     - name: Convex's Tantivy
       what: the union of a disk segment's postings, whose `swap_remove` orders a sum
       url: https://github.com/get-convex/tantivy/tree/2bb95afa29cc2ac94e303ea68ca4e16222d8e777/src/query
+
+Approximate:
+  rule: >-
+    Convex answers a vector search exactly from its memory index and plain segments, but walks an
+    HNSW graph (`m` 16, `ef` 100) in a segment built at or past 50,000 KiB or compacted, unless the
+    segment holds or the filter admits fewer vectors than its full-scan threshold, so it may miss a
+    true neighbour, and it cuts a segment's ties by score alone; the device answers
+    search/vector.yaml, Exact.
+  from: [principles.Deterministic, search/vector.Exact]
+  source:
+    - name: Convex vector search
+      what: when a segment is built plain or HNSW
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/vector/src/qdrant_index.rs#L428-L439
+    - name: Convex's qdrant
+      what: when an HNSW segment still scans plainly
+      url: https://github.com/get-convex/qdrant/blob/a5d1b7bc9fd04861316b6455204c8a946d43117e/lib/segment/src/index/hnsw_index/hnsw.rs#L528-L594
+
+Summed:
+  rule: >-
+    Convex sums a length and a cosine in `f32`, in the order its scalar, SSE, NEON or AVX kernel
+    takes, which the host and the dimensions choose, so its own scores differ between machines; the
+    device sums in `f64` in index order and rounds once to `f32` (search/vector.yaml, Score). Convex
+    keeps a NaN score's sign as the host's arithmetic gives it, so its NaN ranks first on ARM64 and
+    last on x86-64; the device's ranks first on both. A score
+    therefore differs in its last bits, two rows tied on one side need not tie on the other, a
+    sum of squares near `f32::EPSILON` may be normalized on one side and kept on the other, and
+    under cancellation the two may differ by more.
+  from: [principles.Deterministic, search/vector.Score]
+  source:
+    - name: Convex's qdrant
+      what: the SIMD kernels, each summing in its own order
+      url: https://github.com/get-convex/qdrant/tree/a5d1b7bc9fd04861316b6455204c8a946d43117e/lib/segment/src/spaces

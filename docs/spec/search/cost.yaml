@@ -2,16 +2,29 @@
 
 Search:
   rule: >-
-    A search reads its scored terms' statistics and postings, each filter value's postings as far
-    as they meet the terms', the heads of the rows every filter admits and the rows it returns,
-    never the table; a mutation's also re-tokenizes the rows it staged over.
-  from: [principles.Cost, search/rank.Chosen]
+    A text search reads its scored terms' statistics and postings, each filter value's postings as
+    far as they meet the terms', the heads of the rows every filter admits and the rows it returns,
+    and a mutation's also re-tokenizes the rows it staged over; a vector search reads the codes of
+    the groups its filter names and the rows its bound keeps; neither reads the table.
+  from: [principles.Cost, search/rank.Chosen, search/vector.Bound]
 
 Write:
   rule: >-
-    A row's write costs its own terms: one leaving the searched field, filters and creation time
-    unchanged touches no index key, and a rewrite moves only the terms whose frequency changed.
+    A row's write costs its own entries, whatever the index holds: one leaving the indexed fields,
+    filters and creation time unchanged touches no index key, a rewrite moves only the terms whose
+    frequency changed, and a vector index moves the row's code in the groups whose membership or
+    code it changed (storage/layout.md, Vectors), at most two chunks a group, and a commit stages
+    each chunk it moves once (storage/layout.md, Unstaged).
   from: [principles.Cost]
+
+Scale:
+  rule: >-
+    A vector index with `F` filter fields keeps `(F + 1) × (dimensions + 20)` bytes a row in its
+    chunks, beside one record a row naming its id and slots; at 100,000 rows of 1,536 dimensions
+    under one filter value a search reads 155 MB of codes, held after the first search
+    (search/vector.yaml, Resident), and the records and rows its bound keeps, and a write rewrites
+    at most two 25 KB chunks a group it moves, whatever the row count.
+  from: [Search, Write, storage/layout.Vectors, search/vector.Resident]
 
 Retokenize:
   rule: >-

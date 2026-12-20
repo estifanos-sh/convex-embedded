@@ -70,7 +70,8 @@ Asked:
     have run, as Convex settles a run's async syscalls in one batch after its microtasks drain; a
     write stages and settles as a read; Convex's synchronous syscalls answer synchronously; and an
     action's `fetch`, timers, nested calls, scheduling and file bytes are effects the core performs
-    and answers later. The port also carries what the device adds: a nested call's start, end and
+    and answers later, and its `vectorSearch` a read of the store as last committed
+    (search/consistency.yaml, Committed). The port also carries what the device adds: a nested call's start, end and
     rollback, a logged line, the collaborative fields each table declares and their disclosure, a
     restore's steps and the device's keys.
   from: [runtime/handlers.Owned, runtime/calls.Protocol, principles.Convex]

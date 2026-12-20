@@ -23,3 +23,10 @@ Rerank:
 Watch:
   rule: A watch of a search runs again on every write to its table.
   from: [principles.Convex]
+
+Committed:
+  rule: >-
+    A vector search answers the store as last committed, every write before it seen, the action's
+    own `runMutation`s and a row leaving the sync scope included, since an action holds no
+    transaction and the commit that moves a row moves its codes.
+  from: [principles.Deterministic, storage/layout.Vectors]

@@ -42,3 +42,4 @@ import Embedded.Covered
 import Embedded.First
 import Embedded.Stepped
 import Embedded.Shut
+import Embedded.Vector

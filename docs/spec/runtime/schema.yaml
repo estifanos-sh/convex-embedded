@@ -16,8 +16,7 @@ Replicated:
     A replicated table takes Convex's `defineTable` document, an object or a union of objects: a
     device holds the rows a query it holds lists, `replicated.*` functions read and write it on
     either side, and plain Convex functions read it on the deployment as its plain fields. A
-    replicated function reaching a hosted-only or local table, or an index the device does not
-    hold (Stored), is refused `EMBEDDED_UNSUPPORTED`.
+    replicated function reaching a hosted-only or local table is refused `EMBEDDED_UNSUPPORTED`.
   from: [Defined, principles.Typed]
 
 Local:
@@ -50,7 +49,8 @@ Models:
 Stored:
   rule: >-
     The device's store lays out each replicated and local table as its indexed columns and the
-    database and search indexes over them; a staged or vector index is the deployment's alone. A
+    database, search and vector indexes over them; a staged index's entries are the deployment's
+    alone, its name kept so a call naming it is refused as Convex refuses it. A
     column holds order-preserving keys, so any value a field declares is indexable and only the
     path's presence in the document is checked. A collaborative text is searched by its rendered
     text and no other collaborative field is searched; an index over a collaborative field, or
@@ -59,8 +59,8 @@ Stored:
 
 Analyzed:
   rule: >-
-    The schema's analysis is its placements (each table's indexes the device holds and the
-    deployment's alone, its collaborative fields and sealed fields, sorted, and the field naming
+    The schema's analysis is its placements (each table's indexes the device holds and the staged
+    names it keeps (Stored), its collaborative fields and sealed fields, sorted, and the field naming
     each room table's audience: its `e.audience` field, else its sealed fields' audience field;
     sync/peers.yaml, Room) and its store tables. The bundler writes it into `_embedded/schema.ts`
     with each store table as JSON apart, so a call parses only the tables it reads, and a part

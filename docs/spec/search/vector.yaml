@@ -1,0 +1,156 @@
+# Vector: the device keeps every `vectorIndex` of a replicated or local table and answers an
+# action's `ctx.vectorSearch` over the rows it holds with Convex's surface and its exact top-k, read
+# from convex-backend `306d92ae` and get-convex/qdrant `a5d1b7bc`.
+
+Surface:
+  rule: >-
+    `ctx.vectorSearch(table, index, { vector, limit, filter })` exists in actions alone and answers
+    `{ _id, _score }` rows. As convex-js, it refuses a `vector` that is not a non-empty array and
+    calls any `filter` given; as Convex's runtime, a table or index that is no string, an element
+    that is not a finite number and a `limit` that is no `u32` are refused
+    `EMBEDDED_INVALID_ARGUMENT`, an element beyond `f32`'s range narrows to an infinity, and
+    `limit` defaults to 10 when absent or null and is 0 to 256 (`VectorLimitTooLargeError`'s text
+    past it), 0 answering nothing once the call is validated. The filter is parsed first, then a
+    table the schema lacks answers nothing; a table only the deployment holds
+    is refused `EMBEDDED_UNSUPPORTED`; an index the table lacks, one that is no vector index, a
+    staged one and a vector of other dimensions are refused with Convex's texts
+    (`IndexNotFoundError`, `IndexNotAVectorIndexError`, `IndexStagedError`,
+    `VectorDimensionsMismatch`).
+  from: [principles.Convex, principles.Typed]
+  source:
+    - name: convex-js
+      what: the vector argument's one check
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/npm-packages/convex/src/server/impl/vector_search_impl.ts#L31-L37
+    - name: Convex vector search
+      what: the limits, the result rows and the dimension refusal
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/vector/src/qdrant_index.rs#L185-L249
+    - name: Convex vector search
+      what: the index that is no vector index
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/vector/src/vector_index_manager.rs#L459-L466
+    - name: Convex database
+      what: a missing table answering nothing
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/database/src/database.rs#L2689-L2691
+    - name: Convex index registry
+      what: the not-found and staged refusals
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/indexing/src/index_registry.rs#L725-L746
+
+Filter:
+  rule: >-
+    A filter is `q.eq` and `q.or`, nested as deep as written, over the index's `filterFields`: a
+    row is admitted when any one of its distinct (field, value) pairs holds, values compared by
+    Convex's sort key so `undefined` names a missing field; no filter and an empty `q.or()` admit
+    every row; another expression (`InvalidVectorSearchFilter`), more than 64 distinct pairs
+    (`TooManyElementsInVectorQueryError`) or another field (`IncorrectVectorFilterField`) is refused
+    with Convex's text. A row two pairs admit is answered once.
+  from: [principles.Convex, principles.Typed]
+  source:
+    - name: Convex vector search
+      what: the filter's grammar, its pairs and their limit
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/vector/src/query.rs#L79-L157
+
+Indexed:
+  rule: >-
+    A row is in a vector index exactly while its vector field holds an array of `dimensions`
+    `float64`s; any other value leaves it out, and never refuses the write. Each element is
+    narrowed to `f32`, one beyond its range to an infinity.
+  from: [principles.Convex]
+  source:
+    - name: Convex vector search
+      what: "`QdrantSchema::index`, which skips a mismatched document"
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/vector/src/qdrant_index.rs#L143-L174
+
+Score:
+  rule: >-
+    `_score` is the cosine of the query and the row's `f32` vector by Convex's metric, in one order
+    on every host: each side's squares summed in `f64` in index order and rounded to `f32`; a side
+    whose rounded sum is below `f32::EPSILON` is kept as it is, any other divided by the `f32` root
+    of it; then the products of the two sides, exact in `f64`, summed in `f64` in index order from
+    `+0` and rounded once to `f32`. A NaN score is the one NaN Tagged keeps (`0x7fc00000`, storage/layout.md),
+    whatever sign the host's arithmetic gave it, since `+∞/+∞` is a negative NaN on x86-64 and a
+    positive one on ARM64.
+  from: [principles.Convex, principles.Deterministic]
+  source:
+    - name: Convex's qdrant
+      what: "`CosineMetric`'s preprocessing and similarity"
+      url: https://github.com/get-convex/qdrant/blob/a5d1b7bc9fd04861316b6455204c8a946d43117e/lib/segment/src/spaces/simple.rs#L161-L230
+
+Order:
+  rule: >-
+    Score descending by `total_cmp`, so a NaN ranks first, then the greater internal id as
+    search orders it (search/rank.yaml, Order), however the rows arrived.
+  from: [principles.Convex, search/rank.Order]
+  source:
+    - name: Convex vector search
+      what: "`VectorSearchQueryResult`'s order"
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/vector/src/query.rs#L380-L387
+
+Exact:
+  rule: >-
+    The answer is the first `limit` rows by Order of every held row the filter admits, each once,
+    whatever the store keeps to find them: two devices holding the same rows answer the same rows,
+    scores and order.
+  from: [Score, Order, Filter, principles.Deterministic]
+  lean:
+    - Embedded.Vector.entered
+    - Embedded.Vector.left
+    - Embedded.Vector.moved
+
+Bound:
+  rule: >-
+    A first pass bounds every admitted row's score from the codes of the normalized vectors Score
+    reads: the row's `int8` code with its scale, its largest error rounded up to `f32` and its
+    code's 1-norm as an integer; the query's `int8` code with its own; their exact integer dot
+    product, the same integer on every host, taken with the processor's dot product instructions
+    (ARM's `dotprod`, x86's AVX2) only where it reports them. The cosine lies within the row's error times the query's 1-norm plus the query's error
+    times the row's dequantized 1-norm, widened by the `f64` sum's error over at most the query's
+    largest absolute element times the row's dequantized 1-norm plus the row's error times the
+    query's 1-norm, each step rounded outward, then rounded to `f32`. A row or query holding a
+    non-finite element has a non-finite largest error, has no bound and is never out. Rows are taken
+    once by number; only rows with finite bounds enter the limit-th greatest lower bound, a row whose
+    upper bound is below it by numeric `<` is out. The rest are read and scored unbounded rows first,
+    then by descending upper bound, a scored row standing with its score as both bounds, so a row
+    whose upper bound is below the limit-th greatest score read is out unread; the answer is
+    Exact's.
+  from: [Exact, principles.Cost]
+  lean:
+    - Embedded.Vector.quantized
+    - Embedded.Vector.summed
+    - Embedded.Vector.pruned
+    - Embedded.Vector.enclosed
+    - Embedded.Vector.decided
+
+Resident:
+  rule: >-
+    A searched group's codes are held in memory apart from the block cache, read once past it
+    (storage/segments.md, Admission) as that search reads them and kept chunk by chunk, each its own
+    exact-sized buffer so no step holds a group's codes twice, and a search whose
+    view is the last commit, its transaction having staged nothing into the group, reads them there.
+    A commit writes its chunks into the groups held and cuts them at a deleted one (storage/layout.md,
+    Vectors); a commit that fails, or a range it deletes reaching into a group, lets the group go.
+    Any other view, a snapshot older than the last commit or a transaction that staged into the
+    group, reads the group from the store, so the answer is Exact's either way.
+  from: [Exact, principles.Cost, storage/layout.Vectors]
+
+Pressure:
+  rule: >-
+    Held groups go only on the host's memory pressure, its `pressed` input: iOS's memory warning,
+    and Android's `onLowMemory` and `onTrimMemory` from `TRIM_MEMORY_RUNNING_LOW` up, `UI_HIDDEN`
+    aside; the core then hands freed pages back (runtime/kernel.yaml, Trimmed). Node, Bun and the
+    browser report no pressure, so there a group stays until its store closes. The next search
+    reads the group again and holds it.
+  from: [Resident, runtime/kernel.Trimmed]
+
+Defined:
+  rule: >-
+    A vector index declares 2 to 4096 dimensions (`InvalidVectorDimensionError`'s text) and at most
+    16 filter fields, over a field whose validator admits an array of `float64` as Convex's
+    `overlaps_with_array_float64` decides, else `EMBEDDED_DEFINITION` at schema time; one reading a
+    sealed field stays refused (fields/sealed.yaml, Unindexed).
+  from: [principles.Convex, principles.Typed, fields/sealed.Unindexed]
+  source:
+    - name: Convex vector index
+      what: the dimension bounds
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/common/src/bootstrap_model/index/vector_index/dimensions.rs#L5-L49
+    - name: Convex schemas
+      what: "`overlaps_with_array_float64`"
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/common/src/schemas/validator.rs#L466-L501

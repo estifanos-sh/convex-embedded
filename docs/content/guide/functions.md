@@ -23,8 +23,8 @@ one inside a union member is refused `EMBEDDED_DEFINITION` when the schema is de
 declare `e.audience` and `e.sealed` fields, as an object table does, when every member names the
 same audience field (`/features/sealed-fields`).
 
-Indexes and search indexes work on replicated and local tables, on the device as on the
-deployment; a staged or vector index is the deployment's alone. A replicated mutation reads and
+Indexes, search indexes and vector indexes work on replicated and local tables, on the device as on the
+deployment; a staged index is the deployment's alone. A replicated mutation reads and
 writes a table only the deployment holds as Convex does: its device run commits nothing, and the
 deployment runs the call, so it answers as a plain Convex mutation does: at once online, and
 offline once the deployment is reached. A replicated query that reads such a table fails

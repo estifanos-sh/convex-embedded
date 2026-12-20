@@ -428,8 +428,8 @@ A table's documents, per generation and identity, are three keyspaces under one 
 `[DOCUMENTS][generation][table][identity]`, the table and identity by the ordinals the store
 assigns them (Names):
 
-- rows, by id: `[ROWS][id]` → the creation time's `f64` bits, then, in a table a search index
-  reads, the row's number as a varint (the number its search keys name it by, taken at insert
+- rows, by id: `[ROWS][id]` → the creation time's `f64` bits, then, in a table a search or vector
+  index reads, the row's number as a varint (the number its index keys name it by, taken at insert
   beside the table's row count), then the document's data (Data), so a point read is one read;
 - the default order: `[ORDER][creation time][id]` → empty, so reading a table in creation order is
   one scan of the entries and a read of each row;
@@ -447,6 +447,46 @@ rewritten, and a write of the bytes the row holds, as a collaborative field's ed
 entry. An insert names an id the runtime minted in this transaction, which no row holds, so it
 reads nothing. A partition's rows are one range in id order, and a scan of them skips its order
 and index entries with one seek past the partition.
+
+## Vectors
+
+A vector index keeps its codes packed by group under its table's documents prefix, beside the
+search keys: one all-rows group, and one group for each value each filter field holds, so a
+search reads the groups its filter names, or the all-rows group when it names none. A group is a
+dense run of slots `0..count`, stored sixteen to a chunk (a restart run, storage/lsm.yaml,
+Format), and each row holds one record naming its slots:
+
+- the row: `[VECTORS][index][0][number]` → its id, then its slot in each group it stands in, the
+  all-rows group first and then each filter field's in declared order;
+- a group's count: `[VECTORS][index][1][group][0]` → the slots it holds;
+- a chunk: `[VECTORS][index][1][group][1][chunk]` → its slots' entries in slot order, each the
+  row's number (8 bytes), its scale and largest error as `f32` and its code's 1-norm as a `u32`,
+  then its `int8` code (search/vector.yaml, Bound). A row whose normalized vector holds a
+  non-finite element is stored with an infinite largest error, a zero scale and a zero code, so a
+  search finds it unbounded from its slot alone, never multiplying a code by its scale, and reads
+  its document to score it.
+
+`group` is `0` for all rows and `1 + field` then the value's order key (Tagged) for a filter
+field's. A row entering a group takes slot `count`, writing the group's last chunk and its count
+plus one; one leaving it moves the group's last slot into its hole, writing at most two chunks, the
+moved row's record and the count less one, and deleting the count and the emptied last chunk when
+none is left, so the slots stay dense with no free list. The row's record is written as it enters
+or changes its groups and deleted as it leaves the index. A rewrite whose vector and filter values
+stand writes nothing here; one changing only its vector overwrites its entry in each of its slots
+in place; one changing a filter field's value leaves that field's old group and enters its new one.
+Every move is in the row's commit, so a crash leaves the index as the last commit left it.
+
+A searched group's chunks are held end to end in memory apart from the block cache
+(search/vector.yaml, Resident), so memory holds the groups searches use, never every group of every
+field.
+
+## Unstaged
+
+A transaction holds each chunk it writes in memory, read from the store the first time it writes
+it, and stages its held chunks (an emptied one as a delete) as it commits, before a savepoint it
+takes, before a range it deletes and before a search scans a group, so a commit stages each chunk
+it moves once however many of its rows move it. A rollback to a savepoint drops the chunks held
+since, which the savepoint staged before it was taken.
 
 ## Tagged
 

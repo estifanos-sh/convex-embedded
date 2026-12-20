@@ -71,12 +71,13 @@ Collaborative fields: kinds, the base a write diffs against, merge, conflicts, i
 
 **[search](search)**
 
-`withSearchIndex` on the device: ranking, consistency, cost, searched texts and their hosted search.
+`withSearchIndex` and `ctx.vectorSearch` on the device: ranking, consistency, cost, searched texts and their hosted search.
 
 | File                                               | What it states                                                          |
 | -------------------------------------------------- | ----------------------------------------------------------------------- |
 | [search/rank.yaml](search/rank.yaml)               | every `searchIndex` answered with Convex's algorithm over the rows held |
 | [search/text.yaml](search/text.yaml)               | how a device indexes a searched collaborative text                      |
+| [search/vector.yaml](search/vector.yaml)           | every `vectorIndex` answered with Convex's surface and its exact top-k  |
 | [search/consistency.yaml](search/consistency.yaml) | how a search answers one store state, in a query and a mutation         |
 | [search/parity.yaml](search/parity.yaml)           | the same rows and queries answer alike on device and deployment         |
 | [search/cost.yaml](search/cost.yaml)               | what a device search and a searched write read and write                |

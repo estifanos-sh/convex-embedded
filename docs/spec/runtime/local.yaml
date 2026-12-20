@@ -34,9 +34,10 @@ Action:
     A local action holds Convex's action context on the device, for `fetch`, the device's own
     secrets and its network. Each `runQuery` and `runMutation` is its own transaction, and a
     replicated mutation it runs replicates as a client's does; `ctx.storage` works offline,
-    `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`, and its scheduled jobs take effect at once,
-    whatever its outcome.
-  from: [Device, principles.Convex]
+    `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`, `ctx.vectorSearch` answers over the rows the
+    device holds (search/vector.yaml), and its scheduled jobs take effect at once, whatever its
+    outcome.
+  from: [Device, principles.Convex, search/vector.Surface]
 
 Typed:
   rule: >-
