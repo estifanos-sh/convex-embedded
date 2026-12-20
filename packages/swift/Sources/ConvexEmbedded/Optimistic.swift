@@ -102,13 +102,11 @@ final class Optimism {
   /// docs/spec/mutations/optimistic.yaml, Native
   enum Raw {
     case node(Node)
-    case json(String)
     case laid(Data)
 
     func decode<T: Decodable>(_ type: T.Type) -> T? {
       switch self {
       case .node(let node): try? node.decode(T.self)
-      case .json(let text): try? JSONDecoder().decode(T.self, from: Data(text.utf8))
       case .laid(let data): try? JSONDecoder().decode(T.self, from: data)
       }
     }

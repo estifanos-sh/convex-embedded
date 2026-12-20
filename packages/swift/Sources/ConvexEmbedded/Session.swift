@@ -58,7 +58,7 @@ public struct PeerMember: Equatable, Hashable, Sendable {
 
 /// docs/spec/sync/peers.yaml, Scope; docs/spec/runtime/swift.yaml, Session
 public final class Session: @unchecked Sendable {
-  private let client: MobileConvexClient
+  private let client: ConvexClient
   private let current: CurrentValueSubject<SessionState, Never>
   /// docs/spec/runtime/swift.yaml, Session
   private let lock = NSRecursiveLock()
@@ -71,7 +71,7 @@ public final class Session: @unchecked Sendable {
     case closed
   }
 
-  private init(client: MobileConvexClient, device: Host) {
+  private init(client: ConvexClient, device: Host) {
     self.client = client
     current = CurrentValueSubject(Session.opened(device.shared.value))
     let followed = device.shared.sink { [weak self] state in self?.follow(Session.opened(state)) }
@@ -88,8 +88,7 @@ public final class Session: @unchecked Sendable {
 
   /// docs/spec/runtime/swift.yaml, Session
   public static func open(_ client: ConvexClient) async throws -> Session {
-    let embedded = client.ffiClient
-    return Session(client: embedded, device: try await embedded.share(true))
+    Session(client: client, device: try await client.share(true))
   }
 
   /// docs/spec/runtime/swift.yaml, Session

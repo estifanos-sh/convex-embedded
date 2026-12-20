@@ -8,26 +8,29 @@ import Foundation
 import os
 
 /// docs/spec/runtime/swift.yaml, Shape, Routed, Started
-public class ConvexClient {
-  let ffiClient: MobileConvexClient
-  fileprivate let webSocketStateAdapter = WebSocketStateAdapter()
+public class ConvexClient: @unchecked Sendable {
+  let opening: Opener
+  /// docs/spec/fields/base.yaml, Device
+  let taken: Taken
+  fileprivate let webSocketStateAdapter: WebSocketStateAdapter
 
   /// docs/spec/runtime/swift.yaml, Shape, Routed, Located
   public init(deploymentUrl: String, store: EmbeddedStore = .default, exporter: (any SpanExporter)? = nil) {
-    self.ffiClient = MobileConvexClient(
-      deploymentUrl: deploymentUrl, clientId: "swift-\(convexMobileVersion)", webSocketStateSubscriber: webSocketStateAdapter,
-      store: store, exporter: exporter)
-  }
-
-  init(ffiClient: MobileConvexClient) {
-    self.ffiClient = ffiClient
+    let adapter = WebSocketStateAdapter()
+    let taken = Taken()
+    webSocketStateAdapter = adapter
+    self.taken = taken
+    opening = Opener(
+      deployment: deploymentUrl.isEmpty
+        ? nil : Deployment(url: deploymentUrl, clientId: "swift-\(convexMobileVersion)"),
+      subscriber: adapter, store: store, taken: taken, exporter: exporter)
   }
 
   /// docs/spec/runtime/swift.yaml, Published, Thrown
   public func subscribe<T: Decodable>(
     to name: String, with args: [String: ConvexEncodable?]? = nil, yielding output: T.Type? = nil
   ) -> AnyPublisher<T, ClientError> {
-    Updates<T>(client: ffiClient, optimism: ffiClient.optimism, name: name, args: args).eraseToAnyPublisher()
+    Updates<T>(client: self, name: name, args: args).eraseToAnyPublisher()
   }
 
   /// docs/spec/runtime/swift.yaml, Routed, Thrown
@@ -36,7 +39,7 @@ public class ConvexClient {
   )
     async throws -> T
   {
-    try await callForResult(name: name, args: args, remoteCall: { try await self.ffiClient.run(.mutation, $0, $1) })
+    try await run(.mutation, name, Self.encoded(args)).decode(T.self)
   }
 
   /// docs/spec/runtime/swift.yaml, Routed, Thrown
@@ -52,10 +55,10 @@ public class ConvexClient {
     _ name: String, with args: [String: ConvexEncodable?]? = nil,
     optimisticUpdate: @escaping @MainActor (OptimisticLocalStore) -> Void
   ) async throws -> T {
-    let encoded = try args?.mapValues { try $0?.convexEncode() ?? "null" } ?? [:]
+    let encoded = try Self.encoded(args)
     let update = Optimism.Update(optimisticUpdate)
-    ffiClient.apply(update)
-    return try await ffiClient.run(.mutation, name, encoded, laid: update).decode(T.self)
+    apply(update)
+    return try await run(.mutation, name, encoded, laid: update).decode(T.self)
   }
 
   /// docs/spec/mutations/optimistic.yaml, Plain; docs/spec/runtime/swift.yaml, Optimistic
@@ -73,7 +76,7 @@ public class ConvexClient {
   )
     async throws -> T
   {
-    return try await callForResult(name: name, args: args, remoteCall: { try await self.ffiClient.run(.action, $0, $1) })
+    try await run(.action, name, Self.encoded(args)).decode(T.self)
   }
 
   /// docs/spec/runtime/swift.yaml, Routed, Thrown
@@ -84,34 +87,27 @@ public class ConvexClient {
   }
 
   /// docs/spec/runtime/swift.yaml, Shape
-  nonisolated(nonsending) func callForResult<T: Decodable>(
-    name: String, args: [String: ConvexEncodable?]? = nil, remoteCall: RemoteCall
-  )
-    async throws -> T
-  {
-    let result = try await remoteCall(
-      name,
-      args?.mapValues({ v in
-        try v?.convexEncode() ?? "null"
-      }) ?? [:])
-    return try result.decode(T.self)
+  static func encoded(_ args: [String: ConvexEncodable?]?) throws -> [String: String] {
+    try args?.mapValues { try $0?.convexEncode() ?? "null" } ?? [:]
   }
-
-  typealias RemoteCall = nonisolated(nonsending) (String, [String: String]) async throws -> Node
 
   /// docs/spec/runtime/swift.yaml, Flushed, Started
   public func flush() async throws {
-    try await ffiClient.flush()
+    try await hosted { try await $0.flush() }
   }
 
   /// docs/spec/runtime/swift.yaml, Cleared, Started
   public func clear() async throws {
-    try await ffiClient.clear()
+    try await hosted { try await $0.clear() }
   }
 
   /// docs/spec/runtime/swift.yaml, Closed
   public func close() async throws {
-    try await ffiClient.close()
+    do {
+      try await opening.close()
+    } catch {
+      throw Self.failure(error)
+    }
   }
 
   /// docs/spec/runtime/swift.yaml, Connection
@@ -141,12 +137,12 @@ public class ConvexClient {
 
   /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
   public func watchPeers() -> AnyPublisher<[PeerRoom], Never> {
-    return ffiClient.peers()
+    return peers()
   }
 
   /// docs/spec/runtime/swift.yaml, Handed
   public func watchTransitions() -> AnyPublisher<Void, Never> {
-    return ffiClient.transitions()
+    return taken.transitions.eraseToAnyPublisher()
   }
 }
 
@@ -260,12 +256,12 @@ private final class AuthSession<T>: @unchecked Sendable {
     operations.yield { now in (.asked(login, previous: now.previous), {}) }
   }
 
-  func loginFailed(_ login: Login, on ffiClient: MobileConvexClientProtocol) async {
+  func loginFailed(_ login: Login, on client: ConvexClient) async {
     try? await perform { now in
       guard case .asked(let asked, let previous) = now, asked === login else { return (now, .success(())) }
       if case .signedIn = previous {
         do {
-          try await ffiClient.setAuthCallback(provider: nil)
+          try await client.setAuthCallback(provider: nil)
         } catch {
           dump(error)
         }
@@ -276,12 +272,12 @@ private final class AuthSession<T>: @unchecked Sendable {
 
   /// docs/spec/runtime/swift.yaml, Authed
   func install(
-    _ bridge: AuthTokenProviderBridge, authData: T, for login: Login, on ffiClient: MobileConvexClientProtocol
+    _ bridge: AuthTokenProviderBridge, authData: T, for login: Login, on client: ConvexClient
   ) async throws {
     try await perform { now in
       guard case .asked(let asked, let previous) = now, asked === login else { return (now, .failure(CancellationError())) }
       do {
-        try await ffiClient.setAuthCallback(provider: bridge)
+        try await client.setAuthCallback(provider: bridge)
         return (.settled(.signedIn(login, bridge, authData)), .success(()))
       } catch {
         return (.settled(previous), .failure(error))
@@ -290,10 +286,10 @@ private final class AuthSession<T>: @unchecked Sendable {
   }
 
   /// docs/spec/runtime/swift.yaml, Authed
-  func clear(on ffiClient: MobileConvexClientProtocol) async throws {
+  func clear(on client: ConvexClient) async throws {
     try await perform { now in
       do {
-        try await ffiClient.setAuthCallback(provider: nil)
+        try await client.setAuthCallback(provider: nil)
         return (.settled(.signedOut), .success(()))
       } catch {
         return (now, .failure(error))
@@ -302,16 +298,16 @@ private final class AuthSession<T>: @unchecked Sendable {
   }
 
   /// docs/spec/runtime/swift.yaml, Authed
-  func pushToken(_ token: String?, on ffiClient: MobileConvexClientProtocol) {
+  func pushToken(_ token: String?, on client: ConvexClient) {
     operations.yield { now in
       do {
         if let token {
           guard case .settled(.signedIn(let login, let current, let data)) = now else { return (now, {}) }
           let next = AuthTokenProviderBridge(token: token, getValidToken: current.getValidToken)
-          try await ffiClient.setAuthCallback(provider: next)
+          try await client.setAuthCallback(provider: next)
           return (.settled(.signedIn(login, next, data)), {})
         }
-        try await ffiClient.setAuthCallback(provider: nil)
+        try await client.setAuthCallback(provider: nil)
       } catch {
         dump(error)
       }
@@ -351,12 +347,6 @@ public class ConvexClientWithAuth<T>: ConvexClient {
     super.init(deploymentUrl: deploymentUrl, store: store, exporter: exporter)
   }
 
-  init(ffiClient: MobileConvexClient, authProvider: any AuthProvider<T>) {
-    self.authProvider = authProvider
-    self.authState = authSession.authState
-    super.init(ffiClient: ffiClient)
-  }
-
   /// docs/spec/runtime/swift.yaml, Shape
   public func login() async -> Result<T, Error> {
     await login(strategy: authProvider.login)
@@ -371,7 +361,7 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   public func logout() async {
     do {
       try await authProvider.logout()
-      try await authSession.clear(on: ffiClient)
+      try await authSession.clear(on: self)
     } catch {
       dump(error)
     }
@@ -386,7 +376,7 @@ public class ConvexClientWithAuth<T>: ConvexClient {
       authData = try await strategy(idTokenHandler)
     } catch {
       dump(error)
-      await authSession.loginFailed(login, on: ffiClient)
+      await authSession.loginFailed(login, on: self)
       return Result.failure(error)
     }
     let token = authProvider.extractIdToken(from: authData)
@@ -401,7 +391,7 @@ public class ConvexClientWithAuth<T>: ConvexClient {
       }
     )
     do {
-      try await authSession.install(bridge, authData: authData, for: login, on: ffiClient)
+      try await authSession.install(bridge, authData: authData, for: login, on: self)
       return Result.success(authData)
     } catch {
       dump(error)
@@ -412,8 +402,9 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   /// docs/spec/runtime/swift.yaml, Authed
   private func onIdTokenHandler() -> @Sendable (String?) -> Void {
     // docs/spec/runtime/swift.yaml, Authed
-    { [ffiClient, weak authSession] token in
-      authSession?.pushToken(token, on: ffiClient)
+    { [weak self] token in
+      guard let self else { return }
+      authSession.pushToken(token, on: self)
     }
   }
 
@@ -424,21 +415,19 @@ private struct Updates<T: Decodable>: Publisher {
   typealias Output = T
   typealias Failure = ClientError
 
-  let client: MobileConvexClientProtocol
-  let optimism: Optimism
+  let client: ConvexClient
   let name: String
   let args: [String: ConvexEncodable?]?
 
   func receive<S: Subscriber>(subscriber: S) where S.Input == T, S.Failure == ClientError {
-    let subscription = Subscribed(subscriber, optimism: optimism, key: (try? QueryArgs(args)).map { (name, $0) })
+    let subscription = Subscribed(
+      subscriber, optimism: client.optimism, key: (try? QueryArgs(args)).map { (name, $0) })
     subscriber.receive(subscription: subscription)
     let (client, name, args) = (client, name, args)
     Task {
       do {
         subscription.hold(
-          try await client.subscribe(
-            name: name, args: args?.mapValues({ v in try v?.convexEncode() ?? "null" }) ?? [:],
-            subscriber: subscription))
+          try await client.subscribe(name: name, args: ConvexClient.encoded(args), subscriber: subscription))
       } catch {
         let failure = error as? ClientError ?? ClientError.InternalError(msg: error.localizedDescription)
         DispatchQueue.main.async { subscription.finish(failure) }
@@ -592,16 +581,8 @@ where S.Input: Decodable, S.Failure == ClientError {
     if let last { send(last) }
   }
 
-  func onError(message: String, value: String?) {
-    finish(value.map { ClientError.ConvexError(data: $0) } ?? ClientError.ServerError(msg: message))
-  }
-
   func onError(_ error: ClientError) {
     finish(error)
-  }
-
-  func onUpdate(value: String) {
-    decoded(.json(value)) { try JSONDecoder().decode(S.Input.self, from: Data(value.utf8)) }()
   }
 
   func decoded(node: Node) -> () -> Void {

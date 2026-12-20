@@ -9,8 +9,6 @@ final class Publication {
   private var parsed: Node?
   private var landed: [ObjectIdentifier: (held: Node, node: Node?)] = [:]
   private var whole: Node?
-  private var spelled: (json: String, node: Node)?
-  private var written: [ObjectIdentifier: (node: Node, json: String)] = [:]
   /// docs/spec/runtime/swift.yaml, Copied
   private(set) var landings = Applied()
   private(set) var lands = 0
@@ -47,22 +45,5 @@ final class Publication {
     let node = try Node.read(value)
     whole = node
     return node
-  }
-
-  /// docs/spec/runtime/swift.yaml, Tree
-  func spell(_ value: [UInt8]) throws -> (json: String, node: Node) {
-    if let spelled { return spelled }
-    let node = try read(value)
-    let made = (json: node.json(capacity: value.count + value.count / 2), node: node)
-    spelled = made
-    return made
-  }
-
-  /// docs/spec/runtime/swift.yaml, Tree
-  func json(_ node: Node, capacity: Int) -> String {
-    if let done = written[ObjectIdentifier(node)] { return done.json }
-    let text = node.json(capacity: capacity)
-    written[ObjectIdentifier(node)] = (node, text)
-    return text
   }
 }

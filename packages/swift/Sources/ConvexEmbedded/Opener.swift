@@ -1,45 +1,24 @@
 import Combine
 import Foundation
 
-/// docs/spec/runtime/swift.yaml, Routed, Started
-public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Sendable {
-  private let opening: Opener
-  /// docs/spec/fields/base.yaml, Device
-  private let taken = Taken()
-
-  /// docs/spec/runtime/swift.yaml, Shape, Connection
-  public init(
-    deploymentUrl: String, clientId: String, webSocketStateSubscriber: WebSocketStateSubscriber?,
-    store: EmbeddedStore = .default, exporter: (any SpanExporter)? = nil
-  ) {
-    opening = Opener(
-      deployment: deploymentUrl.isEmpty ? nil : Deployment(url: deploymentUrl, clientId: clientId),
-      subscriber: webSocketStateSubscriber, store: store, taken: taken, exporter: exporter)
-  }
-
-  /// docs/spec/runtime/swift.yaml, Routed
-  public func query(name: String, args: [String: String]) async throws -> String {
-    try await run(.query, name, args).json(capacity: 256)
-  }
-
-  /// docs/spec/runtime/swift.yaml, Routed
-  public func mutation(name: String, args: [String: String]) async throws -> String {
-    try await run(.mutation, name, args).json(capacity: 256)
-  }
-
-  /// docs/spec/runtime/swift.yaml, Routed
-  public func action(name: String, args: [String: String]) async throws -> String {
-    try await run(.action, name, args).json(capacity: 256)
+extension ConvexClient {
+  /// docs/spec/errors/codes.yaml, Bridged
+  func hosted<T>(_ work: (Host) async throws -> T) async throws -> T {
+    let device = try await opening.device()
+    do {
+      return try await work(device)
+    } catch {
+      throw Self.failure(error)
+    }
   }
 
   /// docs/spec/runtime/swift.yaml, Published
-  public func subscribe(name: String, args: [String: String], subscriber: QuerySubscriber)
-    async throws -> SubscriptionHandle
+  func subscribe(name: String, args: [String: String], subscriber: TypedSubscriber) async throws
+    -> SubscriptionHandle
   {
-    let device = try await opening.device()
     let encoded = try Self.encode(args)
-    do {
-      return try await device.on {
+    return try await hosted { device in
+      try await device.on {
         let watch = try device.watch(Watcher(subscriber)) {
           .watch(
             watch: $0, provider: device.provider ?? 0,
@@ -48,59 +27,21 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
         }
         return SubscriptionHandle { device.run { device.unwatch(watch) } }
       }
-    } catch {
-      throw Self.failure(error)
     }
   }
 
   /// docs/spec/runtime/swift.yaml, Authed
-  public func setAuth(token: String?) async throws {
-    try await install(token.map { held in { _ in held } })
-  }
-
-  /// docs/spec/runtime/swift.yaml, Authed
-  public func setAuthCallback(provider: AuthTokenProvider?) async throws {
-    try await install(provider.map { held in { refresh in try await held.fetchToken(forceRefresh: refresh) } })
-  }
-
-  /// docs/spec/runtime/swift.yaml, Flushed
-  public func flush() async throws {
-    let device = try await opening.device()
-    do {
-      try await device.flush()
-    } catch {
-      throw Self.failure(error)
-    }
-  }
-
-  /// docs/spec/runtime/swift.yaml, Cleared
-  public func clear() async throws {
-    let device = try await opening.device()
-    do {
-      try await device.clear()
-    } catch {
-      throw Self.failure(error)
-    }
-  }
-
-  /// docs/spec/runtime/swift.yaml, Closed
-  public func close() async throws {
-    do {
-      try await opening.close()
-    } catch {
-      throw Self.failure(error)
-    }
+  func setAuthCallback(provider: AuthTokenProvider?) async throws {
+    let source: TokenSource? = provider.map { held in { refresh in try await held.fetchToken(forceRefresh: refresh) } }
+    try await hosted { try await $0.install(source) }
   }
 
   /// docs/spec/sync/peers.yaml, Members; docs/spec/runtime/swift.yaml, Session
   func share(_ open: Bool) async throws -> Host {
-    let device = try await opening.device()
-    do {
+    try await hosted { device in
       _ = try await device.ask { .session(call: $0, open: open) }
-    } catch {
-      throw Self.failure(error)
+      return device
     }
-    return device
   }
 
   /// docs/spec/mutations/optimistic.yaml, Plain
@@ -110,11 +51,6 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   @MainActor
   func apply(_ update: Optimism.Update) {
     taken.laid(optimism.apply(update))
-  }
-
-  /// docs/spec/runtime/swift.yaml, Handed
-  func transitions() -> AnyPublisher<Void, Never> {
-    taken.transitions.eraseToAnyPublisher()
   }
 
   /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
@@ -135,15 +71,6 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
         .eraseToAnyPublisher()
     }
     .eraseToAnyPublisher()
-  }
-
-  private func install(_ source: TokenSource?) async throws {
-    let device = try await opening.device()
-    do {
-      try await device.install(source)
-    } catch {
-      throw Self.failure(error)
-    }
   }
 
   /// docs/spec/runtime/swift.yaml, Tree, Decoded, Routed
@@ -185,11 +112,6 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// docs/spec/runtime/swift.yaml, Tree
-  private static func json(_ node: Node, _ encoded: [UInt8]) -> String {
-    node.json(capacity: encoded.count + encoded.count / 2)
-  }
-
   private static func value(_ answer: Wire.CoreAnswer) throws -> Node {
     switch answer {
     case .returned(let value): return try Node.read(value)
@@ -204,21 +126,9 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
 
   /// docs/spec/runtime/swift.yaml, Thrown
   fileprivate static func thrown(_ failure: Wire.Failure) throws -> ClientError {
-    guard let data = failure.data else {
-      if let code = failure.code { return coded(code, failure.message, failure.refusal) }
-      return .ServerError(msg: failure.message)
-    }
+    guard let data = failure.data else { return serverError(failure) }
     let node = try Node.read(data.encoded)
-    return .ConvexError(data: json(node, data.encoded))
-  }
-
-  /// docs/spec/runtime/swift.yaml, Thrown
-  fileprivate static func held(_ failure: Wire.Failure) throws -> (String, String?) {
-    guard let data = failure.data else { return (failure.message, nil) }
-    let node = try Node.read(data.encoded)
-    let text = json(node, data.encoded)
-    guard case .string(let message) = node.kind else { return (text, text) }
-    return (message, text)
+    return .ConvexError(data: node.json(capacity: data.encoded.count + data.encoded.count / 2))
   }
 
   private static func coded(_ code: String, _ message: String, _ refusal: String? = nil) -> ClientError {
@@ -236,7 +146,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   }
 
   /// docs/spec/errors/codes.yaml, Bridged
-  fileprivate static func failure(_ error: Error) -> ClientError {
+  static func failure(_ error: Error) -> ClientError {
     switch error {
     case let error as ClientError: return error
     case let error as Wire.Refused: return internalError(error.failure)
@@ -248,7 +158,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
 }
 
 /// docs/spec/runtime/swift.yaml, Started, Closed
-private actor Opener {
+actor Opener {
   private let deployment: Deployment?
   private let subscriber: WebSocketStateSubscriber?
   private let store: EmbeddedStore
@@ -293,7 +203,7 @@ private actor Opener {
       do {
         device = try await Host.open(store: store, deployment: deployment, taken: taken, exporter: exporter)
       } catch {
-        throw MobileConvexClient.failure(error)
+        throw ConvexClient.failure(error)
       }
       if let subscriber {
         let observed = Observed(subscriber)
@@ -334,7 +244,7 @@ private actor Opener {
 }
 
 /// docs/spec/runtime/swift.yaml, Thrown
-protocol TypedSubscriber: QuerySubscriber {
+protocol TypedSubscriber: AnyObject {
   func onError(_ error: ClientError)
   /// docs/spec/runtime/swift.yaml, Decoded
   func decoded(node: Node) -> () -> Void
@@ -349,11 +259,10 @@ private final class Watcher: Follower {
     case held(Node)
   }
 
-  private let subscriber: QuerySubscriber
+  private let subscriber: TypedSubscriber
   private var hold = Hold.none
-  private var spelled = 16
 
-  init(_ subscriber: QuerySubscriber) {
+  init(_ subscriber: TypedSubscriber) {
     self.subscriber = subscriber
   }
 
@@ -368,49 +277,26 @@ private final class Watcher: Follower {
           hold = .awaited
           return nil
         }
-        return deliver(node, publication)
+        hold = .held(node)
+        return subscriber.decoded(node: node)
       }
       switch publication.answer {
       case .returned(let value)?:
-        if let typed = subscriber as? TypedSubscriber {
-          let node = try publication.read(value)
-          hold = .held(node)
-          return typed.decoded(node: node)
-        }
-        let (json, node) = try publication.spell(value)
+        let node = try publication.read(value)
         hold = .held(node)
-        spelled = json.utf8.count
-        return { subscriber.onUpdate(value: json) }
+        return subscriber.decoded(node: node)
       case .threw(let failure)?:
-        guard failure.data == nil, let typed = subscriber as? TypedSubscriber else {
-          let (message, data) = try MobileConvexClient.held(failure)
-          return { subscriber.onError(message: message, value: data) }
-        }
-        let error = MobileConvexClient.serverError(failure)
-        return { typed.onError(error) }
+        let error = try ConvexClient.thrown(failure)
+        return { subscriber.onError(error) }
       case .failed(let failure)?:
-        guard let typed = subscriber as? TypedSubscriber else {
-          return { subscriber.onError(message: failure.message, value: nil) }
-        }
-        let error = MobileConvexClient.serverError(failure)
-        return { typed.onError(error) }
+        let error = ConvexClient.serverError(failure)
+        return { subscriber.onError(error) }
       default: return nil
       }
     } catch {
-      let failure = MobileConvexClient.failure(error)
-      guard let typed = subscriber as? TypedSubscriber else {
-        return { subscriber.onError(message: failure.localizedDescription, value: nil) }
-      }
-      return { typed.onError(failure) }
+      let failure = ConvexClient.failure(error)
+      return { subscriber.onError(failure) }
     }
-  }
-
-  private func deliver(_ node: Node, _ publication: Publication) -> () -> Void {
-    hold = .held(node)
-    if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node) }
-    let json = publication.json(node, capacity: spelled)
-    spelled = json.utf8.count
-    return { [subscriber] in subscriber.onUpdate(value: json) }
   }
 }
 
@@ -458,7 +344,7 @@ private final class Observed {
         paused = pausedNext
         connection.onPausedChange(pausedNext)
       }
-      let failureNext = status.ended.map(MobileConvexClient.internalError)
+      let failureNext = status.ended.map(ConvexClient.internalError)
       if failureNext != failure {
         failure = failureNext
         connection.onFailureChange(failure: failureNext)
