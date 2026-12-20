@@ -788,11 +788,11 @@ Signed:
 Gated:
   rule: >-
     The one gate a link holds is its handshake's application protocol: each end offers
-    `ce/<contract>/<schema>`, its wire contract digest and schema hash, then `ce/<contract>`, and
-    the acceptor takes the first it holds too. A peer on another wire contract shares no offer, so
+    `ce/<contract>/<schema>`, its link contract digest and schema hash, then `ce/<contract>`, and
+    the acceptor takes the first it holds too. A peer on another link contract shares no offer, so
     TLS refuses the handshake with `no_application_protocol` before any stream opens or any byte
     of `hello` is sent; one whose TLS shares no key exchange group with ours, the hybrid
-    X25519MLKEM768 alone (sync/contracts.yaml, Linked), is on another wire contract too, and TLS
+    X25519MLKEM768 alone (sync/contracts.yaml, Linked), is on another link contract too, and TLS
     refuses it with `handshake_failure` before the offers are compared. Either alert reaches the
     dialer at once, its first flight's answer, however many packets its `ClientHello` spans, so no
     refusal waits on a timer. One on another schema negotiates `ce/<contract>`, and the acceptor
@@ -838,7 +838,7 @@ Bounded:
     or a frame stamped past 2^53 - 1 (Stamp), refuses its link `limit` as soon as its length has
     arrived, never once the bytes it declares have, so a link holds at most a message and its
     length unread, each byte moved at most twice before it is read; bytes that do not decode
-    refuse it `contract`, for the far end does not speak the wire contract its handshake offered
+    refuse it `contract`, for the far end does not speak the link contract its handshake offered
     (Gated); a note or a `rejected` its author did not sign (Tree, Released) refuses it
     `identity`; none places or writes anything, nor ends another link. A count is what the sender
     claims: the lists a message decodes reserve room for at most one item a byte it holds, a
@@ -2094,7 +2094,7 @@ Frozen:
     Another version reads the handshake's offers (`ce/<contract>/<schema>`, then `ce/<contract>`)
     and the close code of each refusal reason (Gated), `hello` (its envelope, vector of turns,
     chains and keyring tips, Keyrings) and
-    the DNS-SD advertisement (Advertised), so none moves by a step; every byte after `hello` is the wire
+    the DNS-SD advertisement (Advertised), so none moves by a step; every byte after `hello` is the link
     contract and moves with it. The address book (Book) is not among them: no other version reads
     it, and it rotates with the store's layout.
   from: [Gated, Advertised, principles.NoCompat]

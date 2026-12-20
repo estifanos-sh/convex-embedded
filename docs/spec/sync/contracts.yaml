@@ -12,8 +12,9 @@ Derived:
 
 Identities:
   rule: >-
-    Six identities guard six boundaries: `wire` a device against a deployment
-    (`EMBEDDED_PROTOCOL_MISMATCH`), `storage` the package's JavaScript against its native or WASM
+    Seven identities guard seven boundaries: `wire` a device against a deployment
+    (`EMBEDDED_PROTOCOL_MISMATCH`, a hold: sync/upgrade.yaml, Held), `link` a device against
+    a peer (`EMBEDDED_PEER_REFUSED` `contract`), `storage` the package's JavaScript against its native or WASM
     artifact, `host` React Native, Swift and Kotlin against the host library, `browser` tabs and
     workers of different bundles sharing one store, `runtime` a bytecode pack against its engine
     (`EMBEDDED_DEFINITION`), and `outbox`, frozen (storage/outbox.md, Frozen).
@@ -22,9 +23,10 @@ Identities:
 
 Said:
   rule: >-
-    A device says its `wire` contract once a session, never once a call: its identity read offers
-    it, and one standing `embedded:pull` `contract` read names it, which the deployment refuses
-    `EMBEDDED_PROTOCOL_MISMATCH` unless it is its own (sync/replication.yaml, Mismatch). The read
+    A device learns its deployment's `wire` contract once a session, never once a call: its
+    identity read offers its own, and one standing `embedded:pull` `contract` read, the envelope
+    (sync/upgrade.yaml, Envelope), answers the deployment's contracts by lane, never refusing; a
+    `wire` other than the device's holds it (sync/replication.yaml, Mismatch). The read
     joins the query set with the session's first other pull read, and every reconnect sends it
     again with the rest; it reads no table, so only a deploy or rollback runs it again, in the
     transition that carries every query's run under the new code, and the core takes it up before
@@ -95,15 +97,17 @@ Wire:
 
 Linked:
   rule: >-
-    A peer link's bytes are written by releases the wire surface does not show, so the `wire`
-    identity digests them as well: the key exchange groups the endpoint's TLS offers and accepts
+    A peer link's bytes are the `link` identity's: the link machine's messages and the sequence
+    records it relays, and what releases the wire surface does not show write, so `link` digests
+    them as well: the key exchange groups the endpoint's TLS offers and accepts
     (`endpoint::GROUPS`, the hybrid X25519MLKEM768 alone, so a link is post-quantum or refused,
     never downgraded: every peer ships in lockstep with the endpoint, and iroh-relay 1.7.0 and n0's
     relays negotiate it), and the version and checksum `Cargo.lock` resolves for each crate that
     writes a link's handshake and packets, `noq-proto`, `rustls` and `ml-kem`. A bump of any of them, an iroh upgrade among them, or another choice of
-    groups rotates the wire contract, and with it the offer every peer gates its link on
-    (sync/peers.yaml, Gated); a release that changes nothing on the wire rotates it too, which
-    refuses no peer of the same build.
+    groups rotates the link contract alone, and with it the offer every peer gates its link on
+    (sync/peers.yaml, Gated), holding no device from its deployment (sync/upgrade.yaml,
+    Dependency); a release that changes nothing on the wire rotates it too, which refuses no peer
+    of the same build.
   from: [Derived, Offered]
 
 Requests:
@@ -127,7 +131,7 @@ Domains:
 
 Offered:
   rule: >-
-    A build speaks one wire contract, and a peer must offer it explicitly and exactly: any other
+    A build speaks one link contract, and a peer must offer it explicitly and exactly: any other
     offered contract is a protocol mismatch.
   from: []
 

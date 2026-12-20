@@ -507,7 +507,7 @@ Share:
 Listen:
   rule: >-
     `listen`: A session's endpoint and links (sync/peers.yaml, Members, Dialed, Link): `listen`
-    opens the host's endpoint under the key `keyed` named, speaking wire contract `contract` and
+    opens the host's endpoint under the key `keyed` named, speaking link contract `contract` and
     schema `schema` (Gated), and `unlisten` closes it, each answered with the `endpoint` input,
     a `listen` that opened nothing answered closed with its failure;
     `dial` dials `key` at `addresses` (`found`'s encoding) and through this endpoint's relay when

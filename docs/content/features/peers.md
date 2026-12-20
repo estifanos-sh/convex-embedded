@@ -63,8 +63,8 @@ signed in. A device signed in as another user, a signed-out device and a removed
 nobody. Removing a device from the account (`keys.remove`, [Your device's
 keys](/features/sealed-fields#your-devices-keys)) removes it from every session as well.
 
-Two devices link only when they run the same wire contract and the same schema. A link refused is
-`EMBEDDED_PEER_REFUSED`, its reason the session's `refused`: `contract` (another wire contract),
+Two devices link only when they run the same link contract and the same schema. A link refused is
+`EMBEDDED_PEER_REFUSED`, its reason the session's `refused`: `contract` (another link contract),
 `schema` (another schema), `identity` (a key the directory does not list for this user) or `limit`
 (a frame past a bound). Both devices keep their writes, and each reaches the deployment on its own.
 

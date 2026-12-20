@@ -1,4 +1,5 @@
 //! docs/spec/storage/outbox.md, Frozen, Key, Batch, Version
+//! docs/spec/sync/upgrade.yaml, Carried
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;

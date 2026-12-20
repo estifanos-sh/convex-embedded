@@ -40,6 +40,7 @@ import {
 import { Principal } from "./principal";
 import { Relays } from "./relays";
 import type { Said } from "../../../../docs/spec/sync/contracts.yaml";
+import type { Serves } from "../../../../docs/spec/sync/upgrade.yaml";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
@@ -299,6 +300,7 @@ export class Pull {
         }),
       };
     }
+    /** {@link Serves} */
     if (args.kind === "contract") {
       wireContractId(args.contract);
       return null;

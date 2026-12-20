@@ -1,0 +1,123 @@
+# Upgrade: how two builds that differ meet, and how a protocol change stays routine. Every layer
+# between things built apart is a lane under a derived identity, each side learns which lane
+# differs once a session from a frozen envelope, the side that differs holds that lane with
+# nothing lost and nothing shown the application as an error, and the newer code arrives as code,
+# never as a second path.
+
+Lanes:
+  rule: >-
+    A lane is one boundary two builds speak across, under its own derived identity
+    (sync/contracts.yaml, Identities): `wire` a device against a deployment, `link` a device against
+    a peer, `browser` the tabs sharing a store, `runtime` a pack against its engine, and the store's
+    layout. A change to what a lane's bytes mean rotates that lane alone, so a peer release (an iroh
+    upgrade among them, sync/contracts.yaml, Linked) holds no device from its deployment and a
+    rotation of the deployment's protocol holds no link between two devices.
+  from: [sync/contracts.Identities, sync/contracts.Derived, principles.OnePath, principles.Cost]
+
+Envelope:
+  rule: >-
+    The envelope is what every version reads, frozen as the outbox is (storage/outbox.md, Frozen):
+    for `wire`, the standing `embedded:pull` read `{ kind: "contract" }`, whose answer names the
+    deployment's build by lane, `{ contracts: { wire, link } }`, and is never a refusal; for `link`,
+    the handshake's offers (sync/peers.yaml, Gated, Frozen); for `browser`, a coordination frame's
+    contract (runtime/tabs.yaml, Build). Every byte past the envelope belongs to its lane and moves
+    with it. The answer is an open record read by name: a later version adds a key (a lane split
+    in two, a release) and an earlier device reads the keys it knows, so the envelope never rotates.
+  from: [sync/contracts.Said, sync/peers.Frozen, storage/outbox.Frozen, principles.NoCompat]
+
+Negotiated:
+  rule: >-
+    A session learns whether its deployment is of its own `wire` once, at connect: the envelope read
+    joins the query set with the session's first other read and every reconnect sends it again, and
+    a deploy or rollback runs it again in the transition that carries every query's run under the
+    new code, which the core takes up before any of them (sync/contracts.yaml, Said). Its arguments
+    name nothing of the device, so every device of every build shares one query. No call carries
+    the envelope, nor waits a round trip on it: a call's own lane is all it names.
+  from: [Envelope, sync/contracts.Said, principles.Cost, principles.Events, principles.Convex]
+
+Serves:
+  rule: >-
+    A deployment serves one contract a lane, its own, before the stable release and after it: two
+    live paths for one lane would be a second implementation of every behaviour it carries
+    (principles.yaml, OnePath), and a window would keep the old path past the change that rotated
+    it (principles.yaml, NoCompat). The envelope is no translation: it carries no message of any
+    lane, only which lanes the two builds share, so the side that differs knows to hold and, once
+    it has the other's code, to go on.
+  from: [principles.OnePath, principles.NoCompat, Envelope]
+
+Held:
+  rule: >-
+    A device whose `wire` the envelope does not name, or whose deployment answers no envelope (a
+    build before it, or no `embedded:pull`), holds that lane and no other: replication does not
+    attach, every hosted read answers from the store as offline (queries/watches.yaml, Mismatch),
+    every write commits on the device and waits in the outbox, counted in flight
+    (sync/replication.yaml, Unaccepted), peers link and sync as ever, and the next envelope answer
+    naming its `wire` (a deploy, a rollback, a reconnect after one) attaches it with no clock.
+    Nothing a query, mutation or action answers names the hold: from the application it is the
+    device being offline, the state it already handles.
+  from:
+    [
+      Lanes,
+      Negotiated,
+      sync/replication.Mismatch,
+      sync/replication.Unaccepted,
+      queries/watches.Mismatch,
+      principles.NoLoss,
+      principles.Events,
+      principles.Convex,
+    ]
+
+Shown:
+  rule: >-
+    The hold is one typed state of the client's status, never an error: replication reports
+    `offline` with no failure, and `protocol` reports `mismatched` beside it, so an application that
+    wants to can ask its user to update and one that does not keeps working as offline
+    (sync/status.yaml, Protocol). A device that never updates stays in it for good, its writes kept.
+  from: [Held, sync/status.Protocol, principles.Explicit, principles.Typed]
+
+Taken:
+  rule: >-
+    The side that differs moves by taking the other's code, never by translating: a deployment
+    behind its devices by its next deploy, which resets its component's state under the new
+    contract (sync/reset.md, Begin); a browser by loading the page's current bundle; a native app
+    by its store update, since `wire`, `link` and the store's layout live in the native library.
+    An over-the-air pack carries an application's functions and schema alone (runtime/handlers.yaml,
+    Skew), so it moves no lane but `runtime`'s application half.
+  from: [Serves, sync/reset.Begin, runtime/handlers.Skew]
+
+Carried:
+  rule: >-
+    A device's new code takes up its old state with nothing to review or accept: its outbox reads
+    every earlier format and replays each live call as the plain Convex call it is
+    (storage/outbox.md, Frozen, Reconcile), a store of another layout is emptied with what only it
+    holds kept first (storage/outbox.md, Kept), sealed data reads in every layout
+    (fields/sealed.yaml, Frozen), and the envelope then attaches it. What a user may review is the
+    status the hold shows; what an upgrade can lose is nothing a write was.
+  from:
+    [
+      Taken,
+      storage/outbox.Frozen,
+      storage/outbox.Reconcile,
+      storage/outbox.Kept,
+      fields/sealed.Frozen,
+      principles.NoLoss,
+    ]
+
+Extended:
+  rule: >-
+    A message kind, a field or a capability is added inside its lane: the lane's identity rotates
+    by itself (sync/contracts.yaml, Derived), the envelope holds the builds that differ, and nothing
+    is negotiated per feature, since a feature one side may lack is a second path on the other. A
+    boundary that must move apart from the rest (a new transport, a part of `wire` that should hold
+    alone) becomes a lane of its own: a new key of the envelope's answer, which earlier devices
+    pass over.
+  from: [Envelope, Serves, sync/contracts.Derived, principles.OnePath]
+
+Dependency:
+  rule: >-
+    A dependency that writes a lane's bytes is digested into that lane's identity by its locked
+    version (sync/contracts.yaml, Linked), so its upgrade is a rotation like any other: an iroh,
+    QUIC, TLS or key-share release rotates `link`, two peers of different releases refuse each
+    other `contract` at the handshake and stay offline from each other with their records, and
+    each syncs through its deployment meanwhile.
+  from: [Lanes, sync/contracts.Linked, sync/peers.Gated, principles.NoLoss]

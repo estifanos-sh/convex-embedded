@@ -54,13 +54,19 @@ deployment:
 - **Another package version.** A device and the deployment replicate only while both were built
   from the same wire contract, which the package version decides. Until the package is released,
   any version may change it. A device whose contract differs from the deployment's reads as
-  offline: replication reports `error` with `EMBEDDED_PROTOCOL_MISMATCH`, every replicated query
-  answers from the store, the deployment's own queries, mutations and actions keep running, and
+  offline: replication reports `offline` with no failure and `client.protocol()` reports
+  `"mismatched"` (below), every replicated query answers from the store, the deployment's own queries, mutations and actions keep running, and
   committed writes stay queued, counted in `inflightMutations`. The socket stays open, so the deploy
   (or rollback) that brings the deployment back to the device's contract attaches it with no
   reload, as does a build of the deployment's contract opening the store
   (`docs/spec/sync/replication.yaml`, Mismatch, Unaccepted). Deploy first, then ship clients: writes
   made during a long mismatch replay as plain calls when the update empties the store (below).
+  The deployment serves one contract, its own; nothing translates between two
+  (`docs/spec/sync/upgrade.yaml`).
+- **Another peer release.** Two devices link only while both speak one link contract, which
+  digests the peer protocol and the QUIC, TLS and iroh releases under it. An iroh upgrade rotates
+  it alone: devices on different releases stop linking to each other, keep their writes and keep
+  syncing through the deployment (`docs/spec/sync/upgrade.yaml`, Dependency).
 
 When a deployment first serves a new wire contract, its component clears the replication state the
 older contract wrote, keeping every collaborative field's value; a device of the new release opens

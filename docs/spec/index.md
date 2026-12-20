@@ -114,6 +114,7 @@ Replication: pages held, pushes, the driver, frames, status, auth, contracts, re
 | [sync/reclaim.yaml](sync/reclaim.yaml)                 | a replica restored from an older copy of its store                           |
 | [sync/contracts.yaml](sync/contracts.yaml)             | a contract identity guards one boundary between things built apart           |
 | [sync/reset.md](sync/reset.md)                         | a `wire` rotation resets the deployment's state; what survives it            |
+| [sync/upgrade.yaml](sync/upgrade.yaml)                 | how two builds that differ meet, by lane, with nothing lost                  |
 | [sync/keys.yaml](sync/keys.yaml)                       | who holds the keys a sealed field opens with                                 |
 | [sync/seal.yaml](sync/seal.yaml)                       | the cryptography of end-to-end sealing                                       |
 | [sync/sealer.yaml](sync/sealer.yaml)                   | the core's keyrings, keys and sealing of sealed fields                       |

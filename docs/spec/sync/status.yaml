@@ -21,7 +21,8 @@ States:
     `blocked`, with the failure, once the local runtime failed to start before replication opened;
     `online` while its socket is open and its identity accepted, its `sync` `queued` while
     replication has work outstanding (a write, settlement, scope change or upload not yet answered)
-    and `idle` once it has none; `offline` while the network is down or its socket lost; `error` after a
+    and `idle` once it has none; `offline` while the network is down, its socket lost, or its
+    deployment of another wire contract holds it (sync/upgrade.yaml, Shown); `error` after a
     terminal failure, while a pull diagnostic holds it, or from the second failed attempt in a row
     (a client that could not start, or its socket; a transfer waiting on the reconnect clock is
     none); `closed` once stopped. A store the core ends and reopens under its host (storage/end.md,

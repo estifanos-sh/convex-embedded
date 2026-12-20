@@ -309,6 +309,10 @@ export class Contract {
     return canonical(derived);
   }
 
+  /**
+   * Each lane's identity, derived alone, so an added kind or field rotates only its own lane
+   * (docs/spec/sync/upgrade.yaml, Extended).
+   */
   identities(surfaces: Surfaces): Ids {
     const hash = (name: (typeof NAMES)[number]): string =>
       `sha256:${createHash("sha256").update(this.declared(name, surfaces)).digest("hex")}`;
