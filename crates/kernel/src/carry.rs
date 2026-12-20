@@ -241,8 +241,10 @@ impl Core {
         Some(match (carry, landed) {
             (Carry::Requeue, Landed::Carried(requeued)) => {
                 // docs/spec/mutations/online.yaml, Offline
-                for call in self.hosted.relaunch(requeued.waiting) {
+                for (call, request) in self.hosted.relaunch(requeued.waiting) {
                     self.bar(call);
+                    self.outbox.reopen(call);
+                    self.calls.carried(call, request);
                 }
                 if requeued.replays.is_empty() {
                     Carry::Land

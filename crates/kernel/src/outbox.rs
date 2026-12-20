@@ -1,6 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
 use storage::EmbeddedStore;
@@ -54,6 +54,13 @@ impl Mark {
 
 /// docs/spec/storage/durability.md, Marker
 type Queued = Box<Writer<'static>>;
+
+/// docs/spec/mutations/online.yaml, Offline
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tracked {
+    Called,
+    Reopened,
+}
 
 /// docs/spec/storage/durability.md, Marker
 enum Hold {
@@ -111,8 +118,8 @@ pub struct Outbox {
     answered: Vec<u32>,
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fan: Fan,
-    /// docs/spec/runtime/kernel.yaml, Released
-    tracked: BTreeSet<u32>,
+    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/mutations/online.yaml, Offline
+    tracked: BTreeMap<u32, Tracked>,
     ended: Vec<u32>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     settled: Vec<u32>,
@@ -300,7 +307,8 @@ impl Outbox {
         if call == REPLAYED {
             return self.reopened(answer);
         }
-        if self.tracked.remove(&call) {
+        let tracked = self.tracked.remove(&call);
+        if tracked.is_some() {
             self.ended.push(call);
         }
         if let Some(joined) = self.joined.remove(&call) {
@@ -321,7 +329,7 @@ impl Outbox {
             trace.settled(call, &answer);
         }
         // docs/spec/mutations/online.yaml, Offline
-        if crate::hosted::is_relaunched(call) {
+        if tracked == Some(Tracked::Reopened) {
             return self.reopened(answer);
         }
         let client = self.callers.remove(&call);
@@ -357,7 +365,12 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn track(&mut self, call: u32) {
-        self.tracked.insert(call);
+        self.tracked.entry(call).or_insert(Tracked::Called);
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn reopen(&mut self, call: u32) {
+        self.tracked.insert(call, Tracked::Reopened);
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
