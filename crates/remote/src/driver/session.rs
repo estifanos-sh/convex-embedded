@@ -597,7 +597,7 @@ impl Session {
         Ok(())
     }
 
-    /// docs/spec/sync/remote.yaml, Linked
+    /// docs/spec/sync/remote.yaml, Linked; docs/spec/sync/driver.yaml, Lost
     pub(crate) fn connected(&mut self, socket: OpId, result: Result<(), String>) -> Option<bool> {
         if !matches!(self.link, Link::Dialed { socket: held, .. } if held == socket) {
             self.ops.stale = self.ops.stale.saturating_add(1);

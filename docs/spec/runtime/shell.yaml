@@ -6,7 +6,6 @@ Cold:
     Loaded once online, the app starts in a fresh browser process with no network or server, reads
     its device's data, and writes reach the deployment on reconnect.
   from: [principles.Deterministic, principles.NoLoss]
-  checked: []
 
 Emitted:
   rule: >-

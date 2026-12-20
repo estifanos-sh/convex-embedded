@@ -87,7 +87,6 @@ Complete:
     deployment, stands there until a page holding it is answered again, as every offline read of the
     store answers it.
   from: [Pin, Sent, Halves, queries/watches.Online, sync/pages.Stand]
-  checked: [watch]
 
 Taken:
   rule: >-
@@ -98,7 +97,6 @@ Taken:
     copy's last row: a page reloaded over a split's first half, longer than its own run, lists its
     rows once, as Convex's page ends where its rows do.
   from: [Complete, sync/pages.Stand, principles.Deterministic]
-  checked: []
 
 Unpinned:
   rule: >-
@@ -106,7 +104,6 @@ Unpinned:
     reads this device's own write: the store holds only the rows the pages before it landed, so its
     answer would end the list, done, at the device's last row.
   from: [Complete, queries/watches.OwnWrites, principles.Deterministic]
-  checked: [written]
 
 Sent:
   rule: >-
@@ -128,7 +125,6 @@ Halves:
     half's hosted subscription carries its `endCursor` as the pinned end, so the deployment's copy
     runs to it as the device's run does, never only its first `numItems` rows.
   from: [Sent, principles.Convex]
-  checked: [watch]
 
 Position:
   rule: >-
@@ -138,7 +134,6 @@ Position:
     `continueCursor` even once the end's row is deleted or moved, filtered from what the page
     returns, or a row the deployment never held (Refused).
   from: [Sent]
-  checked: [watch]
 
 Pass:
   rule: >-
@@ -148,7 +143,6 @@ Pass:
     clock (its `Date.now` is frozen for the transaction), so what stops further runs is the
     transaction's counted usage, never time spent.
   from: [Sent, principles.Convex, principles.Cost]
-  checked: [pulled]
 
 Spent:
   rule: >-
@@ -157,7 +151,6 @@ Spent:
     the next piece takes the kept rows, so a page that grew between two runs splits rather than
     carry its run past Convex's limits.
   from: [Sent, principles.Convex, principles.Typed]
-  checked: [paged]
 
 Unnamed:
   rule: >-
@@ -166,7 +159,6 @@ Unnamed:
     end; one whose cursor names no end, or whose watch pinned another end, is no answer: while
     connected the watch loads until a copy it can name the end of lands.
   from: [Position, principles.Deterministic, sync/pages.Stand]
-  checked: [watch]
 
 Reloaded:
   rule: >-

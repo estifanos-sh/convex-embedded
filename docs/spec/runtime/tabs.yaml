@@ -34,7 +34,6 @@ Failover:
     coordinators heard, those of the follower included; an open or call awaiting the follower
     follows the promotion to the worker and is not rejected by it, nor is a reset in flight.
   from: [Leader, principles.Events]
-  checked: [failover]
 
 Request:
   rule: >-
@@ -60,7 +59,6 @@ Leave:
     and the locks it queued end with it. A follower's coordinator holds its lock in its
     page, so a page's death releases it as a worker's does.
   from: [Leader, principles.Deterministic, principles.NoLoss]
-  checked: [failover, carried]
 
 Receipt:
   rule: >-
@@ -84,7 +82,6 @@ Receipt:
     aside; or a page holding the client's lock once its page ended names what the stage still holds
     of it (Carried). A new term attends every client a receipt names.
   from: [principles.NoLoss, principles.Convex, principles.Events]
-  checked: [failover, reload, carried]
 
 Suspended:
   rule: >-
@@ -98,7 +95,6 @@ Suspended:
     worker's init hands the token source the page set before them, so each runs as its page's
     provider, never as the store's own identity.
   from: [Receipt, Leave]
-  checked: [reload, carried]
 
 Stranded:
   rule: >-
@@ -119,7 +115,6 @@ Stranded:
     before it (its open, reset and token source), or, while no worker can take it, is held for
     the next, as Convex's client puts a mutation on its socket's queue in the call.
   from: [Suspended, principles.Convex, principles.NoLoss]
-  checked: [failover, carried]
   source:
     - name: Convex sync worker
       what: >-
@@ -173,14 +168,12 @@ Carried:
     other, each of its calls settling by its key's answer, or indeterminate once another page
     carried it.
   from: [Superseded, Suspended, Receipt, Judge, principles.NoLoss]
-  checked: [carried]
 
 Handoff:
   rule: >-
     Every request settles once: under its answering term, replayed to the next when safe, else
     indeterminate.
   from: [principles.NoLoss, principles.Typed]
-  checked: [failover, reload]
 
 Judge:
   rule: >-

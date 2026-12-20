@@ -26,7 +26,6 @@ Archive:
       fields/log.Prepared,
       fields/log.Unlisted,
     ]
-  checked: [settled, plain, untyped, held]
 
 AfterImage:
   rule: >-
@@ -172,7 +171,6 @@ Stored:
     its history while its value's codec bytes so counted stay 325 bytes and twice its table's name
     short of 1 MiB.
   from: [principles.NoLoss, principles.Typed, runtime/limits/documents.Document]
-  checked: [joined]
 
 Replicas:
   rule: >-
@@ -197,7 +195,6 @@ Listed:
     held query does (Own).
   from:
     [Denial, Kept, sync/pages.Unreturned, queries/watches.Overlay, mutations/settlement.Answered]
-  checked: [revisions]
 
 Own:
   rule: >-
@@ -220,7 +217,6 @@ Own:
       principles.NoLoss,
       principles.Deterministic,
     ]
-  checked: [revisions]
 
 Restore:
   rule: >-
@@ -230,7 +226,6 @@ Restore:
     write's revision, held only by its device, changes no revision's status, and restoring onto a
     deleted row is `EMBEDDED_INVALID_ARGUMENT`, its revisions staying readable.
   from: [principles.NoLoss, principles.Convex, principles.Typed]
-  checked: [revisions]
 
 Patch:
   rule: >-

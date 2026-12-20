@@ -8,7 +8,6 @@ Deployment:
     (sync/push.yaml, Forward), which waits for and answers what the deployment answers, as a hosted
     mutation does; its writes arrive by pages.
   from: [principles.Deterministic, principles.Convex]
-  checked: [unlanded, unions]
 
 Barrier:
   rule: >-
@@ -43,7 +42,6 @@ Barrier:
       principles.Typed,
       sync/replication.Mismatch,
     ]
-  checked: [unlanded, nested, mismatch]
 
 Offline:
   rule: >-
@@ -87,7 +85,6 @@ Offline:
       principles.Convex,
       principles.NoLoss,
     ]
-  checked: [inserts, copied, disclose, sealed]
 
 Own:
   rule: >-
@@ -101,4 +98,3 @@ Unheld:
     decides it as it does a throwing run, in reach or out of it (Offline), and it is refused
     `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld) only where no deployment can answer.
   from: [Deployment, Offline, principles.Convex]
-  checked: [blocks, copied]

@@ -10,7 +10,14 @@ import { Writer } from "../sequence/writer";
 import { internalMutation, mutation, query, type QueryCtx } from "./server";
 import type { Diverged, Rotated } from "../../../../docs/spec/sync/drift.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
-import type { Denied, Epoch, Folded, Ids, Minted } from "../../../../docs/spec/sync/reset.md";
+import type {
+  Denied,
+  Ended,
+  Epoch,
+  Folded,
+  Ids,
+  Minted,
+} from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
@@ -120,7 +127,7 @@ export const reminting = query({
   },
 });
 
-/** {@link Minted}, {@link Epoch} */
+/** {@link Minted}, {@link Epoch}, {@link Ended} */
 export const reminted = mutation({
   get args() {
     return {

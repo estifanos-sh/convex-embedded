@@ -149,13 +149,6 @@ Ahead:
     clock, so no record of the replica mints an id the copy minted.
   from: [Rotate, Wait, principles.NoLoss]
 
-Moved:
-  rule: >-
-    A moved record settles as its merge decides (fields/log.yaml, Faithful): renamed ids that
-    render on the deployment what the run wrote merge, any other write settles Head, archiving its
-    after-image.
-  from: [Rotate, fields/log.Faithful, principles.NoLoss]
-
 Wait:
   rule: >-
     Until its record is answered the device cannot tell it from the copy's, so a feed page naming it

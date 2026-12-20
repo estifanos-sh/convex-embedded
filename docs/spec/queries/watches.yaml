@@ -6,7 +6,6 @@ Online:
     landed, `undefined` until then, unless it reads this device's own write (OwnWrites); offline it
     answers from the store, then the device's whole truth, and a local-only query always does.
   from: [principles.Deterministic]
-  checked: [unlanded]
 
 Kept:
   rule: >-
@@ -62,7 +61,6 @@ Rewritten:
     never answered by its earlier agreement with it, its own write's overlay included (Overlay):
     the write may move a row out of the copy while the store keeps it for another page.
   from: [Online, Overlay, principles.Deterministic]
-  checked: [withheld]
 
 Connected:
   rule: >-
@@ -89,7 +87,6 @@ Mismatch:
     call, mutation and action of the deployment's own runs on the session as online, a mutation
     once its barrier passes (mutations/online.yaml, Barrier).
   from: [Online, principles.Convex, principles.Deterministic, mutations/online.Barrier]
-  checked: [mismatch, epochs]
 
 Call:
   rule: >-
@@ -99,7 +96,6 @@ Call:
     again only once the page held anew lands, and a row the device no longer holds is no write of
     its own.
   from: [Online, Unsettled, principles.OnePath]
-  checked: [signin, stale]
 
 Replaced:
   rule: >-
@@ -149,7 +145,6 @@ Holds:
       principles.Deterministic,
       principles.Events,
     ]
-  checked: [stored]
 
 Throws:
   rule: >-
@@ -192,7 +187,6 @@ Unreturned:
       principles.Deterministic,
       principles.Typed,
     ]
-  checked: [disclose, disclosed]
 
 Shown:
   rule: >-
@@ -203,7 +197,6 @@ Shown:
     (sync/pages.yaml, Release), and a run then misses it as it misses any row no held query lists,
     the deployment deciding one that throws online (mutations/online.yaml, Deployment).
   from: [Online, Paged, Upgraded, sync/pages.Held, sync/pages.Release, mutations/online.Deployment]
-  checked: [nested]
 
 Upgraded:
   rule: >-
@@ -226,7 +219,6 @@ Upgraded:
       principles.Deterministic,
       principles.Cost,
     ]
-  checked: [disclose, reconnect]
 
 Named:
   rule: >-
@@ -240,7 +232,6 @@ Named:
     write deleted reads absent. An indexed read over withheld rows names none of them: it runs on what the store
     holds, as it does over rows no page ever listed.
   from: [Unreturned, Throws, principles.Deterministic, principles.Typed]
-  checked: [disclose, disclosed]
 
 OwnWrites:
   rule: >-
@@ -272,7 +263,6 @@ OwnWrites:
     would leave a watch over them loading with nothing to end the wait; a run over a stream of
     writes reads back fewer rows each turn until the refusal answers.
   from: [Unreturned, Refused, sync/pages.Applied, principles.Convex, principles.Deterministic]
-  checked: [reads]
 
 Taken:
   rule: >-
@@ -297,7 +287,6 @@ Taken:
     hold, which lets what it held go with the turn that takes its last, each subscriber hearing
     only its last answer. A mutation that never reached the core is counted back.
   from: [OwnWrites, Landed, fields/base.Device, principles.NoLoss]
-  checked: [taken]
 
 Unsettled:
   rule: >-
@@ -326,7 +315,6 @@ Overlay:
     that threw: the copy cannot be read whole, and the watch waits as for one a field holds back
     (Holds), offline the run answering.
   from: [Unsettled, OwnWrites, Holds]
-  checked: [reads, readlag]
 
 Settled:
   rule: >-
@@ -335,7 +323,6 @@ Settled:
     its page waited on (sync/pages.yaml, Watch), the writes settled since answering over it until
     released (OwnWrites).
   from: [principles.Deterministic, mutations/settlement.Answered]
-  checked: [reread, settled, opening]
 
 Writer:
   rule: >-
@@ -362,7 +349,6 @@ Refused:
     time the device took it up at: a refusal of the same reason taken up again (a refused open whose
     page is refused, a new session) carries a later one.
   from: [principles.Events, principles.Deterministic]
-  checked: [watch]
 
 RefusalCodes:
   rule: >-
@@ -422,7 +408,6 @@ StoreRefused:
     than refusing what it was handed, is the store's own failure, which ends the driver, as it does
     for every write the driver stages.
   from: [Refused, sync/pages.Applied, sync/replication.Terminal, principles.Events]
-  checked: [refused]
 
 Rerun:
   rule: >-
@@ -441,7 +426,6 @@ Fan:
     encodes a changed answer once; one waiting for an install to route opens with the scope of the
     subscribers it has by then.
   from: [principles.Cost]
-  checked: [reads]
 
 Joined:
   rule: >-
@@ -539,7 +523,6 @@ Unheld:
     it; so a watch never stays on an error while its query answers, and nothing a failed landing
     made is kept.
   from: [Shared, principles.Deterministic, principles.Events]
-  checked: [watch]
 
 Transition:
   rule: >-
@@ -560,7 +543,6 @@ Transition:
     member the store lacks shows the deployment's last answer, so beside a watch that shows a write
     it shows another moment (Unreturned).
   from: [Publish, principles.Convex, principles.Deterministic]
-  checked: [refile, swapped]
 
 Urls:
   rule: >-

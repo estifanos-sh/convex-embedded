@@ -8,7 +8,6 @@ Write:
     Hosted), in the mutation's own transaction, folded there or the mutation refused whole, so later
     mutations and queries read it.
   from: [principles.Convex, fields/log.Hosted]
-  checked: [hosted]
 
 Atomicity:
   rule: >-
@@ -43,4 +42,3 @@ Unnamed:
     unfolded rows of the field on its stale snapshot, meeting no field's documents
     (fields/log.yaml, Snapshot).
   from: [Write, fields/log.Hosted, principles.Convex, principles.NoLoss]
-  checked: [nested]

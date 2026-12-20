@@ -8,7 +8,14 @@ import { Writer } from "../sequence/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Stamp, type Waited } from "./stamp";
 import type { Parked } from "./stamped";
-import type { Cost, Denied, Folded, Ids, Slices } from "../../../../docs/spec/sync/reset.md";
+import type {
+  Cleared,
+  Cost,
+  Denied,
+  Folded,
+  Ids,
+  Slices,
+} from "../../../../docs/spec/sync/reset.md";
 import type { Flipped } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link Folded} */
@@ -46,7 +53,7 @@ type Cursor = Past & { readonly table: string; readonly rowId: string; readonly 
 export class Reset {
   constructor(private readonly ctx: MutationCtx) {}
 
-  /** {@link Cost}, {@link Folded}, {@link Ids} */
+  /** {@link Cost}, {@link Folded}, {@link Ids}, {@link Cleared} */
   async step(stamp: Id<"contracts">, slice: number): Promise<void> {
     const { ctx } = this;
     const row = await ctx.db.query("contracts").first();

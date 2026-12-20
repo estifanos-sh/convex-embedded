@@ -117,10 +117,6 @@ it keeps no row, and reads hosted ids afterward.
 A replayed mutation's answer, kept as its worker's receipt, names each row under the id the store
 files it under: an insert's minted id answers as itself for the store's life (First).
 
-## Staged
-
-A `get` of an unmapped minted id reads the row filed under it, staged by the run or committed here.
-
 ## Unlanded
 
 Another replica's minted id whose row has not landed reads `null`, the query waiting on that id

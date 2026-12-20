@@ -49,7 +49,6 @@ Admitted:
     records only once one of them was not admitted, so a plain record's push makes one component call, its settle, and a batch of plain records one
     a record.
   from: [mutations/admission.Verdict, sync/push.Refused, principles.Cost]
-  checked: [edited]
 
 Held:
   rule: >-
@@ -211,7 +210,6 @@ Owned:
     changing any of them in place afterwards stores and answers nothing; every value the run holds is
     its own, never changed in place, so a value read again is the same value and keeps its digest.
   from: [principles.Convex, Run]
-  checked: [kinds]
 
 Budget:
   rule: >-

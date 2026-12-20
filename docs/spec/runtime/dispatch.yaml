@@ -441,7 +441,6 @@ Readback:
     row stands over a copy that lacks it whatever nodes the row holds. A row is applied at the newest
     commit of the applied writes holding it (sync/pages.yaml, Applied).
   from: [queries/watches.Overlay, queries/watches.OwnWrites, principles.Cost]
-  checked: [stale]
 
 Localized:
   rule: >-

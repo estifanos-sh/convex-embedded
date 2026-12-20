@@ -39,7 +39,6 @@ Merged:
     since S: a fold reads a row's ops as authored, so two spellings of one value fold alike on
     every port and device.
   from: [principles.OnePath]
-  checked: [converge]
 
 Head:
   rule: >-
@@ -118,7 +117,6 @@ Cut:
     Convex runs a mutation on what the last one committed. A row's held fields land at one bound, its settle and its
     hold folding them together (fields/log.yaml, Slice, Hold).
   from: [principles.Convex, principles.Deterministic, Row, Frontier, fields/log.Cursor]
-  checked: [cutfold]
 
 Named:
   rule: >-
@@ -630,7 +628,6 @@ Assigned:
       principles.NoLoss,
       principles.Cost,
     ]
-  checked: [hosted, spread]
 
 Split:
   rule: >-

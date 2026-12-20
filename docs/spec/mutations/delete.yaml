@@ -17,4 +17,3 @@ Gone:
     the device once no record is pending there; one the push has not answered is answered as any
     write to a deleted row (Collected).
   from: [Collected, fields/merge.Head, principles.NoLoss, principles.Events]
-  checked: [gone]

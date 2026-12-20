@@ -18,7 +18,6 @@ Lazy:
     not whole, so it is withheld (sync/pages.yaml, Unreturned), and a page's work does not grow with
     it; no run counts a read field empty.
   from: [sync/pages.Unreturned, principles.Cost, principles.Deterministic]
-  checked: [lazy]
 
 Capability:
   rule: >-
@@ -33,7 +32,6 @@ Capability:
     capability, manifest or value of it goes down. On the device a first read of a key builds it in every row handed with it in one store read, a row
     whose field the store lacks left to its own read, which alone refuses (Unbuilt).
   from: [sync/pages.Unreturned, principles.Authorization, principles.Cost]
-  checked: [disclosed]
 
 Unbuilt:
   rule: >-
@@ -61,7 +59,6 @@ Returned:
     run reads what it returns. What crosses peer to peer between a room's members is not a page's
     disclosure: every member's devices receive the room's rows whole (sync/peers.yaml, Projected).
   from: [Accessors, Capability, sync/peers.Projected, principles.Cost, principles.Convex]
-  checked: [unread]
 
 Absent:
   rule: >-
@@ -73,7 +70,6 @@ Absent:
     A row a search reads that lacks a required field is unheld, and only the row the read itself
     names refuses it.
   from: [principles.Convex, principles.Deterministic]
-  checked: [unread]
 
 Manifest:
   rule: >-
@@ -85,7 +81,6 @@ Manifest:
     answering the row without it. An absent field is not manifest-only: a query reading it answers
     it absent and never loads.
   from: [Absent, principles.Deterministic, principles.Typed]
-  checked: [unread, copied]
 
 Forwarded:
   rule: >-
@@ -95,7 +90,6 @@ Forwarded:
     `EMBEDDED_UNHELD`. A write of a field whose value the row
     holds, or a blind `patch` of one it does not, is the device's (fields/log.yaml, Unlanded).
   from: [Manifest, fields/log.Unlanded, principles.Authorization]
-  checked: [unread]
 
 Withheld:
   rule: >-
@@ -120,7 +114,6 @@ Withheld:
       principles.Authorization,
       principles.NoLoss,
     ]
-  checked: [disclose]
 
 Unlanded:
   rule: >-
@@ -128,7 +121,6 @@ Unlanded:
     the feed answer lands or reachability moves; unreachable, it is the deployment's to answer
     once reached (mutations/online.yaml, Offline).
   from: [principles.Deterministic, principles.Events]
-  checked: [structured]
 
 Behind:
   rule: Mutations called after a waiting one run behind it, in order, as Convex's client runs them.

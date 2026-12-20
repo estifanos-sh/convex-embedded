@@ -22,7 +22,6 @@ Start:
     and an imported `node:http` each do, so its turns run on `setImmediate` and its transfers reach
     `node:http` only when one runs.
   from: [Worker, principles.Cost]
-  checked: [cold]
 
 Served:
   rule: >-

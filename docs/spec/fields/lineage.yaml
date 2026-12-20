@@ -22,7 +22,6 @@ Row:
     row, and is translated as the node's `_id` is. A held field's value names its rows as its
     chunks do (Held).
   from: [FieldRef]
-  checked: [owners]
 
 Held:
   rule: >-
@@ -35,7 +34,6 @@ Held:
     read authors nothing, and a write that drops k items holds k commands (fields/kinds.yaml,
     Commands), whichever id each row's insert left in the view.
   from: [Row, Pair, principles.Convex, principles.Cost]
-  checked: [inserts]
 
 Respelled:
   rule: >-
@@ -105,7 +103,6 @@ Filed:
     Whether a collaborative field of any replicated table types an id of a table is read from each
     replicated table's declared validator, so no table's runtime is built for the answer.
   from: [Row, Carried, principles.Convex, principles.Cost]
-  checked: [inserts]
 
 Rendered:
   rule: >-
@@ -118,7 +115,6 @@ Rendered:
     minted ids its cuts place but those the record itself inserts, which name no row before it
     runs.
   from: [Row, Carried, fields/merge.Merged]
-  checked: [plain, owners]
 
 Pair:
   rule: >-
@@ -158,7 +154,6 @@ Shared:
     again only an id it reaches outside its arguments, read from a row or held as an object's key
     (runtime/limits/transactions.yaml, Room).
   from: [Rendered, principles.Cost]
-  checked: [inserts]
 
 Unhosted:
   rule: >-
@@ -183,7 +178,6 @@ Unhosted:
     lineage, or a pair the run knows (Shared). So an append to a list of hosted ids reads no
     insertion, and its call carries the list once each way it writes.
   from: [Rendered, Shared, principles.Cost, runtime/meta.Stale]
-  checked: [owners]
 
 Lookup:
   rule: >-
@@ -192,7 +186,6 @@ Lookup:
     its transaction holds ranges and documents for is refused `EMBEDDED_INADMISSIBLE`
     `limitExceeded` with Convex's text before any is read, writing nothing.
   from: [Unhosted, runtime/limits/transactions.Replay, principles.OnePath]
-  checked: [hosted-list]
 
 Unpaired:
   rule: >-
@@ -202,4 +195,3 @@ Unpaired:
     (storage/ids.md, Named), both replicas render the same hosted ids, and each later write from
     either merges alike.
   from: [Unhosted, Pair, fields/merge.Merged]
-  checked: [minted]

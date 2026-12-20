@@ -15,7 +15,7 @@ use super::containers::Docs;
 use super::view::lost;
 use crate::error::StorageError;
 
-/// docs/spec/fields/held.yaml, Undone
+/// docs/spec/fields/held.yaml, Undone; docs/spec/mutations/revisions.yaml, Items
 pub(super) fn undone(
     (content, kind): (Content, Option<&Kind>),
     was: &Docs,

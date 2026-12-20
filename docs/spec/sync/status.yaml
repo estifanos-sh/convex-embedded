@@ -31,7 +31,6 @@ States:
     Reopen; sync/reset.md, Epoch) is not stopped: replication reads `offline` until the reopened
     instance's session starts, its socket lost with the instance.
   from: [Derived]
-  checked: [refused, foreign, epochs]
 
 Facts:
   rule: >-
@@ -55,7 +54,6 @@ Own:
     uploads, push batches) never count, and the device writes committed and not yet settled count
     through the store, from the commit to the deployment's settlement.
   from: [Inflight, principles.Convex]
-  checked: [idle]
 
 Hosts:
   rule: >-
@@ -127,7 +125,6 @@ Idle:
     case reads `queued` until its own event. So a write an application makes once replication
     reads `idle` finds every held field it reads at the row it shows, offline too.
   from: [States, principles.Events, fields/sequencer.Lag, fields/base.Trailed]
-  checked: [removed]
 
 Scope:
   rule: >-
@@ -142,7 +139,6 @@ Scope:
     reset refused before it answered (sync/reset.md, Unanswered) reads `queued` until its watch answers
     once the reset ends.
   from: [Idle, sync/pages.Watch, sync/pages.CatchUp]
-  checked: [reread, idle]
 
 Emitted:
   rule: >-

@@ -13,12 +13,8 @@ Clean:
     call at a time (Serial), and the log rows it inserts, and reads every other component document
     on its stale snapshot (fields/log.yaml, Snapshot); the settles of one row are serial
     (fields/log.yaml, Control). So nothing recovers by failing: the device never closes a socket,
-    resends a call it did not lose, splits a call or retries a record a typed answer settled. The
-    bench's internal-failure gate counts every attempt a function lost on a component document and
-    every failed `embedded:*` run but an application's own typed refusal, and is red above zero
-    (`bench/runner/gates.ts`, T0).
+    resends a call it did not lose, splits a call or retries a record a typed answer settled.
   from: [principles.Convex, principles.OnePath, principles.NoLoss, principles.Typed]
-  checked: [converge, converge-plain]
 
 Batch:
   rule: >-
@@ -56,7 +52,6 @@ Chained:
     `v.id` validator, and the record is refused as plain Convex refuses a call its validator
     refuses.
   from: [Serial, principles.Convex]
-  checked: [inserts]
 
 Sent:
   rule: >-
@@ -122,7 +117,6 @@ Settles:
     truth as offline (sync/pages.yaml, CatchUp). A field no page watches brings its entry when a
     page disclosing it is subscribed again (sync/pages.yaml, Closed), and holds no call meanwhile.
   from: [Serial, principles.NoLoss]
-  checked: [blocks]
 
 Lost:
   rule: >-
@@ -144,8 +138,6 @@ Lost:
       principles.Convex,
       principles.NoLoss,
     ]
-  checked: [blocks]
-
   source:
     - name: Convex nested calls and close frames
       what: >-
@@ -178,7 +170,6 @@ Untyped:
     record explains ends replication `EMBEDDED_INVARIANT` in the deployment's words, its records
     kept queued for the next start.
   from: [Batch, sync/replication.Terminal, principles.NoLoss, principles.Typed]
-  checked: [untyped, thrown]
 
   source:
     - name: Convex application

@@ -31,7 +31,6 @@ Query:
     its paginated read's rows, which the deployment reads as pieces each a run of its own, and the
     deployment's render of fields count toward Convex's limits alone.
   from: [Convex, principles.Deterministic]
-  checked: [reads]
 
 Unadded:
   rule: >-
@@ -72,7 +71,6 @@ System:
       principles.NoLoss,
       principles.OnePath,
     ]
-  checked: [ceiling]
   source:
     - name: Convex isolate termination
       what: the system timeout, built as the `SystemTimeoutError` bad request
@@ -118,7 +116,6 @@ Predicted:
     Convex's limits, counted as Convex counts, so a write the replay would carry past one is refused `EMBEDDED_INADMISSIBLE`
     `limitExceeded` with Convex's text on the device and lands nothing.
   from: [Convex, principles.NoLoss]
-  checked: [ceiling]
 
 Undercounted:
   rule: >-
@@ -131,7 +128,6 @@ Undercounted:
     whose contract rotated while every table a reset clears stood empty, which a push naming the
     state's epoch reaches) the replay refuses and archives, never lost.
   from: [Predicted, principles.NoLoss]
-  checked: [ceiling]
 
 Carried:
   rule: >-
@@ -288,7 +284,6 @@ Guarded:
     back for it (Replay); a run with no record, a job a device that does
     not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none.
   from: [Convex, Predicted, principles.Deterministic]
-  checked: [ceiling]
   source:
     - name: convex-backend TransactionReadSet::merge
       what: a merged read set's intervals added by count, never merged with the transaction's own
@@ -331,7 +326,6 @@ Started:
     - name: convex-backend Transaction::set_transaction_limits
       what: a nested call capped at the transaction's usage as it starts plus the budget handed to it
       url: https://github.com/get-convex/convex-backend/blob/main/crates/database/src/transaction.rs
-  checked: [ceiling]
 
 Line:
   rule: >-
@@ -345,7 +339,6 @@ Line:
     the line the same way: an open it leaves goes in the replica's next read, and a piece stands
     pending.
   from: [Replay, principles.Convex, principles.OnePath]
-  checked: [kinds, drain-kinds, blocks, resumed]
 
 Viewed:
   rule: >-
@@ -392,7 +385,6 @@ Ahead:
     read, and the push reads ahead again from there, so no read-ahead runs past Convex's limit and
     fails its segment whole.
   from: [Line, principles.Events, principles.Cost]
-  checked: [inserts]
 
 Whole:
   rule: >-

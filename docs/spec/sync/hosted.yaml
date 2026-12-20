@@ -59,7 +59,6 @@ Resolved:
       mutations/settlement.Answered,
       queries/watches.Mismatch,
     ]
-  checked: [mismatch]
 
 Action:
   rule: >-
@@ -88,7 +87,6 @@ Ids:
     is answered the failure replication ended by (sync/replication.yaml, Terminal), never left
     waiting.
   from: [sync/replication.Terminal, principles.Typed, principles.Events]
-  checked: [ended]
 
 Handoff:
   rule: >-

@@ -2,7 +2,7 @@
 // of it in code comments. A spec file is a title and its rules, each named by an identifier: in
 // Markdown each `##` heading is a rule's id and the text under it what the rule holds; in YAML each
 // top-level key is a rule's id, holding its `rule`, the rules and principles it follows `from`
-// (none: an axiom), the product checks that exercise it (`checked`), the Lean declarations that model
+// (none: an axiom), the gate rows that exercise it (`checked`), the Lean declarations that model
 // or prove it (`lean`: each a qualified name, `Embedded.RoomOrder.held_agree`) and the outside
 // techniques it is built on (`source`: each `{ name, what, url }`, the url https), under a leading
 // comment that is the file's title.

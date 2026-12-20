@@ -23,7 +23,6 @@ Local:
     A mutation whose device run returns resolves on the device and waits on no verdict; one whose run
     throws online waits on the deployment (mutations/online.yaml, Deployment).
   from: [mutations/online.Deployment, principles.Deterministic]
-  checked: [unlanded]
 
 Logged:
   rule: >-
@@ -60,7 +59,6 @@ Written:
       principles.Deterministic,
       principles.Authorization,
     ]
-  checked: [watch, disclose, held]
 
 Urls:
   rule: >-

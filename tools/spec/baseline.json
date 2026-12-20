@@ -42,11 +42,6 @@
     "packages/swift": 0
   },
   "dead": [],
-  "unknown": [
-    "spec/sync/peers.yaml#Advertised: nearby",
-    "spec/sync/peers.yaml#Book: nearby",
-    "spec/sync/peers.yaml#Dialed: nearby",
-    "spec/sync/peers.yaml#Members: nearby"
-  ],
+  "unknown": [],
   "explicit": []
 }

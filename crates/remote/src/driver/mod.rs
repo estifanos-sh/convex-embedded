@@ -590,7 +590,7 @@ impl RemoteDriver {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Echo
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/fields/lineage.yaml, Unpaired
     pub fn unpaired(&mut self, now: value::Time, rows: Vec<(String, String)>) {
         if self.pulls.place(rows) {
             self.event(now, Event::Listed);

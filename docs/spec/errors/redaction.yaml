@@ -29,7 +29,6 @@ Settlement:
     A replay rejected for a thrown `ConvexError` carries its data in its settlement, kept on the
     write's `rejected` revision beside its code.
   from: [Data, principles.NoLoss]
-  checked: [revisions]
 
 Replaced:
   rule: >-

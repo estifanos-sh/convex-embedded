@@ -7,7 +7,6 @@ Partition:
     rows, id mappings and field copies; a reset empties it but for its unsent writes, which its
     outbox replays (storage/outbox.md, Frozen).
   from: [Principal, principles.Authorization, principles.NoLoss]
-  checked: [paged, principal]
 
 Principal:
   rule: >-
@@ -22,7 +21,6 @@ Principal:
     session. Between a revocation and the identity read that reports it (a token read again, a
     reconnect), the device answers the user it holds; offline, until then.
   from: [principles.Convex, principles.Authorization, principles.Cost]
-  checked: [principal]
   source:
     - name: Convex Auth 2.0.0
       what: >-
@@ -55,7 +53,6 @@ Clear:
     next pulls the partition again, which the watch then answers. It is not the client's
     `reset()`, which erases the whole store and its outbox.
   from: [Partition, Unpushed, sync/reclaim.Settled, sync/reclaim.Rotate, principles.NoLoss]
-  checked: [principal]
 
 Answered:
   rule: >-

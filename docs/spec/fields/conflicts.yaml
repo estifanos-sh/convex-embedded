@@ -79,7 +79,6 @@ Positions:
     Text scalars and list or tree placements integrate from the left origin their record resolved:
     the visible item before the insertion point, the only origin a record names.
   from: [principles.Deterministic]
-  checked: [converge]
 
 Pass:
   rule: >-
@@ -89,7 +88,6 @@ Pass:
     stopping at the first known item or the subtree's end, at a cost of the tree's depth plus the
     unknown siblings it passes, times a logarithmic factor.
   from: [Positions, principles.Cost]
-  checked: [converge]
 
 Tombstone:
   rule: A deleted scalar or item renders nothing and anchors its neighbours until collection drops it.

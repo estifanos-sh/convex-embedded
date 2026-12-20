@@ -18,7 +18,7 @@ doctest = false
 abi-c = ["dep:cbindgen", "dep:thiserror", "endpoint"]
 # JNI, which the Android library and React Native Android's platform call, over the C ABI.
 abi-jni = ["abi-c", "dep:jni"]
-# What `packages/embedded/bench/native/diagnose.ts` reads out of a diagnostics build: the process's
+# What a diagnostics build reads out: the process's
 # memory, a gate on every socket's frames, and the crossings every host makes into its cores
 # (`src/tally.rs`). Never in a shipped library.
 diagnostics = ["abi-c", "dep:rustix"]

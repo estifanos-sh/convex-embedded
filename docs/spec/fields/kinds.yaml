@@ -44,7 +44,6 @@ Diff:
       cycle is refused as an invalid argument): the list law per sibling array; a changed parent is
       a move, a dropped `_id` retracts its subtree.
   from: [Plain]
-  checked: [structured, plain, kinds]
 
 Values:
   rule: >-
@@ -141,7 +140,6 @@ Commands:
     A record holds at most 256 commands on both sides, its nested calls' writes counted; past that it
     is `EMBEDDED_INADMISSIBLE` `limitExceeded` and writes nothing.
   from: [principles.OnePath]
-  checked: [kinds]
 
 Schema:
   rule: >-

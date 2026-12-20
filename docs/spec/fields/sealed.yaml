@@ -455,7 +455,6 @@ Recorded:
     arguments or its answer (sync/status.yaml, Emitted); a refusal quotes no sealed value or code
     (Call, Redacted; sync/keys.yaml, Codes), so a span's error carries none either.
   from: [Call, Redacted, sync/keys.Codes, sync/keys.Unlocked, principles.Authorization]
-  checked: [sealed]
 
 Signed:
   rule: >-

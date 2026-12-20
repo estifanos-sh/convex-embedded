@@ -703,7 +703,6 @@ Invited:
       principles.Authorization,
       principles.Events,
     ]
-  checked: [keyrings]
   source:
     - name: Keybase, Seitan tokens v2
       what: an invite whose link holds a private key and whose server holds only its public half
@@ -1050,7 +1049,6 @@ Paged:
     `Add` a call, and a churning audience re-keys all its members at each removal: its cost is
     economic, never a refusal.
   from: [Appended, principles.Convex, principles.OnePath, principles.Cost]
-  checked: [keyrings]
 
 Staged:
   rule: >-
@@ -1093,7 +1091,6 @@ Staged:
     generation before it (fields/sealed.yaml, Unkeyed); a deployment that serves recipients other
     than those filed makes an honest `Key` split evidence, as it can withhold one.
   from: [Paged, Keyring, Generation, principles.Events, principles.Cost]
-  checked: [keyrings]
 
 Headed:
   rule: >-
@@ -1129,7 +1126,6 @@ Attributed:
     and a member appending one its own devices refuse holds a split against itself (Split), never a
     log no device signs on again.
   from: [Appended, Keyring, Invited, principles.Authorization]
-  checked: [keyrings]
 
 Borne:
   rule: >-

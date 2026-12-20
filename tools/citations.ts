@@ -7,13 +7,13 @@
 // to its citations of the spec and the engineering rules (`docs/spec/sync/pages.yaml, Held`), and a
 // page of either to its own (`sync/pages.yaml, Held`): the file must exist and hold each rule named.
 // A YAML spec rule's `from` must name rules that exist, and no rule may follow from itself through
-// them. Every rule is live: code cites it, a product check exercises it (`checked`, each a check
+// them. Every rule is live: code cites it, a gate row exercises it (`checked`, each a row
 // `packages/embedded/bench/run.ts` runs), a Lean declaration models it (`lean`, each one a file under
 // `lean/` declares), or a live rule follows from it or cites it. The governed code's comments are
 // citations or the other markers `tools/spec/comments.ts` decodes; prose is held per area, and the
 // dead rules and unknown checks main held when the gate began, to `tools/spec/baseline.json`, which
 // may only shrink. `--baseline` writes it from the tree; `--report` prints, without failing, the
-// YAML rules that are axioms, that no code cites and that no product check exercises, and the counts.
+// YAML rules that are axioms, that no code cites and that no gate row exercises, and the counts.
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { extname, posix } from "node:path";
@@ -239,11 +239,13 @@ const walk = (key: string, path: string[]): void => {
   done.add(key);
 };
 for (const key of graph.keys()) walk(key, []);
-// The checks the bench runs (`--workloads`), which a rule's `checked` names.
+// The gate rows the bench runs (`--race gates`), which a rule's `checked` names.
 const checks = new Set(
-  [...readFileSync(BENCH, "utf8").matchAll(/^const (?:CHECKS|BROWSER_CHECKS) = \[([^\]]*)\]/gm)]
-    .flatMap(([, list = ""]) => [...list.matchAll(/"([^"]+)"/g)])
-    .map(([, name = ""]) => name),
+  [
+    ...readFileSync(BENCH, "utf8").matchAll(
+      /^\s+\["([^"]+)", (?:store|driver|merge|core|"node"),/gm,
+    ),
+  ].map(([, name = ""]) => name),
 );
 // docs/engineering/lexicon.yaml, Nouns: a spec file, a rule, and a Lean type, constructor or
 // definition are named for what holds, never by an "-ing" word.
@@ -517,7 +519,7 @@ for (const [area, lines] of prose) {
 for (const key of dead) {
   if (!deadBefore.has(key)) {
     found.push(
-      `docs/${key.replace("#", ": ")} is dead: no code cites it, no product check exercises it, no Lean declaration models it, and no live rule follows from it or cites it; cite it where the code keeps it, or delete it`,
+      `docs/${key.replace("#", ": ")} is dead: no code cites it, no gate row exercises it, no Lean declaration models it, and no live rule follows from it or cites it; cite it where the code keeps it, or delete it`,
     );
   }
 }
@@ -549,7 +551,7 @@ if (process.argv.includes("--report")) {
     [
       `${rules.length} YAML rules, ${axioms.length} axioms: ${axioms.join(" ")}`,
       `${uncited.length} cited by no code: ${uncited.join(" ")}`,
-      `${unchecked.length} exercised by no product check: ${unchecked.join(" ")}`,
+      `${unchecked.length} exercised by no gate row: ${unchecked.join(" ")}`,
       `${[...prose.values()].reduce((sum, lines) => sum + lines, 0)} lines of prose comments: ${Object.entries(
         counted,
       )

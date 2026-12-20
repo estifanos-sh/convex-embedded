@@ -26,7 +26,6 @@ Mismatch:
       principles.Typed,
       principles.Events,
     ]
-  checked: [mismatch]
 
 Unaccepted:
   rule: >-
@@ -54,7 +53,6 @@ Unaccepted:
       principles.Deterministic,
       principles.Events,
     ]
-  checked: [mismatch, epochs]
 
 Terminal:
   rule: >-
@@ -81,7 +79,6 @@ Terminal:
       principles.Events,
       principles.NoLoss,
     ]
-  checked: [terminal]
 
 Answers:
   rule: >-
@@ -91,7 +88,6 @@ Answers:
     failure (the deployment's contract is not this device's, its endpoint is missing, or it refuses
     its arguments or return value by validator).
   from: [Terminal, Mismatch, principles.Convex, principles.Typed]
-  checked: [pulled]
 
 Thrown:
   rule: >-

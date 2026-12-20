@@ -10,7 +10,7 @@ use crate::objects::Objects;
 use crate::types::{SearchHit, SearchRanked, SearchRow, SearchSpec};
 use std::cmp::Ordering;
 
-/// docs/spec/search/consistency.yaml, Staged
+/// docs/spec/search/consistency.yaml, Staged; docs/spec/search/text.yaml, Rendered
 struct Staged<'s> {
     rows: &'s [SearchRow<'s>],
     entries: Vec<Entry>,

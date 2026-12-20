@@ -27,7 +27,6 @@ Seated:
     and its own calls wrote. An argument or answer past a function's bytes refuses the record
     `EMBEDDED_INADMISSIBLE` `limitExceeded`, as Convex refuses it.
   from: [Staged, principles.Convex, principles.Cost]
-  checked: [nested, batched]
 
 Framed:
   rule: >-
@@ -41,7 +40,6 @@ Framed:
     hands that call another's checkpoints and files, which it takes as any run takes checkpoints it
     does not match (mutations/revisions.yaml, Made); calls of other functions appearing or vanishing do not.
   from: [Seated, principles.Cost, principles.Deterministic]
-  checked: [nested]
 
 Depth:
   rule: >-
@@ -73,7 +71,6 @@ Serial:
     as Convex fails a function on an unhandled rejection, and the record is refused
     `EMBEDDED_REJECTED` with nothing written.
   from: [Seated, principles.Convex, principles.NoLoss, principles.Events, principles.Typed]
-  checked: [nested]
   source:
     - name: Convex isolate
       what: >-

@@ -38,7 +38,6 @@ Watch:
     settle, as one plain write of the row would. A row whose field needs a later bound than any
     change handed is read again on its own (fields/log.yaml, Reread).
   from: [Stateless, principles.Convex, principles.Deterministic, principles.Events, principles.Cost]
-  checked: [converge, touched, listed, edited, gap]
 
 Rewritten:
   rule: >-
@@ -95,7 +94,6 @@ Sealed:
     holds, and Convex's cursor is opaque to the application by its format, which the device's
     keeps (queries/pagination.yaml, Cursors).
   from: [Stateless, Caller, principles.Authorization, principles.Convex]
-  checked: [disclose]
   source:
     - name: Convex keybroker
       what: >-
@@ -142,7 +140,6 @@ Stand:
       principles.Authorization,
       principles.Deterministic,
     ]
-  checked: [disclose]
 
 Forged:
   rule: >-
@@ -151,7 +148,6 @@ Forged:
     a cursor it cannot decrypt, a refused page answer the device reports (Withheld), never a
     mismatch whose watch loads until a reset no deployment will make.
   from: [Sealed, principles.Typed, principles.Events]
-  checked: [disclose]
 
 Fingerprint:
   rule: >-
@@ -229,7 +225,6 @@ Unreturned:
         a query's subscriber receives its function's return value and nothing of the documents its
         read set covers (`StateModification::QueryUpdated`)
       url: https://github.com/get-convex/convex-backend/blob/main/crates/sync_types/src/types.rs
-  checked: [disclose, disclosed]
 
 Withholds:
   rule: >-
@@ -298,7 +293,6 @@ Stateless:
     read reads no identity of its own. An open and a re-run name no replica, so the same open or
     re-run from devices Convex answers alike (Caller) is one cached run, as the same query of Convex's clients is.
   from: [principles.Authorization, principles.Cost, principles.Convex]
-  checked: [open, withheld, lineage]
 
 Withheld:
   rule: >-
@@ -309,7 +303,6 @@ Withheld:
     that a new session reports its first refusal again, as Convex's deployment sends a failing query's
     error again to a client that connected anew.
   from: [Stateless, Alone, Owed, principles.Events, principles.Typed]
-  checked: [withheld]
 
 Owed:
   rule: >-
@@ -323,7 +316,6 @@ Owed:
     reported, as Convex's run failing anew replaces its query's error; a page a store reopened holds
     refused writes and reports it once in the session, and has answered at that transition too.
   from: [Watch, Stateless, principles.Convex, principles.Events, principles.Cost]
-  checked: [reset]
 
 Order:
   rule: >-
@@ -337,7 +329,6 @@ Order:
     query asked while another opens costs its own round trips alone, and a list loaded a page at a
     time costs one round trip a page.
   from: [Stateless, principles.Events]
-  checked: [paged, priority, open]
 
 Alone:
   rule: >-
@@ -345,7 +336,6 @@ Alone:
     fails for a reason the deployment gives, its handler's throw or a limit it hit, names no one of
     them: each then goes in a read of its own, and only the one that fails again reports it.
   from: [principles.Convex]
-  checked: [withheld, pulled]
 
 Subscribed:
   rule: >-
@@ -354,7 +344,6 @@ Subscribed:
     that asks it again, is its next answer. The device sends nothing until then, so a failure loops
     no read. A failure answering the same reason reports nothing new (Owed).
   from: [Alone, Owed, principles.Convex, principles.Events]
-  checked: [pulled]
 
 Held:
   rule: >-
@@ -369,7 +358,6 @@ Held:
     unsubscribes the query that showed the row (principles.Deterministic), and a query
     unsubscribed and subscribed again offline reads what the store holds (CatchUp).
   from: [Stateless, principles.Deterministic, principles.Events, principles.OnePath]
-  checked: [paged, gone]
 
 Closed:
   rule: >-
@@ -405,7 +393,6 @@ Closed:
     again; the leave reads its own pages' fields and their disclosers and what ended a wait reads
     that field's, never every field followed. A closing watch keeps its result.
   from: [Held, CatchUp, fields/log.Followed, principles.Cost]
-  checked: [converge, failover, drain-text]
 
 Release:
   rule: >-
@@ -584,7 +571,6 @@ CatchUp:
     subscribed. Watched again, its stored copy is no longer the deployment's: connected, its query
     loads until the page's watch's answer lands (queries/watches.yaml, Online, Reconnected).
   from: [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost]
-  checked: [paged, relaunch]
 
 Cost:
   rule: >-

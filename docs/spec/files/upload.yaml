@@ -5,7 +5,6 @@ Order:
     A record naming a file still uploading (in its arguments, a carried revision or its stored
     files) waits for it however many are queued, the batch before it ending first.
   from: [principles.NoLoss, principles.Deterministic]
-  checked: [files, stored]
 
 Named:
   rule: >-
@@ -13,7 +12,6 @@ Named:
     a minted `_storage` id the store holds an upload of; others are sent as written, and a record
     naming a file no upload will map settles `EMBEDDED_REJECTED`, archived.
   from: [principles.NoLoss, principles.Typed]
-  checked: [stored]
 
 Reserve:
   rule: >-
@@ -32,7 +30,6 @@ One:
     (queries/watches.yaml, Connected) and a file it reads that is pending loads (files/reads.yaml,
     Uninstalled).
   from: [principles.Events, principles.Deterministic, sync/remote.Clocked]
-  checked: [files, stored]
 
 Twice:
   rule: >-
@@ -45,7 +42,6 @@ Twice:
     naming no file), a POST the network lost, and a 408, 425, 429 or 503, are the deployment out of
     reach (One), and count for nothing. A store reopened counts from none.
   from: [One, Order, principles.NoLoss, principles.Typed, principles.OnePath]
-  checked: [posted]
 
 Bind:
   rule: >-
@@ -59,14 +55,12 @@ Bind:
     refused reservation, which reserving again would repeat, drops the upload, its replays settling
     `EMBEDDED_REJECTED`, archived.
   from: [Reserve, principles.NoLoss, principles.Typed]
-  checked: [stored]
 
 Answer:
   rule: >-
     Only its answer ends a POST: socket loss, driver end, partition move or shutdown abort
     downloads, never an upload or its response, and a closing driver takes its POSTs' answers.
   from: [principles.Events]
-  checked: [files]
 
 Receipt:
   rule: >-
@@ -74,7 +68,6 @@ Receipt:
     driver leaves it first to bind, posted once; a refused binding forgets it, a rejected one drops
     its upload (Bind).
   from: [Answer, principles.NoLoss]
-  checked: [files]
 
 Orphan:
   rule: >-

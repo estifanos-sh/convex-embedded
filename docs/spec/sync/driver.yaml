@@ -33,14 +33,12 @@ Post:
 Lost:
   rule: A connect failing before its socket opens is a lost socket.
   from: [Ends]
-  checked: [handshake]
 
 DownAtStart:
   rule: >-
     A page whose network hint is down as it starts its worker says so: the worker dials nothing as it
     loads and the core holds its first start for the network.
   from: [Network]
-  checked: [handshake]
 
 Network:
   rule: >-

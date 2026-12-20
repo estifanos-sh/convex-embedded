@@ -21,7 +21,6 @@ Stored:
     the run `get`, `getMetadata` and `system.get` answer it and `system.query("_storage")` lists it
     in order.
   from: [principles.Convex, Publish]
-  checked: [files, stored]
 
 Counted:
   rule: >-
@@ -30,7 +29,6 @@ Counted:
     words (docs/spec/runtime/limits/transactions.yaml, Predicted); a `sha256` the bytes lack is refused
     with Convex's text.
   from: [principles.Convex, runtime/limits/transactions.Predicted]
-  checked: [stored]
 
 Replayed:
   rule: >-
@@ -42,7 +40,6 @@ Replayed:
     a carried file no upload bound throws `EMBEDDED_INVALID_ARGUMENT` in the replay, settling the
     record `EMBEDDED_REJECTED` (files/upload.yaml, Named).
   from: [Stored, files/upload.Order, files/upload.Named]
-  checked: [stored]
 
 Delete:
   rule: >-

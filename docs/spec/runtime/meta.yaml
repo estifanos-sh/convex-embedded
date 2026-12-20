@@ -26,7 +26,6 @@ Nested:
     deployment read as the call started and plain Convex's run would have read besides spends
     only the room the transaction had past the budget.
   from: [principles.Convex, principles.Typed]
-  checked: [nested, ceiling]
 
 Stale:
   rule: >-
@@ -70,4 +69,3 @@ Load:
     `limitExceeded` with Convex's text, catchable, where Convex's own is an uncatchable system
     error its sync worker retries forever, stalling the session's queries.
   from: [principles.Typed, principles.NoLoss]
-  checked: [nested]

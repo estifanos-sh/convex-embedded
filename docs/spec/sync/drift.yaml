@@ -13,7 +13,6 @@ Raw:
     receives it through its feed.
   from:
     [principles.Convex, principles.OnePath, principles.NoLoss, fields/log.Rendered, fields/log.Raw]
-  checked: [raw]
 
 Elsewhere:
   rule: >-
@@ -36,7 +35,6 @@ Elsewhere:
       principles.NoLoss,
       principles.Events,
     ]
-  checked: [raw]
 
 Diverged:
   rule: >-
@@ -87,7 +85,6 @@ Diverged:
       principles.Deterministic,
       principles.NoLoss,
     ]
-  checked: [diverged]
 
 Rotated:
   rule: >-

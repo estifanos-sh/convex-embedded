@@ -41,7 +41,7 @@ import type {
   Text,
   Worded,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Nested, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Load, Nested, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -123,7 +123,7 @@ export class Meter {
     bytesWritten: 4 * LIMITS.documentBytes,
   };
 
-  /** {@link Guarded} */
+  /** {@link Guarded}, {@link Load} */
   static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
 
   /** {@link Owed} */

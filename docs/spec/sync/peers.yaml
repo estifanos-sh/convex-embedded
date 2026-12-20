@@ -125,7 +125,6 @@ Placed:
       principles.Deterministic,
       principles.Cost,
     ]
-  checked: [paged]
   source:
     - name: Conflict-free replicated data types
       what: a last-writer-wins register per field under a total order, a delete the top of the semilattice
@@ -240,7 +239,6 @@ Members:
       mutations/admission.Retired,
       sync/keys.Keyring,
     ]
-  checked: [directory, nearby]
   source:
     - name: Ed25519
       what: the directory row's proof, a signature by the device key over a domain-separated message
@@ -276,7 +274,6 @@ Book:
     store's generation like any other: a schema change carries it, and a layout's rotation empties
     it with the rest of the store.
   from: [Members, Link, principles.Events, principles.OnePath, principles.Cost, principles.NoCompat]
-  checked: [nearby]
   source:
     - name: iroh
       what: an endpoint named by its Ed25519 key alone, which an address lookup turns into a relay and direct addresses
@@ -323,7 +320,6 @@ Advertised:
     second path through `resolveService` would be a second implementation of the browse, so such a
     device is found by its peers and dials them through the relay.
   from: [Book, principles.Events, principles.OnePath, principles.Cost]
-  checked: [nearby]
   source:
     - name: RFC 6763, DNS-Based Service Discovery
       what: a service type, an instance's SRV and TXT records, and TXT keys a reader ignores when it does not know them
@@ -385,7 +381,6 @@ Dialed:
     so a relay that does not offer it (one older than iroh-relay 1.6.0, or one not told its own URLs)
     refuses the socket and the relay is down for `version`.
   from: [Book, Link, principles.OnePath, principles.Events]
-  checked: [nearby, shared]
   source:
     - name: RFC 7250, Raw Public Keys in TLS
       what: the peer's key itself is what the handshake authenticates, so an address carries no trust
@@ -1102,7 +1097,6 @@ Sealed:
     carries the envelope its record carries.
   from:
     [Effects, Placed, Keyrings, fields/sealed.Delivered, fields/sealed.Blind, principles.OnePath]
-  checked: [sealedpeer]
 
 Keyrings:
   rule: >-
@@ -1155,7 +1149,6 @@ Keyrings:
       principles.Events,
       principles.Cost,
     ]
-  checked: [sealedpeer]
   source:
     - name: Parker et al., Detection of Mutual Inconsistency in Distributed Systems (1983)
       what: each end names what it holds, so only the lack is sent
@@ -1327,7 +1320,6 @@ Room:
       principles.OnePath,
       principles.NoLoss,
     ]
-  checked: [sealedpeer]
   source:
     - name: Keybase, Per-user keys and Sigchain
       what: a roster of devices verified from signed chains, never from the server's word
@@ -1858,7 +1850,6 @@ Projected:
       principles.Authorization,
       principles.OnePath,
     ]
-  checked: [sealedpeer]
 
 Fingers:
   rule: >-

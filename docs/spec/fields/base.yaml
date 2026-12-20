@@ -80,7 +80,6 @@ Trailed:
     `queued` (sync/status.yaml, Idle), so a write after `idle` meets no trailing head but that of
     a field a reopen holds no record of (Device).
   from: [Device, principles.Convex, principles.NoLoss, principles.Deterministic]
-  checked: [kinds]
 
 Landed:
   rule: >-

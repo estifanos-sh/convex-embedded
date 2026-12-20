@@ -8,7 +8,6 @@ Terms:
     of 32 UTF-8 bytes or more before lowercasing, and lowercases each character alone (`Σ` → `σ`
     anywhere); every row is indexed, one holding no string with no tokens.
   from: [principles.Convex]
-  checked: [search, ties]
   source:
     - name: Convex's Tantivy
       what: the simple tokenizer, `RemoveLongFilter` and the lowercaser `convex_en` chains
@@ -20,7 +19,6 @@ Query:
     nothing; no typo tolerance; each token matches its term, the last also every longer term it
     prefixes.
   from: [principles.Convex]
-  checked: [search, ties]
   source:
     - name: Convex search
       what: the query's token limit and prefix match
@@ -32,7 +30,6 @@ Chosen:
     every filter term, then the last token's prefixed terms in byte order, up to 64; a spelled term
     weighs 1, a prefix-only one 0.5.
   from: [principles.Convex]
-  checked: [search, ties]
   source:
     - name: Convex search
       what: "`TokenMatchAggregator`"
@@ -43,7 +40,6 @@ Match:
     A row holding a scored term matches when every `eq` filter holds (`undefined` names a missing
     field); at most 8 filters.
   from: [principles.Convex]
-  checked: [ties]
 
 Bm25:
   rule: >-
@@ -53,7 +49,6 @@ Bm25:
     filters, `norm` the token count rounded down to what a one-byte field norm encodes (exact to
     40).
   from: [principles.Convex]
-  checked: [search, ties]
   source:
     - name: Convex's Tantivy
       what: "`Bm25Weight`"
@@ -68,7 +63,6 @@ Order:
     offline-minted id below every deployment id), however the rows arrived; `order` on a search is
     refused.
   from: [principles.Convex]
-  checked: [ties]
   source:
     - name: Convex search
       what: "`PostingListMatch`'s order"
@@ -90,4 +84,3 @@ Cursor:
     A page's cursor is its last row's (score, creation time, id); chained pages tile the answer while
     the table is unchanged, a write between them moving every score's statistics.
   from: [Order]
-  checked: [ties]

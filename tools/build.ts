@@ -126,12 +126,11 @@ const read = (command: string, args: string[], options: { cwd?: string; env?: En
   });
 
 /**
- * The bench's synced password manager (`packages/embedded/bench/p2p/passkey.ts`) and its passkey
- * provider apps (`packages/embedded/bench/passkeys`) sign the p2p harness's devices in and never
- * ship: a shipped tree that names them refuses every build, as the `engines` check refuses the
- * bench's stock iroh.
+ * The bench's software passkey (`packages/embedded/bench/scale/passkey.ts`) signs the enterprise
+ * run's devices in and never ships: a shipped tree that names it refuses every build, as the
+ * `engines` check refuses the bench's stock iroh.
  */
-const BENCH_PASSKEYS = String.raw`bench/passkeys|p2p/passkey|dev\.convex\.embedded\.passkeys`;
+const BENCH_PASSKEYS = String.raw`bench/scale/passkey`;
 const SHIPPED = [
   "packages/embedded/src",
   "packages/swift",

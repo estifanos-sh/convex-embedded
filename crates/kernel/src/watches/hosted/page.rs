@@ -129,7 +129,7 @@ impl Watches {
         Ok(())
     }
 
-    /// docs/spec/queries/watches.yaml, Paged
+    /// docs/spec/queries/watches.yaml, Paged, Shown
     pub(in super::super) fn paged(&mut self, watch: Watch) -> bool {
         let Some(view) = self
             .watched

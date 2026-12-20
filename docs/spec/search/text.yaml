@@ -8,7 +8,6 @@ Rendered:
     installed, a row deleted or its field released; a plain-field write moves the creation time and
     filter values and keeps the terms.
   from: [principles.Deterministic, principles.Cost]
-  checked: [search]
 
 Rich:
   rule: >-
