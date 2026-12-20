@@ -1127,6 +1127,18 @@ fn names(peer: &Peer, audience: &str, user: &str, held: i64) -> bool {
         })
 }
 
+/// The lineage the deployment's row `id` of `table` carries, which names its room and keyrings on
+/// every side (docs/spec/sync/peers.yaml, Room).
+fn lineage(socket: &mut Socket, table: &str, id: &str) -> Result<String, String> {
+    Ok(socket
+        .rows(table)?
+        .iter()
+        .find(|row| row["_id"].as_str() == Some(id))
+        .and_then(|row| row["embedded"]["lineage"].as_str())
+        .unwrap_or(id)
+        .to_owned())
+}
+
 /// The units the deployment holds in the reserved field of `table`'s rows, of the row `id` alone
 /// when named (docs/spec/runtime/schema.yaml, Versioned; docs/spec/sync/peers.yaml, Ranked).
 fn unit_count(socket: &mut Socket, table: &str, id: Option<&str>) -> Result<usize, String> {
@@ -1284,6 +1296,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         .and_then(|answered| answered.get("audience"))
         .and_then(Value::as_str);
     let id = vault.as_str().unwrap_or("");
+    let named = lineage(&mut world.socket, "vaults", id)?;
     judged.check(
         "token",
         token.is_some()
@@ -1291,9 +1304,9 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
                 .and_then(|answered| answered.get("token"))
                 .and_then(Value::as_str)
                 == token
-            && audience == Some(id),
+            && audience == Some(named.as_str()),
         format!(
-            "unlock answered {}; the invite answered token {}, the vault is {id}",
+            "unlock answered {}; the invite answered token {}, the vault is {id}, its lineage {named}",
             answered.map_or_else(|| "nothing".to_owned(), |answered| format!("{answered:?}")),
             token.unwrap_or("none")
         ),
@@ -1419,12 +1432,12 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     let (alice, bob) = (world.peers.first(), world.peers.get(1));
     judged.check(
         "peers",
-        alice.is_some_and(|alice| names(alice, id, "bob", 1))
-            && bob.is_some_and(|bob| names(bob, id, "alice", 1)),
+        alice.is_some_and(|alice| names(alice, &named, "bob", 1))
+            && bob.is_some_and(|bob| names(bob, &named, "alice", 1)),
         format!(
-            "alice's report of {id}: [{}]; bob's: [{}]",
-            alice.map_or_else(String::new, |alice| seated(alice, id)),
-            bob.map_or_else(String::new, |bob| seated(bob, id)),
+            "alice's report of {named}: [{}]; bob's: [{}]",
+            alice.map_or_else(String::new, |alice| seated(alice, &named)),
+            bob.map_or_else(String::new, |bob| seated(bob, &named)),
         ),
     );
     unmarked(&mut world, &vault, &mut written, judged)?;
@@ -2043,7 +2056,11 @@ fn carried(
             .map(drop)
     });
     let held = approved.and_then(|()| world.hold(2, vault));
-    let id = vault.as_str().unwrap_or_default();
+    let id = lineage(
+        &mut world.socket,
+        "vaults",
+        vault.as_str().unwrap_or_default(),
+    )?;
     let second = world.peers.get(2);
     judged.check(
         "approved",
@@ -2143,7 +2160,11 @@ fn unloaded(
             .map(drop)
     });
     let settled = approved.and_then(|()| world.settle());
-    let id = vault.as_str().unwrap_or_default();
+    let id = lineage(
+        &mut world.socket,
+        "vaults",
+        vault.as_str().unwrap_or_default(),
+    )?;
     let third = world.peers.get(at);
     judged.check(
         "unloaded",
@@ -3811,15 +3832,18 @@ fn keyless(world: &mut World, judged: &mut Judged) -> Result<(), String> {
     let plain = held
         .as_ref()
         .is_some_and(|pay| pay["salary"].as_f64() == Some(1.0));
+    let named = match hosted.as_ref().and_then(Value::as_str) {
+        Some(hosted) => Some(lineage(&mut world.socket, "vaults", hosted)?),
+        None => None,
+    };
     let rings: Vec<serde_json::Value> = world
         .socket
         .rows("keyrings")?
         .into_iter()
         .filter(|ring| {
-            hosted
-                .as_ref()
-                .and_then(Value::as_str)
-                .is_some_and(|hosted| ring["row"].as_str() == Some(hosted))
+            named
+                .as_deref()
+                .is_some_and(|named| ring["row"].as_str() == Some(named))
         })
         .collect();
     let keys = rings
@@ -4352,15 +4376,19 @@ fn relayed(world: &mut World, judged: &mut Judged) -> Result<(), String> {
                 && frame["args"][0]["request"]["carried"] == true
         })
         .count();
+    let named = match landed.as_deref() {
+        Some(landed) => Some(lineage(&mut world.socket, "vaults", landed)?),
+        None => None,
+    };
     let rings = world
         .socket
         .rows("keyrings")?
         .into_iter()
         .filter(|ring| {
             ring["status"]["kind"] == "keyless"
-                && landed
+                && named
                     .as_deref()
-                    .is_some_and(|hosted| ring["row"].as_str() == Some(hosted))
+                    .is_some_and(|named| ring["row"].as_str() == Some(named))
         })
         .count();
     let stowed = landed.as_ref().map(|vault| {
@@ -4418,15 +4446,19 @@ fn stray(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             .as_deref()
             .is_some_and(|hosted| row["vault"].as_str() == Some(hosted))
     });
+    let named = match hosted.as_deref() {
+        Some(hosted) => Some(lineage(&mut world.socket, "vaults", hosted)?),
+        None => None,
+    };
     let rings = world
         .socket
         .rows("keyrings")?
         .into_iter()
         .filter(|ring| {
             ring["status"]["kind"] == "keyless"
-                && hosted
+                && named
                     .as_deref()
-                    .is_some_and(|hosted| ring["row"].as_str() == Some(hosted))
+                    .is_some_and(|named| ring["row"].as_str() == Some(named))
         })
         .count();
     judged.check(
@@ -4692,13 +4724,17 @@ fn shared(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         .into_iter()
         .find(|row| row["run"].as_str() == Some(run.as_str()))
         .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())));
-    let ring = vault.as_ref().and_then(|vault| {
+    let named = match vault.as_ref().and_then(Value::as_str) {
+        Some(vault) => Some(lineage(&mut world.socket, "vaults", vault)?),
+        None => None,
+    };
+    let ring = named.as_deref().and_then(|named| {
         world
             .socket
             .rows("keyrings")
             .ok()?
             .into_iter()
-            .find(|ring| ring["row"].as_str() == vault.as_str())
+            .find(|ring| ring["row"].as_str() == Some(named))
     });
     let members = ring.as_ref().and_then(|ring| ring["members"].as_u64());
     let opened = match &vault {
@@ -5250,6 +5286,7 @@ fn deleted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         );
         return Ok(());
     };
+    let named = lineage(&mut world.socket, "vaults", &gone)?;
     let vault = Value::String(gone.clone());
     let written = world
         .call(
@@ -5287,7 +5324,7 @@ fn deleted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         .socket
         .rows("keyrings")?
         .into_iter()
-        .filter(|ring| ring["row"].as_str() == Some(gone.as_str()))
+        .filter(|ring| ring["row"].as_str() == Some(named.as_str()))
         .filter_map(|ring| ring["_id"].as_str().map(str::to_owned))
         .collect();
     world.socket.hold()?;

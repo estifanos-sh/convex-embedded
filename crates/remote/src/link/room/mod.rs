@@ -544,7 +544,7 @@ impl Draft<'_> {
             return Moved::default();
         }
         let rule = std::rc::Rc::clone(&self.rule);
-        let resolve = |table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted());
+        let resolve = |table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed());
         let (mut walked, mut rows, mut cells, mut offered, mut logged) = (0, 0, 0, 0, 0);
         let renders = order.renders(
             (&self.tables, again),

@@ -378,7 +378,6 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let generation = self.driver.generation();
         self.queued_named(generation, &identity, &mut push)?;
-        self.push_held_named(generation, &identity, &mut push)?;
         Ok(Some(push))
     }
 
@@ -475,21 +474,6 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Effects
-    pub(in super::super) fn queued_writes(
-        &self,
-        mut written: crate::types::Writes,
-    ) -> Result<crate::types::Writes, StorageError> {
-        let identity = self.identity_key.read();
-        self.images_named(
-            self.driver.generation(),
-            &identity,
-            &mut written.images,
-            (&mut [], &mut []),
-        )?;
-        Ok(written)
-    }
-
-    /// docs/spec/sync/peers.yaml, Effects
     pub(in super::super) fn queued_written(
         &self,
         mutation_id: &str,
@@ -507,15 +491,7 @@ impl Txn<'_> {
             .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
             .transpose()?
         {
-            Some(crate::types::Origin::PushWritten(mut written)) => {
-                self.images_named(
-                    self.driver.generation(),
-                    &identity,
-                    &mut written.images,
-                    (&mut [], &mut []),
-                )?;
-                Ok(Some(written))
-            }
+            Some(crate::types::Origin::PushWritten(written)) => Ok(Some(written)),
             _ => Ok(None),
         }
     }

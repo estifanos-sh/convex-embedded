@@ -764,11 +764,10 @@ impl RemoteDoc<'_> {
             for id in ids {
                 if let Some(Projection {
                     head: Some(_),
-                    row: Some(mut row),
+                    row: Some(row),
                     ..
                 }) = txn.origin_projection(table, id)?
                 {
-                    txn.refs_named(&mut row)?;
                     answered.push((id.clone(), row));
                 }
             }

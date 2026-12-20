@@ -7,9 +7,9 @@ use storage::StorageError;
 use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Generation, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap,
-    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Ringed, Rooted, Signed,
-    Successor, Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed,
-    kind_byte, kind_name, owing, rescuer, text,
+    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Rooted, Signed, Successor,
+    Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed, kind_byte,
+    kind_name, owing, rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -609,50 +609,12 @@ impl Keys {
             .map(|doc| doc.get(field) == Some(keyed)))
     }
 
-    /// docs/spec/sync/keys.yaml, Hosted
-    pub(super) fn name_hosted(&mut self, store: &storage::Step<'_>) -> Result<bool, StorageError> {
-        let device = self.device.key();
-        let mut naming: Vec<((String, String), String)> = Vec::new();
-        for (name, audience) in &*self.audiences {
-            let Some(log) = audience.ring.log.as_ref() else {
-                continue;
-            };
-            let Some(Name::Row { table, row, .. }) = audience.ring.name() else {
-                continue;
-            };
-            let signer = audience.ring.entries.first().map(|entry| entry.body.signer);
-            if log.hosted().is_some()
-                || signer != Some(device)
-                || audience.ring.proposed.is_some()
-                || !audience.ring.settled(log.length())
-                || audience
-                    .ring
-                    .root()
-                    .is_some_and(|root| self.signing.contains_key(&root))
-            {
-                continue;
-            }
-            let Some(decoded) = value::RowId::decode(row) else {
-                continue;
-            };
-            if let Some(hosted) = store.id().resolve(table, decoded)?.hosted()
-                && hosted != *row
-            {
-                naming.push((name.clone(), hosted));
-            }
-        }
-        let mut moved = false;
-        for (name, hosted) in naming {
-            moved |= self.named_row(&name, hosted).unwrap_or(false);
-        }
-        Ok(moved)
-    }
-
     /// docs/spec/sync/keys.yaml, Hosted; docs/spec/sync/sealer.yaml, Asked
     pub(super) fn unmint(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         let mut retired = Vec::new();
         for (name, audience) in &self.audiences {
             if audience.root().is_some()
+                || audience.found != Found::Unrooted
                 || !audience.ring.entries.is_empty()
                 || audience.ring.proposed.is_some()
                 || audience.staging.is_some()
@@ -661,9 +623,7 @@ impl Keys {
             {
                 continue;
             }
-            if crate::sealer::hosted(store, &name.0, &name.1)?.is_some()
-                || store.doc().image(&name.0, &name.1)?.is_none()
-            {
+            if store.doc().image(&name.0, &name.1)?.is_none() {
                 retired.push(name.clone());
             }
         }
@@ -673,32 +633,6 @@ impl Keys {
             self.wanted.remove(name);
         }
         Ok(())
-    }
-
-    /// docs/spec/sync/keys.yaml, Hosted
-    fn named_row(
-        &mut self,
-        name: &(String, String),
-        hosted: String,
-    ) -> Result<bool, seal::SealError> {
-        let Some(own) = self.account.as_ref().map(|account| account.root) else {
-            return Ok(false);
-        };
-        let Some(audience) = self.audiences.get(name) else {
-            return Ok(false);
-        };
-        let anchor = self.position(&own)?;
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(&mut entries, Some(&anchor), vec![Op::Named { row: hosted }])?;
-        self.proposed(
-            Ringed::Audience(name),
-            (&entries, bytes),
-            Vec::new(),
-            (Generation::Kept, None),
-            Vec::new(),
-            None,
-        )?;
-        Ok(true)
     }
 
     /// docs/spec/sync/sealer.yaml, Owes

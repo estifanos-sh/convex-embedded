@@ -70,9 +70,10 @@ Hosted:
     that signed the root, and reads the log as naming its row by either id from then on (Rooted).
     An envelope binds its root's digest and no row id (fields/sealed.yaml, Bound), so a value
     sealed before a `Named` opens after it. An audience a device holds by a minted id it has not
-    rooted ends once that id names no row its store holds or a run that minted it superseded; its
-    row's settled insert leaves it, the lineage every member names the audience by (sync/sealer.yaml,
-    Asked).
+    rooted ends once `find` answers it no keyring and that id names no row its store holds, or a
+    run that minted it superseded; until that answer a member holding none of the row's copies
+    keeps it, and its row's settled insert leaves it, the lineage every member names the audience
+    by (sync/sealer.yaml, Asked).
   from: [Keyring, Rooted, storage/ids.Minted, fields/lineage.Filed, principles.Authorization]
 
 Trusted:

@@ -139,20 +139,23 @@ export class Lineages {
     const references = (walk === undefined ? [] : this.#typed(walk.references(value))).filter(
       ({ table: owner }) => this.installation.tableNames.includes(owner),
     );
-    for (const { path, table: owner, id } of references) {
-      const key = `${owner}\u0000${id}`;
-      if (kept(path, id) !== undefined || this.#known(owner, id) !== undefined) continue;
-      const normalized = this.ctx.db.normalizeId(owner, id);
-      const row = normalized === null ? null : await this.ctx.db.get(normalized);
-      const lineage = row === null ? undefined : Embedded.decode(row).lineage;
-      this.#lineage(key, lineage === undefined || lineage === id ? null : lineage);
-    }
     const refs: Record<string, string> = {};
     for (const { path, table: owner, id } of references) {
-      const lineage = kept(path, id) ?? this.#known(owner, id) ?? id;
+      const lineage = kept(path, id) ?? (await this.lineage(owner, id));
       if (lineage !== id) refs[path] = lineage;
     }
     return refs;
+  }
+
+  /** {@link Inline} */
+  async lineage(table: string, id: string): Promise<string> {
+    const known = this.#known(table, id);
+    if (known !== undefined) return known;
+    const normalized = this.ctx.db.normalizeId(table, id);
+    const row = normalized === null ? null : await this.ctx.db.get(normalized);
+    const lineage = row === null ? undefined : Embedded.decode(row).lineage;
+    this.#lineage(`${table}\u0000${id}`, lineage === undefined || lineage === id ? null : lineage);
+    return lineage ?? id;
   }
 
   #known(table: string, id: string): string | undefined {

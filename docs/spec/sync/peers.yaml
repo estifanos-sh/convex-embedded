@@ -1184,11 +1184,12 @@ Room:
   rule: >-
     A room is an audience keyring this device trusts (sync/keys.yaml, Trusted) whose verified log
     admits its account (sync/keys.yaml, Keyring, Held) and that the keys' session needs
-    (sync/sealer.yaml, Needed), named by its audience row's id, which a
-    successor root keeps (sync/keys.yaml, Succeeded): its members are the devices each member
-    account's verified log names, of the accounts the verified audience log names a member by an
-    `Add` or an `Invited` less those it removed and those a membership delete this end holds removed
-    (sync/keys.yaml, Added), read from the logs this end verified alone and never from a directory
+    (sync/sealer.yaml, Needed), named by its audience row's lineage (storage/ids.md, First) on every
+    member and the deployment alike, which a successor root keeps (sync/keys.yaml, Succeeded): its
+    members are the devices each member account's verified log names, of the accounts the verified
+    audience log names a member by an `Add` or an `Invited` less those it removed and those a
+    membership delete this end holds removed (sync/keys.yaml, Added), read from the logs this end
+    verified alone and never from a directory
     row, so a key only entries no member device signed vouch for is never a room's
     (`lean/Embedded/Room.lean`, `injected_refused`, `foreign_from_logs`, `directory_free`). An
     audience the session does not need is no room in it and is not closed: what the store kept of

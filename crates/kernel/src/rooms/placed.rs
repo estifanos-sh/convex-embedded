@@ -38,7 +38,7 @@ impl Rooms {
         let streams: Vec<&Stream> = self.held.values().map(|room| &room.stream).collect();
         let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
         let resolve =
-            once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted()));
+            once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
             rules
                 .get(at)
@@ -141,7 +141,7 @@ impl Rooms {
         }
         self.event(store, |event, streams, _| {
             let resolve =
-                once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted()));
+                once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
             let mut moved = Moved::default();
             for (_, stream) in streams {
                 let rule = stream.rule();
@@ -186,7 +186,7 @@ impl Rooms {
         // docs/spec/sync/peers.yaml, Departed
         let image = super::stored(store, table, row)?;
         let resolve =
-            once(|table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.hosted()));
+            once(|table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.filed()));
         let mut claiming = BTreeSet::new();
         for (scope, room) in &self.held {
             if (room.stream.rule())(&resolve, table, row, image.as_ref())? {
@@ -233,7 +233,7 @@ impl Rooms {
         self.event(store, |event, streams, _| {
             // docs/spec/sync/peers.yaml, Released, Departed
             let resolve =
-                once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted()));
+                once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
             let mut again: BTreeMap<Scope, BTreeSet<(String, String)>> = BTreeMap::new();
             for (table, row) in event.unswitch()? {
                 let image = super::stored(store, &table, &row)?;

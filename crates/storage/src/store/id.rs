@@ -413,7 +413,10 @@ impl Txn<'_> {
                     });
                 }
                 if let Some(hosted) = self.lineage_read(minted, text)? {
-                    return Ok(Locus::Hosted(hosted));
+                    return Ok(Locus::Minted {
+                        id: std::borrow::Cow::Borrowed(text),
+                        hosted: Some(hosted),
+                    });
                 }
                 let renamed = self.renamed_read(minted, text)?;
                 Ok(

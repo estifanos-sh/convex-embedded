@@ -326,7 +326,7 @@ export class Capture implements HostedWriter {
     bounded(written, (shortest) => this.idLength(table, shortest));
     const id = await this.turn.after(() => this.writer().insert(table, written));
     if (lineage !== undefined) this.lineages.filed(table, id, lineage);
-    this.#inserted.set(id, value);
+    this.#inserted.set(id, written);
     this.#cell(table, id, Object.keys(value));
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
@@ -375,7 +375,8 @@ export class Capture implements HostedWriter {
   /** {@link Rooted} */
   async keyless(table: string, id: GenericId<string>): Promise<boolean> {
     if (this.installation.placements.keyed[table] === undefined) return false;
-    if (!this.ledger.inserted(id)) return (await this.#rooting(table, id)) === "keyless";
+    if (!this.ledger.inserted(id))
+      return (await this.#rooting(table, await this.lineages.lineage(table, id))) === "keyless";
     const admitted = await this.stated(table, id, this.#inserted.get(id));
     if (admitted) this.#admitted.set(id, table);
     return admitted;
@@ -429,7 +430,7 @@ export class Capture implements HostedWriter {
   /** {@link Rooted} */
   async rooted(): Promise<void> {
     for (const [id, table] of this.#admitted) {
-      const lineage = this.lineages.insertion(table, id) ?? id;
+      const lineage = await this.lineages.lineage(table, id);
       const stands =
         (await this.stated(table, id)) && (await this.#rooting(table, lineage)) !== "keyed";
       if (!stands)
@@ -641,15 +642,21 @@ export class Capture implements HostedWriter {
     if (this.#hosted.has(table)) return await this.writer().delete(table, id);
     this.ledger.track(table, id, true);
     this.ledger.drop(table, id);
+    /** {@link Gone} */
+    const audience = this.installation.audienced.has(table)
+      ? await this.lineages.lineage(table, id)
+      : undefined;
     await this.writer().delete(table, id);
     this.#wrote(table, id, null);
     const fields = this.installation.kinds.get(table);
-    if (fields !== undefined || this.installation.audienced.has(table))
+    if (fields !== undefined || audience === id)
       this.dropped.push({
         table,
         rowId: id,
         fields: [...(fields?.keys() ?? [])].map((field) => Lineage.ref(table, id, field)),
       });
+    if (audience !== undefined && audience !== id)
+      this.dropped.push({ table, rowId: audience, fields: [] });
   }
 
   /** {@link Rendered}, {@link Seated} */

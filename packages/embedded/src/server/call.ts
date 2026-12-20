@@ -191,7 +191,7 @@ export class Call {
       const id = ctx.db.normalizeId(table, lineages.spelled(row) ?? row);
       const stands = id === null ? null : await ctx.db.get(id);
       if (id === null || stands === null) return undefined;
-      const rooted = await ctx.runQuery(installation.component.keyrings.rooted, { table, row: id });
+      const rooted = await ctx.runQuery(installation.component.keyrings.rooted, { table, row });
       if (rooted !== "unrooted") return undefined;
       const placed = installation.placements.keyed[table];
       if (

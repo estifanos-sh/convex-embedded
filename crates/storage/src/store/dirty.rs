@@ -167,15 +167,13 @@ impl Txn<'_> {
                 if !tables.iter().any(|table| table == minted.table) {
                     return Ok(None);
                 }
-                // docs/spec/storage/ids.md, First
-                if self.id_read(minted.table, id)?.is_some() {
-                    return Ok(None);
-                }
-                let hosted = self.lineage_read(minted.table, id)?;
-                if hosted.is_none() {
+                // docs/spec/storage/ids.md, First, Unlanded
+                if self.id_read(minted.table, id)?.is_none()
+                    && self.lineage_read(minted.table, id)?.is_none()
+                {
                     self.unname(id);
                 }
-                return Ok(hosted);
+                return Ok(None);
             }
             self.local_for(tables, id, super::id::Alias::Derive)
         })?;

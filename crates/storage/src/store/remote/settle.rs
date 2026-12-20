@@ -20,13 +20,10 @@ impl Txn<'_> {
             self.commit_ts_observe(ts)?;
         }
         let record = self.queued_record(settlement.mutation_id)?;
-        let mut envelope = record
+        let envelope = record
             .as_deref()
             .map(super::super::codec::push_view)
             .transpose()?;
-        if let Some(envelope) = &mut envelope {
-            self.envelope_named(envelope)?;
-        }
         let whole = std::cell::OnceCell::new();
         let mut settling = super::super::revision::Subject::new(
             settlement.mutation_id,

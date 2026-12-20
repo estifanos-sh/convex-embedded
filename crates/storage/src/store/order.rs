@@ -542,12 +542,11 @@ impl<'e, 't> Event<'e, 't> {
     pub fn push(
         &self,
         mutation_id: &str,
-        written: crate::types::Writes,
+        mut written: crate::types::Writes,
     ) -> Result<Option<(crate::push::Push, crate::types::Writes)>, StorageError> {
         let Some(mut push) = self.txn.queued_push(mutation_id)? else {
             return Ok(None);
         };
-        let mut written = self.txn.queued_writes(written)?;
         // docs/spec/storage/ids.md, First
         let hosted = |table: &str, id: &mut String| -> Result<(), StorageError> {
             if value::Minted::decode(id).is_none() {

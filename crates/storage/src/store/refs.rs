@@ -10,7 +10,6 @@ use super::{
     CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, StorageError, Txn, WriteBatch,
 };
 use crate::keyspace::documents::Doc;
-use crate::push::{Image, Push};
 use crate::types::{DocWrite, FileMetadata, RowKey};
 
 const STORAGE: &str = "_storage";
@@ -24,52 +23,12 @@ pub(super) struct Settled<'a> {
 pub(crate) type Moved = Option<CommitResult>;
 
 impl Txn<'_> {
-    fn minted_in(&self, bytes: &[u8]) -> Result<Vec<(String, String)>, StorageError> {
-        let mut found = Vec::new();
-        Value::minted(bytes, &mut |id| {
-            found.push((id.table.to_owned(), id.text()));
-        })
-        .map_err(|refusal| StorageError::undecoded("a batch's document", refusal.to_string()))?;
-        Ok(self.settling(found))
-    }
-
-    fn settling(&self, mut found: Vec<(String, String)>) -> Vec<(String, String)> {
-        found.sort_unstable();
-        found.dedup();
-        found.retain(|(table, _)| {
-            table == STORAGE
-                || (table != super::revision::REVISIONS
-                    && self.store().replicated_def(table).is_ok())
-        });
-        found
-    }
-
-    pub(super) fn refs_named(&self, value: &mut Value) -> Result<(), StorageError> {
-        let mut found = Vec::new();
-        value.held_minted(&mut |id| {
-            if let Some(minted) = Minted::decode(id) {
-                found.push((minted.table.to_owned(), id.to_owned()));
-            }
-        });
-        let mut renamed = FxHashMap::default();
-        for (table, id) in self.settling(found) {
-            if let Some(hosted) = self.lineage_read(&table, &id)? {
-                renamed.insert(id, hosted);
-            }
-        }
-        if !renamed.is_empty() {
-            value.rename(&|text| renamed.get(text).cloned());
-        }
-        Ok(())
-    }
-
-    /// docs/spec/fields/lineage.yaml, Row
+    /// docs/spec/storage/ids.md, Files
     #[inline(never)]
     pub(super) fn refs_note(&self, batch: &mut WriteBatch<'_>) -> Result<(), StorageError> {
         let mut held = Vec::new();
-        for write in &mut batch.doc_writes {
-            let mut renamed = FxHashMap::default();
-            let mut found = self.minted_in(&write.data)?;
+        for write in &batch.doc_writes {
+            let mut found = files_in(&write.data)?;
             if write.table == super::revision::REVISIONS
                 && let Some(Value::Bytes(bytes)) = Value::decode(&write.data)
                     .map_err(|refusal| {
@@ -77,42 +36,31 @@ impl Txn<'_> {
                     })?
                     .get("value")
             {
-                found.extend(self.minted_in(bytes)?);
+                found.extend(files_in(bytes)?);
                 found.sort_unstable();
                 found.dedup();
             }
-            for (table, id) in found {
-                if let Some(hosted) = self.lineage_read(&table, &id)? {
-                    renamed.insert(id, hosted);
-                } else {
-                    held.push((table, id, write.table.clone(), write.id.clone(), true));
-                }
-            }
-            if !renamed.is_empty() {
-                let unbatched = |refusal: value::Refusal| {
-                    StorageError::undecoded("a batch's document", refusal.to_string())
-                };
-                let mut value = Value::decode(&write.data).map_err(unbatched)?;
-                held_renamed(&write.table, &mut value, &|value| {
-                    value.rename(&|text| renamed.get(text).cloned())
-                })
-                .map_err(unbatched)?;
-                write.data = std::borrow::Cow::Owned(value.encode());
-            }
+            held.extend(
+                found
+                    .into_iter()
+                    .map(|id| (id, write.table.clone(), write.id.clone(), true)),
+            );
         }
         for write in &batch.field_writes {
             let mut found = Vec::new();
             write.value.held_minted(&mut |id| {
-                if let Some(minted) = Minted::decode(id) {
-                    found.push((minted.table.to_owned(), id.to_owned()));
+                if Minted::decode(id).is_some_and(|minted| minted.table == STORAGE) {
+                    found.push(id.to_owned());
                 }
             });
-            for (table, id) in self.settling(found) {
-                if self.lineage_read(&table, &id)?.is_none() {
-                    let row = &write.row;
-                    held.push((table, id, row.table.clone(), row.document_id.clone(), false));
-                }
-            }
+            found.sort_unstable();
+            found.dedup();
+            let row = &write.row;
+            held.extend(
+                found
+                    .into_iter()
+                    .map(|id| (id, row.table.clone(), row.document_id.clone(), false)),
+            );
         }
         self.refs_reclaim(batch)?;
         if held.is_empty() {
@@ -121,19 +69,18 @@ impl Txn<'_> {
         let fresh = batch
             .id_mappings
             .iter()
-            .map(|mapping| (mapping.table.as_str(), mapping.local_id.as_str()))
+            .filter(|mapping| mapping.table == STORAGE)
+            .map(|mapping| mapping.local_id.as_str())
             .collect::<FxHashSet<_>>();
-        for (table, id, holder, holder_id, plain) in &held {
-            let fresh = fresh.contains(&(table.as_str(), id.as_str()));
-            // docs/spec/storage/ids.md, First
-            let unsettled = match self.id_read(table, id)? {
-                Some(mapping) => table == STORAGE && mapping.convex_id().is_none(),
-                None => table != STORAGE && !fresh,
-            };
-            if unsettled || (fresh && table == STORAGE) {
+        for (id, holder, holder_id, plain) in &held {
+            let unsettled = fresh.contains(id.as_str())
+                || self
+                    .id_read(STORAGE, id)?
+                    .is_some_and(|mapping| mapping.convex_id().is_none());
+            if unsettled {
                 let identity = self.identity_key.read();
                 self.driver.keys(&mut |keys| {
-                    keys.ref_write(&identity, table, id, holder, holder_id, *plain)
+                    keys.ref_write(&identity, STORAGE, id, holder, holder_id, *plain)
                 })?;
             }
         }
@@ -169,141 +116,6 @@ impl Txn<'_> {
             return Ok(());
         }
         self.refs_take(table, id).map(drop)
-    }
-
-    /// docs/spec/storage/ids.md, Queued
-    pub(super) fn push_held_named(
-        &self,
-        generation: i64,
-        identity: &str,
-        push: &mut Push,
-    ) -> Result<(), StorageError> {
-        for row in &mut push.held {
-            if Minted::decode(&row.row_id).is_none() {
-                continue;
-            }
-            let hosted = self.driver.keys(&mut |keys| {
-                keys.lineage_read_at(generation, identity, &row.table, &row.row_id)
-            })?;
-            if let Some(hosted) = hosted {
-                row.field = super::reference(&row.table, &hosted, &row.name);
-                row.row_id = hosted;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn push_named(
-        &self,
-        generation: i64,
-        identity: &str,
-        push: &mut Push,
-    ) -> Result<(), StorageError> {
-        let Push {
-            after_images,
-            fields,
-            revision_checkpoints,
-            ..
-        } = push;
-        self.images_named(
-            generation,
-            identity,
-            after_images,
-            (fields, revision_checkpoints),
-        )
-    }
-
-    pub(super) fn envelope_named(
-        &self,
-        envelope: &mut crate::push::PushView<'_>,
-    ) -> Result<(), StorageError> {
-        let generation = self.driver.generation();
-        let identity = self.identity_key.read();
-        let images = envelope.after_images.iter_mut().map(|image| match image {
-            crate::push::ImageView::Value { row_id, .. }
-            | crate::push::ImageView::Deleted { row_id, .. } => row_id,
-        });
-        let fields = envelope.fields.iter_mut().map(|row| &mut row.row_id);
-        for id in images.chain(fields) {
-            let Some(minted) =
-                Minted::decode(id).filter(|id| id.table != super::revision::REVISIONS)
-            else {
-                continue;
-            };
-            let hosted = self
-                .driver
-                .keys(&mut |keys| keys.lineage_read_at(generation, &identity, minted.table, id))?;
-            if let Some(hosted) = hosted {
-                *id = hosted;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn images_named(
-        &self,
-        generation: i64,
-        identity: &str,
-        images: &mut [Image],
-        (fields, checkpoints): (&mut [crate::push::FieldRow], &mut [crate::push::Checkpoint]),
-    ) -> Result<(), StorageError> {
-        let mut held: Vec<&str> = Vec::new();
-        for image in images.iter() {
-            let (Image::Value { row_id, .. } | Image::Deleted { row_id, .. }) = image;
-            held.push(row_id);
-            if let Image::Value { value, .. } = image {
-                value.held_minted(&mut |id| held.push(id));
-            }
-        }
-        held.extend(fields.iter().map(|row| row.row_id.as_str()));
-        for checkpoint in checkpoints.iter() {
-            held.push(&checkpoint.row_id);
-            if let Some(revision) = &checkpoint.revision {
-                revision.held_minted(&mut |id| held.push(id));
-            }
-        }
-        held.sort_unstable();
-        held.dedup();
-        let mut renamed = FxHashMap::default();
-        for id in held {
-            let Some(minted) =
-                Minted::decode(id).filter(|id| id.table != super::revision::REVISIONS)
-            else {
-                continue;
-            };
-            if let Some(hosted) = self
-                .driver
-                .keys(&mut |keys| keys.lineage_read_at(generation, identity, minted.table, id))?
-            {
-                renamed.insert(id.to_owned(), hosted);
-            }
-        }
-        if renamed.is_empty() {
-            return Ok(());
-        }
-        let id = |id: &mut String| {
-            if let Some(hosted) = renamed.get(id.as_str()) {
-                hosted.clone_into(id);
-            }
-        };
-        let rename = |value: &mut Value| value.rename(&|text| renamed.get(text).cloned());
-        for image in images {
-            let (Image::Value { row_id, .. } | Image::Deleted { row_id, .. }) = image;
-            id(row_id);
-            if let Image::Value { value, .. } = image {
-                rename(value);
-            }
-        }
-        for row in fields {
-            id(&mut row.row_id);
-        }
-        for checkpoint in checkpoints {
-            id(&mut checkpoint.row_id);
-            if let Some(revision) = &mut checkpoint.revision {
-                rename(revision);
-            }
-        }
-        Ok(())
     }
 
     /// docs/spec/storage/ids.md, Files
@@ -474,4 +286,18 @@ fn held_renamed(
         }
     }
     Ok(changed)
+}
+
+/// docs/spec/storage/ids.md, Files
+fn files_in(bytes: &[u8]) -> Result<Vec<String>, StorageError> {
+    let mut found = Vec::new();
+    Value::minted(bytes, &mut |id| {
+        if id.table == STORAGE {
+            found.push(id.text());
+        }
+    })
+    .map_err(|refusal| StorageError::undecoded("a batch's document", refusal.to_string()))?;
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
 }

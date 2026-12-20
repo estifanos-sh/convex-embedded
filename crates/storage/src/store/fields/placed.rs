@@ -501,10 +501,7 @@ impl Txn<'_> {
             {
                 let mut wrote = false;
                 for sent in &mut push.1.fields {
-                    if sent.table != place.0
-                        || sent.field != place.2
-                        || self.fields_row_now(&sent.table, &sent.row_id)? != place.1
-                    {
+                    if sent.table != place.0 || sent.field != place.2 || sent.row_id != place.1 {
                         continue;
                     }
                     if Row::decode(&sent.row)

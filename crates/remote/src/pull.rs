@@ -31,6 +31,8 @@ pub struct PullChange {
     pub withheld: bool,
     /// docs/spec/fields/merge.yaml, Versioned
     pub entries: Option<Value>,
+    /// docs/spec/fields/lineage.yaml, Inline
+    pub lineage: Option<String>,
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
@@ -76,6 +78,7 @@ impl PullChange {
                     caps: Vec::new(),
                     withheld: true,
                     entries: None,
+                    lineage: None,
                 });
             }
             Change::Row(wire) => wire,
@@ -89,6 +92,12 @@ impl PullChange {
         let row = answer
             .part(fields)
             .ok_or_else(|| wire.invalid("fields", "a part of the answer"))?;
+        let row = match wire.value("refs")? {
+            None => row,
+            Some(Value::Object(refs)) => referenced(&row, refs)
+                .ok_or_else(|| wire.invalid("refs", "lineages by a reference's path"))?,
+            Some(_) => return Err(wire.invalid("refs", "an object")),
+        };
         let caps = match wire.optional_array("caps")? {
             None => Vec::new(),
             Some(caps) => caps.map(decode_grant).collect::<RemoteResult<_>>()?,
@@ -106,8 +115,25 @@ impl PullChange {
             caps,
             withheld: false,
             entries,
+            lineage: wire.optional_string("lineage")?,
         })
     }
+}
+
+/// docs/spec/fields/lineage.yaml, Inline
+fn referenced(row: &Shared, refs: value::Object) -> Option<Shared> {
+    let mut value = Value::decode(row.bytes()).ok()?;
+    for (path, lineage) in refs {
+        let Value::String(lineage) = lineage else {
+            return None;
+        };
+        let held = value.pointer_mut(&path)?;
+        if !matches!(held, Value::String(_)) {
+            return None;
+        }
+        *held = Value::String(lineage);
+    }
+    Some(Shared::new(value.encode()))
 }
 
 /// docs/spec/sync/pages.yaml, Lean

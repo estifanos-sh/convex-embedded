@@ -202,7 +202,11 @@ export class Replays {
         principal = opened?.user ?? opened?.identity.tokenIdentifier;
       }
       if (principal === undefined || user !== principal) continue;
-      admits.push({ principal, table: readers.table, row: audience });
+      admits.push({
+        principal,
+        table: readers.table,
+        row: await capture.lineages.lineage(readers.table, audience),
+      });
     }
     return admits;
   }
@@ -229,7 +233,7 @@ export class Replays {
       if (
         id === null ||
         !(await capture.stated(table, id)) ||
-        !admits.some((admit) => admit.table === table && admit.row === id)
+        !admits.some((admit) => admit.table === table && admit.row === row)
       )
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",

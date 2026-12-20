@@ -770,6 +770,16 @@ impl Locus<'_> {
             Self::Minted { hosted: None, .. } | Self::Unbound(_) => None,
         }
     }
+
+    /// docs/spec/storage/ids.md, First
+    #[must_use]
+    pub fn filed(self) -> Option<String> {
+        match self {
+            Self::Hosted(id) => Some(id),
+            Self::Minted { id, .. } => Some(id.into_owned()),
+            Self::Unbound(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

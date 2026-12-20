@@ -7,7 +7,8 @@ import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
-import type { Filed } from "../../../../docs/spec/fields/lineage.yaml";
+import { Embedded } from "../schema/embedded";
+import type { Filed, Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
 
 type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
@@ -163,11 +164,12 @@ export class Installation {
     return this.audiences[table] !== undefined || this.derived.audienced.has(table);
   }
 
-  /** {@link Projected} */
+  /** {@link Projected}, {@link Inline} */
   room(table: string, rowId: string, row: Record<string, unknown> | undefined): unknown {
+    const { lineage, refs } = Embedded.decode(row);
     const field = this.audiences[table];
-    if (field !== undefined) return row?.[field];
-    return this.derived.audienced.has(table) ? rowId : undefined;
+    if (field !== undefined) return refs[`/${field}`] ?? row?.[field];
+    return this.derived.audienced.has(table) ? (lineage ?? rowId) : undefined;
   }
 
   get sealed(): ReadonlyMap<string, readonly SealedFieldDef[]> {

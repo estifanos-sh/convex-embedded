@@ -57,9 +57,9 @@ held lands as an alias, its hosted id's mapping, which the file adopts on arriva
 
 ## Queued
 
-A queued push keeps its mutation's ids and bases, another replica's minted ids read through their
-lineage, so a settlement rewrites no push and a keystroke records nothing; each id goes on the wire
-as its hosted id (Bound). A row's kept accepted base keeps the ids the applied write it advanced to
+A queued push keeps its mutation's ids and bases as the store files each row, by its lineage
+(First), so a settlement or a pair rewrites no push and a keystroke records nothing; each id goes on
+the wire as its hosted id (Bound). A row's kept accepted base keeps the ids the applied write it advanced to
 named (docs/spec/sync/pages.yaml, Rejected) and is read alike, so a rollback, a page or a watch
 reading it names each row it names where the store files that row.
 

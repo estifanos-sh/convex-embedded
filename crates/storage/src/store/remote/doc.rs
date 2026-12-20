@@ -173,18 +173,9 @@ impl Txn<'_> {
         let mapped_is_deleted = held_mapping
             .as_ref()
             .is_some_and(|held| matches!(held.mapping, IdMappingContent::Deleted { .. }));
-        // docs/spec/storage/ids.md, Filed
-        let proposed_local_id = match proposed_local_document_id
-            .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some())
-        {
-            Some(id)
-                if table == super::super::revision::REVISIONS
-                    || self.id_read(table, id)?.is_some() =>
-            {
-                Some(id)
-            }
-            _ => None,
-        };
+        // docs/spec/storage/ids.md, First
+        let proposed_local_id = proposed_local_document_id
+            .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some());
         let local_id = match (mapped_local_id.as_deref(), proposed_local_id) {
             (Some(mapped), Some(proposed)) if mapped == server_document_id => proposed.to_owned(),
             (Some(mapped), _) => mapped.to_owned(),

@@ -335,7 +335,7 @@ impl Txn<'_> {
         (projection, standing): (Option<&Projection>, Residue),
         document: Option<&(Object, f64)>,
     ) -> Result<(Landed, bool), StorageError> {
-        if let Some(row) = self.origin_landed(projection)? {
+        if let Some(row) = Self::origin_landed(projection) {
             let landed = match row {
                 Value::Object(mut fields) => {
                     fields.remove("_id");

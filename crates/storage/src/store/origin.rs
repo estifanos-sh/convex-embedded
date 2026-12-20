@@ -490,10 +490,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/pages.yaml, Applied
-    pub(super) fn origin_landed(
-        &self,
-        projection: Option<&Projection>,
-    ) -> Result<Option<Value>, StorageError> {
+    pub(super) fn origin_landed(projection: Option<&Projection>) -> Option<Value> {
         let Some(Projection {
             head: Some(_),
             row,
@@ -501,13 +498,14 @@ impl Txn<'_> {
             ..
         }) = projection
         else {
-            return Ok(None);
+            return None;
         };
-        let Some(mut row) = applied.clone().or_else(|| row.clone()) else {
-            return Ok(Some(Value::Null));
-        };
-        self.refs_named(&mut row)?;
-        Ok(Some(row))
+        Some(
+            applied
+                .clone()
+                .or_else(|| row.clone())
+                .unwrap_or(Value::Null),
+        )
     }
 
     /// docs/spec/sync/pages.yaml, Rejected, Applied; docs/spec/sync/peers.yaml, Effects
@@ -688,10 +686,9 @@ impl Txn<'_> {
             .map(|record| Origin::decode(record.kind, &record.payload))
             .transpose()?
         {
-            let Some(mut row) = (if applied { written.or(row) } else { row }) else {
+            let Some(row) = (if applied { written.or(row) } else { row }) else {
                 return Ok(None);
             };
-            self.refs_named(&mut row)?;
             return Ok(Some((row, head.held)));
         }
         match self.remote_doc_read(table, local_id)? {
@@ -814,7 +811,6 @@ impl Txn<'_> {
         push: &mut Push,
     ) -> Result<(), StorageError> {
         self.queued_named(generation, identity, push)?;
-        self.push_held_named(generation, identity, push)?;
         self.queued_whole(generation, identity, push)
     }
 
@@ -866,7 +862,7 @@ impl Txn<'_> {
             }
             *value = Value::Object(whole);
         }
-        self.push_named(generation, identity, push)
+        Ok(())
     }
 
     pub(super) fn queued_named(

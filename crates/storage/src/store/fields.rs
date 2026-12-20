@@ -849,8 +849,7 @@ impl Txn<'_> {
             let before = push.fields.len();
             let mut kept = Vec::with_capacity(before);
             for wrote in push.fields {
-                let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
-                if wrote.table != place.0 || row != place.1 || wrote.field != place.2 {
+                if wrote.table != place.0 || wrote.row_id != place.1 || wrote.field != place.2 {
                     kept.push(wrote);
                 }
             }
@@ -1637,7 +1636,7 @@ impl Txn<'_> {
                 {
                     continue;
                 }
-                let row = self.fields_row_now(table, row_id)?;
+                let row = row_id.to_owned();
                 let at = Place {
                     identity: &identity,
                     table,
@@ -2104,7 +2103,7 @@ impl Txn<'_> {
             let Some(mapping) = self.id_hosted(&member.table, &member.server_document_id)? else {
                 continue;
             };
-            let row = self.fields_row_now(&member.table, &mapping.local_id)?;
+            let row = mapping.local_id;
             for def in &runtime.def.merge_fields {
                 names.push(super::reference(&member.table, &row, &def.field));
             }
@@ -2166,7 +2165,7 @@ impl Txn<'_> {
             return Ok(Vec::new());
         };
         let identity = self.fields_identity();
-        let row = self.fields_row_now(table, &mapping.local_id)?;
+        let row = mapping.local_id;
         let mut waiting = Vec::new();
         for def in &runtime.def.merge_fields {
             let place = (table.to_owned(), row.clone(), def.field.clone());
@@ -2211,7 +2210,7 @@ impl Txn<'_> {
             let Some(mapping) = self.id_hosted(table, hosted)? else {
                 continue;
             };
-            let row = self.fields_row_now(table, &mapping.local_id)?;
+            let row = mapping.local_id;
             for def in &runtime.def.merge_fields {
                 let place = ((*table).to_owned(), row.clone(), def.field.clone());
                 let Some(meta) = self
@@ -4195,7 +4194,7 @@ impl Txn<'_> {
         let mut moved = Vec::new();
         let mut spent = FxHashSet::default();
         for wrote in &push.fields {
-            let row = self.fields_row_now(wrote.table, &wrote.row_id)?;
+            let row = wrote.row_id.clone();
             let place = (wrote.table.to_owned(), row, wrote.field.to_owned());
             places.push(place.clone());
             let at = at_place(&identity, &place);
@@ -4372,10 +4371,7 @@ impl Txn<'_> {
                 continue;
             };
             for wrote in push.fields.clone() {
-                if wrote.table == place.0
-                    && wrote.field == place.2
-                    && self.fields_row_now(&wrote.table, &wrote.row_id)? == place.1
-                {
+                if wrote.table == place.0 && wrote.field == place.2 && wrote.row_id == place.1 {
                     let named = (wrote.table, wrote.row_id, wrote.field);
                     self.fields_show(&mut push.after_images, &named, value.clone())?;
                 }
@@ -4397,8 +4393,11 @@ impl Txn<'_> {
         let mut images = Vec::with_capacity(push.fields.len());
         let dot = push.counter + 1;
         for wrote in &push.fields {
-            let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
-            let place = (wrote.table.clone(), row, wrote.field.clone());
+            let place = (
+                wrote.table.clone(),
+                wrote.row_id.clone(),
+                wrote.field.clone(),
+            );
             let Some(ordinal) = self
                 .driver
                 .keys(&mut |keys| keys.field_own_read(at_place(&identity, &place), &writer, dot))?
@@ -4449,16 +4448,6 @@ impl Txn<'_> {
             return Ok(kept);
         }
         self.fields_view(place, kind, authored)?.map_err(engine)
-    }
-
-    /// docs/spec/storage/ids.md, First; docs/spec/fields/lineage.yaml, Pair
-    pub(super) fn fields_row_now(&self, table: &str, row: &str) -> Result<String, StorageError> {
-        if value::Minted::decode(row).is_none() || self.id_read(table, row)?.is_some() {
-            return Ok(row.to_owned());
-        }
-        Ok(self
-            .lineage_read(table, row)?
-            .unwrap_or_else(|| row.to_owned()))
     }
 
     pub(super) fn fields_row_left(&self, table: &str, row: &str) -> Result<(), StorageError> {
@@ -4636,8 +4625,11 @@ impl Txn<'_> {
             let new = next + 1;
             next = new;
             for wrote in &mut push.fields {
-                let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
-                let place = (wrote.table.clone(), row, wrote.field.clone());
+                let place = (
+                    wrote.table.clone(),
+                    wrote.row_id.clone(),
+                    wrote.field.clone(),
+                );
                 let at = at_place(&identity, &place);
                 let (ordinal, meta) = self.driver.keys(&mut |keys| {
                     Ok((
@@ -4722,8 +4714,11 @@ impl Txn<'_> {
         for (id, push) in &mut pushes {
             let dot = push.counter + 1;
             for wrote in &mut push.fields {
-                let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
-                let place = (wrote.table.clone(), row, wrote.field.clone());
+                let place = (
+                    wrote.table.clone(),
+                    wrote.row_id.clone(),
+                    wrote.field.clone(),
+                );
                 let at = at_place(&identity, &place);
                 let mut moved = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
                 renames.row(&mut moved, 0);

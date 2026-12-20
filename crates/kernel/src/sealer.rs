@@ -1078,7 +1078,7 @@ impl Sealer {
         let (table, id) = (row.table.as_str(), row.id.as_str());
         // docs/spec/sync/peers.yaml, Keyrings
         let met = if !row.deleted && self.audience(table) && self.held.keys().is_some() {
-            named(store, table, id)?.map(|held| (table.to_owned(), held))
+            room(store, table, id)?.map(|held| (table.to_owned(), held))
         } else {
             None
         };
@@ -1253,7 +1253,7 @@ impl Sealer {
                 // docs/spec/sync/sealer.yaml, Needed
                 if let Some(audience) = table.as_ref().and_then(|table| self.audiences.get(table))
                     && let Some(row) = object.get(&audience.field).and_then(Value::as_str)
-                    && let Some(held) = named(store, &audience.table, row)?
+                    && let Some(held) = room(store, &audience.table, row)?
                     && let Some(keys) = self.held.keys_mut()
                 {
                     self.keyed |= keys.met(&audience.table, &held);
@@ -1321,7 +1321,7 @@ impl Sealer {
                 continue;
             };
             let row = match object.get(&field.audience).and_then(Value::as_str) {
-                Some(row) => named(store, &field.table, row)?,
+                Some(row) => room(store, &field.table, row)?,
                 None => None,
             };
             let named = row.is_some();
@@ -2454,7 +2454,7 @@ impl Sealer {
         let mut seated = Vec::new();
         for mut seat in self.held.keys().map_or_default(|keys| keys.seated(device)) {
             if let crate::rooms::Scope::Audience { audience } = &mut seat.scope {
-                let Some(row) = hosted(step, &audience.0, &audience.1)? else {
+                let Some(row) = room(step, &audience.0, &audience.1)? else {
                     continue;
                 };
                 audience.1 = row;
@@ -2908,6 +2908,13 @@ pub(crate) fn named(
         return Ok(Some(filed.id().to_owned()));
     }
     hosted(store, table, id)
+}
+
+/// docs/spec/sync/peers.yaml, Room
+fn room(store: &storage::Step<'_>, table: &str, id: &str) -> Result<Option<String>, StorageError> {
+    Ok(named(store, table, id)?.or_else(|| {
+        (RowId::decode(id).and_then(RowId::table) == Some(table)).then(|| id.to_owned())
+    }))
 }
 
 /// docs/spec/fields/sealed.yaml, Call; docs/spec/storage/ids.md, Minted

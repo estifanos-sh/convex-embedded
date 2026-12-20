@@ -149,6 +149,7 @@ impl Txn<'_> {
             self.commit_ts_observe(ts)?;
         }
         let unprinted = self.remote_page_rewritten(&pull.subscription, &fresh)?;
+        let paired = self.remote_page_lineages(&fresh)?;
         let mut projection = self.remote_doc_page_write(fresh, Delivered::Page)?;
         projection.unprinted = unprinted;
         self.origin_units_land(&pull.landed)?;
@@ -209,10 +210,37 @@ impl Txn<'_> {
             tailed: Vec::new(),
             flipped: Vec::new(),
             filed: Vec::new(),
-            paired: Vec::new(),
+            paired,
         };
         self.fields_page_tails(&pull.tails, &mut written)?;
         Ok(written)
+    }
+
+    /// docs/spec/storage/ids.md, First; docs/spec/runtime/dispatch.yaml, Localized
+    fn remote_page_lineages(
+        &self,
+        records: &[Cow<'_, AuthoritativeRow>],
+    ) -> Result<Vec<String>, StorageError> {
+        let mut paired = Vec::new();
+        for record in records {
+            let (table, hosted) = (record.table.as_str(), record.server_document_id.as_str());
+            let Some(lineage) = record
+                .local_document_id
+                .as_deref()
+                .filter(|lineage| *lineage != hosted)
+                .filter(|lineage| crate::types::LocalDocumentId::decode(table, lineage).is_some())
+            else {
+                continue;
+            };
+            if self.id_hosted(table, hosted)?.is_some() || self.id_read(table, lineage)?.is_some() {
+                continue;
+            }
+            let identity = self.identity_key.read();
+            self.driver
+                .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, lineage))?;
+            paired.push(hosted.to_owned());
+        }
+        Ok(paired)
     }
 
     pub(super) fn remote_page_grants(&self, pull: &RemotePageWrite) -> Result<(), StorageError> {

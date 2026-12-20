@@ -284,10 +284,7 @@ impl Fields<'_> {
         row: &str,
         field: &str,
     ) -> Result<Option<(String, i64)>, StorageError> {
-        self.store.read(|txn| {
-            let row = txn.fields_row_now(table, row)?;
-            txn.fields_grant(table, &row, field)
-        })
+        self.store.read(|txn| txn.fields_grant(table, row, field))
     }
 
     /// docs/spec/fields/log.yaml, Born
@@ -297,10 +294,8 @@ impl Fields<'_> {
         row: &str,
         field: &str,
     ) -> Result<Option<String>, StorageError> {
-        self.store.read(|txn| {
-            let row = txn.fields_row_now(table, row)?;
-            txn.fields_seeded(&(table.to_owned(), row, field.to_owned()))
-        })
+        self.store
+            .read(|txn| txn.fields_seeded(&(table.to_owned(), row.to_owned(), field.to_owned())))
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
