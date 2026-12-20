@@ -411,23 +411,7 @@ struct SpaceScreen: View {
         }
       }
       ForEach(items) { item in
-        switch item {
-        case .page(let row):
-          TreeLine(workspace: workspace, space: space, row: row)
-        case .more(let parent, let depth):
-          let level = space.level(parent)
-          // The top level closes the list, so it reads on as its end appears; a level inside it
-          // ends above its next sibling, where no scroll reaches an end, so it keeps its button.
-          if depth == 0 {
-            Further(level).moveDisabled(true)
-          } else {
-            Button("More pages") { level.loadMore() }
-              .disabled(level.status != .canLoadMore)
-              .foregroundStyle(Theme.contentSecondary)
-              .padding(.leading, CGFloat(depth) * Theme.layoutIndent + 28)
-              .moveDisabled(true)
-          }
-        }
+        TreeLine(workspace: workspace, space: space, item: item)
       }
       .onMove { from, to in
         guard let source = from.first, case .page(let moved) = items[source] else { return }
@@ -444,12 +428,14 @@ struct SpaceScreen: View {
   }
 }
 
-/// One row of a space's page tree: indented a step a level, its disclosure showing the level under
-/// it.
+/// One row of a space's page tree: a page indented a step a level, its disclosure showing the
+/// level under it, or the row that reads a level's next page. Every item is this one row shape, so
+/// the list counts its rows from the row's type instead of building each of its items on every
+/// update, as a `switch` between row shapes makes it do.
 private struct TreeLine: View {
   let workspace: Workspace
   let space: SpaceModel
-  let row: TreeRow
+  let item: TreeItem
   #if DRILL
   @Environment(\.rendered) private var rendered
   #endif
@@ -458,12 +444,66 @@ private struct TreeLine: View {
     #if DRILL
     let _ = rendered?.count("tree")
     #endif
-    let page = row.id
-    let open = space.expanded.contains(page)
-    let favorite = workspace.pinned.contains(page)
-    Button {
-      workspace.push(.page(page, space.id))
-    } label: {
+    let row: TreeRow? = if case .page(let row) = item { row } else { nil }
+    let favorite = row.map { workspace.pinned.contains($0.id) } ?? false
+    Button(action: activate) { label }
+      .buttonStyle(.plain)
+      .disabled(waiting)
+      .moveDisabled(row == nil || !space.editable)
+      .swipeActions(edge: .leading) {
+        if let page = row?.id {
+          Button(
+            favorite ? "Remove from Favorites" : "Add to Favorites",
+            systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
+          ) {
+            Task { await workspace.toggleFavorite(page) }
+          }
+          .labelStyle(.iconOnly)
+          .tint(.orange)
+        }
+      }
+      .trashable(workspace: workspace, space: space, page: row?.id) {
+        if let row {
+          let page = row.id
+          if space.editable {
+            Button("New page inside", systemImage: Icon.new.symbol) {
+              Task { await workspace.create(in: space, under: page) }
+            }
+          }
+          Button(
+            favorite ? "Remove from Favorites" : "Add to Favorites",
+            systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
+          ) {
+            Task { await workspace.toggleFavorite(page) }
+          }
+          if space.editable, row.depth > 0 {
+            Button("Move to top level", systemImage: "arrow.up.left") {
+              Task { await workspace.lift(page) }
+            }
+          }
+        }
+      }
+  }
+
+  /// A level inside the tree ends above its parent's next sibling, where no scroll reaches an end,
+  /// so its row is a button that waits while the level can't read on.
+  private var waiting: Bool {
+    guard case .more(let parent, let depth) = item, depth > 0 else { return false }
+    return space.level(parent).status != .canLoadMore
+  }
+
+  private func activate() {
+    switch item {
+    case .page(let row): workspace.push(.page(row.id, space.id))
+    case .more(let parent, let depth): if depth > 0 { space.level(parent).loadMore() }
+    }
+  }
+
+  @ViewBuilder private var label: some View {
+    switch item {
+    case .page(let row):
+      let page = row.id
+      let open = space.expanded.contains(page)
       HStack(spacing: Theme.spaceSm) {
         Button {
           withAnimation(.snappy) {
@@ -485,36 +525,16 @@ private struct TreeLine: View {
       }
       .padding(.leading, CGFloat(row.depth) * Theme.layoutIndent)
       .contentShape(.rect)
-    }
-    .buttonStyle(.plain)
-    .swipeActions(edge: .leading) {
-      Button(
-        favorite ? "Remove from Favorites" : "Add to Favorites",
-        systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
-      ) {
-        Task { await workspace.toggleFavorite(page) }
-      }
-      .labelStyle(.iconOnly)
-      .tint(.orange)
-    }
-    .trashable(workspace: workspace, space: space, page: page) {
-      if space.editable {
-        Button("New page inside", systemImage: Icon.new.symbol) {
-          Task { await workspace.create(in: space, under: page) }
-        }
-      }
-      Button(
-        favorite ? "Remove from Favorites" : "Add to Favorites",
-        systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
-      ) {
-        Task { await workspace.toggleFavorite(page) }
-      }
-      if space.editable {
-        if row.depth > 0 {
-          Button("Move to top level", systemImage: "arrow.up.left") {
-            Task { await workspace.lift(page) }
-          }
-        }
+    case .more(let parent, let depth):
+      // The top level closes the list, so it reads on as its end appears.
+      if depth == 0 {
+        Further(space.level(parent))
+      } else {
+        Text("More pages")
+          .foregroundStyle(Theme.contentSecondary)
+          .padding(.leading, CGFloat(depth) * Theme.layoutIndent + 28)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .contentShape(.rect)
       }
     }
   }
@@ -525,7 +545,8 @@ private struct TreeLine: View {
 private struct Trashable<Menu: View>: ViewModifier {
   let workspace: Workspace
   let space: SpaceModel?
-  let page: PageID
+  /// The row's page; a row that is no page has neither the swipe nor the menu.
+  let page: PageID?
   let menu: Menu
   @State private var refused: String?
 
@@ -534,12 +555,16 @@ private struct Trashable<Menu: View>: ViewModifier {
       .swipeActions(edge: .trailing) {
         // No destructive role: SwiftUI removes a destructive swipe's row before its action runs, which
         // hides the refusal and, when nothing is deleted, the wrong row.
-        Button("Move to Trash", systemImage: Icon.trash.symbol, action: trash).labelStyle(.iconOnly).tint(.red)
+        if page != nil {
+          Button("Move to Trash", systemImage: Icon.trash.symbol, action: trash).labelStyle(.iconOnly).tint(.red)
+        }
       }
       .contextMenu {
-        menu
-        Divider()
-        Button("Move to Trash", systemImage: Icon.trash.symbol, role: .destructive, action: trash)
+        if page != nil {
+          menu
+          Divider()
+          Button("Move to Trash", systemImage: Icon.trash.symbol, role: .destructive, action: trash)
+        }
       }
       .alert("This page can't go to Trash", isPresented: Binding(get: { refused != nil }, set: { if !$0 { refused = nil } })) {
         Button("OK", role: .cancel) {}
@@ -549,13 +574,14 @@ private struct Trashable<Menu: View>: ViewModifier {
   }
 
   private func trash() {
+    guard let page else { return }
     if let why = space?.trashRefusal(page) { refused = why } else { Task { await workspace.trash(page) } }
   }
 }
 
 extension View {
   fileprivate func trashable<Menu: View>(
-    workspace: Workspace, space: SpaceModel?, page: PageID, @ViewBuilder menu: () -> Menu = { EmptyView() }
+    workspace: Workspace, space: SpaceModel?, page: PageID?, @ViewBuilder menu: () -> Menu = { EmptyView() }
   ) -> some View {
     modifier(Trashable(workspace: workspace, space: space, page: page, menu: menu()))
   }
