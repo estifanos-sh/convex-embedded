@@ -12,7 +12,7 @@ export class Retirement {
   }
 
   /** {@link Retired} */
-  async step(writer: string): Promise<boolean> {
+  async step(writer: string, replica: string): Promise<boolean> {
     const { db } = this.ctx;
     for await (const { _id } of db
       .query("superseded")
@@ -42,6 +42,14 @@ export class Retirement {
       .query("denials")
       .withIndex("by_writer", (q) => q.eq("writer", writer))) {
       await db.delete("denials", _id);
+      if (await this.#spent()) return true;
+    }
+    for await (const { _id } of db
+      .query("uploads")
+      .withIndex("by_replicaid_and_status", (q) =>
+        q.eq("replicaId", replica).eq("status.kind", "reserved"),
+      )) {
+      await db.delete("uploads", _id);
       if (await this.#spent()) return true;
     }
     return false;

@@ -62,6 +62,7 @@ import { type Carried, Carry, type Count, type Shape } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
 import { AXES, Growth, KINDS } from "./growth";
 import { Behind } from "./behind";
+import { Bundled } from "./bundled";
 import { Admission } from "./admitted";
 import { Roomed } from "./roomed";
 import { Signed } from "./signed";
@@ -1507,6 +1508,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   const skip = await asFound();
   const children = await child();
   const signedIn = await signed();
+  const unbundled = Bundled.red;
+  if (unbundled.length > 0) process.stdout.write(`bundled: red ${unbundled.join("; ")}\n`);
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
@@ -1548,6 +1551,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ["found", skip],
     ["child", children],
     ["signed", signedIn],
+    ["bundled", unbundled.length === 0],
     ["growth", grown],
   ];
   const failing = checks.filter(([, held]) => !held).map(([name]) => name);

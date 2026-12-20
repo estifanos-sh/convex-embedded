@@ -61,6 +61,12 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     }
     if evaluated.is_exception() {
         free(ctx, rejected);
+        if let Some((failed, fault)) = ended {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
+            state(ctx).failed.insert(name.str().into(), failed);
+            return Err(fault);
+        }
         return Err(Fault::Thrown);
     }
     // SAFETY: docs/spec/runtime/engine.yaml, Freed

@@ -82,14 +82,14 @@ export const retire = internalMutation({
 /** docs/spec/sync/retention.yaml, Retired */
 export const release = internalMutation({
   get args() {
-    return { writer: v.string() };
+    return { writer: v.string(), replica: v.string() };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { writer }) => {
-    if (await new Retirement(ctx).step(writer))
-      await ctx.scheduler.runAfter(0, RELEASE, { writer });
+  handler: async (ctx, { writer, replica }) => {
+    if (await new Retirement(ctx).step(writer, replica))
+      await ctx.scheduler.runAfter(0, RELEASE, { writer, replica });
     return null;
   },
 });

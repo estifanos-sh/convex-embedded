@@ -832,10 +832,12 @@ unsafe fn borrowed_text<'a>(bytes: *const u8, len: usize) -> Result<&'a str, Bri
 #[optimize(size)]
 #[inline(never)]
 fn closed<T>() -> Result<T, binding::Failure> {
-    Err(binding::Failure::coded(
-        "EMBEDDED_STORE_ENDED",
-        "the store's host thread has ended",
-    ))
+    // docs/spec/errors/codes.yaml, Bridged
+    Err(if std::thread::panicking() {
+        binding::Failure::coded("EMBEDDED_INVARIANT", "the call panicked")
+    } else {
+        binding::Failure::coded("EMBEDDED_STORE_ENDED", "the store's host thread has ended")
+    })
 }
 
 /// docs/spec/runtime/host.yaml, Lent

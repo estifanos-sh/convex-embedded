@@ -55,7 +55,7 @@ export interface Paths {
 
 const GATE = "crates/runtime/gate/convex";
 /** Modules the gate measures with rather than compares (the engine bench's functions). */
-const UNCOMPARED = new Set(["bench"]);
+const UNCOMPARED = new Set(["bench", "armed", "hoard"]);
 /**
  * Rows with no device answer to compare: they draw or derive secrets inside an action, which the
  * deployment alone runs, or bound a local function's transaction, which the device's meter never
@@ -63,6 +63,8 @@ const UNCOMPARED = new Set(["bench"]);
  */
 const DEPLOYMENT_ONLY =
   /(?:InAction|^crypto_secret:generate(?:Secret|Wrapping)|^database:nestedBound)$/;
+/** Convex's text for a run past its memory (docs/spec/runtime/engine.yaml, Memory). */
+const MEMORY = "JavaScript execution ran out of memory (maximum memory usage: 64 MB)";
 /** Convex's text for a handler whose promise nothing can settle (the engine's `NEVER`). */
 const NEVER = "Returned promise will never resolve";
 
@@ -443,5 +445,46 @@ const rowsGate = async (paths: Paths, only: string[]): Promise<Row[]> => {
   }
   const device = await engine(paths, packed, listed);
   const convex = await reference(paths, listed);
-  return verdicts(listed, convex, device);
+  const differ = verdicts(listed, convex, device);
+  if (only.length === 0 || only.some((prefix) => prefix.startsWith("hoard")))
+    differ.push(...(await hoarded(paths, packed)));
+  return differ;
+};
+
+/**
+ * A module a call first evaluates (docs/spec/runtime/modules.yaml, Lazy, Failed) is failed by its
+ * own run past memory alone. Armed by `armed:arm`, `hoard.ts`'s top level allocates without end,
+ * so `hoard:count` and every later call into it (`hoard:again`) end with Convex's memory text.
+ * Unarmed in a fresh engine, `armed:blame` runs out of memory, catches it and calls into
+ * `hoard.ts`: that run ends past its memory, and a later `hoard:count` answers its value, the
+ * module never charged with the caller's memory. Measured, never compared: Convex evaluates
+ * every module as it deploys, before any call could arm one.
+ */
+const hoarded = async (paths: Paths, packed: string): Promise<Row[]> => {
+  const count: Row = { name: "hoard:count", kind: "query" };
+  const again: Row = { name: "hoard:again", kind: "query" };
+  const blame: Row = { name: "armed:blame", kind: "mutation" };
+  const armed = await engine(paths, packed, [
+    { name: "armed:arm", kind: "mutation" },
+    count,
+    again,
+  ]);
+  const blamed = await engine(paths, packed, [blame, count]);
+  const cases: [string, Answer | undefined, Answer][] = [
+    ["hoard:count (armed)", armed.get(count.name), { error: MEMORY, logs: [] }],
+    ["hoard:again (armed)", armed.get(again.name), { error: MEMORY, logs: [] }],
+    ["armed:blame", blamed.get(blame.name), { error: MEMORY, logs: [] }],
+    ["hoard:count (after blame)", blamed.get(count.name), { value: "0", logs: [] }],
+  ];
+  const differ: Row[] = [];
+  for (const [name, answered, expected] of cases) {
+    const passed = canonical(answered ?? {}) === canonical(expected);
+    console.log(`${passed ? "pass" : "FAIL"}  ${name}`);
+    if (!passed) {
+      console.log(`      expected ${canonical(expected)}`);
+      console.log(`      device   ${canonical(answered ?? {})}`);
+      differ.push({ name, kind: "query" });
+    }
+  }
+  return differ;
 };

@@ -7,13 +7,14 @@ Retired:
     `replicas:retire` is the one event that says a device is gone (mutations/admission.yaml,
     Retired), so it deletes everything kept for that writer alone: its directory rows and the
     publics beside them in its own call, then, in a job of steps (`steps:release`), the claims it
-    made and passed on (sync/peers.yaml, Superseded), every receipt it was answered and every
-    denial a reset recorded for it (sync/reset.md, Denied), each step deleting as many as its
+    made and passed on (sync/peers.yaml, Superseded), every receipt it was answered, every
+    denial a reset recorded for it (sync/reset.md, Denied) and every upload it reserved and never
+    bound (files/upload.yaml, Reserve), each step deleting as many as its
     transaction holds short of the Line (runtime/limits/transactions.yaml, Line) and scheduling
     the next where it stopped short, so a writer that pushed for years retires in transactions
     of bounded work. The retired rows themselves stay, one a writer and one a key, and so does its
     admission row: they are what refuses its pushes, its key and its listing for good. Its bound
-    uploads stay with their files (files/upload.yaml, Provenance), which rows of other writers
+    uploads alone stay with their files (files/upload.yaml, Provenance), which rows of other writers
     may name.
   from: [mutations/admission.Retired, principles.Events, principles.Cost]
 

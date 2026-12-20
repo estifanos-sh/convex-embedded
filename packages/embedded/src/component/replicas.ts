@@ -44,8 +44,8 @@ export const retire = internalMutation({
         .first()) === null
     )
       await ctx.db.insert("retired", { writer });
-    if (await new Retirement(ctx).step(writer))
-      await ctx.scheduler.runAfter(0, RELEASE, { writer });
+    if (await new Retirement(ctx).step(writer, replica))
+      await ctx.scheduler.runAfter(0, RELEASE, { writer, replica });
     return null;
   },
 });

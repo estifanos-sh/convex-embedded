@@ -11,11 +11,13 @@
 //! transaction in turn that a browse and two flushes begin, ends no store: the step it failed is
 //! owed again, read once more, and both flushes settle; failed in the owed turn too, it ends the
 //! store `EMBEDDED_STORAGE` (docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml,
-//! Broken).
+//! Broken). Then H10: a C entrypoint that panics answers `EMBEDDED_INVARIANT`, never
+//! `EMBEDDED_STORE_ENDED` (docs/spec/errors/codes.yaml, Bridged).
 
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use std::ffi::c_void;
@@ -23,7 +25,7 @@ use std::ffi::c_void;
 use binding::{
     CoreAnswer, CoreCall, CoreEffect, CoreInput, Failure, FetchRequest, Header, Reply, Upload,
 };
-use host::abi::c::{CemBuffer, CemPerformer, CemSlice, cem_buffer_free};
+use host::abi::c::{CemBuffer, CemPerformer, CemPlacement, CemSlice, cem_buffer_free, cem_place};
 use host::{Host, Once, Performer, Settled, Turn};
 use kernel::Outbox;
 use value::{Message, Value, Writer};
@@ -550,6 +552,56 @@ fn resolves(dir: &std::path::Path) -> Result<bool, String> {
     Ok(held)
 }
 
+extern "C" fn placed(context: *mut c_void, _: *const CemPlacement, buffer: CemBuffer) {
+    // SAFETY: `panicked_place` lends its cell for the call, which settles before it returns.
+    let answered = unsafe { &*context.cast::<Mutex<Option<String>>>() };
+    let text = if buffer.len == 0 {
+        String::new()
+    } else {
+        // SAFETY: the library handed this buffer over, `len` bytes long.
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(buffer.ptr, buffer.len) })
+            .into_owned()
+    };
+    *answered.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
+    // SAFETY: the library handed this buffer over, and it is freed once.
+    unsafe { cem_buffer_free(buffer) };
+}
+
+/// H10: `cem_place` handed more files than memory holds panics inside its unwind guard, and its
+/// answer, dropped by the unwind, is `EMBEDDED_INVARIANT` as `cem_call`'s is.
+fn panicked_place() -> bool {
+    let answered = Mutex::new(None::<String>);
+    // SAFETY: every pointer outlives the call, which settles before it returns: the panic unwinds
+    // inside it, and `files` is never read past the count's allocation.
+    unsafe {
+        cem_place(
+            c"host-panicked".as_ptr(),
+            std::ptr::null(),
+            usize::MAX,
+            c"origin".as_ptr(),
+            std::ptr::null_mut(),
+            (&raw const answered).cast_mut().cast(),
+            placed,
+        );
+    }
+    let answer = answered
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_default();
+    let held = answer.contains("EMBEDDED_INVARIANT");
+    println!(
+        "H10 host: a cem_place that panics answers {}: {}",
+        if answer.is_empty() {
+            "nothing"
+        } else {
+            &answer
+        },
+        if held { "held" } else { "red" }
+    );
+    held
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "a per-effect average for the report"
@@ -644,7 +696,8 @@ pub(crate) fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if by_effects && by_rows && by_piece && by_reply && by_crossing && by_untaken && by_served {
+    let by_host = panicked_place() && by_untaken && by_served;
+    if by_effects && by_rows && by_piece && by_reply && by_crossing && by_host {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

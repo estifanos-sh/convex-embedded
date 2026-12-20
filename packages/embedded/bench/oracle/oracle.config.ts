@@ -38,7 +38,8 @@ export default defineConfig({
     sourcemap: true,
     target: "node24",
     rollupOptions: {
-      external: ["virtual:convex-embedded"],
+      // oxc-parser finds its native binding beside its own module, never inside a bundle.
+      external: ["virtual:convex-embedded", "oxc-parser"],
       input: {
         oracle: fileURLToPath(new URL("./main.ts", import.meta.url)),
         socket: fileURLToPath(new URL("./socket.ts", import.meta.url)),

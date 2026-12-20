@@ -306,6 +306,7 @@ export default defineSchema({
       "localStorageId",
     ])
     .index("by_identity_and_replicaid_and_status", ["identity", "replicaId", "status.kind"])
+    .index("by_replicaid_and_status", ["replicaId", "status.kind"])
     .index("by_storageid", ["status.storageId"]),
 
   /** docs/spec/fields/lineage.yaml, Filed */

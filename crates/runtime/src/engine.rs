@@ -268,6 +268,7 @@ impl State {
 
     /// docs/spec/runtime/modules.yaml, Import, Kind
     pub(crate) fn import(&mut self, ctx: *mut JSContext) -> Caller {
+        self.refusal();
         let (now, seed) = self.import;
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let start = unsafe { sys::JS_GetInterruptCounter(ctx) };
@@ -519,8 +520,16 @@ impl Engine {
         }
     }
 
-    /// docs/spec/runtime/engine.yaml, Warm
+    /// docs/spec/runtime/engine.yaml, Warm; docs/spec/errors/codes.yaml, Forged
     fn load(&mut self, entry: &str) -> Result<(), ScriptError> {
+        let loaded = self.warm(entry);
+        self.forget_rejections(RunId(0));
+        self.forget_coded(RunId(0));
+        loaded
+    }
+
+    /// docs/spec/runtime/engine.yaml, Warm
+    fn warm(&mut self, entry: &str) -> Result<(), ScriptError> {
         let ctx = self.ctx();
         self.begin(RunId(0), Kind::Query, 0, Some(budget::CALLS));
         let code = leased(ctx, entry, |held| {
@@ -547,7 +556,6 @@ impl Engine {
             return Err(ScriptError::load(self.exception()));
         }
         self.drain()?;
-        self.forget_rejections(RunId(0));
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let failed = unsafe {
             let failed = sys::JS_IsPromise(evaluated)
@@ -976,8 +984,6 @@ impl Engine {
 
     /// docs/spec/runtime/engine.yaml, Ended
     fn exceeded(&mut self, run: RunId) {
-        // SAFETY: docs/spec/runtime/engine.yaml, Memory
-        unsafe { sys::JS_RunGC(self.rt()) };
         let segment = &mut state(self.ctx()).segment;
         let ended = match segment.ended {
             Some(Failed::Exceeded(message)) => Some(Failed::Exceeded(message)),
@@ -1020,6 +1026,8 @@ impl Engine {
                 }
             }
         }
+        // SAFETY: docs/spec/runtime/engine.yaml, Memory
+        unsafe { sys::JS_RunGC(self.rt()) };
     }
 
     fn failed(&mut self, run: RunId, message: &str) {
@@ -1151,12 +1159,18 @@ impl Engine {
         } else {
             None
         };
+        let current = thrown.is_object().then(|| text(c"code"));
+        // docs/spec/errors/codes.yaml, Forged
         let coded = state(ctx)
             .coded
             .iter()
             .position(|coded| {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                coded.run == run && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) }
+                coded.run == run
+                    && current
+                        .as_ref()
+                        .is_some_and(|current| current.str() == &*coded.code)
+                    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                    && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) }
             })
             .map(|at| state(ctx).coded.swap_remove(at));
         self.forget_coded(run);

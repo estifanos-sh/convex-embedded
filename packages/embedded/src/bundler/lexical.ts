@@ -251,7 +251,9 @@ function refused(
         const [, mount, ...rest] = path;
         const answered =
           mount === "embedded" ||
-          (mount === "auth" && rest.every((segment, at) => segment === SESSION[at]));
+          (mount === "auth" &&
+            rest.length === SESSION.length &&
+            rest.every((segment, at) => segment === SESSION[at]));
         if (mount !== undefined && !answered) found.add(`components.${mount}`);
         return;
       }
