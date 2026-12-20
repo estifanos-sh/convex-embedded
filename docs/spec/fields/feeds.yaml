@@ -140,5 +140,7 @@ Durable:
     follows every disclosed field again once a subscribed page discloses it and releases the rest. The
     capability a page hands is stored with its row, in its transaction, so a reopened store follows
     each field under the newest it held. The page's write also keeps which held pages disclose each
-    field, so a reopen costs the fields followed, never a field held and not followed.
+    field, so a reopen costs the fields followed, never a field held and not followed. The fields a page
+    discloses are followed together, one follow for the page's rows (sync/driver.yaml, Follow), so
+    the deployment holds a subscription a held page, never one a row.
   from: [fields/log.Followed, principles.NoLoss, principles.Cost]

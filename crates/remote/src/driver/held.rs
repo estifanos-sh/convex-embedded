@@ -14,7 +14,7 @@ use super::session::Session;
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
     codec::Object,
-    fields::Spans,
+    fields::{Items, Spans},
     held::{
         Admission, Admitted, Chunks, Code, Delivery, Held, Kept, Marker, Named, Next, Page,
         Settled, Shape, Status, Transition, Version, Wants,
@@ -292,6 +292,8 @@ pub(crate) struct Watch {
     open: BTreeMap<Want, Open>,
     /// docs/spec/storage/ids.md, Settled
     queries: BTreeMap<QueryId, BTreeSet<Want>>,
+    /// docs/spec/sync/driver.yaml, Follow
+    asks: BTreeMap<QueryId, Vec<Row>>,
     /// docs/spec/sync/remote.yaml, Transited
     asked: BTreeMap<Name, (Writer, Wants)>,
     reading: BTreeMap<Writer, usize>,
@@ -522,36 +524,41 @@ impl Watch {
         answered: &BTreeMap<Want, SubscriberId>,
         lifted: &BTreeMap<SubscriberId, &'v FunctionResult>,
     ) -> RemoteResult<BTreeMap<Name, &'v [u8]>> {
-        let mut rows: BTreeMap<&Row, SubscriberId> = BTreeMap::new();
+        let mut queries = BTreeSet::new();
         for (want, subscriber) in answered {
-            if let Want::Chunks(name, ..) = want
-                && let Some(row) = self.rows.get(name)
-            {
-                rows.entry(row).or_insert(*subscriber);
+            if let Want::Chunks(..) = want {
+                queries.insert(*subscriber);
             }
         }
         let mut zipped = BTreeMap::new();
-        for (row, subscriber) in rows {
-            let (
-                Some(FunctionResult::Value(value)),
-                Some(
-                    Follow::Asked { versions, .. }
-                    | Follow::Current { versions, .. }
-                    | Follow::Refused { versions, .. },
-                ),
-            ) = (
+        for subscriber in queries {
+            let (Some(FunctionResult::Value(value)), Some(rows)) = (
                 lifted.get(&subscriber).copied(),
-                self.follows.get(row).map(|followed| &followed.follow),
-            )
-            else {
+                self.asks.get(&subscriber.query()),
+            ) else {
                 continue;
             };
             let wire = Spans::exact(value.bytes(), "follow answer", &["follow"])?;
-            let mut items = wire.array("follow")?;
-            for (name, _) in versions {
-                crate::visit(1);
-                let item = items.next().ok_or_else(|| undecoded("follow"))?;
-                zipped.insert(*name, item);
+            let mut answers = wire.array("follow")?;
+            for row in rows {
+                let answer = answers.next().ok_or_else(|| undecoded("follow"))?;
+                let Some(
+                    Follow::Asked { query, versions }
+                    | Follow::Current { query, versions }
+                    | Follow::Refused { query, versions },
+                ) = self.follows.get(row).map(|followed| &followed.follow)
+                else {
+                    continue;
+                };
+                if *query != subscriber.query() {
+                    continue;
+                }
+                let mut items = Items::decode(answer).ok_or_else(|| undecoded("follow"))?;
+                for (name, _) in versions {
+                    crate::visit(1);
+                    let item = items.next().ok_or_else(|| undecoded("follow"))?;
+                    zipped.insert(*name, item);
+                }
             }
         }
         Ok(zipped)
@@ -1179,9 +1186,27 @@ impl Watch {
                 _ => {}
             }
         }
+        // docs/spec/sync/driver.yaml, Follow
+        let mut disclosed: BTreeMap<Option<String>, Vec<Ask>> = BTreeMap::new();
         while let Some(row) = self.reasked.first().map(std::sync::Arc::clone) {
-            self.refollow(session, paged, held.writer, std::sync::Arc::clone(&row))?;
+            if let Some(asking) =
+                self.refollow(session, paged, held.writer, std::sync::Arc::clone(&row))?
+            {
+                disclosed
+                    .entry(asking.page.clone())
+                    .or_default()
+                    .push(asking);
+            }
             self.reasked.remove(&row);
+        }
+        for (page, asked) in disclosed {
+            if page.is_some() {
+                self.ask(session, held.writer, asked)?;
+            } else {
+                for asking in asked {
+                    self.ask(session, held.writer, vec![asking])?;
+                }
+            }
         }
         Ok(())
     }
@@ -1236,6 +1261,7 @@ impl Watch {
             // docs/spec/sync/driver.yaml, Follow
             if last {
                 self.queries.remove(&query);
+                self.asks.remove(&query);
                 self.back.remove(&query);
                 session.base.unsubscribe(open.subscriber);
             }
@@ -1324,13 +1350,14 @@ impl Watch {
     }
 
     /// docs/spec/sync/driver.yaml, Follow
+    #[expect(clippy::too_many_lines, reason = "docs/spec/sync/driver.yaml, Follow")]
     fn refollow(
         &mut self,
         session: &mut Session,
         paged: &mut Paged,
         writer: Writer,
         row: Row,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<Option<Ask>> {
         let versions: Versions = self
             .names(&row)
             .inspect(|_| crate::visit(1))
@@ -1356,7 +1383,7 @@ impl Watch {
             }
         };
         if asked && wants.iter().all(|want| self.open.contains_key(want)) {
-            return Ok(());
+            return Ok(None);
         }
         let stale: Vec<Want> = self
             .names(&row)
@@ -1375,20 +1402,29 @@ impl Watch {
                 }
             }
             self.waiting.remove(&row);
-            return Ok(());
+            return Ok(None);
         }
-        let placements = session.store.step(Partition, |store| {
-            versions
+        let (placements, page) = session.store.step(Partition, |store| {
+            let placements = versions
                 .iter()
                 .map(|(name, _)| Self::placed(store, *name))
-                .collect::<RemoteResult<Vec<_>>>()
+                .collect::<RemoteResult<Vec<_>>>()?;
+            let page = match placements.first() {
+                Some(Some((place, ..))) => store
+                    .fields()
+                    .disclosers(&place.table, &place.row)?
+                    .into_iter()
+                    .min(),
+                _ => None,
+            };
+            Ok((placements, page))
         })?;
         let mut fields = Vec::with_capacity(versions.len());
         let mut grants = Vec::with_capacity(versions.len());
         for ((name, version), placement) in versions.iter().zip(placements) {
             let Some((place, hosted, grant, unwritten, origin)) = placement else {
                 self.deferred.insert(*name);
-                return Ok(());
+                return Ok(None);
             };
             paged.place(
                 &place.table,
@@ -1420,19 +1456,55 @@ impl Watch {
         }
         if grants.iter().any(Option::is_none) {
             self.ungranted(row, versions);
-            return Ok(());
+            return Ok(None);
         }
         self.waiting.remove(&row);
-        let args = Object::default()
-            .text("kind", "follow")
+        let asked = Object::default()
             .text("table", &row.0)
             .text("rowId", &row.1)
+            .value("fields", Value::Array(fields))
+            .finish();
+        Ok(Some(Ask {
+            row,
+            page,
+            asked,
+            versions,
+            wants: wants.into_iter().zip(grants).collect(),
+        }))
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn ask(&mut self, session: &mut Session, writer: Writer, asked: Vec<Ask>) -> RemoteResult<()> {
+        let mut rows = Vec::with_capacity(asked.len());
+        let mut wants = Vec::new();
+        let mut follows = Vec::with_capacity(asked.len());
+        for asking in asked {
+            rows.push(asking.asked);
+            wants.extend(asking.wants);
+            follows.push((asking.row, asking.versions));
+        }
+        let args = Object::default()
+            .text("kind", "follow")
             .text("writer", &Hex::encode(&writer.0))
-            .value("fields", Value::Array(fields));
-        let query = self.subscribe_all(session, wants.into_iter().zip(grants).collect(), args)?;
-        self.follows.entry(row).or_default().follow = Follow::Asked { query, versions };
+            .value("rows", Value::Array(rows));
+        let query = self.subscribe_all(session, wants, args)?;
+        let mut order = Vec::with_capacity(follows.len());
+        for (row, versions) in follows {
+            order.push(std::sync::Arc::clone(&row));
+            self.follows.entry(row).or_default().follow = Follow::Asked { query, versions };
+        }
+        self.asks.insert(query, order);
         Ok(())
     }
+}
+
+/// docs/spec/sync/driver.yaml, Follow
+struct Ask {
+    row: Row,
+    page: Option<String>,
+    asked: Value,
+    versions: Versions,
+    wants: Vec<(Want, Option<Grant>)>,
 }
 
 /// docs/spec/sync/remote.yaml, Transited

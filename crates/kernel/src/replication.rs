@@ -542,23 +542,27 @@ impl Core {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    fn changed(&mut self, now: Time, row: &remote::ChangedRow) {
+    fn changed(&mut self, row: &remote::ChangedRow) {
+        self.hosted.mapped(&row.table, &row.id);
         self.outbox
             .sealer
             .changed(&self.store, &mut self.broken, row);
         if !row.fields.is_empty() {
             return;
         }
-        self.roomed(now, &row.table, &row.id);
+        self.roomed(&row.table, &row.id);
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn unroomed(&mut self, now: Time) {
+        let moved = self.peers.drive(&self.store, &mut self.broken);
+        self.rendered(now, moved);
     }
 
     /// docs/spec/sync/peers.yaml, Released, Frame
-    fn roomed(&mut self, now: Time, table: &str, id: &str) {
+    fn roomed(&mut self, table: &str, id: &str) {
         let online = matches!(&self.client, ClientState::Active(client) if client.connected());
-        let moved = self
-            .peers
-            .landed(&self.store, table, id, online, &mut self.broken);
-        self.rendered(now, moved);
+        self.peers.landed(&self.store, table, id, online);
     }
 
     pub(crate) fn reported(&mut self, now: Time, report: Report) {
@@ -582,12 +586,11 @@ impl Core {
             for event in &tick.events {
                 match event {
                     TickEvent::Row(row) => {
-                        self.hosted.mapped(&row.table, &row.id);
-                        self.changed(now, row);
+                        self.changed(row);
                         self.calls.landed();
                     }
                     // docs/spec/sync/pages.yaml, Applied
-                    TickEvent::Kept(row) => self.roomed(now, &row.table, &row.document_id),
+                    TickEvent::Kept(row) => self.roomed(&row.table, &row.document_id),
                     TickEvent::Settlement(settlement) => {
                         self.shared(now, settlement);
                         self.authors.remove(&settlement.mutation_id);
@@ -606,6 +609,7 @@ impl Core {
                     _ => {}
                 }
             }
+            self.unroomed(now);
             let replication = &mut self.replication;
             if tick.placed > 0 || !tick.pending.as_ref().is_none_or(RemoteWork::holds) {
                 self.hosted.settled();

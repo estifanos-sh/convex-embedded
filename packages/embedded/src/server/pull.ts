@@ -94,19 +94,24 @@ const pullRequestValidator = () =>
     rowsRequestValidator(),
     openValidator(),
     rerunValidator(),
+    /** {@link Follow} */
     v.object({
       kind: v.literal("follow"),
-      table: v.string(),
-      rowId: v.string(),
       writer: v.string(),
-      fields: v.array(
+      rows: v.array(
         v.object({
-          name: v.string(),
-          field: v.string(),
-          version: v.optional(versionValidator()),
-          cap: v.optional(v.string()),
-          upTo: v.optional(v.int64()),
-          seed: v.optional(v.string()),
+          table: v.string(),
+          rowId: v.string(),
+          fields: v.array(
+            v.object({
+              name: v.string(),
+              field: v.string(),
+              version: v.optional(versionValidator()),
+              cap: v.optional(v.string()),
+              upTo: v.optional(v.int64()),
+              seed: v.optional(v.string()),
+            }),
+          ),
         }),
       ),
     }),
@@ -176,7 +181,9 @@ const pullReturnsValidator = () =>
     rowsAnsweredValidator(),
     readValidator(),
     v.object({
-      follow: v.array(v.union(unstartedValidator(), startedValidator(), followedValidator())),
+      follow: v.array(
+        v.array(v.union(unstartedValidator(), startedValidator(), followedValidator())),
+      ),
     }),
     statusAnswerValidator(),
     v.object({
@@ -335,50 +342,61 @@ export class Pull {
     ctx: GenericQueryCtx<GenericDataModel>,
     args: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "follow" }>,
   ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
-    const { table, rowId } = args;
     const identity = (await Principal.open(ctx))?.key;
-    const id = ctx.db.normalizeId(table, rowId);
-    const row = id === null ? null : await ctx.db.get(table, id);
-    const fields = args.fields.map(({ name, field, version, cap, upTo }) => {
-      const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
-      if (kind === undefined)
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table}.${name} is not held as chunks`);
-      if (Lineage.ref(table, rowId, name) !== field)
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);
-      const entry = entryOf(row, name);
-      return {
-        field,
-        ...(upTo === undefined ? {} : { upTo }),
-        ...(cap === undefined ? {} : { cap }),
-        kind,
-        value: valueOf(row, name, kind),
-        ...(entry === undefined ? {} : { entry }),
-        ...(version === undefined ? {} : { version }),
-      };
-    });
+    const rows = await Promise.all(
+      args.rows.map(async ({ table, rowId }) => {
+        const id = ctx.db.normalizeId(table, rowId);
+        return id === null ? null : await ctx.db.get(table, id);
+      }),
+    );
+    const asked = args.rows.flatMap(({ table, rowId, fields }, at) =>
+      fields.map(({ name, field, version, cap, upTo, seed }) => {
+        const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
+        if (kind === undefined)
+          throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table}.${name} is not held as chunks`);
+        if (Lineage.ref(table, rowId, name) !== field)
+          throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);
+        const row = rows[at] ?? null;
+        const entry = entryOf(row, name);
+        return {
+          seed,
+          field: {
+            field,
+            ...(upTo === undefined ? {} : { upTo }),
+            ...(cap === undefined ? {} : { cap }),
+            kind,
+            value: valueOf(row, name, kind),
+            ...(entry === undefined ? {} : { entry }),
+            ...(version === undefined ? {} : { version }),
+          },
+        };
+      }),
+    );
     const answers = await ctx.runQuery(this.installation.component.chunks.follow, {
       ...(identity === undefined ? {} : { identity }),
       writer: args.writer,
-      fields,
+      fields: asked.map(({ field }) => field),
     });
-    return {
-      follow: answers.map((answer, at) => {
-        const asked = fields[at];
-        const version = {
-          ...(asked?.entry === undefined ? {} : { version: asked.entry }),
-          digest: digest(asked?.value),
+    const answered = answers.map((answer, at) => {
+      const held = asked[at]?.field;
+      const seed = asked[at]?.seed;
+      const version = {
+        ...(held?.entry === undefined ? {} : { version: held.entry }),
+        digest: digest(held?.value),
+      };
+      if (answer.kind === "unstarted")
+        return {
+          kind: "unstarted" as const,
+          row: version,
+          ...(seed === undefined || seed === version.digest ? {} : { value: held?.value }),
         };
-        const seed = args.fields[at]?.seed;
-        if (answer.kind === "unstarted")
-          return {
-            kind: "unstarted" as const,
-            row: version,
-            ...(seed === undefined || seed === version.digest ? {} : { value: asked?.value }),
-          };
-        if (answer.kind === "followed") return answer;
-        const { adopted: _, ...started } = answer;
-        return started;
-      }),
+      if (answer.kind === "followed") return answer;
+      const { adopted: _, ...started } = answer;
+      return started;
+    });
+    let from = 0;
+    return {
+      follow: args.rows.map(({ fields }) => answered.slice(from, (from += fields.length))),
     };
   }
 

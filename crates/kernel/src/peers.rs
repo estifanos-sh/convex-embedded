@@ -282,19 +282,12 @@ impl Peers {
         self.drive(store, broken)
     }
 
-    pub(crate) fn landed(
-        &mut self,
-        store: &EmbeddedStore,
-        table: &str,
-        row: &str,
-        online: bool,
-        broken: &mut Broken,
-    ) -> Moved {
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn landed(&mut self, store: &EmbeddedStore, table: &str, row: &str, online: bool) {
         self.room_work(
             store,
             RoomWork::Landed(table.to_owned(), row.to_owned(), online),
         );
-        self.drive(store, broken)
     }
 
     fn room_work(&mut self, store: &EmbeddedStore, work: RoomWork) {
