@@ -14,7 +14,7 @@ Pod::Spec.new do |s|
   s.version = package["version"]
   s.summary = package["description"]
   s.description = package["description"]
-  s.license = package["license"] || "MIT"
+  s.license = { :type => package["license"], :file => "LICENSE" }
   s.author = package["author"] || "estifanos-sh"
   s.homepage = package["homepage"] || "https://github.com/estifanos-sh/convex-embedded"
   s.source = { :git => "https://github.com/estifanos-sh/convex-embedded.git", :tag => s.version.to_s }

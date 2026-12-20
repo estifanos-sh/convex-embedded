@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 
 import { Capabilities } from "./cold.ts";
 import { Dataset } from "./icu.ts";
+import { Notices, type Shipment } from "./notices.ts";
 import { Failure, SOURCES, source } from "./sources.ts";
 
 type Env = Record<string, string | undefined>;
@@ -2204,6 +2205,48 @@ const placeSources = (source: string, destination: string): void => {
 };
 
 const SWIFT = join(ROOT, "packages/swift");
+
+const ANDROID_TRIPLES = Object.values(ANDROID_TARGETS);
+const SWIFT_NOTICE = "packages/swift/NOTICE";
+const KOTLIN_NOTICE = "packages/kotlin/NOTICE";
+
+/** What each artifact statically links (`tools/notices.ts`): its crates, per target, and the files the Convex SDKs wrote. */
+const SWIFT_SHIPMENT: Shipment = {
+  linked: [{ crate: "host", targets: IOS_TRIPLES }],
+  derived: [SWIFT_NOTICE],
+};
+const PACKAGE_NAME = "@estifanos-sh/convex-embedded";
+const PLATFORM_SHIPMENTS: Record<string, Shipment> = {
+  embedded: { linked: [{ crate: "node", targets: ["wasm32-wasip1"] }], derived: [] },
+  "darwin-arm64": {
+    linked: [
+      { crate: "node", targets: ["aarch64-apple-darwin"] },
+      { crate: "runtime", targets: ["aarch64-apple-darwin"] },
+    ],
+    derived: [],
+  },
+  "linux-x64-gnu": {
+    linked: [{ crate: "runtime", targets: ["x86_64-unknown-linux-gnu"] }],
+    derived: [],
+  },
+  "react-native": {
+    linked: [{ crate: "host", targets: [...IOS_TRIPLES, ...ANDROID_TRIPLES] }],
+    derived: [SWIFT_NOTICE, KOTLIN_NOTICE],
+  },
+};
+
+/**
+ * The license files an artifact carries, written into `directory`: the license, the Apache
+ * License 2.0 the notices cite, and the notices for what `shipment` links.
+ */
+const noticed = (directory: string, heading: string, shipment: Shipment): void => {
+  copyFileSync(join(ROOT, "LICENSE"), join(directory, "LICENSE"));
+  copyFileSync(join(ROOT, "LICENSE-APACHE-2.0"), join(directory, "LICENSE-APACHE-2.0"));
+  writeFileSync(
+    join(directory, "THIRD_PARTY_NOTICES"),
+    new Notices(ROOT).render(heading, shipment),
+  );
+};
 const LOCAL_BINARY =
   '.binaryTarget(name: "ConvexEmbeddedHost", path: "ConvexEmbedded.xcframework")';
 
@@ -2253,7 +2296,7 @@ const swiftRelease = (version: string | undefined, dir: string | undefined): voi
     rmSync(at);
     copyFileSync(join(SWIFT, "Plugins", file), at);
   }
-  copyFileSync(join(PACKAGE, "LICENSE"), join(tree, "LICENSE"));
+  noticed(tree, "the Swift package", SWIFT_SHIPMENT);
   copyFileSync(join(SWIFT, "NOTICE"), join(tree, "NOTICE"));
   console.log(`checksum ${checksum}`);
   built(tree);
@@ -2576,8 +2619,9 @@ const built = (artifact: string): void => {
 };
 
 /**
- * Every package published beside `PACKAGE` at its version, each carrying its license: they
- * publish in lockstep, and the main package names its platform packages at that exact version.
+ * Every package published beside `PACKAGE` at its version, each carrying its license and the
+ * notices for what it links: they publish in lockstep, and the main package names its platform
+ * packages at that exact version.
  */
 const lockstep = (): string => {
   const field = /^ {2}"version": "([^"]+)",$/m;
@@ -2590,8 +2634,13 @@ const lockstep = (): string => {
     const text = readFileSync(at, "utf8");
     if (!field.test(text)) fail(`${at} names no version`);
     writeFileSync(at, text.replace(field, `  "version": "${version}",`));
-    copyFileSync(join(PACKAGE, "LICENSE"), join(PLATFORMS, name, "LICENSE"));
+    noticed(
+      join(PLATFORMS, name),
+      `${PACKAGE_NAME}-${name}`,
+      PLATFORM_SHIPMENTS[name] ?? fail(`no shipment for ${name}`),
+    );
   }
+  noticed(PACKAGE, PACKAGE_NAME, PLATFORM_SHIPMENTS.embedded);
   return PLATFORMS;
 };
 
@@ -2682,7 +2731,7 @@ const ARTIFACTS: Record<string, Artifact> = {
   version: {
     args: "",
     does: `every packages/platforms package at the main package's version, with
-                         its license`,
+                         its license and third-party notices`,
     sources: [],
     build: async () => built(lockstep()),
   },

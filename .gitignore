@@ -27,10 +27,15 @@ dist-ssr
 **/*.rs.bk
 *.node
 /packages/platforms/react-native/native/
-# `node tools/build.ts icu`, `native`, `packer` and `version` fill the platform packages.
+# `node tools/build.ts icu`, `native`, `packer` and `version` fill the platform packages, and `version` the license and notices of every package.
 /packages/platforms/react-native/icu/
 /packages/platforms/*/pack
 /packages/platforms/*/LICENSE
+/packages/platforms/*/LICENSE-APACHE-2.0
+/packages/platforms/*/THIRD_PARTY_NOTICES
+/packages/embedded/LICENSE
+/packages/embedded/LICENSE-APACHE-2.0
+/packages/embedded/THIRD_PARTY_NOTICES
 # `pnpm pack` copies the root README.md into the package for the tarball only.
 /packages/embedded/README.md
 # Gradle builds the Android library in place when an app links the package.

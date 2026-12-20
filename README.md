@@ -66,3 +66,9 @@ own hooks read and write through it.
 How it is built is in the [architecture](docs/content/architecture/overview.md); the
 normative specification, for contributors, is in [`docs/spec`](docs/spec/index.md), and the code's
 own rules in [`docs/engineering`](docs/engineering/shape.yaml).
+
+## License
+
+MIT, as in [`LICENSE`](LICENSE). Every package and release carries a `THIRD_PARTY_NOTICES` file for
+what it links (QuickJS-ng, ICU, the Rust crates) and `LICENSE-APACHE-2.0` for the files derived
+from the Convex SDKs, which `node tools/build.ts version` writes beside its `LICENSE`.

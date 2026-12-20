@@ -12,6 +12,7 @@
   "bugs": {
     "url": "https://github.com/estifanos-sh/convex-embedded/issues"
   },
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/estifanos-sh/convex-embedded.git",
@@ -43,7 +44,9 @@
     "react-native.config.js",
     "ConvexEmbeddedNative.podspec",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES",
+    "LICENSE-APACHE-2.0"
   ],
   "type": "module",
   "devDependencies": {
