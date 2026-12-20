@@ -22,7 +22,7 @@ public class ConvexClient {
   public func subscribe<T: Decodable>(
     to name: String, with args: [String: ConvexEncodable?]? = nil, yielding output: T.Type? = nil
   ) -> AnyPublisher<T, ClientError> {
-    Updates<T>(client: ffiClient, name: name, args: args).eraseToAnyPublisher()
+    Updates<T>(client: ffiClient, optimism: ffiClient.optimism, name: name, args: args).eraseToAnyPublisher()
   }
 
   /// docs/spec/runtime/swift.yaml, Routed, Thrown
@@ -39,6 +39,33 @@ public class ConvexClient {
     async throws
   {
     let _: String? = try await mutation(name, with: args)
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Plain; docs/spec/runtime/swift.yaml, Optimistic
+  @MainActor
+  public func mutation<T: Decodable>(
+    _ name: String, with args: [String: ConvexEncodable?]? = nil,
+    optimisticUpdate: @escaping @MainActor (OptimisticLocalStore) -> Void
+  ) async throws -> T {
+    let update = Optimism.Update(optimisticUpdate)
+    ffiClient.apply(update)
+    do {
+      let result: T = try await mutation(name, with: args)
+      ffiClient.settle(update, answered: true)
+      return result
+    } catch {
+      ffiClient.settle(update, answered: false)
+      throw error
+    }
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Plain; docs/spec/runtime/swift.yaml, Optimistic
+  @MainActor
+  public func mutation(
+    _ name: String, with args: [String: ConvexEncodable?]? = nil,
+    optimisticUpdate: @escaping @MainActor (OptimisticLocalStore) -> Void
+  ) async throws {
+    let _: String? = try await mutation(name, with: args, optimisticUpdate: optimisticUpdate)
   }
 
   /// docs/spec/runtime/swift.yaml, Routed, Thrown
@@ -399,11 +426,12 @@ private struct Updates<T: Decodable>: Publisher {
   typealias Failure = ClientError
 
   let client: MobileConvexClientProtocol
+  let optimism: Optimism
   let name: String
   let args: [String: ConvexEncodable?]?
 
   func receive<S: Subscriber>(subscriber: S) where S.Input == T, S.Failure == ClientError {
-    let subscription = Subscribed(subscriber)
+    let subscription = Subscribed(subscriber, optimism: optimism, key: (try? QueryArgs(args)).map { (name, $0) })
     subscriber.receive(subscription: subscription)
     let (client, name, args) = (client, name, args)
     Task {
@@ -420,7 +448,7 @@ private struct Updates<T: Decodable>: Publisher {
   }
 }
 
-private final class Subscribed<S: Subscriber>: Subscription, TypedSubscriber, @unchecked Sendable
+private final class Subscribed<S: Subscriber>: Subscription, TypedSubscriber, OptimisticSink, @unchecked Sendable
 where S.Input: Decodable, S.Failure == ClientError {
   private enum Phase {
     case asked(S)
@@ -437,10 +465,28 @@ where S.Input: Decodable, S.Failure == ClientError {
   private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
   private var phase: Phase
   private var flow = Flow.due(.none)
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  private let optimism: Optimism
+  private let key: Optimism.Key?
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  private var last: S.Input?
 
-  init(_ subscriber: S) {
+  init(_ subscriber: S, optimism: Optimism, key: (String, QueryArgs)?) {
     self.phase = .asked(subscriber)
+    self.optimism = optimism
+    self.key = key.map { Optimism.Key($0.0, $0.1) }
     lock.initialize(to: os_unfair_lock())
+    guard let key, let held = self.key else { return }
+    let args = key.1
+    let register = { MainActor.assumeIsolated { optimism.subscribe(held, args, self) } }
+    if Thread.isMainThread { register() } else { DispatchQueue.main.async(execute: register) }
+  }
+
+  private func unsubscribe() {
+    guard let key else { return }
+    let optimism = optimism
+    let leave = { MainActor.assumeIsolated { optimism.unsubscribe(key, self) } }
+    if Thread.isMainThread { leave() } else { DispatchQueue.main.async(execute: leave) }
   }
 
   deinit {
@@ -485,6 +531,7 @@ where S.Input: Decodable, S.Failure == ClientError {
     let was = phase
     phase = .ended
     os_unfair_lock_unlock(lock)
+    unsubscribe()
     if case .held(_, let handle) = was { handle.cancel() }
   }
 
@@ -501,6 +548,7 @@ where S.Input: Decodable, S.Failure == ClientError {
     let was = phase
     phase = .ended
     os_unfair_lock_unlock(lock)
+    unsubscribe()
     switch was {
     case .asked(let subscriber):
       subscriber.receive(completion: .failure(error))
@@ -531,6 +579,17 @@ where S.Input: Decodable, S.Failure == ClientError {
     request(more)
   }
 
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  func show(_ laid: Data) {
+    guard let output = try? JSONDecoder().decode(S.Input.self, from: laid) else { return }
+    send(output)
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  func restore() {
+    if let last { send(last) }
+  }
+
   func onError(message: String, value: String?) {
     finish(value.map { ClientError.ConvexError(data: $0) } ?? ClientError.ServerError(msg: message))
   }
@@ -540,17 +599,24 @@ where S.Input: Decodable, S.Failure == ClientError {
   }
 
   func onUpdate(value: String) {
-    decoded { try JSONDecoder().decode(S.Input.self, from: Data(value.utf8)) }()
+    decoded(.json(value)) { try JSONDecoder().decode(S.Input.self, from: Data(value.utf8)) }()
   }
 
   func decoded(node: Node) -> () -> Void {
-    decoded { try node.decode(S.Input.self) }
+    decoded(.node(node)) { try node.decode(S.Input.self) }
   }
 
-  private func decoded(_ decode: () throws -> S.Input) -> () -> Void {
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  private func decoded(_ raw: Optimism.Raw, _ decode: () throws -> S.Input) -> () -> Void {
     do {
       let output = try decode()
-      return { self.send(output) }
+      guard let key else { return { self.send(output) } }
+      return {
+        MainActor.assumeIsolated {
+          self.last = output
+          self.optimism.arrived(key, raw) { self.send(output) }
+        }
+      }
     } catch {
       let failure = ClientError.InternalError(msg: error.localizedDescription)
       return { self.finish(failure) }

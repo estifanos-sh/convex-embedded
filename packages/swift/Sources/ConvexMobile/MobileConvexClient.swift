@@ -103,6 +103,24 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     return device
   }
 
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  var optimism: Optimism { taken.optimism }
+
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  @MainActor
+  func apply(_ update: Optimism.Update) {
+    taken.laid(optimism.apply(update))
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  @MainActor
+  func settle(_ update: Optimism.Update, answered: Bool) {
+    let handed =
+      answered
+      ? optimism.answered(update, stood: taken.stood, released: taken.releasedAt) : optimism.drop(update)
+    taken.laid(handed)
+  }
+
   /// docs/spec/runtime/swift.yaml, Handed
   func transitions() -> AnyPublisher<Void, Never> {
     taken.transitions.eraseToAnyPublisher()

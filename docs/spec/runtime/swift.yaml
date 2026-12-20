@@ -12,8 +12,9 @@ Shape:
     and shapes, spelled as the SDK spells them, so code written against convex-swift compiles
     against this package unchanged. It adds only what the device needs: a `store` parameter
     (`EmbeddedStore`), `ClientError.EmbeddedError`, `flush`, `clear`, `close`,
-    `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers`, `watchTransitions` and
-    `Session`, each marked "Not in convex-swift" where it is public. Its `Convex-Client` header
+    `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers`, `watchTransitions`,
+    `Session` and `mutation(_:with:optimisticUpdate:)` with its `OptimisticLocalStore` (Optimistic),
+    each marked "Not in convex-swift" where it is public. Its `Convex-Client` header
     reports `convexMobileVersion`. `MobileConvexClientProtocol` marshals JSON text: each argument is
     the Convex JSON text of one value, and each result is Convex JSON text.
   from: [principles.Convex]
@@ -33,6 +34,22 @@ Routed:
     (queries/watches.yaml, Taken), so no answer already queued on that actor lands before the
     mutation is made.
   from: [Shape, sync/hosted.Session, queries/watches.Taken, principles.Convex, principles.NoLoss]
+
+Optimistic:
+  rule: >-
+    `mutation(_:with:optimisticUpdate:)` is Convex's `optimisticUpdate` option in Swift's idiom
+    (mutations/optimistic.yaml, Plain): a main-actor call whose update, a main-actor closure taking
+    an `OptimisticLocalStore`, is laid over the client's subscriptions before the call first
+    suspends, each subscriber of a query it set handed the value it set, and laid again over every
+    answer handed meanwhile. `getQuery` reads a query by name and arguments, nil while it loads,
+    `getAllQueries` lists every subscribed query of a name with its `QueryArgs`, and `setQuery`
+    sets an `Encodable` value its subscribers decode as they decode an answer. The update is dropped
+    in the release of the client's hold (queries/watches.yaml, Taken) that hands the call's answers,
+    the release at or after the stamp the last turn landed at when the call returned, or at once
+    when the call fails, each subscriber of a query it set handed the answer again; a release that
+    drops one or lays the updates again is a transition (Handed). A client with no update laid
+    hands each answer as it lands.
+  from: [Shape, Published, Handed, mutations/optimistic.Plain, queries/watches.Taken]
 
 Thrown:
   rule: >-

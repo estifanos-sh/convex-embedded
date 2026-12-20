@@ -161,6 +161,8 @@ void cem_hold_close(uint64_t hold);
 
 bool cem_hold_make(uint64_t hold, int64_t *landed);
 
+bool cem_hold_landed(uint64_t hold, int64_t *landed);
+
 bool cem_hold_unmake(uint64_t hold);
 
 void cem_hold_land(uint64_t hold,

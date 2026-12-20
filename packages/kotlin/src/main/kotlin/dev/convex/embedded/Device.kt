@@ -647,6 +647,11 @@ internal class Hand(
 /** docs/spec/queries/watches.yaml, Taken, Transition; docs/spec/runtime/kotlin.yaml, Transitioned */
 internal class Taken {
   private val hold = Native.holdOpen()
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  val optimism = dev.convex.android.Optimism()
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  var stood: Long? = null
+    private set
   private val resumes = ArrayList<() -> Unit>()
   /// docs/spec/runtime/kotlin.yaml, Transitioned
   val transitions = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -661,6 +666,7 @@ internal class Taken {
       EmptyCoroutineContext,
       Runnable {
         deposit()
+        if (optimism.released(released())) state = State.Handed
         val ready = resumes.toList()
         resumes.clear()
         for (resume in ready) resume()
@@ -678,6 +684,17 @@ internal class Taken {
     if (resume != null) resumes.add(resume)
   }
 
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  fun released(): Long? {
+    val landed = LongArray(1)
+    return if (Native.holdLanded(hold, landed)) landed[0] else null
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  fun laid(handed: Boolean) {
+    if (handed) transitions.tryEmit(Unit)
+  }
+
   fun make(): Long? {
     val landed = LongArray(1)
     return if (Native.holdMake(hold, landed)) landed[0] else null
@@ -688,6 +705,7 @@ internal class Taken {
   }
 
   fun land(landed: Long?, hands: List<Hand>, took: Int) {
+    if (landed != null) stood = landed
     val subscribers = LongArray(hands.size) { hands[it].subscriber }
     Native.holdLand(hold, landed != null, landed ?: 0L, took, subscribers, hands.toTypedArray<Released>())
   }

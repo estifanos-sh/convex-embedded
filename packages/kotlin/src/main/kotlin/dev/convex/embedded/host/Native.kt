@@ -84,6 +84,8 @@ internal object Native {
 
   external fun holdMake(hold: Long, landed: LongArray): Boolean
 
+  external fun holdLanded(hold: Long, landed: LongArray): Boolean
+
   external fun holdUnmake(hold: Long): Boolean
 
   external fun holdLand(

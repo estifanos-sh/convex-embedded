@@ -4,9 +4,12 @@ import android.util.Log
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.JsonElement
 
@@ -17,17 +20,32 @@ internal fun <T> subscription(
     args: Map<String, Any?>?,
     deserializer: DeserializationStrategy<T>,
 ): Flow<Result<T>> = flow {
-    val results = Results(deserializer)
-    val handle = client.subscribe(name, args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf(), results)
+    // docs/spec/mutations/optimistic.yaml, Plain
+    val optimism = (client as? MobileConvexClient)?.optimism
+    val key = Optimism.Key(name, QueryArgs.of(args).values)
+    val results = Results(deserializer, optimism?.let { it to key })
+    if (optimism != null) withContext(Dispatchers.Main.immediate) { optimism.subscribe(key, results) }
     try {
-        while (true) emit(results.next())
+        val handle = client.subscribe(name, args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf(), results)
+        try {
+            while (true) emit(results.next())
+        } finally {
+            handle.cancel()
+        }
     } finally {
-        handle.cancel()
+        if (optimism != null) withContext(NonCancellable + Dispatchers.Main.immediate) { optimism.unsubscribe(key, results) }
     }
 }
 
 /// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries/watches.yaml, Transition
-private class Results<T>(private val deserializer: DeserializationStrategy<T>) : QuerySubscriber, TypedSubscriber {
+private class Results<T>(
+    private val deserializer: DeserializationStrategy<T>,
+    /** docs/spec/mutations/optimistic.yaml, Plain */
+    private val optimistic: Pair<Optimism, Optimism.Key>?,
+) : QuerySubscriber, TypedSubscriber, OptimisticSink {
+    /// docs/spec/mutations/optimistic.yaml, Plain
+    private var last: Result<T>? = null
+
     private sealed interface Slot<out T> {
         object Idle : Slot<Nothing>
 
@@ -120,8 +138,29 @@ private class Results<T>(private val deserializer: DeserializationStrategy<T>) :
         prepareDecoded { jsonApi.decodeFromString(deserializer, value) }()?.invoke()
     }
 
-    override fun prepare(tree: JsonElement, memo: Memo): () -> (() -> Unit)? =
-        prepareDecoded { memo.decode(deserializer, tree) }
+    override fun prepare(tree: JsonElement, memo: Memo): () -> (() -> Unit)? {
+        val (optimism, key) = optimistic ?: return prepareDecoded { memo.decode(deserializer, tree) }
+        return try {
+            val data = Result.success(memo.decode(deserializer, tree))
+            ({
+                last = data
+                optimism.arrived(key, tree) { deposit(data) }
+            })
+        } catch (e: Throwable) {
+            prepareDecoded { throw e }
+        }
+    }
+
+    /** docs/spec/mutations/optimistic.yaml, Plain */
+    override fun show(tree: JsonElement): (() -> Unit)? =
+        try {
+            deposit(Result.success(jsonApi.decodeFromJsonElement(deserializer, tree)))
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+
+    /** docs/spec/mutations/optimistic.yaml, Plain */
+    override fun restore(): (() -> Unit)? = last?.let(::deposit)
 
     private fun prepareDecoded(decode: () -> T): () -> (() -> Unit)? =
         try {

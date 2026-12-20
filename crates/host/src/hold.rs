@@ -62,6 +62,11 @@ impl<H> Holds<H> {
         client.at
     }
 
+    /// docs/spec/mutations/optimistic.yaml, Plain
+    pub(crate) fn landed(&self, hold: u64) -> Option<i64> {
+        self.lock().get(&hold).and_then(|client| client.at)
+    }
+
     pub(crate) fn unmake(&self, hold: u64) -> bool {
         self.lock().get_mut(&hold).is_some_and(|client| {
             client.untaken = client.untaken.saturating_sub(1);

@@ -246,7 +246,11 @@ final class Taken: @unchecked Sendable {
   private let hold = cem_hold_open()
   /// docs/spec/runtime/swift.yaml, Handed
   let transitions = PassthroughSubject<Void, Never>()
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  let optimism = Optimism()
   private var state = State.idle
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  private(set) var stood: Int64?
 
   /// docs/spec/runtime/swift.yaml, Handed
   private enum State {
@@ -256,6 +260,19 @@ final class Taken: @unchecked Sendable {
 
   deinit {
     cem_hold_close(hold)
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  var releasedAt: Int64? {
+    var landed: Int64 = 0
+    return cem_hold_landed(hold, &landed) ? landed : nil
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  func laid(_ handed: Bool) {
+    guard handed else { return }
+    state = .handed
+    transitioned()
   }
 
   func make() -> Int64? {
@@ -268,6 +285,7 @@ final class Taken: @unchecked Sendable {
     guard cem_hold_unmake(hold) else { return }
     DispatchQueue.main.async {
       cem_hold_release(self.hold)
+      self.relaid()
       self.transitioned()
     }
   }
@@ -281,7 +299,15 @@ final class Taken: @unchecked Sendable {
     cem_hold_land(
       hold, landed != nil, landed ?? 0, took, subscribers, contexts, UInt(contexts.count), Self.handed,
       Self.released)
+    if let landed { stood = landed }
+    relaid()
     transitioned()
+  }
+
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  private func relaid() {
+    let at = releasedAt
+    if MainActor.assumeIsolated({ optimism.released(at) }) { state = .handed }
   }
 
   func clear() {

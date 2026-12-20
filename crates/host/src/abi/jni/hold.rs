@@ -64,6 +64,25 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_holdMake<'local>(
     })
 }
 
+/// docs/spec/mutations/optimistic.yaml, Plain
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_host_Native_holdLanded<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    hold: jlong,
+    landed: JLongArray<'local>,
+) -> jboolean {
+    bridge(&mut env, "hold landed", &mut |env| {
+        let Some(at) = HOLDS.landed(store(hold)) else {
+            return Ok(false);
+        };
+        landed
+            .set_region(env, 0, &[at])
+            .map_err(|error| host_error(format!("no landing slot: {error}")).marker())?;
+        Ok(true)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_holdUnmake<'local>(
     _env: EnvUnowned<'local>,

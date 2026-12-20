@@ -150,6 +150,16 @@ class MobileConvexClient(
     override suspend fun query(name: String, args: Map<String, String>): String =
         run(CallKind.Query, name, args).json(64)
 
+    /// docs/spec/mutations/optimistic.yaml, Plain
+    internal val optimism: Optimism get() = taken.optimism
+
+    /// docs/spec/mutations/optimistic.yaml, Plain
+    internal fun apply(update: Optimism.Update) = taken.laid(optimism.apply(update))
+
+    /// docs/spec/mutations/optimistic.yaml, Plain
+    internal fun settle(update: Optimism.Update, answered: Boolean) =
+        taken.laid(if (answered) optimism.answered(update, taken.stood, taken.released()) else optimism.drop(update))
+
     /// docs/spec/runtime/kotlin.yaml, Placed
     override suspend fun mutation(name: String, args: Map<String, String>): String =
         run(CallKind.Mutation, name, args).json(64)
