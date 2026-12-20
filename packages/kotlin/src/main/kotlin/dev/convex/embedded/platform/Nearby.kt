@@ -1,7 +1,9 @@
 package dev.convex.embedded.platform
 
+import android.Manifest
 import android.annotation.TargetApi
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.LinkAddress
 import android.net.LinkProperties
@@ -280,6 +282,11 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
 
   companion object {
     private const val SERVICE = "_convex-embedded._udp"
+
+    /// docs/spec/runtime/kotlin.yaml, Browsed
+    fun permitted(context: Context): Boolean =
+      Build.VERSION.SDK_INT < 37 ||
+        context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 
     /// docs/spec/runtime/kotlin.yaml, Browsed
     private fun usable(address: InetAddress): Boolean =

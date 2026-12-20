@@ -300,8 +300,10 @@ Browsed:
     set of addresses, never for a change of an address's flags or lifetimes; nothing waits on time,
     and an address a dial cannot use (unspecified, multicast or IPv6 link-local) is not reported.
     Below API 34 the device advertises and does not browse, since `resolveService` would be a second
-    implementation of it: it is found by its peers and dials them through the relay. Every callback
-    runs on the host's serial thread.
+    implementation of it: it is found by its peers and dials them through the relay. From API 37 the
+    library declares `ACCESS_LOCAL_NETWORK`, a runtime permission its application asks for; an
+    `advertise` while it is not granted neither advertises nor browses, the device then dialing its
+    peers through the relay. Every callback runs on the host's serial thread.
   from:
     [
       sync/peers.Advertised,

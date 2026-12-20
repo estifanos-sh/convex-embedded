@@ -1,13 +1,17 @@
 package dev.convex.embedded.notes
 
+import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
@@ -29,10 +33,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/**
+ * The local network permission the peer session's discovery needs from API 37: the session opens
+ * once the user has answered, granted or not, since its endpoint advertises only as it opens.
+ */
+enum class LocalNetwork { Unasked, Asked, Answered }
 
 /** The app's colours: the system's, or the one the bench drill sets (`theme:dark`, `theme:light`). */
 enum class Appearance { System, Light, Dark }
@@ -43,10 +54,24 @@ class NotesActivity : ComponentActivity() {
         NotesViewModel.factory(checkNotNull(application as? NotesApplication).services)
     }
 
+    private val localNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        viewModel.answerLocalNetwork()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent { NotesScreen(viewModel) }
+        if (viewModel.localNetwork.value == LocalNetwork.Unasked) {
+            if (Build.VERSION.SDK_INT >= 37 &&
+                checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
+            ) {
+                viewModel.askLocalNetwork()
+                localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            } else {
+                viewModel.answerLocalNetwork()
+            }
+        }
         if (savedInstanceState == null) drill(intent)
         link(intent)
         val reader = Reader(this) { request -> viewModel.workspace?.requestApproval(request) }
@@ -134,6 +159,9 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
     private val _session = MutableStateFlow<SessionState>(SessionState.Closed)
     val session: StateFlow<SessionState> = _session.asStateFlow()
 
+    private val _localNetwork = MutableStateFlow(LocalNetwork.Unasked)
+    val localNetwork: StateFlow<LocalNetwork> = _localNetwork.asStateFlow()
+
     val connection = Connection(
         scope = viewModelScope,
         client = client,
@@ -173,6 +201,7 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
             }
         }
         viewModelScope.launch {
+            _localNetwork.first { it == LocalNetwork.Answered }
             try {
                 Session.open(client).stateFlow.collect { _session.value = it }
             } catch (error: CancellationException) {
@@ -187,6 +216,14 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
                 finishSignIn(initial, "", client.loginFromCache())
             }
         }
+    }
+
+    fun askLocalNetwork() {
+        _localNetwork.value = LocalNetwork.Asked
+    }
+
+    fun answerLocalNetwork() {
+        _localNetwork.value = LocalNetwork.Answered
     }
 
     fun updateSignInName(next: String) {

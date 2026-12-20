@@ -75,7 +75,7 @@ internal class Platform(private val owner: Owner, private val context: Context, 
       is CoreEffect.Browse -> nearby?.browse(effect.add, effect.drop)
       is CoreEffect.Advertise -> {
         nearby?.close()
-        nearby = Nearby(reports, context, effect.key, effect.port.toInt())
+        nearby = if (Nearby.permitted(context)) Nearby(reports, context, effect.key, effect.port.toInt()) else null
       }
       is CoreEffect.Unlisten -> {
         nearby?.close()
