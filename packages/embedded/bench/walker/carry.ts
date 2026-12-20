@@ -130,6 +130,11 @@ class Channels {
     for (const send of waiting) send();
   }
 
+  /** The one open channel whose name ends with `suffix`. */
+  named(suffix: string): string | undefined {
+    return [...this.open.keys()].find((name) => name.endsWith(suffix));
+  }
+
   kill(owner: string): void {
     for (const named of this.open.values())
       for (const handle of named) if (handle.owner === owner) named.delete(handle);
@@ -1896,6 +1901,81 @@ export class CarryCost {
     return failures;
   }
 
+  /**
+   * {@link Tabs}: a tab held apart by its own contract's leader stays apart when that leader
+   * answers another contract's seek, its `protocol` never reading `current` meanwhile and none of
+   * its waiting writes sent, so once the leader's tab leaves it leads and applies each once.
+   */
+  private static async rebroadcast(n: number): Promise<number> {
+    const world = new World();
+    const leader = await world.tab("a");
+    const page = new Tab(world, "b", false, {
+      bundle: new BundleIdentity("m-next", "s"),
+      foreign: false,
+    });
+    world.tabs.push(page);
+    const refused = page.opened.then(
+      () => false,
+      () => true,
+    );
+    await world.tasks.quiet();
+    const shown: string[] = [];
+    const unsubscribe = page.client.subscribeToProtocol((protocol) => shown.push(protocol));
+    page.call(n);
+    await world.tasks.quiet();
+    const other = new Tab(world, "c", false, { bundle: BUNDLE, foreign: true });
+    world.tabs.push(other);
+    void other.opened.catch(() => undefined);
+    await world.tasks.quiet();
+    unsubscribe();
+    let failures = shown.filter((protocol) => protocol !== "tabs").length;
+    await leader.leave();
+    if (await refused) failures += 1;
+    await world.tasks.quiet();
+    for (const write of page.writes)
+      if (write.outcome !== "answered" || world.disk.applied.get(write.name) !== 1) failures += 1;
+    return failures;
+  }
+
+  /**
+   * {@link Tabs}: a tab asked by a leader of its own build follows it though a late `lead` of
+   * another contract's outgoing leader reaches it before the leader's `attached`.
+   */
+  private static async late(n: number): Promise<number> {
+    const world = new World();
+    const leader = await world.tab("a");
+    world.channels.hold(leader.thread.id);
+    const page = new Tab(world, "b", false);
+    world.tabs.push(page);
+    let opened = false;
+    void page.opened.then(
+      () => (opened = true),
+      () => undefined,
+    );
+    await world.tasks.quiet();
+    world.channels.let(leader.thread.id);
+    world.channels.hold(leader.thread.id);
+    await world.tasks.quiet();
+    const control = world.channels.named(":control");
+    if (control === undefined) return 1;
+    world.channels.handle(control, "outgoing", { bundle: BUNDLE, foreign: true }).postMessage({
+      coordinationId: CURRENT_BROWSER_COORDINATION_CONTRACT_ID,
+      op: "lead",
+      release: "0.0.0",
+      term: { fence: "1", leaderId: "outgoing" },
+    });
+    await world.tasks.quiet();
+    world.channels.let(leader.thread.id);
+    await world.tasks.quiet();
+    page.call(n);
+    await world.tasks.quiet();
+    let failures = opened ? 0 : 1;
+    for (const write of page.writes)
+      if (write.outcome !== "answered" || world.disk.applied.get(write.name) !== 1) failures += 1;
+    if (page.client.protocol() !== "current") failures += 1;
+    return failures;
+  }
+
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const n = 20;
     const lines: string[] = [];
@@ -1942,6 +2022,21 @@ export class CarryCost {
         `gate ${JSON.stringify({ item: "L4", gate: `carry another contract's tab holds, then leads (${at === 0 ? "n" : "m"})`, unit: "failures", n: count, m: count, at: failures, atM: failures, bound: "= 0", pass })}`,
       );
     }
+    for (const [name, scenario] of [
+      [
+        "an apart tab stays apart when its leader answers another contract's seek",
+        CarryCost.rebroadcast,
+      ],
+      ["an asked tab follows its leader past a late lead of another contract", CarryCost.late],
+    ] as const)
+      for (const [at, count] of [n, 10 * n].entries()) {
+        const failures = await scenario(count);
+        const pass = failures === 0;
+        held &&= pass;
+        lines.push(
+          `gate ${JSON.stringify({ item: "L4", gate: `carry ${name} (${at === 0 ? "n" : "m"})`, unit: "failures", n: count, m: count, at: failures, atM: failures, bound: "= 0", pass })}`,
+        );
+      }
     const offlineFailures = await CarryCost.offlineBoot();
     const offlinePass = offlineFailures === 0;
     held &&= offlinePass;

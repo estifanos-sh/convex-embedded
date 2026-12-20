@@ -208,11 +208,14 @@ Build:
   rule: >-
     A tab of another build than its leader's fails nothing: it holds (sync/upgrade.yaml, Tabs). Its
     leader answers its attach `apart` when their bundle identities differ (runtime/client.yaml,
-    Identity), and a `lead` of another coordination contract, heard before the tab follows a term
-    or while it holds, holds it, naming the release it then holds behind. A leader answers a `seek`
-    of another coordination contract with its term's `lead` on the control channel, reading nothing
-    of the seek past its `op`, so a tab of another contract opening under it learns it holds; any
-    other frame of another coordination contract is passed over.
+    Identity), keeping the term it was answered under, so a `lead` of that term or an earlier one,
+    such as one its leader broadcasts for another contract's `seek`, leaves it holding. A `lead` of
+    another coordination contract holds only an unled tab or one already holding, naming the
+    release it then holds behind; a tab asked by a leader waits for that leader's answer, and if
+    that leader dies its watch seeks again. A leader answers a `seek` of another coordination
+    contract with its term's `lead` on the control channel, reading nothing of the seek past its
+    `op`, so a tab of another contract opening under it learns it holds; any other frame of another
+    coordination contract is passed over.
   from: [sync/upgrade.Tabs, principles.NoCompat, principles.Typed]
 
 Page:

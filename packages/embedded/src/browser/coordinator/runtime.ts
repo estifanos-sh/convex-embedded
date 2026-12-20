@@ -68,7 +68,7 @@ export type OpenRuntime = (
 /** {@link Coordinated} {@link Build} */
 type State =
   | { kind: "unled" }
-  | { kind: "apart" }
+  | { kind: "apart"; term?: Term }
   | { kind: "asked"; term: Term; reset: boolean }
   | { kind: "follower"; term: Term; reset: boolean }
   | { kind: "promoted"; promotion: Promise<void>; erase: boolean }
@@ -526,7 +526,7 @@ export class Coordinator {
         return this.fail(deserializeError(message.error));
       case "apart":
         if (this.state.kind !== "asked" || !sameTerm(message.term, this.state.term)) return;
-        return this.apart(message.release);
+        return this.apart(message.release, message.term);
       case "response":
         if (this.current(message.term)) this.answer(message.response);
         return;
@@ -538,13 +538,13 @@ export class Coordinator {
     if (frame.op === "seek" && this.state.kind === "leader")
       this.control?.send({ op: "lead", term: this.state.leader.term });
     const { kind } = this.state;
-    if (frame.op === "lead" && (kind === "unled" || kind === "asked" || kind === "apart"))
-      this.apart(frame.release);
+    if (frame.op === "lead" && (kind === "unled" || kind === "apart")) this.apart(frame.release);
   };
 
   /** {@link Build} */
-  private apart(release: unknown): void {
-    this.state = { kind: "apart" };
+  private apart(release: unknown, term?: Term): void {
+    const held = term ?? (this.state.kind === "apart" ? this.state.term : undefined);
+    this.state = held === undefined ? { kind: "apart" } : { kind: "apart", term: held };
     const theirs = Release.decode(release);
     const ours = Release.decode(RELEASE);
     const update = theirs !== undefined && ours !== undefined && theirs.later(ours);
@@ -575,6 +575,9 @@ export class Coordinator {
     )
       return;
     let reset = false;
+    if (state.kind === "apart" && state.term !== undefined) {
+      if (compareFence(term.fence, state.term.fence) <= 0) return;
+    }
     if (state.kind === "asked" || state.kind === "follower") {
       if (compareFence(term.fence, state.term.fence) <= 0) return;
       reset = state.reset && term.leaderId === state.term.leaderId;
