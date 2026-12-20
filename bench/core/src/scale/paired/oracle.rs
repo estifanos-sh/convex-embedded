@@ -71,8 +71,8 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 42 kinds, `rewind` late or not, Alice's `sample` and her sample
-/// comment's `react`, `quiet`, `gather` and `elapse`: 91 actions.
+/// One step. Per device: 42 kinds, `reauth` as either account, `rewind` late or not, Alice's
+/// `sample` and her sample comment's `react`, `quiet`, `gather` and `elapse`: 93 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -215,7 +215,7 @@ pub(super) enum Act {
     /// in-place authentication, paused until the deployment's identity read answers. Its token is
     /// its own user's, or, when `other`, the co-member's, as a sign-in to another account whose
     /// store stands in the partition it left until that read answers
-    /// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`). Only a planted row asks `other`.
+    /// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
     Reauth {
         at: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2472,8 +2472,7 @@ impl Rooms {
                 }
             }
             choices.push((Act::Reauth { at, other: false }, 1));
-            // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
-            choices.push((Act::Reauth { at, other: true }, 0));
+            choices.push((Act::Reauth { at, other: true }, 1));
             // Locked since its rewind, the device's screens make nothing in a space.
             if self.locked[at] {
                 if self
