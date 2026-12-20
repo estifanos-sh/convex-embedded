@@ -1572,9 +1572,11 @@ Ranked:
     answer holds. So two ends holding one answer and one set of frames, no owed record among them,
     render one value on every cell, in any arrival order, forks among them, with no hypothesis on
     which frames arrive in which order (`lean/Embedded/RoomOrder.lean`, `agree`, `agree_hold`); an
-    owed record's author differs from another end only at the cells that record's resets reach,
-    where it holds a commit order no other end saw, and agrees once the push's answer puts the
-    record under every floor (`answers_split`); a placed record enters the fold
+    owed record's author shows its own write, once its push is answered, from the row's landed
+    copy, the deployment's row where the answer carries it and otherwise the settlement's answer
+    advanced by the plain fields the record's run wrote (sync/pages.yaml, Applied, Rejected), so
+    the room absorbing that record at a cell an outranking source holds never reaches what its
+    author sees; a placed record enters the fold
     of every cell it resets or of none, so no source tears it (`record_floor`), and two records
     never split two cells, one shown on each (`record_whole`). Whole records hold within one room, for no rank crosses rooms: a record writing two
     rooms can show in one room's offline view and not in the other's, and a record a newer snapshot
@@ -1606,6 +1608,7 @@ Ranked:
       Forked,
       fields/conflicts.Framed,
       mutations/settlement.Written,
+      sync/pages.Applied,
       sync/pages.Rejected,
       principles.Convex,
       principles.Deterministic,
