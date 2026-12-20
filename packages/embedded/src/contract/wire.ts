@@ -7,7 +7,11 @@ import {
   type WireContractId,
 } from "./generated";
 
-export { CURRENT_WIRE_CONTRACT_ID, type WireContractId } from "./generated";
+export {
+  CURRENT_LINK_CONTRACT_ID,
+  CURRENT_WIRE_CONTRACT_ID,
+  type WireContractId,
+} from "./generated";
 
 /** {@link Offered} */
 export function wireContractId(value: string): WireContractId {

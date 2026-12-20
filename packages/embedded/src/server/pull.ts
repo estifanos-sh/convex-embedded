@@ -7,6 +7,7 @@ import {
 } from "convex/server";
 
 import {
+  CURRENT_LINK_CONTRACT_ID,
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
   selectWireContractId,
@@ -296,7 +297,8 @@ export class Pull {
       };
     }
     /** {@link Serves} */
-    if (args.kind === "contract") return { contracts: { wire: CURRENT_WIRE_CONTRACT_ID } };
+    if (args.kind === "contract")
+      return { contracts: { wire: CURRENT_WIRE_CONTRACT_ID, link: CURRENT_LINK_CONTRACT_ID } };
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     if (args.kind === "owed") {

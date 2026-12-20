@@ -121,11 +121,17 @@ impl Replication {
         matches!(self.attach, Attach::Attached { .. })
     }
 
+    /// The link contract is this library's own, apart from the wire the host names.
+    ///
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/peers.yaml, Gated
+    /// docs/spec/sync/upgrade.yaml, Dependency
     pub(crate) fn runtime(&self) -> Option<(&str, &str)> {
-        self.options
-            .as_ref()
-            .map(|options| (options.contract_id.as_str(), options.schema_hash.as_str()))
+        self.options.as_ref().map(|options| {
+            (
+                storage::CURRENT_LINK_CONTRACT_ID,
+                options.schema_hash.as_str(),
+            )
+        })
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised

@@ -8,8 +8,10 @@
 // bytecode unchecked and the manifest is how a device trusts it. The QuickJS-ng patches, each
 // path with its bytes' digest in applied order, are digested in as well, since a patch can change
 // the interpreter's behaviour without changing the fixed program's bytecode. A peer link's bytes
-// are written by QUIC and TLS releases of others, so the `wire` identity digests their locked
-// releases too, and the key exchange groups the endpoint offers, as `derive groups` prints them.
+// are written by QUIC and TLS releases of others, so the `link` identity digests their locked
+// releases and the key exchange groups the endpoint offers, as `derive groups` prints them, beside
+// the link machine's messages, apart from `wire`: an iroh upgrade holds no device from its
+// deployment (docs/spec/sync/upgrade.yaml, Dependency).
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -36,9 +38,10 @@ const SEQUENCE_WIRE = new Set([
   "Id",
   "Writer",
 ]);
-// The remote crate's request and answer shapes, and the bounds it enforces on them, and the link
-// machine's messages, every byte after `hello` (docs/spec/sync/peers.yaml, Frozen).
-const REMOTE_WIRE = new Set(["push", "pull", "upload", "link"]);
+// The remote crate's request and answer shapes, and the bounds it enforces on them.
+const REMOTE_WIRE = new Set(["push", "pull", "upload"]);
+// The link machine's messages, every byte after `hello` (docs/spec/sync/peers.yaml, Frozen).
+const REMOTE_LINK = new Set(["link"]);
 // The releases that write a link's packets and handshake under the endpoint, QUIC, TLS and the
 // hybrid key share, each digested by its locked version and checksum: a bump of one changes bytes
 // on the wire no signature of ours shows (docs/spec/sync/contracts.yaml, Linked).
@@ -51,6 +54,10 @@ export const CRATES: Record<string, Crate[]> = {
   wire: [
     ["sequence", false, SEQUENCE_WIRE],
     ["remote", false, REMOTE_WIRE],
+  ],
+  link: [
+    ["sequence", false, SEQUENCE_WIRE],
+    ["remote", false, REMOTE_LINK],
   ],
   storage: [
     ["binding", false, undefined],
@@ -71,6 +78,7 @@ export const CRATES: Record<string, Crate[]> = {
 // write's adoption mints by, which every reader of the field must share.
 const DECLARATIONS: Record<string, string[]> = {
   wire: ["src/sequence/op.ts", "src/component/schema.ts", "src/sequence/chunk/fold.ts"],
+  link: [],
   storage: [
     "src/storage/call.ts",
     "src/storage/native.ts",
@@ -178,6 +186,10 @@ export const surfaces = (root: string, target: string): Surfaces => {
   };
 };
 
+/** The key a crate's surface is held under for one identity's selection of its root items. */
+export const surfaceKey = ([name, , select]: Crate): string =>
+  select === undefined ? name : `${name}:${[...select].toSorted(compare).join(",")}`;
+
 /** Each of {@link LINKED} as `Cargo.lock` resolves it; generation fails unless it resolves once. */
 const linked = (root: string): [string, string, string][] => {
   const packages = readFileSync(join(root, "Cargo.lock"), "utf8")
@@ -212,15 +224,14 @@ const crates = (cargo: ExecFileSyncOptions): Record<string, unknown> => {
       }
     }
   }
-  const unique = new Map(
-    Object.values(CRATES)
-      .flat()
-      .map((crate) => [crate[0], crate]),
-  );
+  // A crate several identities read part of is documented once; each reads its own root items.
+  const crates = new Map<string, Crate[]>();
+  for (const crate of Object.values(CRATES).flat()) {
+    crates.set(crate[0], [...(crates.get(crate[0]) ?? []), crate]);
+  }
   const rust: Record<string, unknown> = {};
-  for (const [crate, documentPrivate, select] of [...unique.values()].toSorted((a, b) =>
-    compare(a[0], b[0]),
-  )) {
+  for (const [crate, selections] of [...crates].toSorted(([a], [b]) => compare(a, b))) {
+    const documentPrivate = selections.some(([, documented]) => documented);
     const flags = documentPrivate ? ["--document-private-items"] : [];
     const features = crate === "host" ? ["--features", "abi-jni"] : [];
     execFileSync(
@@ -240,7 +251,8 @@ const crates = (cargo: ExecFileSyncOptions): Record<string, unknown> => {
       { ...cargo, stdio: "inherit" },
     );
     const path = join(metadata.target_directory, "doc", `${libraries.get(crate)}.json`);
-    rust[crate] = new Rustdoc(JSON.parse(readFileSync(path, "utf8")), documentPrivate).read(select);
+    const doc = new Rustdoc(JSON.parse(readFileSync(path, "utf8")), documentPrivate);
+    for (const selection of selections) rust[surfaceKey(selection)] = doc.read(selection[2]);
   }
   return rust;
 };
