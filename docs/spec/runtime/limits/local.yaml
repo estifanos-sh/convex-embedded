@@ -4,8 +4,8 @@ Unbound:
   rule: >-
     A local function (`local.*`, actions included) never reaches Convex, so no Convex transaction or
     function limit binds it: not on reads, writes, schedules, result size, `numItems` or run time.
-    Its engine's heap does: it runs in the engine every handler shares, held to Convex's function
-    memory limit (runtime/engine.yaml, Memory), which keeps the device's process alive.
+    Only Embedded's own bound does: it runs in the engine every handler shares, whose heap is held
+    to 96 MiB (runtime/engine.yaml, Memory), which keeps the device's process alive.
   from: [principles.OnePath]
 
 Metered:

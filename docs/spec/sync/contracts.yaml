@@ -59,8 +59,8 @@ Admit:
 Rebuilt:
   rule: >-
     An incompatible artifact or store is rebuilt, never aliased, versioned by hand or translated; the
-    outbox and sealed data alone are read across versions (storage/outbox.md, Frozen;
-    fields/sealed.yaml, Frozen).
+    outbox, sealed data and the lane-negotiation envelopes alone are read across versions
+    (storage/outbox.md, Frozen; fields/sealed.yaml, Frozen; sync/upgrade.yaml, Envelope).
   from: [principles.NoCompat]
 
 Handed:

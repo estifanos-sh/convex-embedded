@@ -10,9 +10,12 @@ Convex:
 
 OnePath:
   rule: >-
-    One implementation and one rule per behaviour: no arbitrary number, threshold, fallback or second
-    read path; a bound exists only where something outside imposes it, and crossing it is a typed
-    refusal (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing.
+    One implementation and one rule per behaviour: no arbitrary number, no threshold that switches
+    algorithms, no fallback, no second read path. Every write, access and sealing invariant has one
+    choke point that every verb passes through, never a per-verb recheck. A bound exists only where
+    something outside imposes it, and crossing it is a typed refusal (`EMBEDDED_INADMISSIBLE`
+    `limitExceeded`) that writes nothing, but only for the application's own work: the protocol's
+    own overhead or backlog never refuses an application call and is split into bounded steps.
   from: []
 
 Events:
@@ -39,23 +42,33 @@ Events:
 Deterministic:
   rule: >-
     Online an answer is the deployment's copy, loading until it lands; offline the store is the
-    device's whole truth; a page appears whole, a list is the in-order prefix of loaded pages, and
-    nothing renders a stand-in that later swaps. The store's truth offline is what a run over it
-    answers and, for a query whose run the store cannot answer because it holds none of a row the
-    query read and did not return, the deployment's last answer, which the store holds and the
-    watch keeps (queries/watches.yaml, Holds, Unreturned).
+    device's whole truth; a page appears whole and a list is the in-order prefix of loaded pages.
+    Nothing renders a stand-in that later swaps but the closed list the spec allows: an explicit
+    `optimisticUpdate`'s rollback (mutations/optimistic.yaml, Plain), the offline-to-online
+    reconnect (queries/watches.yaml, Reconnected) and a collaborative write's correction
+    (fields/merge.yaml, Turn). A field held only as a manifest is waited for online and refused
+    `EMBEDDED_UNHELD` offline. Every answer is the deployment's at a version or the handler's own
+    run over that version and the device's pending writes: the device runs a query exactly when it
+    holds every row the run reads (an automatic, exact optimistic update), and otherwise the query
+    keeps the deployment's last answer until its next one lands, online or offline
+    (queries/watches.yaml, Holds, Unreturned). A device-authored or peer-placed image never
+    satisfies a deployment settlement, release or authoritative-read barrier.
   from: []
 
 NoLoss:
   rule: >-
     A write is applied, or refused with a typed code and kept on its device as a `rejected`
-    revision; never vanished, silently partial, or retried forever.
+    revision; never vanished, silently partial, or retried forever. Every deferred effect is
+    transactional: a refusal or rollback undoes only its own unit's delta and never drops deferred
+    work queued before or beside it.
   from: []
 
 Authorization:
   rule: >-
     A query discloses exactly what its handler returns, a mutation checks access again, and the
-    device holds only what a held query disclosed.
+    device holds only what a held query disclosed. A table naming an `e.audience` room discloses
+    to that room's verified members what membership admits (fields/sealed.yaml, Audience), and
+    confidentiality fails closed: an audience without a verified keyless root is keyed.
   from: []
 
 Cost:
@@ -69,13 +82,15 @@ Typed:
     Every visible failure is a typed lexicon code; problems are found by reading the paths, by
     cross-model review and by one seeded whole-system oracle, whose growth sweep is the quadratic
     gate: an operation whose counted work a unit grows more than twofold when one size axis grows
-    tenfold is red. Size is reported, never gated.
+    tenfold from at least 100 is red. Size is reported, never gated.
   from: []
 
 NoCompat:
   rule: >-
     A protocol or layout change rotates its contract and deletes the old path, with no aliases or
-    translation; the outbox and sealed data alone are read across versions.
+    translation; only three frozen surfaces are read across versions: the outbox (storage/outbox.md,
+    Frozen), sealed data (fields/sealed.yaml, Frozen) and the lane-negotiation envelopes
+    (sync/upgrade.yaml, Envelope).
   from: []
 
 Explicit:
@@ -85,9 +100,11 @@ Explicit:
     exactly the data valid in it; a process's phase, lifecycle and every wait are variants of its one
     state value, each wait holding the id of what ends it, with no flag, option, counter, timestamp
     or sentinel (-1, 0, "", NaN, MAX) read as a stage beside it; collections kept in step are one
-    keyed record, state is a field of its owner and never a captured variable or module state, a
-    call valid only after another is a state or a typestate, and a derived value is derived, never
-    stored beside its source. A state changes only on its owner's thread, queue or actor, and an
+    keyed record, state lives in its true scope and is a field of its owner, never a captured
+    variable or module state (a transaction's staged writes belong to the transaction and its
+    savepoints, never a per-call shadow), a call valid only after another is a state or a
+    typestate, a consumer requiring a prerequisite receives it from the state that holds it, never
+    by reading an unset slot, and a derived value is derived, never stored beside its source. A state changes only on its owner's thread, queue or actor, and an
     invalid combination that can be written down is a bug whether or not any path reaches it.
   from: [OnePath, Events, Cost]
 

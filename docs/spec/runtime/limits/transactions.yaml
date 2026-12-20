@@ -361,8 +361,8 @@ Viewed:
 
 Memory:
   rule: >-
-    A run is held to Convex's function memory limit (runtime/engine.yaml, Memory): past it the run
-    ends `EMBEDDED_INADMISSIBLE` `limitExceeded` (`JavaScript execution ran out of memory (maximum
+    A run is held to the engine's memory bound (runtime/engine.yaml, Memory), Embedded's own: past
+    it the run ends `EMBEDDED_INADMISSIBLE` `limitExceeded` (`JavaScript execution ran out of memory (maximum
     memory usage: 64 MB)`) and nothing it staged lands.
   from: [Convex, principles.Typed]
   source:
@@ -418,7 +418,9 @@ Declared:
     (runtime/limits/transactions.yaml, Query), a replay's spend
     (runtime/limits/transactions.yaml, Predicted) and what a push holds back to fold
     (fields/log.yaml, Born). `recordCommands` holds (fields/kinds.yaml, Commands), `pushContexts`
-    and `settleContexts` (runtime/limits/transactions.yaml, Room), and the `sequencer*` bounds.
+    and `settleContexts` (runtime/limits/transactions.yaml, Room), and the `sequencer*` bounds. A
+    figure lives in the declaration alone: a rule names what a term covers and where it is counted,
+    never a measurement taken on a deployment or the day it was taken.
   from:
     [
       runtime/limits/documents.Document,
@@ -470,20 +472,18 @@ Settle:
     `settleDocumentsRead`: What a push holds back for each record it runs (`component/meter.ts`,
     `SETTLE`): `settle*`, what settling a refused record reads after its run, its one component
     call, of the module the call's admit loaded, whose start spends that module's reused context
-    again (the component's 5 index ranges, 2026-11-25), on the admission row the call holds
-    (`mutations/replay.yaml`, Held): a new replica's root's last ancestry row, which its settle
-    files the replica beside, or a resent record's receipt, one component row (`componentRowBytes`)
-    and its range, read by reasoning from `component/sequenced/replicas.ts` `open` and `settle`
-    (2026-11-28, not yet counted on a deployment); `staleIndexRanges`, what a stale read of the rows
-    a refused record's fields name costs the push (3 on a cloud deployment, 2026-11-25), each row
-    read again besides as large as a document may be; `callIndexRanges`, what the transaction holds
-    free as a nested call a run makes starts where the build counted no context for its module: the
-    most a record's first two calls' modules read together on a cloud deployment, its transport's 12
-    index ranges and the component's 5 (2026-11-25); every call, the first and each later one,
-    spends its module's reused context, which the build counts into the pack beside each function
-    and into the generated `_embedded/schema.ts`, and holds that back where it is counted
-    (`runtime/limits/transactions.yaml`, Guarded); checked as each call starts, never held to the
-    end. A device's run of a record it will push, and of a page, checks the same.
+    again, on the admission row the call holds (`mutations/replay.yaml`, Held): a new replica's
+    root's last ancestry row, which its settle files the replica beside, or a resent record's
+    receipt, one component row (`componentRowBytes`) and its range, read by reasoning from
+    `component/sequenced/replicas.ts` `open` and `settle`; `staleIndexRanges`, what a stale read of
+    the rows a refused record's fields name costs the push, each row read again besides as large as
+    a document may be; `callIndexRanges`, what the transaction holds free as a nested call a run
+    makes starts where the build counted no context for its module: the most a record's first two
+    calls' modules read together, its transport's and the component's; every call, the first and
+    each later one, spends its module's reused context, which the build counts into the pack beside
+    each function and into the generated `_embedded/schema.ts`, and holds that back where it is
+    counted (`runtime/limits/transactions.yaml`, Guarded); checked as each call starts, never held
+    to the end. A device's run of a record it will push, and of a page, checks the same.
   from: [Guarded]
 
 Page:
@@ -492,13 +492,12 @@ Page:
     reads, which a replicated query's reads outside its paginated read are held to Convex's limits
     less, on the device and on the deployment alike (Query,
     `server/query.ts` `PAGE_LIMITS`), so a query the deployment refuses `limitExceeded` is refused
-    on the device too: the run's load (17 index ranges on a cloud deployment, its first run,
-    2026-11-25), which reads no secret, for the page hands its run the keys (`server/page.ts`), and
-    the page call's own reads before its first run, counted from `component/rows.ts` `page` rather
-    than measured: the component's load (5), the `contracts` row its standing reads and the secret's
-    `keys` row, a range and a document of a component row's bytes (`componentRowBytes`) each. A
-    nested call the handler makes checks a call's load free as it starts (`callIndexRanges`) and
-    spends its own load, so none is reserved for it.
+    on the device too: the run's load, which reads no secret, for the page hands its run the keys
+    (`server/page.ts`), and the page call's own reads before its first run, counted from
+    `component/rows.ts` `page`: the component's load, the `contracts` row its standing reads and the
+    secret's `keys` row, a range and a document of a component row's bytes (`componentRowBytes`)
+    each. A nested call the handler makes checks a call's load free as it starts (`callIndexRanges`)
+    and spends its own load, so none is reserved for it.
   from: [Query]
 
 Spent:
@@ -506,22 +505,21 @@ Spent:
     `startIndexRanges`: What the deployment's push of a record spends beyond what its handler's own
     reads and writes count (`server/call.ts`, `server/replays.ts` `replay`), which a device's meter
     adds to its run of a record it will push, so a run the replay would carry past a Convex limit is
-    refused on the device first; each counted on a cloud deployment with `getTransactionMetrics`
-    (2026-11-26): `start*`, what the call's admit, its first component call, pays once before any
-    record runs: the component's load (15, counted on a cloud deployment, 2026-11-26) and its two
-    rows, the `contracts` row holding the stamp and the epoch and the replica's admission row (by
-    reading), which binds a replica admitted before by its own `root`; a new replica's bind reads
-    besides its root's last ancestry row (`settle*`), which each settle of it, a replay's and a
-    refusal's, reads again to file it, three reads while no record of the replica was answered;
-    `stamp*`, what it pays besides on the deployment's first push, which names no epoch since none
-    was stamped before it: the stamp's read of each table a reset clears (29), its secret and the
-    `contracts` row it reads again (31), and the 2 rows it writes, its secret and the `contracts`
-    row naming the stamp and the first epoch; `replay*`, once a record: the admit's two rows
-    (`start*`), 2 documents of a component row's bytes each, its settle after the handler reading
-    none, a row the record inserted among them, which it answers from the value its insert wrote
-    (`sync/push.yaml`, Answered), a component call of the module the admit loaded on the admission
-    row the call holds (`mutations/replay.yaml`, Held), so it loads and reads nothing but its
-    module's context, which it spends again as it starts (`settleIndexRanges`), the 2 rows it
+    refused on the device first; each counted with `getTransactionMetrics`: `start*`, what the
+    call's admit, its first component call, pays once before any record runs: the component's load
+    and its two rows, the `contracts` row holding the stamp and the epoch and the replica's
+    admission row (by reading), which binds a replica admitted before by its own `root`; a new
+    replica's bind reads besides its root's last ancestry row (`settle*`), which each settle of it,
+    a replay's and a refusal's, reads again to file it, three reads while no record of the replica
+    was answered; `stamp*`, what it pays besides on the deployment's first push, which names no
+    epoch since none was stamped before it: the stamp's read of each table a reset clears, its
+    secret and the `contracts` row it reads again, and the 2 rows it writes, its secret and the
+    `contracts` row naming the stamp and the first epoch; `replay*`, once a record: the admit's two
+    rows (`start*`), 2 documents of a component row's bytes each, its settle after the handler
+    reading none, a row the record inserted among them, which it answers from the value its insert
+    wrote (`sync/push.yaml`, Answered), a component call of the module the admit loaded on the
+    admission row the call holds (`mutations/replay.yaml`, Held), so it loads and reads nothing but
+    its module's context, which it spends again as it starts (`settleIndexRanges`), the 2 rows it
     writes, its receipt and the replica's admission row with its acknowledgement, and a new
     replica's ancestry besides, one row while no record of the replica was answered, within the
     bytes, and the one job it schedules to retire the receipts that acknowledgement passed
@@ -531,31 +529,28 @@ Spent:
     record's push writes in its transaction, besides four copies of its table's
     name; an insert into any other table files none; and, for every insert, once a record for each
     id prefix its inserts name, the prefix's `minters` row, read, and written where no record filed
-    it before, a component row; `mintBytes`, one whole `mints` page of 32 ids, read and written once
-    for each page a record's inserts reach, besides two copies of the table's name; `field*`, each
-    collaborative field a record writes: its `B` read in the run beyond the value the device counts,
-    and its record and queue rows beyond the changes, and the record's first besides the secret's
-    `keys` row its settle reads to check a capability, a component row; `lineageBytesRead`, the
-    lineage row read for each row a lineage lookup sends (a row it reads, by `get` or a query, reads
-    none: a cloud deployment counts 1 a nested call that reads and writes its row, its point read,
-    as the device does); `componentRowBytes` the row a mutation of the component's reads and writes,
-    a call of the component's spending no more than the reads the device's own run of it counts (1
-    for a `rev.create` or `rev.list` past its function's load on a cloud deployment, 2026-11-10);
-    `addressIndexRanges`, the `fields/lineages` lookup a `rev.create`, `rev.retain` or `rev.list`
-    makes of each row it sends, the row and each id its value holds that the run did not insert nor
-    an earlier lookup name by another lineage, besides its load once, a checkpoint of a row the run
-    inserted reading instead its place as it is taken (a cloud deployment counts 8 for a record's
-    first, its load among them, and 1 for each later one, 2026-11-10). `loadIndexRanges`: what a
-    function's modules read at its first nested call beyond its later calls, the most measured on a
-    cloud deployment: a transport module's 12, the component's 5 (2026-11-25); each call spends its
-    module's reused context besides, which the build counts; `foldIndexRanges`, `bornIndexRanges`
-    and `bornContainerIndexRanges`, what a push holds back to fold the fields a record names
+    it before, a component row; `mintBytes`, one whole `mints` page of `mintPage` ids, read and
+    written once for each page a record's inserts reach, besides two copies of the table's name;
+    `field*`, each collaborative field a record writes: its `B` read in the run beyond the value the
+    device counts, and its record and queue rows beyond the changes, and the record's first besides
+    the secret's `keys` row its settle reads to check a capability, a component row;
+    `lineageBytesRead`, the lineage row read for each row a lineage lookup sends (a row it reads, by
+    `get` or a query, reads none: a nested call that reads and writes its row counts its point
+    read, as the device does); `componentRowBytes` the row a mutation of the component's reads and
+    writes, a call of the component's spending no more than the reads the device's own run of it
+    counts; `addressIndexRanges`, the `fields/lineages` lookup a `rev.create`, `rev.retain` or
+    `rev.list` makes of each row it sends, the row and each id its value holds that the run did not
+    insert nor an earlier lookup name by another lineage, besides its load once, a checkpoint of a
+    row the run inserted reading instead its place as it is taken. `loadIndexRanges`: what a
+    function's modules read at its first nested call beyond its later calls, the most a transport
+    module and the component read between them; each call spends its module's reused context
+    besides, which the build counts; `foldIndexRanges`, `bornIndexRanges` and
+    `bornContainerIndexRanges`, what a push holds back to fold the fields a record names
     (`fields/born`): the fold's call once a record, and each field's reads in it, its log, root and
-    rendered (3 to 5 on the local backend by kind), and what settling each list or tree its kind
-    declares reads (9); `viewIndexRanges` and `viewContainerIndexRanges`, each collaborative field a
-    record writes, its `B` view and logged rows, and each list or tree its kind declares: a text's
-    view on its stale snapshot, a transaction of its own whose load it counts, read 17 on a cloud
-    deployment (2026-11-10). `mintPage`: the ids one `mints` page files
+    rendered, and what settling each list or tree its kind declares reads; `viewIndexRanges` and
+    `viewContainerIndexRanges`, each collaborative field a record writes, its `B` view and logged
+    rows, and each list or tree its kind declares: a text's view on its stale snapshot, a
+    transaction of its own whose load it counts. `mintPage`: the ids one `mints` page files
     (`component/sequenced/lineage.ts`), which the replay's `fields/named` binding of a record's
     arguments reads for each minted id they hold; `stepArgumentBytes`: the arguments of a step the
     component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
@@ -578,13 +573,10 @@ Spent:
     `heldFieldDocumentsWritten` is what one held field's hold writes past the documents of its
     containers, which neither meter holds back: the push's hold counts them as its draft writes
     them, and leaves a field's records logged for the settle where they would leave the
-    transaction less than what the push writes after them (fields/log.yaml, Hold). Its control, the dictionary entries of the row value's adoption and of its writer, and
-    the patch of the value into its row, each once, a field the meter knows started writing the
-    second and the last of none (`Meter.START`) (`bench/oracle` `carry rows`, 2026-11-30, every
-    write counted as Convex counts it). An unstarted list whose row holds items without ids wrote 5
-    a field at 1 to 10,000 rows, 4 and 1 body; with their containers, a map of two lists 9, of six
-    lists and trees 17, of three texts 7, a 12 KB text 8, a list of 300 items 11; a started field 1
-    with no ops, a reborn list 3.
+    transaction less than what the push writes after them (fields/log.yaml, Hold). Its control, the
+    dictionary entries of the row value's adoption and of its writer, and the patch of the value
+    into its row, each once, a field the meter knows started writing the second and the last of
+    none (`Meter.START`).
   from: [sync/push.Answered, fields/lineage.Filed, fields/log.Born, fields/log.Hold]
 
 Record:
@@ -597,17 +589,16 @@ Sequencer:
   rule: >-
     `sequencerBatch`: The sequencer's declared bounds, which no transaction metric decides: Convex's
     one-second execution limit and an action's life are not in `getTransactionMetrics`.
-    `sequencerBatch`: records one batch mutation places at most; on a cloud deployment a batch of 16
-    ran about 160 ms, half of it fixed, and at 32 ten typists hold with batches at most 290–551 ms.
-    `sequencerRelay`: batches one driver action starts before it hands over to a fresh one, well
-    inside an action's life at ~150 ms a batch. `sequencerRunning`: batches one driver runs at once,
-    Convex's own `SCHEDULED_JOB_EXECUTION_PARALLELISM` (convex-backend
+    `sequencerBatch`: records one batch mutation places at most, so a batch stays inside the
+    execution limit. `sequencerRelay`: batches one driver action starts before it hands over to a
+    fresh one, so a driver stays inside an action's life. `sequencerRunning`: batches one driver
+    runs at once, Convex's own `SCHEDULED_JOB_EXECUTION_PARALLELISM` (convex-backend
     `crates/common/src/knobs.rs`), half its function concurrency. `snapshotPages` and
     `snapshotBytes`: what one snapshot answer page carries, so a device stages a bounded page
-    whatever the field's size (measured: 6.0 MB peak heap installing a million characters, against
-    146 MB unbounded). `copyRebase`: span bytes the text copy holds before it writes a new base,
-    however short the text, so a short text is not rewritten whole every few batches. `copySpan`:
-    level L−1 spans one level-L span composes, so a cover reads fewer than `copySpan` spans a level.
+    whatever the field's size. `copyRebase`: span bytes the text copy holds before it writes a new
+    base, however short the text, so a short text is not rewritten whole every few batches.
+    `copySpan`: level L−1 spans one level-L span composes, so a cover reads fewer than `copySpan`
+    spans a level.
   from: [principles.OnePath]
 
 Text:

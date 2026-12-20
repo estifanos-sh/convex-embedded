@@ -428,7 +428,7 @@ Turn:
     reaches the device through the field's feed. A record whose handler takes the field as an undeclared
     argument (`note: v.string()`) is replaced so whenever another write landed before it, its
     correction the handler's whole write; its device shows the record re-keyed over the landed
-    head until that answer arrives, then the answer, the one swap of a shown value Principle 4
+    head until that answer arrives, then the answer, one of the swaps of a shown value Principle 4
     allows (principles.yaml, Deterministic; fields/log.yaml, Prepared), which declaring the
     argument (`e.text()`, `e.list()`) removes.
   from: [principles.Convex, principles.NoLoss]

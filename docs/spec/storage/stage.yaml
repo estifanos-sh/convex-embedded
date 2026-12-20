@@ -17,7 +17,7 @@ Staged:
 Frozen:
   rule: >-
     The stage is the outbox's browser half (storage/outbox.md), the writes a page has not yet handed
-    to the store, so Principle 9's exemption of the outbox covers it and names no third container: a
+    to the store, so Principle 9's exemption of the outbox covers it and names no further container: a
     key's version names its format, every later build reads each version, and one that meets a
     version it does not know passes over it. It holds no store's internal number, so an emptying or
     a layout change leaves every key meaning what it meant.

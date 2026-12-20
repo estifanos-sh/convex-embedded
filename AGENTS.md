@@ -86,10 +86,13 @@ service or credential, or shared infrastructure goes to the owner.
    mutations, `ctx.db`, pagination, file storage and their errors behave as Convex's do. Where the
    device must differ (offline) it differs in the one way its spec rule states, never by a mode or option.
 2. **One clean path.** One implementation and one rule per behaviour: no arbitrary number, no
-   threshold that switches algorithms, no fallback, no second read path. A bound exists only where
-   something outside imposes it (a Convex limit, an approved protocol rule such as 256 commands a
-   record), and crossing it is a typed refusal (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that
-   writes nothing. Code no product path reaches is deleted.
+   threshold that switches algorithms, no fallback, no second read path. Every write, access and
+   sealing invariant has one choke point that every verb passes through, never a per-verb recheck.
+   A bound exists only where something outside imposes it (a Convex limit, an approved protocol
+   rule such as 256 commands a record), and crossing it is a typed refusal
+   (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing, but only for the application's
+   own work: the protocol's own overhead or backlog never refuses an application call and is split
+   into bounded steps. Code no product path reaches is deleted.
 3. **Events, never elapsed time.** An outcome is decided by causal facts, counts or explicit
    state, and every wait ends when its event arrives: a reply, a socket's close or error, an
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a
@@ -102,42 +105,56 @@ service or credential, or shared infrastructure goes to the owner.
    QUIC's own timers (RFC 9000, RFC 9002) and the relay socket's reconnect on Convex's backoff
    (`docs/spec/principles.yaml`, Events).
 4. **Reads are deterministic.** Online, an answer is the deployment's copy, loading (`undefined`)
-   until it lands; offline, the store is the device's whole truth. A page appears whole, a list is
-   the in-order prefix of loaded pages, and nothing renders a stand-in that later swaps. A field
-   held only as a manifest is waited for online and refused `EMBEDDED_UNHELD` offline. Every answer
-   is the deployment's at a version or the handler's own run over that version and the device's
-   pending writes: the device runs a query exactly when it holds every row the run reads (an
-   automatic, exact optimistic update), and otherwise the query keeps the deployment's last
-   answer until its next one lands, online or offline (`docs/spec/queries/watches.yaml`, Holds,
-   Unreturned).
+   until it lands; offline, the store is the device's whole truth. A page appears whole and a list
+   is the in-order prefix of loaded pages. Nothing renders a stand-in that later swaps but the
+   closed list the spec allows: an explicit `optimisticUpdate`'s rollback
+   (`docs/spec/mutations/optimistic.yaml`, Plain), the offline-to-online reconnect
+   (`docs/spec/queries/watches.yaml`, Reconnected) and a collaborative write's correction
+   (`docs/spec/fields/merge.yaml`, Turn). A field held only as a manifest is waited for online and
+   refused `EMBEDDED_UNHELD` offline. Every answer is the deployment's at a version or the
+   handler's own run over that version and the device's pending writes: the device runs a query
+   exactly when it holds every row the run reads (an automatic, exact optimistic update), and
+   otherwise the query keeps the deployment's last answer until its next one lands, online or
+   offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A device-authored or peer-placed
+   image never satisfies a deployment settlement, release or authoritative-read barrier.
 5. **No write is lost.** A write is applied, or refused with a typed code and kept on its device
-   as a `rejected` revision; never vanished, silently partial, or retried forever.
+   as a `rejected` revision; never vanished, silently partial, or retried forever. Every deferred
+   effect is transactional: a refusal or rollback undoes only its own unit's delta and never drops
+   deferred work queued before or beside it.
 6. **Authorization is the application's code.** A query discloses exactly what its handler
    returns, a mutation checks access again, and the device holds only what a held query disclosed.
+   A table naming an `e.audience` room discloses to that room's verified members what membership
+   admits (`docs/spec/fields/sealed.yaml`, Audience), and confidentiality fails closed: an
+   audience without a verified keyless root is keyed.
 7. **Cost is what is touched.** Every path costs what it reads, writes or returns times a
    logarithmic factor; a quadratic is a bug. A value keeps one representation inside the system.
 8. **Typed and measured.** Every visible failure is a typed lexicon code. Problems are found by
    reading the paths, by cross-model review and by one seeded whole-system oracle
    (`node packages/embedded/bench/run.ts --race oracle`); no example suites. Its growth sweep is the
    quadratic gate: an operation whose counted work a unit grows more than twofold when one size axis
-   grows tenfold is red. Size is reported, never gated.
+   grows tenfold from at least 100 is red. Size is reported, never gated.
 9. **Nothing ships for compatibility before release.** A protocol or layout change rotates its
-   contract and deletes the old path; no aliases or translation paths. The two exceptions are the
-   outbox (`docs/spec/storage/outbox.md`, Frozen): the writes a store has not sent, kept in a
-   format frozen for good, which a later version that cannot read the store replays after emptying
-   it; and sealed data (`docs/spec/fields/sealed.yaml`, Frozen): the envelopes, wraps, sender
-   records and keyring entries only members' devices can write, in layouts frozen for good, which
-   every later version reads.
+   contract and deletes the old path; no aliases or translation paths. The three frozen surfaces
+   are the only ones read across versions: the outbox (`docs/spec/storage/outbox.md`, Frozen), the
+   writes a store has not sent, kept in a format frozen for good, which a later version that cannot
+   read the store replays after emptying it; sealed data (`docs/spec/fields/sealed.yaml`, Frozen),
+   the envelopes, wraps, sender records and keyring entries only members' devices can write, in
+   layouts frozen for good, which every later version reads; and the lane-negotiation envelopes
+   (`docs/spec/sync/upgrade.yaml`, Envelope), the standing reads and handshake offers every version
+   answers, an open record read by name.
 10. **No state is implicit** (`docs/spec/principles.yaml`, Explicit). A value whose fields make
     sense only in some combinations is one sum type (Rust enum, TypeScript discriminated union,
     Swift enum, Kotlin sealed type), each variant holding exactly the data valid in it. A process's
     phase, lifecycle and every wait are variants of its one state value, each wait holding the id of
     what ends it; no flag, option, counter, timestamp or sentinel (-1, 0, `""`, NaN, `MAX`) read as
-    a stage stands beside it. Collections kept in step are one keyed record; state is a field of
-    its owner, never a captured `let` or module state; a call valid only after another is a state
-    or a typestate; a derived value is derived, never stored beside its source. A state changes
-    only on its owner's thread, queue or actor. An invalid combination that can be written down is
-    a bug whether or not any path reaches it.
+    a stage stands beside it. Collections kept in step are one keyed record; state lives in its true
+    scope and is a field of its owner, never a captured `let` or module state (a transaction's
+    staged writes belong to the transaction and its savepoints, never a per-call shadow); a call
+    valid only after another is a state or a typestate; a consumer requiring a prerequisite
+    receives it from the state that holds it, never by reading an unset slot; a derived value is
+    derived, never stored beside its source. A state changes only on its owner's thread, queue or
+    actor. An invalid combination that can be written down is a bug whether or not any path reaches
+    it.
 11. **Usage decides a trade-off** (`docs/spec/principles.yaml`, Usage). Where the principles above
     leave a choice between costs, the design follows how the product actually uses the system: the
     calls Convex, the core, the store and the engine make of one another, in the order they make

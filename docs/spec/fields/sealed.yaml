@@ -142,47 +142,12 @@ Frozen:
     (`packages/embedded/src/contract/seal.ts`) and generated, with their signature, HPKE, HKDF and
     additional data labels: only members' devices can write them, under keys no later version can
     re-seal, so a later algorithm or layout is a new suite beside this one (Suited), every later
-    version reads each suite it declares, and no contract rotation makes one unreadable; beside storage/outbox.md's Frozen, the second of
-    Principle 9's two exceptions. The keyring entry's layout changed once before any store held
-    one, its body taking the anchor between its signer and its op (sync/keys.yaml, Anchored), and
-    again before release, its member `Kind` gaining `sealer` after `account` (sync/keys.yaml,
-    Sealer), an addition that leaves every earlier entry's bytes as they were, and once more
-    before release, its `Op` gaining `approved` after `succeeds` (sync/keys.yaml, Approved), an
-    addition that leaves every earlier entry's bytes as they were, and once more before release,
-    its `Op` gaining `invite` and `invited` after `approved` (sync/keys.yaml, Invited) and `anchor`
-    after `invited` (sync/keys.yaml, Anchored), an addition that leaves every earlier entry's bytes
-    as they were; and once more before release, for rooms: `Add` gaining `via`, the accounts whose
-    entries gave its signer the pin it adds under (sync/keys.yaml, Trusted), `Invite` gaining
-    `recipient`, the escrow's X25519 half (sync/keys.yaml, Invited), no store holding an entry of
-    the earlier shapes; and once more before release (owner, 2026-12-06), `Invited` gaining
-    `inviter`, the anchor in the inviter's account log its invite's void is read at
-    (sync/keys.yaml, Invited), no store holding an `Invited` of the earlier shape; and once more
-    before release (2026-12-07), `Succeeds` gaining `successions` and `generations`, what the row's
-    roots before it held, so a device that first meets a row past a succession reads its era and
-    ordinals from the log it verifies (sync/keys.yaml, Succeeded), no store holding a `Succeeds`
-    of the earlier shape; and once more before release (2026-12-07), the entry's body gaining
-    `from` after its op, the length and digest of the succeeded log's entry it re-appends
-    (sync/keys.yaml, Reappended), every entry's bytes gaining its absent tag, no store holding an
-    entry of the earlier shape; and once more before release (owner, 2026-12-11), every envelope,
-    wrap, sender record and published key naming its suite first where an envelope named a
-    version, the wrap moving to X-Wing (Suited), `Root`, `Add`, `Reset`, `Linked` and `Approved`
-    gaining `public`, and a `Key`'s and an `Invite`'s `recipient` becoming a public, no released
-    store holding a sealed value; and once more before release (2026-12-12), every entry's body
-    naming its suite first, a sender record signed over its wrap's whole spelling, and a
-    recipient's key derived as X-Wing's `DeriveKeyPair` derives it (sync/seal.yaml, Published)
-    where its seed stood as the private key, no released store holding a sealed value; it is
-    frozen again from there. Since then (owner, 2026-12-12) the root's `Name` gained `row{table,
-    row, keyed}` as its third variant, after `account` and `audience`: the keyed fact of an
-    audience row signed into its root (sync/keys.yaml, Generation) and the row named by its
-    creator's minted id until a `Named` gives the hosted one (sync/keys.yaml, Hosted). It is an
-    addition, as `sealer`, `approved`, `invite`, `invited` and `anchor` were: an `account` or
-    `audience` root keeps its tag and every byte after it, so its signature, its digest (the root
-    every later entry chains from, every wrap and sender record names and every envelope's
-    additional data binds, Bound) and every envelope and wrap sealed under its log are unchanged,
-    and every verifier reads an `audience` root's log by the rule that admitted it. A reader before
-    the addition refuses a `row` root's tag as out of range, so a store that held one is never read
-    by a version that cannot verify it. A later fact about a root is again a variant added beside
-    these, never a field added to one.
+    version reads each suite it declares, and no contract rotation makes one unreadable; beside
+    storage/outbox.md's Frozen and sync/upgrade.yaml's Envelope, one of Principle 9's three frozen
+    surfaces. A later fact about a layout is a variant added beside the others, never a field added
+    to one: an addition leaves every earlier entry's bytes, signature and digest as they were, and a
+    reader before it refuses the new tag as out of range, so a store that held one is never read by
+    a version that cannot verify it.
   from: [principles.NoCompat, principles.NoLoss]
 
 Suited:
@@ -497,16 +462,8 @@ Layouts:
     (sync/keys.yaml, Keyring). `tools/generate.ts` generates their types and binary codecs
     (`crates/seal/src/layout.rs`) and folds them into the `storage` and `host` identities. Every sealed
     layout is frozen (fields/sealed.yaml, Frozen): a member's device wrote it under a key no
-    later version can re-seal, so a change is a new layout beside this one, never an edit of it, but
-    before release, which added `approved`, then `invite`, `invited` and `anchor` to `Op`, `via` to
-    `Add`, `inviter` to `invited`, the `Anchor` in the inviter's account log an invite's void is
-    read at, `successions` and `generations` to `succeeds`, what the row's roots before it held, and
-    `from` to `Body`, the place and digest of the entry of the succeeded log an entry re-appends,
-    then named the suite first in every envelope, wrap, sender record and public, and then in
-    every entry's body (Suited)
-    (fields/sealed.yaml, Frozen); and after it was frozen again, `Name` gained `row` after
-    `audience`, a variant added beside the others, never an edit of one (Frozen). A `Name`'s strings are bounded by Convex's own identifier and id
-    lengths, and a longer one is refused `limitExceeded`, never cut. A wrap's keyring, key, member
+    later version can re-seal, so a change is a new layout beside this one, never an edit of it. A
+    `Name`'s strings are bounded by Convex's own identifier and id lengths, and a longer one is refused `limitExceeded`, never cut. A wrap's keyring, key, member
     and recipient, and a sender record's keyring, generation and sender key, are the row's columns
     its signature or HPKE info binds, so the layouts carry none of them twice. An audience's `Add`
     of an account after its first `Key` names the account generation it is wrapped to, signed, so no

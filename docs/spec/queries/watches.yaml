@@ -128,7 +128,7 @@ Holds:
     showed, so it is handed nothing. Offline, a watch that answered a value and whose run reads
     other than the copy it holds, a copy the store cannot read back (runtime/dispatch.yaml,
     Readback), keeps that value and is handed nothing, never the run's own answer in its place,
-    until a run whose copy reads back, or the reconnect, answers it (principles.Offline).
+    until a run whose copy reads back, or the reconnect, answers it (principles.Deterministic).
     Every write it owes an answer for resolves only once it answers at or after the write
     (mutations/settlement.yaml, Answered), as a Convex mutation resolves with the transition its
     queries show it in; the session ends that wait by the answer, a refusal, or a move off

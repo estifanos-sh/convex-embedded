@@ -76,7 +76,8 @@ Unreplicated:
 Retention:
   rule: >-
     A finished job (succeeded, failed, canceled) stays as long as Convex keeps it
-    (`SCHEDULED_JOB_RETENTION`, one week from its `updated_time`), then is deleted with its id
+    (`SCHEDULED_JOB_RETENTION`, one week from its completion, Convex's `completed_ts`, which is a
+    finished job's `updated_time` here, since a finished job changes no more), then is deleted with its id
     mapping, the get answering `null` and the query omitting it; a pending or running job never
     expires. Expiry is the store's deadline wake, and finding the expired jobs reads only them.
   from: [principles.Convex, principles.Events, principles.Cost]

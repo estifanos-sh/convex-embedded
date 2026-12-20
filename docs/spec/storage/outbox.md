@@ -7,7 +7,7 @@ rides in the frame of the calls it committed (Batch).
 
 ## Frozen
 
-The outbox is one of Principle 9's two exceptions, sealed data the other (`docs/spec/fields/sealed.yaml`, Frozen): every later version reads each of its versions, a change
+The outbox is one of Principle 9's three frozen surfaces, with sealed data (`docs/spec/fields/sealed.yaml`, Frozen) and the lane-negotiation envelopes (`docs/spec/sync/upgrade.yaml`, Envelope): every later version reads each of its versions, a change
 to what it holds is a new version, and no layout, engine, wire, pack or contract change can make it
 unreadable.
 One module of the store crate reads and writes the format, and it reads nothing of the store.

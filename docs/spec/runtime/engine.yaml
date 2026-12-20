@@ -151,11 +151,14 @@ Polled:
 
 Memory:
   rule: >-
-    An engine's heap holds Convex's function memory limit: every block its runtime holds, the
-    modules', the runtime's and each run's, counts against Convex's V8 heap limit,
-    `ISOLATE_MAX_USER_HEAP_SIZE` plus `ISOLATE_MAX_HEAP_EXTRA_SIZE` (96 MiB), which Convex's own
-    wasm runtime holds its modules and function to. Every allocation past it is refused, a catch's
-    as much as the one it caught, and so is one the platform cannot make; the run it was made for,
+    An engine's heap is held to Embedded's own bound of 96 MiB, Convex's `ISOLATE_MAX_USER_HEAP_SIZE`
+    plus `ISOLATE_MAX_HEAP_EXTRA_SIZE`: every block its runtime holds, the modules', the runtime's
+    and each run's, `ArrayBuffer`s included, counts against it. It is tighter than Convex's own: V8
+    holds `ArrayBuffer`s to a separate 64 MiB pool (`ISOLATE_MAX_ARRAY_BUFFER_TOTAL_SIZE`) beside
+    that heap, and its wasm runtime (`WASM_UDF_MAX_HEAP_SIZE`) to the three together, runtime
+    globals excluded, so a run Convex admits can be refused here. Every allocation past it is
+    refused, a catch's as much as the one it caught, and so is one the platform cannot make; the
+    run it was made for,
     or the module whose evaluation made it, ends past every catch at its next poll, settle or
     resume, with Convex's text `JavaScript execution ran out of memory (maximum memory usage: 64
     MB)`, ahead of any ending that follows from the refusal (a rejection it left unhandled). The
@@ -165,7 +168,7 @@ Memory:
   from: [runtime/limits/transactions.Memory, principles.Convex, principles.Typed]
   source:
     - name: convex-backend
-      what: "`ISOLATE_MAX_USER_HEAP_SIZE`, `ISOLATE_MAX_HEAP_EXTRA_SIZE`, `WASM_UDF_MAX_HEAP_SIZE`"
+      what: "`ISOLATE_MAX_USER_HEAP_SIZE`, `ISOLATE_MAX_HEAP_EXTRA_SIZE`, `ISOLATE_MAX_ARRAY_BUFFER_TOTAL_SIZE`, `WASM_UDF_MAX_HEAP_SIZE`"
       url: https://github.com/get-convex/convex-backend/blob/main/crates/common/src/knobs.rs
     - name: convex-backend
       what: "`OutOfMemoryError`"
