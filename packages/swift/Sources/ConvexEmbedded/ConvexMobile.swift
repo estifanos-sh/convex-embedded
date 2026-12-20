@@ -155,8 +155,8 @@ public enum AuthState<T> {
 }
 
 /// docs/spec/runtime/swift.yaml, Shape
-public protocol AuthProvider<T> {
-  associatedtype T
+public protocol AuthProvider<T>: Sendable {
+  associatedtype T: Sendable
 
   /// docs/spec/runtime/swift.yaml, Shape
   func login(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> T
@@ -330,7 +330,7 @@ private final class AuthSession<T>: @unchecked Sendable {
 }
 
 /// docs/spec/runtime/swift.yaml, Shape
-public class ConvexClientWithAuth<T>: ConvexClient, @unchecked Sendable {
+public class ConvexClientWithAuth<T: Sendable>: ConvexClient, @unchecked Sendable {
   private let authProvider: any AuthProvider<T>
   private let authSession = AuthSession<T>()
   private let refresh = Refresh<T>()
@@ -415,11 +415,11 @@ public class ConvexClientWithAuth<T>: ConvexClient, @unchecked Sendable {
 }
 
 /// docs/spec/runtime/swift.yaml, Authed
-private final class Refresh<T>: @unchecked Sendable {
+private final class Refresh<T: Sendable>: @unchecked Sendable {
   private let lock = NSLock()
   private var flight: Task<T, Error>?
 
-  func run(_ body: @escaping () async throws -> T) async throws -> T {
+  func run(_ body: @Sendable @escaping () async throws -> T) async throws -> T {
     let task = lock.withLock {
       if let flight { return flight }
       let task = Task { try await body() }
