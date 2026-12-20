@@ -41,7 +41,7 @@ export class Check {
     return Snapshot.join(await this.field(asked), writer);
   }
 
-  /** {@link Hold} {@link Hold} {@link Reseeded} */
+  /** {@link Hold}  {@link Reseeded} */
   async field(asked: Asked): Promise<Snap> {
     const recorded = new Recorded(this.reads);
     try {

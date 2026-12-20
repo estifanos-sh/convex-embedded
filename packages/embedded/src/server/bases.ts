@@ -26,14 +26,13 @@ import type { Viewed } from "../component/viewed";
 import { Unminted } from "./unminted";
 import type {
   Adopted,
-  Delta,
   Faithful,
-  Fence,
-  Rendered,
+  Hold,
   Reads,
+  Rendered,
+  Settled,
   Snapshot,
   Stated,
-  Hold as TailLaw,
   Unlanded,
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
@@ -209,7 +208,7 @@ export class Bases {
     return this.#adopted;
   }
 
-  /** {@link TailLaw} */
+  /** {@link Hold} */
   tails(names: (table: string, rowId: string) => string): { field: string; tail: Tailed }[] {
     return [...this.#tails].map(([ref, tail]) => ({
       field: this.#spelled(ref, names),
@@ -217,7 +216,7 @@ export class Bases {
     }));
   }
 
-  /** {@link Delta} */
+  /** {@link Settled} */
   fresh(names: (table: string, rowId: string) => string): Map<string, Handed> {
     return new Map([...this.#fresh].map(([ref, held]) => [this.#spelled(ref, names), held]));
   }
@@ -292,13 +291,13 @@ export class Bases {
     return this.#fields.has(key(table, rowId));
   }
 
-  /** {@link Snapshot}, {@link Fence} */
+  /** {@link Snapshot}, {@link Hold} */
   snapshots(table: string, rowId: string): boolean {
     const at = key(table, rowId);
     return this.#fields.has(at) || this.#held.has(at);
   }
 
-  /** {@link Snapshot}, {@link Fence} */
+  /** {@link Snapshot}, {@link Hold} */
   async read(
     table: string,
     rowId: string,

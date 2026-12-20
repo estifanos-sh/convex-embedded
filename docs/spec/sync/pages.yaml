@@ -22,8 +22,8 @@ Watch:
     One change costs the deployment at most plain Convex's rerun of each query it touches, once for
     every device holding the same read, and never grows with what a device holds that the change did
     not touch. So a page is one standing read of its span (`embedded:pull` `rows`) whose arguments
-    name the query, its arguments, the cursor, pinned end, bounds, followed fields and owed count,
-    and nothing the device holds of it: devices holding one span share one subscription key
+    name the query, its arguments, the cursor, pinned end, bounds and owed count, and nothing the
+    device holds of it, its feeds following on their own (fields/log.yaml, Feed): devices holding one span share one subscription key
     (Caller), a device subscribes a page once, and Convex runs it again only when a document or
     range its run read changes, never adding or removing a subscription for a change. Each answer
     is the run's whole result at its snapshot, as a Convex query's is (Stateless): every row in page
@@ -42,20 +42,13 @@ Watch:
 
 Rewritten:
   rule: >-
-    A row the store rewrites by anything but a page's own answer leaves each other page listing it
-    with a fingerprint of content the store no longer holds, where Watch takes a fingerprint to
-    name its row's content exactly (Fingerprint): watched again, such a page would be answered that
-    it holds the row, even once the deployment's row is again the content it last answered, and
-    land the store's copy in place of the deployment's (CatchUp). So the rewrite drops the row's
-    fingerprint from each such page, in the store's set and the page the driver holds alike, and
-    the page's next watch names the row unheld, as Watch leaves out a row read again, so the
-    deployment answers it whole. A page's landing that writes a row's new body drops it from every
-    other page listing the row; a settled write released (Applied) drops it from each page no scope
-    written this session names (CatchUp), since every page a scope names has answered at or after
-    the write and its fingerprint names the row that answer carried. The store finds a row's
-    fingerprints by the row (storage/layout.md, Pages), so a rewrite costs the pages listing the
-    row, a logarithmic factor each, and a dormant page drops its fingerprints in use whole, to be
-    read again from the store once watched, as a reopened store's are.
+    A row the store rewrites by anything but a page's own answer drops its fingerprint from each
+    page listing it, in the store's set and the page the driver holds alike, so the page's next
+    answer, whole at its snapshot (Watch), writes the deployment's row over the store's copy
+    (CatchUp). A settled write released (Applied) drops it from each page no scope written this
+    session names, since every page a scope names has answered at or after the write. The store
+    finds a row's fingerprints by the row (storage/layout.md, Pages), so a rewrite costs the pages
+    listing the row, a logarithmic factor each.
   from: [Watch, Fingerprint, CatchUp, Applied, principles.Deterministic, principles.Cost]
 
 Caller:
@@ -600,18 +593,6 @@ CatchUp:
   from: [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost]
   checked: [paged, relaunch]
 
-Known:
-  rule: >-
-    A read hands the fingerprints the device names to its runs up to the first run that answers
-    rows (not a refusal, nor a cursor alone), and none to any run past it: the device sends them in no page order (sorted, as
-    the store holds them, Unchanged), so no later run can be handed only those of its range. The later run answers each row it read, as an open's does, and the re-run leaves out of
-    its answer each row but a withheld one whose fingerprint the device names, naming every member.
-    So a read's runs take the device's fingerprints once, never once a run, and what a later run
-    carries across its call is the rows it read. A `rows` read, which answers `split` for a span
-    its first piece does not hold whole, holds the rest past that piece pending and runs no later
-    run.
-  from: [Reduced, Watch, queries/pagination.Split, principles.Cost]
-
 Cost:
   rule: >-
     A watch costs what the page returns, within a log factor, once for every device holding the
@@ -634,19 +615,18 @@ Reduced:
     handler where its tables are and is the only call Convex bounds by the read's residual budget
     (`transactionLimits`), so a run past it is refused alone while the read answers (Line); every
     other call is one the handler makes. The transport reduces its run where it ran to what the
-    read's answer is built from: every row's fingerprint in page order, the rows whose fingerprint
-    the device does not name, each with the fields the read seals a capability for, and the part
-    unless the device names its hash, an open's or re-run's every withheld row, as one text of its
+    read's answer is built from: every row's fingerprint in page order, every row it returns, each
+    with the fields the read seals a capability for, and the part, an open's or re-run's every withheld row, as one text of its
     table and id, and its members too. An open names no fingerprint and answers none, so its
     runs hash no row. So no row crosses the call whole but those the answer
-    carries and a later run's (Known), and each row is hashed at most once and tested for
+    carries, and each row is hashed at most once and tested for
     disclosure once, where it was read. A value the run returns that is no Convex value
     is refused as Convex's own crossing refuses it, and the reads of the files the rows name
     (`_storage`) draw on the same residual budget as the handler's, so a run they carry past it is
     refused alone, `limitExceeded`. A run the tiling drops (it read none of its
     pin's rows, or fewer than its page) answers its cursor and reads alone. A read making a
     further call into the component for what one call returns, or a transport answering rows the
-    answer drops but a later run's, is a bug.
+    answer drops, is a bug.
   from:
     [Transport, Sealed, Cost, Lean, Unreturned, runtime/limits/transactions.Line, principles.Cost]
   source:

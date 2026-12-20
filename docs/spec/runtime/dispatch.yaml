@@ -186,7 +186,7 @@ Foreseen:
     those it wrote, which its caller reads again once it answers, the ids whose lineage its lookups
     hold), the rows written since their last seat (mutations/nested.yaml, Seated), the minted pages
     and prefixes its inserts reached, the rows it inserted, whose held fields the push reads nothing
-    of (fields/log.yaml, Born), the plainly written rows its log fences (fields/log.yaml, Fence), and
+    of (fields/log.yaml, Born), the plainly written rows its log fences (fields/log.yaml, Hold), and
     the held fields it writes, in order; what the device cannot see (a record before this one that
     filed a prefix, a start the deployment collected, whether its call admitted) it holds back at
     the most either stand would spend. None of it is rolled back with a nested call's writes but the

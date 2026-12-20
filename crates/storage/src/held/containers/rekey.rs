@@ -141,7 +141,7 @@ pub(super) struct Rekey {
     lanes: Vec<Lane>,
 }
 
-/// docs/spec/fields/log.yaml, Rekeyed
+/// docs/spec/fields/log.yaml, Flipped
 pub(super) struct Theirs<'a> {
     pub(super) heads: &'a [(Vec<String>, Head)],
     pub(super) foreign: bool,
@@ -189,7 +189,7 @@ impl<'a> Laid<'a> {
 }
 
 impl Rekey {
-    /// docs/spec/fields/log.yaml, Rekeyed
+    /// docs/spec/fields/log.yaml, Flipped
     pub(super) fn new(
         seed: &Containers,
         theirs: &Theirs<'_>,
@@ -257,7 +257,7 @@ impl Rekey {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Rekeyed
+    /// docs/spec/fields/log.yaml, Flipped
     pub(super) fn record(
         &mut self,
         record: &Draft,

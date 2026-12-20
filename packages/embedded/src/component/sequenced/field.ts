@@ -52,16 +52,14 @@ import { type Container, type Read as TreeRead, Tree } from "./tree";
 import { Tail } from "./tail";
 import { View } from "./view";
 import type {
-  Absorbed as AbsorbedLaw,
-  Asked,
   Adopted,
   Born,
+  Bounded,
   Containers,
   Control,
   Dead,
   Exact,
-  Forced,
-  Highest,
+  Hold,
   Listed,
   Located,
   Moved,
@@ -69,16 +67,14 @@ import type {
   Released,
   Removed,
   Rendered as RenderedLaw,
-  Bounded,
   Root as RootLaw,
+  Settled,
   Shown,
   Split,
   Started,
-  Stated,
   State,
-  Hold as TailLaw,
+  Stated,
   Unplaced,
-  Walk,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Marks } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -137,7 +133,7 @@ export class Field {
     this.lists = { held: tail.seeds, marks: tail.marks, tail };
   }
 
-  /** {@link Walk} */
+  /** {@link Settled} */
   again(): Field {
     return new Field(
       this.db,
@@ -151,7 +147,7 @@ export class Field {
     );
   }
 
-  /** {@link TailLaw} {@link Started} */
+  /** {@link Hold} {@link Started} */
   static async open(
     this: void,
     db: QueryCtx["db"],
@@ -538,7 +534,7 @@ export class Field {
     return routes;
   }
 
-  /** {@link RenderedLaw} {@link Forced} {@link Walk} {@link Marks} */
+  /** {@link RenderedLaw} {@link Settled}  {@link Marks} */
   async cuts(
     rows: readonly Logged[],
     regions: readonly Row[],
@@ -650,14 +646,14 @@ export class Field {
     return answered;
   }
 
-  /** {@link Asked} */
+  /** {@link Settled} */
   #absorbed(slot: string, ...views: readonly View[]): Absorbed | undefined {
     const held = this.tail.absorbed.get(slot)?.past(this.state);
     for (const view of views) held?.asked(view);
     return held;
   }
 
-  /** {@link AbsorbedLaw} */
+  /** {@link Settled} */
   #absorbing(
     slot: string,
     named: View,
@@ -904,7 +900,7 @@ export class Field {
     }
   }
 
-  /** {@link Walk} {@link Unplaced} */
+  /** {@link Settled} {@link Unplaced} */
   async walk(
     steps: readonly (readonly [View, View])[],
     own?: string,
@@ -1002,7 +998,7 @@ export class Field {
     return sum;
   }
 
-  /** {@link TailLaw} */
+  /** {@link Hold} */
   async view(
     after: View,
     pending?: Row,
@@ -1283,7 +1279,7 @@ export class Field {
     return node === null ? [] : [db.delete("fieldNodes", node)];
   }
 
-  /** {@link TailLaw} */
+  /** {@link Hold} */
   async rows(view: View): Promise<Logged[]> {
     return await this.tail.take(view.past(this.state), this.entered, this.shown, async (missing) =>
       logDots(this.db, this.ref, missing),
@@ -1308,12 +1304,12 @@ export class Field {
     return placing;
   }
 
-  /** {@link Highest} */
+  /** {@link Settled} */
   async key(id: Id): Promise<string | undefined> {
     return await this.#ids(this.tail.keys).key(id);
   }
 
-  /** {@link Unplaced} {@link Highest} */
+  /** {@link Unplaced} {@link Settled} */
   async whole(slot: string, units: readonly Unit[], view: View): Promise<Placer> {
     const placing = await Placer.whole(
       this.#ids(this.tail.keys),

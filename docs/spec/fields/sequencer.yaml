@@ -4,40 +4,19 @@
 
 Lag:
   rule: >-
-    A deferred record's rows, its whole effect and of one row (fields/log.yaml, Hold), are in
-    the row after the push that inserted them commits and its settle runs, so between them every
-    client reading the row, a hosted Convex client's query included, reads it without them, until
-    the settle renders it; a device that pushed the record reads `queued` until the feed brings
-    the record's row, which needs the bound of a page the row's change reruns or of one read again
-    for it (fields/log.yaml, Reread), and until then shows its own write, never the field without
-    it. A
-    held field's record (fields/merge.yaml, Holds) has no feed: its device reads `queued` while the
-    record waits on the fold that renders its row, the chunk answer at or past the transition whose
-    status showed it folded being the event, unless the deployment refused the field's chunk read
-    or the device no longer holds the row, the commit that deleted it, a local one included, being
-    that event. A
-    row no watched page lists has no such page coming, so it holds no `idle` from the moment it
-    leaves the last of them, that page's landing being the event, nor does a row the
-    device no longer holds, whose log the deployment collects and whose rows it never shows
-    (fields/log.yaml, Collected), and only an answered row is owed: one still queued waits on its
-    own push. Until the fold its row is owed to its writer, which the deployment answers for any
-    row its device names, watched or not (fields/log.yaml, Owed). Its push does not render into a row its
-    transaction does not otherwise hold, which every push of the field would then contend for, and its snapshot precedes its own commit (fields/log.yaml, Control). A
-    wake folds rather than an action since a fold in a mutation is one transaction with its row.
-    A deferred row folds in the order of the view its push read: before an outside write its
-    view did not see and after one it saw (fields/log.yaml, Adopted), which is commit order but
-    where the write commits after the push's view and before its commit with no row before the
-    push having seen it; the push then folds before the write, the serial order that agrees with
-    what its handler read (owner, 2026-11-29), while a push that holds its row reads it in its
-    transaction and folds in commit order. Of outside writes with rows between them, each that a
-    row's view adopted is a stage of the window's logged chain (fields/log.yaml, Adopted), and a
-    row folds after the stages its view stood on and before the rest, the same rule stage by
-    stage. Two cases keep the fold's order apart from commit order: an outside write that moves
-    nothing, a value the chain's last adoption already shows written again, or written and then
-    written back with no row's view between, reads as no write and the row keeps the device's;
-    and rows past a slice that ends inside the window fold after the outside writes.
-    The held fields of a row that are not read in are noted none: a driver counts every field at its
-    first count, and a settlement's refile names them by the row's filing at their first read.
+    A record's collaborative effect reaches its row when its settle runs, or at once where its push
+    writes the row anyway (fields/log.yaml, Hold); until then every client reading the row reads
+    it without the record, as it reads a Convex mutation not yet committed. Its device reads
+    `queued` until its feed brings the record's row, every collaborative kind alike, and shows its
+    own write meanwhile, never the field without it (fields/log.yaml, Feed, Reread). A row no
+    watched page lists has no page coming, so it holds no `idle` once it leaves the last of them,
+    nor does a row the device no longer holds (fields/log.yaml, Collected), and only an answered
+    row is owed, which the deployment answers for any row its device names (fields/log.yaml, Owed).
+    A wake folds rather than an action since a fold in a mutation is one transaction with its row.
+    Rows fold in log order, which is their commit order, and an outside write a settle meets is
+    adopted where it stands (fields/log.yaml, Adopted). The held fields of a row that are not read in
+    are noted none: a driver counts every field at its first count, and a settlement's refile names
+    them by the row's filing at their first read.
   from:
     [
       fields/log.Control,

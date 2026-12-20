@@ -280,16 +280,16 @@ pub enum Answer {
     Unread,
     /// docs/spec/sync/push.yaml, Untyped
     Kept,
-    /// docs/spec/fields/log.yaml, Rekeyed
+    /// docs/spec/fields/log.yaml, Flipped
     Rekeyed,
 }
 
-/// docs/spec/fields/log.yaml, Reseeded, Rekeyed
+/// docs/spec/fields/log.yaml, Reseeded, Flipped
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seeded {
     /// docs/spec/fields/log.yaml, Reseeded
     Landed,
-    /// docs/spec/fields/log.yaml, Rekeyed
+    /// docs/spec/fields/log.yaml, Flipped
     Owed,
 }
 
@@ -412,7 +412,7 @@ struct Hold {
     ask: bool,
     /// docs/spec/fields/log.yaml, Unlanded
     row: Option<(u128, Arc<Value>, Option<Respelled>)>,
-    /// docs/spec/fields/log.yaml, Reseeded, Rekeyed
+    /// docs/spec/fields/log.yaml, Reseeded, Flipped
     seeded: Seeded,
     /// docs/spec/sync/peers.yaml, Released
     statused: Vec<(Writer, Option<Status>, Admission)>,

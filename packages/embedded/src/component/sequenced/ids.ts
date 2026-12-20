@@ -2,7 +2,7 @@ import { hostedError } from "../../lib/error";
 import type { Doc, Id as DocId, MutationCtx, QueryCtx } from "../server";
 import { type Id } from "../../sequence/id";
 import { REPLICA } from "../../sequence/writer";
-import type { Filed, Highest, Split } from "../../../../../docs/spec/fields/log.yaml";
+import type { Filed, Settled, Split } from "../../../../../docs/spec/fields/log.yaml";
 
 const unfiled = (writer: string, from: string) =>
   hostedError("EMBEDDED_INVARIANT", `a split moves ids of ${writer} not filed at page ${from}`);
@@ -12,7 +12,7 @@ interface End {
   readonly k: string;
 }
 
-/** {@link Highest} */
+/** {@link Settled} */
 export class Ids {
   readonly #known: Map<string, string | undefined>;
   readonly #reading = new Map<string, Promise<string | undefined>>();
@@ -34,13 +34,13 @@ export class Ids {
     return this.#split;
   }
 
-  /** {@link Highest} */
+  /** {@link Settled} */
   hold(id: Id, k: string): string {
     this.#known.set(id.key, k);
     return k;
   }
 
-  /** {@link Highest} */
+  /** {@link Settled} */
   async key(id: Id): Promise<string | undefined> {
     if (id.writer.bytes[0] === REPLICA && id.clock > (this.highest.get(id.writer.hex) ?? 0))
       return undefined;

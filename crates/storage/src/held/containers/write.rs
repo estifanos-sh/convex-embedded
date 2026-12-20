@@ -695,7 +695,7 @@ impl Containers {
             })
     }
 
-    /// docs/spec/fields/log.yaml, Rekeyed
+    /// docs/spec/fields/log.yaml, Flipped
     fn unkeyed(
         &self,
         records: &[&Draft],

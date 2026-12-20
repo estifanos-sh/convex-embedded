@@ -64,9 +64,9 @@ pub struct PushEnvelope {
     pub counter: u64,
     pub clock: u64,
     pub minted: u64,
-    /// docs/spec/fields/log.yaml, Written
+    /// docs/spec/fields/log.yaml, Faithful
     pub fields: Vec<FieldRow>,
-    /// docs/spec/fields/log.yaml, Hold, Written
+    /// docs/spec/fields/log.yaml, Hold, Faithful
     pub held: Vec<HeldEntry>,
     pub uploads: usize,
     /// docs/spec/files/upload.yaml, Bind
@@ -515,7 +515,7 @@ fn counted(entry: &mut Vec<(&'static str, Json<'_>)>, key: &'static str, count: 
     }
 }
 
-/// docs/spec/fields/log.yaml, Written, Prepared, Lowered
+/// docs/spec/fields/log.yaml, Faithful, Prepared, Lowered
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldRow {
     pub table: String,
@@ -556,7 +556,7 @@ impl FieldRow {
     }
 }
 
-/// docs/spec/fields/log.yaml, Hold, Written
+/// docs/spec/fields/log.yaml, Hold, Faithful
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldEntry {
     pub table: String,

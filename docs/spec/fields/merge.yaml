@@ -1,12 +1,5 @@
 # Merge: Model A, how the deployment's run of a device's record decides what it writes.
 
-Record:
-  rule: >-
-    A record carries its counter, first clock and `since` (its replica's oldest record unresolved
-    when authored), and per field its `fieldRef`, base seq S and edits, several fields under one
-    counter; its batch runs its mutation once, which decides it.
-  from: []
-
 Resolved:
   rule: >-
     Edits are in resolved-identity form on their authoring view: an insert names its left origin and
@@ -77,8 +70,8 @@ Refused:
 Row:
   rule: >-
     A field's log is insert-only rows, each named by its writer's dot (writer, counter) and carrying
-    the stamp its push assigned, the frontier its author read and its resolved ops; a row is
-    rewritten only by a settle's flip of a row no reader was shown (fields/log.yaml, Settled), and a
+    the stamp its push assigned, the frontier its author read and its resolved ops; no row is
+    rewritten, a settle's refusal of one being inserted beside the log (fields/log.yaml, Flipped), and a
     refused row stays on its device as a revision and is never folded at the head, while the log
     keeps its dot as a refusal readable by (writer, counter).
   from: [Resolved, principles.NoLoss]
@@ -122,7 +115,7 @@ Cut:
     (fields/log.yaml, Hold), so the write stands on `S` with every earlier record of the call, as
     Convex runs a mutation on what the last one committed. A row's held fields land at one bound, its settle and its
     hold folding them together (fields/log.yaml, Slice, Hold).
-  from: [principles.Convex, principles.Deterministic, Record, Frontier, fields/log.Cursor]
+  from: [principles.Convex, principles.Deterministic, Row, Frontier, fields/log.Cursor]
   checked: [cutfold]
 
 Named:
@@ -255,7 +248,7 @@ Answered:
     never holds a row of another writer the feed has not landed, which a field of the row could
     hold without that writer's earlier record in another (Cut; `lean/Embedded/Snapshot.lean`,
     `pending_cut`, `carried_prefix`). A record whose run wrote at head a field it carried no row of
-    reaches that field by the feed alone (fields/log.yaml, Written).
+    reaches that field by the feed alone (fields/log.yaml, Faithful).
   from: [Unsettled, Head, Cut, fields/ids.Mismatch]
 
 Unheld:
@@ -426,11 +419,11 @@ Rules:
 
 Turn:
   rule: >-
-    A held record the deployment replaces does not end its call: the records after it run at head
-    after it, in order, as Convex runs a client's queued mutations each in turn, each prepared again
-    on the field as the replacement left it and judged as its own record. A later record whose
+    A record the deployment replaces holds back none after it: each later record runs in its own
+    call, as Convex runs a client's queued mutations each in turn, its fold at its place after the
+    replacement's. A later record whose
     arguments came from the replaced record's effect is judged the same way, and its correction
-    reaches the device with its own answer. A record whose handler takes the field as an undeclared
+    reaches the device through the field's feed. A record whose handler takes the field as an undeclared
     argument (`note: v.string()`) is replaced so whenever another write landed before it, its
     correction the handler's whole write; its device shows the record re-keyed over the landed
     head until that answer arrives, then the answer, the one swap of a shown value Principle 4
@@ -440,10 +433,10 @@ Turn:
 
 Verdicts:
   rule: >-
-    A record's answer names its held verdicts in its held fields' order up to the last one that is
-    not applied, each by its place there and never by its field, which the device sent: a device
-    reads each verdict the answer leaves out as applied, or as refused when the record's outcome is
-    a rejection, so the answer of a record whose held fields all applied carries none.
+    A collaborative field's verdict is never in a push's answer: the push answers the record, and
+    the field's feed answers each of its rows applied, retracted, replaced by a correction or
+    refused (fields/log.yaml, Feed, Flipped), so a record whose fields all applied costs its answer
+    nothing for them.
   from: [Turn, principles.Cost]
 
 Versioned:
@@ -474,7 +467,7 @@ Versioned:
     (fields/log.yaml, Reseeded), never by the entry, which a first state leaves unwritten. A re-seed
     issues counter plus one under a nonce every reader derives alike, and the control names it as
     `seeded`, which a chunk answer carries so a device realigns its head on every answer naming
-    another (fields/log.yaml, Rekeyed).
+    another (fields/log.yaml, Flipped).
   from: [Last, principles.Cost, principles.NoLoss]
 
 Behind:
@@ -608,9 +601,9 @@ Assigned:
     session carries one call at a time (sync/push.yaml, Serial), and a record naming the row goes
     behind its insert, so one sent went in the call this settlement answers, keyed by the
     deployment on its own seed, whose answer lands the head it applied on. A log-kind field's ids
-    are its rows' dots, which a later start re-mints, so it starts at the insert, in the insert's transaction, a hosted run's or a push's
-    alike: from the empty value by the deployment's row at counter 1, the seed a device's insert
-    lays (fields/log.yaml, Born, Seeded), so the row holds what that seed renders and a device
+    are its rows' dots, so its seed is the deployment's row at counter 1 from the empty value, a
+    pure function of the value, which a device's insert lays and the settle that starts the field
+    logs (fields/log.yaml, Born, Started), so the row holds what that seed renders and a device
     laying it renders the same `_id`s, its seed digest that render's, which the deployment's first
     row names (`started_reads`, `started_lands`). A value naming every item is stored as written,
     and its field stays bare. A start of a field whose row a plain write left holding an item

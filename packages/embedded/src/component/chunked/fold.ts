@@ -659,7 +659,7 @@ export class Folder {
     }
   }
 
-  /** {@link Settled} {@link Settled} {@link Cut} */
+  /** {@link Settled}  {@link Cut} */
   static #refuse(this: void, flip: Flip): never {
     throw new ConvexError({ code: FLIPS[flip], embeddedFlip: true });
   }

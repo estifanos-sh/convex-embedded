@@ -7,7 +7,7 @@ import type { Pass, Work } from "../pass";
 import { Controls } from "./controls";
 import { Resumed } from "./resumed";
 import type { Doc, MutationCtx } from "../server";
-import type { Collected, Fence } from "../../../../../docs/spec/fields/log.yaml";
+import type { Collected, Hold } from "../../../../../docs/spec/fields/log.yaml";
 
 const STEP_DOCUMENTS = 2048;
 const STEP_BYTES = 2_097_152;
@@ -52,7 +52,7 @@ export class Collect {
     this.#snapshot = ctx.meta.getSnapshotTs();
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   async fenced(pass: Pass, rows: readonly { table: string; rowId: string }[]): Promise<void> {
     for (let at = 0; at < rows.length; at += LIMITS.arrayItems)
       await pass.start({
@@ -150,7 +150,7 @@ export class Collect {
     return null;
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   async #superseded(work: Extract<Work, { pass: "fence" }>): Promise<Work | null> {
     for (let row = work.resume?.row ?? 0; row < work.rows.length; row += 1) {
       const fenced = work.rows[row];

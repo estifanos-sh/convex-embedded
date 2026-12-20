@@ -13,7 +13,7 @@ const fenced = makeFunctionReference<"mutation", { run: string; count: number },
 );
 
 /** The `twice` parity stage's transaction: two hosted runs of `ceilings:fences`, each its own call
- * of the log, fencing the run's first `count` rows of `borns` (docs/spec/fields/log.yaml, Fence). */
+ * of the log, fencing the run's first `count` rows of `borns` (docs/spec/fields/log.yaml, Hold). */
 export const twice = internalMutationGeneric({
   args: { run: v.string(), count: v.number() },
   handler: async (ctx, args) => {

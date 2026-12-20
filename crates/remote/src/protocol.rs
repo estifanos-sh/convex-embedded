@@ -48,7 +48,7 @@ pub(crate) fn identity_args(
     written(&Json::Object(vec![("request", Json::Object(request))]))
 }
 
-/// docs/spec/sync/contracts.yaml, Said; docs/spec/sync/upgrade.yaml, Envelope
+/// docs/spec/sync/contracts.yaml, Said; docs/spec/sync/upgrade.yaml, Envelope, Negotiated
 pub(crate) fn contract_args() -> SerializedArgs {
     written(&Json::Object(vec![(
         "request",

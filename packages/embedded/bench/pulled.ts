@@ -16,7 +16,7 @@ import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Pass } from "../../../docs/spec/queries/pagination.yaml";
 import type { Answers } from "../../../docs/spec/sync/replication.yaml";
-import type { Alone, Known, Subscribed } from "../../../docs/spec/sync/pages.yaml";
+import type { Alone, Subscribed, Watch } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("pulled:seed");
 const set = makeFunctionReference<"mutation">("pulled:set");
@@ -62,7 +62,7 @@ type Sample = { ms: number; execution: number; documents: number; runs: number }
  * 8. `cost`: an `embedded:pull` open and a `controls:rows` read of the same layout at each size,
  *    interleaved, each past Convex's cache; and a device's own pull of each at the largest table.
  * 9. `rerun`: pages of 640 and 6,400 rows re-run and watched after one edit: pieces, transport
- *    argument bytes ({@link Known}), answer bytes and the plain query's.
+ *    argument bytes ({@link Watch}), answer bytes and the plain query's.
  */
 export class PulledCheck {
   constructor(private readonly setting: Venue) {}

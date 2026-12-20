@@ -79,7 +79,6 @@ import type {
   Control,
   Cursor,
   Dead,
-  Delta,
   Faithful,
   Feed,
   Hold,
@@ -95,7 +94,6 @@ import type {
   Split,
   Stated,
   Unlanded,
-  Walk,
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -321,7 +319,7 @@ export const viewed = async (
   return answer(cuts, { through, rendered: through });
 };
 
-/** {@link Walk} */
+/** {@link Settled} */
 export const walk = query({
   get args() {
     return {
@@ -644,7 +642,7 @@ export const walk = query({
   },
 });
 
-/** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Delta}, {@link Runs} */
+/** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Settled}, {@link Runs} */
 export const view = query({
   get args() {
     return {
@@ -1038,7 +1036,7 @@ const heldValidator = () =>
   });
 type Kept = Infer<ReturnType<typeof heldValidator>>;
 
-/** {@link Control}, {@link Control}: the row's control and its oldest line past the control's cut, one
+/** {@link Control}: the row's control and its oldest line past the control's cut, one
  * seek of each log whatever the row's fields, and whether a held field holds a line past it
  * ({@link Control}); a row whose held fields logged lines before its first fold, which writes its
  * control, answers its oldest line at term 0. */
@@ -1157,7 +1155,7 @@ const foldArgs = () => ({
   limit: v.optional(v.number()),
 });
 
-/** {@link Slice}, {@link Split}, {@link Control}, {@link Control}, {@link Adopted}, {@link Rendered},
+/** {@link Slice}, {@link Split}, {@link Control}, {@link Adopted}, {@link Rendered},
  * {@link Folded}: one fold of a row's moved fields through one cut, none once a reset's clearing
  * began. */
 export const fold = mutation({

@@ -1,7 +1,7 @@
 import type { Value } from "convex/values";
 
 import type { Touched as Row } from "./batch";
-import type { Fence, Inserted } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold, Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted as InsertedLaw } from "../../../../docs/spec/mutations/revisions.yaml";
 
@@ -11,7 +11,7 @@ interface Touched {
   inserted: boolean;
   deleted: boolean;
   plain: boolean;
-  /** {@link Fence} */
+  /** {@link Hold} */
   changed: boolean;
   order: number;
   insert?: number;
@@ -73,7 +73,7 @@ export class Ledger {
     return this.#rows.get(id)?.place;
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   track(table: string, id: string, plain: boolean, changed = plain): void {
     const held = this.#rows.get(id);
     if (held === undefined) {

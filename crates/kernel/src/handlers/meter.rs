@@ -325,7 +325,7 @@ const ADMITTED: usize = 1;
 /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold
 const CONTROL: usize = 1;
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Fence
+/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold
 const FENCE: [(Metric, usize); 2] = [
     (Metric::DocumentsWritten, 1),
     (Metric::BytesWritten, 2 * Limits::COMPONENT_ROW_BYTES),
@@ -446,7 +446,7 @@ struct Replay {
     prefixes: FxHashSet<u64>,
     /// docs/spec/fields/log.yaml, Born
     born: FxHashSet<(String, String)>,
-    /// docs/spec/fields/log.yaml, Fence
+    /// docs/spec/fields/log.yaml, Hold
     fenced: FxHashSet<(String, String)>,
     fields: Seen,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -850,7 +850,7 @@ impl Meter {
         self.merged(table, id, size, merged, deferred)
     }
 
-    /// docs/spec/fields/log.yaml, Fence
+    /// docs/spec/fields/log.yaml, Hold
     fn fence(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());

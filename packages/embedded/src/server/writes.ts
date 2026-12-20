@@ -12,12 +12,7 @@ import type { PushedField } from "./batch";
 import { HeldKind } from "./held";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
-import type {
-  Born,
-  Faithful,
-  Once,
-  Written as WrittenLaw,
-} from "../../../../docs/spec/fields/log.yaml";
+import type { Born, Faithful, Once } from "../../../../docs/spec/fields/log.yaml";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Schema } from "../../../../docs/spec/fields/kinds.yaml";
@@ -51,7 +46,7 @@ interface Bound {
   readonly upTo?: bigint;
 }
 
-/** {@link WrittenLaw} */
+/** {@link Faithful} */
 export type Verdict =
   | (Entry & { readonly verdict: "merge"; readonly at: number } & Bound)
   | (Entry & { readonly verdict: "head"; readonly at?: number } & Bound)
@@ -135,7 +130,7 @@ export class Writes {
     return fieldValue(row, field);
   }
 
-  /** {@link WrittenLaw}, {@link Faithful}, {@link Born}, {@link Patch} */
+  /** {@link Faithful}, {@link Born}, {@link Patch} */
   async verdicts(
     pushed: readonly PushedField[],
     names: (table: string, rowId: string) => string,

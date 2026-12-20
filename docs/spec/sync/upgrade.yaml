@@ -43,7 +43,12 @@ Serves:
     (principles.yaml, OnePath), and a window would keep the old path past the change that rotated
     it (principles.yaml, NoCompat). The envelope is no translation: it carries no message of any
     lane, only which lanes the two builds share, so the side that differs knows to hold and, once
-    it has the other's code, to go on.
+    it has the other's code, to go on. It moves by taking the other's code, never by translating:
+    a deployment by its next deploy, which resets its component's state under the new contract
+    (sync/reset.md, Begin); a browser by loading the page's current bundle; a native app by its
+    store update, since `wire`, `link` and the store's layout live in the native library; an
+    over-the-air pack moves no lane but `runtime`'s application half (runtime/handlers.yaml,
+    Skew).
   from: [principles.OnePath, principles.NoCompat, Envelope]
 
 Held:
@@ -102,16 +107,6 @@ Behind:
       what: the precedence two releases compare by
       url: https://semver.org/spec/v2.0.0.html
 
-Taken:
-  rule: >-
-    The side that differs moves by taking the other's code, never by translating: a deployment
-    behind its devices by its next deploy, which resets its component's state under the new
-    contract (sync/reset.md, Begin); a browser by loading the page's current bundle; a native app
-    by its store update, since `wire`, `link` and the store's layout live in the native library.
-    An over-the-air pack carries an application's functions and schema alone (runtime/handlers.yaml,
-    Skew), so it moves no lane but `runtime`'s application half.
-  from: [Serves, sync/reset.Begin, runtime/handlers.Skew]
-
 Carried:
   rule: >-
     A device's new code takes up its old state with nothing to review or accept: its outbox reads
@@ -122,7 +117,7 @@ Carried:
     status the hold shows; what an upgrade can lose is nothing a write was.
   from:
     [
-      Taken,
+      Serves,
       storage/outbox.Frozen,
       storage/outbox.Reconcile,
       storage/outbox.Kept,

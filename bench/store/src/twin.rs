@@ -417,7 +417,7 @@ struct Fenced {
 /// A call the deployment committed, its answer held on the wire: what the device lands, and what
 /// the deployment's state was at the commit, which the device's view stands on once it does.
 /// A call on the wire: committed, or rolled back whole, a record of it keyed against a state a
-/// re-seed replaced (docs/spec/fields/log.yaml, Rekeyed).
+/// re-seed replaced (docs/spec/fields/log.yaml, Flipped).
 enum Flight {
     Committed(Box<Committed>),
     Rekeyed,
@@ -991,7 +991,7 @@ struct System<'a> {
     /// docs/spec/sync/reclaim.yaml, Copies, Taken
     restores: u64,
     takens: u64,
-    /// docs/spec/fields/log.yaml, Rekeyed: the calls answered rekeyed.
+    /// docs/spec/fields/log.yaml, Flipped: the calls answered rekeyed.
     rekeys: u64,
     /// docs/spec/fields/log.yaml, Flipped: the markers the deployment holds, each until a call
     /// forgets it, delivered with every landing and ahead of every answer; the next marker's id.
@@ -2116,7 +2116,7 @@ impl<'a> System<'a> {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Rekeyed: the call committed nothing, and each of its records
+    /// docs/spec/fields/log.yaml, Flipped: the call committed nothing, and each of its records
     /// stays queued, keyed again on the field's next answer; an answer its driver held back lands
     /// with it (docs/spec/sync/reclaim.yaml, Wait).
     fn rekeyed(&mut self, d: usize) -> Out<String> {

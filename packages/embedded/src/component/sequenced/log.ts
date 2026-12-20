@@ -336,7 +336,7 @@ export function logFull(taken: number, bytes: number, ops: number, limit: number
   return taken > 0 && (bytes > SLICE_BYTES || ops > SLICE_OPS || taken >= limit);
 }
 
-/** {@link Feed}, {@link Feed}, {@link Diverged} */
+/** {@link Feed}, {@link Diverged} */
 export async function logFeed(
   db: QueryCtx["db"],
   field: string,

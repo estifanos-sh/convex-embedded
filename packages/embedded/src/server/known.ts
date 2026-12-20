@@ -1,7 +1,7 @@
 import { hostedError } from "../lib/error";
-import type { Fingerprint, Known } from "../../../../docs/spec/sync/pages.yaml";
+import type { Fingerprint, Watch } from "../../../../docs/spec/sync/pages.yaml";
 
-/** {@link Known}, {@link Fingerprint} */
+/** {@link Watch}, {@link Fingerprint} */
 export class KnownPrints {
   readonly #words: Uint32Array;
   readonly #slots: Int32Array;

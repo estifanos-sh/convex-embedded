@@ -2,7 +2,7 @@ import type { Port } from "./port";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Asked } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/** {@link Asked} {@link Serial} {@link Serial} */
+/** {@link Asked} {@link Serial}  */
 export class Turn implements Port {
   private last: Promise<unknown> = Promise.resolve();
   private queued = 0;

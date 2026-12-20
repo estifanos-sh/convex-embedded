@@ -3,7 +3,7 @@ import { Absorbed } from "./absorbed";
 import { pathSlot } from "./route";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
-import type { Absorbed as AbsorbedLaw, Delta } from "../../../../../docs/spec/fields/log.yaml";
+import type { Settled } from "../../../../../docs/spec/fields/log.yaml";
 
 type Listed = Tailed["rows"][number];
 
@@ -13,7 +13,7 @@ interface Dot {
   readonly slots: readonly string[];
 }
 
-/** {@link Delta} */
+/** {@link Settled} */
 export class Handed {
   readonly #rows = new Map<string, Tailed["rows"][number]>();
   readonly #lists = new Map<string, NonNullable<Tailed["lists"]>[number]>();
@@ -53,7 +53,7 @@ export class Handed {
     return this;
   }
 
-  /** {@link AbsorbedLaw} */
+  /** {@link Settled} */
   #kept(rows: readonly Listed[]): Listed[] {
     if (this.#absorbed.size === 0) return [...rows];
     const bounds = new Map(
@@ -84,7 +84,7 @@ export class Handed {
     return dot;
   }
 
-  /** {@link Delta} */
+  /** {@link Settled} */
   static #over<Entry>(
     this: void,
     base: readonly Entry[] | undefined,

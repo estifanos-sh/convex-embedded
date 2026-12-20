@@ -8,7 +8,7 @@ Verdict:
     `rejected` (its run threw, the deployment refused to run it, or a later blind write superseded
     it, Superseded) and `limitExceeded` (a Convex
     limit or record bound) write only its receipt; every verdict spends the counter, decided per
-    record, a batch's in sequence, but `unbound`, a record pushed under another identity than its
+    record, but `unbound`, a record pushed under another identity than its
     replica's (Bound), which writes nothing.
   from: [principles.Deterministic, principles.NoLoss]
 
@@ -129,8 +129,7 @@ Claim:
 Resend:
   rule: >-
     A settled counter resent with the same claim is answered from its receipt as the deployment
-    last judged it: as it was first answered, or refused where a fold since flipped it
-    (fields/log.yaml, Flipped) (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
+    judged it (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
     error, each field its call held bare with the index the judge gave its pusher:
     sync/reclaim.yaml, Resent), and its handler does not run again; one resent with another claim of its seed is
     answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), one whose receipt holds another seed,
@@ -154,13 +153,9 @@ Resend:
     under the record's dot (fields/log.yaml, Prepared) the receipt names logged, never copying the
     row, and a resend reads the row there by `["field", "writer", "counter"]`, one document a
     field, so a Head of a whole value costs the log its row once and the receipt none of it; a row
-    since collected with its document (fields/log.yaml, Collected) is answered refused. A flip that
-    names a field on a receipt
-    (fields/log.yaml, Feed) moves that receipt into a document of its own and halves the rest of
-    its document around it, so it never passes the bounds the document stood in, and a call whose
-    records flip one by one writes each of its receipts again at most a logarithmic number of
-    times, never its whole document a flip; a document filed again so, or packed again by held
-    verdicts, keeps the last counter the one it replaces was filed under (Retired).
+    since collected with its document (fields/log.yaml, Collected) is answered refused. No settle writes a receipt: a settle's refusal of a field is read beside the log
+    (fields/log.yaml, Flipped). A document packed again by held verdicts keeps the last counter the
+    one it replaces was filed under (Retired).
   from: [Claim, principles.NoLoss, principles.Cost]
 
 Reminted:
@@ -235,7 +230,7 @@ Retired:
 
 Carried:
   rule: >-
-    A carried batch is a device pushing another replica of its own principal's records, which Bound
+    A carried push is a device pushing another replica of its own principal's records, which Bound
     admits as it admits that replica's own push: the batch names its pusher's partition, the
     records run as the pusher's live identity, which is their author's, and spend only that
     replica's counters, with no certificate and no signature. It is marked `carried`, names no
@@ -250,4 +245,4 @@ Empty:
   rule: >-
     A mutation writing no collaborative field is a fieldless record in the same counter; a run writing
     nothing a field lacks settles `none`, its plain writes applied.
-  from: [Verdict, sync/push.Author]
+  from: [Verdict, sync/push.Queued]

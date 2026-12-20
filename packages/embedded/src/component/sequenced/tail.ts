@@ -11,14 +11,11 @@ import { View } from "./view";
 import type { Stored } from "./lists";
 import type { Marks } from "./marks";
 import type {
-  Absorbed as AbsorbedLaw,
   Adopted,
-  Arrays,
-  Delta,
-  Highest,
+  Hold,
+  Settled,
   Shown,
   Snapshot,
-  Hold as TailLaw,
 } from "../../../../../docs/spec/fields/log.yaml";
 
 const listedValidator = () => v.object({ row: v.bytes(), ts: v.int64(), seq: v.number() });
@@ -54,14 +51,14 @@ const encoded = ({ row, ts, seq, refused }: Logged): Tailed["rows"][number] => (
   ...(refused ? { refused: true as const } : {}),
 });
 
-/** {@link TailLaw} */
+/** {@link Hold} */
 export class Tail {
   readonly #rows = new Map<string, Map<number, Logged>>();
   readonly #counters = new Map<string, number[]>();
   readonly #added = new Map<string, Logged>();
   readonly #fresh = new Map<string, Logged>();
   readonly lists: Map<string, readonly Listed[]>;
-  /** {@link Highest} */
+  /** {@link Settled} */
   readonly keys: Map<string, string | undefined>;
   readonly #keyed: Set<string>;
   readonly absorbed: Map<string, Absorbed>;
@@ -128,7 +125,7 @@ export class Tail {
     }
   }
 
-  /** {@link Arrays} */
+  /** {@link Settled} */
   carried(key: string): readonly Listed[] | undefined {
     const rows: Listed[] = [];
     for (let part = 0; ; part += 1) {
@@ -188,7 +185,7 @@ export class Tail {
     };
   }
 
-  /** {@link Delta} */
+  /** {@link Settled} */
   get delta(): Tailed {
     return this.#since(this.#added.values());
   }
@@ -199,7 +196,7 @@ export class Tail {
     return this.#since(rows);
   }
 
-  /** {@link TailLaw} */
+  /** {@link Hold} */
   below(row: Row): Row[] {
     const writer = row.writer.hex;
     const counters = this.#counters.get(writer) ?? [];
@@ -251,13 +248,13 @@ export class Tail {
     return [...keys].map(([id, key]) => (key === undefined ? { id } : { id, key }));
   }
 
-  /** {@link AbsorbedLaw} */
+  /** {@link Settled} */
   absorb(absorbed: Absorbed): void {
     this.absorbed.set(absorbed.slot, absorbed);
     this.#absorbs.add(absorbed.slot);
   }
 
-  /** {@link AbsorbedLaw} */
+  /** {@link Settled} */
   shed(): void {
     if (this.absorbed.size === 0) return;
     for (const [writer, held] of this.#rows)
@@ -281,7 +278,7 @@ export class Tail {
     return at(held);
   }
 
-  /** {@link Delta} */
+  /** {@link Settled} */
   static slim(this: void, held: Tailed, writer: string): Tailed {
     const { covered, fixed, shown, digest, opened, rows } = held;
     const mine = Hex.decode(writer);
@@ -388,7 +385,7 @@ export class Tail {
       .sort((a, b) => pastOrder(a, b));
   }
 
-  /** {@link TailLaw} */
+  /** {@link Hold} */
   async enter(
     read: (ranges: readonly (readonly [string, number, number])[]) => Promise<Logged[]>,
   ): Promise<void> {
@@ -402,7 +399,7 @@ export class Tail {
     this.read({ ...ownLogged(row, seq), refused }, shown);
   }
 
-  /** {@link TailLaw} */
+  /** {@link Hold} */
   read(logged: Logged, shown = false): void {
     this.#hold(logged);
     const { writer, counter } = logged.row;

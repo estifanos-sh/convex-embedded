@@ -110,7 +110,7 @@ Spent:
     A held row refused by its push answer spends its counter ahead of the feed, which can still
     bring its writer's rows below that counter: the copy's rows while a Reclaimed record's row stood
     below it, and the row an earlier record's run wrote at head in a field it carried no row of
-    (fields/log.yaml, Written), which comes by the feed when it names rows the device was not yet
+    (fields/log.yaml, Faithful), which comes by the feed when it names rows the device was not yet
     fed. Each such row files below the spend, as below a held row (fields/merge.yaml, Ready), until
     the feed passes the spent counter, so no refusal leaves a row of its writer the fold cannot
     take. A spend is its writer's, and a row files only below its own writer's spends:
@@ -124,7 +124,7 @@ Spent:
       Reclaimed,
       Filed,
       Rotate,
-      fields/log.Written,
+      fields/log.Faithful,
       fields/merge.Ready,
       mutations/admission.Counter,
       principles.NoLoss,

@@ -32,12 +32,12 @@ import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Ranked, Scope } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Fingerprint,
-  Known,
   Lean,
   Projected,
   Reduced,
   Stand,
   Unreturned,
+  Watch,
   Withholds,
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Digest } from "../../../../docs/spec/files/storage.yaml";
@@ -363,7 +363,7 @@ export class Answer {
     return kept.buffer;
   }
 
-  /** {@link Known} */
+  /** {@link Watch} */
   static kept(this: void, answered: Answered, known: KnownPrints): Answered {
     const prints = new DataView(answered.prints);
     const changes = answered.changes.filter(

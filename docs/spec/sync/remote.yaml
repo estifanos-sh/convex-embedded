@@ -229,10 +229,9 @@ Refusals:
 
 Watched:
   rule: >-
-    Each held page is kept current by one `rows` watch naming the rows and part it holds, shared
-    by the pages naming one span and held state; a subscribe changes only the pages that came and
-    went. A watch's answers are taken up only once every page write the lane staged has landed, a
-    watch naming other rows than its page holds is replaced first, and an answer fenced by the
+    Each held page is kept current by one `rows` watch naming its span alone, shared by every
+    device holding that span (sync/pages.yaml, Watch); a subscribe changes only the pages that came and
+    went. A watch's answers are taken up only once every page write the lane staged has landed, and an answer fenced by the
     newest push the deployment answered waits until the results reach that push. Each page's
     currency (unread since it opened, read at a deployment time and behind, or current) is
     counted, so the deployment time every held page has answered at or after is a lookup.
@@ -283,21 +282,17 @@ Released:
 
 Batched:
   rule: >-
-    The push lane keeps one `embedded:push` call on the wire, carrying the queued mutations
-    oldest first, each with the rows it logged, under one writer, each bound to the hosted ids the
-    store knows (storage/ids.md, Behind). A record naming a file whose upload this store still
-    holds, at any position and whatever its validator, ends the batch before it until the upload
-    maps it. A call holds as many records as one Convex array and as its arguments hold within
-    Convex's bound; the records go in calls of at most a size halved by a failure and doubled by an
-    answer after a close or a stub's refusal, and a call answered for fewer records than it carried
-    is a split at a record boundary. No call goes before the identity read names the epoch its
-    store replicated, and its answers settle in counter order.
+    The push lane sends each queued mutation as its own `embedded:push` call as soon as it is
+    queued, oldest first, under one writer, each bound to the hosted ids the store knows
+    (storage/ids.md, Behind), waiting on no answer; a record naming a file whose upload this store
+    still holds waits until the upload maps it, and the records after it wait behind it. No call
+    goes before the identity read names the epoch its store replicated, and its answers settle in
+    counter order.
   from:
     [
       sync/push.Serial,
       sync/push.Batch,
       sync/push.Refused,
-      sync/push.Untyped,
       sync/reset.Pushed,
       sync/reclaim.Owners,
       files/upload.Order,

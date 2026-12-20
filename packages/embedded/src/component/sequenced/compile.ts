@@ -19,13 +19,13 @@ import type { Unit } from "./placed";
 import { pathSlot } from "./route";
 import type { Ranks } from "./ranks";
 import { View } from "./view";
-import type { Removed, Written } from "../../../../../docs/spec/fields/log.yaml";
+import type { Faithful, Removed } from "../../../../../docs/spec/fields/log.yaml";
 import type { Deployed } from "../../../../../docs/spec/fields/ids.yaml";
 import { scalars } from "../../sequence/text/delta";
 
 type Change = ReturnType<typeof Diff.richChanges>[number] | Text;
 
-/** {@link Written} */
+/** {@link Faithful} */
 export class Compile {
   readonly #minter: Writer;
   #clock = 0;

@@ -38,12 +38,6 @@ Stale:
     regeneration fails.
   from: [Transport, principles.NoCompat]
 
-Alone:
-  rule: >-
-    A record applies or is refused alone, and the batch commits as if its records ran back to back in
-    device commit order.
-  from: [mutations/admission.Verdict, principles.Deterministic]
-
 Admitted:
   rule: >-
     A record's admission is decided in the transaction of its settle, which reads its replica's
@@ -54,7 +48,7 @@ Admitted:
     records name: the `B` of the collaborative fields each reads or writes, and the admission of its
     records only once one of them was not admitted, so a plain record's push makes one component call, its settle, and a batch of plain records one
     a record.
-  from: [Alone, mutations/admission.Verdict, sync/push.Refused, principles.Cost]
+  from: [mutations/admission.Verdict, sync/push.Refused, principles.Cost]
   checked: [edited]
 
 Held:
@@ -133,7 +127,7 @@ Run:
     read-ahead throws is refused as a run that throws is, so only Convex's own rollback (time,
     memory) leaves a call untyped; a conflict past its retries closes the socket (sync/push.yaml,
     Lost).
-  from: [Alone, principles.Typed, principles.NoLoss]
+  from: [principles.Typed, principles.NoLoss]
 
 Addressed:
   rule: >-
@@ -166,12 +160,12 @@ Runs:
     alone, and the call reads no record twice to find a run (principles.Cost): a run that ends
     short of its walk keeps the views of the records after it: each record of the next run on a
     field the run before named is handed what that field's last record of it left, the base of the
-    next record on that field, and renders from a view of its own (fields/log.yaml, Walk); only a record naming a row the call wrote, or one whose field's record
+    next record on that field, and renders from a view of its own (fields/log.yaml, Settled); only a record naming a row the call wrote, or one whose field's record
     before it in the walk ran alone, is prepared again; the push's call reads every row its
     records name once, in its transaction before it crosses, and hands each record's step its own
     of them, those the call's earlier records wrote aside, which the step reads in the transaction
     (fields/log.yaml, Snapshot), one `fields/walk` answers each record what its own
-    view would with the run's earlier records logged (fields/log.yaml, Walk), and the push runs
+    view would with the run's earlier records logged (fields/log.yaml, Settled), and the push runs
     each record through the module's run transport, a nested step a record whose throw rolls back
     that record alone, each under its own run, seed, clock, name and argument validation, its plain
     effects staying in the push's transaction, and logs and folds it in that step before the next
@@ -183,7 +177,7 @@ Runs:
     from the walk's view of it where no record before it in its walk named the field or the one of
     the call before it on the field rendered its row there unrefused, for the walk renders a later
     record as if the ones before it rendered, and otherwise from a view on the snapshot over its
-    tails (fields/log.yaml, Snapshot, Walk), in the push's transaction. A record that throws is
+    tails (fields/log.yaml, Snapshot, Settled), in the push's transaction. A record that throws is
     refused with its first error, its step rolled back with every effect its handler made, and the
     call goes on past it, so a handler runs once in a call. A run ends where a record
     would cross the line or the call's answer bytes, the line holding back each field's fold once
@@ -202,7 +196,7 @@ Runs:
     It opens every tail its records are handed before it logs a row (fields/log.yaml, Shown) and
     shares each field's tail across its records, the push handed it once however many of
     them name it, the tails its records hand of one field merged into one before the call
-    (fields/log.yaml, Delta), so a record's prior row is the run's row before it
+    (fields/log.yaml, Settled), so a record's prior row is the run's row before it
     on its field, held by binary search and read from nothing once the field's rows of the run's
     counters are its own, and each record answers only the rows it added. Its records wake as a
     call's do (fields/log.yaml, Settled): the first to name a field schedules its wake, and every row

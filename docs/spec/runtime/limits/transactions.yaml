@@ -199,11 +199,7 @@ Replay:
     a record of its call before it wrote, and its log, a call of the component's module that loads
     it as it starts free (Guarded) and pays the admit where the call made none and each record's
     settle, the record's own alone and in a run the run's last of it and the records it defers
-    before it, and the fence of each row the record and each record it defers wrote plainly, by
-    patch, replace or delete, and did not insert, in a table with collaborative fields
-    (fields/log.yaml, Fence): one insert of a component row, which reads nothing, and its entry in
-    the pass that deletes the fences it supersedes, with a pass's marker and schedule for each
-    `arrayItems` of the record's fences, counted as the run writes the row, for no plain write's fence is one the handler's metrics leave;
+    before it;
     and its replay, alone or in a run, refuses the record `limitExceeded`, writing
     nothing, where its handler read past them, before its log starts or it defers, and again for
     that read once it logged, and a run whose last log finds no room fails at the record whose
@@ -236,7 +232,7 @@ Replay:
     held. The push endpoint's own module context Convex adds to the transaction as the push
     starts, before any record, as the build counted it. The device's prediction (Predicted) holds
     the same terms: the push's context, the
-    admit, the record's call's load, the replay's settle and the refusal's, its log and its fences,
+    admit, the record's call's load, the replay's settle and the refusal's, its log,
     a row's once a record however often its run writes it, each insert's lineage,
     and a held field's log and hold, their once term as the push holds it, in the push's one
     call with what it reads of the writer once, so it never admits a record the

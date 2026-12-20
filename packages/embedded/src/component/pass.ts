@@ -3,12 +3,12 @@ import { v, type Infer } from "convex/values";
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
 import type { Id, MutationCtx } from "./server";
-import type { Fence } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 // docs/spec/runtime/modules.yaml, References
 const RUN = Reference.encode<typeof internal.steps.pass>("steps:pass");
 
-/** {@link Fence} */
+/** {@link Hold} */
 export const workValidator = () =>
   v.union(
     v.object({
@@ -36,7 +36,7 @@ export const workValidator = () =>
 
 export type Work = Infer<ReturnType<typeof workValidator>>;
 
-/** {@link Fence} */
+/** {@link Hold} */
 export class Pass {
   constructor(private readonly ctx: MutationCtx) {}
 

@@ -41,7 +41,7 @@ const CHUNKED: readonly Chunked[] = [
   "admissions",
 ];
 
-/** {@link Hold}, {@link Hold}, {@link StaleLaw} */
+/** {@link Hold}, {@link StaleLaw} */
 export class Stale implements Source {
   constructor(
     private readonly ctx: MutationCtx,

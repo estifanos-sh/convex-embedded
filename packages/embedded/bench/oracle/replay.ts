@@ -213,7 +213,7 @@ interface Sent {
   readonly fails: boolean;
   readonly local?: string;
   readonly held: HeldSent[];
-  /** Its writes of fields the sequenced log holds (`w`, fields/log.yaml, Written). */
+  /** Its writes of fields the sequenced log holds (`w`, fields/log.yaml, Faithful). */
   readonly logged?: readonly LoggedSent[];
   /** The ids it mints past its inserts' (`m`): a written text's characters. */
   readonly minted?: number;
@@ -4275,7 +4275,7 @@ export class Replay {
    * `[p]`. Another device then types `x` at the start of the rich text and appends `s`, settled,
    * and the record is pushed: its run reads the head, which holds them, and writes `d` and `[p]`,
    * deleting the other device's `x` and `s`, which its frontier does not name, `x` its first id, at
-   * clock 0, which the root's clocks cannot hold (docs/spec/fields/log.yaml, Highest). Its rows applied at
+   * clock 0, which the root's clocks cannot hold (docs/spec/fields/log.yaml, Settled). Its rows applied at
    * head render `xd` and `[p, s]`, not what the run wrote, so it is a Head: rich `d`, items `[p]`
    * under `p`'s own `_id`, answered head, as plain Convex's run of it at head writes.
    */

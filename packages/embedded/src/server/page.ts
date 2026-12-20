@@ -34,14 +34,13 @@ import type { Disclose, Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
   Caller,
   Fingerprint,
-  Known,
-  Withholds,
   Lean,
   Owed,
   Reduced,
   Stateless,
   Watch,
   Withheld,
+  Withholds,
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Grown, Pass, Spent, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Refused as Reset } from "../../../../docs/spec/sync/reset.md";
@@ -231,7 +230,7 @@ interface Ran {
   bytes?: number;
 }
 
-/** {@link Known} */
+/** {@link Watch} */
 type Piece = { input: PageInput; run?: Run; unasked?: true };
 
 interface Rest {
@@ -318,7 +317,7 @@ export class Page {
     return await this.tile(ctx, bounds, span, count, Page.#OPENED, pin ?? undefined);
   }
 
-  /** {@link Known} */
+  /** {@link Watch} */
   private async answers(
     ctx: Reader,
     bounds: Bounds,
@@ -407,7 +406,7 @@ export class Page {
     };
   }
 
-  /** {@link Pass}, {@link Spent}, {@link Known} */
+  /** {@link Pass}, {@link Spent}, {@link Watch} */
   private async tile(
     ctx: Reader,
     bounds: Bounds,

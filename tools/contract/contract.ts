@@ -324,7 +324,7 @@ export class Contract {
 
   /**
    * Each lane's identity, derived alone, so an added kind or field rotates only its own lane
-   * (docs/spec/sync/upgrade.yaml, Extended).
+   * (docs/spec/sync/upgrade.yaml, Lanes, Extended).
    */
   identities(surfaces: Surfaces): Ids {
     const hash = (name: (typeof NAMES)[number]): string =>

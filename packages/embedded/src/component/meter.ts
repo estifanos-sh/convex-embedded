@@ -21,7 +21,6 @@ import type { Span } from "./sequenced/lineage";
 import type {
   Born,
   Collected,
-  Fence,
   Hold,
   Owed,
   Settled,
@@ -134,7 +133,7 @@ export class Meter {
     bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
   };
 
-  /** {@link Replay}, {@link Fence} */
+  /** {@link Replay}, {@link Hold} */
   static readonly FENCE: Partial<Usage> = {
     documentsWritten: 1,
     bytesWritten: 2 * LIMITS.componentRowBytes,
@@ -148,7 +147,7 @@ export class Meter {
     scheduledFunctionArgsBytes: LIMITS.stepArgumentBytes,
   };
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   static readonly UNFENCED: Partial<Usage> = {
     databaseQueries: 1,
     documentsRead: 1,

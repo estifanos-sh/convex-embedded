@@ -23,7 +23,7 @@ import type {
   Bounded,
   Cursor,
   Dead,
-  Fence,
+  Hold,
   Hosted,
   Prepared,
   Root,
@@ -162,7 +162,7 @@ export class Author {
     );
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   async defer(named: Named, row: Row, seq: number, tail: Tail, room?: ArrayBuffer): Promise<void> {
     await this.#started(named);
     await appendLog(this.db, named.field, named.owner, row, seq, { wake: named.wake, room });
@@ -449,7 +449,7 @@ export class Author {
     });
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   async fence({ table, rowId }: { table: string; rowId: string }): Promise<void> {
     await this.db
       .query("fieldFences")

@@ -47,8 +47,8 @@ Requests:
     sends nothing, as convex-js clears auth only while it holds one. The session has synced past its
     last restart once everything that restart sent again is answered
     (`hasSyncedPastLastReconnect`); a failure the deployment closed a connection with is laid on
-    the first mutation handed to it unanswered, and on none while an action is handed over
-    unanswered (sync/push.yaml, Lost).
+    the first mutation handed to it unanswered, which goes again as a stub (sync/push.yaml,
+    Refused), and on none while an action is handed over unanswered.
   from: [Chains, sync/remote.Clocked, sync/push.Lost, principles.Convex, principles.NoLoss]
 
 Results:

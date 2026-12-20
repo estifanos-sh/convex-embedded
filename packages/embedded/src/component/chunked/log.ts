@@ -1,4 +1,4 @@
-/** {@link Hold} {@link Hold} */
+/** {@link Hold}  */
 import { ConvexError, type CommitTsPlaceholder } from "convex/values";
 
 import { commitTsPlaceholder } from "../../lib/commit";
@@ -30,7 +30,7 @@ export interface Entry {
   }[];
   readonly forget: readonly Id<"chunkMarkers">[];
   readonly deployed?: number;
-  /** {@link Hold} {@link Hold} */
+  /** {@link Hold}  */
   readonly held?: number;
   /** {@link Hold} */
   readonly trusted?: { readonly logged: number | null; readonly stamp: string };

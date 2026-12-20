@@ -22,11 +22,11 @@ import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 import type {
+  Flipped,
   Hold,
-  Identified,
   Raw,
-  Rekeyed,
   Reseeded,
+  Settled,
   Unlanded,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
@@ -48,7 +48,7 @@ export class Head {
     counter: number,
     private readonly snap: Snapshot,
     private readonly value: Value,
-    /** {@link Identified} */
+    /** {@link Settled} */
     readonly indexed?: { readonly index: number; readonly version: Version },
   ) {
     this.#counter = counter;
@@ -140,12 +140,12 @@ export class Head {
     );
   }
 
-  /** {@link Reseeded}, {@link Rekeyed} */
+  /** {@link Reseeded}, {@link Flipped} */
   replaced(pair: Pair | undefined): boolean {
     return unseeded(pair?.control, this.field.control.seeded);
   }
 
-  /** {@link Rekeyed} */
+  /** {@link Flipped} */
   ahead(pair: Pair | undefined): boolean {
     return pair?.control !== undefined && pair.control.counter > this.field.control.version.counter;
   }

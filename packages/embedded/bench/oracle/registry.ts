@@ -34,7 +34,7 @@ type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
 /** One root operation as it committed: its name, the component functions its application called,
  * the documents it read and wrote by table, and its units: the rows a pass's step covered
- * (docs/spec/fields/log.yaml, Fence, Collected), the counters a retire step passed
+ * (docs/spec/fields/log.yaml, Hold, Collected), the counters a retire step passed
  * (docs/spec/mutations/admission.yaml, Retired). */
 export interface Op {
   readonly name: string;
@@ -506,7 +506,7 @@ export class Registry {
   }
 
   /** Where the pass `marker` names resumes, and its rows: none for another job, nor once its last
-   * step deleted it (docs/spec/fields/log.yaml, Fence, Collected). */
+   * step deleted it (docs/spec/fields/log.yaml, Hold, Collected). */
   #passed(marker: unknown): { row: number; rows: number } | undefined {
     const work: unknown = this.store.docs("passes").find(({ _id }) => _id === marker)?.work;
     const rows: unknown = Reflect.get(Object(work), "rows");

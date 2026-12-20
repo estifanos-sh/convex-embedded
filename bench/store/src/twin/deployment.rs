@@ -22,7 +22,7 @@
 //! (`chunked/field.ts`, `Field.first`), every other kind adopts the row's value. A plain write
 //! that moves a started field's row re-seeds it: the row's value laid as a first state past the
 //! control, the answer naming that version `seeded`, and a call keyed against a version below it
-//! committing nothing, answered rekeyed (docs/spec/fields/log.yaml, Reseeded, Rekeyed).
+//! committing nothing, answered rekeyed (docs/spec/fields/log.yaml, Reseeded, Flipped).
 //!
 //! It stands in for none of the deployment's own reads: no stale snapshot, no settle window. The
 //! TypeScript oracle (`packages/embedded/bench/oracle`) drives those over the real component.
@@ -143,7 +143,7 @@ pub(super) struct Deployment {
 }
 
 /// What a call commits: its records' verdicts, or nothing, rolled back whole
-/// (docs/spec/fields/log.yaml, Rekeyed).
+/// (docs/spec/fields/log.yaml, Flipped).
 pub(super) enum Called {
     Ran(Vec<Verdict>),
     Rekeyed,
@@ -805,7 +805,7 @@ impl Deployment {
     /// replaced by the correction from `S` to what it wrote, each to `unkeyed`; such a call that
     /// logs nothing starts nothing, as no row of it is logged. A call keyed against a control
     /// version a re-seed replaced, one of whose records no receipt answers, commits nothing
-    /// (docs/spec/fields/log.yaml, Reseeded, Rekeyed).
+    /// (docs/spec/fields/log.yaml, Reseeded, Flipped).
     #[expect(
         clippy::too_many_lines,
         reason = "a call's receipts, its admission and its fold, each counted"

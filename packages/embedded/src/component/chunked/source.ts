@@ -95,7 +95,7 @@ export interface Kept {
   readonly bare?: readonly (readonly Bare[])[];
 }
 
-/** {@link Hold}, {@link Hold} */
+/** {@link Hold} */
 export interface Source {
   readonly now: bigint;
   /** {@link Hold} */

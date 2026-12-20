@@ -1,5 +1,5 @@
 /**
- * {@link Known}: a held page of `n` and `10n` rows, one changed, re-run in `PIECE`-row pieces;
+ * {@link Watch}: a held page of `n` and `10n` rows, one changed, re-run in `PIECE`-row pieces;
  * counts the fingerprint bytes its transports take per held row and the rows its answer carries.
  */
 import { componentsGeneric } from "convex/server";
@@ -20,7 +20,7 @@ import { Crossed } from "../../src/server/crossed";
 import { Paged } from "../../src/server/paged";
 import { type QueryRow, transportResultValidator } from "../../src/server/query";
 import { Transport } from "../../src/server/transport";
-import type { Known } from "../../../../docs/spec/sync/pages.yaml";
+import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
 
 const PIECE = 64;
 const TABLE = "notes";

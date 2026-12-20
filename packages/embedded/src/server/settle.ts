@@ -64,7 +64,7 @@ import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
-/** {@link Settled}, {@link Settled} */
+/** {@link Settled} */
 const settleArgs = () => ({
   table: v.string(),
   rowId: v.string(),
@@ -148,10 +148,10 @@ export class Settle {
     return rows.map((_, at) => !current || (read[at] !== null && read[at] !== undefined));
   }
 
-  /** {@link Control}, {@link Control} */
+  /** {@link Control} */
   readonly driving: RegisteredQuery<"internal", Ask, Promise<Verdict>>;
 
-  /** {@link Adopted}, {@link Control}, {@link Control} */
+  /** {@link Adopted}, {@link Control} */
   readonly fold: RegisteredMutation<"internal", Asked, Promise<Folded>>;
 
   /** {@link Control}, {@link Wedged}, {@link Settled} */

@@ -44,7 +44,7 @@ import { Frames } from "./frames";
 import { Stored } from "./stored";
 import { Opens } from "./opens";
 import { Transport } from "./transport";
-import type { Collected, Fence, Hold, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Hold, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
@@ -278,7 +278,7 @@ export class Run {
     return Meter.more(this.#before, this.unmetered);
   }
 
-  /** {@link Replay}, {@link Fence} */
+  /** {@link Replay}, {@link Hold} */
   #owing(): Partial<Usage> {
     if (this.replayed === undefined) return Meter.fences(this.capture.fences);
     const unread = this.#holds.filter(({ rowId }) => !this.capture.ledger.wrote(rowId)).length;

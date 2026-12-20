@@ -571,7 +571,7 @@ export const fenced = replicated.query({
 /**
  * The `fences` stage's patches: the run's first `count` rows of `borns`, a table with
  * collaborative fields, each written plainly to a tag it did not hold, so the record's log inserts
- * each row's fence (docs/spec/fields/log.yaml, Fence).
+ * each row's fence (docs/spec/fields/log.yaml, Hold).
  */
 export const fences = replicated.mutation({
   args: { run: v.string(), count: v.number() },

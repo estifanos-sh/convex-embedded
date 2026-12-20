@@ -64,14 +64,13 @@ import { type Entry, type Hosted, type Verdict, Writes } from "./writes";
 import { emptyValue, unnamedValue } from "../sequence/schema";
 import type {
   Born,
-  Delta,
-  Fence,
   Hold,
   Lowered,
   Prepared as Carried,
   Reads as Needed,
   Removed,
   Rendered,
+  Settled,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
@@ -295,7 +294,7 @@ export class Replays {
     return out;
   }
 
-  /** {@link Admitted}, {@link Hold}, {@link Rendered}, {@link Fence}, {@link Born},
+  /** {@link Admitted}, {@link Hold}, {@link Rendered}, {@link Born},
    * {@link Unnamed} */
   async replay(
     ctx: Ctx,
@@ -839,7 +838,7 @@ export class Replays {
     if (rows.length > 0) throw Missed.encode(rows, opened.count);
   }
 
-  /** {@link Delta}: a field's whole tail where the record compiles it, else what its write reads. */
+  /** {@link Settled}: a field's whole tail where the record compiles it, else what its write reads. */
   static #handed(
     this: void,
     tails: readonly { field: string; tail: Tailed }[],

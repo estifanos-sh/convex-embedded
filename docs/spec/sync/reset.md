@@ -66,10 +66,9 @@ that runs until the reset's clearing begins and that the reset clears with the r
 reaches that state through the stamp alone. Finding the state of another contract it begins the
 reset in its own transaction, as a device's `reset` does, for a mutation may write; finding it empty
 it stamps it (Current). While a reset runs, its own or another's, it writes its rows and no state of
-the component: no log row and no fence, and no settle is woken. A field holds nothing once
+the component: no log row, and no settle is woken. A field holds nothing once
 the reset ends and reads the value in its row (Kept), so that value is what the field starts from, as
-for a field no write started (fields/log.yaml, Hosted), and no push stands across the reset for a
-fence to meet (Pushed). It reads the slice and its job (Job) and revives a stalled one, as a
+for a field no write started (fields/log.yaml, Hosted), and no push stands across the reset (Pushed). It reads the slice and its job (Job) and revives a stalled one, as a
 device's `reset` does (Minted), so a reset no device reaches still ends: it conflicts with a slice
 that ends meanwhile and with the reset's end, where Convex runs it again on the current state.
 
@@ -150,7 +149,7 @@ device, never vanished (principles.NoLoss).
 
 ## Cleared
 
-It clears every table a contract shaped: the fields' control documents, fences, rendered digests,
+It clears every table a contract shaped: the fields' control documents, rendered digests,
 roots, list and key indexes, seeds and their marks, id ranges, nodes, pages and logs; each chunked
 field's heads, bodies, maps, names, rows, markers, hosted counters, adoption logs and applied states; each writer's admission, receipts and
 ancestry; uploads; and every pass's marker. Rows of the application stand with the values

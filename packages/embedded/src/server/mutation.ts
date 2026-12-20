@@ -33,7 +33,7 @@ import { Remint } from "./remint";
 import { Transport } from "./transport";
 import { type Entry, Writes } from "./writes";
 import type { Atomicity, Write } from "../../../../docs/spec/fields/hosted.yaml";
-import type { Hosted, Removed, Written } from "../../../../docs/spec/fields/log.yaml";
+import type { Faithful, Hosted, Removed } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Hosted as HostedReset, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
@@ -81,7 +81,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   return Object.defineProperty(described, "__embeddedDeclared", { get: () => declared.kinds });
 }
 
-/** {@link Write}, {@link Written} */
+/** {@link Write}, {@link Faithful} */
 export class Mutation {
   constructor(
     readonly installation: Installation,

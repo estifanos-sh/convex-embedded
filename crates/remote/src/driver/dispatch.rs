@@ -2280,7 +2280,7 @@ fn unread(failed: &FunctionResult) -> bool {
     )
 }
 
-/// docs/spec/fields/log.yaml, Rekeyed
+/// docs/spec/fields/log.yaml, Flipped
 fn rekeyed(failed: &FunctionResult) -> bool {
     matches!(
         failed,

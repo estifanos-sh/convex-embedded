@@ -96,7 +96,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Rekeyed
+    /// docs/spec/fields/log.yaml, Flipped
     pub const fn started(&mut self) {
         match self {
             Self::Text(chars) => chars.origin = None,

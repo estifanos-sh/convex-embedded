@@ -8,7 +8,7 @@ import { Fragment, type Known, type Run } from "./fragment";
 import type { Past } from "./log";
 import type { Unit } from "./placed";
 import { View } from "./view";
-import type { Absorbed as AbsorbedLaw, Asked } from "../../../../../docs/spec/fields/log.yaml";
+import type { Settled } from "../../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export const absorbedValidator = () =>
@@ -49,7 +49,7 @@ const parsed = (text: string | undefined): Id | undefined => {
 const every: Known = () => true;
 const none: Known = () => false;
 
-/** {@link AbsorbedLaw} */
+/** {@link Settled} */
 export class Absorbed {
   constructor(
     readonly slot: string,
@@ -107,7 +107,7 @@ export class Absorbed {
     };
   }
 
-  /** {@link AbsorbedLaw} */
+  /** {@link Settled} */
   static covers(
     this: void,
     absorbed: ReadonlyMap<string, { readonly after: View; readonly through: View }>,
@@ -143,7 +143,7 @@ export class Absorbed {
     );
   }
 
-  /** {@link Asked} */
+  /** {@link Settled} */
   asked(view: View): void {
     if (this.runs.some(({ run }) => run.dead && Fragment.shows(run, view.knows)))
       throw new EmbeddedInvariantError(
@@ -151,7 +151,7 @@ export class Absorbed {
       );
   }
 
-  /** {@link AbsorbedLaw} */
+  /** {@link Settled} */
   past(state: View): Absorbed {
     const runs = this.runs.flatMap((seated): Seated[] => {
       const run = Fragment.past(seated.run, state.knows);

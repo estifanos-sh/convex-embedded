@@ -3353,7 +3353,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/merge.yaml, Ready; docs/spec/fields/log.yaml, Written; docs/spec/sync/reclaim.yaml, Spent
+    /// docs/spec/fields/merge.yaml, Ready; docs/spec/fields/log.yaml, Faithful; docs/spec/sync/reclaim.yaml, Spent
     fn fields_below(
         &self,
         place: &FieldPlace,

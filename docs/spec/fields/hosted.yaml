@@ -26,24 +26,21 @@ Counter:
 Concurrency:
   rule: >-
     Two hosted writes of a field serialize on the admission row; a hosted write meets a push only on
-    the row's fence, under OCC (fields/log.yaml, Fence).
-  from: [Write, fields/log.Fence, principles.Convex]
+    the row's fence, under OCC (fields/log.yaml, Hold).
+  from: [Write, fields/log.Hold, principles.Convex]
 
 Unnamed:
   rule: >-
     A device's record whose replay writes a held field the record does not name (its device held no
     row of it, so its run wrote none) writes it as a run no device made does (Write): no op of the
     device's stands for it, so no head lands it, and Convex's run of the same handler writes it.
-    Its write is the hosted writer's row, on a field not started its first state, folded in the replay's transaction by the fold that starts the field and rendered there, or the
-    replay refused whole (fields/log.yaml, Hosted), so the replay's seats stored
-    back (mutations/nested.yaml, Seated) lose no nested call's write of it. A field the replay
+    Its write is the hosted writer's row, logged beside the record's own and folded by the
+    settle, or rendered by the push where it writes the row anyway (fields/log.yaml, Hold), so no
+    nested call's write of it is lost. A field the replay
     leaves as the run found it (a field absent never as one holding null), as a nested write the
     run then restored, is no write: its
-    compile holds no op (fields/log.yaml, Hosted), so the replay holds nothing of it and spends two
-    range reads: that writer's unfolded rows of the field and the field's control. The reads are the replay
-    transaction's own, so a fold of the field past its snapshot, which every write of the field a fold
-    takes commits, conflicts with it, as Convex's patch
-    conflicts with the write it overwrites; the replay meets no other field's documents
-    (fields/log.yaml, Hold).
+    compile holds no op (fields/log.yaml, Hosted), so the replay holds nothing of it and reads that writer's
+    unfolded rows of the field on its stale snapshot, meeting no field's documents
+    (fields/log.yaml, Snapshot).
   from: [Write, fields/log.Hosted, principles.Convex, principles.NoLoss]
   checked: [nested]

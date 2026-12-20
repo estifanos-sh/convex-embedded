@@ -19,28 +19,28 @@
 //!
 //! Then the `fences` stage: `ceilings:fences` patches every row of a run of `borns`, a table with
 //! collaborative fields, plainly, so the record's log inserts each row's fence
-//! (docs/spec/fields/log.yaml, Fence) past the handler's own reads and writes. A fence reads
+//! (docs/spec/fields/log.yaml, Hold) past the handler's own reads and writes. A fence reads
 //! nothing, so the record spends no range past plain Convex's but the log's own: at 1,000 and at
 //! 3,000 rows, which plain Convex patches in one mutation, both meters hold its fences back and the
 //! record applies.
 //!
 //! Then the `kept` stage: one row of `borns` patched plainly by 10, 100 and 1,000 records in turn,
-//! each applied and every job it scheduled run, keeps one fence (docs/spec/fields/log.yaml, Fence).
+//! each applied and every job it scheduled run, keeps one fence (docs/spec/fields/log.yaml, Hold).
 //!
 //! Then the `hot` stage: the same with the deployment's scheduler held until the last record
 //! applied, so the jobs the records scheduled are due at once, as Convex runs them concurrently:
 //! the row keeps one fence and no job conflicts with another, each pass reading only the fence its
-//! own record's commit superseded (docs/spec/fields/log.yaml, Fence), each retire only the receipts
+//! own record's commit superseded (docs/spec/fields/log.yaml, Hold), each retire only the receipts
 //! its acknowledgement passed past the one before it (docs/spec/mutations/admission.yaml, Retired).
 //!
 //! Then the `same` stage: one row of `borns` patched plainly to one tag by 10 and 100 records in
 //! turn: the first changes it, and Convex writes none of the rest, so the row's one fence and one
-//! pass are the first record's (docs/spec/fields/log.yaml, Fence).
+//! pass are the first record's (docs/spec/fields/log.yaml, Hold).
 //!
 //! Then the `twice` stage: the application's own mutation calling `ceilings:fences` twice, two
 //! hosted runs each with a call of the log, run by 10 and 100 transactions in turn with the
 //! deployment's scheduler held: each transaction fences the row once and starts one pass, and no
-//! pass conflicts with another (docs/spec/fields/log.yaml, Fence).
+//! pass conflicts with another (docs/spec/fields/log.yaml, Hold).
 //!
 //! Then the `straddle` stage: a writer's call files 10, then 1,000 receipts in one document while
 //! its acknowledgement stands halfway through it, a flip halves the document around its last
@@ -759,7 +759,7 @@ fn keeps(pack: &str, program: &str, dir: &Path, turn: Turn) -> bool {
                 println!(
                     "gate {}",
                     serde_json::json!({
-                        "gate": format!("{gate} (docs/spec/fields/log.yaml, Fence)"),
+                        "gate": format!("{gate} (docs/spec/fields/log.yaml, Hold)"),
                         "applied": kept.applied,
                         "fences": kept.fences,
                         "passes": kept.passes,

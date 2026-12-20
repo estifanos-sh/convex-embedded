@@ -1,6 +1,6 @@
 import { Fragment, type Mark } from "./fragment";
 import { View } from "./view";
-import type { Edges, Walk } from "../../../../../docs/spec/fields/log.yaml";
+import type { Edges, Settled } from "../../../../../docs/spec/fields/log.yaml";
 
 class Sums {
   #tree: number[];
@@ -27,7 +27,7 @@ interface Marked {
   readonly best: Mark[];
 }
 
-/** {@link Edges}, {@link Walk} */
+/** {@link Edges}, {@link Settled} */
 export class Stepper {
   readonly #dots = new Map<string, (readonly [dot: number, at: number, mark: boolean])[]>();
   readonly #marked = new Map<number, Marked[]>();

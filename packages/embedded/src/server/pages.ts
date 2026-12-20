@@ -1,9 +1,9 @@
 import type { StoreRefused } from "../../../../docs/spec/queries/watches.yaml";
 import type { Complete } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
-import type { Applied, Known, Owed, Untaken, Watch } from "../../../../docs/spec/sync/pages.yaml";
+import type { Applied, Owed, Untaken, Watch } from "../../../../docs/spec/sync/pages.yaml";
 
-/** {@link Watch}, {@link Owed}, {@link Known} */
+/** {@link Watch}, {@link Owed} */
 export type Read<R = undefined, A = undefined> =
   | { readonly kind: "pieces" | "owed" | "moved" | "same" }
   | { readonly kind: "refused"; readonly refused: R }
@@ -94,7 +94,7 @@ type Bare = Exclude<Effect["kind"], "answer" | "take">;
 
 const at = (kind: Exclude<State["kind"], "fetched">): State => ({ kind });
 
-/** {@link Watch}, {@link Owed}, {@link Known}, {@link Applied}, {@link StoreRefused}, {@link Untaken}, {@link Complete}, {@link Tail} */
+/** {@link Watch}, {@link Owed}, {@link Applied}, {@link StoreRefused}, {@link Untaken}, {@link Complete}, {@link Tail} */
 export class Pages {
   constructor(readonly state: State) {}
 

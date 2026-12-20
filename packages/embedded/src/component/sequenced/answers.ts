@@ -9,11 +9,7 @@ import type {
   Verdict,
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Held } from "../../../../../docs/spec/mutations/replay.yaml";
-import type {
-  Prepared as AnsweredLaw,
-  Feed,
-  Reread,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Prepared, Feed, Reread } from "../../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
@@ -62,7 +58,7 @@ export const errorValidator = () =>
   });
 export type Refused = Infer<ReturnType<typeof errorValidator>>;
 
-/** {@link AnsweredLaw} */
+/** {@link Prepared} */
 export const committedValidator = () => v.object({ field: v.string() });
 export type Committed = Infer<ReturnType<typeof committedValidator>>;
 

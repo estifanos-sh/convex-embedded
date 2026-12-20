@@ -13,17 +13,14 @@ import { Stepper } from "./stepper";
 import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
 import type {
-  Absorbed as AbsorbedLaw,
-  Asked,
   Dead,
-  Forced,
-  Highest,
   Intervals,
   Moved,
   Paged,
+  Settled,
   Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Edges, Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
+import type { Edges, Faithful, Rendered } from "../../../../../docs/spec/fields/log.yaml";
 import { scalars } from "../../sequence/text/delta";
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
@@ -101,7 +98,7 @@ export class Placer {
     private readonly groups: readonly Group[],
   ) {}
 
-  /** {@link Forced}, {@link Moved}, {@link Highest} */
+  /** {@link Settled}, {@link Moved} */
   static async open(
     this: void,
     ids: Ids,
@@ -240,7 +237,7 @@ export class Placer {
     return placing;
   }
 
-  /** {@link Written} */
+  /** {@link Faithful} */
   static async whole(
     this: void,
     ids: Ids,
@@ -277,7 +274,7 @@ export class Placer {
     return placing;
   }
 
-  /** {@link AbsorbedLaw} {@link Asked} */
+  /** {@link Settled}  */
   absorbed(
     slot: string,
     [after, through]: readonly [View, View],
@@ -371,7 +368,7 @@ export class Placer {
     return new Absorbed(slot, after, through, joined, units, state);
   }
 
-  /** {@link Asked} */
+  /** {@link Settled} */
   static #joined(this: void, runs: readonly Seated[]): Seated[] {
     const out: Seated[] = [];
     const same = (a: Id | undefined, b: Id | undefined): boolean =>
@@ -415,7 +412,7 @@ export class Placer {
     return this.groups;
   }
 
-  /** {@link AbsorbedLaw} */
+  /** {@link Settled} */
   static #items(this: void, units: readonly Unit[], absorbed: Absorbed | undefined): Item[] {
     if (absorbed === undefined) return units.map((unit) => ({ unit }));
     const { holds } = absorbed;

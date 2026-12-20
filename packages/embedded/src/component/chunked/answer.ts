@@ -2,13 +2,13 @@
 import type { Value } from "convex/values";
 
 import type {
+  Flipped,
   Follow,
   Raw,
-  Rekeyed,
   Repointed,
   Reseeded,
-  Unlanded,
   Slice,
+  Unlanded,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -28,7 +28,7 @@ interface Named {
   readonly control: Version;
   /** {@link Unlanded} */
   readonly seed: string;
-  /** {@link Rekeyed} */
+  /** {@link Flipped} */
   readonly seeded?: Version;
   readonly row: { readonly version?: Version; readonly digest: string };
   readonly own?: number;

@@ -1,6 +1,6 @@
 //! docs/spec/sync/remote.yaml, Stepped
 
-/// docs/spec/sync/pages.yaml, Watch, Owed, Known
+/// docs/spec/sync/pages.yaml, Watch, Owed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Read {
     /// docs/spec/sync/remote.yaml, Stepped
@@ -183,7 +183,7 @@ impl Effects {
 }
 
 impl Read {
-    /// docs/spec/sync/pages.yaml, Watch, Owed, Known
+    /// docs/spec/sync/pages.yaml, Watch, Owed
     #[must_use]
     pub const fn answer(self) -> Answer {
         match self {

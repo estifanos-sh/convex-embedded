@@ -12,7 +12,7 @@ import type { View } from "./view";
 import { equalValues } from "../../sequence/values";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Asked, Edges, Runs } from "../../../../../docs/spec/fields/log.yaml";
+import type { Edges, Runs, Settled } from "../../../../../docs/spec/fields/log.yaml";
 import { scalars, sliceScalars } from "../../sequence/text/delta";
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
@@ -532,7 +532,7 @@ export class Fragment {
     }
   }
 
-  /** {@link Asked} */
+  /** {@link Settled} */
   static shows(this: void, run: Run, knows: Known): boolean {
     const [lo, hi] = Fragment.#seen(run, knows);
     return hi > lo;

@@ -654,7 +654,7 @@ struct Itemwise {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seed {
     Landed,
-    /// docs/spec/fields/log.yaml, Rekeyed
+    /// docs/spec/fields/log.yaml, Flipped
     Own,
     Stood,
 }

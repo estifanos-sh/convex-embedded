@@ -46,7 +46,6 @@ import type {
   Born,
   Collected,
   Faithful,
-  Fence,
   Hold,
   Inserted,
   Prepared,
@@ -120,7 +119,7 @@ export class Capture implements HostedWriter {
   /** {@link Collected}, {@link Gone} */
   readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
   private readonly nested = new Map<string, QueryRow>();
-  /** {@link Fence} */
+  /** {@link Hold} */
   readonly #handed = new Set<string>();
   /** {@link Hold} */
   readonly #transaction = new Set<string>();
@@ -421,7 +420,7 @@ export class Capture implements HostedWriter {
     this.#wrote(table, id, current === null ? undefined : patched);
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   #changes(
     table: string,
     id: string,
@@ -972,7 +971,7 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   handed(table: string, rowId: string): boolean {
     return this.#handed.has(memberKey(table, rowId));
   }
@@ -983,14 +982,14 @@ export class Capture implements HostedWriter {
     return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(rowId);
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   get fences(): number {
     let rows = 0;
     for (const table of this.installation.mergeFields.keys()) rows += this.ledger.plainly(table);
     return rows;
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   fenced(): { table: string; rowId: string }[] {
     return [...this.ledger.rows()].flatMap(({ table, id, changed, inserted }) =>
       changed && !inserted && this.installation.mergeFields.has(table)

@@ -26,7 +26,7 @@ interface Touch {
    * bound stays its own path's. */
   readonly rewritten?: true;
   /** Beside the operation's own, a pass for each `arrayItems` of the rows its log fences, which
-   * enter passes of their own (docs/spec/fields/log.yaml, Fence). */
+   * enter passes of their own (docs/spec/fields/log.yaml, Hold). */
   readonly fenced?: true;
   readonly why: string;
 }
@@ -53,7 +53,7 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
   mints: { base: 0, record: 2, why: "a record's mints (fields/lineage.yaml)" },
   minters: { base: 1, record: 0, why: "the writer's minter (fields/lineage.yaml)" },
   rowControls: { base: 0, record: 2, why: "a row's control (fields/log.yaml, Control)" },
-  fieldFences: { base: 0, record: 2, why: "a row's newest fence (fields/log.yaml, Fence)" },
+  fieldFences: { base: 0, record: 2, why: "a row's newest fence (fields/log.yaml, Hold)" },
   chunkHeads: { base: 0, record: 2, why: "a held field's head (fields/log.yaml, Root)" },
   chunkMaps: {
     base: 0,
@@ -81,7 +81,7 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
     record: 0,
     rewritten: true,
     fenced: true,
-    why: "a pass's marker, which carries its work, read and then patched or deleted by its step, and one of each arrayItems of the rows its log fences (fields/log.yaml, Collected, Fence)",
+    why: "a pass's marker, which carries its work, read and then patched or deleted by its step, and one of each arrayItems of the rows its log fences (fields/log.yaml, Collected, Hold)",
   },
   insertions: { base: 0, record: 1, why: "a record's insert (fields/lineage.yaml)" },
 };

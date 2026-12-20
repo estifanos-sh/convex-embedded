@@ -76,9 +76,8 @@ import { Transport } from "../server/transport";
 import type {
   Born,
   Collected,
-  Delta,
-  Fence,
   Hold,
+  Settled as SettledLaw,
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type {
@@ -429,7 +428,7 @@ export class Cross {
   readonly #room: Rooms;
   /** {@link Shared} */
   readonly #insertions: Insertions;
-  /** {@link Fence} */
+  /** {@link Hold} */
   readonly #fences: Fences;
   readonly #answers: Answer[] = [];
   readonly #result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
@@ -863,7 +862,7 @@ export class Cross {
     }
   }
 
-  /** {@link Delta}, {@link Fence}, {@link Hold}, {@link Hold} */
+  /** {@link SettledLaw}, {@link Hold} */
   async #flush(last: boolean): Promise<Awaited<ReturnType<Heads["log"]>> | undefined> {
     const { ctx } = this;
     const pending = this.#pending.splice(0);

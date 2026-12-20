@@ -44,13 +44,13 @@ import type {
 } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Born,
+  Faithful,
   Follow,
   Hold,
   Lowered,
   Reads,
   Snapshot,
   Unlanded,
-  Written,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
@@ -73,7 +73,7 @@ import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
  */
 export const contractValidator = () => v.string();
 
-/** {@link Written}, {@link Lowered} */
+/** {@link Faithful}, {@link Lowered} */
 export const pushedFieldValidator = () =>
   v.object({
     table: v.string(),

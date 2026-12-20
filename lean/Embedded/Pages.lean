@@ -178,7 +178,7 @@ inductive Effect where
   | refusal
 deriving DecidableEq, Repr
 
-/-- docs/spec/sync/pages.yaml, Watch, Owed, Known: an owed read, a moved end or other than one
+/-- docs/spec/sync/pages.yaml, Watch, Owed: an owed read, a moved end or other than one
 read piece is `split`; nothing to carry is `holds`. -/
 def Read.answer : Read → Answer
   | .pieces | .owed | .moved => .split

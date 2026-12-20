@@ -297,7 +297,7 @@ impl Chars {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Rekeyed
+    /// docs/spec/fields/log.yaml, Flipped
     fn unkey(&mut self, counter: i64) -> Result<(), StorageError> {
         let inserts: Vec<(Handle, u32)> = self
             .records

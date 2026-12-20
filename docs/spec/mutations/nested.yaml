@@ -14,18 +14,18 @@ Staged:
 
 Seated:
   rule: >-
-    On the deployment a nested call runs in the push's own transaction (fields/log.yaml, Hold), so
-    it reads and writes the run's rows as Convex's subtransaction does, and a throw drops its own
+    On the deployment the record's handler, and every nested call it makes, runs as a Convex
+    subtransaction of the push (fields/log.yaml, Hold): each reads and writes the run's rows as
+    Convex shares them between a mutation and its subtransactions, and a throw drops its own
     writes. A plain field is the transaction's. A collaborative field's value in the run is the
-    run's own, kept in its memory: a write of it is seated there, read back by the run and every
-    nested call, and never patched into the row, which only the settle writes (fields/log.yaml,
-    Settled); the push logs what the record wrote of it once the run ends. So no value crosses a
-    call and no seat costs a write. A nested call carries in its arguments how far its caller has
-    counted and, for a device's record, its counter, clock and seed and the files and revision
-    checkpoints its frame made (Framed), the deployment never holding a write it denied; its answer
-    names the rows, fields, schedules, upload URLs and checkpoints it and its own calls wrote. An
-    answer past a function's result bytes refuses the record `EMBEDDED_INADMISSIBLE`
-    `limitExceeded`, as an argument past a function's argument bytes does.
+    run's, never patched into the row by the handler: each Convex function holds it in its own
+    memory, so a nested call carries in its arguments the values its caller wrote that it may read,
+    and its answer carries back those it and its own calls wrote, which the caller seats. A call
+    also carries how far its caller has counted and, for a device's record, its counter, clock and
+    seed and the files and revision checkpoints its frame made (Framed), the deployment never
+    holding a write it denied; its answer names the rows, schedules, upload URLs and checkpoints it
+    and its own calls wrote. An argument or answer past a function's bytes refuses the record
+    `EMBEDDED_INADMISSIBLE` `limitExceeded`, as Convex refuses it.
   from: [Staged, principles.Convex, principles.Cost]
   checked: [nested, batched]
 

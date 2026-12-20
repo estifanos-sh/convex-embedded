@@ -51,10 +51,10 @@ import type {
   Adopted,
   Born,
   Faithful,
+  Flipped,
   Hold,
   Inserted,
   Prepared as Carried,
-  Rekeyed,
   Removed,
   Settled,
   Unlanded,
@@ -800,7 +800,7 @@ export class Push {
     );
   }
 
-  /** {@link Rekeyed} */
+  /** {@link Flipped} */
   static rekeyed(this: void, error: unknown): boolean {
     return error instanceof ConvexError && recordOf(error.data)?.[Transport.REKEY] === true;
   }
@@ -1003,7 +1003,7 @@ export class Push {
     return respelled ? "respelled" : "other";
   }
 
-  /** {@link Hold}, {@link Holds}, {@link Settled}, {@link Hold}, {@link Adopted}, {@link Replay} */
+  /** {@link Hold}, {@link Holds}, {@link Settled}, {@link Adopted}, {@link Replay} */
   async log(
     admitted: Admitted<Admission>,
     identity?: string,

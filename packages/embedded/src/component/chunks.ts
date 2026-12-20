@@ -338,7 +338,7 @@ const foldedValidator = () =>
     v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
   );
 
-/** {@link Slice}, {@link Settled}, {@link Settled}, {@link Folded} */
+/** {@link Slice}, {@link Settled}, {@link Folded} */
 export const fold = mutation({
   get args() {
     return {

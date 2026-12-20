@@ -1,15 +1,15 @@
 import { Pass } from "../pass";
 import { Collect } from "./collect";
 import type { MutationCtx } from "../server";
-import type { Fence } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
-/** {@link Fence} */
+/** {@link Hold} */
 export class Fences {
   readonly #rows = new Map<string, { table: string; rowId: string }>();
 
   constructor(private readonly ctx: MutationCtx) {}
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   async bump(rows: readonly { table: string; rowId: string }[]): Promise<void> {
     for (const { table, rowId } of rows) {
       const key = `${table}\u0000${rowId}`;
@@ -19,7 +19,7 @@ export class Fences {
     }
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   async unfenced(
     rows: readonly { table: string; rowId: string }[],
   ): Promise<{ table: string; rowId: string }[]> {
@@ -35,7 +35,7 @@ export class Fences {
     return out;
   }
 
-  /** {@link Fence} */
+  /** {@link Hold} */
   async close(): Promise<void> {
     await new Collect(this.ctx).fenced(new Pass(this.ctx), [...this.#rows.values()]);
   }
