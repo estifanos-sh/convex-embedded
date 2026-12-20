@@ -332,7 +332,9 @@ Shut:
     closed writes it open first, ordered before that write. An open that reads it closed in both
     copies at the file's length, nothing past its last frame to cut, skips the rewrite
     (storage/outbox.md, Rewritten): no byte the file holds then rests on a sync that failed. Any
-    other open rewrites, the one rule deciding it with no clock and no probe.
+    other open of a format-11 file rewrites, the one rule deciding it with no clock and no probe;
+    a file of format 6 to 10, whose header holds no shut byte, is never rewritten, its upgrade's
+    synced region replacing it (storage/outbox.md, Key).
   from:
     [storage/outbox.Rewritten, storage/outbox.Order, Handle, principles.Events, principles.Explicit]
   machine:

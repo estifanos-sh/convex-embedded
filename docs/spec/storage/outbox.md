@@ -44,11 +44,15 @@ copy or frame whose tag does not hold reads as one whose checksum fails: a copy 
 longer holds therefore holds no file: the store beside it is foreign under that key too
 (storage/cipher.md, Foreign) and is emptied, and the outbox opens empty, its bytes written over as
 it grows. The key never returns, since the slot that lost it is filled before the open reads a
-byte, so a store whose key is lost loses its unsent writes with it, as a wiped device does; keeping them sealed would hold bytes no key opens in
-the four files the new outbox writes. A file of format 6, 7, 8, 9 or 10 an open finds current is read as it lies until the
-store opened; its store is of an earlier layout, emptied (Recovery), so every call it holds live
-replays (Twice). It is then synced and written again as format 11 by a compaction whose kept index
-is written fresh: before its region it copies every item its index names, a partition's runs
+byte, so a store whose key is lost loses its unsent writes with it, as a wiped device does; keeping them sealed would hold bytes no key opens in the four files the
+new outbox writes. A file of format 6, 7, 8, 9 or 10 an open finds current is only read: the open
+writes no byte of it, neither its frames nor its header (Current, Cut, Rewritten), nor of any file
+of those formats, and appends nothing to it. Its store is of an earlier layout, emptied (Recovery),
+so every call it holds live replays (Twice). Before the open returns or answers any call, the file
+is written again as format 11 by a compaction whose kept index is written fresh, into the other
+file of calls under the next epoch, its region and then its header synced, which replaces the
+earlier file's rewrite: every byte the open read, a cache's only included, then lies on disk in
+format 11. The compaction's kept index is written fresh: before its region it copies every item its index names, a partition's runs
 `left` in the other kept file (Shelved) before its runs in the kept file the index names, to the end of the other kept file,
 each partition's rows and revisions in the order they held and then its files and pairs, in runs
 of their own (Shelved), each frame sealed under format 11's additional data (Frame) and each `row`
@@ -59,7 +63,11 @@ writes names the copy alone and no `clears`: `laid` the items copied and `moves`
 file held no bytes. When it held bytes, no copy laid that file from its start, so the index's
 `laid` is 0 and its `moves` the items copied past those bytes, and that makes a copy due by a
 trigger of its own, whatever the upgrade copied, none included (Compact).
-One of 6 or 7 is written under a newly drawn id, and one of 8, 9 or 10 keeps its id. Once a sync
+Until the format-11 header and the region it names are synced, the earlier file stays current and
+whole: a power cut before then leaves a newer file whose header or region does not hold, which is
+no file or abandoned (Current), and a copy no index names (Compact), so the next open reads the
+earlier file again as it lies, writes none of it, and runs the upgrade again, its compaction
+writing over that other file of calls and its copy laid past those bytes. One of 6 or 7 is written under a newly drawn id, and one of 8, 9 or 10 keeps its id. Once a sync
 makes that durable, the earlier file of calls and then the kept file the current file does not
 name (Version, byte 11) are emptied and synced, and an open that finds, beside a current file of
 format 11, a file of calls of an earlier format, one of a higher epoch whose region does not hold,
@@ -71,7 +79,7 @@ the bytes of format 6 or 7 a copy was laid past, which the copy due at once and 
 compaction after it empty (Compact). An upgrade that fails refuses the open `EMBEDDED_STORAGE`,
 whatever failed, a read of a kept run among them. The earlier file of calls and the kept files its
 index names are left whole; only bytes no file of calls reads are emptied (the older file of calls,
-a kept file no index names). The next open writes it again. A kept item that does not read is
+a kept file no index names). The next open reads it as it lies and runs the upgrade again. A kept item that does not read is
 carried (Damaged), so a kept range that does not read refuses no open.
 
 ## Call
@@ -383,9 +391,12 @@ files' headers and then, a window at a time, only the files from the newest down
 region holds, so the file a compaction left behind costs no open. One whose newer file's region
 does not hold reads the file a compaction left behind as current, the newer abandoned, emptied at
 its first fence (Key), and every kept run its index names still whole, since no kept file is
-emptied while a file of calls names it (Compact; `lean/Embedded/Shelf.lean`, `truth`). It writes again a copy of the
-current file's header that does not hold, before the first sync covers it, since a crash between the
-copies or rot would otherwise leave one for as long as the file stays current. A read of a header copy that fails at an open is a copy that does not hold; a file of calls neither of whose copies holds, one for a read that failed, or a read of whose region or frames fails, is left or refuses the open (Left), never a file that does not hold or a torn tail.
+emptied while a file of calls names it (Compact; `lean/Embedded/Shelf.lean`, `truth`). Where the
+current file is of format 11 it writes again a copy of its header that does not hold, before the
+first sync covers it, since a crash between the copies or rot would otherwise leave one for as long
+as the file stays current; a current file of format 6 to 10 stays current only until its upgrade's
+header is synced (Key), so the open writes neither of its copies, and one that does not hold stays
+as it lies, the other read in its place. A read of a header copy that fails at an open is a copy that does not hold; a file of calls neither of whose copies holds, one for a read that failed, or a read of whose region or frames fails, is left or refuses the open (Left), never a file that does not hold or a torn tail.
 Once a read of a window of frames has failed at an open, each read takes only what the next frame
 needs, so the frames end at the one the failure lies in.
 
@@ -455,9 +466,11 @@ writes no frame of format 6 to 10.
 
 ## Cut
 
-An open zeroes every byte of the current file past the last frame it read, to its end once a read
+An open zeroes every byte of a current file of format 11 past the last frame it read, to its end once a read
 past that frame fails, unless a read of its frames failed (Left), ordered before any later write, so an append never lands in front of a stale frame a power cut kept, which would read as its
-successor. Rot it passed lies before that frame and is not cut (Rot).
+successor. Rot it passed lies before that frame and is not cut (Rot). A current file of format 6 to
+10 is not cut: no append lands in it, the upgrade's region in the other file being the next write
+(Key).
 
 ## Reserve
 
@@ -603,7 +616,7 @@ stays: its sync may already have emptied the kept file the one before it named.
 
 ## Rewritten
 
-An open writes every byte of the current file's frames its scan kept back in place, a copy's worth
+An open of a current file of format 11 writes every byte of its frames its scan kept back in place, a copy's worth
 at a time, then its header from the bytes it decoded, and syncs the file before it returns: a sync
 that failed may have left those bytes only in the platform's cache, marked written though no disk
 holds them, and a later sync on the reopened file reports nothing of that (Linux clears the error
@@ -621,9 +634,13 @@ header shut at the file's length, the copies ordered apart, and syncs it, and th
 an open that read it shut writes it open first, ordered before that write (storage/lifecycle.yaml,
 Shut). An open that reads it shut in both copies at the file's length, nothing past its last frame
 to cut, writes and syncs nothing: no byte the file holds then rests on a sync that failed
-(`lean/Embedded/Shut.lean`, `shut_safe`). Every other open, after a crash, an end with no close or a
-close that failed, rewrites, costing one write and one sync of the current file beside the read of
-it, the file a compaction keeps near twice its live bytes (Compact).
+(`lean/Embedded/Shut.lean`, `shut_safe`). Every other open of a format-11 current file, after a
+crash, an end with no close or a close that failed, rewrites, costing one write and one sync of the
+current file beside the read of it, the file a compaction keeps near twice its live bytes
+(Compact). An open of a current file of format 6 to 10 rewrites none of it: its upgrade lays what
+the open read as a format-11 region and syncs it before the open returns (Key), so no call the
+open answers rests on bytes only a cache holds, and a power cut before that sync leaves the earlier
+file as the disk held it, read again by the next open.
 
 ## Invariant
 
