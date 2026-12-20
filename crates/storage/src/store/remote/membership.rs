@@ -1,6 +1,5 @@
 use super::super::{
-    AuthoritativeApplyResult, FxHashSet, IdMappingContent, RemoteMember, ResultEntry, StorageError,
-    Txn,
+    AuthoritativeApplyResult, FxHashSet, RemoteMember, ResultEntry, StorageError, Txn,
 };
 use crate::types::{Membership, PageRow};
 
@@ -290,14 +289,9 @@ impl Txn<'_> {
         table: &str,
         local_document_id: &str,
     ) -> Result<Vec<u64>, StorageError> {
-        let Some(
-            IdMappingContent::Mapped { convex_id: hosted }
-            | IdMappingContent::Deleted {
-                convex_id: Some(hosted),
-            },
-        ) = self
+        let Some(hosted) = self
             .id_read(table, local_document_id)?
-            .map(|held| held.mapping)
+            .and_then(|held| held.mapping.into_convex_id())
         else {
             return Ok(Vec::new());
         };

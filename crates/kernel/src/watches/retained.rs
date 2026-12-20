@@ -781,7 +781,7 @@ fn mapped(
         .id()
         .mapping(table, id)?
         .and_then(|mapping| match mapping.mapping {
-            IdMappingContent::Mapped { .. } => Some(Local {
+            IdMappingContent::Mapped { .. } | IdMappingContent::Placed { .. } => Some(Local {
                 id: Arc::from(mapping.local_id),
                 deleted: false,
             }),

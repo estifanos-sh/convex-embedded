@@ -185,7 +185,8 @@ minted id a replay renamed is keyed alone, naming the id minted for its row now
 Id mappings between local and hosted ids, each under the id it is found by,
 `[IdMappings][identity][table][id]`, the id as a document key holds it (`id_field`):
 
-- a row's or file's mapping, under its local id: its state, the hosted id it maps to and its
+- a row's or file's mapping, under its local id: its state (an own insert's pair and a placed
+  row's are apart, storage/ids.md, Settled), the hosted id it maps to and its
   times (its update time as the time since its creation), and the head of the row the store adopted from the deployment under it when it holds
   one (its projection), every hosted id held packed (`hosted`). A row's head lives in its
   mapping, as it is found by hosted id and names the hosted id the mapping holds; a mapping

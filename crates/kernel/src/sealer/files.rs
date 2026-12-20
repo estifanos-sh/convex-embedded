@@ -2,7 +2,7 @@
 
 use binding::Failure;
 use seal::{Bound, Entropy, HANDLE, Key, Stream};
-use storage::{CHUNK_ROOM, FileMetadata, IdMappingContent, StorageError};
+use storage::{CHUNK_ROOM, FileMetadata, StorageError};
 use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
@@ -513,10 +513,7 @@ impl Sealer {
                 .id()
                 .mapping("_storage", row)
                 .map_err(failed)?
-                .and_then(|mapping| match mapping.mapping {
-                    IdMappingContent::Mapped { convex_id } => Some(convex_id),
-                    IdMappingContent::Local | IdMappingContent::Deleted { .. } => None,
-                }),
+                .and_then(|mapping| mapping.mapping.hosted().map(str::to_owned)),
             None => None,
         };
         let Some(hosted_id) = hosted_id else {

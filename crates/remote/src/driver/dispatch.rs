@@ -252,12 +252,23 @@ impl Mints {
         Ok(true)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/storage/ids.md, Settled
     fn filed(store: &storage::Step<'_>, row_id: &str) -> RemoteResult<bool> {
+        let Some(Locus::Minted {
+            id,
+            hosted: Some(_),
+            ..
+        }) = named(store, row_id)?
+        else {
+            return Ok(false);
+        };
+        let Some(row) = minted(&id) else {
+            return Ok(false);
+        };
         Ok(matches!(
-            named(store, row_id)?,
-            Some(Locus::Minted {
-                hosted: Some(_),
+            store.id().mapping(row.table().unwrap_or_default(), row)?,
+            Some(storage::IdMap {
+                mapping: storage::IdMappingContent::Mapped { .. },
                 ..
             })
         ))

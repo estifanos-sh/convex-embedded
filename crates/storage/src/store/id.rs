@@ -208,7 +208,14 @@ impl Txn<'_> {
             hosted_ids.push(hosted.to_owned());
             match (placed, self.doc_has(table, hosted)?) {
                 (true, false) => {
-                    self.id_placed(table, hosted, minted)?;
+                    let convex_id = hosted.to_owned();
+                    // docs/spec/storage/ids.md, Settled
+                    let mapping = if own.is_some() {
+                        IdMappingContent::Mapped { convex_id }
+                    } else {
+                        IdMappingContent::Placed { convex_id }
+                    };
+                    self.id_placed(table, minted, mapping)?;
                     continue;
                 }
                 (true, true) => self.id_fold(table, minted, &mut folded)?,
@@ -234,18 +241,21 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed
-    fn id_placed(&self, table: &str, hosted: &str, minted: &str) -> Result<(), StorageError> {
+    fn id_placed(
+        &self,
+        table: &str,
+        minted: &str,
+        mapping: IdMappingContent,
+    ) -> Result<(), StorageError> {
         // docs/spec/storage/ids.md, Tables
-        if let Some(number) = value::Hosted::decode(hosted) {
+        if let Some(number) = mapping.convex_id().and_then(value::Hosted::decode) {
             self.hosted_number_note(table, number.table, i64::MIN)?;
         }
         let now = self.store().clock.lock().reading.now_ms();
         self.id_write(&IdMap {
             table: table.to_owned(),
             local_id: minted.to_owned(),
-            mapping: IdMappingContent::Mapped {
-                convex_id: hosted.to_owned(),
-            },
+            mapping,
             created_time: now,
             updated_time: now,
         })

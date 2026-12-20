@@ -135,7 +135,7 @@ impl From<storage::IdMap> for IdMap {
         let convex_id = mapping.convex_id().map(str::to_owned);
         let state = match mapping.mapping.as_str() {
             "local" => crate::IdState::Local,
-            "mapped" => crate::IdState::Mapped,
+            "mapped" | "placed" => crate::IdState::Mapped,
             _ => crate::IdState::Deleted,
         };
         Self {

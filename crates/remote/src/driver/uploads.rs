@@ -4,8 +4,8 @@ use crate::store::Access::Partition;
 use std::collections::BTreeSet;
 
 use storage::{
-    IdMappingContent, PendingUpload, StorageError, UploadClaim, UploadLeaseWrite, UploadPlace,
-    UploadReceipt, WIRE_ENDPOINT_PUSH,
+    PendingUpload, StorageError, UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt,
+    WIRE_ENDPOINT_PUSH,
 };
 
 use super::{
@@ -613,10 +613,7 @@ impl Uploads {
                 .map(|id| store.id().mapping("_storage", id))
                 .transpose()?
                 .flatten()
-                .and_then(|mapping| match mapping.mapping {
-                    IdMappingContent::Mapped { convex_id } => Some(convex_id),
-                    IdMappingContent::Local | IdMappingContent::Deleted { .. } => None,
-                });
+                .and_then(|mapping| mapping.mapping.hosted().map(str::to_owned));
             if let Some(storage_id) = mapped {
                 return Ok((Some(Claimed::Mapped(upload, storage_id)), place));
             }

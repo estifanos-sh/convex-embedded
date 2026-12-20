@@ -46,7 +46,10 @@ minted id, and no row naming it changes. It still adopts the deployment's row, i
 `_creationTime` with it (docs/spec/mutations/commit/timestamps.yaml, Creation). The row's held
 fields keep their names, and the driver names them on the wire by the hosted id the row maps to
 (docs/spec/fields/lineage.yaml, FieldRef), as it names any row a page landed under its lineage
-(First).
+(First). A pair filed for another replica's minted id, its row placed here by a room frame
+before its hosted row landed (docs/spec/sync/peers.yaml, Placed), is placed, never this store's
+own, and stays so as the row lands, so only an own insert's pair names a row this store inserted
+(docs/spec/fields/log.yaml, Unlanded).
 
 ## Files
 

@@ -196,13 +196,18 @@ impl Txn<'_> {
             self.driver
                 .keys(&mut |keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;
         }
+        // docs/spec/storage/ids.md, Settled
+        let placed = value::Minted::decode(&local_id).is_some()
+            && self
+                .id_read(table, &local_id)?
+                .is_none_or(|own| matches!(own.mapping, IdMappingContent::Placed { .. }));
+        let convex_id = server_document_id.to_owned();
         let mapping = match mapped_local_id.as_deref() {
             Some(mapped) if mapped == local_id && mapped_is_deleted => IdMappingContent::Deleted {
-                convex_id: Some(server_document_id.to_owned()),
+                convex_id: Some(convex_id),
             },
-            _ => IdMappingContent::Mapped {
-                convex_id: server_document_id.to_owned(),
-            },
+            _ if placed => IdMappingContent::Placed { convex_id },
+            _ => IdMappingContent::Mapped { convex_id },
         };
         let held = stale_document_ids.is_empty()
             && mapped_local_id.as_deref() == Some(local_id.as_str())

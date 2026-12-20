@@ -18,6 +18,7 @@ const DELETED_HOSTED: i64 = 3;
 const OWN: i64 = 4;
 const OWN_DELETED: i64 = 5;
 const HELD: i64 = 6;
+const PLACED: i64 = 7;
 
 enum Found<'a> {
     Mapped(Stored<'a>),
@@ -64,6 +65,9 @@ fn decode<'b>(id: &str, bytes: &'b [u8]) -> Result<Found<'b>, StorageError> {
         DELETED => IdMappingContent::Deleted { convex_id: None },
         DELETED_HOSTED => IdMappingContent::Deleted {
             convex_id: Some(values.packed()?),
+        },
+        PLACED => IdMappingContent::Placed {
+            convex_id: values.packed()?,
         },
         OWN => IdMappingContent::Mapped {
             convex_id: id.to_owned(),
@@ -114,6 +118,9 @@ fn record(
         (IdMappingContent::Deleted { .. }, true) => Record::default().int(OWN_DELETED),
         (IdMappingContent::Mapped { convex_id }, false) => {
             Record::default().int(MAPPED).packed(convex_id)
+        }
+        (IdMappingContent::Placed { convex_id }, _) => {
+            Record::default().int(PLACED).packed(convex_id)
         }
         (IdMappingContent::Deleted { convex_id: None }, false) => Record::default().int(DELETED),
         (
@@ -212,7 +219,7 @@ impl Keys<'_> {
             self.delete(entry);
             return Ok(());
         }
-        let IdMappingContent::Mapped { convex_id } = &mapping.mapping else {
+        let Some(convex_id) = mapping.mapping.hosted() else {
             return Ok(());
         };
         if own(mapping) {
@@ -235,10 +242,7 @@ impl Keys<'_> {
     ) -> Result<Option<[u8; 16]>, StorageError> {
         Ok(self
             .id_mapping_read(identity, table, local_id)?
-            .and_then(|mapping| match mapping.mapping {
-                IdMappingContent::Mapped { convex_id } => Hosted::decode(&convex_id),
-                _ => None,
-            })
+            .and_then(|mapping| mapping.mapping.hosted().and_then(Hosted::decode))
             .map(|hosted| hosted.internal))
     }
 
@@ -248,15 +252,9 @@ impl Keys<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<IdMap>, StorageError> {
-        let key = self.mapping_key(identity, table, local_id)?;
-        Ok(self
-            .decoded(key, |bytes| {
-                Ok(match decode(local_id, bytes)? {
-                    Found::Mapped(stored) => Some(stored.named(table, local_id)),
-                    Found::Held(_) => None,
-                })
-            })?
-            .flatten())
+        self.stored(identity, table, local_id, |stored| {
+            stored.named(table, local_id)
+        })
     }
 
     pub(crate) fn id_mapping_content(
@@ -265,11 +263,21 @@ impl Keys<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<IdMappingContent>, StorageError> {
+        self.stored(identity, table, local_id, |stored| stored.mapping)
+    }
+
+    fn stored<T>(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_id: &str,
+        take: impl FnOnce(Stored<'_>) -> T,
+    ) -> Result<Option<T>, StorageError> {
         let key = self.mapping_key(identity, table, local_id)?;
         Ok(self
             .decoded(key, |bytes| {
                 Ok(match decode(local_id, bytes)? {
-                    Found::Mapped(stored) => Some(stored.mapping),
+                    Found::Mapped(stored) => Some(take(stored)),
                     Found::Held(_) => None,
                 })
             })?
@@ -326,13 +334,29 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let record = self.mapping_record(identity, &mapping.table, &mapping.local_id)?;
         let mut head = None;
+        let mut placed = None;
         if let Some(bytes) = &record
             && let Some((stored, kept)) = Self::mapped(&mapping.table, &mapping.local_id, bytes)?
         {
+            // docs/spec/storage/ids.md, Settled
+            if let (
+                IdMappingContent::Placed { convex_id: held },
+                IdMappingContent::Mapped { convex_id },
+            ) = (&stored.mapping, &mapping.mapping)
+                && held == convex_id
+            {
+                placed = Some(IdMap {
+                    mapping: IdMappingContent::Placed {
+                        convex_id: convex_id.clone(),
+                    },
+                    ..mapping.clone()
+                });
+            }
             self.unfind(identity, &stored)?;
             head = kept;
         }
-        if let IdMappingContent::Mapped { convex_id } = &mapping.mapping {
+        let mapping = placed.as_ref().unwrap_or(mapping);
+        if let Some(convex_id) = mapping.mapping.hosted() {
             let holder = if own(mapping) {
                 match record.as_deref() {
                     Some(bytes) => match decode(convex_id, bytes)? {
@@ -505,9 +529,7 @@ impl Keys<'_> {
             return Ok(None);
         };
         match Self::mapped(table, &local_id, &bytes)? {
-            Some((mapping, Some(head)))
-                if matches!(mapping.mapping, IdMappingContent::Mapped { .. }) =>
-            {
+            Some((mapping, Some(head))) if mapping.mapping.hosted().is_some() => {
                 head_decode(mapping, head).map(Some)
             }
             _ => Ok(None),
@@ -559,7 +581,7 @@ impl Keys<'_> {
         };
         Ok(Self::mapped(table, &local_id, &bytes)?
             .map(|(mapping, _)| mapping)
-            .filter(|mapping| matches!(mapping.mapping, IdMappingContent::Mapped { .. })))
+            .filter(|mapping| mapping.mapping.hosted().is_some()))
     }
 
     pub(crate) fn id_mapping_hosted(
@@ -576,7 +598,7 @@ impl Keys<'_> {
         };
         if found
             .as_ref()
-            .is_some_and(|found| matches!(found.mapping, IdMappingContent::Mapped { .. }))
+            .is_some_and(|found| found.mapping.hosted().is_some())
         {
             return Ok(found);
         }

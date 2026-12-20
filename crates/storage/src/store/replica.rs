@@ -337,11 +337,11 @@ impl Txn<'_> {
             let mut mappings = Vec::new();
             for (table, row) in &rows {
                 if let Some(mapping) = keys.id_mapping_read(identity, table, row)?
-                    && match &mapping.mapping {
-                        IdMappingContent::Local => true,
-                        IdMappingContent::Mapped { convex_id } => *convex_id != mapping.local_id,
-                        IdMappingContent::Deleted { .. } => false,
-                    }
+                    && (mapping.mapping == IdMappingContent::Local
+                        || mapping
+                            .mapping
+                            .hosted()
+                            .is_some_and(|hosted| hosted != mapping.local_id))
                 {
                     mappings.push(mapping);
                 }

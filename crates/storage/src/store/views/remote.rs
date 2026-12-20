@@ -11,8 +11,7 @@ use crate::store::{
     RemoteSettlementWriteResult, RemoteWork, RowHead, RowKey, StorageError, Txn, Written,
 };
 use crate::types::{
-    Attempt, HeldWritten, IdMap, IdMappingContent, Membership, Origin, OriginKind, PageRow,
-    RemoteHeldWrite, RemoteVerdicts,
+    Attempt, HeldWritten, Membership, Origin, OriginKind, PageRow, RemoteHeldWrite, RemoteVerdicts,
 };
 
 fn unwritten() -> RemotePageWriteResult {
@@ -736,17 +735,14 @@ impl RemoteDoc<'_> {
             if txn.room_withheld(table, local_document_id)? {
                 return Ok(true);
             }
-            let Some(IdMap {
-                mapping: IdMappingContent::Mapped { convex_id },
-                ..
-            }) = txn.id_read(table, local_document_id)?
-            else {
+            let held = txn.id_read(table, local_document_id)?;
+            let Some(convex_id) = held.as_ref().and_then(|held| held.mapping.hosted()) else {
                 return Ok(false);
             };
             let identity = txn.identity_key.read();
             let held = txn.driver.keys(&mut |keys| {
-                Ok(keys.withheld_row_held(&identity, table, &convex_id)?
-                    && !keys.membership_row_held(&identity, table, &convex_id, None)?)
+                Ok(keys.withheld_row_held(&identity, table, convex_id)?
+                    && !keys.membership_row_held(&identity, table, convex_id, None)?)
             })?;
             Ok(held && !txn.row_has_pending_edit(table, local_document_id)?)
         })

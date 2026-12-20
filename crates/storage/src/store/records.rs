@@ -129,7 +129,10 @@ fn mappings() -> impl Iterator<Item = IdMappingContent> {
         IdMappingContent::Local => Some(IdMappingContent::Mapped {
             convex_id: "hosted".to_owned(),
         }),
-        IdMappingContent::Mapped { .. } => Some(IdMappingContent::Deleted {
+        IdMappingContent::Mapped { .. } => Some(IdMappingContent::Placed {
+            convex_id: "placed".to_owned(),
+        }),
+        IdMappingContent::Placed { .. } => Some(IdMappingContent::Deleted {
             convex_id: Some("deleted".to_owned()),
         }),
         IdMappingContent::Deleted { convex_id: Some(_) } => {

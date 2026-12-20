@@ -154,6 +154,7 @@ const CALLS: &str = "a push and a settle each make exactly one component call (m
 const CUT: &str = "F3: a member whose socket the deployment refuses while its network stays up shows a co-member's new page in its watched page list, from its store (sync/status.yaml, States; queries/watches.yaml, Connected)";
 const SEALED: &str = "a private space's name, a page's title and a block's text each reach the deployment sealed from the one mutation that writes it, and its creator's other device reads the title (fields/sealed.yaml, Call, Blind, Opened)";
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
+const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 /// One depth's pushes and settles, summed.
 #[derive(Default)]
@@ -906,6 +907,111 @@ fn follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     Ok(matches!(measured.as_slice(), [one, ten] if *ten <= 1.6 * *one))
 }
 
+/// P1, in a fresh world: Alice inserts a block and only her device takes its turns, so her push
+/// lands; Bob is handed the commits that moved his page, landing her row and its pair, and the
+/// deployment then stops sending his socket transitions. He types into her block, a row another
+/// replica minted (storage/ids.md, Settled), so his record waits for the field's chunks
+/// (fields/log.yaml, Unlanded): the deployment hears no push of his while it sends him nothing, and
+/// once his socket reopens the keystroke lands with nothing rejected.
+fn placed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let dir = dir.join("placed");
+    let (mut world, space, _) = space(pack, program, &dir, 0)?;
+    let ran = (|| -> Result<bool, String> {
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        let block = Value::String("placed".to_owned());
+        let alone = |world: &mut World, at: usize| -> Result<(), String> {
+            for _ in 0..ROUNDS {
+                let mut busy = world.serve(at)?;
+                let peer = world.peers.get_mut(at).ok_or("no such device")?;
+                world.socket.seat(peer.session);
+                world.socket.moved(&mut peer.driven)?;
+                busy |= !peer.driven.wire.is_empty();
+                if !busy {
+                    return Ok(());
+                }
+            }
+            Err(format!("device {at} never quieted alone"))
+        };
+        let drive = |world: &mut World, at: usize, name: &str, args: &Value| {
+            let peer = world.peers.get_mut(at).ok_or("no such device")?;
+            let call = peer.driven.next_call();
+            peer.driven.drive(vec![CoreInput::Call {
+                call,
+                request: request(CallKind::Mutation, name, args),
+            }])
+        };
+        drive(
+            &mut world,
+            0,
+            "blocks:insert",
+            &object(&[
+                ("space", space.clone()),
+                ("page", page),
+                ("parent", Value::Null),
+                ("after", Value::Null),
+                ("key", block.clone()),
+                ("type", Value::String("paragraph".to_owned())),
+                ("props", object(&[])),
+                ("text", Value::String("ab".to_owned())),
+            ]),
+        )?;
+        alone(&mut world, 0)?;
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        let session = bob.session;
+        world.socket.seat(session);
+        world.socket.moved(&mut bob.driven)?;
+        world.socket.stalled.insert(session);
+        world.socket.heard = Some(Vec::new());
+        drive(
+            &mut world,
+            1,
+            "blocks:type",
+            &object(&[
+                ("space", space.clone()),
+                ("block", block),
+                ("text", Value::String("abc".to_owned())),
+                ("base", Value::String("ab".to_owned())),
+            ]),
+        )?;
+        alone(&mut world, 1)?;
+        let pushes = |heard: &[String]| {
+            heard
+                .iter()
+                .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
+                .count()
+        };
+        let stalled = pushes(&world.socket.heard.replace(Vec::new()).unwrap_or_default());
+        world.peers.get_mut(1).ok_or("no bob")?.driven.drive(vec![
+            CoreInput::Network { online: false },
+            CoreInput::Network { online: true },
+        ])?;
+        world.settle()?;
+        let heard = world.socket.heard.take().unwrap_or_default();
+        let returned = pushes(&heard);
+        let rejected: Vec<serde_json::Value> = heard
+            .iter()
+            .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .filter(|frame| frame["type"] == "MutationResponse")
+            .flat_map(|frame| {
+                frame["result"]["answers"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter(|answer| answer["outcome"] == "rejected")
+            .collect();
+        println!(
+            "placed {}",
+            serde_json::json!({ "pushes while stalled": stalled, "pushes after": returned, "rejected": rejected })
+        );
+        Ok(stalled == 0 && returned > 0 && rejected.is_empty())
+    })();
+    world.socket.close();
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
 /// F3, in a fresh world: Alice's second device, approved by its request, watches the page list
 /// (`pages:list`, its first page, as the demo's space list asks it) of a private space her first
 /// device made after, whose titles are sealed; the deployment resets the second device's socket and
@@ -1221,6 +1327,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let placed = match placed(pack, program, &dir) {
+        Ok(placed) => placed,
+        Err(error) => {
+            eprintln!("placed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let (shown, sealed) = match cut(pack, program, &dir) {
         Ok(cut) => cut,
         Err(error) => {
@@ -1280,10 +1393,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (FOLLOWS, follows_flat),
         (CUT, shown),
         (SEALED, sealed),
+        (PLACED, placed),
     ] {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
-    if documents && conflicts && calls && landed && shown && sealed {
+    if documents && conflicts && calls && landed && shown && sealed && placed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

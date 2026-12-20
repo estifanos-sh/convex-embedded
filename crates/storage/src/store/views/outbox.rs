@@ -545,12 +545,14 @@ impl Txn<'_> {
                         value::Minted::decode(&mapping.local_id)
                             .is_some_and(|minted| minted.table == table.name)
                     })
-                    .filter_map(|mapping| {
-                        let crate::types::IdMappingContent::Mapped { convex_id } = mapping.mapping
-                        else {
-                            return None;
-                        };
-                        Some((table.name.clone(), convex_id, mapping.local_id))
+                    .filter_map(|mapping| match mapping.mapping {
+                        crate::types::IdMappingContent::Mapped { convex_id } => {
+                            Some((table.name.clone(), convex_id, mapping.local_id))
+                        }
+                        crate::types::IdMappingContent::Placed { convex_id } => {
+                            Some((table.name.clone(), mapping.local_id, convex_id))
+                        }
+                        _ => None,
                     })
                     .collect();
                 kept += pairs.len();

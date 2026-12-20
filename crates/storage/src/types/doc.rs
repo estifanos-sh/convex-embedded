@@ -498,8 +498,16 @@ pub struct IdMap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdMappingContent {
     Local,
-    Mapped { convex_id: String },
-    Deleted { convex_id: Option<String> },
+    Mapped {
+        convex_id: String,
+    },
+    /// docs/spec/storage/ids.md, Settled
+    Placed {
+        convex_id: String,
+    },
+    Deleted {
+        convex_id: Option<String>,
+    },
 }
 
 impl IdMappingContent {
@@ -508,6 +516,7 @@ impl IdMappingContent {
         match self {
             Self::Local => "local",
             Self::Mapped { .. } => "mapped",
+            Self::Placed { .. } => "placed",
             Self::Deleted { .. } => "deleted",
         }
     }
@@ -517,8 +526,17 @@ impl IdMappingContent {
         match (state, convex_id) {
             ("local", None) => Some(Self::Local),
             ("mapped", Some(convex_id)) => Some(Self::Mapped { convex_id }),
+            ("placed", Some(convex_id)) => Some(Self::Placed { convex_id }),
             ("deleted", convex_id) => Some(Self::Deleted { convex_id }),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn hosted(&self) -> Option<&str> {
+        match self {
+            Self::Mapped { convex_id } | Self::Placed { convex_id } => Some(convex_id),
+            Self::Local | Self::Deleted { .. } => None,
         }
     }
 
@@ -526,7 +544,7 @@ impl IdMappingContent {
     pub(crate) fn convex_id(&self) -> Option<&str> {
         match self {
             Self::Local => None,
-            Self::Mapped { convex_id } => Some(convex_id),
+            Self::Mapped { convex_id } | Self::Placed { convex_id } => Some(convex_id),
             Self::Deleted { convex_id } => convex_id.as_deref(),
         }
     }
@@ -534,7 +552,7 @@ impl IdMappingContent {
     pub(crate) fn into_convex_id(self) -> Option<String> {
         match self {
             Self::Local => None,
-            Self::Mapped { convex_id } => Some(convex_id),
+            Self::Mapped { convex_id } | Self::Placed { convex_id } => Some(convex_id),
             Self::Deleted { convex_id } => convex_id,
         }
     }

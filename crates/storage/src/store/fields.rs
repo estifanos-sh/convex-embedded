@@ -21,8 +21,8 @@ use crate::fields::{
 use crate::keyspace::Keys;
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::types::{
-    CommitChanges, CommitOptions, CommitResult, CommitSource, FieldWrite, IdMappingContent,
-    RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
+    CommitChanges, CommitOptions, CommitResult, CommitSource, FieldWrite, RemoteMember,
+    RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
 #[derive(Default)]
@@ -2238,17 +2238,10 @@ impl Txn<'_> {
     }
 
     pub(crate) fn fields_hosted(&self, table: &str, row: &str) -> Result<String, StorageError> {
-        Ok(
-            match self.id_read(table, row)?.map(|mapping| mapping.mapping) {
-                Some(
-                    IdMappingContent::Mapped { convex_id }
-                    | IdMappingContent::Deleted {
-                        convex_id: Some(convex_id),
-                    },
-                ) => convex_id,
-                _ => row.to_owned(),
-            },
-        )
+        Ok(self
+            .id_read(table, row)?
+            .and_then(|mapping| mapping.mapping.into_convex_id())
+            .unwrap_or_else(|| row.to_owned()))
     }
 
     pub(crate) fn fields_disclosers(
