@@ -15,6 +15,7 @@ mod growth;
 mod history;
 mod model;
 mod values;
+mod vectors;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -2159,6 +2160,18 @@ fn judged(
 /// `bench-store twin growth|tails`: the device side of `--race oracle`'s growth sweep.
 pub fn run(args: &[String]) -> ExitCode {
     bench_trace::phased();
+    if args.first().map(String::as_str) == Some("vectors") {
+        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        let (from, count) = (number(1, 1), number(2, 100));
+        for seed in from..from.saturating_add(count) {
+            if let Some(failure) = vectors::seeded(seed) {
+                println!("twin vectors: RED seed {seed}: {failure}");
+                return ExitCode::FAILURE;
+            }
+        }
+        println!("twin vectors: {count} seeds held to the reference");
+        return ExitCode::SUCCESS;
+    }
     let mut model = match Model::open() {
         Ok(model) => model,
         Err(error) => {
@@ -2175,7 +2188,9 @@ pub fn run(args: &[String]) -> ExitCode {
             args.get(2).and_then(|n| n.parse().ok()).unwrap_or(200),
         ),
         _ => {
-            eprintln!("usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds]");
+            eprintln!(
+                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
+            );
             return ExitCode::FAILURE;
         }
     };

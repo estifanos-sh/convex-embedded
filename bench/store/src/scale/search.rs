@@ -48,6 +48,8 @@ fn notes() -> StoreSchema {
                 fields: vec!["title".to_owned(), "run".to_owned()],
                 columns: None,
             }],
+            vector_indexes: Vec::new(),
+            staged_vectors: Vec::new(),
         })],
     }
 }

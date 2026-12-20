@@ -1,0 +1,376 @@
+//! docs/spec/search/cost.yaml, Search, Write, Scale
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use storage::{
+    EmbeddedStore, RunEffects, RunFinish, RunRoom, RunStart, RunWrite, StorageError, StoreSchema,
+    TableDef, TablePlacement, Value, VectorIndexDef, VectorSpec,
+};
+use value::Object;
+
+use crate::fixture::fresh;
+
+const ROWS: &str = "embeddings";
+const INDEX: &str = "by_embedding";
+const ROOM: RunRoom = RunRoom {
+    read: usize::MAX,
+    written: usize::MAX,
+};
+
+fn schema(dimensions: usize) -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![std::sync::Arc::new(TableDef {
+            name: ROWS.to_owned(),
+            placement: TablePlacement::Device,
+            columns: Vec::new(),
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+            vector_indexes: vec![VectorIndexDef {
+                name: INDEX.to_owned(),
+                field: "embedding".to_owned(),
+                dimensions,
+                filters: vec!["space".to_owned()],
+            }],
+            staged_vectors: Vec::new(),
+        })],
+    }
+}
+
+fn open(dir: &Path, label: &str, dimensions: usize) -> Result<EmbeddedStore, StorageError> {
+    let path = fresh(dir, label);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&schema(dimensions))?;
+    Ok(store)
+}
+
+fn embedding(at: usize, dimensions: usize) -> Vec<f64> {
+    let mut state = (at as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..dimensions)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            #[expect(clippy::cast_precision_loss, reason = "a draw below 2^16")]
+            let unit = (state % 65_536) as f64 / 32_768.0 - 1.0;
+            unit
+        })
+        .collect()
+}
+
+fn row(at: usize, dimensions: usize, space: &str) -> Vec<u8> {
+    let mut row = Object::new();
+    row.insert(
+        "embedding",
+        Value::Array(
+            embedding(at, dimensions)
+                .into_iter()
+                .map(Value::Float64)
+                .collect(),
+        ),
+    );
+    row.insert("space", Value::String(space.to_owned()));
+    Value::Object(row).encode()
+}
+
+fn fill(
+    store: &EmbeddedStore,
+    (from, to): (usize, usize),
+    dimensions: usize,
+    space: &dyn Fn(usize) -> &'static str,
+) -> Result<(), StorageError> {
+    let batch = 256;
+    let mut at = from;
+    while at < to {
+        store.run().start(RunStart {
+            device: true,
+            args: None,
+            call: None,
+            push: None,
+        })?;
+        for at in at..(at + batch).min(to) {
+            let write = RunWrite::Insert {
+                table: ROWS.to_owned(),
+                id: crate::fixture::minted(ROWS, at),
+                root: true,
+            };
+            store
+                .run()
+                .write(&write, ROOM, &row(at, dimensions, space(at)))?;
+        }
+        store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+        at += batch;
+    }
+    Ok(())
+}
+
+fn work(store: &EmbeddedStore) -> u64 {
+    let counters = store.maintenance().counters();
+    counters.operations + counters.steps
+}
+
+fn rewrite(store: &EmbeddedStore, at: usize, dimensions: usize) -> Result<u64, StorageError> {
+    let before = work(store);
+    store.run().start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })?;
+    let write = RunWrite::Replace {
+        table: ROWS.to_owned(),
+        id: crate::fixture::minted(ROWS, at),
+        time: None,
+        root: true,
+    };
+    store
+        .run()
+        .write(&write, ROOM, &row(at + 1, dimensions, "a"))?;
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(work(store) - before)
+}
+
+fn search(
+    store: &EmbeddedStore,
+    dimensions: usize,
+    space: Option<&str>,
+) -> Result<Vec<storage::VectorHit>, StorageError> {
+    #[expect(clippy::cast_possible_truncation, reason = "Convex narrows to f32")]
+    let vector = embedding(usize::MAX / 3, dimensions)
+        .into_iter()
+        .map(|element| element as f32)
+        .collect();
+    store.doc().vector().search(&VectorSpec {
+        table: ROWS.to_owned(),
+        index: INDEX.to_owned(),
+        vector,
+        limit: 10,
+        filter: space.map_or_default(|space| {
+            vec![(
+                "space".to_owned(),
+                Some(Value::String(space.to_owned()).encode()),
+            )]
+        }),
+    })
+}
+
+fn written(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = open(dir, &format!("scale-vector-write-{n}"), 64)?;
+    fill(&store, (0, n), 64, &|_| "a")?;
+    rewrite(&store, n / 2, 64)
+}
+
+fn filtered(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
+    let store = open(dir, &format!("scale-vector-filter-{n}"), 64)?;
+    fill(&store, (0, n + 64), 64, &|at| {
+        if at % (n / 64 + 1) == 0 { "a" } else { "b" }
+    })?;
+    let admitted = (0..n + 64).filter(|at| at % (n / 64 + 1) == 0).count() as u64;
+    let (read, scored) = (
+        storage::VECTORED[0].load(Ordering::Relaxed),
+        storage::VECTORED[1].load(Ordering::Relaxed),
+    );
+    search(&store, 64, Some("a"))?;
+    Ok((
+        (storage::VECTORED[0].load(Ordering::Relaxed) - read) * 1000 / admitted,
+        storage::VECTORED[1].load(Ordering::Relaxed) - scored,
+    ))
+}
+
+/// docs/spec/search/cost.yaml, Write: what one commit inserting a batch of rows stages, a row.
+fn staged(dir: &Path, dimensions: usize) -> Result<u64, StorageError> {
+    let store = open(
+        dir,
+        &format!("scale-vector-staged-{dimensions}"),
+        dimensions,
+    )?;
+    let before = storage::STAGED.load(Ordering::Relaxed);
+    fill(&store, (0, 256), dimensions, &|_| "a")?;
+    Ok((storage::STAGED.load(Ordering::Relaxed) - before) / 256)
+}
+
+pub fn run(dir: &Path) -> Result<(), StorageError> {
+    let n = 1_000;
+    for dimensions in [64, 1536] {
+        println!(
+            "vector staged: a commit inserting 256 rows of {dimensions} dimensions under one \
+             filter value stages {} B a row; a row's value is {} B and its codes {} B in 2 groups",
+            staged(dir, dimensions)?,
+            row(0, dimensions, "a").len(),
+            2 * (dimensions + 20),
+        );
+    }
+    let write = super::flat(
+        "S18",
+        "vector write",
+        "engine work a rewrite",
+        n as u64,
+        written(dir, n)?,
+        written(dir, 10 * n)?,
+    );
+    let (small, large) = (filtered(dir, n)?, filtered(dir, 10 * n)?);
+    let read = super::flat(
+        "S19",
+        "vector filter",
+        "codes read an admitted row, thousandths",
+        n as u64,
+        small.0,
+        large.0,
+    );
+    let scored = super::flat(
+        "S19",
+        "vector filter",
+        "rows scored a search",
+        n as u64,
+        small.1,
+        large.1,
+    );
+    if write && read && scored {
+        Ok(())
+    } else {
+        Err(StorageError::Invariant(
+            "a vector scale gate is not flat".to_owned(),
+        ))
+    }
+}
+
+fn percentile(times: &mut [f64], at: f64) -> f64 {
+    times.sort_by(f64::total_cmp);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "an index into a short list"
+    )]
+    let index = ((times.len() as f64 - 1.0) * at).round() as usize;
+    times.get(index).copied().unwrap_or_default()
+}
+
+/// The store's memory by class, the heap's live bytes and the process's resident set, read by
+/// `ps` so the same line runs on Linux and macOS.
+fn held(store: &EmbeddedStore, when: &str) -> Result<(), StorageError> {
+    let [memtables, cached, tables, ..] = store.maintenance().memory()?;
+    let live = crate::HEAP.process().live;
+    let rss = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .map_or_default(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    println!(
+        "vector memory {when}: {memtables} B of memtables, {cached} B cached, {tables} B of \
+         segment tables, {} B resident \
+         codes, heap live {live} B, VmRSS {rss} KB",
+        store.resident_vectors()
+    );
+    Ok(())
+}
+
+/// The free pages the core hands back on its events (docs/spec/runtime/kernel.yaml, Trimmed),
+/// which a bench that drives the store alone never reaches.
+fn trimmed() {
+    #[cfg(target_vendor = "apple")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: docs/spec/runtime/kernel.yaml, Trimmed
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: docs/spec/runtime/kernel.yaml, Trimmed
+        unsafe { malloc_trim(0) };
+    }
+}
+
+/// docs/spec/search/cost.yaml, Scale
+pub fn measure(
+    dir: &Path,
+    rows: usize,
+    dimensions: usize,
+    rounds: usize,
+) -> Result<(), StorageError> {
+    let store = open(
+        dir,
+        &format!("scale-vector-measure-{rows}-{dimensions}"),
+        dimensions,
+    )?;
+    let began = Instant::now();
+    fill(&store, (0, rows), dimensions, &|_| "a")?;
+    let filled = began.elapsed().as_secs_f64();
+    held(&store, "after the fill")?;
+    let mut times = Vec::with_capacity(rounds);
+    let (read, scored) = (
+        storage::VECTORED[0].load(Ordering::Relaxed),
+        storage::VECTORED[1].load(Ordering::Relaxed),
+    );
+    for _ in 0..rounds {
+        let began = Instant::now();
+        search(&store, dimensions, Some("a"))?;
+        times.push(began.elapsed().as_secs_f64() * 1e3);
+    }
+    let rounds64 = rounds.max(1) as u64;
+    let codes = (storage::VECTORED[0].load(Ordering::Relaxed) - read) / rounds64;
+    let kept = (storage::VECTORED[1].load(Ordering::Relaxed) - scored) / rounds64;
+    let resident = store.resident_vectors();
+    held(&store, "after the warm searches")?;
+    trimmed();
+    held(&store, "after the core's release")?;
+    store.pressed();
+    let began = Instant::now();
+    search(&store, dimensions, Some("a"))?;
+    let streamed = began.elapsed().as_secs_f64() * 1e3;
+    let mut writes = Vec::new();
+    let mut work_done = 0;
+    for at in 0..32 {
+        let began = Instant::now();
+        work_done += rewrite(&store, at * (rows / 32), dimensions)?;
+        writes.push(began.elapsed().as_secs_f64() * 1e3);
+    }
+    let first = times.first().copied().unwrap_or_default();
+    let warm = times.get_mut(1..).unwrap_or_default();
+    let (p50, p99) = (percentile(warm, 0.5), percentile(warm, 0.99));
+    let groups = 2;
+    #[expect(clippy::cast_precision_loss, reason = "a report's megabytes")]
+    let megabytes = codes as f64 * (dimensions + 20) as f64 / 1e6;
+    let [memtables, cached, tables, ..] = store.maintenance().memory()?;
+    println!(
+        "vector measure: {rows} rows of {dimensions} dimensions, one filter field: codes \
+         {} B a row in {groups} groups; filled in {filled:.1} s; a search of one filter value \
+         (limit 10) reads {codes} codes ({:.1} MB) and scores {kept} rows, cold {first:.2} ms, \
+         warm p50 {p50:.2} ms p99 {p99:.2} ms (p99/p50 {:.2}), {resident} B resident, the first \
+         after pressure {streamed:.2} ms; a vector rewrite {} engine \
+         operations and steps, p50 {:.2} ms; the store holds {memtables} B of memtables, {cached} B \
+         cached and {tables} B of segment tables",
+        groups * (dimensions + 20),
+        megabytes,
+        p99 / p50.max(f64::MIN_POSITIVE),
+        work_done / 32,
+        percentile(&mut writes, 0.5),
+    );
+    Ok(())
+}

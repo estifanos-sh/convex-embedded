@@ -80,8 +80,17 @@ pub static SEARCHED: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
+/// docs/spec/search/cost.yaml, Search
+#[cfg(feature = "counters")]
+pub static VECTORED: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 #[cfg(feature = "counters")]
 pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// docs/spec/search/cost.yaml, Write
+#[cfg(feature = "counters")]
+pub static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/storage/outbox.md, Withdrawn
 #[cfg(feature = "counters")]
 pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -209,6 +218,6 @@ pub use types::{
     RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob,
     ScheduledState, SealedImage, SearchHit, SearchRanked, SearchRow, SearchSpec, SettledRows,
     StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim, UploadLeaseWrite,
-    UploadPlace, UploadReceipt, Walk, WriteBatch, Writes,
+    UploadPlace, UploadReceipt, VectorHit, VectorIndexDef, VectorSpec, Walk, WriteBatch, Writes,
 };
 pub use value::Value;

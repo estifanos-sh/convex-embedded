@@ -250,8 +250,25 @@ impl TryFrom<Schema> for storage::StoreSchema {
                 .into_iter()
                 .map(merge_def)
                 .collect();
+            let (staged, vector_indexes): (Vec<_>, Vec<_>) = table
+                .vector_indexes
+                .unwrap_or_default()
+                .into_iter()
+                .partition(|index| index.staged);
+            let vector_indexes = vector_indexes
+                .into_iter()
+                .map(|index| storage::VectorIndexDef {
+                    name: index.name,
+                    field: index.field,
+                    dimensions: index.dimensions as usize,
+                    filters: index.filters,
+                })
+                .collect();
+            let staged_vectors = staged.into_iter().map(|index| index.name).collect();
             tables.push(std::sync::Arc::new(storage::TableDef {
                 search_indexes,
+                vector_indexes,
+                staged_vectors,
                 name: table.name,
                 placement: match table.placement {
                     crate::Placement::Replicated => storage::TablePlacement::Replicated,

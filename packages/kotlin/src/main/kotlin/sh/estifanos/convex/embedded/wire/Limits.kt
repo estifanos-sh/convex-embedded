@@ -28,6 +28,12 @@ internal object Limits {
   const val functionResultBytes: Long = 16777216L
   const val searchResults: Long = 1024L
   const val searchFilters: Long = 8L
+  const val vectorResults: Long = 256L
+  const val vectorResultsDefault: Long = 10L
+  const val vectorFilterPairs: Long = 64L
+  const val vectorDimensionsMin: Long = 2L
+  const val vectorDimensionsMax: Long = 4096L
+  const val vectorFilterFields: Long = 16L
   const val settleDocumentsRead: Long = 1L
   const val settleBytesRead: Long = 256L
   const val settleIndexRanges: Long = 6L

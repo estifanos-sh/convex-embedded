@@ -42,7 +42,7 @@ pub use checksum::of as checksum;
 pub use cipher::bench as bench_key;
 pub use cipher::{Cipher, Data, Key, Kind, NONCE, Stream, TAG};
 pub use engine::{
-    Admit, Batch, Counters, Engine, Options, Order, Row, STEP, Step, Transaction, Visit,
+    Admit, Batch, Counters, Engine, Options, Order, Point, Row, STEP, Step, Transaction, Visit,
 };
 #[cfg(feature = "counters")]
 pub use engine::{Probe, Sorts, probe};

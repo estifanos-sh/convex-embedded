@@ -1849,6 +1849,7 @@ const C_SYMBOLS = [
   "cem_give",
   "cem_frame",
   "cem_network",
+  "cem_pressed",
   "cem_export_file",
   "cem_transfer_chunk",
   "cem_transfer_append",

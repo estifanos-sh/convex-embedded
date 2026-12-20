@@ -638,6 +638,8 @@ fn table() -> TableDef {
             fields: vec!["title".to_owned(), "status".to_owned(), "parent".to_owned()],
             columns: None,
         }],
+        vector_indexes: Vec::new(),
+        staged_vectors: Vec::new(),
     }
 }
 
@@ -671,6 +673,8 @@ fn tables_declared() -> Vec<TableDef> {
                     columns: Some(vec!["status".to_owned()]),
                 }],
                 search_indexes: Vec::new(),
+                vector_indexes: Vec::new(),
+                staged_vectors: Vec::new(),
             },
         })
         .collect()

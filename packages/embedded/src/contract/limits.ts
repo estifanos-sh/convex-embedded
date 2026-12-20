@@ -41,6 +41,13 @@ export const LIMITS_DECLARATION = {
   // docs/spec/runtime/limits/transactions.yaml, Search
   searchResults: 1024,
   searchFilters: 8,
+  // docs/spec/search/vector.yaml, Surface, Filter, Defined
+  vectorResults: 256,
+  vectorResultsDefault: 10,
+  vectorFilterPairs: 64,
+  vectorDimensionsMin: 2,
+  vectorDimensionsMax: 4096,
+  vectorFilterFields: 16,
   // docs/spec/runtime/limits/transactions.yaml, Settle
   settleDocumentsRead: 1,
   settleBytesRead: 256,

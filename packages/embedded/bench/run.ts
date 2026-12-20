@@ -19,7 +19,8 @@ import { Workspace } from "./runner/workspace.ts";
 const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options]   (lists are comma-separated)
 
   --race oracle             the growth sweep on the deployment (bench/oracle) and on the device
-                            (bench-store twin growth), the device's tail gate (twin tails), and
+                            (bench-store twin growth), the device's tail gate (twin tails), its
+                            vector search held to the reference (twin vectors), and
                             --n histories from --seed of the notes demo's room world drawn on two
                             members' real cores (bench-core scale oracle)
   --race gates              the gates only a count, a byte or a second port can fail, one table
@@ -213,7 +214,7 @@ const oracleRace = async (prefix: string): Promise<void> => {
   }
   if (side !== "deployment") {
     await workspace.cargo("-p", "bench-store", "-p", "bench-core", "--profile", "trace");
-    for (const arm of ["growth", "tails"])
+    for (const arm of ["growth", "tails", "vectors"])
       judge(
         `twin ${arm}`,
         await workspace.run(built("bench-store"), ["twin", arm], { cwd: workspace.root }),
@@ -463,6 +464,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["fold laws", merge, ["merge", "fold", "laws"], "parity"],
     ["store cipher", store, ["scale", "cipher", stores], "store"],
     ["search scale", store, ["scale", "search", stores], "store"],
+    ["vector scale", store, ["scale", "vector", stores], "store"],
     ["index order", store, ["scale", "order", stores], "store"],
     ["lsm scale", store, ["scale", "lsm"], "slow"],
     ["lsm tails", store, ["scale", "tails"], "store"],

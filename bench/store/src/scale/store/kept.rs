@@ -24,6 +24,8 @@ pub(super) fn plain(name: &str, placement: TablePlacement) -> std::sync::Arc<Tab
         document: None,
         indexes: Vec::new(),
         search_indexes: Vec::new(),
+        vector_indexes: Vec::new(),
+        staged_vectors: Vec::new(),
     })
 }
 
@@ -45,6 +47,8 @@ pub(super) fn keeping() -> StoreSchema {
             columns: None,
         }],
         search_indexes: Vec::new(),
+        vector_indexes: Vec::new(),
+        staged_vectors: Vec::new(),
     }));
     schema
 }

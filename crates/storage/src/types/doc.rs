@@ -307,6 +307,15 @@ pub struct IndexDef {
     pub columns: Option<Vec<String>>,
 }
 
+/// docs/spec/search/vector.yaml, Defined
+#[derive(Debug, Clone)]
+pub struct VectorIndexDef {
+    pub name: String,
+    pub field: String,
+    pub dimensions: usize,
+    pub filters: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TableDef {
     pub name: String,
@@ -317,6 +326,9 @@ pub struct TableDef {
     pub document: Option<String>,
     pub indexes: Vec<IndexDef>,
     pub search_indexes: Vec<IndexDef>,
+    pub vector_indexes: Vec<VectorIndexDef>,
+    /// docs/spec/runtime/schema.yaml, Stored
+    pub staged_vectors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,6 +662,24 @@ pub struct SearchRow<'a> {
     pub fields: &'a [u8],
 }
 
+/// docs/spec/search/vector.yaml, Surface
+#[derive(Debug, Clone, Default)]
+pub struct VectorSpec {
+    pub table: String,
+    pub index: String,
+    pub vector: Vec<f32>,
+    pub limit: usize,
+    /// docs/spec/search/vector.yaml, Filter
+    pub filter: Vec<(String, Option<Vec<u8>>)>,
+}
+
+/// docs/spec/search/vector.yaml, Surface
+#[derive(Debug, Clone, PartialEq)]
+pub struct VectorHit {
+    pub id: String,
+    pub score: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct SearchRanked {
     pub hits: Vec<SearchHit>,
@@ -764,6 +794,22 @@ impl TableDef {
             {
                 return Err(StorageError::Unsatisfiable(format!(
                     "invalid or duplicate search index definition {}.{}",
+                    self.name, index.name
+                )));
+            }
+        }
+        // docs/spec/search/vector.yaml, Defined
+        for index in &self.vector_indexes {
+            Ident::decode(&index.name)?;
+            if !indexes.insert(index.name.as_str())
+                || index.field.is_empty()
+                || !(value::Limits::VECTOR_DIMENSIONS_MIN..=value::Limits::VECTOR_DIMENSIONS_MAX)
+                    .contains(&index.dimensions)
+                || index.filters.len() > value::Limits::VECTOR_FILTER_FIELDS
+                || index.filters.iter().any(String::is_empty)
+            {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "invalid or duplicate vector index definition {}.{}",
                     self.name, index.name
                 )));
             }

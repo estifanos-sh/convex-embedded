@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use bench_store::scale::{
-    cipher, lsm, memtable, misheld, order, outbox, seal, search, store, tails,
+    cipher, lsm, memtable, misheld, order, outbox, seal, search, store, tails, vector,
 };
 use bench_store::twin;
 use bench_trace::{lines, stores, verdict};
@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "twin" => twin::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-store scale ingest | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds]"
+                "usage: bench-store scale ingest | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
             );
             ExitCode::FAILURE
         }
@@ -30,6 +30,19 @@ fn scale(args: &[String]) -> ExitCode {
         Some("ingest") => stores(args, &store::ingest::run),
         Some("cipher") => stores(args, &cipher::run),
         Some("search") => stores(args, &search::run),
+        Some("vector") if args.get(1).map(String::as_str) == Some("measure") => {
+            let number =
+                |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+            let dir = std::env::temp_dir().join("device-harness");
+            match vector::measure(&dir, number(2, 100_000), number(3, 1_536), number(4, 40)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("vector") => stores(args, &vector::run),
         Some("order") => stores(args, &|dir| {
             verdict(order::run(dir), "the index order is apart from Convex's")
         }),

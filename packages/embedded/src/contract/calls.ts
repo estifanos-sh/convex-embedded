@@ -122,6 +122,10 @@ export const BINDING_DECLARATION = {
     },
     ColumnDef: { fields: { name: "str", field: "str?" } },
     IndexDef: { fields: { name: "str", fields: "str[]", columns: "str[]?" } },
+    // docs/spec/search/vector.yaml, Defined
+    VectorIndexDef: {
+      fields: { name: "str", field: "str", dimensions: "u32", filters: "str[]", staged: "flag" },
+    },
     Placement: { values: ["replicated", "device"] },
     MergeFieldDef: {
       tag: "kind",
@@ -160,6 +164,7 @@ export const BINDING_DECLARATION = {
         document: "str?",
         indexes: "IndexDef[]",
         searchIndexes: "str[]?",
+        vectorIndexes: "VectorIndexDef[]?",
       },
     },
     Schema: { fields: { hash: "str", tables: "TableDef[]" } },
@@ -602,6 +607,8 @@ export const BINDING_DECLARATION = {
         relay: { down: "str?" },
         // docs/spec/runtime/calls.yaml, Visible
         visibility: { provider: "u32", visible: "bool" },
+        // docs/spec/search/vector.yaml, Pressure
+        pressed: {},
       },
     },
     CoreAnswer: {

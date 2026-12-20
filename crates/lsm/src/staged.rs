@@ -540,6 +540,12 @@ impl Layer {
     }
 
     /// docs/spec/storage/segments.md, Staged
+    #[cfg(feature = "counters")]
+    pub(crate) const fn staged_bytes(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn empty(&mut self) {
         self.tree.clear();
         self.ranges.clear();

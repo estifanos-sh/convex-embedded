@@ -342,6 +342,8 @@ impl Session<'_, '_> {
                 document: None,
                 indexes: Vec::new(),
                 search_indexes: Vec::new(),
+                vector_indexes: Vec::new(),
+                staged_vectors: Vec::new(),
             })
         } else {
             let def = self.def(&named)?;

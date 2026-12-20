@@ -17,6 +17,12 @@ impl Pages {
 }
 
 impl crate::Core {
+    /// docs/spec/search/vector.yaml, Pressure
+    pub(crate) fn pressed(&self) {
+        self.store.pressed();
+        self.release_pages();
+    }
+
     /// docs/spec/runtime/kernel.yaml, Trimmed
     pub(crate) fn release_pages(&self) {
         if let Some(handlers) = &self.handlers {

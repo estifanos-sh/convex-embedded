@@ -61,6 +61,7 @@ mod search;
 mod snapshot;
 mod txn;
 mod upload;
+mod vector;
 pub(crate) mod views;
 pub mod walk;
 

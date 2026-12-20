@@ -73,6 +73,12 @@ struct Leases : std::enable_shared_from_this<Leases> {
     leave();
   }
 
+  /// docs/spec/search/vector.yaml, Pressure
+  void pressed() noexcept {
+    std::lock_guard<std::mutex> guard(mutex);
+    for (uint64_t handle : open) cem_pressed(handle);
+  }
+
   void foreground() noexcept {
     std::lock_guard<std::mutex> guard(mutex);
     for (uint64_t handle : suspended) cem_resume(handle, nullptr, discarded);
@@ -148,11 +154,17 @@ class ApplePlatform final : public Platform {
                     object:nil
                      queue:nil
                 usingBlock:^(NSNotification *) { leases->foreground(); }];
+    pressed_ = [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *) { leases->pressed(); }];
   }
 
   ~ApplePlatform() override {
     [[NSNotificationCenter defaultCenter] removeObserver:background_];
     [[NSNotificationCenter defaultCenter] removeObserver:active_];
+    [[NSNotificationCenter defaultCenter] removeObserver:pressed_];
   }
 
   std::string resolve(const std::string &path) override {
@@ -281,6 +293,7 @@ class ApplePlatform final : public Platform {
   std::shared_ptr<Leases> leases_ = std::make_shared<Leases>();
   id background_;
   id active_;
+  id pressed_;
 };
 
 }  // namespace

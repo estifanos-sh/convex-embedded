@@ -16,6 +16,16 @@ use crate::store::Token;
 type Held = Vec<Option<Vec<(String, u32)>>>;
 
 pub(crate) type Indexed = (u64, Vec<(String, u32)>);
+
+/// docs/spec/storage/layout.md, Vectors
+type Was = Vec<Option<super::vector::Entry>>;
+
+/// docs/spec/search/cost.yaml, Search
+pub(crate) type Searched<'w> = dyn FnMut(
+        &super::vector::Layout,
+        Option<&mut super::vector::Vectors<'_, '_>>,
+    ) -> Result<(), StorageError>
+    + 'w;
 use crate::types::{ColValue, TableDef};
 
 pub(crate) const DOCUMENTS: u8 = 0x10;
@@ -23,6 +33,7 @@ const ROWS: u8 = 0;
 const ORDER: u8 = 1;
 const INDEX: u8 = 2;
 const SEARCH: u8 = 3;
+const VECTOR: u8 = 4;
 
 const CREATION_TIME: &str = "creation_time_ms";
 const ID: &str = "id";
@@ -51,6 +62,7 @@ pub(crate) struct Index {
 pub(crate) struct Layout {
     pub(crate) indexes: Vec<Index>,
     pub(crate) search: Vec<super::search::Layout>,
+    pub(crate) vector: Vec<super::vector::Layout>,
     pub(crate) data: Data,
 }
 
@@ -230,6 +242,7 @@ struct Written<'w> {
     doc: Option<&'w Doc>,
     terms: &'w Held,
     kept: &'w [bool],
+    was: &'w Was,
     insert: bool,
 }
 
@@ -271,18 +284,32 @@ impl Layout {
             .collect())
     }
 
+    /// docs/spec/storage/layout.md, Vectors
+    fn was(&self, data: &[u8]) -> Result<Was, StorageError> {
+        if self.vector.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fields = self.data.entries(data)?;
+        Ok(self
+            .vector
+            .iter()
+            .map(|index| index.entry(&mut fields.clone()))
+            .collect())
+    }
+
     fn compared(
         &self,
         value: &[u8],
         unless: Option<&Doc>,
-        kept: &mut Vec<bool>,
-        terms: &mut Held,
+        (kept, terms, was): (&mut Vec<bool>, &mut Held, &mut Was),
     ) -> Result<Option<Doc>, StorageError> {
         let (_, data) = self.data.split(value)?;
         let (bytes, time) = (value.get(..8).unwrap_or_default(), stored_time(value)?);
+        *was = self.was(data)?;
         match unless {
             None => *terms = self.held(time, data, &[])?,
             Some(doc) if doc.value().get(..8) == Some(bytes) && doc.data() == data => {
+                was.clear();
                 return Ok(None);
             }
             Some(doc) => {
@@ -337,9 +364,27 @@ impl Layout {
                 }
             })
             .collect();
+        let vector = def
+            .vector_indexes
+            .iter()
+            .map(|index| super::vector::Layout {
+                name: index.name.clone(),
+                field: index.field.clone(),
+                dimensions: index.dimensions,
+                filters: index
+                    .filters
+                    .iter()
+                    .map(|filter| super::search::Filter {
+                        field: filter.clone(),
+                        ids: document.and_then(|document| Data::ids(document, filter)),
+                    })
+                    .collect(),
+            })
+            .collect();
         Self {
             indexes,
             search,
+            vector,
             data: Data::of(def, document),
         }
     }
@@ -938,13 +983,13 @@ impl Documents<'_, '_> {
         &mut self,
         key: &Key,
         unless: Option<&Doc>,
-        kept: &mut Vec<bool>,
-        terms: &mut Held,
+        held_by: (&mut Vec<bool>, &mut Held, &mut Was),
     ) -> Result<Option<Option<Doc>>, StorageError> {
         let layout = self.layout;
+        let (kept, terms, was) = held_by;
         let mut held = None;
         self.keys.read_with(key, &mut |value| {
-            held = Some(layout.compared(value, unless, kept, terms));
+            held = Some(layout.compared(value, unless, (&mut *kept, &mut *terms, &mut *was)));
         })?;
         match held {
             Some(read) => read.map(|doc| doc.map(Some)),
@@ -1019,11 +1064,13 @@ impl Documents<'_, '_> {
         let spelled = Self::spelled(&prefix, &row);
         let mut kept = Vec::new();
         let mut terms = Vec::new();
+        let mut was = Vec::new();
         let old = if insert {
             None
         } else {
             // docs/spec/storage/layout.md, Documents
-            let Some(old) = self.fetch_keys(&row, Some(&doc), &mut kept, &mut terms)? else {
+            let Some(old) = self.fetch_keys(&row, Some(&doc), (&mut kept, &mut terms, &mut was))?
+            else {
                 self.keys.done(row.into());
                 self.keys.done(prefix.into());
                 return Ok(());
@@ -1070,9 +1117,11 @@ impl Documents<'_, '_> {
             doc: Some(&doc),
             terms: &terms,
             kept: &kept,
+            was: &was,
             insert,
         };
         self.search_write(&prefix, id, &written)?;
+        self.vector_write(&prefix, id, &written)?;
         self.keys.write(row, doc.into_row(number));
         self.keys.done(prefix.into());
         Ok(())
@@ -1104,14 +1153,17 @@ impl Documents<'_, '_> {
         }
         let kept = self.layout.kept(&doc, time, held.data())?;
         let terms = self.layout.held(held.creation_time(), held.data(), &kept)?;
+        let was = self.layout.was(held.data())?;
         let written = Written {
             number: held.number,
             doc: Some(&doc),
             terms: &terms,
             kept: &kept,
+            was: &was,
             insert: false,
         };
         self.search_write(&prefix, id, &written)?;
+        self.vector_write(&prefix, id, &written)?;
         let row = self.row_key(&prefix, id);
         self.keys.write(row, doc.into_row(held.number));
         Ok(true)
@@ -1123,8 +1175,9 @@ impl Documents<'_, '_> {
         };
         let row = self.row_key(&prefix, id);
         let mut terms = Vec::new();
+        let mut was = Vec::new();
         let Some(old) = self
-            .fetch_keys(&row, None, &mut Vec::new(), &mut terms)?
+            .fetch_keys(&row, None, (&mut Vec::new(), &mut terms, &mut was))?
             .flatten()
         else {
             return Ok(false);
@@ -1141,9 +1194,11 @@ impl Documents<'_, '_> {
             doc: None,
             terms: &terms,
             kept: &[],
+            was: &was,
             insert: false,
         };
         self.search_write(&prefix, id, &written)?;
+        self.vector_write(&prefix, id, &written)?;
         let order = self.order_key(&prefix, old.creation_time(), spelled);
         self.keys.delete(order);
         self.keys.delete(row);
@@ -1354,6 +1409,115 @@ impl Documents<'_, '_> {
             search.write(row, stored.as_ref(), before, entry.as_ref())?;
         }
         Ok(())
+    }
+
+    fn vector_base(
+        &mut self,
+        prefix: &Key,
+        name: &str,
+        create: bool,
+    ) -> Result<Option<Key>, StorageError> {
+        let mut named = String::with_capacity(self.table.len() + 1 + name.len());
+        named.push_str(self.table);
+        named.push('\0');
+        named.push_str(name);
+        let ordinal = if create {
+            Some(self.keys.ordinal(Kind::Index, &named)?)
+        } else {
+            self.keys.name(Kind::Index, &named)?
+        };
+        Ok(ordinal.map(|ordinal| prefix.clone().tag(VECTOR).ordinal(ordinal)))
+    }
+
+    /// docs/spec/search/cost.yaml, Write; docs/spec/storage/layout.md, Vectors
+    fn vector_write(
+        &mut self,
+        prefix: &Key,
+        id: &str,
+        written: &Written<'_>,
+    ) -> Result<(), StorageError> {
+        let layout = self.layout;
+        if layout.vector.is_empty() {
+            return Ok(());
+        }
+        let number = written
+            .number
+            .ok_or_else(|| decoded("a vector row's number"))?;
+        let fields = written
+            .doc
+            .map(|doc| layout.data.entries(doc.data()))
+            .transpose()?;
+        for (at, index) in layout.vector.iter().enumerate() {
+            let now = fields
+                .clone()
+                .and_then(|mut fields| index.entry(&mut fields));
+            let was = written.was.get(at).and_then(Option::as_ref);
+            if was.is_none() && now.is_none() {
+                continue;
+            }
+            let Some(base) = self.vector_base(prefix, &index.name, now.is_some())? else {
+                continue;
+            };
+            super::vector::Vectors::new(self.keys, base, self.table, index.dimensions).write(
+                (number, id),
+                was,
+                now.as_ref(),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/search/cost.yaml, Search
+    pub(crate) fn vectors(
+        &mut self,
+        name: &str,
+        work: &mut Searched<'_>,
+    ) -> Result<(), StorageError> {
+        let layout = self.layout;
+        let Some(index) = layout.vector.iter().find(|index| index.name == name) else {
+            return Err(StorageError::Unsatisfiable(format!(
+                "unknown vector index {name} on {}",
+                self.table
+            )));
+        };
+        let base = match self.partition(false)? {
+            Some(prefix) => self.vector_base(&prefix, name, false)?,
+            None => None,
+        };
+        match base {
+            Some(base) => work(
+                index,
+                Some(&mut super::vector::Vectors::new(
+                    self.keys,
+                    base,
+                    self.table,
+                    index.dimensions,
+                )),
+            ),
+            None => work(index, None),
+        }
+    }
+
+    /// docs/spec/search/vector.yaml, Score
+    pub(crate) fn vector_of(
+        &mut self,
+        index: &super::vector::Layout,
+        id: &str,
+    ) -> Result<Option<Vec<f32>>, StorageError> {
+        let layout = self.layout;
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(None);
+        };
+        let key = self.row_key(&prefix, id);
+        let mut held = Ok(None);
+        self.keys.read_with(key, &mut |value| {
+            held = layout
+                .data
+                .split(value)
+                .and_then(|(_, data)| Ok(index.normalized(&mut layout.data.entries(data)?)));
+        })?;
+        self.keys.done(prefix.into());
+        held
     }
 
     pub(crate) fn indexed(

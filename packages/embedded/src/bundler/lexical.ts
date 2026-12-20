@@ -245,7 +245,6 @@ function refused(
     if (type === "Identifier" && handles.has(String(Reflect.get(node, "name"))))
       found.add("createFunctionHandle");
     if (type === "MemberExpression" && Reflect.get(node, "computed") !== true) {
-      if (identifier(Reflect.get(node, "property")) === "vectorSearch") found.add("vectorSearch");
       const path = chain(node);
       if (path !== undefined && components.has(path[0] ?? "")) {
         const [, mount, ...rest] = path;

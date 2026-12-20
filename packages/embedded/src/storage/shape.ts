@@ -162,6 +162,7 @@ export function encodeSchema(schema: StoreSchema): Call.Schema {
       };
       if (table.searchIndexes !== undefined && table.searchIndexes.length > 0)
         encodedTable.searchIndexes = table.searchIndexes.map(({ name }) => name);
+      if (table.vectorIndexes !== undefined) encodedTable.vectorIndexes = table.vectorIndexes;
       if (table.mergeFields !== undefined)
         encodedTable.mergeFields = table.mergeFields.map((field) => encodeField(field));
       if (table.sealedFields !== undefined) encodedTable.sealedFields = table.sealedFields;

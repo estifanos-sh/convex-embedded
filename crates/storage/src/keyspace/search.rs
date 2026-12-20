@@ -70,28 +70,9 @@ impl Layout {
         fields: &mut dyn Iterator<Item = (&str, &[u8])>,
         creation_time: f64,
     ) -> Entry {
-        let mut field = None;
-        let mut filters = vec![None; self.filters.len()];
-        for (name, value) in fields {
-            if Data::head(&self.field) == name {
-                field = Data::at(&self.field, value).ok().flatten();
-            }
-            for (filter, held) in self.filters.iter().zip(&mut filters) {
-                if Data::head(&filter.field) == name {
-                    *held = Data::at(&filter.field, value).ok().flatten();
-                }
-            }
-        }
+        let (field, filters) = picked(&self.field, &self.filters, fields);
         let field = field.and_then(Data::text).unwrap_or_default();
-        Entry::new(
-            &field,
-            creation_time,
-            filters
-                .into_iter()
-                .zip(&self.filters)
-                .map(|(value, filter)| filter_key(value, filter.ids.as_deref()))
-                .collect(),
-        )
+        Entry::new(&field, creation_time, filters)
     }
 
     /// docs/spec/search/cost.yaml, Write
@@ -138,6 +119,32 @@ impl Entry {
             terms,
         }
     }
+}
+
+/// docs/spec/search/cost.yaml, Write; docs/spec/search/vector.yaml, Filter
+pub(crate) fn picked<'v>(
+    field: &str,
+    filters: &[Filter],
+    fields: &mut dyn Iterator<Item = (&str, &'v [u8])>,
+) -> (Option<&'v [u8]>, Vec<Vec<u8>>) {
+    let mut picked = None;
+    let mut held = vec![None; filters.len()];
+    for (name, value) in fields {
+        if Data::head(field) == name {
+            picked = Data::at(field, value).ok().flatten();
+        }
+        for (filter, held) in filters.iter().zip(&mut held) {
+            if Data::head(&filter.field) == name {
+                *held = Data::at(&filter.field, value).ok().flatten();
+            }
+        }
+    }
+    let keys = held
+        .into_iter()
+        .zip(filters)
+        .map(|(value, filter)| filter_key(value, filter.ids.as_deref()))
+        .collect();
+    (picked, keys)
 }
 
 /// docs/spec/search/rank.yaml, Match
@@ -428,14 +435,18 @@ pub(crate) fn fieldnorm(length: u32) -> u32 {
 
 /// docs/spec/search/rank.yaml, Order
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Tiebreak<'i> {
+pub(crate) enum Tiebreak<'i> {
     Local(&'i str),
     Hosted([u8; 16]),
 }
 
 impl<'i> Tiebreak<'i> {
     fn of(ranked: &'i Ranked) -> Self {
-        ranked.3.map_or(Self::Local(&ranked.0), Self::Hosted)
+        Self::new(&ranked.0, ranked.3)
+    }
+
+    pub(crate) fn new(id: &'i str, hosted: Option<[u8; 16]>) -> Self {
+        hosted.map_or(Self::Local(id), Self::Hosted)
     }
 }
 
@@ -532,17 +543,12 @@ impl<'k, 't> Search<'k, 't> {
     }
 
     pub(crate) fn named(&mut self, number: u64) -> Result<Option<(Head, String)>, StorageError> {
-        let key = self.head_key(number);
         let table = self.table;
-        let mut held = None;
-        self.keys.read_with(key, &mut |value| {
+        self.keys.decoded(self.head_key(number), |value| {
             let mut fields = Fields::new(value, 0);
-            held = Some(
-                super::documents::read_id(&mut fields, table)
-                    .and_then(|id| Ok((Head::decode(fields.rest())?, id))),
-            );
-        })?;
-        held.transpose()
+            let id = super::documents::read_id(&mut fields, table)?;
+            Ok((Head::decode(fields.rest())?, id))
+        })
     }
 
     pub(crate) fn totals(&mut self) -> Result<Totals, StorageError> {

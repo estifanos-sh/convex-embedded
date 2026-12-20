@@ -56,7 +56,7 @@ impl Staged<'_> {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn unsatisfiable(what: &str, name: &str) -> StorageError {
+pub(super) fn unsatisfiable(what: &str, name: &str) -> StorageError {
     StorageError::Unsatisfiable(format!("{what} {name}"))
 }
 

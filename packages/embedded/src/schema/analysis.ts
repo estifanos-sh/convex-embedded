@@ -8,6 +8,7 @@ import type {
   ReadersDef,
   SealedFieldDef,
   TableDef,
+  VectorIndexDef,
 } from "../storage/types";
 import type {
   EmbeddedIndexPlacements,
@@ -195,12 +196,30 @@ export function decodeTable(value: unknown): TableDef | undefined {
     if (document === undefined) return undefined;
     decoded.document = document;
   }
-  if (table.searchIndexes !== undefined) {
-    const searchIndexes = whole(array(table.searchIndexes)?.map(decodeIndex));
-    if (searchIndexes === undefined) return undefined;
-    decoded.searchIndexes = searchIndexes;
-  }
+  const searchIndexes =
+    table.searchIndexes === undefined ? [] : whole(array(table.searchIndexes)?.map(decodeIndex));
+  const vectorIndexes =
+    table.vectorIndexes === undefined
+      ? []
+      : whole(array(table.vectorIndexes)?.map(decodeVectorIndex));
+  if (searchIndexes === undefined || vectorIndexes === undefined) return undefined;
+  if (searchIndexes.length > 0) decoded.searchIndexes = searchIndexes;
+  if (vectorIndexes.length > 0) decoded.vectorIndexes = vectorIndexes;
   return decoded;
+}
+
+/** {@link Analyzed} */
+function decodeVectorIndex(value: unknown): VectorIndexDef | undefined {
+  const index = record(value);
+  const name = text(index?.name);
+  const field = text(index?.field);
+  const filters = strings(index?.filters);
+  const { dimensions, staged } = index ?? {};
+  if (name === undefined || field === undefined || filters === undefined) return undefined;
+  if (typeof staged !== "boolean" || typeof dimensions !== "number") return undefined;
+  return Number.isInteger(dimensions) && dimensions >= 2 && dimensions <= 4096
+    ? { name, field, dimensions, filters, staged }
+    : undefined;
 }
 
 function decodeSealedField(value: unknown): SealedFieldDef | undefined {

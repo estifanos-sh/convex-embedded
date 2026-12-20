@@ -11,7 +11,7 @@ mod cut;
 mod damage;
 pub mod ingest;
 mod kept;
-mod notes;
+pub(crate) mod notes;
 #[cfg(feature = "device")]
 pub use bench_trace::fixture::numbered_id;
 pub use corrupt::{Flaw, Recovery, corrupt};
@@ -55,6 +55,8 @@ fn items() -> StoreSchema {
                 columns: None,
             }],
             search_indexes: Vec::new(),
+            vector_indexes: Vec::new(),
+            staged_vectors: Vec::new(),
         })],
     }
 }

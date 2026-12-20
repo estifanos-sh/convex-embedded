@@ -900,6 +900,27 @@ impl IndexDef {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorIndexDef {
+    pub name: String,
+    pub field: String,
+    pub dimensions: u32,
+    pub filters: Vec<String>,
+    pub staged: bool,
+}
+
+impl VectorIndexDef {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            name: input.str()?,
+            field: input.str()?,
+            dimensions: input.u32()?,
+            filters: input.list(&mut |input| input.str())?,
+            staged: input.bool()?,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
     Replicated,
@@ -1123,6 +1144,7 @@ pub struct TableDef {
     pub document: Option<String>,
     pub indexes: Vec<IndexDef>,
     pub search_indexes: Option<Vec<String>>,
+    pub vector_indexes: Option<Vec<VectorIndexDef>>,
 }
 
 impl TableDef {
@@ -1141,6 +1163,8 @@ impl TableDef {
             document: input.option(&mut |input| input.str())?,
             indexes: input.list(&mut |input| IndexDef::decode(input))?,
             search_indexes: input.option(&mut |input| input.list(&mut |input| input.str()))?,
+            vector_indexes: input
+                .option(&mut |input| input.list(&mut |input| VectorIndexDef::decode(input)))?,
         })
     }
 }
@@ -3678,6 +3702,7 @@ pub enum CoreInput<'a> {
         provider: u32,
         visible: bool,
     },
+    Pressed,
 }
 
 impl<'a> CoreInput<'a> {
@@ -3735,6 +3760,7 @@ impl<'a> CoreInput<'a> {
             Self::Observe { .. } => self.encode_observe(out),
             Self::Relay { .. } => self.encode_relay(out),
             Self::Visibility { .. } => self.encode_visibility(out),
+            Self::Pressed => out.u64(52),
         }
     }
 
@@ -4397,7 +4423,7 @@ impl<'a> CoreInput<'a> {
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(52)? {
+        Ok(match input.tag(53)? {
             0 => Self::decode_start(input)?,
             1 => Self::decode_stop(input)?,
             2 => Self::decode_flush(input)?,
@@ -4449,7 +4475,8 @@ impl<'a> CoreInput<'a> {
             48 => Self::decode_marked(input)?,
             49 => Self::decode_observe(input)?,
             50 => Self::decode_relay(input)?,
-            _ => Self::decode_visibility(input)?,
+            51 => Self::decode_visibility(input)?,
+            _ => Self::Pressed,
         })
     }
 
@@ -5047,6 +5074,7 @@ impl<'a> CoreInput<'a> {
             Self::Observe { peers, keys, spans } => CoreInput::Observe { peers, keys, spans },
             Self::Relay { down } => CoreInput::Relay { down },
             Self::Visibility { provider, visible } => CoreInput::Visibility { provider, visible },
+            Self::Pressed => CoreInput::Pressed,
         }
     }
 }

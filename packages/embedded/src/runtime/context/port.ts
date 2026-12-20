@@ -93,6 +93,8 @@ export const Effect = {
   fileGet: 6,
   // docs/spec/runtime/shim.yaml, Asked; docs/spec/runtime/dispatch.yaml, Fetched
   fileChunk: 7,
+  // docs/spec/search/vector.yaml, Surface
+  vectorSearch: 8,
 } as const;
 
 /** {@link Asked} */

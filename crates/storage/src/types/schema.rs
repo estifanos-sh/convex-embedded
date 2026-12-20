@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::{
     ColumnDef, IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement,
+    VectorIndexDef,
 };
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
@@ -99,7 +100,32 @@ fn table(mut record: Record, table: &TableDef) -> Record {
         record = validator(record, field.shape.as_ref());
     }
     record = record.opt_text(table.document.as_deref());
-    indexes(indexes(record, &table.indexes), &table.search_indexes)
+    record = indexes(indexes(record, &table.indexes), &table.search_indexes);
+    record = record.count(table.vector_indexes.len());
+    for index in &table.vector_indexes {
+        record = texts(
+            record
+                .text(&index.name)
+                .text(&index.field)
+                .int(i64::try_from(index.dimensions).unwrap_or(i64::MAX)),
+            &index.filters,
+        );
+    }
+    texts(record, &table.staged_vectors)
+}
+
+fn read_vector_indexes(values: &mut Values<'_>) -> Result<Vec<VectorIndexDef>, StorageError> {
+    (0..values.count()?)
+        .map(|_| {
+            Ok(VectorIndexDef {
+                name: values.text()?,
+                field: values.text()?,
+                dimensions: usize::try_from(values.int()?)
+                    .map_err(|_| corrupt("vector dimensions"))?,
+                filters: read_texts(values)?,
+            })
+        })
+        .collect()
 }
 
 fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
@@ -146,6 +172,8 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
         document: values.opt_text()?,
         indexes: read_indexes(values)?,
         search_indexes: read_indexes(values)?,
+        vector_indexes: read_vector_indexes(values)?,
+        staged_vectors: read_texts(values)?,
     })
 }
 

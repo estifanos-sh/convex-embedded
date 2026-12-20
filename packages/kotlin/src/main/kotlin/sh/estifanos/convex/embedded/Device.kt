@@ -430,19 +430,24 @@ internal class Device private constructor(
     taken.turn(laid = dropped) {}
   }
 
-  /// docs/spec/storage/durability.md, Edges
+  /// docs/spec/storage/durability.md, Edges; docs/spec/search/vector.yaml, Pressure
   private fun observe(context: Context) {
     val callbacks = object : ComponentCallbacks2 {
+      @Suppress("DEPRECATION")
       override fun onTrimMemory(level: Int) {
         if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
           scope.launch { runCatching { flush() } }
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+          scope.launch { give(CoreInput.Pressed) }
         }
       }
 
       override fun onConfigurationChanged(newConfig: Configuration) = Unit
 
       @Deprecated("Deprecated in Java")
-      override fun onLowMemory() = Unit
+      override fun onLowMemory() {
+        scope.launch { give(CoreInput.Pressed) }
+      }
     }
     context.registerComponentCallbacks(callbacks)
     edges = context to callbacks

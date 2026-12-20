@@ -30,6 +30,7 @@ pub(crate) mod rooms;
 pub(crate) mod schedules;
 pub(crate) mod search;
 pub(crate) mod table;
+pub(crate) mod vector;
 
 use std::cell::{Cell, RefCell};
 use std::ops::{Bound, ControlFlow};
@@ -50,6 +51,8 @@ pub(crate) struct Keys<'t> {
     spare: RefCell<Vec<Vec<u8>>>,
     taken: Cell<usize>,
     handed: usize,
+    /// docs/spec/storage/layout.md, Unstaged
+    chunks: vector::Unstaged,
 }
 
 impl<'t> Keys<'t> {
@@ -59,7 +62,7 @@ impl<'t> Keys<'t> {
         (names, kept): (&'t Guarded<names::Names>, &'t Guarded<kept::Kept>),
         generation: i64,
         writable: bool,
-        spare: Vec<Vec<u8>>,
+        (spare, chunks): (Vec<Vec<u8>>, vector::Unstaged),
     ) -> Self {
         Self {
             txn,
@@ -72,6 +75,7 @@ impl<'t> Keys<'t> {
             handed: spare.len(),
             spare: RefCell::new(spare),
             taken: Cell::new(0),
+            chunks,
         }
     }
 
@@ -125,6 +129,7 @@ impl<'t> Keys<'t> {
             handed: spare.len(),
             spare: RefCell::new(spare),
             taken: Cell::new(0),
+            chunks: vector::Unstaged::default(),
         }
     }
 
@@ -279,6 +284,7 @@ impl<'t> Keys<'t> {
         upper: impl Into<Spelled<'u>>,
     ) {
         let (lower, upper) = (lower.into(), upper.into());
+        self.chunks_stage();
         self.kept_range(lower.as_bytes(), upper.as_bytes());
         self.txn.delete_range(lower.as_bytes(), upper.as_bytes());
         self.done(lower);
@@ -308,6 +314,57 @@ impl<'t> Keys<'t> {
         self.txn
             .visit_as(lower, upper, order, limit, admit, visit)
             .map_err(|error| self.failed(error))
+    }
+
+    /// docs/spec/search/vector.yaml, Resident
+    pub(crate) fn resident(
+        &self,
+        chunks: &[u8],
+        visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let mut upper = Vec::new();
+        key::end(chunks, &mut upper);
+        let residents = self.driver.vectors().lock();
+        let fresh = !self.txn.staged_within(chunks, &upper)
+            && match self.reads {
+                kept::Reads::Locked => true,
+                kept::Reads::Pinned(stamp) => stamp.is_some() && self.kept.lock().stamp() == stamp,
+            };
+        let mut residents = fresh.then_some(residents);
+        if let Some(held) = residents
+            .as_ref()
+            .and_then(|residents| residents.get(chunks))
+        {
+            return held.chunks().try_for_each(visit);
+        }
+        let mut admitted = residents.as_ref().map(|_| vector::Resident::default());
+        let mut failed = None;
+        self.visit_as(
+            Bound::Included(chunks),
+            Bound::Excluded(&upper),
+            lsm::Order::Asc,
+            usize::MAX,
+            lsm::Admit::Pass,
+            &mut |_, chunk| {
+                if let Some(admitted) = admitted.as_mut() {
+                    admitted.push(chunk);
+                }
+                match visit(chunk) {
+                    Ok(()) => std::ops::ControlFlow::Continue(()),
+                    Err(error) => {
+                        failed = Some(error);
+                        std::ops::ControlFlow::Break(())
+                    }
+                }
+            },
+        )?;
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if let (Some(residents), Some(admitted)) = (residents.as_mut(), admitted) {
+            residents.admit(chunks, admitted);
+        }
+        Ok(())
     }
 
     pub(crate) fn scan(

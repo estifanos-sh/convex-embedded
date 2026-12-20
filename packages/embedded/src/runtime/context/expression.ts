@@ -1,5 +1,6 @@
 import { refusal } from "./values";
 import type { Built, Checked } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Filter } from "../../../../../docs/spec/search/vector.yaml";
 
 /** {@link Built} */
 
@@ -56,6 +57,26 @@ export class FilterBuilder<T = unknown> {
     right: unknown,
   ): Expression<{ [operator: string]: T | T[] }> {
     return new Expression({ [operator]: [this.encode(left), this.encode(right)] });
+  }
+}
+
+/** {@link Filter} */
+export class VectorFilterBuilder {
+  eq = (fieldName: unknown, value: unknown): Expression => {
+    if (typeof fieldName !== "string") {
+      throw new Error("The first argument to `q.eq` must be a field name.");
+    }
+    return new Expression({
+      $eq: [{ $field: fieldName }, { $literal: value === undefined ? [] : [literal(value)] }],
+    });
+  };
+
+  or = (...operands: unknown[]): Expression =>
+    new Expression({ $or: operands.map((operand) => VectorFilterBuilder.serialize(operand)) });
+
+  static serialize(this: void, operand: unknown): unknown {
+    if (operand instanceof Expression) return operand.tree;
+    return { $literal: operand === undefined ? [] : [literal(operand)] };
   }
 }
 

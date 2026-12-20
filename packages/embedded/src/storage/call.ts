@@ -109,6 +109,13 @@ export interface IndexDef {
   fields: string[];
   columns?: string[];
 }
+export interface VectorIndexDef {
+  name: string;
+  field: string;
+  dimensions: number;
+  filters: string[];
+  staged?: boolean;
+}
 export type Placement = "replicated" | "device";
 export type MergeFieldDef =
   | { kind: "text"; field: string; optional?: boolean }
@@ -157,6 +164,7 @@ export interface TableDef {
   document?: string;
   indexes: IndexDef[];
   searchIndexes?: string[];
+  vectorIndexes?: VectorIndexDef[];
 }
 export interface Schema {
   hash: string;
@@ -576,7 +584,8 @@ export type CoreInput =
   | { kind: "marked"; op: number; failure?: HostFailure }
   | { kind: "observe"; peers: boolean; keys: boolean; spans: boolean }
   | { kind: "relay"; down?: string }
-  | { kind: "visibility"; provider: number; visible: boolean };
+  | { kind: "visibility"; provider: number; visible: boolean }
+  | { kind: "pressed" };
 export type CoreAnswer =
   | { kind: "done" }
   | { kind: "fenced"; fence: string }
@@ -1014,6 +1023,16 @@ function writeIndexDef(out: Writer, value: IndexDef): void {
     }
   }
 }
+function writeVectorIndexDef(out: Writer, value: VectorIndexDef): void {
+  out.str(value.name);
+  out.str(value.field);
+  out.u32(value.dimensions);
+  out.count(value.filters.length);
+  for (const v0 of value.filters) {
+    out.str(v0);
+  }
+  out.bool(value.staged === true);
+}
 function writePlacement(out: Writer, value: Placement): void {
   switch (value) {
     case "replicated":
@@ -1144,6 +1163,14 @@ function writeTableDef(out: Writer, value: TableDef): void {
     out.count(value.searchIndexes.length);
     for (const v0 of value.searchIndexes) {
       out.str(v0);
+    }
+  }
+  if (value.vectorIndexes === undefined || value.vectorIndexes === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.count(value.vectorIndexes.length);
+    for (const v0 of value.vectorIndexes) {
+      writeVectorIndexDef(out, v0);
     }
   }
 }
@@ -2418,6 +2445,10 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(51);
       out.u32(value.provider);
       out.bool(value.visible);
+      return;
+    case "pressed":
+      out.u32(52);
+
       return;
   }
 }

@@ -28,6 +28,12 @@ impl Limits {
     pub const FUNCTION_RESULT_BYTES: usize = 16_777_216;
     pub const SEARCH_RESULTS: usize = 1_024;
     pub const SEARCH_FILTERS: usize = 8;
+    pub const VECTOR_RESULTS: usize = 256;
+    pub const VECTOR_RESULTS_DEFAULT: usize = 10;
+    pub const VECTOR_FILTER_PAIRS: usize = 64;
+    pub const VECTOR_DIMENSIONS_MIN: usize = 2;
+    pub const VECTOR_DIMENSIONS_MAX: usize = 4_096;
+    pub const VECTOR_FILTER_FIELDS: usize = 16;
     pub const SETTLE_DOCUMENTS_READ: usize = 1;
     pub const SETTLE_BYTES_READ: usize = 256;
     pub const SETTLE_INDEX_RANGES: usize = 6;

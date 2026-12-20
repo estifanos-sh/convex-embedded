@@ -62,7 +62,7 @@ export class ModuleGraph {
       const refused = own && !Project.codegen(file) ? this.source(file).refused : [];
       if (refused.length > 0)
         throw new EmbeddedDefinitionError(
-          `device function ${this.project.relative(entry)} reaches ${this.project.relative(file)}, which uses ${refused.join(", ")}: a device answers no function handle, vector search or component but the embedded one and Convex Auth's getSession, so move that call to a function the deployment runs`,
+          `device function ${this.project.relative(entry)} reaches ${this.project.relative(file)}, which uses ${refused.join(", ")}: a device answers no function handle or component but the embedded one and Convex Auth's getSession, so move that call to a function the deployment runs`,
         );
     }
     this.reach.set(

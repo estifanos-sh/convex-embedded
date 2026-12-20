@@ -9,6 +9,7 @@ scoped! {
     DocPlan,
     Count,
     Search,
+    Vector,
 }
 
 subviews!(Doc {
@@ -16,6 +17,7 @@ subviews!(Doc {
     plan: DocPlan,
     count: Count,
     search: Search,
+    vector: Vector,
 });
 
 pub enum Built {
@@ -121,5 +123,14 @@ impl Search<'_> {
         rows: usize,
     ) -> Result<crate::types::SearchRanked, StorageError> {
         self.store.read(|txn| txn.search_read(spec, rows))
+    }
+}
+
+impl Vector<'_> {
+    pub fn search(
+        &self,
+        spec: &crate::types::VectorSpec,
+    ) -> Result<Vec<crate::types::VectorHit>, StorageError> {
+        self.store.read(|txn| txn.vector_search(spec))
     }
 }

@@ -1,5 +1,7 @@
 package sh.estifanos.convex.embedded.rn
 
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.webkit.MimeTypeMap
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.modules.blob.BlobModule
@@ -184,7 +186,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   private class Store(
     path: String,
     val files: Files,
-    context: ReactContext,
+    private val context: ReactContext,
     handle: Long,
   ) : Owner {
     /// docs/spec/runtime/native.yaml, Closed
@@ -207,6 +209,21 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     private val platform = Platform(this, context, Slot(path, context.noBackupFilesDir))
     private val network = NetworkMonitor(context) { online -> executor.execute { give(CoreInput.Network(online)) } }
 
+    /// docs/spec/search/vector.yaml, Pressure
+    private val pressure = object : ComponentCallbacks2 {
+      @Suppress("DEPRECATION")
+      override fun onTrimMemory(level: Int) {
+        if (level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) pressed()
+      }
+
+      override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+      @Deprecated("Deprecated in Java")
+      override fun onLowMemory() = pressed()
+
+      private fun pressed() = executor.execute { give(CoreInput.Pressed) }
+    }
+
     override fun give(input: CoreInput): Long {
       val out = Writer()
       writeInput(out, input)
@@ -224,7 +241,10 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     }
 
     /// docs/spec/runtime/native.yaml, Platform; docs/spec/runtime/kotlin.yaml, Reachable
-    fun watch() = network.start()
+    fun watch() {
+      network.start()
+      context.registerComponentCallbacks(pressure)
+    }
 
     /// docs/spec/runtime/native.yaml, Turn; docs/spec/runtime/host.yaml, Wiped; docs/spec/sync/keys.yaml, Slot
     fun perform(reply: ByteArray) {
@@ -252,6 +272,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     fun close() {
       state = State.Closed
       network.stop()
+      context.unregisterComponentCallbacks(pressure)
       executor.execute {
         platform.close()
         scope.cancel()

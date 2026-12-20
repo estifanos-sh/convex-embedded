@@ -62,6 +62,7 @@ import type {
 import type { Answered as Settled } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Network } from "../../../../docs/spec/sync/driver.yaml";
 import type { Local } from "../../../../docs/spec/files/reads.yaml";
+import type { Defined } from "../../../../docs/spec/search/vector.yaml";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -121,6 +122,17 @@ export interface TableDef {
   indexes: IndexDef[];
   /** {@link Crossed} */
   searchIndexes?: IndexDef[];
+  /** {@link Defined} */
+  vectorIndexes?: VectorIndexDef[];
+}
+
+/** {@link Defined} */
+export interface VectorIndexDef {
+  name: string;
+  field: string;
+  dimensions: number;
+  filters: string[];
+  staged: boolean;
 }
 
 export interface StoreSchema {

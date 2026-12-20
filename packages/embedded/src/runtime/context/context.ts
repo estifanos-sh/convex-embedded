@@ -1,7 +1,8 @@
 import { ConvexError } from "convex/values";
-import type { NativeRandom, NativeRun } from "../engine";
+import type { NativeRandom } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
+import { required, VectorFilterBuilder } from "./expression";
 import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
@@ -42,7 +43,7 @@ interface Parts {
   actionQuery: Call;
   actionMutation: Call;
   actionAction: Call;
-  vectorSearch: () => Promise<never>;
+  vectorSearch: (tableName: unknown, indexName: unknown, query: unknown) => Promise<unknown>;
 }
 
 /** {@link Surfaced} */
@@ -52,7 +53,6 @@ export class Context {
   constructor(
     private readonly port: Port,
     private readonly random: NativeRandom,
-    run: NativeRun,
     private readonly registry: Registry,
     private readonly commitTs: unknown,
   ) {
@@ -68,10 +68,22 @@ export class Context {
       actionQuery: effect("query"),
       actionMutation: effect("mutation"),
       actionAction: effect("action"),
-      vectorSearch: async () =>
-        run.unsupported(
-          "vectorSearch is not available on a device: a vector index is the deployment's.",
-        ),
+      vectorSearch: async (tableName, indexName, query) => {
+        required(tableName, 1, "vectorSearch", "tableName");
+        required(indexName, 2, "vectorSearch", "indexName");
+        required(query, 3, "vectorSearch", "query");
+        const { vector, limit, filter } = Object(query);
+        if (!Array.isArray(vector) || vector.length === 0) {
+          throw new Error("`vector` must be a non-empty Array in vectorSearch");
+        }
+        return await port.effect(Effect.vectorSearch, {
+          table: tableName,
+          index: indexName,
+          vector,
+          limit,
+          filter: filter ? VectorFilterBuilder.serialize(filter(new VectorFilterBuilder())) : null,
+        });
+      },
     };
   }
 

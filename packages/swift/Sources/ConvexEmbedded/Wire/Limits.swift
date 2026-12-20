@@ -25,6 +25,12 @@ extension Wire {
     static let functionResultBytes: Int = 16777216
     static let searchResults: Int = 1024
     static let searchFilters: Int = 8
+    static let vectorResults: Int = 256
+    static let vectorResultsDefault: Int = 10
+    static let vectorFilterPairs: Int = 64
+    static let vectorDimensionsMin: Int = 2
+    static let vectorDimensionsMax: Int = 4096
+    static let vectorFilterFields: Int = 16
     static let settleDocumentsRead: Int = 1
     static let settleBytesRead: Int = 256
     static let settleIndexRanges: Int = 6

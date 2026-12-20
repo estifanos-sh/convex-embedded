@@ -1,6 +1,7 @@
 //! `scale misheld`: the reads where memory's copy of a key read through `Keys::kept` answered other
 //! than the engine (`storage::misheld`), by the path that ended a transaction, a savepoint or a
-//! snapshot's read beside it. Held to none at `n` and `10n` rounds.
+//! snapshot's read beside it, and a vector chunk held over a rolled-back savepoint
+//! (`docs/spec/storage/layout.md`, Unstaged). Held to none at `n` and `10n` rounds.
 
 use std::process::ExitCode;
 
@@ -40,6 +41,11 @@ pub fn run() -> ExitCode {
             "in and after a snapshot's read of its own refused write",
             small.own,
             large.own,
+        ),
+        (
+            "as a vector chunk held over a rolled-back savepoint",
+            small.chunks,
+            large.chunks,
         ),
     ] {
         pass &= super::none(

@@ -303,6 +303,17 @@ impl EmbeddedStore {
         self.driver.uncache();
     }
 
+    /// docs/spec/search/vector.yaml, Pressure
+    pub fn pressed(&self) {
+        self.driver.vectors().lock().release();
+    }
+
+    /// docs/spec/search/vector.yaml, Resident
+    #[cfg(feature = "counters")]
+    pub fn resident_vectors(&self) -> usize {
+        self.driver.vectors().lock().bytes()
+    }
+
     /// docs/spec/storage/end.md, Reopen
     #[cfg(not(target_arch = "wasm32"))]
     pub fn resume(&self) -> Result<(), StorageError> {

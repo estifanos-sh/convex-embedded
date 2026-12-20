@@ -691,6 +691,8 @@ fn membership_schema() -> StoreSchema {
             document: None,
             indexes: Vec::new(),
             search_indexes: Vec::new(),
+            vector_indexes: Vec::new(),
+            staged_vectors: Vec::new(),
         })
     };
     StoreSchema {

@@ -463,6 +463,21 @@ pub unsafe extern "C" fn cem_give(
     .unwrap_or(0)
 }
 
+/// docs/spec/search/vector.yaml, Pressure
+#[unsafe(no_mangle)]
+pub extern "C" fn cem_pressed(handle: u64) {
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a closed store holds nothing to release, and a panic is the store's own to report"
+    )]
+    catch_unwind(AssertUnwindSafe(|| {
+        Host::find(handle)
+            .give(vec![binding::CoreInput::Pressed])
+            .ok()
+    }))
+    .ok();
+}
+
 /// docs/spec/runtime/host.yaml, Named
 #[unsafe(no_mangle)]
 pub extern "C" fn cem_network(handle: u64, online: bool) {

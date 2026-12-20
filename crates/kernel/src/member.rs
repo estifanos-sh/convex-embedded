@@ -287,6 +287,7 @@ impl Core {
             }
             CoreInput::Retire { provider } => self.leave(provider),
             CoreInput::Visibility { provider, visible } => self.show(provider, visible),
+            CoreInput::Pressed => self.pressed(),
             input @ CoreInput::Token { .. } => self.token(input),
             CoreInput::Call { call, request } => self.called(call, request),
             input @ CoreInput::Abandon { .. } => self.order(input),

@@ -95,6 +95,8 @@ data class ColumnDef(val name: String, val field: String? = null)
 
 data class IndexDef(val name: String, val fields: List<String>, val columns: List<String>? = null)
 
+data class VectorIndexDef(val name: String, val field: String, val dimensions: Long, val filters: List<String>, val staged: Boolean = false)
+
 enum class Placement(val text: String) {
   Replicated("replicated"),
   Device("device");
@@ -122,7 +124,7 @@ data class AudienceDef(val field: String, val table: String)
 
 data class KeyedDef(val field: String, val keyed: sh.estifanos.convex.embedded.wire.Value)
 
-data class TableDef(val name: String, val placement: sh.estifanos.convex.embedded.wire.Placement, val columns: List<sh.estifanos.convex.embedded.wire.ColumnDef>, val indexes: List<sh.estifanos.convex.embedded.wire.IndexDef>, val mergeFields: List<sh.estifanos.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<sh.estifanos.convex.embedded.wire.SealedFieldDef>? = null, val readers: sh.estifanos.convex.embedded.wire.ReadersDef? = null, val keyed: sh.estifanos.convex.embedded.wire.KeyedDef? = null, val audience: sh.estifanos.convex.embedded.wire.AudienceDef? = null, val document: String? = null, val searchIndexes: List<String>? = null)
+data class TableDef(val name: String, val placement: sh.estifanos.convex.embedded.wire.Placement, val columns: List<sh.estifanos.convex.embedded.wire.ColumnDef>, val indexes: List<sh.estifanos.convex.embedded.wire.IndexDef>, val mergeFields: List<sh.estifanos.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<sh.estifanos.convex.embedded.wire.SealedFieldDef>? = null, val readers: sh.estifanos.convex.embedded.wire.ReadersDef? = null, val keyed: sh.estifanos.convex.embedded.wire.KeyedDef? = null, val audience: sh.estifanos.convex.embedded.wire.AudienceDef? = null, val document: String? = null, val searchIndexes: List<String>? = null, val vectorIndexes: List<sh.estifanos.convex.embedded.wire.VectorIndexDef>? = null)
 
 data class Schema(val hash: String, val tables: List<sh.estifanos.convex.embedded.wire.TableDef>)
 
@@ -414,6 +416,7 @@ sealed interface CoreInput {
   data class Observe(val peers: Boolean, val keys: Boolean, val spans: Boolean) : CoreInput
   data class Relay(val down: String? = null) : CoreInput
   data class Visibility(val provider: Long, val visible: Boolean) : CoreInput
+  data object Pressed : CoreInput
 }
 
 sealed interface CoreAnswer {
@@ -903,6 +906,23 @@ internal fun readIndexDef(input: Reader): IndexDef {
   return IndexDef(name = f_name, fields = f_fields, columns = f_columns)
 }
 
+internal fun writeVectorIndexDef(out: Writer, value: VectorIndexDef) {
+  out.str(value.name)
+  out.str(value.field)
+  out.u32(value.dimensions)
+  out.list(value.filters) { v0 -> out.str(v0) }
+  out.bool(value.staged)
+}
+
+internal fun readVectorIndexDef(input: Reader): VectorIndexDef {
+  val f_name = input.str()
+  val f_field = input.str()
+  val f_dimensions = input.u32()
+  val f_filters = input.list { input.str() }
+  val f_staged = input.bool()
+  return VectorIndexDef(name = f_name, field = f_field, dimensions = f_dimensions, filters = f_filters, staged = f_staged)
+}
+
 internal fun writePlacement(out: Writer, value: Placement) {
   out.u32(value.ordinal.toLong())
 }
@@ -1074,6 +1094,7 @@ internal fun writeTableDef(out: Writer, value: TableDef) {
   out.option(value.document) { o0 -> out.str(o0) }
   out.list(value.indexes) { v0 -> writeIndexDef(out, v0) }
   out.option(value.searchIndexes) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
+  out.option(value.vectorIndexes) { o0 -> out.list(o0) { v1 -> writeVectorIndexDef(out, v1) } }
 }
 
 internal fun readTableDef(input: Reader): TableDef {
@@ -1088,7 +1109,8 @@ internal fun readTableDef(input: Reader): TableDef {
   val f_document = input.option { input.str() }
   val f_indexes = input.list { readIndexDef(input) }
   val f_searchIndexes = input.option { input.list { input.str() } }
-  return TableDef(name = f_name, placement = f_placement, columns = f_columns, mergeFields = f_mergeFields, sealedFields = f_sealedFields, readers = f_readers, keyed = f_keyed, audience = f_audience, document = f_document, indexes = f_indexes, searchIndexes = f_searchIndexes)
+  val f_vectorIndexes = input.option { input.list { readVectorIndexDef(input) } }
+  return TableDef(name = f_name, placement = f_placement, columns = f_columns, mergeFields = f_mergeFields, sealedFields = f_sealedFields, readers = f_readers, keyed = f_keyed, audience = f_audience, document = f_document, indexes = f_indexes, searchIndexes = f_searchIndexes, vectorIndexes = f_vectorIndexes)
 }
 
 internal fun writeSchema(out: Writer, value: Schema) {
@@ -2508,11 +2530,14 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(value.provider)
       out.bool(value.visible)
     }
+    is CoreInput.Pressed -> {
+      out.u32(52L)
+    }
   }
 }
 
 internal fun readCoreInput(input: Reader): CoreInput {
-  return when (input.tag(52)) {
+  return when (input.tag(53)) {
     0 -> {
       val f_call = input.u32()
       val f_options = readRemoteOptions(input)
@@ -2781,10 +2806,13 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_down = input.option { input.str() }
       CoreInput.Relay(down = f_down)
     }
-    else -> {
+    51 -> {
       val f_provider = input.u32()
       val f_visible = input.bool()
       CoreInput.Visibility(provider = f_provider, visible = f_visible)
+    }
+    else -> {
+      CoreInput.Pressed
     }
   }
 }

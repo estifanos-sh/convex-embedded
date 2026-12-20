@@ -47,6 +47,7 @@ import type { Rendered } from "../../../../docs/spec/fields/log.yaml";
 import type { Schema as Untouched } from "../../../../docs/spec/storage/component/tables.md";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Audience, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Defined as Vectored } from "../../../../docs/spec/search/vector.yaml";
 import type {
   Analyzed,
   Defined,
@@ -301,7 +302,7 @@ function place(
     const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
     // docs/spec/runtime/schema.yaml, Stored
     for (const index of exportedIndexes(exported)) {
-      const remote = index.kind !== "database" && index.kind !== "search";
+      const remote = !["database", "search", "vector", "staged vector"].includes(index.kind);
       indexes[placement === "replicated" ? (remote ? "remote" : "replicated") : placement].push(
         index.name,
       );
@@ -724,7 +725,8 @@ function storeTable(
   const document = exported.documentType;
   const unsupported = exportedIndexes(exported).find(
     (index) =>
-      index.kind !== "database" && index.kind !== "search" && !remoteIndexes.includes(index.name),
+      !["database", "search", "vector", "staged vector"].includes(index.kind) &&
+      !remoteIndexes.includes(index.name),
   );
   if (unsupported) {
     throw new EmbeddedDefinitionError(
@@ -776,6 +778,33 @@ function storeTable(
       }
       return { name: indexDescriptor, fields: [searchField, ...filterFields] };
     });
+  // docs/spec/search/vector.yaml, Defined
+  const vectorIndexes = [
+    ...exported.vectorIndexes.map((index) => ({ index, staged: false })),
+    ...exported.stagedVectorIndexes.map((index) => ({ index, staged: true })),
+  ].map(({ index: { indexDescriptor, vectorField, dimensions, filterFields }, staged }) => {
+    if (!Number.isInteger(dimensions) || dimensions < 2 || dimensions > 4096) {
+      throw new EmbeddedDefinitionError(`Dimensions ${dimensions} must be between 2 and 4096.`);
+    }
+    if (filterFields.length > 16) {
+      throw new EmbeddedDefinitionError(
+        `vector index ${name}.${indexDescriptor} declares ${filterFields.length} filter fields; at most 16`,
+      );
+    }
+    for (const field of [vectorField, ...filterFields]) {
+      if (merge.has(root(field))) {
+        throw new EmbeddedDefinitionError(
+          `index ${name}.${indexDescriptor} cannot contain collaborative field ${field}`,
+        );
+      }
+    }
+    if (!overlapsArrayFloat64(document, vectorField.split("."))) {
+      throw new EmbeddedDefinitionError(
+        `vector index ${name}.${indexDescriptor} reads ${vectorField}, which holds no array of float64`,
+      );
+    }
+    return { name: indexDescriptor, field: vectorField, dimensions, filters: filterFields, staged };
+  });
   const columns = new Map<string, string>();
   const column = (field: string): string => {
     if (field === "_id") return "id";
@@ -808,6 +837,7 @@ function storeTable(
       columns: index.fields.map(column),
     })),
     ...(searchIndexes.length === 0 ? {} : { searchIndexes }),
+    ...(vectorIndexes.length === 0 ? {} : { vectorIndexes }),
     placement: placement === "local" ? "device" : "replicated",
   };
   stored.columns = [...columns].map(([field, named]) => ({ name: named, field }));
@@ -831,6 +861,24 @@ export function ensurePhysicalIdentifiers(table: TableDef): void {
 }
 
 /** {@link Stored} */
+/** {@link Vectored} */
+function overlapsArrayFloat64(validator: ValidatorJSON, segments: readonly string[]): boolean {
+  const [segment, ...rest] = segments;
+  if (validator.type === "any") return true;
+  if (validator.type === "union") {
+    return validator.value.some((member) => overlapsArrayFloat64(member, segments));
+  }
+  if (segment === undefined) {
+    return (
+      validator.type === "array" &&
+      (validator.value.type === "number" || validator.value.type === "any")
+    );
+  }
+  if (validator.type !== "object") return false;
+  const field = validator.value[segment];
+  return field === undefined || overlapsArrayFloat64(field.fieldType, rest);
+}
+
 function declaresPath(validator: ValidatorJSON, segments: readonly string[]): boolean {
   const [segment, ...rest] = segments;
   if (segment === undefined) return true;

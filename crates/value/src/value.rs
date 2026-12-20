@@ -326,8 +326,28 @@ impl Value {
             }
             Tag::ARRAY => {
                 let mut size = 2;
-                for _ in 0..input.count()? {
-                    size += Self::walk(input, depth + 1, check)?;
+                let mut left = input.count()?;
+                while left > 0 {
+                    let floats = if check {
+                        0
+                    } else {
+                        input
+                            .rest()
+                            .as_chunks::<9>()
+                            .0
+                            .iter()
+                            .take(left)
+                            .take_while(|[tag, ..]| *tag == Tag::FLOAT64)
+                            .count()
+                    };
+                    if floats == 0 {
+                        size += Self::walk(input, depth + 1, check)?;
+                        left -= 1;
+                    } else {
+                        input.take(9 * floats)?;
+                        size += 9 * floats;
+                        left -= floats;
+                    }
                 }
                 size
             }

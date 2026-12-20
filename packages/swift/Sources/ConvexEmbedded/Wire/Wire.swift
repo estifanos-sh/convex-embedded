@@ -182,6 +182,22 @@ extension Wire {
     }
   }
 
+  struct VectorIndexDef {
+    var name: String
+    var field: String
+    var dimensions: UInt32
+    var filters: [String]
+    var staged: Bool
+
+    init(name: String, field: String, dimensions: UInt32, filters: [String], staged: Bool = false) {
+      self.name = name
+      self.field = field
+      self.dimensions = dimensions
+      self.filters = filters
+      self.staged = staged
+    }
+  }
+
   enum Placement: String {
     case replicated = "replicated"
     case device = "device"
@@ -259,8 +275,9 @@ extension Wire {
     var document: String?
     var indexes: [IndexDef]
     var searchIndexes: [String]?
+    var vectorIndexes: [VectorIndexDef]?
 
-    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, sealedFields: [SealedFieldDef]? = nil, readers: ReadersDef? = nil, keyed: KeyedDef? = nil, audience: AudienceDef? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil) {
+    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, sealedFields: [SealedFieldDef]? = nil, readers: ReadersDef? = nil, keyed: KeyedDef? = nil, audience: AudienceDef? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil, vectorIndexes: [VectorIndexDef]? = nil) {
       self.name = name
       self.placement = placement
       self.columns = columns
@@ -272,6 +289,7 @@ extension Wire {
       self.document = document
       self.indexes = indexes
       self.searchIndexes = searchIndexes
+      self.vectorIndexes = vectorIndexes
     }
   }
 
@@ -1135,6 +1153,7 @@ extension Wire {
     case observe(peers: Bool, keys: Bool, spans: Bool)
     case relay(down: String? = nil)
     case visibility(provider: UInt32, visible: Bool)
+    case pressed
   }
 
   enum CoreAnswer {
@@ -1588,6 +1607,23 @@ extension Wire {
     return IndexDef(name: f_name, fields: f_fields, columns: f_columns)
   }
 
+  static func writeVectorIndexDef(_ out: Writer, _ value: VectorIndexDef) throws {
+    out.str(value.name)
+    out.str(value.field)
+    out.u32(value.dimensions)
+    try out.list(value.filters) { v0 in out.str(v0) }
+    out.bool(value.staged)
+  }
+
+  static func readVectorIndexDef(_ input: Reader) throws -> VectorIndexDef {
+    let f_name = try input.str()
+    let f_field = try input.str()
+    let f_dimensions = try input.u32()
+    let f_filters = try input.list { try input.str() }
+    let f_staged = try input.bool()
+    return VectorIndexDef(name: f_name, field: f_field, dimensions: f_dimensions, filters: f_filters, staged: f_staged)
+  }
+
   static func writePlacement(_ out: Writer, _ value: Placement) throws {
     switch value {
       case .replicated: out.u32(0)
@@ -1748,6 +1784,7 @@ extension Wire {
     try out.option(value.document) { o0 in out.str(o0) }
     try out.list(value.indexes) { v0 in try Wire.writeIndexDef(out, v0) }
     try out.option(value.searchIndexes) { o0 in try out.list(o0) { v1 in out.str(v1) } }
+    try out.option(value.vectorIndexes) { o0 in try out.list(o0) { v1 in try Wire.writeVectorIndexDef(out, v1) } }
   }
 
   static func readTableDef(_ input: Reader) throws -> TableDef {
@@ -1762,7 +1799,8 @@ extension Wire {
     let f_document = try input.option { try input.str() }
     let f_indexes = try input.list { try Wire.readIndexDef(input) }
     let f_searchIndexes = try input.option { try input.list { try input.str() } }
-    return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, sealedFields: f_sealedFields, readers: f_readers, keyed: f_keyed, audience: f_audience, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes)
+    let f_vectorIndexes = try input.option { try input.list { try Wire.readVectorIndexDef(input) } }
+    return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, sealedFields: f_sealedFields, readers: f_readers, keyed: f_keyed, audience: f_audience, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes, vectorIndexes: f_vectorIndexes)
   }
 
   static func writeSchema(_ out: Writer, _ value: Schema) throws {
@@ -3125,11 +3163,13 @@ extension Wire {
       out.u32(51)
       out.u32(f_provider)
       out.bool(f_visible)
+      case .pressed:
+      out.u32(52)
     }
   }
 
   static func readCoreInput(_ input: Reader) throws -> CoreInput {
-    switch try input.tag(52) {
+    switch try input.tag(53) {
       case 0:
       let f_call = try input.u32()
       let f_options = try Wire.readRemoteOptions(input)
@@ -3347,10 +3387,12 @@ extension Wire {
       case 50:
       let f_down = try input.option { try input.str() }
       return .relay(down: f_down)
-      default:
+      case 51:
       let f_provider = try input.u32()
       let f_visible = try input.bool()
       return .visibility(provider: f_provider, visible: f_visible)
+      default:
+      return .pressed
     }
   }
 

@@ -9,6 +9,7 @@ pub struct Misheld {
     pub pinned: u64,
     pub snapshot: u64,
     pub own: u64,
+    pub chunks: u64,
 }
 
 fn misread(keys: &Keys<'_>, key: &[u8]) -> Result<u64, StorageError> {
@@ -107,6 +108,24 @@ pub fn misheld(rounds: usize) -> Result<Misheld, StorageError> {
         });
         drop(snapshot);
         misheld.own += inside + u64::from(own.is_ok()) + check(&key)? + check(&unheld)?;
+
+        // docs/spec/storage/layout.md, Unstaged
+        let chunk = format!("chunk{round:08}").into_bytes();
+        let held = |byte: u8| {
+            driver.keys(&mut |keys| {
+                keys.chunk(chunk.clone())?.push(byte);
+                Ok(())
+            })
+        };
+        driver.begin()?;
+        held(1)?;
+        let unit = driver.savepoint()?;
+        held(2)?;
+        driver.rollback_to(&unit)?;
+        held(3)?;
+        driver.commit()?;
+        let read = driver.keys(&mut |keys| keys.read(chunk.as_slice()))?;
+        misheld.chunks += u64::from(read.as_deref() != Some(&[1, 3][..]));
     }
     Ok(misheld)
 }

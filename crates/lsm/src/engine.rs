@@ -67,6 +67,8 @@ pub type Row = (Vec<u8>, Vec<u8>);
 
 /// docs/spec/storage/lsm.yaml, Transacted
 pub type Visit<'v> = dyn FnMut(&[u8], &[u8]) -> ControlFlow<()> + 'v;
+/// docs/spec/search/vector.yaml, Resident
+pub type Point<'v> = dyn FnMut(&[u8], Option<&[u8]>) + 'v;
 
 /// docs/spec/storage/lsm.yaml, Transacted
 #[derive(Default)]
@@ -1061,10 +1063,47 @@ impl Transaction {
         self.overlay.release(savepoint);
     }
 
+    /// docs/spec/storage/segments.md, Staged
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn staged_bytes(&self) -> usize {
+        self.overlay.staged_bytes()
+    }
+
     /// docs/spec/storage/lsm.yaml, Transacted
     #[must_use]
     pub fn staged(&self) -> bool {
         !self.overlay.is_empty()
+    }
+
+    /// docs/spec/search/vector.yaml, Resident
+    #[must_use]
+    pub fn staged_within(&self, lower: &[u8], upper: &[u8]) -> bool {
+        self.overlay
+            .staged_from(lower)
+            .is_some_and(|first| first < upper)
+    }
+
+    /// docs/spec/search/vector.yaml, Resident
+    pub fn staged_points(&self, lower: &[u8], upper: &[u8], visit: &mut Point<'_>) -> bool {
+        if self
+            .overlay
+            .ranges
+            .from(lower)
+            .is_some_and(|first| first < upper)
+        {
+            return false;
+        }
+        for item in self.overlay.within(
+            std::ops::Bound::Included(lower),
+            std::ops::Bound::Excluded(upper),
+            false,
+        ) {
+            if let Ok(crate::frame::Item::Borrowed(key, value)) = item {
+                visit(key, value);
+            }
+        }
+        true
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned

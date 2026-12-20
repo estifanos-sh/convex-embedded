@@ -153,7 +153,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     return device
   }
 
-  /// docs/spec/storage/owner.yaml, Suspended; docs/spec/runtime/swift.yaml, Leased
+  /// docs/spec/storage/owner.yaml, Suspended; docs/spec/runtime/swift.yaml, Leased; docs/spec/search/vector.yaml, Pressure
   private func observe() {
     let center = NotificationCenter.default
     let background: (Notification) -> Void = { [weak self] _ in
@@ -164,11 +164,16 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       guard let self else { return }
       self.run { self.resume() }
     }
+    let pressed: (Notification) -> Void = { [weak self] _ in
+      guard let self else { return }
+      self.run { self.give(.pressed) }
+    }
     edges = [
       center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil, using: background),
       center.addObserver(forName: .NSExtensionHostDidEnterBackground, object: nil, queue: nil, using: background),
       center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil, using: foreground),
       center.addObserver(forName: .NSExtensionHostWillEnterForeground, object: nil, queue: nil, using: foreground),
+      center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil, using: pressed),
       center.addObserver(
         forName: UIApplication.willTerminateNotification, object: nil, queue: nil
       ) { [weak self] _ in

@@ -200,6 +200,8 @@ pub struct Driver {
     stepped: RefCell<Stepped>,
     names: Guarded<Names>,
     kept: Guarded<crate::keyspace::kept::Kept>,
+    /// docs/spec/search/vector.yaml, Resident
+    vectors: Guarded<crate::keyspace::vector::Residents>,
     spare: Guarded<Spare>,
     generation: AtomicI64,
     life: Guarded<Life>,
@@ -293,12 +295,18 @@ impl lsm::Journal for Journal {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a driver holds one Open, Begun for the length of every transaction"
+)]
 pub enum Open {
     Idle {
         frames: Vec<Frame>,
     },
     Begun {
         txn: lsm::Transaction,
+        /// docs/spec/storage/layout.md, Unstaged
+        chunks: crate::keyspace::vector::Unstaged,
         frames: Vec<Frame>,
         creation_time: f64,
         commit_seq: i64,
@@ -314,9 +322,18 @@ impl Open {
         }
     }
 
+    /// docs/spec/storage/layout.md, Unstaged
     fn end(&mut self) -> Option<(lsm::Transaction, Vec<Frame>)> {
         match std::mem::replace(self, Self::Idle { frames: Vec::new() }) {
-            Self::Begun { txn, frames, .. } => Some((txn, frames)),
+            Self::Begun {
+                mut txn,
+                mut chunks,
+                frames,
+                ..
+            } => {
+                chunks.stage(&mut txn);
+                Some((txn, frames))
+            }
             Self::Idle { mut frames } => {
                 frames.clear();
                 *self = Self::Idle { frames };
@@ -541,6 +558,7 @@ impl Driver {
             stepped: RefCell::new(Stepped::Idle),
             names: Guarded::new(Names::default()),
             kept: Guarded::new(crate::keyspace::kept::Kept::default()),
+            vectors: Guarded::default(),
             spare: Guarded::new(Spare::default()),
             generation: AtomicI64::new(0),
             life: Guarded::new(Life::Unset),
@@ -1033,6 +1051,7 @@ impl Driver {
         };
         *open = Open::Begun {
             txn: self.engine.writing(),
+            chunks: crate::keyspace::vector::Unstaged::default(),
             frames: std::mem::take(frames),
             creation_time: 0.0,
             commit_seq: 0,
@@ -1061,6 +1080,10 @@ impl Driver {
         // docs/spec/storage/outbox.md, Batch
         let wrote = staged.staged() || !frames.is_empty();
         self.outbox.lock().carry(frames);
+        #[cfg(feature = "counters")]
+        crate::STAGED.fetch_add(staged.staged_bytes() as u64, Ordering::Relaxed);
+        let mut vectors = self.vectors.lock();
+        vectors.committing(&staged);
         let committed = staged.commit(self.durable());
         let (mut frames, laid) = self.outbox.lock().uncarry();
         let committed = match committed {
@@ -1071,11 +1094,14 @@ impl Driver {
         lsm::keep(&mut frames);
         *open = Open::Idle { frames };
         if let Err(error) = committed {
+            vectors.release();
+            drop(vectors);
             self.rolled_back();
             self.set_up(false);
             return Err(error);
         }
         self.committed();
+        drop(vectors);
         self.set_up(true);
         #[cfg(feature = "counters")]
         if wrote && !self.durable() {
@@ -1118,6 +1144,7 @@ impl Driver {
         let mut open = self.open.lock();
         let Open::Begun {
             txn,
+            chunks,
             frames,
             queued,
             ..
@@ -1125,6 +1152,7 @@ impl Driver {
         else {
             return Err(unopened());
         };
+        chunks.stage(txn);
         Ok(Savepoint {
             staged: txn.savepoint(),
             frames: frames.len(),
@@ -1140,6 +1168,7 @@ impl Driver {
         let mut open = self.open.lock();
         let Open::Begun {
             txn,
+            chunks,
             frames,
             queued,
             ..
@@ -1147,6 +1176,7 @@ impl Driver {
         else {
             return Err(unopened());
         };
+        chunks.clear();
         txn.rollback_to(savepoint.staged);
         frames.truncate(savepoint.frames);
         if frames.len() == savepoint.frames
@@ -1347,7 +1377,7 @@ impl Driver {
         let generation = self.generation();
         let writable = self.writable();
         let Spare { keys: spare, scans } = std::mem::take(&mut *self.spare.lock());
-        if let Some(txn) = open.txn() {
+        if let Open::Begun { txn, chunks, .. } = &mut *open {
             txn.lend(scans);
             let mut keys = Keys::new(
                 txn,
@@ -1355,10 +1385,11 @@ impl Driver {
                 (&self.names, &self.kept),
                 generation,
                 writable,
-                spare,
+                (spare, std::mem::take(chunks)),
             );
             let done = work(&mut keys);
             keys.names_flush();
+            *chunks = keys.chunks_take();
             let keys = keys.spare();
             self.spare.write(Spare {
                 keys,
@@ -1375,10 +1406,11 @@ impl Driver {
             (&self.names, &self.kept),
             generation,
             writable,
-            spare,
+            (spare, crate::keyspace::vector::Unstaged::default()),
         );
         let done = work(&mut keys);
         keys.names_flush();
+        keys.chunks_stage();
         let keys = keys.spare();
         self.spare.write(Spare {
             keys,
@@ -1392,21 +1424,32 @@ impl Driver {
             }
             Ok(())
         });
+        let mut vectors = self.vectors.lock();
+        #[cfg(feature = "counters")]
+        crate::STAGED.fetch_add(alone.staged_bytes() as u64, Ordering::Relaxed);
         let committed = done.and_then(|()| {
+            vectors.committing(&alone);
             alone
                 .commit(self.durable())
                 .map_err(|error| self.withdrawn(error))
         });
-        match committed {
-            Ok(()) => {
-                self.committed();
-                if wrote {
-                    self.owe();
-                }
+        if committed.is_ok() {
+            self.committed();
+            drop(vectors);
+            if wrote {
+                self.owe();
             }
-            Err(_) => self.rolled_back(),
+        } else {
+            vectors.release();
+            drop(vectors);
+            self.rolled_back();
         }
         committed.map_err(|error| self.found(error))
+    }
+
+    /// docs/spec/search/vector.yaml, Resident
+    pub(crate) fn vectors(&self) -> &Guarded<crate::keyspace::vector::Residents> {
+        &self.vectors
     }
 
     pub(crate) fn snapshot(&self) -> Result<lsm::Transaction, StorageError> {

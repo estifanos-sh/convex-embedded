@@ -79,7 +79,7 @@ impl Data {
             shape: Arc::new(Shape::new(names)),
             id: SHAPES.fetch_add(1, Ordering::Relaxed),
             columns,
-            numbered: !table.search_indexes.is_empty(),
+            numbered: !table.search_indexes.is_empty() || !table.vector_indexes.is_empty(),
         }
     }
 

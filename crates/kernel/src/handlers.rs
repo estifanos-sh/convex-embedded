@@ -61,6 +61,7 @@ mod session;
 mod sleepers;
 mod state;
 pub(crate) mod tracker;
+mod vector;
 
 use std::collections::VecDeque;
 
@@ -2254,6 +2255,10 @@ impl Handlers {
             ),
             7 => Performed::Now(
                 cx.step(|cx| Self::chunk_effect(cx, argument))
+                    .map_err(Rejected::from),
+            ),
+            8 => Performed::Now(
+                cx.step(|cx| vector::search(cx.store, &self.registry, argument))
                     .map_err(Rejected::from),
             ),
             op => Performed::Now(Err(

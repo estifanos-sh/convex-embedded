@@ -525,7 +525,8 @@ impl Client {
             | CoreInput::Open { .. }
             | CoreInput::Release { .. }
             | CoreInput::Retire { .. }
-            | CoreInput::Visibility { .. } => return,
+            | CoreInput::Visibility { .. }
+            | CoreInput::Pressed => return,
         };
         self.wait(input);
     }
