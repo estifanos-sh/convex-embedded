@@ -30,6 +30,6 @@ Reported:
   rule: >-
     `onChange` reports once per `set`, for the current source, `clear` reporting nothing: `true` when
     admitted, `false` when the provider names no one or the deployment refuses its token (the session
-    then runs signed out); a provider awaiting the deployment reports nothing, unless a deployment
-    of another contract stands (sync/replication.yaml, Unaccepted).
+    then runs signed out); a provider awaiting the deployment reports nothing, a deployment of
+    another contract holding it awaiting too (sync/replication.yaml, Unaccepted).
   from: [principles.Convex]

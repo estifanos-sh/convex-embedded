@@ -14,10 +14,8 @@ use value::{Entropy, Time};
 
 use crate::client::{Caller, Client, Negotiation, Owner, Read, Report, exited};
 use crate::watches::Link;
-use crate::{ClientState, Core, done, failed, stage};
+use crate::{ClientState, Core, done, failed};
 
-/// Whether the deployment's envelope names this build's `wire`: the one lane the core holds.
-///
 /// docs/spec/sync/upgrade.yaml, Held
 #[derive(Default)]
 enum Lane {
@@ -121,8 +119,6 @@ impl Replication {
         matches!(self.attach, Attach::Attached { .. })
     }
 
-    /// The link contract is this library's own, apart from the wire the host names.
-    ///
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/peers.yaml, Gated
     /// docs/spec/sync/upgrade.yaml, Dependency
     pub(crate) fn runtime(&self) -> Option<(&str, &str)> {
@@ -658,15 +654,6 @@ impl Core {
                     Lane::Held { .. }
                 ) {
                     self.hosted.stir();
-                    let mut stage = stage(
-                        (&self.store, &mut self.broken),
-                        &mut self.client,
-                        &mut self.calls,
-                        &mut self.outbox,
-                        &mut self.watches,
-                        &self.tally,
-                    );
-                    self.identity.accepted(&mut stage);
                 }
                 let replication = &mut self.replication;
                 let hold = match std::mem::take(&mut replication.attach) {
@@ -725,15 +712,6 @@ impl Core {
         if !matches!(&self.replication.wire, Lane::Held { failure: held } if *held == failure) {
             self.replication.wire = Lane::Held { failure };
             self.hosted.stir();
-            let mut stage = stage(
-                (&self.store, &mut self.broken),
-                &mut self.client,
-                &mut self.calls,
-                &mut self.outbox,
-                &mut self.watches,
-                &self.tally,
-            );
-            self.identity.mismatched(&mut stage);
         }
     }
 

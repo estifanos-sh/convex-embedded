@@ -51,7 +51,8 @@ Held:
     build before it, or no `embedded:pull`), holds that lane and no other: replication does not
     attach, every hosted read answers from the store as offline (queries/watches.yaml, Mismatch),
     every write commits on the device and waits in the outbox, counted in flight
-    (sync/replication.yaml, Unaccepted), peers link and sync as ever, and the next envelope answer
+    (sync/replication.yaml, Unaccepted), a provider awaiting the deployment keeps awaiting it,
+    its calls waiting and its watches loading, peers link and sync as ever, and the next envelope answer
     naming its `wire` (a deploy, a rollback, a reconnect after one) attaches it with no clock.
     Nothing a query, mutation or action answers names the hold: from the application it is the
     device being offline, the state it already handles.

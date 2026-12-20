@@ -40,15 +40,15 @@ Unaccepted:
     (sync/push.yaml, Untyped) or reconnect is spent on an answer no accept was sent under. Every
     identity read follows a pause, so an identity answer reaches only a session not yet accepted.
     A provider awaiting the deployment when the mismatch is met, or whose token is read while it
-    stands, is unaccepted: no deployment of this build can admit it, so its calls and watches are
-    refused as offline work is (sync/auth/admit.yaml, First), and it reports its token as Convex's
-    client reports one its deployment has judged, `true` where the token names a subject and
-    `false` otherwise (sync/auth/admit.yaml, Reported); an identity answer that accepts makes it
-    await the deployment again.
+    stands, keeps awaiting it, as it does while the network is down: its calls wait and its watches
+    load (sync/auth/admit.yaml, Set), and `onChange` reports nothing (sync/auth/admit.yaml,
+    Reported), until the identity answer that accepts judges its token; on a device that never
+    takes the deployment's code they wait for good, the status's `protocol` saying why
+    (sync/upgrade.yaml, Shown), and nothing a call or watch answers names the hold.
   from:
     [
       Mismatch,
-      sync/auth/admit.First,
+      sync/auth/admit.Set,
       sync/auth/admit.Reported,
       sync/auth/switch.Paused,
       principles.NoLoss,

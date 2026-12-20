@@ -74,7 +74,6 @@ const pullRequestValidator = () =>
         }),
       ),
     }),
-    /** frozen: every version asks it so */
     v.object({ kind: v.literal("contract") }),
     v.object({
       kind: v.literal("resolve"),
@@ -157,7 +156,6 @@ const pullReturnsValidator = () =>
         class: v.string(),
       }),
     }),
-    /** the envelope: an open record, read by name */
     v.object({ contracts: v.record(v.string(), v.string()) }),
     v.object({ named: v.array(v.union(v.string(), v.null())) }),
     /** {@link Members} */

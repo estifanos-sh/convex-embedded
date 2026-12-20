@@ -1199,8 +1199,6 @@ impl Session {
         Ok(())
     }
 
-    /// The envelope's answer holds the session when it names another `wire` than this build's.
-    ///
     /// docs/spec/sync/contracts.yaml, Said; docs/spec/sync/upgrade.yaml, Envelope, Held
     pub(crate) fn contract_refused(&self) -> Option<RemoteError> {
         let result = self.base.latest_results().get(&self.contract?)?;
