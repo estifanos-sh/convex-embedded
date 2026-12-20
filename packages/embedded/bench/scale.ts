@@ -15,11 +15,12 @@
 //   --pages 800,8000        pages in one space
 //   --blocks 400,4000       blocks on one page, scrolled 64 a page
 //   --history 1000,10000    edits of one block, and a body of 64 KiB beside it
-//   --spaces 10,100,1000    spaces of one user, --fill pages each; at each size the deployment's
+//   --spaces 10,100,1000    private spaces of one user, --fill pages each; at each size the deployment's
 //                           page of spaces:list is red when refused, its ranges a space reported
-//   --fill 10               pages in each space of the spaces axis
-//   --bulk                  seed all but the last --samples pages of an axis through the internal
-//                           `samples:filled`, many to a transaction, rather than a create a call
+//   --fill 10               pages in each space of the spaces axis, at least one, sealed on the
+//                           device that made it
+//   --bulk                  seed all but the last --samples pages of an axis but spaces through the
+//                           internal `samples:filled`, many to a transaction, rather than a create a call
 //   --devices 5,50          devices holding one space while another writes
 //   --web 300,3000          pages in a space the web demo shows, scrolls and adds to
 //   --samples 50            creates, keystrokes and remote changes measured a size
@@ -336,17 +337,17 @@ const hosted = new Hosted(tokens);
 const watcher = new ConvexClient(backend.url);
 
 /**
- * Waits until the deployment holds the space `id` rooted keyless. The root rides with the push
+ * Waits until the deployment holds the space `id` rooted as `kind`. The root rides with the push
  * inserting its maker's membership and lands in that push's transaction (docs/spec/sync/keys.yaml,
  * Borne), so this waits only for the watch to see that push.
  */
-const keyless = (id: string): Promise<void> =>
+const rooted = (id: string, kind: "keyed" | "keyless"): Promise<void> =>
   new Promise((resolve) => {
     const stop = watcher.onUpdate(
       makeFunctionReference<"query">("ranges:rooted"),
       { table: "spaces", row: id },
       (state) => {
-        if (state !== "keyless") return;
+        if (state !== kind) return;
         stop();
         resolve();
       },
@@ -484,9 +485,27 @@ const space = async (owner: Device, name: string): Promise<string> => {
   await owner.mutate("spaces:create", { kind: "shared", name });
   await owner.ask("idle");
   const id = await named(hosted, name);
-  await keyless(id);
+  await rooted(id, "keyless");
   return id;
 };
+
+/**
+ * A private space made by `owner`, its name and `count` top-level pages' titles sealed to it on
+ * that device, which alone holds its key (docs/spec/fields/sealed.yaml, Audience): the id the
+ * deployment gave it, the caller's newest space, since its name reaches the deployment sealed.
+ */
+const sealed = async (owner: Device, name: string, count: number): Promise<string> => {
+  await owner.mutate("spaces:create", { kind: "private", name });
+  await owner.ask("idle");
+  const id = await newest(hosted);
+  await rooted(id, "keyed");
+  for (let at = 0; at < count; at++)
+    await owner.mutate("pages:create", { space: id, parent: null, after: null, title: note(at) });
+  return id;
+};
+
+/** The title of the `at`th page a seed writes. */
+const note = (at: number): string => `Note ${at} ${"lorem ipsum ".repeat(3)}`;
 
 /**
  * Where `spaces:list` was last read through: a new space lists after every earlier one, so each
@@ -509,6 +528,27 @@ const named = async (
       if (text(record(record(row)?.name)?.name) === name && id !== undefined) return id;
     }
     if (listed?.isDone === true) throw new Error(`no space ${name} on the deployment`);
+    cursor = text(listed?.continueCursor) ?? null;
+    through.set(client, cursor);
+  }
+};
+
+/** The id of the caller's newest space: the last row of `spaces:list`'s last page. */
+const newest = async (client: {
+  query(name: string, args: Record<string, Value>): Promise<unknown>;
+}): Promise<string> => {
+  let last: string | undefined;
+  for (let cursor = through.get(client) ?? null; ;) {
+    const listed = record(
+      await client.query("spaces:list", { paginationOpts: { numItems: PAGE, cursor } }),
+    );
+    const page = listed?.page;
+    for (const row of Array.isArray(page) ? page : [])
+      last = text(record(record(row)?.space)?._id) ?? last;
+    if (listed?.isDone === true) {
+      if (last === undefined) throw new Error("no space on the deployment");
+      return last;
+    }
     cursor = text(listed?.continueCursor) ?? null;
     through.set(client, cursor);
   }
@@ -559,7 +599,7 @@ const seedPages = async (
             space,
             parent: null,
             after: null,
-            title: `Note ${at} ${"lorem ipsum ".repeat(3)}`,
+            title: note(at),
           }),
         ) ?? "",
       );
@@ -1116,18 +1156,15 @@ const childrenScrolled = async (
 };
 
 /**
- * One user in `size` spaces of --fill pages each: a cold device listing them and every space's top
- * level, then reopening warm.
+ * One user in `size` private spaces of --fill pages each: a cold device listing them and every
+ * space's top level, each answered with its titles opened, then reopening warm.
  */
 const spacesAxis = async (size: number): Promise<void> => {
   const owner = await writing();
   const ids: string[] = [];
   await timed(`spaces ${size} seed`, async () => {
     for (let at = 0; at < size; at++) {
-      const id = await space(owner, `Team ${size}-${at}`);
-      ids.push(id);
-      if (values.bulk) await fill(id, Number(values.fill));
-      else await seedPages(id, Number(values.fill));
+      ids.push(await sealed(owner, `Team ${size}-${at}`, Number(values.fill)));
     }
     await owner.ask("idle");
   });
@@ -1149,24 +1186,33 @@ const spacesAxis = async (size: number): Promise<void> => {
     },
     `spaces ${size} list`,
   );
-  // The sidebar: every space's top level, held at once.
+  // The sidebar: every space's top level, held at once, until each shows its first page's title,
+  // which opens only under the space's key, read from its verified log (docs/spec/sync/keys.yaml,
+  // Rooted). Until then its answer loads (docs/spec/fields/sealed.yaml, Unkeyed), so an answer
+  // before it is red.
   const sidebar = await timed(`spaces ${size} sidebar`, () =>
     Promise.all(
-      ids.map((id, at) =>
-        cold.hold(`pages-${at}`, "pages:children", {
+      ids.map(async (id, at) => {
+        const held = await cold.hold(`pages-${at}`, "pages:children", {
           space: id,
           parent: null,
           paginationOpts: { numItems: PAGE, cursor: null },
-        }),
-      ),
+        });
+        const opened = await cold.until(`pages-${at}`, note(0));
+        return { ms: held.ms + opened.ms, unopened: opened.answers > 0 };
+      }),
     ),
   );
+  const unopened = sidebar.filter((one) => one.unopened).length;
   report(
     {
       axis: "spaces",
       size,
-      operation: "sidebar: every space's top level answered",
+      operation: "sidebar: every space's top level answered, titles opened",
       ms: spread([Math.max(...sidebar.map((one) => one.ms))]),
+      ...(unopened === 0
+        ? {}
+        : { red: `${unopened} spaces answered their top level before its titles opened` }),
     },
     `spaces ${size} sidebar`,
     size,
@@ -1287,7 +1333,7 @@ const webAxis = async (size: number): Promise<void> => {
     id = await named(writer, name).catch(() => undefined);
     if (id === undefined) await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  await keyless(id);
+  await rooted(id, "keyless");
   const seeded = await timed(`web ${size} seed`, () => seedPages(id, size, 0, writer));
   if (seeded.refused !== undefined) console.log(`web ${size}: refused at ${seeded.refused}`);
   const rows = seeded.ids.length;
