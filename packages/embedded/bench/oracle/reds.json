@@ -1191,5 +1191,26 @@
     "entropy": 154,
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "the fold steps an Insert whose span names chunk incarnation 1, which the relaunched router no longer holds (fold/step.rs text, fold/load.rs load), and the driver exits; before the slot fix this tape was lost: a retired writer index (2^32 - 2) failed the TS port u32 slot read on push"
+  },
+  {
+    "side": "oracle",
+    "class": "keyed | the deployment holds no keyring of private space \"#\"",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 85,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "a sealed invite then relaunch leaves a private space with no keyring row"
   }
 ]
