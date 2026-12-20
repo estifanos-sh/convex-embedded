@@ -14,6 +14,7 @@ import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../sr
 import { EmbeddedClient } from "../../src/client/client";
 import { Functions } from "../../src/client/described";
 import {
+  EmbeddedClosedError,
   EmbeddedError,
   EmbeddedInadmissibleError,
   IndeterminateMutationError,
@@ -257,7 +258,7 @@ class Locks {
         const queue = this.queues.get(name);
         const at = queue?.indexOf(grant) ?? -1;
         if (at >= 0) queue?.splice(at, 1);
-        reject(new DOMException("aborted", "AbortError"));
+        reject(options.signal?.reason);
       });
       const prefix = [...this.stalled.keys()].find((held) => name.includes(held));
       const stall = prefix === undefined ? undefined : this.stalled.get(prefix);
@@ -1438,6 +1439,28 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
       await world.tab("c");
       const counted = await world.tally();
       return { ...counted, lost: 0, indeterminate: 0 };
+    },
+  ],
+  [
+    "the client closes while its client lock is not granted",
+    async (n) => {
+      const world = new World();
+      await world.tab("a");
+      const page = new Tab(world, "b", true);
+      world.tabs.push(page);
+      await world.tasks.quiet();
+      let waiting = n + 2;
+      const closed = (error: unknown): void => {
+        if (error instanceof EmbeddedClosedError) waiting -= 1;
+      };
+      page.opened.catch(closed);
+      for (let at = 0; at < n; at += 1)
+        page.client.mutation(ADD, { write: `b:${at}` }).catch(closed);
+      void page.client.close().then(() => {
+        waiting -= 1;
+      });
+      const counted = await world.tally();
+      return { ...counted, unanswered: counted.unanswered + waiting };
     },
   ],
   [

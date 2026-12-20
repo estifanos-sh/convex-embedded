@@ -174,9 +174,12 @@ Closed:
     rejects `EMBEDDED_HOSTED_INDETERMINATE` and one not yet sent `EMBEDDED_CLOSED`. It resolves once owned
     runtime resources stopped, or rejects with the failure that kept one from stopping cleanly (a
     store's failed shutdown sync), and repeated calls share that result. A reset in flight replaces
-    the started store, so the store it closes is the one the reset leaves open.
+    the started store, so the store it closes is the one the reset leaves open. Closing waits on no
+    open: an open still waiting, as on its client's lock another tab holds, ends at the close and is
+    refused `EMBEDDED_CLOSED` with every call that waited on it.
   from:
     [
+      principles.Events,
       storage/lifecycle.Client,
       storage/close.Settled,
       sync/hosted.Indeterminate,

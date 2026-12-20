@@ -659,21 +659,22 @@ export class EmbeddedClient implements QuerySource {
   private drain(started: Promise<ClientState> | undefined): Promise<void> {
     // docs/spec/runtime/client.yaml, Opened
     const { runner } = this.settings;
-    return (
-      started !== undefined
-        ? // docs/spec/runtime/client.yaml, Closed
-          (this.restarted ?? Promise.resolve())
-            .then(() => this.started)
-            .then(
-              async ({ close }) => {
-                runner?.forgo?.();
-                await Promise.allSettled(this.inflight);
-                await close();
-              },
-              () => runner?.close?.(),
-            )
-        : Promise.resolve().then(() => runner?.close?.())
-    ).then(() => undefined);
+    if (started === undefined)
+      return Promise.resolve()
+        .then(() => runner?.close?.())
+        .then(() => undefined);
+    // docs/spec/runtime/client.yaml, Closed
+    runner?.forgo?.();
+    return (this.restarted ?? Promise.resolve())
+      .then(() => this.started)
+      .then(
+        async ({ close }) => {
+          await Promise.allSettled(this.inflight);
+          await close();
+        },
+        () => runner?.close?.(),
+      )
+      .then(() => undefined);
   }
 
   // docs/engineering/shape.yaml, Lifecycle
@@ -859,7 +860,8 @@ export class EmbeddedClient implements QuerySource {
       };
     } catch (error) {
       stop();
-      throw error;
+      // docs/spec/runtime/client.yaml, Closed
+      throw this.ended ? new EmbeddedClosedError() : error;
     }
   }
 
@@ -910,6 +912,7 @@ export class EmbeddedClient implements QuerySource {
   }
 
   private failLocalStart(cause: unknown): void {
+    if (this.ended) return;
     const error = connectionError(cause, "EMBEDDED_RUNTIME");
     this.apply({ local: { error, status: "failed" } });
     this.blockReplication(

@@ -62,6 +62,7 @@ import type {
   Promoted,
   Sought,
 } from "../../../../docs/spec/runtime/browser.yaml";
+import type { Closed } from "../../../../docs/spec/runtime/client.yaml";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
@@ -141,7 +142,7 @@ export class WorkerRunner extends PortRunner<Link> {
   /** {@link Receipt}; {@link Stranded} */
   private grant:
     | { kind: "unasked" }
-    | { kind: "asked"; lock: Promise<void> }
+    | { kind: "asked"; lock: Promise<void>; asking: AbortController }
     | { kind: "held"; lock: Promise<void> }
     | { kind: "lapsed" } = { kind: "unasked" };
   /** {@link Staged} {@link Stamped} */
@@ -597,6 +598,7 @@ export class WorkerRunner extends PortRunner<Link> {
     const done = Promise.withResolvers<void>();
     this.state = { kind: "fenced", link: this.link, forgone, done: done.promise };
     new Promise<void>((resolve) => {
+      this.unask();
       this.unhear();
       for (const [type, listener] of this.listeners)
         this.global.removeEventListener?.(type, listener, WorkerRunner.listening(type));
@@ -618,6 +620,17 @@ export class WorkerRunner extends PortRunner<Link> {
       })
       .then(done.resolve, done.reject);
     return done.promise;
+  }
+
+  /** {@link Closed} */
+  override forgo(): void {
+    super.forgo();
+    this.unask();
+  }
+
+  /** {@link Closed} */
+  private unask(): void {
+    if (this.grant.kind === "asked") this.grant.asking.abort(new EmbeddedClosedError());
   }
 
   /** {@link Generations} */
@@ -731,6 +744,7 @@ export class WorkerRunner extends PortRunner<Link> {
   private hold(identity: RuntimeIdentity): Promise<void> {
     if (this.grant.kind === "lapsed") this.relapse();
     if (this.grant.kind === "asked" || this.grant.kind === "held") return this.grant.lock;
+    const asking = new AbortController();
     const lock = new Promise<void>((resolve, reject) => {
       const locks = this.global.navigator?.locks;
       if (!locks) return resolve();
@@ -748,22 +762,18 @@ export class WorkerRunner extends PortRunner<Link> {
         void this.resume();
       };
       void locks
-        .request(
-          clientName(runtimeScope(identity), this.client),
-          { signal: this.leaving.signal },
-          () => {
-            this.grant = { kind: "held", lock };
-            this.unwait();
-            resolve();
-            return this.left.promise;
-          },
-        )
+        .request(clientName(runtimeScope(identity), this.client), { signal: asking.signal }, () => {
+          this.grant = { kind: "held", lock };
+          this.unwait();
+          resolve();
+          return this.left.promise;
+        })
         .then(lapse, (error: unknown) => {
           lapse();
           reject(error);
         });
     });
-    this.grant = { kind: "asked", lock };
+    this.grant = { kind: "asked", lock, asking };
     return lock;
   }
 
