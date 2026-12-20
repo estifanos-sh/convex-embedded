@@ -286,8 +286,7 @@ impl Calls {
         for (call, wait) in waited {
             let waits = match wait {
                 Wait::Provider => self.blocked.places.contains_key(&call),
-                Wait::Loaded => true,
-                Wait::Deployment => self.deferred.contains_key(&call),
+                Wait::Loaded | Wait::Deployment => true,
             };
             if waits {
                 self.untaken.remove(&call);
@@ -372,6 +371,9 @@ impl Calls {
             return;
         }
         recalled.sort_unstable_by_key(|waiting| waiting.arrival);
+        let back: BTreeSet<u32> = recalled.iter().map(|waiting| waiting.call).collect();
+        self.waited
+            .retain(|(call, wait)| *wait != Wait::Deployment || !back.contains(call));
         for waiting in &recalled {
             self.wait(waiting.call, Wait::Loaded);
         }
