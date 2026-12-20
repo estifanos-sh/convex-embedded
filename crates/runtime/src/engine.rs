@@ -14,7 +14,6 @@ use crate::port::{Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, Run
 use crate::region;
 use crate::sys::{self, JSContext, JSMallocFunctions, JSModuleDef, JSRuntime, JSValue};
 use crate::walk::{Builder, Encoder, Realm, Unencodable};
-use value::region::Region;
 
 /// docs/spec/runtime/engine.yaml, Warm
 const ENTRY: &CStr = c"__script";
@@ -29,8 +28,8 @@ pub struct Engine {
     context: NonNull<JSContext>,
     state: NonNull<State>,
     pack: NonNull<Box<dyn ::pack::Pack>>,
-    /// docs/spec/storage/arenas.md, Regions
-    region: Box<Region>,
+    /// docs/spec/storage/arenas.md, Regions; docs/spec/runtime/engine.yaml, Memory
+    heap: Box<region::Heap>,
 }
 
 // SAFETY: docs/spec/runtime/engine.yaml, Entered
@@ -94,6 +93,8 @@ pub(crate) struct State {
     /// docs/spec/runtime/engine.yaml, Unhandled
     rejected: Vec<Unhandled>,
     pub(crate) natives: Natives,
+    /// docs/spec/runtime/engine.yaml, Memory
+    heap: NonNull<region::Heap>,
 }
 
 /// docs/spec/runtime/engine.yaml, Unhandled
@@ -113,7 +114,8 @@ pub(crate) struct Abort {
 
 /// docs/spec/runtime/modules.yaml, Failed; docs/spec/runtime/engine.yaml, Ended
 pub(crate) enum Failed {
-    Exceeded,
+    /// docs/spec/runtime/engine.yaml, Polled, Memory
+    Exceeded(&'static str),
     /// docs/spec/runtime/modules.yaml, Failed
     Ended(Abort),
     /// docs/spec/runtime/modules.yaml, Failed; docs/spec/runtime/engine.yaml, Unhandled
@@ -224,6 +226,15 @@ pub(crate) fn state<'a>(ctx: *mut JSContext) -> &'a mut State {
 }
 
 impl State {
+    /// docs/spec/runtime/engine.yaml, Ended, Memory
+    pub(crate) fn ended(&mut self) -> bool {
+        // SAFETY: docs/spec/runtime/engine.yaml, Memory, Freed
+        if unsafe { self.heap.as_ref() }.refused() {
+            self.segment.end(Failed::Exceeded(region::MESSAGE));
+        }
+        self.segment.ended()
+    }
+
     /// docs/spec/runtime/engine.yaml, Unhandled
     pub(crate) fn handled(&mut self, ctx: *mut JSContext, promise: JSValue) {
         if let Some(at) = self
@@ -331,9 +342,9 @@ impl Engine {
         let chunks: Box<dyn ::pack::Pack> = Box::new(pack.fork());
         let mut pack: Box<dyn ::pack::Pack> = Box::new(pack);
         let entry = modules::entry(&mut *pack)?;
-        let region = Box::new(Region::new());
+        let heap = Box::new(region::Heap::new());
         let runtime =
-            NonNull::new(runtime(&region)).ok_or_else(|| ScriptError::engine("no runtime"))?;
+            NonNull::new(runtime(&heap)).ok_or_else(|| ScriptError::engine("no runtime"))?;
         // SAFETY: docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
         let installed = modules::atoms(&mut *pack).filter(|atoms| unsafe {
             sys::JS_InstallPackAtoms(runtime.as_ptr(), atoms.as_ptr(), atoms.len()) == 0
@@ -391,6 +402,7 @@ impl Engine {
             deferred: Vec::new(),
             rejected: Vec::new(),
             natives: Natives::open(entries, chunks),
+            heap: NonNull::from(&*heap),
         })));
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let context = unsafe { context(runtime.as_ptr()) };
@@ -408,7 +420,7 @@ impl Engine {
             context,
             state,
             pack,
-            region,
+            heap,
         };
         engine.install();
         engine.load(&entry)?;
@@ -685,9 +697,9 @@ impl Engine {
             sys::JS_FreeValue(ctx, reject);
         }
         let drained = self.drain();
-        let segment = &self::state(ctx).segment;
-        let spent = segment.spent();
-        if segment.ended() {
+        let ended = self::state(ctx).ended();
+        let spent = self::state(ctx).segment.spent();
+        if ended {
             if let Some(held) = self::state(ctx).pending.remove(&run.0) {
                 // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe { sys::JS_FreeValue(ctx, held.promise) };
@@ -702,13 +714,13 @@ impl Engine {
 
     /// docs/spec/storage/arenas.md, Regions
     pub fn release(&self) {
-        self.region.release();
+        self.heap.region.release();
     }
 
     /// docs/spec/storage/arenas.md, Regions
     #[must_use]
     pub fn held(&self) -> value::region::Held {
-        self.region.held()
+        self.heap.region.held()
     }
 
     /// docs/spec/runtime/engine.yaml, Declared
@@ -791,7 +803,7 @@ impl Engine {
                     self.settle_deferred();
                 }
                 1 => {}
-                _ if state(ctx).segment.ended() => {
+                _ if state(ctx).ended() => {
                     // SAFETY: docs/spec/runtime/engine.yaml, Freed
                     unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
                 }
@@ -832,7 +844,7 @@ impl Engine {
     /// docs/spec/runtime/engine.yaml, Settled
     fn conclude(&mut self, run: RunId, kind: Kind, result: JSValue) {
         let ctx = self.ctx();
-        if state(ctx).segment.ended() {
+        if state(ctx).ended() {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe {
                 if result.is_exception() {
@@ -945,9 +957,12 @@ impl Engine {
 
     /// docs/spec/runtime/engine.yaml, Ended
     fn exceeded(&mut self, run: RunId) {
+        // SAFETY: docs/spec/runtime/engine.yaml, Memory
+        unsafe { state(self.ctx()).heap.as_ref() }.spared();
         let segment = &mut state(self.ctx()).segment;
         let ended = match segment.ended {
-            Some(Failed::Exceeded) | None => None,
+            Some(Failed::Exceeded(message)) => Some(Failed::Exceeded(message)),
+            None => None,
             Some(Failed::Ended(_) | Failed::Rejected(_)) => segment.ended.take(),
         };
         self.forget_rejections(run);
@@ -972,7 +987,12 @@ impl Engine {
                     );
                 }
             }
-            Some(Failed::Exceeded) | None => {
+            Some(Failed::Exceeded(message)) => {
+                if let Some(port) = self.port() {
+                    port.finish(run, Outcome::Exceeded(message));
+                }
+            }
+            None => {
                 if let Some(port) = self.port() {
                     port.finish(run, Outcome::Exceeded(budget::MESSAGE));
                 }
@@ -1007,7 +1027,7 @@ impl Engine {
                 sys::JS_FreeValue(ctx, value);
                 sys::JS_GetException(ctx)
             };
-            if state(ctx).segment.ended() {
+            if state(ctx).ended() {
                 // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe { sys::JS_FreeValue(ctx, thrown) };
                 self.exceeded(run);
@@ -1321,9 +1341,9 @@ static HOOKS: JSMallocFunctions = JSMallocFunctions {
 };
 
 /// docs/spec/storage/arenas.md, Regions
-fn runtime(region: &Region) -> *mut JSRuntime {
+fn runtime(heap: &region::Heap) -> *mut JSRuntime {
     // SAFETY: docs/spec/storage/arenas.md, Regions
-    unsafe { sys::JS_NewRuntime2(&raw const HOOKS, ptr::from_ref(region).cast_mut().cast()) }
+    unsafe { sys::JS_NewRuntime2(&raw const HOOKS, ptr::from_ref(heap).cast_mut().cast()) }
 }
 
 /// docs/spec/runtime/engine.yaml, Intrinsics
@@ -1482,19 +1502,20 @@ fn argument(values: *mut JSValue, count: c_int, at: usize) -> JSValue {
     }
 }
 
-/// docs/spec/runtime/engine.yaml, Polled
+/// docs/spec/runtime/engine.yaml, Polled, Memory
 unsafe extern "C" fn interrupt(_rt: *mut JSRuntime, opaque: *mut c_void) -> c_int {
     // SAFETY: docs/spec/runtime/engine.yaml, Entered
-    let segment = unsafe { &mut (*opaque.cast::<State>()).segment };
-    segment.calls += 1;
-    if segment.ended() {
+    let state = unsafe { &mut *opaque.cast::<State>() };
+    state.segment.calls += 1;
+    if state.ended() {
         return 1;
     }
+    let segment = &mut state.segment;
     if segment
         .budget
         .is_some_and(|budget| segment.spent() > budget)
     {
-        segment.end(Failed::Exceeded);
+        segment.end(Failed::Exceeded(budget::MESSAGE));
         return 1;
     }
     0
@@ -1590,7 +1611,7 @@ unsafe extern "C" fn settled(
 /// docs/spec/runtime/engine.yaml, Port, Ended
 fn live(ctx: *mut JSContext) -> Option<NonNull<dyn Port>> {
     let state = state(ctx);
-    state.port.filter(|_| !state.segment.ended())
+    state.port.filter(|_| !state.ended())
 }
 
 /// docs/spec/runtime/engine.yaml, Batched

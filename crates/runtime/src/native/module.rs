@@ -18,7 +18,7 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let name = call.text(0)?;
     linkable(ctx)?;
     match state(ctx).failed.get(name.str()) {
-        Some(Failed::Exceeded) => return Err(Fault::Exceeded),
+        Some(Failed::Exceeded(message)) => return Err(Fault::Exceeded(message)),
         Some(Failed::Ended(ending)) => return Err(Fault::Failed(ending.clone())),
         Some(Failed::Rejected(reason)) => {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -44,7 +44,10 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     };
     // docs/spec/runtime/modules.yaml, Failed
     let (ended, rejected) = match state(ctx).resume(ctx, caller) {
-        Some(Failed::Exceeded) => (Some((Failed::Exceeded, Fault::Exceeded)), None),
+        Some(Failed::Exceeded(message)) => (
+            Some((Failed::Exceeded(message), Fault::Exceeded(message))),
+            None,
+        ),
         Some(Failed::Ended(ending)) => {
             let fault = Fault::Failed(ending.clone());
             (Some((Failed::Ended(ending), fault)), None)

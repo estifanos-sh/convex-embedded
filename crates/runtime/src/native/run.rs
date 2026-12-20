@@ -53,8 +53,8 @@ pub(crate) fn fail(ctx: *mut JSContext, ending: Abort) -> JSValue {
 }
 
 /// docs/spec/runtime/engine.yaml, Ended
-pub(crate) fn exceed(ctx: *mut JSContext) -> JSValue {
-    state(ctx).segment.end(Failed::Exceeded);
+pub(crate) fn exceed(ctx: *mut JSContext, message: &'static str) -> JSValue {
+    state(ctx).segment.end(Failed::Exceeded(message));
     uncatchable(ctx)
 }
 

@@ -24,7 +24,7 @@ pub(crate) enum Fault {
     /// docs/spec/runtime/engine.yaml, Natives, Ended
     Failed(Abort),
     /// docs/spec/runtime/engine.yaml, Natives, Ended
-    Exceeded,
+    Exceeded(&'static str),
 }
 
 impl Fault {
@@ -87,7 +87,7 @@ impl Fault {
                 }
                 Self::Thrown => JSValue::EXCEPTION,
                 Self::Failed(ending) => run::fail(ctx, ending),
-                Self::Exceeded => run::exceed(ctx),
+                Self::Exceeded(message) => run::exceed(ctx, message),
             }
         }
     }

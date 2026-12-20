@@ -351,6 +351,17 @@ Viewed:
     bound splits a call and never refuses a record.
   from: [Replay, Line, principles.Convex, principles.OnePath]
 
+Memory:
+  rule: >-
+    A run is held to Convex's function memory limit (runtime/engine.yaml, Memory): past it the run
+    ends `EMBEDDED_INADMISSIBLE` `limitExceeded` (`JavaScript execution ran out of memory (maximum
+    memory usage: 64 MB)`) and nothing it staged lands.
+  from: [Convex, principles.Typed]
+  source:
+    - name: Convex limits
+      what: the Convex runtime's 64 MiB memory
+      url: https://docs.convex.dev/production/state/limits
+
 Execution:
   rule: >-
     A replicated run is held to the 1 s execution limit, counted in QuickJS interrupt polls matched

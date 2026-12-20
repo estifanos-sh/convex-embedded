@@ -149,14 +149,34 @@ Polled:
     and a runaway ends after at most that much work.
   from: [runtime/limits/transactions.Execution, runtime/limits/local.Unbound, principles.Events]
 
+Memory:
+  rule: >-
+    An engine's heap holds Convex's function memory limit: every block its runtime holds, the
+    modules', the runtime's and each run's, counts against Convex's V8 heap limit,
+    `ISOLATE_MAX_USER_HEAP_SIZE` plus `ISOLATE_MAX_HEAP_EXTRA_SIZE` (96 MiB), which Convex's own
+    wasm runtime holds its modules and function to. An allocation past it is refused, and the run
+    it was made for ends past every catch at its next poll or settle, with Convex's text
+    `JavaScript execution ran out of memory (maximum memory usage: 64 MB)`; the run may allocate
+    until it has unwound, and the next run is held to the limit again. The device's process is
+    never the one killed for a handler's memory.
+  from: [runtime/limits/transactions.Memory, principles.Convex, principles.Typed]
+  source:
+    - name: convex-backend
+      what: "`ISOLATE_MAX_USER_HEAP_SIZE`, `ISOLATE_MAX_HEAP_EXTRA_SIZE`, `WASM_UDF_MAX_HEAP_SIZE`"
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/common/src/knobs.rs
+    - name: convex-backend
+      what: "`OutOfMemoryError`"
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/termination.rs
+
 Ended:
   rule: >-
     A run ends past every catch when its budget is spent, with Convex's text `Function execution
-    timed out (maximum duration: 1s)`, when the shim raises Convex's uncatchable developer error
+    timed out (maximum duration: 1s)`, when its heap refuses an allocation past Convex's memory
+    limit (Memory), when the shim raises Convex's uncatchable developer error
     (`fail(message)`, its text the failure's whole message), or when the device itself fails under
     its lexicon code; an earlier ending is never replaced by a later one, and the run reaches the
     port no more.
-  from: [Polled, runtime/limits/transactions.Execution, principles.Typed]
+  from: [Polled, Memory, runtime/limits/transactions.Execution, principles.Typed]
 
 Settled:
   rule: >-
