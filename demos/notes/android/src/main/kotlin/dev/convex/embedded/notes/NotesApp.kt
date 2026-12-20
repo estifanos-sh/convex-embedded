@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -137,7 +138,6 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
         scope = viewModelScope,
         client = client,
         sessionFlow = _session,
-        onOnline = { workspace?.reopen() },
     )
 
     private val _auth = MutableStateFlow<AuthPhase>(
@@ -167,6 +167,11 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
+        viewModelScope.launch {
+            _auth.collectLatest { phase ->
+                if (phase is AuthPhase.SignedIn) connection.onlines.collect { phase.workspace.reopen() }
+            }
+        }
         viewModelScope.launch {
             try {
                 Session.open(client).stateFlow.collect { _session.value = it }

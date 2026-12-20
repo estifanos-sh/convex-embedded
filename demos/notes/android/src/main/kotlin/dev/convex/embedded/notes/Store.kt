@@ -407,12 +407,18 @@ class Connection(
     scope: CoroutineScope,
     client: ConvexClient,
     sessionFlow: StateFlow<SessionState>,
-    onOnline: () -> Unit,
 ) {
     private val _state = MutableStateFlow<SyncState>(
         if (client.connectionStateFlow.value.connectionRetries > 0) SyncState.Offline(0, 0) else SyncState.Dialed(0, 0),
     )
     val state: StateFlow<SyncState> = _state.asStateFlow()
+
+    /** Each time the socket connects. */
+    val onlines: Flow<Unit> = client.connectionStateFlow
+        .map { it.isWebSocketConnected }
+        .distinctUntilChanged()
+        .filter { it }
+        .map {}
 
     init {
         scope.launch {
@@ -439,13 +445,6 @@ class Connection(
                     else -> SyncState.Dialed(unsent, peers)
                 }
             }.collect { _state.value = it }
-        }
-        scope.launch {
-            client.connectionStateFlow
-                .map { it.isWebSocketConnected }
-                .distinctUntilChanged()
-                .filter { it }
-                .collect { onOnline() }
         }
     }
 }
