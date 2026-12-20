@@ -390,6 +390,29 @@ impl Play {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Compact: the compaction that writes over the file of calls the
+    /// last one left behind, and the fence after it.
+    fn compacted(&mut self) {
+        let epoch = |driver: &Driver| driver.outbox_read(&mut |outbox| outbox.epoch);
+        let from = epoch(&self.driver);
+        for _ in 0..64 {
+            if self.driver.ended() || epoch(&self.driver) != from {
+                break;
+            }
+            let Some(id) = self.call("d", ARGS) else {
+                return;
+            };
+            if self.commit(vec![Frame::Settled(id)]).is_err() || self.driver.fence(false).is_err() {
+                return;
+            }
+        }
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a fence that fails ends the driver, whose files the tally reads as they lie"
+        )]
+        self.driver.fence(false).ok();
+    }
+
     fn churn(&mut self, identity: &str, rounds: usize, from: &str, to: &str) {
         for round in 0..rounds {
             if self.driver.ended() {
@@ -836,7 +859,7 @@ fn second_cuts(
 pub fn cuts(rows: usize) -> Result<Cuts, StorageError> {
     let mut tally = Cuts::default();
     let empty: [Vec<u8>; 4] = Default::default();
-    let whole = play(rows, 0, 0, false, usize::MAX)?;
+    let mut whole = play(rows, 0, 0, false, usize::MAX)?;
     let turns;
     {
         let ops = whole.tape.ops.lock();
@@ -851,8 +874,6 @@ pub fn cuts(rows: usize) -> Result<Cuts, StorageError> {
                 );
             }
         }
-        let images = image(&empty, &ops, &landed(&ops, 1));
-        tally.left = (images[2].len() + images[3].len()) as u64;
         for op in ops.iter() {
             if let Op::Write { file, bytes, .. } = op {
                 match file {
@@ -898,5 +919,9 @@ pub fn cuts(rows: usize) -> Result<Cuts, StorageError> {
             second_cuts(&again, 0, &cut, &settled.marks, &mut tally);
         }
     }
+    whole.compacted();
+    let ops = whole.tape.ops.lock();
+    let images = image(&empty, &ops, &landed(&ops, 1));
+    tally.left = (images[2].len() + images[3].len()) as u64;
     Ok(tally)
 }

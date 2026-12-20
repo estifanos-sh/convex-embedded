@@ -1950,6 +1950,58 @@ pub fn unretired(n: usize) -> Result<u64, StorageError> {
     Ok(outbox.shelves[0].size().map_err(io)? + outbox.shelves[1].size().map_err(io)?)
 }
 
+/// docs/spec/storage/outbox.md, Current, Compact: half of `n` kept rows restored, the rest copied
+/// to the other kept file by a compaction and fenced, the new region rotted and the outbox
+/// reopened: the kept rows the file of calls the compaction left behind names that read at the
+/// open, and after one more fence.
+pub fn fallen(n: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "fallen", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, (1 << 20) / n, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let pinned = outbox.pin();
+    let mut items = outbox
+        .items("probe")
+        .ok_or_else(|| unreadable("the probe kept nothing"))?;
+    let (mut restored, mut index) = (Vec::new(), 0);
+    while items.next()?.is_some() {
+        index += 1;
+        if index % 2 == 0 {
+            restored.push(items.done()?);
+        }
+    }
+    outbox.shelve(&pinned, "probe", &restored);
+    outbox.probe(&[])?;
+    drop(pinned);
+    outbox.sync()?;
+    let kept = (n - restored.len()) as u64;
+    let (from, mut at, mut refused) = (outbox.kept_now().file, 0, 0);
+    while outbox.kept_now().file == from {
+        if at > 10_000 {
+            return Err(unreadable(
+                "the probe's compactions never copied the kept file",
+            ));
+        }
+        churned(&mut outbox, &mut at, &mut refused);
+    }
+    outbox.sync()?;
+    let current = Arc::clone(&outbox.files[outbox.current]);
+    flip(current.as_ref(), FRAMES as u64 + AROUND as u64, 0x40)?;
+    drop(outbox);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let opened = readable(&outbox).0;
+    outbox.sync()?;
+    outbox.probe(&[])?;
+    outbox.sync()?;
+    Ok((
+        kept.saturating_sub(opened) + refused,
+        kept.saturating_sub(readable(&outbox).0),
+    ))
+}
+
 struct Faults;
 
 impl Faults {

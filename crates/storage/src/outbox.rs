@@ -2620,6 +2620,8 @@ pub struct Outbox {
     /// docs/spec/storage/outbox.md, Compact
     retire: [Shelf; 2],
     /// docs/spec/storage/outbox.md, Compact
+    behind: Behind,
+    /// docs/spec/storage/outbox.md, Compact
     pub compaction: Compaction,
     /// docs/spec/storage/outbox.md, Synced
     durability: Durability,
@@ -2726,6 +2728,36 @@ impl Shelf {
         match self {
             Self::Live | Self::Unnamed => Self::Unnamed,
             Self::Retired => Self::Retired,
+        }
+    }
+}
+
+/// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Current
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    Unread,
+    Names(Option<usize>),
+    Gone,
+}
+
+impl Behind {
+    const fn opened(epoch: Option<u64>, unread: bool) -> Self {
+        if epoch.is_some() || unread {
+            Self::Unread
+        } else {
+            Self::Gone
+        }
+    }
+
+    const fn replaced(kept: &Kept) -> Self {
+        Self::Names(if kept.any() { Some(kept.file) } else { None })
+    }
+
+    const fn names(self, file: usize) -> bool {
+        match self {
+            Self::Unread => true,
+            Self::Names(named) => matches!(named, Some(at) if at == file),
+            Self::Gone => false,
         }
     }
 }
@@ -3016,6 +3048,7 @@ impl Outbox {
                 Scan::Damaged => continue,
             };
             let other = 1 - index;
+            outbox.behind = Behind::opened(epochs[other], unread[other]);
             outbox.current = index;
             outbox.epoch = header.epoch;
             outbox.region = (header.region, header.sum);
@@ -3069,6 +3102,8 @@ impl Outbox {
             outbox.renew = Renew::Record;
         }
         outbox.current = usize::from(unread[0]);
+        let other = 1 - outbox.current;
+        outbox.behind = Behind::opened(epochs[other], unread[other]);
         Ok(outbox)
     }
 
@@ -3133,6 +3168,7 @@ impl Outbox {
             naming: None,
             named: 0,
             retire: [Shelf::Live; 2],
+            behind: Behind::Gone,
             compaction: Compaction::Idle,
             durability: Durability::Unwritten,
             fencing: Handoff::Idle,
@@ -3316,6 +3352,7 @@ impl Outbox {
         self.sync()?;
         let left = self.files[rejoin.file].as_ref();
         left.truncate(0).and_then(|()| left.sync()).map_err(io)?;
+        self.behind = Behind::Gone;
         self.mark(false)
     }
 
@@ -3761,7 +3798,7 @@ impl Outbox {
 
     #[cfg(feature = "counters")]
     pub fn due(&self) -> bool {
-        self.end > 0 && self.index.due(self.end)
+        self.end > 0 && self.compacting()
     }
 
     #[cfg(feature = "counters")]
@@ -3775,9 +3812,7 @@ impl Outbox {
             return Ok(());
         }
         match std::mem::take(&mut self.compaction) {
-            Compaction::Idle
-                if self.naming.is_some() || !self.index.due(self.end) || self.unkept() =>
-            {
+            Compaction::Idle if self.naming.is_some() || !self.compacting() || self.unkept() => {
                 Ok(())
             }
             Compaction::Idle => {
@@ -3796,12 +3831,23 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Compact
+    fn compacting(&self) -> bool {
+        self.index.due(self.end)
+            || self.durability.kept()
+                && (0..self.retire.len()).any(|file| {
+                    self.retire[file] == Shelf::Retired
+                        && self.filled[file] > 0
+                        && self.behind.names(file)
+                })
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
     fn settled(&mut self) -> Result<(), StorageError> {
         if self.renew != Renew::Nothing
             || self.other.left()
             || self.naming.is_some()
             || self.end == 0
-            || !self.index.due(self.end)
+            || !self.compacting()
         {
             return Ok(());
         }
@@ -3848,7 +3894,7 @@ impl Outbox {
                 index.retire(store, floor);
             }
             self.looked(index);
-            if !self.index.due(self.end) {
+            if !self.compacting() {
                 self.index.waits = self.end + self.index.live();
                 self.index.rows.shed();
                 return Ok(());
@@ -4391,6 +4437,7 @@ impl Outbox {
         if let Some((store, floor)) = self.index.floor {
             index.retire(store, floor);
         }
+        self.behind = Behind::replaced(&self.index.kept);
         self.index = index;
         if held {
             self.index.rows.hold();
@@ -4422,7 +4469,10 @@ impl Outbox {
         self.forget(region);
         let file = self.files[1 - self.current].as_ref();
         match file.truncate(0).and_then(|()| file.sync()) {
-            Ok(()) => error,
+            Ok(()) => {
+                self.behind = Behind::Gone;
+                error
+            }
             Err(_) => indeterminate(),
         }
     }
@@ -4688,7 +4738,7 @@ impl Outbox {
                 }
             }
         }
-        if self.retire.contains(&Shelf::Retired) {
+        if self.retiring() {
             self.sync()?;
         }
         let file = self.index.kept.file;
@@ -4880,6 +4930,7 @@ impl Outbox {
         if self.other.left()
             || self.still()
             || self.copied.names(1 - from)
+            || self.behind.names(1 - from)
             || self.filled[from].saturating_sub(live) < live.max(RESERVE as u64)
         {
             return (kept, None);
@@ -4948,10 +4999,9 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Key
     fn empty(&mut self, durable: fn(&dyn lsm::File) -> Result<(), lsm::Error>) {
-        let left = self.other.left();
-        for (file, shelf) in self.retire.iter_mut().enumerate() {
-            if *shelf == Shelf::Retired && !left && self.shelves[file].truncate(0).is_ok() {
-                *shelf = Shelf::Live;
+        for file in 0..self.retire.len() {
+            if self.emptying(file) && self.shelves[file].truncate(0).is_ok() {
+                self.retire[file] = Shelf::Live;
                 self.filled[file] = 0;
             }
         }
@@ -4972,7 +5022,17 @@ impl Outbox {
             });
         if emptied.is_ok() {
             self.other = Other::Plain;
+            self.behind = Behind::Gone;
         }
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn emptying(&self, file: usize) -> bool {
+        self.retire[file] == Shelf::Retired && !self.other.left() && !self.behind.names(file)
+    }
+
+    fn retiring(&self) -> bool {
+        self.emptying(0) || self.emptying(1)
     }
 
     /// docs/spec/storage/outbox.md, Order; docs/spec/storage/durability.md, Barrier
@@ -4986,7 +5046,7 @@ impl Outbox {
         }
         self.durability = self.durability.ordered();
         self.copied = Copied::fenced(&self.index.kept);
-        if self.other.earlier() || self.retire.contains(&Shelf::Retired) {
+        if self.other.earlier() || self.retiring() {
             written |= self.other.earlier();
             self.empty(|file| file.order());
         }
@@ -5034,7 +5094,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Order
     pub(crate) fn owes(&self) -> bool {
-        self.durability.owes() || self.other.earlier() || self.retire.contains(&Shelf::Retired)
+        self.durability.owes() || self.other.earlier() || self.retiring()
     }
 
     fn fenced(&mut self) {

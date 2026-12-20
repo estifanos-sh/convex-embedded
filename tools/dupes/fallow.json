@@ -85,7 +85,7 @@
     "crates/runtime/gate/convex/matrix.ts:132-148|crates/runtime/gate/convex/matrix.ts:386-402",
     "packages/embedded/src/component/sequenced/placed.ts:126-134|packages/embedded/src/component/sequenced/placed.ts:143-151",
     "packages/embedded/src/component/sequenced/placed.ts:128-134|packages/embedded/src/component/sequenced/placed.ts:145-151|packages/embedded/src/sequence/fold/field.ts:1119-1125",
-    "packages/embedded/src/component/chunks.ts:751-759|packages/embedded/src/server/pull.ts:185-193",
+    "packages/embedded/src/component/chunks.ts:751-759|packages/embedded/src/server/pull.ts:192-200",
     "packages/embedded/src/component/sequenced/fragment.ts:61-66|packages/embedded/src/component/sequenced/keyed.ts:27-32",
     "packages/embedded/src/component/protocol.ts:20-33|packages/embedded/src/component/protocol.ts:36-49",
     "demos/notes/convex/lib/rows.ts:86-95|demos/notes/convex/schema.ts:193-202",

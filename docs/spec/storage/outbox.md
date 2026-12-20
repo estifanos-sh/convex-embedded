@@ -475,7 +475,7 @@ cannot run, or fails, stays due. Each copy lays at most the items the last laid 
 (`lean/Embedded/Shelf.lean`, `copy_cost`). A copy due that cannot run makes no compaction due, so
 no append begins one that cannot copy; the copy waits for the one that can. A copy overwrites
 only a kept file no index a power cut can read may name and neither file of calls names (the
-kept file its kept index names, Shelved): from an
+kept file its kept index names, Shelved; one an open did not read whole names both): from an
 open until its first fence or barrier that is neither, and after one every kept file an index since
 names stays so until the next, since a barrier lands nothing written after it before what it
 ordered (storage/durability.md, Barrier); a copy that cannot run, or fails, leaves the runs where

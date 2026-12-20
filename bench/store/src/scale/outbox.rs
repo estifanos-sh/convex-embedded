@@ -57,6 +57,10 @@
 //! - F60: `2n` and `16n` rows deleted, then rows committed while a handed fence is out: no clear
 //!   begins until it returns, whose merge would run without the live tombstones
 //!   (`storage/maintenance.md`, Fenced). Runs with F3.
+//! - F64: `n` and `10n` kept rows, half restored, the rest copied to the other kept file by a
+//!   compaction and fenced, then the new file of calls' region rotted: the open reads the file the
+//!   compaction left behind and every row it keeps, and still does after the next fence
+//!   (`Current`, `Compact`).
 //! - F62: `n` and `10n` calls, then a clean close or an end with none: the open after a clean
 //!   close writes and syncs none of the outbox, and one after an end with none writes its current
 //!   file once and syncs it (`storage/lifecycle.yaml`, Shut). Alone as `reopened`, timing both
@@ -1062,7 +1066,7 @@ fn cuts(n: usize) -> Result<bool, String> {
                 large.copy_twice,
             ),
             (
-                "bytes the kept files hold with nothing kept",
+                "bytes the kept files hold with nothing kept, after the compaction that follows",
                 small.left,
                 large.left,
             ),
@@ -1626,6 +1630,30 @@ fn rebound(n: usize) -> Result<bool, String> {
     ) && flat)
 }
 
+/// docs/spec/storage/outbox.md, Current, Compact
+fn fallen(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        crate::probe::fallen(n).map_err(fail)?,
+        crate::probe::fallen(10 * n).map_err(fail)?,
+    );
+    Ok(super::none(
+        "F64",
+        "outbox a copied kept file's region rotted: kept rows the open misses",
+        "rows",
+        n as u64,
+        small.0,
+        large.0,
+    ) & super::none(
+        "F64",
+        "outbox a copied kept file's region rotted: kept rows the next fence loses",
+        "rows",
+        n as u64,
+        small.1,
+        large.1,
+    ))
+}
+
 fn unemptied(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     Ok(super::none(
@@ -2085,6 +2113,7 @@ pub fn run(args: &[String]) -> ExitCode {
         damaged(10),
         rebound(10_000),
         unemptied(8),
+        fallen(10),
         grown(1_000),
         paced(400),
         fenced(),
