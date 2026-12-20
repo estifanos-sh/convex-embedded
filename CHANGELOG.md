@@ -28,7 +28,11 @@ Releases up to 0.0.19 are not recorded here.
 ### Added
 
 - Every package and release carries `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` (QuickJS-ng, ICU,
-  wasi-libc, libc++ and the Rust crates each links).
+  wasi-libc, libc++, and the Rust crates and bundled JavaScript each includes), however it is
+  packed: a platform package's `prepack` writes them. The React Native package also carries them
+  as `LICENSES`, which its podspec names as the pod's license.
+- Each file derived from the Convex Swift and Android SDKs begins with a notice of how it was
+  changed, and `NOTICE` lists them.
 - The Android library and Gradle plugin publish to Maven Central as `sh.estifanos.convex.embedded`
   (library artifact `android`) at the npm version.
 - `node tools/build.ts publish` releases the packages in lockstep; `pnpm publish` by hand stops.

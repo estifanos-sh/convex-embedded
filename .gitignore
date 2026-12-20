@@ -33,6 +33,7 @@ dist-ssr
 /packages/platforms/*/LICENSE
 /packages/platforms/*/NOTICE
 /packages/platforms/*/THIRD_PARTY_NOTICES
+/packages/platforms/*/LICENSES
 /packages/embedded/LICENSE
 /packages/embedded/NOTICE
 /packages/embedded/THIRD_PARTY_NOTICES

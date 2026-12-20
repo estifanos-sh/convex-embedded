@@ -1,3 +1,7 @@
+// Copyright 2024 Convex, Inc. Licensed under the Apache License, Version 2.0 (LICENSE).
+// Modified by Estifanos, LLC from https://github.com/get-convex/convex-mobile/blob/main/android/convexmobile/src/main/java/dev/convex/android/jsonhelpers.kt:
+// the package is sh.estifanos.convex.embedded. See NOTICE.
+
 @file:OptIn(ExperimentalEncodingApi::class)
 
 package sh.estifanos.convex.embedded

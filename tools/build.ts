@@ -2265,26 +2265,33 @@ const ANDROID_TRIPLES = Object.values(ANDROID_TARGETS);
 
 /** What each artifact statically links (`tools/notices.ts`): its crates, per target. */
 const SWIFT_SHIPMENT: Shipment = {
-  linked: [{ crate: "host", targets: IOS_TRIPLES }],
+  linked: [{ crate: "host", targets: IOS_TRIPLES, features: "abi-c" }],
 };
 const KOTLIN = join(ROOT, "packages/kotlin");
 const KOTLIN_SHIPMENT: Shipment = {
-  linked: [{ crate: "host", targets: ANDROID_TRIPLES }],
+  linked: [{ crate: "host", targets: ANDROID_TRIPLES, features: "abi-jni" }],
 };
 const PACKAGE_NAME = "@estifanos-sh/convex-embedded";
 const PLATFORM_SHIPMENTS: Record<string, Shipment> = {
-  embedded: { linked: [{ crate: "node", targets: ["wasm32-wasip1"] }] },
+  embedded: {
+    linked: [{ crate: "node", targets: ["wasm32-wasip1"] }],
+    bundled: join(PACKAGE, "dist"),
+  },
   "darwin-arm64": {
     linked: [
       { crate: "node", targets: ["aarch64-apple-darwin"] },
-      { crate: "runtime", targets: ["aarch64-apple-darwin"] },
+      { crate: "runtime", targets: ["aarch64-apple-darwin"], features: "compile" },
     ],
   },
   "linux-x64-gnu": {
-    linked: [{ crate: "runtime", targets: ["x86_64-unknown-linux-gnu"] }],
+    linked: [{ crate: "runtime", targets: ["x86_64-unknown-linux-gnu"], features: "compile" }],
   },
   "react-native": {
-    linked: [{ crate: "host", targets: [...IOS_TRIPLES, ...ANDROID_TRIPLES] }],
+    linked: [
+      { crate: "host", targets: IOS_TRIPLES, features: "abi-c" },
+      { crate: "host", targets: ANDROID_TRIPLES, features: "abi-jni" },
+    ],
+    combined: "LICENSES",
   },
 };
 
@@ -2295,9 +2302,16 @@ const PLATFORM_SHIPMENTS: Record<string, Shipment> = {
 const noticed = (directory: string, heading: string, shipment: Shipment): void => {
   copyFileSync(join(ROOT, "LICENSE"), join(directory, "LICENSE"));
   copyFileSync(join(ROOT, "NOTICE"), join(directory, "NOTICE"));
+  const notices = new Notices(ROOT).render(heading, shipment);
+  writeFileSync(join(directory, "THIRD_PARTY_NOTICES"), notices);
+  if (shipment.combined === undefined) return;
   writeFileSync(
-    join(directory, "THIRD_PARTY_NOTICES"),
-    new Notices(ROOT).render(heading, shipment),
+    join(directory, shipment.combined),
+    [
+      readFileSync(join(ROOT, "LICENSE"), "utf8"),
+      readFileSync(join(ROOT, "NOTICE"), "utf8"),
+      notices,
+    ].join("\n\n"),
   );
 };
 const LOCAL_BINARY =
@@ -2710,7 +2724,10 @@ const lockstep = (): string => {
       PLATFORM_SHIPMENTS[name] ?? fail(`no shipment for ${name}`),
     );
   }
-  noticed(PACKAGE, PACKAGE_NAME, PLATFORM_SHIPMENTS.embedded);
+  // The main package's notices name what its bundles inline, so they follow `vp pack`, which
+  // `all` runs first; a platform package's `prepack` runs this without a `dist`.
+  if (existsSync(join(PACKAGE, "dist")))
+    noticed(PACKAGE, PACKAGE_NAME, PLATFORM_SHIPMENTS.embedded);
   // Gradle packs `src/main/resources` into the library's and the plugin's jars.
   for (const [directory, heading, shipment] of [
     [KOTLIN, "the Android library", KOTLIN_SHIPMENT],
@@ -3049,8 +3066,8 @@ const ARTIFACTS: Record<string, Artifact> = {
       // pnpm 11 stats every packed file after `postpack`, so a `postpack` that removes the copy fails the pack.
       copyFileSync(join(ROOT, "README.md"), join(PACKAGE, "README.md"));
       copyFileSync(join(ROOT, "CHANGELOG.md"), join(PACKAGE, "CHANGELOG.md"));
-      built(lockstep());
       run(VP, ["pack"], { cwd: PACKAGE });
+      built(lockstep());
       built(await wasm(false, false));
       built(native(false));
       built(packer());

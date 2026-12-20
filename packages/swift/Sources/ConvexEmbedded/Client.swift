@@ -1,3 +1,8 @@
+// Copyright 2024 Convex, Inc. Licensed under the Apache License, Version 2.0 (LICENSE).
+// Modified by Estifanos, LLC from https://github.com/get-convex/convex-swift/blob/main/Sources/UniFFI/convexmobile.swift:
+// the types the SDK's generated UniFFI bindings declare are written as Swift declarations over the
+// device's client. See NOTICE.
+
 import Foundation
 
 // docs/spec/runtime/swift.yaml, Shape

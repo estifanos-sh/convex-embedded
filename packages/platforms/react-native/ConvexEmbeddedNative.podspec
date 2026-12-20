@@ -14,7 +14,8 @@ Pod::Spec.new do |s|
   s.version = package["version"]
   s.summary = package["description"]
   s.description = package["description"]
-  s.license = { :type => package["license"], :file => "LICENSE" }
+  # LICENSES holds the Apache License, NOTICE and the notices for QuickJS-ng, ICU and the Rust crates linked into the XCFramework.
+  s.license = { :type => package["license"], :file => "LICENSES" }
   s.author = package["author"]
   s.homepage = package["homepage"]
   s.source = { :git => package["repository"]["url"].delete_prefix("git+"), :tag => s.version.to_s }

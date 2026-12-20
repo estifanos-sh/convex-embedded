@@ -1,16 +1,19 @@
 Convex Embedded, Copyright Estifanos, LLC
 
-This product includes files derived from the Convex Swift and Android SDKs, Copyright Convex, Inc.,
-also under the Apache License, Version 2.0:
+This product includes files derived from the Convex Swift and Android SDKs, Copyright 2024
+Convex, Inc., under the Apache License, Version 2.0 (LICENSE). Each file begins with the notice of
+how it was changed. Paths are those of this repository's source.
 
-`ConvexMobile.swift`, `Encoding.swift` and `Decoding.swift` under `Sources/ConvexEmbedded` are the
-Convex Swift SDK's (https://github.com/get-convex/convex-swift, `Sources/ConvexEmbedded`), Apache
-License 2.0, kept as the SDK writes them except that `ConvexClient` and `ConvexClientWithAuth`
-take an `EmbeddedStore` and gain `flush` and `close`, and the UniFFI module's types are declared
-in `Client.swift` instead of imported.
+Convex Swift SDK, https://github.com/get-convex/convex-swift:
 
-`ConvexClient.kt`, `errors.kt` and `jsonhelpers.kt` under `src/main/kotlin/sh/estifanos/convex/embedded`,
-and `FakeFfiClient.kt` under `src/test/kotlin/sh/estifanos/convex/embedded/testing`, are the Convex
-Android SDK's (https://github.com/get-convex/convex-mobile, `android/convexmobile`), Apache License
-2.0, kept as the SDK writes them except that `ConvexClient` gains `flush` and `close` and the package
-is `sh.estifanos.convex.embedded`.
+- `packages/swift/Sources/ConvexEmbedded/ConvexMobile.swift`, from `Sources/ConvexMobile/ConvexMobile.swift`
+- `packages/swift/Sources/ConvexEmbedded/Encoding.swift`, from `Sources/ConvexMobile/Encoding.swift`
+- `packages/swift/Sources/ConvexEmbedded/Decoding.swift`, from `Sources/ConvexMobile/Decoding.swift`
+- `packages/swift/Sources/ConvexEmbedded/Client.swift`, from the generated `Sources/UniFFI/convexmobile.swift`
+
+Convex Android SDK, https://github.com/get-convex/convex-mobile, `android/convexmobile/src`:
+
+- `packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/ConvexClient.kt`, from `main/java/dev/convex/android/ConvexClient.kt`
+- `packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/errors.kt`, from `main/java/dev/convex/android/errors.kt`
+- `packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/jsonhelpers.kt`, from `main/java/dev/convex/android/jsonhelpers.kt`
+- `packages/kotlin/src/test/kotlin/sh/estifanos/convex/embedded/testing/FakeFfiClient.kt`, from `main/java/dev/convex/android/testing/FakeFfiClient.kt`

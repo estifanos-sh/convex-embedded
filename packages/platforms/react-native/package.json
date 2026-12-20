@@ -47,6 +47,7 @@
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES",
+    "LICENSES",
     "NOTICE"
   ],
   "type": "module",
@@ -54,7 +55,8 @@
     "access": "public"
   },
   "scripts": {
-    "prepublishOnly": "echo 'release with: node tools/build.ts publish' >&2 && exit 1"
+    "prepublishOnly": "echo 'release with: node tools/build.ts publish' >&2 && exit 1",
+    "prepack": "node ../../../tools/build.ts version"
   },
   "devDependencies": {
     "@estifanos-sh/convex-embedded": "workspace:*",

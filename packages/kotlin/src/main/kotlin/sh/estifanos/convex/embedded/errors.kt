@@ -1,3 +1,8 @@
+// Copyright 2024 Convex, Inc. Licensed under the Apache License, Version 2.0 (LICENSE).
+// Modified by Estifanos, LLC from https://github.com/get-convex/convex-mobile/blob/main/android/convexmobile/src/main/java/dev/convex/android/errors.kt:
+// the package is sh.estifanos.convex.embedded, and ServerError and InternalError gain an error
+// code and refusal. See NOTICE.
+
 package sh.estifanos.convex.embedded
 
 import kotlin.Exception

@@ -1,3 +1,8 @@
+// Copyright 2024 Convex, Inc. Licensed under the Apache License, Version 2.0 (LICENSE).
+// Modified by Estifanos, LLC from https://github.com/get-convex/convex-swift/blob/main/Sources/ConvexMobile/Decoding.swift:
+// the module is ConvexEmbedded, and the comments are replaced by citations of the specification.
+// See NOTICE.
+
 // docs/spec/runtime/swift.yaml, Shape
 
 import Foundation

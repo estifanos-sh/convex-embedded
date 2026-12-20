@@ -1,3 +1,7 @@
+// Copyright 2024 Convex, Inc. Licensed under the Apache License, Version 2.0 (LICENSE).
+// Modified by Estifanos, LLC from https://github.com/get-convex/convex-mobile/blob/main/android/convexmobile/src/main/java/dev/convex/android/testing/FakeFfiClient.kt:
+// the package is sh.estifanos.convex.embedded.testing, and the file is a test source. See NOTICE.
+
 package sh.estifanos.convex.embedded.testing
 
 import sh.estifanos.convex.embedded.AuthTokenProvider

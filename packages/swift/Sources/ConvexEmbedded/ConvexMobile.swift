@@ -1,3 +1,8 @@
+// Copyright 2024 Convex, Inc. Licensed under the Apache License, Version 2.0 (LICENSE).
+// Modified by Estifanos, LLC from https://github.com/get-convex/convex-swift/blob/main/Sources/ConvexMobile/ConvexMobile.swift:
+// the module is ConvexEmbedded, the client takes an EmbeddedStore and runs over the device's core,
+// and it gains flush, clear, close, the watch streams, Session and optimistic updates. See NOTICE.
+
 import Combine
 import Foundation
 import os
