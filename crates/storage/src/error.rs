@@ -158,10 +158,13 @@ impl StorageError {
     /// docs/spec/storage/end.md, Failed
     #[must_use]
     pub const fn rereads(&self) -> bool {
-        matches!(self, Self::Engine(lsm::Error::Io { .. }))
+        matches!(
+            self,
+            Self::Engine(lsm::Error::Io { .. } | lsm::Error::Full { .. })
+        )
     }
 
-    /// docs/spec/errors/codes.yaml, Inadmissible
+    /// docs/spec/errors/codes.yaml, Inadmissible; docs/spec/errors/codes.yaml, Storage
     #[must_use]
     pub const fn refusal(&self) -> Option<&'static str> {
         match self {
@@ -169,6 +172,7 @@ impl StorageError {
             Self::Exceeded(_) | Self::Engine(lsm::Error::Limit { .. }) => {
                 Some(crate::types::Refusal::LimitExceeded.code())
             }
+            Self::Engine(lsm::Error::Full { .. }) => Some("full"),
             _ => None,
         }
     }

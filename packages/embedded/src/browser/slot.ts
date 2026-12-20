@@ -1,4 +1,4 @@
-import { EmbeddedError } from "../lib/error";
+import { EmbeddedError, EmbeddedStorageError } from "../lib/error";
 import type { Slot } from "../storage/slot";
 import type { Wrapped } from "../../../../docs/spec/runtime/browser.yaml";
 import type { Foreign } from "../../../../docs/spec/storage/cipher.md";
@@ -212,7 +212,7 @@ export class BrowserSlot implements Slot {
 function unavailable(error: unknown): EmbeddedError {
   return error instanceof EmbeddedError
     ? error
-    : new EmbeddedError("EMBEDDED_STORAGE", "the slot could not be read", { cause: error });
+    : new EmbeddedStorageError("the slot could not be read", { cause: error });
 }
 
 /** {@link Wrapped} {@link Foreign} */

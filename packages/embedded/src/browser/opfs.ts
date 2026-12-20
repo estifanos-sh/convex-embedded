@@ -1,6 +1,8 @@
 import {
+  decodeStorageCode,
   EmbeddedError,
   EmbeddedInvariantError,
+  EmbeddedStorageError,
   StorageUnavailableError,
   StoreHeldError,
 } from "../lib/error";
@@ -11,6 +13,7 @@ import { BrowserSlot } from "./slot";
 import { Verifier } from "./verifier";
 import { STORE_FILES } from "../lib/files";
 import type { Depart, Held, Reset } from "../../../../docs/spec/storage/opfs.md";
+import type { Storage } from "../../../../docs/spec/errors/codes.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 import type { Files, Installed, Leased, Opened } from "../../../../docs/spec/runtime/browser.yaml";
 
@@ -398,9 +401,7 @@ async function download(
     return at;
   } catch (cause) {
     if (cause instanceof EmbeddedError) throw cause;
-    throw new EmbeddedError("EMBEDDED_STORAGE", `${source.href} could not be downloaded.`, {
-      cause,
-    });
+    throw new EmbeddedStorageError(`${source.href} could not be downloaded.`, { cause });
   }
 }
 
@@ -408,8 +409,7 @@ async function download(
 function refusal(error: unknown): EmbeddedError {
   if (error instanceof EmbeddedError) return error;
   if (HELD_ACCESS_HANDLE.has(errorName(error))) return new StoreHeldError({ cause: error });
-  return new EmbeddedError(
-    "EMBEDDED_STORAGE",
+  return new EmbeddedStorageError(
     `ConvexEmbeddedClient browser storage refused a store file: ${errorName(error) ?? String(error)}.`,
     { cause: error },
   );
@@ -421,12 +421,13 @@ function closeQuietly(sync: SyncAccessHandle): void {
   } catch {}
 }
 
+/** {@link Storage} */
 function guarded<A extends number[]>(call: (...args: A) => number): (...args: A) => number {
   return (...args) => {
     try {
       return call(...args);
-    } catch {
-      return -1;
+    } catch (error) {
+      return decodeStorageCode(error) === "full" ? -2 : -1;
     }
   };
 }

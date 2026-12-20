@@ -3,8 +3,10 @@ import { ConvexError, type Value } from "convex/values";
 import {
   ADMISSION_CODES,
   CAPABILITY_CODES,
+  STORAGE_CODES,
   type AdmissionCode,
   type CapabilityCode,
+  type StorageCode,
 } from "./refusal";
 import { EMBEDDED_ERROR_CODES } from "../contract/codes";
 import type { Failure } from "../storage/call";
@@ -101,8 +103,8 @@ export const EMBEDDED_CONNECTION_ERROR_CODES = [
 /** {@link Typed} {@link Embedded} */
 export class EmbeddedError extends Error {
   readonly code: EmbeddedErrorCode;
-  /** {@link Inadmissible} {@link Capability} */
-  readonly refusal?: AdmissionCode | CapabilityCode;
+  /** {@link Inadmissible} {@link Capability} {@link Storage} */
+  readonly refusal?: AdmissionCode | CapabilityCode | StorageCode;
   /** {@link Rejected} */
   readonly data?: Value;
 
@@ -110,7 +112,10 @@ export class EmbeddedError extends Error {
   constructor(
     code: EmbeddedErrorCode,
     message: string = EMBEDDED_ERROR_CODES[code],
-    options?: ErrorOptions & { refusal?: AdmissionCode | CapabilityCode; data?: Value },
+    options?: ErrorOptions & {
+      refusal?: AdmissionCode | CapabilityCode | StorageCode;
+      data?: Value;
+    },
   ) {
     super(message, options);
     this.name = "ConvexEmbeddedError";
@@ -141,7 +146,7 @@ export function embeddedFailure(
 
 function coded(failure: Failure, code: EmbeddedErrorCode, cause: unknown): EmbeddedError {
   const { message, data } = failure;
-  const refusal = [...ADMISSION_CODES, ...CAPABILITY_CODES].find(
+  const refusal = [...ADMISSION_CODES, ...CAPABILITY_CODES, ...STORAGE_CODES].find(
     (known) => known === failure.refusal,
   );
   const options = { cause, ...(data === undefined ? {} : { data }) };
@@ -167,8 +172,26 @@ export function storageError(error: unknown): Error {
   const failure = bridgeFailure(error.message);
   if (failure !== undefined) return embeddedFailure(failure, error);
   return Reflect.has(error, "syscall")
-    ? new EmbeddedError("EMBEDDED_STORAGE", error.message, { cause: error })
+    ? new EmbeddedStorageError(error.message, { cause: error })
     : new EmbeddedInvariantError(error.message, { cause: error });
+}
+
+/** {@link Storage} */
+export class EmbeddedStorageError extends EmbeddedError {
+  constructor(message: string, options?: ErrorOptions) {
+    const refusal = decodeStorageCode(options?.cause);
+    super("EMBEDDED_STORAGE", message, refusal === undefined ? options : { ...options, refusal });
+  }
+}
+
+/** {@link Storage} */
+export function decodeStorageCode(error: unknown): StorageCode | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const name: unknown = Reflect.get(error, "name");
+  const code: unknown = Reflect.get(error, "code");
+  return name === "QuotaExceededError" || code === "ENOSPC" || code === "EDQUOT"
+    ? "full"
+    : undefined;
 }
 
 function bridgeFailure(text: string): Failure | undefined {

@@ -433,10 +433,7 @@ impl Driver {
         for file in files {
             match std::fs::remove_file(&file) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(engine(lsm::Error::Io {
-                        file,
-                        detail: error.to_string(),
-                    }));
+                    return Err(engine(lsm::Error::io(&file, &error)));
                 }
                 _ => {}
             }

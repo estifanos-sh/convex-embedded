@@ -9,7 +9,7 @@ import {
   type EmbeddedErrorCode,
 } from "../lib/error";
 import type { ConnectionFrame } from "../client/connection";
-import type { AdmissionCode, CapabilityCode } from "../lib/refusal";
+import type { AdmissionCode, CapabilityCode, StorageCode } from "../lib/refusal";
 import type { Program } from "../browser/program";
 
 /** {@link Relayed} {@link TermLaw} */
@@ -173,7 +173,7 @@ export type WorkerResponse =
 
 export interface SerializedError {
   embeddedCode?: EmbeddedErrorCode;
-  refusal?: AdmissionCode | CapabilityCode;
+  refusal?: AdmissionCode | CapabilityCode | StorageCode;
   /** {@link Port} {@link Denial} */
   data?: ConvexValue;
   message: string;

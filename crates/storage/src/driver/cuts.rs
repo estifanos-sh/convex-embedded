@@ -74,7 +74,7 @@ impl Tape {
 #[optimize(size)]
 #[inline(never)]
 fn failed() -> lsm::Error {
-    lsm::Error::Io {
+    lsm::Error::Full {
         file: "outbox".to_owned(),
         detail: "no space left on device".to_owned(),
     }

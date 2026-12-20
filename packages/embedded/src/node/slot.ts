@@ -1,7 +1,7 @@
 import { open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
-import { EmbeddedError } from "../lib/error";
+import { EmbeddedError, EmbeddedStorageError } from "../lib/error";
 import type { Slot } from "../storage/slot";
 import type { Filed } from "../../../../docs/spec/runtime/node.yaml";
 
@@ -52,9 +52,7 @@ export class FileSlot implements Slot {
         await directory.close();
       }
     } catch (error) {
-      throw new EmbeddedError("EMBEDDED_STORAGE", `the slot ${path} could not be filled`, {
-        cause: error,
-      });
+      throw new EmbeddedStorageError(`the slot ${path} could not be filled`, { cause: error });
     }
   }
 
@@ -119,7 +117,5 @@ function absent(error: unknown): boolean {
 }
 
 function unavailable(path: string, error: unknown): EmbeddedError {
-  return new EmbeddedError("EMBEDDED_STORAGE", `the slot ${path} could not be read`, {
-    cause: error,
-  });
+  return new EmbeddedStorageError(`the slot ${path} could not be read`, { cause: error });
 }

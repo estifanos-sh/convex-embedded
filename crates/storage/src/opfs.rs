@@ -17,6 +17,9 @@ struct Handle(i32);
 
 const SAFE: u64 = (1 << 53) - 1;
 
+/// docs/spec/errors/codes.yaml, Storage
+const FULL: i32 = -2;
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -24,6 +27,20 @@ fn failed(what: &str) -> lsm::Error {
     lsm::Error::Io {
         file: "OPFS pool file".to_owned(),
         detail: format!("OPFS {what} failed"),
+    }
+}
+
+/// docs/spec/errors/codes.yaml, Storage
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn refused(what: &str, answer: i32) -> lsm::Error {
+    if answer != FULL {
+        return failed(what);
+    }
+    lsm::Error::Full {
+        file: "OPFS pool file".to_owned(),
+        detail: format!("OPFS {what} exceeded the origin's quota"),
     }
 }
 
@@ -48,7 +65,7 @@ impl lsm::File for Handle {
         // SAFETY: docs/spec/storage/opfs.md, Written
         let written = unsafe { opfs_write(self.0, bytes.as_ptr(), bytes.len(), offset(at)?) };
         if usize::try_from(written).ok() != Some(bytes.len()) {
-            return Err(failed("write"));
+            return Err(refused("write", written));
         }
         Ok(())
     }
@@ -56,8 +73,9 @@ impl lsm::File for Handle {
     /// docs/spec/storage/durability.md, Commit
     fn sync(&self) -> Result<(), lsm::Error> {
         // SAFETY: docs/spec/storage/opfs.md, Written
-        if unsafe { opfs_sync(self.0) } < 0 {
-            return Err(failed("sync"));
+        let synced = unsafe { opfs_sync(self.0) };
+        if synced < 0 {
+            return Err(refused("sync", synced));
         }
         Ok(())
     }
@@ -79,8 +97,9 @@ impl lsm::File for Handle {
     fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
         let size = usize::try_from(size).map_err(|_| failed("truncate"))?;
         // SAFETY: docs/spec/storage/opfs.md, Written
-        if unsafe { opfs_truncate(self.0, size) } < 0 {
-            return Err(failed("truncate"));
+        let truncated = unsafe { opfs_truncate(self.0, size) };
+        if truncated < 0 {
+            return Err(refused("truncate", truncated));
         }
         Ok(())
     }

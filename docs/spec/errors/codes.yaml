@@ -50,7 +50,8 @@ Bridged:
 Inadmissible:
   rule: >-
     A run past a bound, on either side, is `EMBEDDED_INADMISSIBLE` with a `refusal` from the shared
-    `ADMISSION_CODES`, named alike in `EmbeddedError.refusal` and `data.refusal`; a bound Convex
+    `ADMISSION_CODES`, named alike in `EmbeddedError.refusal` and `data.refusal` (a field that names
+    why its code was answered, `full` under Storage); a bound Convex
     imposes (a document's or value's, a transaction's, the execution limit) is `limitExceeded` in
     Convex's text, and the run writes nothing.
   from: [Typed, principles.OnePath]
@@ -150,7 +151,12 @@ Storage:
     Keystore not yet usable) or bytes a whole write would have left that read neither absent nor
     whole (sync/keys.yaml, Slot). Nothing is emptied, refilled or written in their place, their
     bytes stay where they lie, and the next open or call reads them again (storage/end.md,
-    Failed). A refusal no retry clears takes the code whose meaning it has: a Keychain access group
+    Failed). A write the platform refuses because the disk or the quota is full (an OS error of
+    kind `StorageFull` or `QuotaExceeded`, `ENOSPC` or `EDQUOT`, or a `QuotaExceededError`) is
+    `EMBEDDED_STORAGE` with the `refusal` `full`, from the shared `STORAGE_CODES`, named in
+    `EmbeddedError.refusal` and carried as the binding's `refusal` alike, so an app can tell running
+    out of space from any other storage failure; it is still a failure a retry may clear once space
+    is freed. A refusal no retry clears takes the code whose meaning it has: a Keychain access group
     the entitlements do not grant is the client's option refused, `Argument`.
   from: [Typed, principles.NoLoss]
 

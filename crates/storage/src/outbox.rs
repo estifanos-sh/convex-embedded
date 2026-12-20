@@ -6032,7 +6032,7 @@ impl lsm::File for Full {
             if let Some((_, landed)) = bytes.split_last() {
                 self.file.write(at, landed)?;
             }
-            return Err(lsm::Error::Io {
+            return Err(lsm::Error::Full {
                 file: "outbox".to_owned(),
                 detail: "no space left on device".to_owned(),
             });
@@ -8104,7 +8104,7 @@ impl Faults {
     #[optimize(size)]
     #[inline(never)]
     fn failure() -> lsm::Error {
-        lsm::Error::Io {
+        lsm::Error::Full {
             file: "outbox".to_owned(),
             detail: "no space left on device".to_owned(),
         }

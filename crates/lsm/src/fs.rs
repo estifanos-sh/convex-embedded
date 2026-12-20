@@ -23,22 +23,12 @@ struct FsFile {
     names: Arc<Names>,
 }
 
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn failed(name: &str, error: &std::io::Error) -> Error {
-    Error::Io {
-        file: name.to_owned(),
-        detail: error.to_string(),
-    }
-}
-
 impl FsIo {
     /// docs/spec/storage/lsm.yaml, Filed
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
         let dir = dir.into();
         let made = !dir.exists();
-        fs::create_dir_all(&dir).map_err(|error| failed(&dir.to_string_lossy(), &error))?;
+        fs::create_dir_all(&dir).map_err(|error| Error::io(&dir.to_string_lossy(), &error))?;
         if made {
             let parent = dir
                 .parent()
@@ -76,7 +66,7 @@ impl FsIo {
                         created = true;
                         file.hold(true)?;
                     }
-                    Err(error) => return Err(failed(name, &error)),
+                    Err(error) => return Err(Error::io(name, &error)),
                 }
                 Ok(Arc::new(file) as Arc<dyn File>)
             })
@@ -137,7 +127,7 @@ impl FsFile {
             .create(create)
             .truncate(false)
             .open(self.names.dir.join(&self.name))
-            .map_err(|error| failed(&self.name, &error))?;
+            .map_err(|error| Error::io(&self.name, &error))?;
         Ok(self.file.get_or_init(|| file))
     }
 }
@@ -169,7 +159,7 @@ impl File for FsFile {
             let got = std::os::unix::fs::FileExt::read_at(file, &mut buffer[read..], offset);
             #[cfg(windows)]
             let got = std::os::windows::fs::FileExt::seek_read(file, &mut buffer[read..], offset);
-            match got.map_err(|error| failed(&self.name, &error))? {
+            match got.map_err(|error| Error::io(&self.name, &error))? {
                 0 => break,
                 count => read += count,
             }
@@ -200,21 +190,22 @@ impl File for FsFile {
             }
             result
         };
-        written.map_err(|error| failed(&self.name, &error))
+        written.map_err(|error| Error::io(&self.name, &error))
     }
 
     fn sync(&self) -> Result<(), Error> {
         let Some(file) = self.file.get() else {
             return Ok(());
         };
-        file.sync_data().map_err(|error| failed(&self.name, &error))
+        file.sync_data()
+            .map_err(|error| Error::io(&self.name, &error))
     }
 
     fn order(&self) -> Result<(), Error> {
         let Some(file) = self.file.get() else {
             return Ok(());
         };
-        barrier(file).map_err(|error| failed(&self.name, &error))
+        barrier(file).map_err(|error| Error::io(&self.name, &error))
     }
 
     /// docs/spec/storage/maintenance.md, Ordered
@@ -243,7 +234,7 @@ impl File for FsFile {
             )
         } == -1
         {
-            return Err(failed(&self.name, &std::io::Error::last_os_error()));
+            return Err(Error::io(&self.name, &std::io::Error::last_os_error()));
         }
         Ok(())
     }
@@ -254,7 +245,7 @@ impl File for FsFile {
         };
         Ok(file
             .metadata()
-            .map_err(|error| failed(&self.name, &error))?
+            .map_err(|error| Error::io(&self.name, &error))?
             .len())
     }
 
@@ -264,6 +255,6 @@ impl File for FsFile {
         }
         self.opened()?
             .set_len(size)
-            .map_err(|error| failed(&self.name, &error))
+            .map_err(|error| Error::io(&self.name, &error))
     }
 }
