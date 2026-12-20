@@ -978,5 +978,8 @@ fn encodes(value: &Value, bytes: &[u8], scratch: &mut Vec<u8>) -> bool {
 #[optimize(size)]
 #[inline(never)]
 fn unheld() -> StorageError {
-    StorageError::IncompatibleStore("a queued push names what the queue does not hold".to_owned())
+    StorageError::corrupt(
+        "a queued push",
+        "names a runtime past what the queue can hold".to_owned(),
+    )
 }

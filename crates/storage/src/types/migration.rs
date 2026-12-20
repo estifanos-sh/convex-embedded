@@ -52,9 +52,10 @@ impl OriginKind {
             21 => Ok(Self::PushWritten),
             22 => Ok(Self::PushSealed),
             23 => Ok(Self::PushForwarded),
-            _ => Err(StorageError::IncompatibleStore(format!(
-                "unknown originated record kind {value}"
-            ))),
+            _ => Err(StorageError::corrupt(
+                "an origin record",
+                format!("unknown kind {value}"),
+            )),
         }
     }
 }
