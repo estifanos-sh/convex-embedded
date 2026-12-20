@@ -9,14 +9,20 @@
 //! waits until the loop posted the answer holding `a`, which it has not landed, then writes `ab`,
 //! and writes the first answer it is handed after that with `c`. The note must end `abc`, and
 //! every answer handed after `ab` must hold `b`. Each wait ends on the loop's post; the hang guard
-//! bounds it.
+//! bounds it. Beside it, the hold every native host lands through (`cem_hold_*`) must release
+//! when the last untaken mutation is unmade, so an update due after its release drops.
 
+use std::ffi::c_void;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
+use host::abi::c::{
+    cem_hold_close, cem_hold_held, cem_hold_land, cem_hold_make, cem_hold_open, cem_hold_release,
+    cem_hold_unmake,
+};
 use host::{Host, Once, Performer, Turn};
 use value::{Object, Value};
 
@@ -435,6 +441,55 @@ fn session(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(answered)
 }
 
+extern "C" fn unhanded(_: *mut c_void) {}
+
+extern "C" fn unreleased(_: *mut c_void, _: bool) {}
+
+/// docs/spec/mutations/optimistic.yaml, Native: a mutation settled while another is untaken leaves
+/// its update due until the hold's next release. When the other is unmade before the store takes
+/// it, the hold releases, so the count moves past the one the update is due after.
+fn unmade() -> bool {
+    let hold = cem_hold_open();
+    let mut at = 0;
+    cem_hold_make(hold, &mut at);
+    cem_hold_make(hold, &mut at);
+    // SAFETY: a count of 0 reads neither slice.
+    unsafe {
+        cem_hold_land(
+            hold,
+            false,
+            0,
+            1,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            unhanded,
+            unreleased,
+        );
+    }
+    let (mut due, mut after) = (0, 0);
+    let holding = cem_hold_held(hold, &mut due);
+    if cem_hold_unmake(hold) {
+        cem_hold_release(hold);
+    }
+    let still = cem_hold_held(hold, &mut after);
+    cem_hold_close(hold);
+    let released = holding && !still && after > due;
+    println!(
+        "{}",
+        super::gate(
+            "Native",
+            "a hold whose last untaken mutation is unmade releases past its due update",
+            "releases",
+            (1, 1),
+            (after.wrapping_sub(due), after.wrapping_sub(due)),
+            "= 1",
+            released
+        )
+    );
+    released
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!("usage: bench-core scale taken <pack> [dir]");
@@ -444,7 +499,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("taken-host"),
         std::path::PathBuf::from,
     );
-    let gated = typed(pack, &dir).and_then(|typed| Ok(session(pack, &dir)? && typed));
+    let unmade = unmade();
+    let gated = typed(pack, &dir).and_then(|typed| Ok(session(pack, &dir)? && typed && unmade));
     std::fs::remove_dir_all(&dir).ok();
     match gated {
         Ok(true) => ExitCode::SUCCESS,

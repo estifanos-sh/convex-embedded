@@ -75,10 +75,11 @@ impl<H> Holds<H> {
         })
     }
 
+    /// docs/spec/mutations/optimistic.yaml, Native
     pub(crate) fn unmake(&self, hold: u64) -> bool {
         self.lock().get_mut(&hold).is_some_and(|client| {
             client.untaken = client.untaken.saturating_sub(1);
-            client.untaken == 0 && !client.behind.is_empty()
+            client.untaken == 0
         })
     }
 
