@@ -66,7 +66,6 @@ export interface History {
   readonly keys?: number;
 }
 
-export const SIZES = [0, 5, 40, 400, 3000] as const;
 const KINDS: readonly Kind[] = ["text", "list", "tree", "map", "object"];
 const STALE = [0, 0, 1, 2, 4] as const;
 /** The keys a wide map draws from, past four: 16 and 64 keys of 128 characters, the second past a
