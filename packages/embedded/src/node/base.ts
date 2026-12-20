@@ -25,7 +25,10 @@ export interface ConvexEmbeddedClientOptions extends ConvexOptions {
 /** {@link Constructed} */
 export class ThreadClient extends EmbeddedClient {
   constructor(url: string | undefined, options: ConvexEmbeddedClientOptions, entry: URL) {
-    const remote = url === undefined ? undefined : { url };
+    const remote =
+      url === undefined
+        ? undefined
+        : { url, authRefreshTokenLeewaySeconds: options.authRefreshTokenLeewaySeconds };
     const { application, path = DEFAULT_PATH } = options;
     const href = (
       application instanceof URL

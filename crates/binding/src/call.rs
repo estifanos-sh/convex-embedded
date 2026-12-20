@@ -1352,6 +1352,7 @@ impl PendingUpload {
 pub struct RemoteOptions {
     pub url: String,
     pub convex_client_header: Option<String>,
+    pub auth_refresh_token_leeway_seconds: Option<u32>,
     pub schema_hash: String,
     pub module_graph_hash: String,
     pub contract_id: String,
@@ -1364,6 +1365,12 @@ impl RemoteOptions {
         out.option(self.convex_client_header.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
+        out.option(
+            self.auth_refresh_token_leeway_seconds.as_ref(),
+            &mut |out, v0| {
+                out.u32(*v0);
+            },
+        );
         out.str(&self.schema_hash);
         out.str(&self.module_graph_hash);
         out.str(&self.contract_id);
@@ -1374,6 +1381,7 @@ impl RemoteOptions {
         Ok(Self {
             url: input.str()?,
             convex_client_header: input.option(&mut |input| input.str())?,
+            auth_refresh_token_leeway_seconds: input.option(&mut |input| input.u32())?,
             schema_hash: input.str()?,
             module_graph_hash: input.str()?,
             contract_id: input.str()?,

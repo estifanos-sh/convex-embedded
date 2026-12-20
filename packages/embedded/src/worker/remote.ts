@@ -71,6 +71,7 @@ export class WorkerRemote {
     }
     if (this.host.closed) return;
     await this.host.store.remote.start({
+      authRefreshTokenLeewaySeconds: init.authRefreshTokenLeewaySeconds,
       convexClientHeader: init.convexClientHeader,
       moduleGraphHash: init.moduleGraphHash,
       contractId: init.contractId,

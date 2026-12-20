@@ -268,6 +268,9 @@ export class NativeStore implements StorePort {
       ...(options.convexClientHeader === undefined
         ? {}
         : { convexClientHeader: options.convexClientHeader }),
+      ...(options.authRefreshTokenLeewaySeconds === undefined
+        ? {}
+        : { authRefreshTokenLeewaySeconds: options.authRefreshTokenLeewaySeconds }),
     };
   }
 

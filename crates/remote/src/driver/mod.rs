@@ -862,7 +862,7 @@ impl RemoteDriver {
     pub fn holds(&self, socket: u32) -> bool {
         matches!(
             self.session.link,
-            session::Link::Dialed { socket: held, .. } | session::Link::Open { socket: held, .. }
+            session::Link::Dialed { socket: held } | session::Link::Open { socket: held, .. }
                 if held == socket
         )
     }
@@ -871,12 +871,6 @@ impl RemoteDriver {
     #[must_use]
     pub const fn connected(&self) -> bool {
         self.session.open()
-    }
-
-    /// docs/spec/sync/driver.yaml, Dial
-    #[must_use]
-    pub const fn reopening(&self) -> bool {
-        self.session.reopening()
     }
 
     /// docs/spec/sync/remote.yaml, Linked
@@ -976,7 +970,11 @@ impl RemoteDriver {
             at,
             cause: Cause::Silence,
         });
-        Wake::min(reconnect, silence)
+        let refresh = self.session.refetch_at().map(|at| Wake {
+            at,
+            cause: Cause::Refresh,
+        });
+        Wake::min(Wake::min(reconnect, silence), refresh)
     }
 
     /// docs/spec/sync/remote.yaml, Clocked
@@ -989,6 +987,14 @@ impl RemoteDriver {
         }
         if self.live() && self.session.ops.reconnect.due(now) {
             self.event(now, Event::Due(Cause::Reconnect));
+        }
+        if self.live()
+            && self
+                .session
+                .refetch_at()
+                .is_some_and(|at| at <= now.mono_ms())
+        {
+            self.event(now, Event::Due(Cause::Refresh));
         }
     }
 
@@ -1241,6 +1247,7 @@ impl RemoteDriver {
                 self.session.retry()?;
                 self.retry();
             }
+            Cause::Refresh => self.session.refetch()?,
             Cause::Scheduled => {}
         }
         Ok(())
@@ -1273,6 +1280,7 @@ impl RemoteDriver {
                     self.credit = None;
                 }
                 let received = self.session.frame(socket, text, tick);
+                self.session.refetch()?;
                 *next = Next::Frame(received, self.heard());
             }
             Input::Closed {
@@ -1291,6 +1299,12 @@ impl RemoteDriver {
             Input::Token { op, result } => {
                 match self.session.ops.complete(op, Completion::Token)? {
                     Some(Host::Link) => self.session.token(op, result)?,
+                    Some(Host::Refetch) => {
+                        if self.session.refetched(op, result) {
+                            self.pause();
+                            self.identify()?;
+                        }
+                    }
                     Some(Host::Identity { call }) => match result {
                         Ok(token) => {
                             self.session.identity_token(token);
@@ -1556,6 +1570,11 @@ impl RemoteDriver {
         // docs/spec/sync/link.yaml, Requests
         self.unreachable();
         self.session.reopen()?;
+        self.identify()
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, `InPlace`
+    fn identify(&mut self) -> RemoteResult<()> {
         if !self.session.ops.identifying() {
             self.session.identity_read(self.reader)?;
         }

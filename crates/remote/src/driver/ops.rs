@@ -70,6 +70,8 @@ pub(crate) enum Host {
     Identity {
         call: u64,
     },
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    Refetch,
     /// docs/spec/sync/remote.yaml, Tabled
     Admission {
         provider: u32,
@@ -367,7 +369,7 @@ impl Operations {
             (completion, host),
             (
                 Completion::Token,
-                Host::Link | Host::Identity { .. } | Host::Admission { .. }
+                Host::Link | Host::Identity { .. } | Host::Refetch | Host::Admission { .. }
             ) | (Completion::Download, Host::Fetch { .. })
         ) {
             return Err(wrong_kind());

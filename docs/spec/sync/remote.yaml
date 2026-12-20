@@ -53,9 +53,10 @@ Numbered:
 
 Clocked:
   rule: >-
-    The driver keeps exactly the three clocks Principle 3 leaves, each Convex's own as convex-js
-    `WebSocketManager` keeps them: the reconnect backoff, the silence close of the socket it waits
-    on, and the store's next deadline, whose job is the core's to run. The backoff is
+    The driver keeps exactly the four clocks Principle 3 leaves, each Convex's own as convex-js
+    keeps them: `WebSocketManager`'s reconnect backoff and silence close of the socket it waits on,
+    the store's next deadline, whose job is the core's to run, and `AuthenticationManager`'s token
+    refetch (sync/auth/switch.yaml, Refetch). The backoff is
     `nextBackoff`: its first wait follows how the last connection ended (a close the client made,
     `clientMs`; one whose reason starts with a `serverDisconnectErrors` key; any other, `firstMs`),
     doubles for each failure in a row up to `longestMs` (`maxBackoff`), is jittered by up to half
@@ -98,8 +99,9 @@ Tokens:
   rule: >-
     A connection asks the provider for a token only when the session holds none, forced fresh
     after the deployment refused one; a plain reconnect sends the token it holds, so no host keeps
-    a token of its own. An `AuthError` forces the next token, asked at once and not on the clock
-    (sync/driver.yaml, Dial), and one identical to the token just refused ends the provider
+    a token of its own, and a held token is refetched before it expires (sync/auth/switch.yaml,
+    Refetch). An `AuthError` forces the next token, asked at once and not on the clock
+    (sync/auth/switch.yaml, Refreshed), and one identical to the token just refused ends the provider
     (Convex's `isNewAuth`); past two fresh tokens refused before one is confirmed
     (`MAX_TOKEN_CONFIRMATION_ATTEMPTS`) the session gives its provider up and runs signed out. An
     `AuthError` the token update did not cause while a token awaits confirmation, or of an identity

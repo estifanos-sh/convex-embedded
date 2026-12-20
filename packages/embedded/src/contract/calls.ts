@@ -204,6 +204,8 @@ export const BINDING_DECLARATION = {
       fields: {
         url: "str",
         convexClientHeader: "str?",
+        // docs/spec/sync/auth/switch.yaml, Refetch
+        authRefreshTokenLeewaySeconds: "u32?",
         schemaHash: "str",
         moduleGraphHash: "str",
         contractId: "str",

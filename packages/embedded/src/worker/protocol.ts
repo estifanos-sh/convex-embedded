@@ -19,6 +19,7 @@ export interface WorkerFrame extends ConnectionFrame {
 import type { RunnerPath } from "../client/runner";
 import type { WatchPatch } from "../client/patch";
 import type { Span } from "../client/trace";
+import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type { Transition } from "../../../../docs/spec/queries/watches.yaml";
 import type {
   Build,
@@ -66,6 +67,8 @@ export interface RuntimeIdentity {
 }
 
 export interface RemoteInit {
+  /** {@link Refetch} */
+  authRefreshTokenLeewaySeconds?: number | undefined;
   convexClientHeader?: string;
   moduleGraphHash: string;
   contractId: string;

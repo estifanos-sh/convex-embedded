@@ -87,6 +87,7 @@ export class ProcessClient extends EmbeddedClient {
         stops = [runner.connection?.subscribe((frame) => this.apply(frame))];
         await store.remote.start({
           contractId: CURRENT_WIRE_CONTRACT_ID,
+          authRefreshTokenLeewaySeconds: hosted.authRefreshTokenLeewaySeconds,
           convexClientHeader: hosted.convexClientHeader,
           moduleGraphHash,
           schemaHash: schema.hash,

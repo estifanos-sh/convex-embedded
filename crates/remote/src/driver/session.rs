@@ -1,6 +1,7 @@
 //! docs/spec/sync/remote.yaml, Linked, Tokens, Identified
 
 use crate::store::Access::Partition;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::collections::BTreeMap;
 
 use storage::{CURRENT_WIRE_CONTRACT_ID, Epoch, WIRE_ENDPOINT_PULL};
@@ -179,15 +180,6 @@ impl End {
     }
 }
 
-/// docs/spec/sync/driver.yaml, Dial
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Dial {
-    /// docs/spec/sync/driver.yaml, Dial
-    Needed,
-    /// docs/spec/sync/driver.yaml, Dial
-    Refused,
-}
-
 /// docs/spec/sync/driver.yaml, Link
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
@@ -195,12 +187,10 @@ pub(crate) enum Link {
     /// docs/spec/sync/remote.yaml, Tokens
     Token {
         op: OpId,
-        dial: Dial,
     },
     /// docs/spec/sync/remote.yaml, Linked
     Dialed {
         socket: OpId,
-        dial: Dial,
     },
     /// docs/spec/sync/remote.yaml, Linked
     Open {
@@ -222,6 +212,7 @@ enum Auth {
         token: AuthenticationToken,
         rejections: u32,
         confirmation: Confirmation,
+        refetch: Refetch,
     },
     /// docs/spec/sync/remote.yaml, Tokens
     Stale {
@@ -240,6 +231,53 @@ enum Confirmation {
     /// docs/spec/sync/remote.yaml, Tokens
     Unconfirmed,
     Confirmed,
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refetch
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Refetch {
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    Cached,
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    Fresh,
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    Due { at: f64 },
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    Asked { op: OpId },
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    Off,
+}
+
+impl Refetch {
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    fn confirmed(self, token: &AuthenticationToken, now: f64, leeway: u32) -> Self {
+        match self {
+            Self::Cached => Self::Due { at: now },
+            Self::Fresh => match token {
+                AuthenticationToken::User(token) => {
+                    lifetime(token).map_or(Self::Off, |lifetime| Self::Due {
+                        at: now
+                            + ((lifetime - f64::from(leeway)) * 1000.0).clamp(0.0, REFETCH_MAX_MS),
+                    })
+                }
+                AuthenticationToken::None => Self::Off,
+            },
+            Self::Due { .. } | Self::Asked { .. } | Self::Off => self,
+        }
+    }
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refetch
+const REFETCH_MAX_MS: f64 = 20.0 * 24.0 * 60.0 * 60.0 * 1000.0;
+
+/// docs/spec/sync/auth/switch.yaml, Refetch
+fn lifetime(token: &str) -> Option<f64> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let claims = storage::json::object(std::str::from_utf8(&bytes).ok()?).ok()?;
+    let claim = |name: &str| claims.get(name)?.get().parse::<f64>().ok();
+    let lifetime = claim("exp")? - claim("iat")?;
+    (lifetime > 2.0).then_some(lifetime)
 }
 
 impl Auth {
@@ -392,20 +430,6 @@ impl Session {
         matches!(self.link, Link::Open { .. } | Link::Dialed { .. })
     }
 
-    /// docs/spec/sync/driver.yaml, Dial
-    pub(crate) const fn reopening(&self) -> bool {
-        matches!(
-            self.link,
-            Link::Token {
-                dial: Dial::Refused,
-                ..
-            } | Link::Dialed {
-                dial: Dial::Refused,
-                ..
-            }
-        )
-    }
-
     /// docs/spec/fields/feeds.yaml, Reasked
     pub(crate) const fn offline(&self) -> bool {
         matches!(self.link, Link::Down(Down::Unreachable) | Link::Ended)
@@ -423,15 +447,15 @@ impl Session {
     /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn need(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Idle) {
-            self.begin(Dial::Needed)?;
+            self.begin()?;
         }
         Ok(())
     }
 
-    /// docs/spec/sync/remote.yaml, Tokens; docs/spec/sync/driver.yaml, Dial
+    /// docs/spec/sync/remote.yaml, Tokens
     pub(crate) fn reopen(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Failed) {
-            self.begin(Dial::Refused)?;
+            self.begin()?;
         }
         Ok(())
     }
@@ -458,12 +482,12 @@ impl Session {
     }
 
     /// docs/spec/sync/remote.yaml, Tokens
-    fn begin(&mut self, dial: Dial) -> RemoteResult<()> {
+    fn begin(&mut self) -> RemoteResult<()> {
         let force_refresh = match self.auth {
             Auth::Unset => false,
             Auth::Stale { .. } => true,
             Auth::Held { .. } | Auth::Refused => {
-                return self.connect(dial);
+                return self.connect();
             }
         };
         match self.provider() {
@@ -474,14 +498,14 @@ impl Session {
                     provider,
                     force_refresh,
                 });
-                self.link = Link::Token { op, dial };
+                self.link = Link::Token { op };
             }
-            None => self.connect(dial)?,
+            None => self.connect()?,
         }
         Ok(())
     }
 
-    fn connect(&mut self, dial: Dial) -> RemoteResult<()> {
+    fn connect(&mut self) -> RemoteResult<()> {
         let socket = self.ops.issue(Host::Socket)?;
         self.decoder.reset();
         self.effects.push(Effect::Connect {
@@ -489,7 +513,7 @@ impl Session {
             url: self.config.deployment_url.sync_url(),
             header: self.config.convex_client_header.as_ref().to_owned(),
         });
-        self.link = Link::Dialed { socket, dial };
+        self.link = Link::Dialed { socket };
         self.silence.heard(socket, self.clock);
         Ok(())
     }
@@ -500,13 +524,10 @@ impl Session {
         op: OpId,
         token: Result<Option<String>, String>,
     ) -> RemoteResult<()> {
-        let dial = match self.link {
-            Link::Token { op: held, dial } if held == op => dial,
-            _ => {
-                self.ops.stale = self.ops.stale.saturating_add(1);
-                return Ok(());
-            }
-        };
+        if !matches!(self.link, Link::Token { op: held } if held == op) {
+            self.ops.stale = self.ops.stale.saturating_add(1);
+            return Ok(());
+        }
         match token {
             Ok(token) => {
                 let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
@@ -519,15 +540,21 @@ impl Session {
                     }
                     Auth::Refused => {}
                     Auth::Unset | Auth::Held { .. } | Auth::Stale { .. } => {
+                        let refetch = if matches!(self.auth, Auth::Stale { .. }) {
+                            Refetch::Fresh
+                        } else {
+                            Refetch::Cached
+                        };
                         let rejections = self.rejections();
                         self.auth = Auth::Held {
                             token,
                             rejections,
                             confirmation: Confirmation::Confirmed,
+                            refetch,
                         };
                     }
                 }
-                self.connect(dial)?;
+                self.connect()?;
             }
             Err(error) => self.down(
                 format!("no token to resume the session: {error}"),
@@ -668,7 +695,7 @@ impl Session {
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) fn retry(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Failed) {
-            self.begin(Dial::Needed)?;
+            self.begin()?;
         }
         Ok(())
     }
@@ -677,7 +704,7 @@ impl Session {
     pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
         self.ops.reconnect.network(up);
         match (up, self.link) {
-            (true, Link::Down(Down::Failed | Down::Unreachable)) => self.begin(Dial::Needed)?,
+            (true, Link::Down(Down::Failed | Down::Unreachable)) => self.begin()?,
             (false, Link::Down(Down::Failed)) => self.link = Link::Down(Down::Unreachable),
             (false, Link::Open { .. } | Link::Dialed { .. }) => {
                 self.restart("offline".to_owned(), Close::Unknown, End::Offline);
@@ -785,13 +812,20 @@ impl Session {
                 }
                 self.drops = 0;
                 if end_version.identity > start_version.identity {
+                    let now = self.clock.mono_ms();
+                    let leeway = self.config.auth_refresh_token_leeway;
                     match &mut self.auth {
                         Auth::Held {
+                            token,
                             rejections,
                             confirmation,
-                            ..
+                            refetch,
+                        } => {
+                            *rejections = 0;
+                            *confirmation = Confirmation::Confirmed;
+                            *refetch = refetch.confirmed(token, now, leeway);
                         }
-                        | Auth::Stale {
+                        Auth::Stale {
                             rejections,
                             confirmation,
                             ..
@@ -969,15 +1003,15 @@ impl Session {
             }
         }
         match self.link {
-            Link::Token { op, dial } => {
+            Link::Token { op } => {
                 self.ops.abandon(op);
-                self.begin(dial)?;
+                self.begin()?;
             }
-            Link::Dialed { socket, dial } => {
+            Link::Dialed { socket } => {
                 self.ops.abandon(socket);
                 self.effects.push(Effect::Close { socket });
                 self.silence.off();
-                self.begin(dial)?;
+                self.begin()?;
             }
             Link::Down(_) | Link::Open { .. } | Link::Ended => {}
         }
@@ -1010,10 +1044,82 @@ impl Session {
                     token: token.clone(),
                     rejections,
                     confirmation: Confirmation::sent(Some(&token)),
+                    refetch: Refetch::Cached,
                 };
             }
         }
         self.base.authenticate(token);
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    pub(crate) const fn refetch_at(&self) -> Option<f64> {
+        match self.auth {
+            Auth::Held {
+                refetch: Refetch::Due { at },
+                ..
+            } => Some(at),
+            Auth::Unset | Auth::Held { .. } | Auth::Stale { .. } | Auth::Refused => None,
+        }
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    pub(crate) fn refetch(&mut self) -> RemoteResult<()> {
+        if self.refetch_at().is_none_or(|at| at > self.clock.mono_ms()) {
+            return Ok(());
+        }
+        let next = match self.provider() {
+            Some(provider) => {
+                let op = self.ops.issue(Host::Refetch)?;
+                self.effects.push(Effect::Auth {
+                    op,
+                    provider,
+                    force_refresh: true,
+                });
+                Refetch::Asked { op }
+            }
+            None => Refetch::Off,
+        };
+        if let Auth::Held { refetch, .. } = &mut self.auth {
+            *refetch = next;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    pub(crate) fn refetched(&mut self, op: OpId, token: Result<Option<String>, String>) -> bool {
+        let Auth::Held {
+            token: held,
+            confirmation,
+            refetch,
+            ..
+        } = &mut self.auth
+        else {
+            self.ops.stale = self.ops.stale.saturating_add(1);
+            return false;
+        };
+        if *refetch != (Refetch::Asked { op }) {
+            self.ops.stale = self.ops.stale.saturating_add(1);
+            return false;
+        }
+        match token {
+            Ok(Some(token)) if !matches!(held, AuthenticationToken::User(same) if *same == token) =>
+            {
+                let token = AuthenticationToken::User(token);
+                *confirmation = Confirmation::sent(Some(&token));
+                *refetch = Refetch::Fresh;
+                held.clone_from(&token);
+                self.base.authenticate(token);
+                true
+            }
+            Ok(Some(_)) | Err(_) => {
+                *refetch = Refetch::Off;
+                false
+            }
+            Ok(None) => {
+                self.refuse();
+                false
+            }
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Tokens

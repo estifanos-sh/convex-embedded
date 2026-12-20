@@ -23,7 +23,7 @@ completion) and emits actions (send these bytes, open a socket, wake me at this 
 host does the I/O. `crates/remote` became this in the lane that made the driver synchronous
 (`RemoteDriver::input` replacing its async loop); the host loop and the core follow the same rule
 (`docs/engineering/shape.yaml`, Waits). What we added to the pattern is Principle 3: every wait in the
-state machine is a state that one named input ends, and only three clocks exist, each one of
+state machine is a state that one named input ends, and only four clocks exist, each one of
 Convex's own.
 
 The protocol itself is Convex's. The messages are the ones `convex/browser`'s `BaseConvexClient`
@@ -59,7 +59,7 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Browser).
 | `link::room`             | one room's stream: its order, its members' links, its wire (signed frames, signed deletes, proofs), withholding, heads and the witness (`docs/spec/sync/peers.yaml`, Room)    |
 | `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                                               |
 | `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                                                            |
-| `Reconnect`, `Silence`   | two of the three clocks                                                                                                                                                       |
+| `Reconnect`, `Silence`   | two of the four clocks                                                                                                                                                        |
 | `Store`                  | the store, fenced to the session's identity partition                                                                                                                         |
 | `Claims`                 | which auth provider holds the session: ranked by whether its source is fresh or its identity served, then by the latest set (used by the core)                                |
 | `RemoteError`            | the crate's error, with its lexicon code                                                                                                                                      |
@@ -100,16 +100,20 @@ behind one seam and ratcheted raw timers shut on 2026-08-28 (`2b76380151`), wrot
 2026-10-06 (`9a24ab7399`), and on 2026-10-17 cut the clocks to the three below. The
 [history](../decisions.md#history) tells it in full.
 
-The Principles allow three clocks, each Convex's own. Two are here, in `driver/clock.rs`:
+The Principles allow four clocks, each Convex's own. Three are here, in `driver/clock.rs` and the
+session's token state:
 
 - **Reconnect backoff**, while the network is up and the deployment unreachable: a first wait
   chosen by how the socket closed, doubling to 16 s, with ±50% jitter from the device's entropy;
   stopped while offline, reset once synced.
 - **The 60 s silence close** of a socket that hears nothing, counted only while listening and held
   while a frame waits in the host's queue.
+- **The token refetch**, as Convex's `AuthenticationManager` schedules it: once the deployment
+  confirms a token, its lifetime less `authRefreshTokenLeewaySeconds` (10 s) later the provider is
+  asked again, forced, and a new token goes as `Authenticate` on the open socket.
 
-The third, a wake at the store's next deadline (a scheduled job, a sleeping action), is the
-core's (`crates/kernel/src/lib.rs`); `RemoteDriver::wake` answers the earlier of its two and the
+The fourth, a wake at the store's next deadline (a scheduled job, a sleeping action), is the
+core's (`crates/kernel/src/lib.rs`); `RemoteDriver::wake` answers the earliest of its three and the
 core combines them.
 
 ## Invariants

@@ -144,6 +144,8 @@ pub struct RemoteConfig {
     pub convex_client_header: ConvexClientHeader,
     /// docs/spec/sync/auth/claims.yaml, Holder
     pub provider: Option<u32>,
+    /// docs/spec/sync/auth/switch.yaml, Refetch
+    pub auth_refresh_token_leeway: u32,
     pub runtime: RuntimeWireIdentity,
 }
 
@@ -154,6 +156,7 @@ impl RemoteConfig {
             deployment_url,
             convex_client_header: ConvexClientHeader::default(),
             provider: None,
+            auth_refresh_token_leeway: 10,
             runtime: RuntimeWireIdentity {
                 schema_hash: "local".to_owned(),
                 module_graph_hash: "local".to_owned(),

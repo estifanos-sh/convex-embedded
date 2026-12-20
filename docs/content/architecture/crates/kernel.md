@@ -120,7 +120,7 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.yaml`, Judge).
 - **A close waits for every upload POST's receipt** (`docs/spec/files/upload.yaml`, Answer, Receipt).
 - **One term leads a scope**, its fence above every term its workers heard, and a carried
   request's fate is decided once, by the leader's core (`docs/spec/runtime/tabs.yaml`, Judge).
-- **Time comes from the host**: the core's only clocks are the three the Principles name; it
+- **Time comes from the host**: the core's only clocks are the four the Principles name; it
   computes the store's next deadline and the host wakes it there.
 
 ## Where the cost lives

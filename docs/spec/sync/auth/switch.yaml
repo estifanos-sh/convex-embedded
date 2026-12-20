@@ -46,11 +46,42 @@ Paused:
 Refreshed:
   rule: >-
     A token the deployment refuses (`AuthError`) pauses the session as a new source does: its socket
-    reopens at once (sync/driver.yaml, Dial) under the token its provider reads again, forced, or
-    under none once its tokens are refused for good (Refused), and the identity read on that socket
-    ends the pause as Ends states, so a token that comes to name another user, or no one, files
-    nothing into the partition the session is bound to.
+    reopens at once, as Convex's client stops its socket, fetches the token forced and restarts the
+    socket with no backoff, under the token its provider reads again, forced, or under none once its
+    tokens are refused for good (Refused), and the identity read on that socket ends the pause as
+    Ends states, so a token that comes to name another user, or no one, files nothing into the
+    partition the session is bound to. Replication reads as its socket stands meanwhile
+    (sync/status.yaml, States); a token refetched before it expires (Refetch) keeps the deployment
+    from refusing it.
   from: [Paused, Ends, Reconnect, principles.Authorization]
+
+Refetch:
+  rule: >-
+    A held token is fetched again, forced, before it expires, as Convex's `AuthenticationManager`
+    does: once the deployment confirms a token the provider gave from its cache (fetched unforced)
+    the session refetches at once, and once it confirms one fetched forced it refetches when the
+    token's lifetime (`exp` less `iat`) less the client's `authRefreshTokenLeewaySeconds` (10 by
+    default) has passed since the confirmation, at once when that is none and after at most 20
+    days; a token naming no lifetime, or one of 2 s or less, is never refetched. A refetch that
+    answers a new token authenticates it in place on the open socket (InPlace), which neither closes
+    nor dials; one that answers the same token, or fails, refetches no more until the next token is
+    confirmed; one that answers none runs the session signed out (Refused). A reconnect keeps the
+    wait; a refusal, a new source and a new token end it.
+  from: [InPlace, Refused, principles.Convex, principles.Events]
+  machine:
+    states:
+      Cached: {}
+      Fresh: {}
+      Due: { holds: { at: time } }
+      Asked: { holds: { op: id }, ends: [Token] }
+      Off: {}
+    inputs: { Confirmed: {}, Fired: {}, Token: { holds: { op: id } } }
+    transitions:
+      Cached: { Confirmed: Due }
+      Fresh: { Confirmed: [Due, Off] }
+      Due: { Fired: [Asked, Off], Confirmed: Due }
+      Asked: { Token: [Fresh, Off], Confirmed: Asked }
+      Off: { Confirmed: Off }
 
 Ends:
   rule: >-
@@ -70,7 +101,7 @@ Dropped:
 Reconnect:
   rule: >-
     A plain reconnect resends the last token without refresh; a host is asked again only for a new
-    source or, forced, after a refusal, so no host keeps a token.
+    source or, forced, after a refusal or at its refetch (Refetch), so no host keeps a token.
   from: [principles.Convex]
 
 Stale:
@@ -106,16 +137,18 @@ Refused:
 Auth:
   rule: >-
     What the session authenticates with: unset until its provider answers a token; held with the
-    `AuthError`s since the deployment last confirmed one and whether it confirmed this one; stale
+    `AuthError`s since the deployment last confirmed one, whether it confirmed this one and its
+    refetch (Refetch); stale
     after an `AuthError`, holding the token just refused, so that an identical next token or none
     refuses the provider, and whether the deployment confirmed a token sent since (Confirmation);
     refused until the application authenticates again. A new provider
     unsets it.
-  from: [InPlace, Stale, Refused]
+  from: [InPlace, Stale, Refused, Refetch]
   machine:
     states:
       Unset: {}
-      Held: { holds: { token: opaque, rejections: u32, confirmation: Confirmation } }
+      Held:
+        { holds: { token: opaque, rejections: u32, confirmation: Confirmation, refetch: Refetch } }
       Stale: { holds: { token: opaque?, rejections: u32, confirmation: Confirmation } }
       Refused: {}
     inputs: { Token: {}, Rejected: {}, Confirmed: {}, Switched: {} }

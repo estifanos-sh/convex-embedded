@@ -202,6 +202,7 @@ export interface PendingUpload {
 export interface RemoteOptions {
   url: string;
   convexClientHeader?: string;
+  authRefreshTokenLeewaySeconds?: number;
   schemaHash: string;
   moduleGraphHash: string;
   contractId: string;
@@ -1244,6 +1245,15 @@ function writeRemoteOptions(out: Writer, value: RemoteOptions): void {
   else {
     out.byte(1);
     out.str(value.convexClientHeader);
+  }
+  if (
+    value.authRefreshTokenLeewaySeconds === undefined ||
+    value.authRefreshTokenLeewaySeconds === null
+  )
+    out.byte(0);
+  else {
+    out.byte(1);
+    out.u32(value.authRefreshTokenLeewaySeconds);
   }
   out.str(value.schemaHash);
   out.str(value.moduleGraphHash);

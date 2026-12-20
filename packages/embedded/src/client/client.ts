@@ -59,6 +59,7 @@ import {
   type SessionState,
 } from "./connection";
 import type { Peers, Shared } from "../storage/peer";
+import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Online } from "../../../../docs/spec/queries/watches.yaml";
@@ -126,6 +127,8 @@ export type { Watch };
 
 /** {@link Surface} */
 export interface ConvexEmbeddedRemoteOptions {
+  /** {@link Refetch} */
+  authRefreshTokenLeewaySeconds?: number | undefined;
   /** {@link Surface} */
   convexClientHeader?: string;
   url: string;
@@ -171,8 +174,6 @@ const REFUSED = {
     "the replication socket is opened where the store runs, which a socket made here cannot reach",
   onServerDisconnectError: "the replication session reports its socket's end in its status",
   reportDebugInfoToConvex: "the replication session sends no debug metrics",
-  authRefreshTokenLeewaySeconds:
-    "the core fetches a token when the deployment asks for one, never on a clock",
   expectAuth: "calls wait for the identity the core admits, not for a first token",
   initialAuthTokenReuse: "the core fetches a token for every connection it authenticates",
 } as const satisfies Partial<Record<keyof BaseConvexClientOptions, string>>;

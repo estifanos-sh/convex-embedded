@@ -425,6 +425,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return remote === undefined
       ? undefined
       : {
+          authRefreshTokenLeewaySeconds: remote.authRefreshTokenLeewaySeconds,
           convexClientHeader: remote.convexClientHeader,
           moduleGraphHash: identity.moduleGraphHash,
           contractId: identity.contractId,

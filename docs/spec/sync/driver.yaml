@@ -141,16 +141,16 @@ Link:
     The session's link is down, holding why (nothing asked for it yet, a failure the reconnect clock
     or the network coming up ends, or the network down), until a need dials; it asks its provider
     for a token, holding the operation the answer names, then a socket, holding the socket a connect
-    or close names, each holding why it dials (Dial), and is open on that socket, holding the failed
-    attempts in a row before the deployment first answered on it. A failure or a lost socket takes
-    it down, and a token the deployment refuses on it dials again at once; a close ends it, and an
-    ended link never connects again.
+    or close names, and is open on that socket, holding the failed attempts in a row before the
+    deployment first answered on it. A failure or a lost socket takes it down, and a token the
+    deployment refuses on it dials again at once (sync/auth/switch.yaml, Refreshed); a close ends
+    it, and an ended link never connects again.
   from: [Ends, Operations, principles.Explicit]
   machine:
     states:
       Down: { holds: { why: Down } }
-      Token: { holds: { op: id, dial: Dial }, ends: [Token] }
-      Dialed: { holds: { socket: id, dial: Dial }, ends: [Connected, Closed] }
+      Token: { holds: { op: id }, ends: [Token] }
+      Dialed: { holds: { socket: id }, ends: [Connected, Closed] }
       Open: { holds: { socket: id, answered: u32? } }
       Ended: {}
     inputs:
@@ -174,22 +174,6 @@ Link:
       Dialed: { Connected: Open, Closed: Down, Network: Down, Close: Ended }
       Open: { Closed: Down, Refused: [Token, Dialed, Down], Network: Down, Close: Ended }
       Ended: { Close: Ended }
-
-Dial:
-  rule: >-
-    Why the session's link dials: needed, by a first need, the reconnect clock or the network coming
-    up; or refused, the deployment having refused the session's token on its open socket, so it
-    dials again at once under a fresh one (sync/auth/switch.yaml, Refreshed), as Convex's client
-    stops its socket, fetches the token forced and restarts the socket with no backoff. A refused
-    dial is the deployment answering, so replication stays reachable through it and a watch waits
-    for the deployment's answer (sync/status.yaml, States): it ends when its socket opens, or as a
-    needed dial does, a token, connect or socket failing taking the link down onto the reconnect
-    clock and the network going down leaving it unreachable.
-  from: [Link, principles.Convex, principles.Events, principles.Deterministic]
-  machine:
-    states:
-      Needed: {}
-      Refused: {}
 
 Down:
   rule: >-

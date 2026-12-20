@@ -206,6 +206,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
         remote === undefined
           ? undefined
           : {
+              authRefreshTokenLeewaySeconds: remote.authRefreshTokenLeewaySeconds,
               convexClientHeader: remote.convexClientHeader,
               contractId: runtime.contractId,
               moduleGraphHash: runtime.moduleGraphHash,

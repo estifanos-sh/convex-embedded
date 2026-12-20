@@ -27,6 +27,7 @@ import type {
   Unheld,
   Urls,
 } from "../../../../docs/spec/queries/watches.yaml";
+import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type { Emitted, Paused } from "../../../../docs/spec/sync/status.yaml";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
@@ -514,6 +515,8 @@ export type RemoteMutationSettlement =
     };
 
 export interface RemoteStartOptions {
+  /** {@link Refetch} */
+  authRefreshTokenLeewaySeconds?: number | undefined;
   convexClientHeader?: string;
   moduleGraphHash: string;
   contractId: string;

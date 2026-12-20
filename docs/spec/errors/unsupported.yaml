@@ -3,10 +3,10 @@
 
 Socket:
   rule: >-
-    Options for a socket or token clock the device lacks are refused (`webSocketConstructor`,
-    `onServerDisconnectError`, `reportDebugInfoToConvex`, `authRefreshTokenLeewaySeconds`,
-    `expectAuth`, `initialAuthTokenReuse`): the socket opens where the store runs, and the core
-    fetches a token when asked. The client's option types omit them; one passed anyway is refused.
+    Options for a socket or token wait the device lacks are refused (`webSocketConstructor`,
+    `onServerDisconnectError`, `reportDebugInfoToConvex`, `expectAuth`, `initialAuthTokenReuse`):
+    the socket opens where the store runs, and the core fetches a token for every connection it
+    authenticates; `authRefreshTokenLeewaySeconds` is taken (sync/auth/switch.yaml, Refetch). The client's option types omit them; one passed anyway is refused.
   from: [principles.Typed]
 
 Prewarm:

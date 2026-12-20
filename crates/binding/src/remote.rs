@@ -33,6 +33,9 @@ impl TryFrom<RemoteOptions> for RemoteConfig {
         if let Some(header) = options.convex_client_header {
             config.convex_client_header = remote::ConvexClientHeader::new(header)?;
         }
+        if let Some(leeway) = options.auth_refresh_token_leeway_seconds {
+            config.auth_refresh_token_leeway = leeway;
+        }
         config.runtime = remote::RuntimeWireIdentity {
             schema_hash: options.schema_hash,
             module_graph_hash: options.module_graph_hash,

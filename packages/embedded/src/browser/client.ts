@@ -23,7 +23,10 @@ export class BrowserClient extends EmbeddedClient {
     bundle: BundleIdentity,
     functions: Functions,
   ) {
-    const remote = url === undefined ? undefined : { url };
+    const remote =
+      url === undefined
+        ? undefined
+        : { url, authRefreshTokenLeewaySeconds: options.authRefreshTokenLeewaySeconds };
     super({
       convex: options,
       hosted: remote,

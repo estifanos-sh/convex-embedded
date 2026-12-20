@@ -21,13 +21,13 @@ import Spec.storage.lifecycle.Maintained
 import Spec.storage.lifecycle.Asked
 import Spec.storage.lifecycle.Call
 import Spec.storage.lifecycle.Shut
+import Spec.sync.auth.switch.Refetch
 import Spec.sync.auth.switch.Auth
 import Spec.sync.auth.switch.Confirmation
 import Spec.sync.contracts.Sink
 import Spec.sync.driver.Reset
 import Spec.sync.driver.Seed
 import Spec.sync.driver.Link
-import Spec.sync.driver.Dial
 import Spec.sync.driver.Down
 import Spec.sync.driver.Follow
 import Spec.sync.keys.Join

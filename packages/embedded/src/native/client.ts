@@ -39,7 +39,10 @@ export class ConvexEmbeddedClient extends ProcessClient {
     MobileCrypto.open(globalThis, (bytes) => runtime.random(bytes));
     super({
       convex: options,
-      hosted: url === undefined ? undefined : { url },
+      hosted:
+        url === undefined
+          ? undefined
+          : { url, authRefreshTokenLeewaySeconds: options.authRefreshTokenLeewaySeconds },
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       otel: options.otel,
       store: {

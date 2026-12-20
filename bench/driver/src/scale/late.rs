@@ -436,3 +436,157 @@ pub fn unconfirmed_gate(dir: &Path) -> Result<bool, String> {
     );
     Ok(holds)
 }
+
+/// A JWT the provider answers: issued at 0, expiring a minute later, the `n`th it gives.
+fn jwt(n: u32) -> String {
+    let payload = super::driver::base64(format!(r#"{{"iat":0,"exp":60,"n":{n}}}"#).as_bytes())
+        .replace('+', "-")
+        .replace('/', "_")
+        .replace('=', "");
+    format!("eyJhbGciOiJub25lIn0.{payload}.s")
+}
+
+/// A `Transition` from `from` to `to` (each a query set and identity version, at `ts` and
+/// `ts + 1`), answering the identity read `query`, if any, signed out.
+fn confirmed(query: Option<u64>, from: (u64, u64), to: (u64, u64), ts: u64) -> String {
+    let modifications = query.map_or_default(|query| {
+        format!(
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+            signed_out()
+        )
+    });
+    format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":{},"identity":{},"ts":"{}"}},"endVersion":{{"querySet":{},"identity":{},"ts":"{}"}},"modifications":[{modifications}]}}"#,
+        from.0,
+        from.1,
+        timestamp(ts),
+        to.0,
+        to.1,
+        timestamp(ts + 1),
+    )
+}
+
+/// The `Authenticate` frames among `effects` that name a user token.
+fn authenticates(effects: &[Effect]) -> usize {
+    frames(effects)
+        .iter()
+        .filter(|frame| frame["type"] == "Authenticate" && frame["tokenType"] == "User")
+        .count()
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refetch: a live session's user token, a minute long, confirmed,
+/// then the clock past its lifetime less Convex's ten second leeway: the forced token asks, the
+/// `Authenticate` frames and the socket closes and dials that follow.
+fn refreshed(dir: &Path) -> Result<(usize, usize, usize), String> {
+    let (store, entropy) = store(dir, "late-refreshed")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    let (_, mut set) = identity_read(&flight).ok_or("the session read no identity")?;
+    let start = value::Time::ZERO;
+    driver.input(
+        start,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: Some(1) },
+        },
+    );
+    let (op, _) = asked(&driver.effects()).ok_or("the authentication asked for no token")?;
+    driver.input(
+        start,
+        Input::Token {
+            op,
+            result: Ok(Some(jwt(1))),
+        },
+    );
+    let read = identity_read(&driver.effects());
+    let mut version = (set, 0);
+    let mut ts = 1;
+    let mut confirm = |driver: &mut remote::RemoteDriver, read: Option<(u64, u64)>| {
+        let next = (read.map_or(set, |(_, next)| next), version.1 + 1);
+        let text = confirmed(read.map(|(query, _)| query), version, next, ts);
+        driver.input(
+            start,
+            Input::Frame {
+                socket,
+                text: &text,
+            },
+        );
+        (set, version, ts) = (next.0, next, ts + 1);
+        driver.effects()
+    };
+    let cached = confirm(&mut driver, read);
+    if let Some((op, true)) = asked(&cached) {
+        driver.input(
+            start,
+            Input::Token {
+                op,
+                result: Ok(Some(jwt(2))),
+            },
+        );
+        let read = identity_read(&driver.effects());
+        confirm(&mut driver, read);
+    }
+    let Some(late) = value::Time::decode(55_000.0, 55_000.0) else {
+        return Err("no time 55 s in".to_owned());
+    };
+    driver.due(late);
+    let mut after = driver.effects();
+    let forced = after
+        .iter()
+        .filter(|effect| {
+            matches!(
+                effect,
+                Effect::Auth {
+                    force_refresh: true,
+                    ..
+                }
+            )
+        })
+        .count();
+    if let Some((op, true)) = asked(&after) {
+        driver.input(
+            late,
+            Input::Token {
+                op,
+                result: Ok(Some(jwt(3))),
+            },
+        );
+        after.extend(driver.effects());
+    }
+    let redialed = after
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Close { .. } | Effect::Connect { .. }))
+        .count();
+    println!(
+        "refreshed: {forced} forced token asks, {} Authenticate frames, {redialed} closes and dials",
+        authenticates(&after)
+    );
+    Ok((forced, authenticates(&after), redialed))
+}
+
+/// Green where a live session's token, past its lifetime less the leeway, is fetched again forced
+/// and sent on the same socket, which neither closes nor dials again.
+///
+/// # Errors
+/// A store or driver failure.
+pub fn refreshed_gate(dir: &Path) -> Result<bool, String> {
+    let (forced, sent, redialed) = refreshed(dir)?;
+    let holds = forced == 1 && sent == 1 && redialed == 0;
+    println!(
+        "{}",
+        super::gate(
+            "L2",
+            "auth: a live session's token near its expiry",
+            "forced token asks and Authenticate frames, closes and dials",
+            (1, 1),
+            (forced + sent, redialed),
+            "2, 0",
+            holds
+        )
+    );
+    Ok(holds)
+}

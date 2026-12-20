@@ -809,14 +809,11 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     fn status(&mut self, queued: Queued, reach: bool) {
         let replication = &self.replication;
-        let (connected, reopening, (session, actions, oldest), live) = match &self.client {
-            ClientState::Active(client) if !client.ended() => (
-                client.connected(),
-                client.reopening(),
-                client.inflight(),
-                true,
-            ),
-            ClientState::Active(_) | ClientState::Idle(_) => (false, false, (0, 0, None), false),
+        let (connected, (session, actions, oldest), live) = match &self.client {
+            ClientState::Active(client) if !client.ended() => {
+                (client.connected(), client.inflight(), true)
+            }
+            ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None), false),
         };
         // docs/spec/runtime/kernel.yaml, Counted
         let inflight = queued
@@ -852,8 +849,7 @@ impl Core {
             (ReplicationPhase::Offline, None, Link::Offline)
         } else if let Some(held) = replication.held() {
             (ReplicationPhase::Error, Some(held), Link::Failed)
-        } else if attached && (connected || reopening) {
-            // docs/spec/sync/driver.yaml, Dial
+        } else if attached && connected {
             (ReplicationPhase::Online, None, Link::Reachable)
         } else if attached {
             (ReplicationPhase::Offline, None, Link::Lost)

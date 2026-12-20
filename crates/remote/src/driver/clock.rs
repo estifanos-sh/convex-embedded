@@ -11,6 +11,8 @@ pub enum Cause {
     Silence,
     /// docs/spec/sync/remote.yaml, Clocked
     Scheduled,
+    /// docs/spec/sync/remote.yaml, Clocked
+    Refresh,
 }
 
 /// docs/spec/sync/remote.yaml, Clocked

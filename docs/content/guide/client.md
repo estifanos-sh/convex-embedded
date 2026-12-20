@@ -135,12 +135,13 @@ takes its own:
 Omit the URL (`undefined`) for a device-only client: hosted calls and `client.url` then fail
 `EMBEDDED_OFFLINE`. `otel` is your `@opentelemetry/api` module; every span is mirrored into its tracer.
 
-Of Convex's options, `logger`, `verbose`, `unsavedChangesWarning` and
-`skipConvexDeploymentUrlCheck` work as in Convex. `webSocketConstructor`,
-`onServerDisconnectError`, `reportDebugInfoToConvex`, `authRefreshTokenLeewaySeconds`,
-`expectAuth` and `initialAuthTokenReuse` are not in the options' type, and one passed anyway is
-refused `EMBEDDED_UNSUPPORTED`: the replication socket is opened where the store runs, and the core
-fetches a token when the deployment asks for one. `prewarmQuery`'s `extendSubscriptionFor` is typed
+Of Convex's options, `logger`, `verbose`, `unsavedChangesWarning`,
+`skipConvexDeploymentUrlCheck` and `authRefreshTokenLeewaySeconds` work as in Convex: a token is
+fetched again, forced, its lifetime less the leeway after the deployment confirmed it.
+`webSocketConstructor`, `onServerDisconnectError`, `reportDebugInfoToConvex`, `expectAuth` and
+`initialAuthTokenReuse` are not in the options' type, and one passed anyway is refused
+`EMBEDDED_UNSUPPORTED`: the replication socket is opened where the store runs, and the core
+fetches a token for every connection it authenticates. `prewarmQuery`'s `extendSubscriptionFor` is typed
 `never` and refused where passed anyway. `usePaginatedQuery_experimental` is refused the same way; use
 `usePaginatedQuery`.
 

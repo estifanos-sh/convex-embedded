@@ -2416,6 +2416,7 @@ pub(super) fn remote_options(root: &str) -> Result<binding::RemoteOptions, Strin
     Ok(binding::RemoteOptions {
         url: "http://127.0.0.1:9".to_owned(),
         convex_client_header: None,
+        auth_refresh_token_leeway_seconds: None,
         schema_hash: manifest.schema.hex(),
         module_graph_hash: manifest.graph.hex(),
         contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
