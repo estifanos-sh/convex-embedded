@@ -2,8 +2,8 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
 
 /**
- * The walker's TypeScript parity runner and cost calibration (`bench/walker.ts`), bundled for
- * Node into the module `run.ts --race merge` runs.
+ * The walker's TypeScript parity runner (`bench/walker.ts`), bundled for
+ * Node into the module `run.ts --race gates` runs.
  */
 export default defineConfig({
   root: fileURLToPath(new URL("../", import.meta.url)),
