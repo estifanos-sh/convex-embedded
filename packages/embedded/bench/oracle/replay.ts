@@ -130,6 +130,9 @@ const ADDED = 500_000;
  * record's append over it. */
 const SPANNED = 300_000;
 const LAGGED = 200_000;
+/** The records a device's push call carries at most, as `crates/remote` carries them
+ * (docs/spec/runtime/limits/transactions.yaml, Room): its first and one a context past it. */
+const CARRIES = 1 + LIMITS.pushContexts - LIMITS.settleContexts;
 /** The `labeled` shape's held text, which fits a document beside the row's other fields, and its
  * plain label, which does not fit beside it. */
 const FILLED = LIMITS.documentBytes - 8_000;
@@ -5952,15 +5955,16 @@ export class Replay {
     return out;
   }
 
-  /** A push of `records`, each record its call left unanswered sent again in the next, as the
-   * device sends it: how many their answers cover, and each field answered unstarted, with the
-   * digest of what its row holds. */
+  /** A push of `queued`, each call carrying at most {@link CARRIES} of them and each record a call
+   * left unanswered sent again in the next, as the device sends it: how many their answers cover,
+   * and each field answered unstarted, with the digest of what its row holds. */
   async #push(
-    records: readonly Sent[],
+    queued: readonly Sent[],
     replica = REPLICA,
     at?: number,
     whole = false,
   ): Promise<{ answered: number; unstarted: Map<string, string> }> {
+    const records = queued.slice(0, CARRIES);
     const held = records.some(
       (record) => record.held.length > 0 || this.#read(record).b !== undefined,
     );
@@ -6013,7 +6017,7 @@ export class Replay {
         throw error;
       },
     );
-    if ("unread" in pushed) return await this.#push(records, replica, at, true);
+    if ("unread" in pushed) return await this.#push(queued, replica, at, true);
     const { answer } = pushed;
     this.#cost(records);
     const answers = valueItems(valueField(Registry.value(answer), "answers"));
@@ -6025,7 +6029,7 @@ export class Replay {
         if (at !== answers.length - 1)
           this.#fail("threw", `held record #${record.counter} is not its call's last answer`);
         await this.#wait(record, each, replica);
-        const again = await this.#push(records.slice(at), replica);
+        const again = await this.#push(queued.slice(at), replica);
         return { answered: at + again.answered, unstarted: again.unstarted };
       }
       this.#judge(record, each, replica);
@@ -6043,11 +6047,11 @@ export class Replay {
           valueText(valueField(valueField(chunks, "row") ?? null, "digest")),
         );
     }
-    if (answers.length === 0 || answers.length === records.length)
+    if (answers.length === 0 || answers.length === queued.length)
       return { answered: answers.length, unstarted };
     // docs/spec/sync/push.yaml, Serial
     const rest = await this.#push(
-      await this.#rekey(records.slice(answers.length), unstarted),
+      await this.#rekey(queued.slice(answers.length), unstarted),
       replica,
     );
     return {

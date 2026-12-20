@@ -9,15 +9,6 @@
     "owner": "wkeptdiff"
   },
   {
-    "side": "deployment",
-    "kind": "list",
-    "axis": "judged",
-    "op": "run",
-    "counter": "applies",
-    "growth": 3.4,
-    "owner": "protocol (T-01a291cc)"
-  },
-  {
     "side": "device",
     "kind": "map",
     "axis": "items",
