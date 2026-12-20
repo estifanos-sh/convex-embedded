@@ -725,11 +725,18 @@ impl Watch {
         if changes.withheld.is_empty() {
             return Ok(());
         }
-        let withheld = &changes.withheld;
-        let back = &mut changes.back;
-        answered.retain(|want, subscriber| match want {
-            Want::Chunks(name, ..) if withheld.contains(name) => {
+        let (withheld, back) = (&mut changes.withheld, &mut changes.back);
+        // docs/spec/sync/driver.yaml, Follow
+        for (want, subscriber) in answered.iter() {
+            if let Want::Chunks(name, ..) = want
+                && withheld.contains(name)
+            {
                 back.insert(subscriber.query());
+            }
+        }
+        answered.retain(|want, subscriber| match want {
+            Want::Chunks(name, ..) if back.contains(&subscriber.query()) => {
+                withheld.insert(*name);
                 false
             }
             Want::Chunks(..) | Want::Status(..) | Want::Markers(_) => true,
@@ -1253,12 +1260,20 @@ impl Watch {
         }
         if let Some(open) = self.open.remove(want) {
             let query = open.subscriber.query();
+            let followed = matches!(want, Want::Chunks(..));
             let last = self.queries.get_mut(&query).is_none_or(|wants| {
                 wants.remove(want);
                 wants.is_empty()
             });
             // docs/spec/sync/driver.yaml, Follow
-            if last {
+            if followed && !last {
+                for rest in self.queries.get(&query).into_iter().flatten() {
+                    self.open.remove(rest);
+                }
+                let rows = self.asks.get(&query).into_iter().flatten();
+                self.reasked.extend(rows.cloned());
+            }
+            if last || followed {
                 self.queries.remove(&query);
                 self.asks.remove(&query);
                 self.back.remove(&query);

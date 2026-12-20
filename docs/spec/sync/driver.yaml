@@ -233,7 +233,8 @@ Follow:
     of each of the row's collaborative fields, until its answer, a refusal or the row leaving, the
     rows asked in one turn that one held page discloses going as one query that names each with its
     fields and is answered row by row in that order, so the device holds a follow a page, never a
-    row (a row no page discloses goes alone);
+    row (a row no page discloses goes alone), and a row asking again or leaving ends that query, its
+    other rows asking again without it;
     current under that query once it answered, the device holding what the answer landed, every
     field of the row at the one version the answer read (`lean/Embedded/Held.lean`, `follow_same`,
     `follow_row`), an answer carrying records moving those versions and asking again from them;
@@ -251,8 +252,9 @@ Follow:
     query is stale. A field the device holds no version of, or one below the field's floor, is
     answered with its chunks whole, which land as records past a version do (`collect_same`). A
     chunk answer waits unread while its writer's markers read stands failed, and is lifted on the
-    first transition where that read stands answered; a subscriber holding such a blocked want
-    holds back all its wants, so its one payload is never lifted for a want that cannot take it.
+    first transition where that read stands answered, or while its row waits at a bound
+    (fields/merge.yaml, Holds); a subscriber holding such a waiting want holds back all its wants,
+    so its one payload is never lifted for a want that cannot take it.
   from: [fields/merge.Holds, fields/disclosure.Capability, Ends, principles.Explicit]
   machine:
     states:

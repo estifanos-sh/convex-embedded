@@ -29,6 +29,8 @@ pub(super) struct Socket {
     /// The frames the core sent and the deployment answered, in order, kept only for a gate that
     /// reads them.
     pub(super) heard: Option<Vec<String>>,
+    /// The session whose frames `heard` keeps; every session's when none.
+    pub(super) hearing: Option<u32>,
     /// The documents the last [`Self::write`]'s transaction read and wrote, as the deployment
     /// counted them.
     pub(super) spent: Option<(u64, u64)>,
@@ -85,6 +87,7 @@ impl Socket {
             current: 0,
             sent: BTreeMap::new(),
             heard: None,
+            hearing: None,
             spent: None,
             closed: None,
             closes: Vec::new(),
@@ -465,7 +468,8 @@ impl Socket {
                 let keeps = pushed && late.as_ref().is_some_and(|(late, _)| late(asked));
                 *self.sent.entry(kind).or_default() += 1;
                 let line = serde_json::json!({ "frame": message }).to_string();
-                if let Some(heard) = self.heard.as_mut() {
+                let hears = self.hearing.is_none_or(|session| session == self.session);
+                if let Some(heard) = self.heard.as_mut().filter(|_| hears) {
                     heard.push(message);
                 }
                 let mut texts = self.exchange(&line)?;
@@ -492,7 +496,7 @@ impl Socket {
                 }
                 self.unstalled(&mut texts);
                 for text in texts {
-                    if let Some(heard) = self.heard.as_mut() {
+                    if let Some(heard) = self.heard.as_mut().filter(|_| hears) {
                         heard.push(text.clone());
                     }
                     let response = keeps

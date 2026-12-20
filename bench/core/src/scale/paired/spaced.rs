@@ -142,7 +142,7 @@ const LENGTHS: [usize; 2] = [200, 2_000];
 /// The keystrokes typed at each length, one a turn, each landed before the next.
 const FOLLOWED: usize = 10;
 /// The seat the follower's session holds on the deployment (`Peer::new`).
-const BOB: u32 = 2;
+pub(super) const BOB: u32 = 2;
 /// The reads a held field's landings travel by; a page's `rows` carry the row as Convex renders it.
 const LANDINGS: [&str; 4] = ["chunks", "status", "markers", "follow"];
 const FOLLOWS: &str = "F1: the bytes a follower is handed a remote keystroke into a held text, at 10x the text within 1.6x of 1x (principles.Cost)";

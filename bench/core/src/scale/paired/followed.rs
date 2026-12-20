@@ -6,8 +6,12 @@
 //! Every page inserts three rows with collaborative fields (`pages`, `meta`, `orders`). Gated: the
 //! `follow` reads the device holds open once 100 pages are created are no more than once 10 are,
 //! so a created row no held query returns and no write waits on is let go (Left). Alice then
-//! reopens and holds the first space's list again and, once it lands, the second's: every row the
-//! two lists return follows (Returned), the rows she held before the reopen as the rest.
+//! reopens and holds the first space's list again and, once it lands, the second's: a list's rows
+//! land by their pages, so none follows (fields/log.yaml, Followed).
+//!
+//! In a shared space, Bob types into a page's two blocks in one turn, which follow in one read, and
+//! into the first three times more: no row is named by two of his open follows, so a row that
+//! re-follows leaves the read it shared and that read reruns no more for it (Follow).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -26,14 +30,22 @@ const HELD: u32 = 8;
 const HELD_PAGES: u64 = 3;
 const SAMPLES: [usize; 2] = [10, 100];
 
-/// Each sample's creates and the follow reads open by table.
-type Counted = Vec<(usize, BTreeMap<String, u64>)>;
+/// Bob's edits of the first block after the two are typed together.
+const EDITS: usize = 3;
+
+/// The `follow` reads open, each by its query id with the row ids it names.
+type Open = BTreeMap<u64, Vec<String>>;
+
+/// Each sample's creates and the follow reads open.
+type Counted = Vec<(usize, Open)>;
 
 /// The `follow` reads open on the socket after the frames the core sent: each `ModifyQuerySet`
 /// add of an `embedded:pull` whose request is a follow, less each removal, a `Connect` starting
-/// the set over.
-fn open(heard: &[String]) -> BTreeMap<String, u64> {
-    let mut open: BTreeMap<u64, String> = BTreeMap::new();
+/// the set over. Beside them, over every frame, the reads added, the most rows one read named and
+/// the most rows two open reads named at once.
+fn open(heard: &[String]) -> (Open, [usize; 3]) {
+    let mut open = Open::new();
+    let (mut added, mut widest, mut doubled) = (0, 0, 0);
     for text in heard {
         let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
             continue;
@@ -48,8 +60,14 @@ fn open(heard: &[String]) -> BTreeMap<String, u64> {
                     let request = &change["args"][0]["request"];
                     match change["type"].as_str() {
                         Some("Add") if request["kind"] == "follow" => {
-                            let table = request["table"].as_str().unwrap_or("").to_owned();
-                            open.insert(query, table);
+                            let rows = request["rows"].as_array().into_iter().flatten();
+                            let ids: Vec<String> = rows
+                                .filter_map(|row| row["rowId"].as_str())
+                                .map(str::to_owned)
+                                .collect();
+                            added += 1;
+                            widest = widest.max(ids.len());
+                            open.insert(query, ids);
                         }
                         Some("Remove") => {
                             open.remove(&query);
@@ -57,15 +75,22 @@ fn open(heard: &[String]) -> BTreeMap<String, u64> {
                         _ => {}
                     }
                 }
+                let now = named(&open).values().filter(|reads| **reads > 1).count();
+                doubled = doubled.max(now);
             }
             _ => {}
         }
     }
-    let mut by_table = BTreeMap::new();
-    for table in open.into_values() {
-        *by_table.entry(table).or_default() += 1;
+    (open, [added, widest, doubled])
+}
+
+/// The rows the open `follow` reads name, each with the number of reads naming it.
+fn named(open: &Open) -> BTreeMap<&str, u64> {
+    let mut named = BTreeMap::new();
+    for id in open.values().flatten() {
+        *named.entry(id.as_str()).or_default() += 1;
     }
-    by_table
+    named
 }
 
 fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
@@ -133,7 +158,7 @@ fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
         world.settle()?;
         counted.push((
             sample,
-            open(world.socket.heard.as_deref().unwrap_or_default()),
+            open(world.socket.heard.as_deref().unwrap_or_default()).0,
         ));
     }
     world.restart_between(0, true, &|_| Ok(()))?;
@@ -158,9 +183,58 @@ fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     }
     counted.push((
         created,
-        open(world.socket.heard.as_deref().unwrap_or_default()),
+        open(world.socket.heard.as_deref().unwrap_or_default()).0,
     ));
     Ok(counted)
+}
+
+/// Bob's follow reads over his edits of a shared page's two blocks, typed in one turn and the
+/// first then [`EDITS`] times more: the reads added, the most rows one read named and the most two
+/// open reads named at once.
+fn shared(pack: &str, program: &str, dir: &Path) -> Result<[usize; 3], String> {
+    let (mut world, space, blocks) = super::spaced::space(pack, program, &dir.join("shared"), 0)?;
+    let ran = (|| -> Result<[usize; 3], String> {
+        world.socket.heard = Some(Vec::new());
+        world.socket.hearing = Some(super::spaced::BOB);
+        let bob = world.peers.get_mut(1).ok_or("no second device")?;
+        let mut typed = Vec::with_capacity(blocks.len());
+        for block in &blocks {
+            typed.push(CoreInput::Call {
+                call: bob.driven.next_call(),
+                request: request(
+                    CallKind::Mutation,
+                    "blocks:type",
+                    &typing(&space, block, "", "b"),
+                ),
+            });
+        }
+        bob.driven.drive(typed)?;
+        world.settle()?;
+        let [first, _] = &blocks;
+        let mut shown = "b".to_owned();
+        for _ in 0..EDITS {
+            world.call(
+                1,
+                CallKind::Mutation,
+                "blocks:type",
+                &typing(&space, first, &shown, "e"),
+            )?;
+            shown.push('e');
+        }
+        Ok(open(world.socket.heard.as_deref().unwrap_or_default()).1)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// `blocks:type`'s arguments typing `typed` after `base`.
+fn typing(space: &Value, block: &Value, base: &str, typed: &str) -> Value {
+    object(&[
+        ("space", space.clone()),
+        ("block", block.clone()),
+        ("text", Value::String(format!("{base}{typed}"))),
+        ("base", Value::String(base.to_owned())),
+    ])
 }
 
 fn create(world: &mut World, space: &Value, title: &str) -> Result<(), String> {
@@ -187,36 +261,42 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness/followed"),
         PathBuf::from,
     );
-    let outcome = followed(pack, program, &dir);
+    let outcome = followed(pack, program, &dir)
+        .and_then(|counted| Ok((counted, shared(pack, program, &dir)?)));
     std::fs::remove_dir_all(&dir).ok();
-    let counted = match outcome {
+    let (counted, edited) = match outcome {
         Ok(counted) => counted,
         Err(error) => {
             eprintln!("RED followed: {error}");
             return ExitCode::FAILURE;
         }
     };
-    let total = |tables: &BTreeMap<String, u64>| tables.values().sum::<u64>();
-    for (created, tables) in &counted {
+    let total = |open: &Open| open.len();
+    let rows = |open: &Open| named(open).len();
+    for (created, open) in &counted {
         println!(
             "followed {}",
-            serde_json::json!({ "created": created, "held pages": HELD_PAGES, "open follows": total(tables), "by table": tables })
+            serde_json::json!({ "created": created, "held pages": HELD_PAGES, "open follows": total(open), "followed rows": rows(open) })
         );
     }
-    let returned = HELD_PAGES + u64::from(HELD);
-    let steady =
-        matches!(counted.as_slice(), [(_, few), (_, many), ..] if total(many) <= total(few));
-    let reopened = matches!(counted.as_slice(), [.., (_, after)] if total(after) == returned);
-    let pass = steady && reopened;
+    let [added, widest, doubled] = edited;
+    println!(
+        "followed {}",
+        serde_json::json!({ "block edits": EDITS, "follow reads added": added, "most rows one read named": widest, "most rows two open reads named": doubled })
+    );
+    let steady = matches!(counted.as_slice(), [(_, few), (_, many), ..] if rows(many) <= rows(few));
+    let reopened = matches!(counted.as_slice(), [.., (_, after)] if rows(after) == 0);
+    let single = widest > 1 && doubled == 0;
+    let pass = steady && reopened && single;
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, and a reopened device follows every row its lists return (sync/driver.yaml, Follow)", "pass": pass })
+        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, and a re-followed row leaves its page's read (sync/driver.yaml, Follow)", "pass": pass })
     );
     if pass {
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed every returned row: {reopened}"
+            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}"
         );
         ExitCode::FAILURE
     }
