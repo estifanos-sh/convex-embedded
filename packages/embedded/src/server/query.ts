@@ -616,11 +616,23 @@ async function disclosedRevisions(
 ): Promise<unknown> {
   const path = componentPath(reference) ?? "";
   const listed = path.endsWith("/rev/list");
-  if (!listed && !path.endsWith("/rev/get")) return await read(reference, args, options);
+  const newest = path.endsWith("/rev/newest");
+  if (!listed && !newest && !path.endsWith("/rev/get")) return await read(reference, args, options);
   const answered = await read(reference, { ...args, disclose: true }, options);
   const held = record(answered);
-  const revisions = listed ? (Array.isArray(held?.page) ? held.page : []) : held ? [held] : [];
+  const revisions = newest
+    ? Array.isArray(answered)
+      ? answered
+      : []
+    : listed
+      ? Array.isArray(held?.page)
+        ? held.page
+        : []
+      : held
+        ? [held]
+        : [];
   const bare = revisions.map((revision: unknown) => {
+    if (revision === null) return null;
     const { row, ...rest } = record(revision) ?? {};
     const disclosed = record(row);
     if (disclosed !== undefined) {
@@ -636,6 +648,7 @@ async function disclosedRevisions(
     }
     return rest;
   });
+  if (newest) return bare;
   if (!listed) return held === undefined ? answered : bare[0];
   return { ...held, page: bare };
 }
@@ -646,6 +659,14 @@ export function projectComponentQueryResult(
   result: unknown,
 ): unknown {
   if (path.endsWith("/rev/get")) return projectRevision(tableNames, result);
+  if (path.endsWith("/rev/newest")) {
+    if (!Array.isArray(result))
+      throw hostedError(
+        "EMBEDDED_INVARIANT",
+        "Embedded newest revisions returned a malformed result.",
+      );
+    return result.map((revision) => projectRevision(tableNames, revision));
+  }
   if (path.endsWith("/rev/list")) {
     if (
       typeof result !== "object" ||

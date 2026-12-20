@@ -2060,6 +2060,30 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
+      newest: FunctionReference<
+        "query",
+        "internal",
+        { disclose?: boolean; rowIds: Array<string>; table: string },
+        Array<{
+          code?:
+            | "EMBEDDED_REJECTED"
+            | "EMBEDDED_INADMISSIBLE"
+            | "EMBEDDED_REPLAY_RECLAIMED";
+          createdAt: number;
+          data?: any;
+          deleted: boolean;
+          mutationId: string;
+          origin: "savepoint" | "rejected" | "displaced" | "delete";
+          parentRevId?: string;
+          revId: string;
+          row?: { fields: any; id: string };
+          rowId: string;
+          status: "active" | "retained";
+          table: string;
+          value?: any;
+        } | null>,
+        Name
+      >;
       remove: FunctionReference<
         "mutation",
         "internal",

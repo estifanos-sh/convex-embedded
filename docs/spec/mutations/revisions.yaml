@@ -180,7 +180,7 @@ Stored:
 Replicas:
   rule: >-
     A deployment revision replicates like a row, whoever wrote it: a page reading a row's revisions
-    (`list`, `get`) holds each it returns whole and withholds the rest (sync/pages.yaml, Unreturned),
+    (`list`, `get`, `newest`) holds each it returns whole and withholds the rest (sync/pages.yaml, Unreturned),
     and re-runs on every change to them. A device's own applied write of a revision is released as
     any row its write wrote is (sync/pages.yaml, Applied): it stays while a held query lists it, and
     one no held page returned, whose hosted id the device never learned, leaves the device then, its
@@ -306,10 +306,18 @@ History:
 
 Helpers:
   rule: >-
-    `revisions(table)` registers no function: its receiver's `create`, `get`, `list`, `restore` and
-    `remove` take the calling function's `ctx` first, so revisions are reached only inside the
+    `revisions(table)` registers no function: its receiver's `create`, `get`, `list`, `newest`,
+    `restore` and `remove` take the calling function's `ctx` first, so revisions are reached only inside the
     application's own replicated functions, after their access checks.
   from: [principles.Authorization]
+
+Newest:
+  rule: >-
+    `newest(ctx, ids)` answers each row's newest revision, or `null` for a row with none, in the
+    order of `ids`, as the first of each row's `list` would, in one call of the component: that
+    call's context and one index range a row, so a page of rows costs one call and a range each
+    where a `list` a row costs a call each (principles.Cost).
+  from: [Helpers, Replicas, principles.Cost, runtime/limits/transactions.Guarded]
 
 Kept:
   rule: >-

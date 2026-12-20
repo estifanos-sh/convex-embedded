@@ -43,7 +43,8 @@ export const list = replicated.query({
  * The page's newest revision across its row and its blocks' rows, null when it has none. A block
  * write the deployment refused (one a lock turned away) is kept as a `rejected` revision of the
  * block's row, never the page's, so the page reads each of its blocks' newest too: its blocks
- * through `by_page` and one revision each, what the page's blocks touch and no more.
+ * through `by_page` and their newest revisions in one call, what the page's blocks touch and no
+ * more.
  */
 export const newest = replicated.query({
   args: { id: v.id("pages") },
@@ -53,13 +54,11 @@ export const newest = replicated.query({
     const one = { cursor: null, numItems: 1 };
     let newest: Infer<typeof revisionValidator> | null =
       (await history.list(ctx, id, one)).page[0] ?? null;
-    for await (const block of ctx.db
-      .query("blocks")
-      .withIndex("by_page", (q) => q.eq("page", id))) {
-      const held = (await blocked.list(ctx, block._id, one)).page[0];
-      if (held !== undefined && (newest === null || held.createdAt > newest.createdAt))
-        newest = held;
-    }
+    const blocks = [];
+    for await (const block of ctx.db.query("blocks").withIndex("by_page", (q) => q.eq("page", id)))
+      blocks.push(block._id);
+    for (const held of await blocked.newest(ctx, blocks))
+      if (held !== null && (newest === null || held.createdAt > newest.createdAt)) newest = held;
     return newest;
   },
 });

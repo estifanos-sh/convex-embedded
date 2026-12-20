@@ -15,6 +15,7 @@ import type { EmbeddedMutationCtx, EmbeddedQueryCtx } from "./replicated";
 import { Restored } from "./restored";
 import type {
   Kept,
+  Newest,
   Patch,
   Replayed,
   Restore,
@@ -84,6 +85,21 @@ export class Revisions<
       paginationOpts,
     });
     return { ...listed, page: listed.page.map((held) => ({ ...held, rowId: id })) };
+  }
+
+  /** {@link Newest} */
+  async newest(
+    ctx: EmbeddedQueryCtx<DataModel>,
+    ids: readonly GenericId<Table>[],
+  ): Promise<(Revision<DataModel, Table> | null)[]> {
+    const found = await ctx.runQuery(this.installation.component.rev.newest, {
+      table: this.table,
+      rowIds: ids.map((id) => this.#id(ctx, id)),
+    });
+    return ids.map((id, at) => {
+      const held = found[at];
+      return held === undefined || held === null ? null : { ...held, rowId: id };
+    });
   }
 
   /** {@link Restore}, {@link Patch} */

@@ -15,6 +15,7 @@ import type {
   Content,
   Helpers,
   Kept,
+  Newest,
   Replicas,
   Restore,
   Stored,
@@ -40,6 +41,22 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   async list(where: Where, paginationOpts: PaginationOptions, disclose = false) {
     const page = await this.#page(where, paginationOpts);
     return { ...page, page: page.page.map((row) => Revisions.#value(row, disclose)) };
+  }
+
+  /** {@link Newest} */
+  async newest(table: string, rowIds: readonly string[], disclose = false) {
+    const newest = [];
+    for (const rowId of rowIds) {
+      const row = await this.ctx.db
+        .query("revisions")
+        .withIndex("by_table_and_rowid_and_createdat_and_revid", (q) =>
+          q.eq("table", table).eq("rowId", rowId),
+        )
+        .order("desc")
+        .first();
+      newest.push(row === null ? null : Revisions.#value(row, disclose));
+    }
+    return newest;
   }
 
   /** {@link Content} */

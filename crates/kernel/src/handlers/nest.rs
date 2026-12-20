@@ -13,6 +13,8 @@ use super::state::{EffectsMark, Frame, Staged};
 
 /// docs/spec/runtime/dispatch.yaml, Nested
 const LIST: &str = "_component/embedded/rev:list";
+/// docs/spec/mutations/revisions.yaml, Newest
+const NEWEST: &str = "_component/embedded/rev:newest";
 
 /// docs/spec/runtime/dispatch.yaml, Nested
 const SESSION: &str = "_reference/childComponent/auth/public/getSession";
@@ -143,6 +145,8 @@ impl Session<'_, '_> {
             .unwrap_or_else(|| Value::Object(Object::new()));
         if name == LIST {
             self.lineage(&mut args)?;
+        } else if name == NEWEST {
+            self.newest(&args)?;
         }
         let declared = self.env.registry.declared(function).map_err(authored)?;
         self.validated(declared.args.as_ref(), &args, "args")?;
@@ -262,6 +266,26 @@ impl Session<'_, '_> {
         let mut place = place.clone();
         place.insert("lineage", Value::String(lineage));
         fields.insert("where", Value::Object(place));
+        Ok(())
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Newest
+    fn newest(&mut self, args: &Value) -> Result<(), Fault> {
+        let (Some(table), Some(Value::Array(rows))) = (text(args, "table"), args.get("rowIds"))
+        else {
+            return Ok(());
+        };
+        let kept = self.env.store.named(table).map_err(authored)?;
+        for row in rows.iter().filter_map(Value::as_str) {
+            let moved = match value::RowId::decode(row) {
+                Some(id) => self.env.store.id().lineage(table, id).map_err(authored)? != row,
+                None => false,
+            };
+            self.state
+                .meter
+                .addressed(row, kept, moved, false, &[])
+                .map_err(authored)?;
+        }
         Ok(())
     }
 

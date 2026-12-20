@@ -28,6 +28,8 @@ const listed = {
   where: v.object({ table: v.string(), rowId: v.string(), lineage: v.optional(v.string()) }),
   paginationOpts: paginationOptsValidator(),
 };
+// docs/spec/mutations/revisions.yaml, Newest
+const newest = { table: v.string(), rowIds: v.array(v.string()) };
 /** docs/spec/mutations/revisions.yaml, Replicas */
 const disclose = { disclose: v.optional(v.boolean()) };
 const disclosed = v.object({
@@ -65,6 +67,14 @@ export const revisionFunctions = {
     returns: disclosedPage,
     handler: (ctx: QueryCtx, args: ObjectType<typeof listed> & ObjectType<typeof disclose>) =>
       new Revisions(ctx).list(args.where, args.paginationOpts, args.disclose),
+  },
+
+  /** docs/spec/mutations/revisions.yaml, Newest */
+  newest: {
+    args: { ...newest, ...disclose },
+    returns: v.array(v.union(disclosed, v.null())),
+    handler: (ctx: QueryCtx, args: ObjectType<typeof newest> & ObjectType<typeof disclose>) =>
+      new Revisions(ctx).newest(args.table, args.rowIds, args.disclose),
   },
 
   restore: {

@@ -9,5 +9,6 @@ export const create = mutation(functions.create);
 export const retain = mutation(functions.retain);
 export const get = query(functions.get);
 export const list = query(functions.list);
+export const newest = query(functions.newest);
 export const restore = mutation(functions.restore);
 export const remove = mutation(functions.remove);
