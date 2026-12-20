@@ -826,6 +826,13 @@ impl Chars {
             self.dead.remove(first, len);
             self.drop_gaps(first, len)?;
         }
+        // docs/spec/fields/held.yaml, Joined
+        if self.records.values().next().is_none()
+            && self.retained.is_empty()
+            && self.arrived.is_empty()
+        {
+            self.view.mend()?;
+        }
         Ok(())
     }
 

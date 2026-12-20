@@ -481,6 +481,8 @@ pub struct View {
     /// docs/spec/fields/held.yaml, Moved
     rendered: Flag<bool>,
     origins: Origins,
+    /// docs/spec/fields/held.yaml, Joined
+    seams: std::collections::BTreeSet<Handle>,
 }
 
 #[cold]
@@ -731,6 +733,7 @@ impl View {
             let len = u32::try_from(n).map_err(|_| lost("length"))?;
             let first = self.alloc(len)?;
             cells.push((first, len));
+            self.seams.extend([first, first + len - 1]);
             let (origin, past) = self.origin(items, items, &rest.run, rest.off, u64::from(len))?;
             self.stale();
             self.insert_text(
@@ -903,8 +906,119 @@ impl View {
         if self.shows(handle, len) {
             self.stale();
         }
+        if let Some(before) = self
+            .locate(handle)?
+            .checked_sub(1)
+            .and_then(|items| self.at(items))
+        {
+            self.seams.insert(before);
+        }
         self.release(handle, len);
         self.each(handle, len, &mut Write::Remove)
+    }
+
+    /// docs/spec/fields/held.yaml, Joined
+    pub fn mend(&mut self) -> Result<(), StorageError> {
+        for seam in std::mem::take(&mut self.seams) {
+            let Some(found) = self.tree.find(seam) else {
+                continue;
+            };
+            let (before, ()) = self.tree.prefix(found);
+            let (mut lo, mut hi) = (
+                before.items,
+                before.items + u64::from(self.tree.span(found).len),
+            );
+            while let Some((start, _)) =
+                lo.checked_sub(1)
+                    .and_then(|last| self.unit(last))
+                    .filter(|(start, piece)| {
+                        self.unit(lo)
+                            .is_some_and(|(_, next)| self.joins(piece, next) && *start < lo)
+                    })
+            {
+                lo = start;
+            }
+            while let Some((_, next)) = self.unit(hi).filter(|(_, next)| {
+                self.unit(hi - 1)
+                    .is_some_and(|(_, piece)| self.joins(piece, next))
+            }) {
+                hi += u64::from(next.len);
+            }
+            self.join(lo, hi)?;
+        }
+        Ok(())
+    }
+
+    fn unit(&self, items: u64) -> Option<(u64, &Piece)> {
+        let found = self.tree.seek(&|sum| sum.items, items)?;
+        let (before, ()) = self.tree.prefix(found.at);
+        Some((before.items, self.tree.span(found.at)))
+    }
+
+    fn joins(&self, piece: &Piece, next: &Piece) -> bool {
+        piece.state() == State::Head
+            && next.state() == State::Head
+            && piece.hidden == next.hidden
+            && piece.text().len() + next.text().len() <= BOUND.bytes
+            && match (self.key(piece), self.key(next)) {
+                (Some((run, off)), Some((after, from))) => {
+                    (Rc::ptr_eq(run, after) || run == after) && off + i64::from(piece.len) == from
+                }
+                _ => false,
+            }
+    }
+
+    /// docs/spec/fields/held.yaml, Joined; docs/spec/fields/held.yaml, Cells
+    fn join(&mut self, lo: u64, hi: u64) -> Result<(), StorageError> {
+        let mut pieces = Vec::new();
+        let mut at = lo;
+        while at < hi {
+            let (_, piece) = self.unit(at).ok_or_else(|| lost("joined piece"))?;
+            pieces.push((piece.first, piece.len));
+            at += u64::from(piece.len);
+        }
+        if pieces
+            .windows(2)
+            .all(|pair| pair[0].0 + pair[0].1 == pair[1].0)
+        {
+            return Ok(());
+        }
+        let cells = hi - lo;
+        let len = u32::try_from(cells).map_err(|_| lost("length"))?;
+        if self.room(len as usize).is_err() {
+            return Ok(());
+        }
+        let (first_piece, _) = pieces
+            .first()
+            .copied()
+            .ok_or_else(|| lost("joined piece"))?;
+        let (piece, _) = self.piece(first_piece)?;
+        let (state, hidden) = (piece.state(), piece.hidden);
+        let (run, off) = self
+            .key(piece)
+            .map(|(run, off)| (Run::clone(run), off))
+            .ok_or_else(|| lost("joined key"))?;
+        let mut text = String::new();
+        for (handle, len) in &pieces {
+            text.push_str(&self.text(*handle, *len));
+            self.release(*handle, *len as usize);
+        }
+        self.tree.write(lo, hi, &mut Write::Remove);
+        let first = self.alloc(len)?;
+        let (origin, past) = self.origin(lo, lo, &run, off, cells)?;
+        self.insert_text(lo, first, &text, &|handle, from, len, text| {
+            let mut piece = Piece::new_keyed(
+                handle,
+                len,
+                state,
+                origin,
+                past.saturating_add_unsigned(from),
+                text,
+            );
+            piece.hidden = hidden;
+            piece
+        });
+        Ok(())
     }
 
     fn shows(&self, handle: Handle, len: usize) -> bool {
@@ -1037,6 +1151,12 @@ impl View {
         self.release(handle, len);
         let cells = u64::try_from(len).map_err(|_| lost("length"))?;
         let items = self.locate(handle)?;
+        if let Some(last) = u32::try_from(len)
+            .ok()
+            .and_then(|len| handle.checked_add(len.checked_sub(1)?))
+        {
+            self.seams.extend([handle, last]);
+        }
         let (origin, past) = self.origin(items, items + cells, run, off, cells)?;
         self.each(
             handle,

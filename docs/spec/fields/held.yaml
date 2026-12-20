@@ -85,6 +85,16 @@ Handles:
     never the char of the record before it.
   from: [principles.Cost, Cells]
 
+Joined:
+  rule: >-
+    Head cells hold one piece for each stretch of keys that follow one another in one run, whatever
+    order their handles were minted in: a placement, a re-key or a removal that leaves two such
+    stretches side by side marks where they meet, and once the field holds no record, retained
+    landing or arrival naming a handle, the view joins each marked meeting under handles minted for
+    the joined piece (Cells), within a piece's bound. So a read of a chunk walks the stretches its
+    keys hold, never the history of landings and re-keys that placed them.
+  from: [Cells, Handles, Floored, principles.Cost]
+
 Gap:
   rule: >-
     A key the head no longer holds stays in the view as a hidden gap while a local char of its gap
