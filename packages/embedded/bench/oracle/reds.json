@@ -237,31 +237,6 @@
     "owner": "held fields (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)"
   },
   {
-    "side": "oracle",
-    "class": "lost | the deployment holds no block # device # made by blocks:split amid stall",
-    "steps": [
-      {
-        "op": "stall",
-        "at": 1
-      },
-      {
-        "op": "block",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "split",
-        "at": 1,
-        "block": 2
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "final-ids (T-01a27736)",
-    "cause": "a block inserted and split on a device whose socket the deployment no longer sends transitions: once quiet the deployment holds the insert and not the split; the split waits on the insert's hosted id, which arrives only with a transition; to be green once ids are final at creation"
-  },
-  {
     "side": "planted",
     "class": "lost | the deployment holds no block # device # made by blocks:insert amid reauth, stall",
     "steps": [
@@ -506,44 +481,6 @@
     "entropy": 122,
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "a seat's push carrying its keyless root waits until that root is signed (crates/kernel/src/sealer.rs, withheld)"
-  },
-  {
-    "side": "oracle",
-    "class": "lost | the deployment holds no block # device # made by blocks:split amid cut, stall",
-    "steps": [
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "title",
-        "at": 1,
-        "page": 2
-      },
-      {
-        "op": "cut",
-        "at": 1
-      },
-      {
-        "op": "break",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "stall",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 157,
-    "owner": "push (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)",
-    "cause": "a block split off after its device's links were cut and before its socket stalled never reaches the deployment"
   },
   {
     "side": "planted",
