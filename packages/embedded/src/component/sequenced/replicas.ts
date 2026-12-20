@@ -248,8 +248,7 @@ export class Replicas {
       const after = row.acked ?? -1;
       const acked = Math.max(after, row.readyThrough);
       await db.patch("admissions", row._id, { sealed: true, acked });
-      if (acked > after)
-        await scheduler.runAfter(0, RETIRE, { writer, after, acked, ready: row.readyThrough });
+      await scheduler.runAfter(0, RETIRE, { writer, after, acked, ready: row.readyThrough });
     }
   }
 

@@ -1922,13 +1922,17 @@ impl PushLane {
             }
             // docs/spec/sync/reclaim.yaml, Sealed
             let (front, _) = store.remote().envelope().span()?;
+            let held = store.barrier().read();
             let id = retired
                 .iter()
                 .find(|(_, through)| front.is_some_and(|front| front <= *through))
                 .map(|(id, _)| *id);
             let drained = retired
                 .into_iter()
-                .filter(|(_, through)| front.is_none_or(|front| front > *through))
+                .filter(|(_, through)| {
+                    front.is_none_or(|front| front > *through)
+                        && held.is_none_or(|held| held > *through)
+                })
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>();
             Ok((id, drained))
