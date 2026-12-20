@@ -37,7 +37,8 @@ impl Rooms {
         let principal = Principal::replica(&replica, push.counter);
         let streams: Vec<&Stream> = self.held.values().map(|room| &room.stream).collect();
         let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
-        let resolve = |table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted());
+        let resolve =
+            once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted()));
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
             rules
                 .get(at)
@@ -140,7 +141,7 @@ impl Rooms {
         }
         self.event(store, |event, streams, _| {
             let resolve =
-                |table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted());
+                once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted()));
             let mut moved = Moved::default();
             for (_, stream) in streams {
                 let rule = stream.rule();
@@ -186,7 +187,7 @@ impl Rooms {
         // docs/spec/sync/peers.yaml, Departed
         let image = super::stored(store, table, row)?;
         let resolve =
-            |table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.hosted());
+            once(|table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.hosted()));
         let mut claiming = BTreeSet::new();
         for (scope, room) in &self.held {
             if (room.stream.rule())(&resolve, table, row, image.as_ref())? {
@@ -394,5 +395,21 @@ impl Rooms {
             }
             Ok(moved)
         })
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Projected
+fn once<'a>(
+    resolve: impl Fn(&str, value::RowId<'_>) -> Result<Option<String>, StorageError> + 'a,
+) -> impl Fn(&str, value::RowId<'_>) -> Result<Option<String>, StorageError> + 'a {
+    let asked = std::cell::RefCell::new(std::collections::BTreeMap::new());
+    move |table, id| {
+        let key = (table.to_owned(), id.text().to_owned());
+        if let Some(hosted) = asked.borrow().get(&key) {
+            return Ok(Option::clone(hosted));
+        }
+        let hosted = resolve(table, id)?;
+        asked.borrow_mut().insert(key, hosted.clone());
+        Ok(hosted)
     }
 }
