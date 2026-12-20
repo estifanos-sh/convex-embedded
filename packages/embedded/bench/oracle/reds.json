@@ -1493,5 +1493,161 @@
     "entropy": 204,
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "both devices split a block, then one goes offline and its outline lists one block twice (seed 204)"
+  },
+  {
+    "side": "planted",
+    "class": "locked | device #'s locked screen shows no recovery code",
+    "steps": [
+      {
+        "op": "backup",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "rewind",
+        "at": 0,
+        "late": false
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "b8d5e24d: a locked device reads its synced recovery slot and shows the code it holds (docs/spec/sync/keys.yaml, Recovery, Unlocked)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "backup",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "rewind",
+        "at": 1,
+        "late": false
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "recover",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "f910ace8 and de5e8d5f, which paired's restored, returns and unframed guarded: the marker counts every send the store fenced, a slot found behind its marker is emptied, and an empty slot takes the store a fresh writer (docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Copies). Undone, Bob's page made after his restore mints at a counter his earlier copy spent and is lost"
+  },
+  {
+    "side": "oracle",
+    "class": "settled | device # pages:create never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "backup",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "rewind",
+        "at": 0,
+        "late": false
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "recover",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "Alice, restored and unlocked by her recovery code, creates a page in the room and it never settles; held on 058dfcba, so likely 2ae1d595 or 0ba11370"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:editTitle: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "backup",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "title",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "rewind",
+        "at": 0,
+        "late": true
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "moved",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "moved",
+        "at": 0
+      },
+      {
+        "op": "title",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "a device locked by its restore edits a page's title in a shared space, a keyless audience whose fields a device writes plain (docs/spec/fields/sealed.yaml, Audience), and is refused for want of its account key. Once it writes, this tape is the World's first to make a mutation before the device slot answers (runtime/kernel.yaml, Loaded)"
   }
 ]

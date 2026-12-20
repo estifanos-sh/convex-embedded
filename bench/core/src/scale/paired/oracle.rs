@@ -69,8 +69,8 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 39 kinds, Alice's `sample` and her sample comment's `react`, `quiet`,
-/// `gather` and `elapse`: 83 actions.
+/// One step. Per device: 42 kinds, `rewind` late or not, Alice's `sample` and her sample
+/// comment's `react`, `quiet`, `gather` and `elapse`: 91 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -251,6 +251,27 @@ pub(super) enum Act {
     Empty {
         at: usize,
     },
+    /// Device `at`'s app closed and its store and outbox copied as a backup holds them; the
+    /// host's slot markers, which no backup holds, stay with the device
+    /// (docs/spec/storage/durability.md, Marker).
+    Backup {
+        at: usize,
+    },
+    /// Device `at` restored from its backup once the world is quiet, so every write it made since
+    /// has landed: its app closed, its store and outbox replaced by the backup's and a fresh core
+    /// opened online over them while its host's markers keep the counts they last wrote. `late`,
+    /// its host answers the fresh core's slot reads only at the next quiet, as a keystore that
+    /// answers late does (docs/spec/sync/keys.yaml, Slot; docs/spec/sync/reclaim.yaml, Fresh,
+    /// Copies; docs/spec/runtime/kernel.yaml, Slotted).
+    Rewind {
+        at: usize,
+        late: bool,
+    },
+    /// Device `at`, locked, unlocked with the recovery code its locked screen shows, which its
+    /// synced slot holds (`keys:unlock`; docs/spec/sync/keys.yaml, Recovery, Unlock).
+    Recover {
+        at: usize,
+    },
     /// The frames and link events device `at`'s co-member sent it, taken.
     Take {
         at: usize,
@@ -302,7 +323,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 43;
+    pub(super) const KINDS: usize = 46;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -350,6 +371,9 @@ impl Act {
             Self::Trashes { .. } => 40,
             Self::Empty { .. } => 41,
             Self::Visit { .. } => 42,
+            Self::Backup { .. } => 43,
+            Self::Rewind { .. } => 44,
+            Self::Recover { .. } => 45,
         }
     }
 }
@@ -420,6 +444,8 @@ enum Then {
     },
     /// A link opened: its join page opens.
     Unlocked,
+    /// A locked device unlocked by its recovery code.
+    Recovered,
     /// The device a member of the space its join returned.
     Joined,
     /// The device out of the space it joined.
@@ -527,6 +553,14 @@ pub(super) struct Rooms {
     seating: Vec<(usize, u32, Value)>,
     /// The answers [`Act::Withhold`] held back from each device, which its next close loses.
     withheld: [Vec<CoreInput<'static>>; DEVICES],
+    /// The shared space Alice's sample pages are in (`samples:workspace`).
+    plain: Value,
+    /// Whether each device's store has a backup a rewind restores.
+    backed: [bool; DEVICES],
+    /// Whether each device is locked since its rewind: a new device its account's log does not
+    /// name, which the recovery code its locked screen shows unlocks ([`Act::Recover`];
+    /// docs/spec/sync/keys.yaml, Slot, Recovery, Unlocked).
+    locked: [bool; DEVICES],
     /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
     /// held before the first, and the reactions called since, each once as it is called, since a
     /// relaunch keeps a call that has not settled (docs/spec/mutations/online.yaml, Offline).
@@ -590,6 +624,9 @@ impl Rooms {
             });
         }
         let samples = samples(&mut world.socket, &space)?;
+        let plain = samples
+            .first()
+            .map_or(Value::Null, |(page, _)| page.space.clone());
         let seated = (0..DEVICES).map(|at| (at, space.clone())).collect();
         let mut rooms = Self {
             world,
@@ -601,6 +638,9 @@ impl Rooms {
             seated,
             seating: Vec::new(),
             withheld: [Vec::new(), Vec::new()],
+            plain,
+            backed: [false; DEVICES],
+            locked: [false; DEVICES],
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
             pending: Vec::new(),
@@ -1031,6 +1071,7 @@ impl Rooms {
                 )?;
             }
             Then::Offered { link } => self.links.push(((at + 1) % DEVICES, link)),
+            Then::Recovered => self.locked[at] = false,
             Then::Unlocked => {
                 // A link the device opens joins it whatever it left before (docs/spec/sync/keys.yaml,
                 // Invited, Unlock).
@@ -1503,6 +1544,8 @@ impl Rooms {
             Act::Reauth { at, .. } => Some((at, "reauth")),
             Act::Relaunch { at } => Some((at, "relaunch")),
             Act::Empty { at } => Some((at, "emptied")),
+            Act::Backup { at } => Some((at, "backup")),
+            Act::Rewind { at, .. } => Some((at, "rewound")),
             Act::Crash { at } => Some((at, "crash")),
             Act::Refuse { at, refused: true } => Some((at, "refused")),
             Act::Withhold { at } => Some((at, "withheld")),
@@ -1988,10 +2031,23 @@ impl Rooms {
                     self.world.socket.moved(&mut peer.driven)?;
                 }
             }
-            Act::Relaunch { at } | Act::Crash { at } | Act::Empty { at } => {
+            Act::Relaunch { at }
+            | Act::Crash { at }
+            | Act::Empty { at }
+            | Act::Backup { at }
+            | Act::Rewind { at, .. } => {
+                if let Act::Rewind { late, .. } = *act {
+                    self.act(&Act::Quiet)?;
+                    if late {
+                        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                        peer.unanswered = Some(Vec::new());
+                    }
+                }
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
                 let empty = matches!(act, Act::Empty { .. });
+                let backed = matches!(act, Act::Backup { .. });
+                let rewound = matches!(act, Act::Rewind { .. });
                 // The fresh core starts replicating as a host's open starts it, whatever the
                 // network; the network reaches it as its own input.
                 self.world.relaunched(at, online, &mut |mut driven| {
@@ -2001,10 +2057,17 @@ impl Rooms {
                         if empty {
                             driven.unlaid()?;
                         }
-                        driven.relaunch_between(true, &|_| Ok(()))?;
+                        driven.relaunch_between(true, &|path| {
+                            if backed || rewound {
+                                backup(path, rewound)?;
+                            }
+                            Ok(())
+                        })?;
                         Ok(driven)
                     }
                 })?;
+                self.backed[at] |= backed;
+                self.locked[at] |= rewound;
                 // The app's process went with its core: its calls answer no one, and it opens
                 // its views again as it reopens its screens.
                 // docs/spec/mutations/online.yaml, Offline
@@ -2029,16 +2092,46 @@ impl Rooms {
                     .collect();
                 for page in open {
                     self.pages[page].views[at] = None;
-                    self.view(at, page)?;
+                    if !self.locked[at] || self.pages[page].alone.is_some() {
+                        self.view(at, page)?;
+                    }
                 }
-                self.sheet(at)?;
-                if self.trashes.get(at).is_some_and(Option::is_some) {
-                    self.trashes(at, true)?;
+                if self.locked[at] {
+                    if let Some(trash) = self.trashes.get_mut(at) {
+                        *trash = None;
+                    }
+                } else {
+                    self.sheet(at)?;
+                    if self.trashes.get(at).is_some_and(Option::is_some) {
+                        self.trashes(at, true)?;
+                    }
                 }
+            }
+            Act::Recover { at } => {
+                let state =
+                    self.world
+                        .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+                // A screen still loading its slot's answer offers no code to type.
+                let Some(code) = state.get("recovery").and_then(Value::as_str) else {
+                    return Ok(());
+                };
+                let code = Value::String(code.to_owned());
+                self.call(
+                    at,
+                    "_embedded/keys:unlock",
+                    &object(&[("value", code)]),
+                    false,
+                    Then::Recovered,
+                )?;
             }
             Act::Quiet => {
                 for at in 0..DEVICES {
                     self.late(at)?;
+                    let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                    for (op, name, count) in peer.unanswered.take().unwrap_or_default() {
+                        let slotted = peer.slotted(op, &name, count);
+                        peer.inbox.push(slotted);
+                    }
                     if !self.online(at) {
                         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                         peer.online = true;
@@ -2204,13 +2297,44 @@ impl Rooms {
         offered
     }
 
+    /// The acts device `at`'s screens of its spaces offer now: a page made, a space made, a role
+    /// changed, the trash opened or closed, and its shares.
+    fn spaced(&self, at: usize) -> Vec<(Act, u32)> {
+        let mut offered = Vec::new();
+        if self.pages.len() < PAGES {
+            offered.push((Act::Page { at }, 1));
+            offered.push((Act::Draft { at }, 1));
+            offered.push((Act::Space { at }, 1));
+        }
+        if self.owner(at) {
+            offered.push((Act::Role { at }, 1));
+        }
+        let open = self.trashes.get(at).is_some_and(Option::is_some);
+        offered.push((Act::Trashes { at, open: !open }, 1));
+        offered.extend(self.shares(at));
+        offered
+    }
+
+    /// Whether device `at`'s screens open page `page`: every page of a space it is a member of,
+    /// and once it is locked only the pages of the shared spaces, the room and Alice's samples,
+    /// keyless audiences whose fields a device writes plain (docs/spec/fields/sealed.yaml,
+    /// Audience).
+    fn opens(&self, at: usize, page: usize) -> bool {
+        self.member(at, page)
+            && (!self.locked[at]
+                || self
+                    .pages
+                    .get(page)
+                    .is_some_and(|made| made.space == self.plain || made.space == self.space))
+    }
+
     /// The page acts device `at`'s screens offer now: each page its sidebar lists trashed, or
     /// restored or purged from its Trash screen while that is open; its view opened or closed,
     /// and what an open view shows offers.
     fn paging(&self, at: usize) -> Vec<(Act, u32)> {
         let mut offered = Vec::new();
         for (page, made) in self.pages.iter().enumerate() {
-            if !self.member(at, page) {
+            if !self.opens(at, page) {
                 continue;
             }
             match made.bin {
@@ -2269,15 +2393,14 @@ impl Rooms {
             if !self.pages.is_empty() {
                 choices.push((Act::Visit { at }, 1));
             }
+            choices.push((Act::Backup { at }, 1));
+            if self.backed[at] {
+                choices.extend([false, true].map(|late| (Act::Rewind { at, late }, 1)));
+            }
             if at == 0 && !self.samples.is_empty() && self.pages.len() < PAGES {
                 choices.extend([(Act::Sample { at }, 1), (Act::React { at, room: false }, 1)]);
             }
             choices.push((Act::React { at, room: true }, 1));
-            if self.pages.len() < PAGES {
-                choices.push((Act::Page { at }, 1));
-                choices.push((Act::Draft { at }, 1));
-                choices.push((Act::Space { at }, 1));
-            }
             if self.busy(at) {
                 choices.push((Act::Serve { at }, 4));
                 if online {
@@ -2317,15 +2440,22 @@ impl Rooms {
             choices.push((Act::Reauth { at, other: false }, 1));
             // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
             choices.push((Act::Reauth { at, other: true }, 0));
-            if self.owner(at) {
-                choices.push((Act::Role { at }, 1));
+            // Locked since its rewind, the device's screens make nothing in a space.
+            if self.locked[at] {
+                if self
+                    .world
+                    .peers
+                    .get(at)
+                    .is_some_and(|peer| peer.unanswered.is_none())
+                {
+                    choices.push((Act::Recover { at }, 1));
+                }
+            } else {
+                choices.extend(self.spaced(at));
             }
-            let open = self.trashes.get(at).is_some_and(Option::is_some);
-            choices.push((Act::Trashes { at, open: !open }, 1));
-            choices.extend(self.shares(at));
             choices.extend(self.paging(at));
             for block in 0..self.blocks.len() {
-                if self.listed(at, block).is_none() {
+                if self.listed(at, block).is_none() || !self.opens(at, self.blocks[block].page) {
                     continue;
                 }
                 choices.push((Act::Type { at, block }, 2));
@@ -2351,6 +2481,23 @@ impl Rooms {
         reason = "one quiet world: each check is its own loop"
     )]
     fn quiet(&mut self) -> Result<(), String> {
+        // A device locked since its rewind shows the recovery code its synced slot holds once
+        // the world is quiet (docs/spec/sync/keys.yaml, Recovery, Unlocked).
+        for at in 0..DEVICES {
+            if !self.locked[at] {
+                continue;
+            }
+            let state =
+                self.world
+                    .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+            if state.get("recovery").and_then(Value::as_str).is_none() {
+                self.failed.push((
+                    "locked",
+                    // The class is the first line; what follows is detail.
+                    format!("device {at}'s locked screen shows no recovery code\n  {state:?}"),
+                ));
+            }
+        }
         // A page a call trashed stands where the deployment holds it, whichever commit landed
         // last: an expiry or a purge deleted it, or a restore took it out of the trash.
         for page in 0..self.pages.len() {
@@ -3100,4 +3247,49 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         dir: PathBuf::from(dir),
     };
     tape::run(&notes, args.get(3..).unwrap_or_default())
+}
+
+/// The store at `path` and its outbox copied to their backup beside them, or, `restore`, put back
+/// from it over theirs: every file the store's name begins.
+fn backup(path: &Path, restore: bool) -> Result<(), String> {
+    let (Some(dir), Some(name)) = (
+        path.parent(),
+        path.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return Err("a store path names no file".to_owned());
+    };
+    let saved = dir.join(format!("{name}.backup"));
+    let (from, to) = if restore {
+        (saved.as_path(), dir)
+    } else {
+        drop(std::fs::remove_dir_all(&saved));
+        std::fs::create_dir_all(&saved).map_err(|error| error.to_string())?;
+        (dir, saved.as_path())
+    };
+    if restore {
+        for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if entry.file_type().is_ok_and(|kind| kind.is_file())
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|file| file.starts_with(name))
+            {
+                std::fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|file| file.starts_with(name))
+        {
+            std::fs::copy(entry.path(), to.join(entry.file_name()))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
 }
