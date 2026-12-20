@@ -784,8 +784,10 @@ the same call, which unwinds the run's writes and answers the receipt's value. A
 nothing and files no receipt, so its resend runs again. The receipt retires once the writer's
 acknowledgement reaches that `readyThrough`, or the writer is sealed (mutations/admission.yaml,
 Retired), for its device sends no push past the call before it holds the answer (runtime/kernel.yaml,
-Barred); the value is kept as its JSON
-text in parts of one document each, so any value Convex returns is kept.
+Barred). The value is kept as its JSON text in parts of one document each, written in the run's
+own transaction, so no document bound limits it but Convex's bound on the bytes one transaction
+writes does: a run whose own writes and kept value together cross it fails as that transaction,
+though Convex alone, keeping no value, would have answered it.
 
 ## Dropped
 
