@@ -1668,6 +1668,7 @@ impl<'a> System<'a> {
                         writer: value::Hex::encode(&writer.0),
                         status: None,
                         admission,
+                        folded: None,
                     }),
             );
         }

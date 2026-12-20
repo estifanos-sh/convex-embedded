@@ -375,32 +375,9 @@ export class Pull {
             row: version,
             ...(seed === undefined || seed === version.digest ? {} : { value: asked?.value }),
           };
-        if (answer.kind === "followed")
-          return {
-            kind: "followed" as const,
-            control: answer.control,
-            seed: answer.seed,
-            ...(answer.seeded === undefined ? {} : { seeded: answer.seeded }),
-            row: answer.row,
-            ...(answer.own === undefined ? {} : { own: answer.own }),
-            status: answer.status,
-            folds: answer.folds,
-          };
-        return {
-          kind: "started" as const,
-          control: answer.control,
-          seed: answer.seed,
-          ...(answer.seeded === undefined ? {} : { seeded: answer.seeded }),
-          row: answer.row,
-          router: answer.router,
-          ...(answer.directory === undefined ? {} : { directory: answer.directory }),
-          nested: answer.nested,
-          chunks: answer.chunks,
-          maps: answer.maps,
-          ...(answer.own === undefined ? {} : { own: answer.own }),
-          status: answer.status,
-          ...(answer.raw === undefined ? {} : { raw: answer.raw }),
-        };
+        if (answer.kind === "followed") return answer;
+        const { adopted: _, ...started } = answer;
+        return started;
       }),
     };
   }

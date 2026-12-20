@@ -100,6 +100,8 @@ pub struct Named {
     pub writer: String,
     pub status: Option<Status>,
     pub admission: Admission,
+    /// docs/spec/sync/peers.yaml, Placed
+    pub folded: Option<i64>,
 }
 
 /// docs/spec/sync/reclaim.yaml, Wait, Ahead
@@ -2416,7 +2418,17 @@ fn landing(
             }
         }
     }
+    let fed: Vec<(Writer, i64)> = match &chunks {
+        Chunks::Started { members, .. } => members
+            .iter()
+            .filter_map(|named| Some((Writer(Hex::array(&named.writer)?), named.folded?)))
+            .collect(),
+        Chunks::Unstarted { .. } => Vec::new(),
+    };
     let unkeyed = land(holding, field, chunks, current)?;
+    for (writer, counter) in fed {
+        field.fed(writer, counter);
+    }
     holding.ask = false;
     holding.refused = false;
     holding.chunked = at;

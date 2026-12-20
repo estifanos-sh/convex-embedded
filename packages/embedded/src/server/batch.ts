@@ -510,6 +510,8 @@ export const startedValidator = () =>
           index: v.optional(v.number()),
           next: v.optional(nextValidator()),
           sealed: v.optional(v.literal(true)),
+          /** docs/spec/sync/peers.yaml, Placed */
+          folded: v.optional(v.number()),
         }),
       ),
     ),

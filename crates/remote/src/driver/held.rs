@@ -1600,14 +1600,21 @@ fn members(wire: &Spans<'_>) -> RemoteResult<Vec<Named>> {
             let member = Spans::exact(
                 member,
                 "member",
-                &["writer", "status", "ready", "index", "next", "sealed"],
+                &[
+                    "writer", "status", "ready", "index", "next", "sealed", "folded",
+                ],
             )?;
             let writer = member.string("writer")?;
             let (status, admission) = member_status(&member)?;
+            let folded = member
+                .present("folded")
+                .map(|_| member.integer("folded"))
+                .transpose()?;
             named.push(Named {
                 writer,
                 status,
                 admission,
+                folded,
             });
         }
     }

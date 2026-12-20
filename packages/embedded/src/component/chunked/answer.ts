@@ -10,7 +10,7 @@ import type {
   Slice,
   Unlanded,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Indexed, Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
@@ -58,6 +58,8 @@ export interface Member {
   readonly status: Status | null;
   readonly ready?: number;
   readonly index?: number;
+  /** {@link Placed} */
+  readonly folded?: number;
 }
 
 export interface Asked {
@@ -102,6 +104,7 @@ export class Answers {
     await held.lay();
     const raw = held.raw;
     const replaced = unseeded(version, control.seeded);
+    const fed = version === undefined || adopted || replaced || raw ? -1 : version.counter;
     const folds =
       version === undefined ||
       sameVersion(version, FIRST) ||
@@ -114,7 +117,7 @@ export class Answers {
     if (folds !== undefined)
       return {
         kind: "followed",
-        ...(await this.#named(field, held.digest(value), control, entry, writer, members)),
+        ...(await this.#named(field, held.digest(value), control, entry, writer, members, fed)),
         folds,
       };
     const since =
@@ -187,7 +190,7 @@ export class Answers {
             .map(({ map }) => new Uint8Array(map));
     return {
       kind: "started",
-      ...(await this.#named(field, held.digest(value), control, entry, writer, members)),
+      ...(await this.#named(field, held.digest(value), control, entry, writer, members, fed)),
       maps,
       router: Field.router(held.router),
       ...(directory === undefined ? {} : { directory }),
@@ -205,16 +208,24 @@ export class Answers {
     entry: Version | undefined,
     writer: string | undefined,
     members: readonly Asked[],
+    since: number,
   ): Promise<Named> {
     const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
+    const folded = new Map(
+      (await this.reads.fed(field, since)).map((name) => [name.writer, name.folded]),
+    );
+    const asked = new Map(members.map(({ writer: member, ready }) => [member, ready]));
+    for (const member of folded.keys()) if (!asked.has(member)) asked.set(member, undefined);
     const named: Member[] = [];
-    for (const { writer: member, ready } of members) {
+    for (const [member, ready] of asked) {
       const index = await this.index(field, member);
+      const fed = folded.get(member);
       named.push({
         writer: member,
         status: (await this.status(member, field)) ?? null,
         ...(ready === undefined ? {} : { ready }),
         ...(index === undefined ? {} : { index }),
+        ...(fed === undefined ? {} : { folded: fed }),
       });
     }
     const status = writer === undefined ? undefined : ((await this.status(writer, field)) ?? null);

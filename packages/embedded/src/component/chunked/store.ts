@@ -8,6 +8,7 @@ import type { Admitted } from "./log";
 import { ConvexReads } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Cursor } from "./version";
+import type { Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import type {
   Flipped,
   Hold,
@@ -46,6 +47,8 @@ export interface Reads {
   bodies(field: string): Promise<Doc<"chunkBodies">[]>;
   maps(field: string, since: number): Promise<Doc<"chunkMaps">[]>;
   names(field: string): Promise<Doc<"chunkNames">[]>;
+  /** {@link Placed} */
+  fed(field: string, since: number): Promise<Doc<"chunkNames">[]>;
   rows(field: string, cursor: Cursor, upto: bigint, limit: number): Promise<Doc<"chunkRows">[]>;
   /** {@link CursorLaw} */
   oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null>;

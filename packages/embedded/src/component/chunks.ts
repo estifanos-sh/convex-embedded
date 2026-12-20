@@ -23,7 +23,7 @@ import { Folds } from "./chunked/folds";
 import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
-import { followedValidator } from "../server/batch";
+import { followedValidator, startedValidator } from "../server/batch";
 import {
   askedValidator,
   type Folded as HeldFolds,
@@ -42,7 +42,7 @@ import { Stamp } from "./stamp";
 import { Controls } from "./sequenced/controls";
 import { logPast, ORIGIN, pastOrder } from "./sequenced/log";
 import { ROWS } from "./chunked/fold";
-import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
+import { nextValidator, statusAnswerValidator } from "./status";
 import type {
   Follow,
   Hold,
@@ -113,14 +113,7 @@ const succeeded = async (
 };
 
 const shippedValidator = () =>
-  v.object({
-    kind: v.literal("started"),
-    control: versionValidator(),
-    seed: v.string(),
-    seeded: v.optional(versionValidator()),
-    row: v.object({ version: v.optional(versionValidator()), digest: v.string() }),
-    router: v.bytes(),
-    directory: v.optional(v.bytes()),
+  startedValidator().extend({
     nested: v.array(
       v.object({
         address: v.array(v.string()),
@@ -131,23 +124,6 @@ const shippedValidator = () =>
         maps: v.optional(v.array(v.bytes())),
       }),
     ),
-    chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
-    maps: v.array(v.bytes()),
-    own: v.optional(v.number()),
-    members: v.optional(
-      v.array(
-        v.object({
-          writer: v.string(),
-          status: v.union(v.null(), statusValidator()),
-          ready: v.optional(v.number()),
-          index: v.optional(v.number()),
-          next: v.optional(nextValidator()),
-          sealed: v.optional(v.literal(true)),
-        }),
-      ),
-    ),
-    status: v.union(v.null(), statusValidator()),
-    raw: v.optional(v.any()),
   });
 
 const shipped = (

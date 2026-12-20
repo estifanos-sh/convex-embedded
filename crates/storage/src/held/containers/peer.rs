@@ -223,6 +223,9 @@ impl Containers {
         room: super::Roomed,
         (rows, index): (&[u8], Option<u32>),
     ) -> Result<Option<Dot>, StorageError> {
+        if self.fed.get(&writer).is_some_and(|fed| counter <= *fed) {
+            return Ok(None);
+        }
         let member = (session::ROOMED, writer.tie());
         let slot = self.slot_of(member)?;
         let dot = Dot::member(slot, counter);
@@ -253,6 +256,25 @@ impl Containers {
         record.writer = Some(writer);
         record.room = Some(room);
         Ok(self.enter(dot, record)?.then_some(dot))
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed
+    pub fn fed(&mut self, writer: Writer, counter: i64) -> bool {
+        if self.fed.get(&writer).is_some_and(|fed| counter <= *fed) {
+            return false;
+        }
+        self.fed.insert(writer, counter);
+        self.unsaved_owners = true;
+        let caught: Vec<Dot> = self
+            .foreign
+            .iter()
+            .filter(|(dot, record)| record.writer == Some(writer) && dot.counter <= counter)
+            .map(|(dot, _)| *dot)
+            .collect();
+        for dot in caught {
+            self.forget(dot);
+        }
+        true
     }
 
     /// docs/spec/sync/peers.yaml, Ranked

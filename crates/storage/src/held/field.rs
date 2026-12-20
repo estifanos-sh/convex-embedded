@@ -1105,6 +1105,14 @@ impl Field {
         containers.place_room(writer, counter, room, framed)
     }
 
+    /// docs/spec/sync/peers.yaml, Placed
+    pub fn fed(&mut self, writer: Writer, counter: i64) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Kinds(containers) => containers.fed(writer, counter),
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked
     #[must_use]
     pub fn room_dot(&self, writer: Writer, counter: i64) -> Option<Dot> {

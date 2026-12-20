@@ -740,6 +740,8 @@ pub struct Containers {
     retained: BTreeMap<u64, Landed>,
     kept: Option<Box<Kept>>,
     pub acks: BTreeMap<u32, u64>,
+    /// docs/spec/sync/peers.yaml, Placed
+    fed: BTreeMap<sequence::Writer, i64>,
     pub folds: Box<Folds>,
     /// docs/spec/fields/log.yaml, Raw
     pub raw: Option<Box<Value>>,
@@ -988,6 +990,7 @@ impl Containers {
             retained: BTreeMap::new(),
             kept: None,
             acks: BTreeMap::new(),
+            fed: BTreeMap::new(),
             folds: Box::default(),
             raw: None,
             seed: Seed::Landed,

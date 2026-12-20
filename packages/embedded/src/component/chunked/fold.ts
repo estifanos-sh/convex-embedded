@@ -8,7 +8,7 @@ import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import { type Kind, unnamedValue } from "../../sequence/schema";
-import type { Doc } from "../server";
+import type { Doc, Id } from "../server";
 import { Lines } from "../sequenced/lines";
 import { type Past, pastOrder } from "../sequenced/log";
 import { type First, Field, type Judged, type Row, type Stored, type Written } from "./field";
@@ -32,7 +32,7 @@ import type {
   Slice,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Placed, Ranked } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
@@ -154,7 +154,10 @@ export class Folder {
   #held = false;
   /** docs/spec/sync/peers.yaml, Ranked */
   readonly #taken: Taken[] = [];
+  /** {@link Placed} */
+  readonly #fed = new Map<string, number>();
   readonly #named = new Map<string, number | undefined>();
+  readonly #names = new Map<string, Id<"chunkNames">>();
   readonly #landed: Landed[] = [];
 
   constructor(
@@ -196,7 +199,11 @@ export class Folder {
     const named = this.#born
       ? []
       : await Promise.all(unread.map((writer) => this.store.name(field, writer)));
-    for (const [at, writer] of unread.entries()) this.#named.set(writer, named[at]?.index);
+    for (const [at, writer] of unread.entries()) {
+      const name = named[at];
+      this.#named.set(writer, name?.index);
+      if (name != null) this.#names.set(writer, name._id);
+    }
   }
 
   async #index(field: Field, writer: string, given: Given, adoption = false): Promise<number> {
@@ -208,14 +215,29 @@ export class Folder {
       given.floored = true;
     }
     const index = given.n++;
-    await this.store.insert("chunkNames", {
+    const id = await this.store.insert("chunkNames", {
       field: field.field,
       rowId: field.control.rowId,
       writer,
       index,
     });
     this.#named.set(writer, index);
+    this.#names.set(writer, id);
     return index;
+  }
+
+  #feed(writer: string, counter: number): void {
+    this.#fed.set(writer, Math.max(this.#fed.get(writer) ?? counter, counter));
+  }
+
+  /** {@link Placed} */
+  async #fold(field: string, version: number): Promise<void> {
+    for (const [writer, folded] of this.#fed) {
+      const id = this.#names.get(writer) ?? (await this.store.name(field, writer))?._id;
+      if (id === undefined) throw new EmbeddedInvariantError("chunked: a folded writer unnamed");
+      await this.store.patch("chunkNames", id, { folded, foldedAt: version });
+    }
+    this.#fed.clear();
   }
 
   async #mark(row: Doc<"chunkRows">, flipped: readonly Flipped[]): Promise<void> {
@@ -403,6 +425,7 @@ export class Folder {
         applied += 1;
         last = record.counter;
         this.#taken.push(Folder.#took(row.writer, record.record, rooms));
+        this.#feed(row.writer, record.counter);
         changed = true;
         if (record.retracted === true || Own.replaced(field, row)) continue;
         const ops = Records.folded(record);
@@ -491,6 +514,7 @@ export class Folder {
     const entered = shown || stored !== null;
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies, counter);
+    await this.#fold(asked.field, counter);
     const state = bodies.state(placed.encode(), control.parts);
     weight += (await bodies.flush()) + state.state.byteLength;
     const folds = new Folds(this.store);
@@ -575,6 +599,7 @@ export class Folder {
     const rooms = await this.#rooms(row.writer, records);
     for (const record of records) {
       this.#taken.push(Folder.#took(row.writer, record.record, rooms));
+      this.#feed(row.writer, record.counter);
       if (record.retracted === true) continue;
       const ops = Records.folded(record);
       await field.need(ops, own);

@@ -382,6 +382,7 @@ impl Containers {
                 origin: self.origin.map(|origin| origin.digest),
                 named: self.origin.is_some_and(|origin| origin.named),
                 sequence: self.sequence,
+                fed: self.fed.clone(),
             }
             .encode(),
             ..Flush::default()
@@ -545,6 +546,7 @@ impl Containers {
         field.writes(&writing.owners, writing.members);
         (field.counter, field.offs) = (writing.counter, writing.offs);
         field.sequence = writing.sequence;
+        field.fed = writing.fed;
         field.origin = writing.origin.map(|digest| Origin {
             digest,
             named: writing.named,
