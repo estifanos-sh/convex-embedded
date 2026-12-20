@@ -22,16 +22,15 @@ Watch:
     One change costs the deployment at most plain Convex's rerun of each query it touches, once for
     every device holding the same read, and never grows with what a device holds that the change did
     not touch. So a page is one standing read of its span (`embedded:pull` `rows`) whose arguments
-    name the query, its arguments, the cursor, pinned end, bounds and owed count, and of what the
-    device holds only its rows' fingerprints (`known`), so the answer carries only the rows they
-    do not name (Fingerprint, Unchanged), its feeds following on their own (fields/log.yaml, Feed):
-    devices holding the same rows of one span share one subscription key (Caller), a device
-    subscribes a page once, and Convex runs it again only when a document or
-    range its run read changes, never adding or removing a subscription for a change. Each answer
-    is the run's whole result at its snapshot, as a Convex query's is (Stateless): every row in page
-    order with its fingerprint, a withheld row as Withholds says, or `split`. The device lands it
-    against its store, writing only the rows whose fingerprints differ, and a page's first open is
-    its watch. An answer lands once its transition is past the device's own pushes' fence: Convex
+    name the query, its arguments, the cursor, pinned end, bounds and owed count, and nothing of
+    what the device holds of its rows, its feeds following on their own (fields/log.yaml, Feed):
+    no answer changes them, so a device subscribes a page once and Convex runs it again only when a
+    document or range its run read changes, never adding or removing a subscription for a change,
+    and devices holding one span share one subscription key (Caller). Each answer is the run's
+    whole result at its snapshot, as a Convex query's is (Stateless): every row in page order,
+    whole as an open's (Lean), a withheld row as Withholds says, or `split`. The device names each
+    row's fingerprint and lands the answer against its store, writing only the rows whose
+    fingerprints differ (Unchanged), and a page's first open is its watch. An answer lands once its transition is past the device's own pushes' fence: Convex
     holds every result of a transition valid at the version it reaches and transitions only
     advance, so a landed answer is never older than one the page held, and a row a newer push wrote
     answers over it until released (Applied). A keystroke into a collaborative field changes no
@@ -57,7 +56,7 @@ Caller:
     A page's run reads the caller's identity only where its handler does or it renders a field,
     whose capability seals the identity (fields/disclosure.yaml, Capability), so a run that does
     neither answers every caller Convex would answer alike, and Convex caches it so: a watch of a
-    page that renders no field is one run for every caller holding the same rows of its span, and
+    page that renders no field is one run for every caller watching its span, and
     one rendering a field is one run a caller. A plain call of a replicated query (a Convex
     client's, or any function's `runQuery`) answers its handler's value alone, which holds no
     capability, so it renders unsealed, reading no secret.
@@ -163,8 +162,7 @@ Fingerprint:
     names the table, so no device, user or app chooses it and its 64 bits collide at random, about
     n²/2⁶⁵ among a page's n rows; a member fingerprint stays a digest, so a writer steering a body
     onto a withheld fingerprint pays a 64-bit preimage as before. A collision costs only the
-    device's membership of a row that carries no body: the answer leaves out the withheld row's
-    text and the device names the other row in its place, and nothing more crosses.
+    device's write of a withheld member, which carries no body (Unchanged).
   from: [Watch, principles.Deterministic, principles.Cost]
   source:
     - name: cyrb53

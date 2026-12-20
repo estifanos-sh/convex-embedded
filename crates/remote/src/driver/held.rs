@@ -69,8 +69,6 @@ pub(crate) fn reject(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Name([u8; 32]);
 
-struct Spelled([u8; 64]);
-
 impl Name {
     fn decode(text: &str) -> RemoteResult<Self> {
         Hex::array(text)
@@ -78,28 +76,12 @@ impl Name {
             .ok_or_else(|| undecoded("held field name"))
     }
 
-    fn text(self) -> Spelled {
-        const DIGITS: &[u8; 16] = b"0123456789abcdef";
-        let mut out = [0; 64];
-        for (pair, byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(self.0) {
-            *pair = [
-                DIGITS[usize::from(byte >> 4)],
-                DIGITS[usize::from(byte & 0x0f)],
-            ];
-        }
-        Spelled(out)
+    fn text(self) -> value::Spelled {
+        Hex::spelled(&self.0)
     }
 
     fn owned(self) -> String {
         self.text().to_owned()
-    }
-}
-
-impl std::ops::Deref for Spelled {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        std::str::from_utf8(&self.0).unwrap_or_default()
     }
 }
 

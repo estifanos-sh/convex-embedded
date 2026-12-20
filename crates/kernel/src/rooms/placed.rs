@@ -163,7 +163,6 @@ impl Rooms {
         store: &storage::Step<'_>,
         table: &str,
         row: &str,
-        online: bool,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
         if self.held.is_empty() {
@@ -194,18 +193,10 @@ impl Rooms {
                 claiming.insert(scope.clone());
             }
         }
-        let followed = if online && !claiming.is_empty() {
-            store.fields().prepare(&[(table.to_owned(), id.clone())])?
-        } else {
-            Vec::new()
-        };
         let every = claiming.is_empty();
         self.event(store, |event, streams, _| {
             let mut holds = false;
-            let mut moved = Moved {
-                followed,
-                ..Moved::default()
-            };
+            let mut moved = Moved::default();
             let mut streams = streams
                 .iter_mut()
                 .filter(|(scope, _)| every || claiming.contains(scope))

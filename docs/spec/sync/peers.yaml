@@ -1527,10 +1527,9 @@ Ranked:
     or a switched row shows this end's own writes alone (Released). Each room record so filed
     registers with the replication driver's held state as a session member's placed record does
     (Placed), at its placement and again at the store's open, so the field is held whether or not
-    this end ever wrote it: while online, disclosure of a row in a room this end holds starts
-    following its held fields and reading their canonical chunks from the deployment
-    (fields/log.yaml, Followed, Unlanded); opening a room prepares its already disclosed rows so
-    too. A row outside the held rooms starts no follow for peers. A record placed before those
+    this end ever wrote it: the placement starts following the field and reading its canonical
+    chunks from the deployment (fields/log.yaml, Followed, Unlanded), and a disclosure or a room's
+    opening starts none. A record placed before those
     chunks land follows them from its placement and folds over them once they land, over the
     field's row as it stood only until then, with the seed-digest check unchanged (Placed). Its frame
     names, beside its writer, the index the field's dictionary gave that writer where its author's

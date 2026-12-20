@@ -77,9 +77,6 @@ pub struct SyncClient {
     /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/reset.md, Refused
     reset_refused: bool,
     heard: Vec<Heard>,
-    /// docs/spec/sync/pages.yaml, Watch
-    parting: BTreeMap<QueryId, u32>,
-    parted: Vec<(QueryId, FunctionResult, Timestamp)>,
     /// docs/spec/sync/link.yaml, Counted
     #[cfg(feature = "counters")]
     looks: std::cell::Cell<u64>,
@@ -121,8 +118,6 @@ impl SyncClient {
             paused: None,
             refused: BTreeMap::new(),
             reset_refused: false,
-            parting: BTreeMap::new(),
-            parted: Vec::new(),
             heard: Vec::new(),
             #[cfg(feature = "counters")]
             looks: std::cell::Cell::new(0),
@@ -270,7 +265,6 @@ impl SyncClient {
         self.older_queries.remove(&id);
         let removed = self.results.remove(id);
         self.modify(QuerySetModification::Remove { query_id: id });
-        self.parting.insert(id, self.query_set_version);
         removed
     }
 
@@ -483,8 +477,6 @@ impl SyncClient {
     pub fn restart(&mut self, token: Option<AuthenticationToken>) {
         self.outgoing.clear();
         self.taken.clear();
-        self.parting.clear();
-        self.parted.clear();
         self.identity_version = 0;
         self.older_auth = false;
         self.authenticated = false;
@@ -695,9 +687,8 @@ impl SyncClient {
                 if end_version.identity > start_version.identity {
                     self.older_auth = false;
                 }
-                self.part(end_version.query_set);
                 for modification in modifications {
-                    self.apply(modification, end_version);
+                    self.apply(modification);
                 }
                 self.version = end_version;
                 while let Some(&(ts, request_id)) = self.landing.first() {
@@ -783,7 +774,7 @@ impl SyncClient {
     }
 
     /// docs/spec/sync/link.yaml, Results
-    fn apply(&mut self, modification: StateModification, end: StateVersion) {
+    fn apply(&mut self, modification: StateModification) {
         let (query_id, result) = match modification {
             StateModification::QueryUpdated {
                 query_id,
@@ -826,26 +817,7 @@ impl SyncClient {
         }
         if self.queries.contains_key(&query_id) {
             self.results.write(query_id, result);
-        } else if self.parting.contains_key(&query_id) {
-            self.parted.push((query_id, result, end.ts));
         }
-    }
-
-    /// docs/spec/sync/pages.yaml, Watch
-    fn part(&mut self, through: u32) {
-        self.parted.clear();
-        self.parting.retain(|_, removed| *removed > through);
-    }
-
-    /// docs/spec/sync/link.yaml, Results
-    pub fn parted(&mut self) -> Vec<(QueryId, FunctionResult, Timestamp)> {
-        std::mem::take(&mut self.parted)
-    }
-
-    /// docs/spec/sync/link.yaml, Results
-    #[must_use]
-    pub fn parting(&self, query: &QueryId) -> bool {
-        self.parting.contains_key(query)
     }
 
     pub fn take_heard(&mut self) -> Vec<Heard> {

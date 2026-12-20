@@ -34,7 +34,7 @@ mod writer;
 use std::fmt;
 
 pub use codes::{Codes, Stated};
-pub use digest::{Digest, Domain, Hasher, Hex, Keyed};
+pub use digest::{Digest, Domain, Hasher, Hex, Keyed, Spelled};
 pub use encoded::Encoded;
 pub use entries::Entries;
 pub use entropy::Entropy;

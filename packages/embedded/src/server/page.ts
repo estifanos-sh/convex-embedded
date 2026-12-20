@@ -40,7 +40,6 @@ import type {
   Stateless,
   Watch,
   Withheld,
-  Withholds,
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Grown, Pass, Spent, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Refused as Reset } from "../../../../docs/spec/sync/reset.md";
@@ -110,13 +109,8 @@ export const rowsRequestValidator = () =>
     kind: v.literal("rows"),
     ...spanFields(),
     owed: v.optional(v.literal(true)),
-    /** {@link Fingerprint} */
-    known: v.bytes(),
-    /** {@link Withholds} */
-    withholds: v.optional(v.bytes()),
     /** {@link Scope} */
     scoped: v.optional(v.array(rowValidator())),
-    result: v.optional(v.string()),
     since: v.optional(v.int64()),
     follows: v.optional(
       v.array(
@@ -144,8 +138,6 @@ const splitValidator = () => v.object({ split: v.literal(true) });
 /** {@link Fingerprint}, {@link Tail} */
 const printed = {
   fingerprints: v.bytes(),
-  /** {@link Withholds} */
-  withholds: v.optional(v.bytes()),
   rooms: v.optional(v.bytes()),
   tails: v.optional(v.array(tailedValidator())),
 };
@@ -158,9 +150,6 @@ export const rowsAnsweredValidator = () =>
       ...pageRowsValidator().fields,
       ...resultPartValidator().fields,
     }),
-    v.object({ ...printed, ...pageRowsValidator().fields }),
-    /** {@link Watch} */
-    v.object({ holds: v.literal(true) }),
     splitValidator(),
     spanRefusedValidator(),
   );
@@ -568,17 +557,17 @@ export class Page {
         return { split: true };
       case "refused":
         return Page.refused(answer.refused);
-      case "holds":
-        return { holds: true };
       case "rows": {
         const { answered, tails } = answer.rows;
+        const { part } = answered;
+        if (part === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "A rows read answered no part of its result.");
         return {
           fingerprints: answered.prints,
-          ...(answered.withholds === undefined ? {} : { withholds: answered.withholds }),
           ...Page.roomed(answered),
           ...(tails.length === 0 ? {} : { tails }),
           ...(await this.answer(ctx, bounds, answered)),
-          ...answered.part,
+          ...part,
         };
       }
       default:
@@ -602,54 +591,27 @@ export class Page {
     }
     const { answered, bytes } = spanned;
     const tails = await this.tails(ctx, request.follows ?? [], answered, bytes);
-    const rows = { answered, tails };
-    if (answered.part !== undefined) return { kind: "whole", rows };
-    return Page.carries(answered, request.known, tails.length)
-      ? { kind: "rows", rows }
-      : { kind: "same" };
-  }
-
-  /** {@link Watch}, docs/spec/sync/peers.yaml, Ranked */
-  static carries(this: void, answered: Answered, known: ArrayBuffer, tails: number): boolean {
-    return (
-      answered.rooms !== undefined ||
-      answered.changes.length > 0 ||
-      tails > 0 ||
-      answered.prints.byteLength + Page.withheld(answered) * 8 !== known.byteLength
-    );
+    return { kind: "whole", rows: { answered, tails } };
   }
 
   static roomed(this: void, { rooms }: Answered): { rooms?: ArrayBuffer } {
     return rooms === undefined ? {} : { rooms };
   }
 
-  /** {@link Withholds} */
-  private static withheld({ withholds }: Answered): number {
-    return withholds === undefined ? 0 : new DataView(withholds).getUint32(0);
-  }
-
   /** {@link Tail} */
   private async tails(
     ctx: Reader,
     follows: Follows,
-    { followed, changes }: Answered,
+    { followed }: Answered,
     bytes: number,
   ): Promise<FieldTail[]> {
     if (followed === undefined || followed.length === 0) return [];
     const returned = new Set(followed);
-    const sent = new Set(
-      changes.flatMap((row) =>
-        typeof row === "string"
-          ? []
-          : (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field)),
-      ),
-    );
     const named = new Set<string>();
     const fields = follows.flatMap(({ field, cursor, own, behind, upTo }) => {
       if (named.has(field)) return [];
       named.add(field);
-      return returned.has(field) &&
-        (sent.has(field) || behind === true || own !== undefined || upTo !== undefined)
+      return returned.has(field) && (behind === true || own !== undefined || upTo !== undefined)
         ? [
             {
               field,
@@ -694,16 +656,13 @@ export class Page {
     request: RowsRequest,
     scoped: Pick<Ask, "scoped">,
   ): Promise<
-    | Exclude<Found, { kind: "same" | "rows" | "whole" }>
-    | { kind: "ran"; answered: Answered; bytes: number }
+    Exclude<Found, { kind: "whole" }> | { kind: "ran"; answered: Answered; bytes: number }
   > {
     const covered = Page.covered(await bounds.open(request));
     const ask = {
       ...scoped,
-      known: request.known,
-      ...(request.withholds === undefined ? {} : { withholds: request.withholds }),
+      known: Page.#UNASKED,
       whole: false,
-      ...(request.result === undefined ? {} : { result: request.result }),
       ...(request.follows === undefined || request.follows.length === 0
         ? {}
         : { follows: request.follows.map(({ field }) => field) }),

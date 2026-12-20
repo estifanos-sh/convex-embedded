@@ -5,43 +5,37 @@ What becomes of one held page's watch answer from the moment the deployment buil
 device has taken it up, held it, or read the page again: one state union (`State`) and one total
 step (`step`), the machine the deployment's port (`packages/embedded/src/server/pages.ts`) and the
 device's (`crates/remote/src/driver/pages.rs`) both are. The deployment builds a `rows` read's
-answer from what its run found (`docs/spec/sync/pages.yaml`: Watch, Owed, Known; the answer
-`split`, a refusal, `holds`, or rows with their part standing or whole); the device sees its
-watch's latest answer against what the page holds (Watch: a watch naming another span is replaced,
-one naming other rows waits for the read subscribed again unless its answer changes nothing; the
-push fence, Applied; the open, which lands its pages or is watched again), fetches it and takes it
-up (Watch, Owed, Untaken; `docs/spec/queries/watches.yaml`, StoreRefused); the store lands the
-write, takes nothing of it, or refuses it (Untaken, StoreRefused).
+answer from what its run found (`docs/spec/sync/pages.yaml`: Watch, Owed; the answer `split`, a
+refusal, or the page's rows with its part); the device sees its watch's latest answer against what
+the page holds (Watch: a watch naming another span is replaced; the push fence, Applied; the open,
+which lands its pages or is watched again), fetches it, its part standing where the page holds
+it, and takes it up (Watch, Owed, Untaken; `docs/spec/queries/watches.yaml`, StoreRefused); the
+store lands the write, takes nothing of it, or refuses it (Untaken, StoreRefused).
 
 An event a state does not take changes nothing and does nothing, as a stale answer the lane's
 table of watches drops.
 
 The theorems are what `docs/spec/sync/pages.yaml`, Watch and Untaken ask of it: an answer the device
-fetches is taken up, held, or has the page watched or read again, never dropped
-(`taken_kept`); an answer seen through a watch naming other rows is never held as the page's
-(`drifted_rewatched`); a split re-runs the page (`split_reruns`); a write the store took nothing of
-or refused leaves the page read again or watched, never taken (`untaken_reread`); and the
-deployment answers `holds` exactly when its run found nothing to carry (`holds_same`). `step` is a
-function, so the outcome is deterministic.
+fetches is taken up, held, or has the page read again, never dropped (`taken_kept`); a split
+re-runs the page (`split_reruns`); and a write the store took nothing of or refused leaves the page
+read again or watched, never taken (`untaken_reread`). `step` is a function, so the outcome is
+deterministic.
 -/
 
 namespace Embedded.Pages
 
 /-- What a `rows` read's run found, in the order the deployment's facts decide: its tiling held
-other than one read piece (Known; queries/pagination.yaml, Spent); its run was refused; the read
-carried an owed count (Owed); its run ended past another row than the span's end; it carries
-nothing the read does not name; it carries rows with its part standing; or its part moved. -/
+other than one read piece (queries/pagination.yaml, Spent); its run was refused; the read carried
+an owed count (Owed); its run ended past another row than the span's end; or its rows and part. -/
 inductive Read where
   | pieces
   | refused
   | owed
   | moved
-  | same
-  | rows
   | whole
 deriving DecidableEq, Repr
 
-/-- A rows answer's part: standing, or carried whole. -/
+/-- A rows answer's part as the device fetches it: one the page holds standing, or whole. -/
 inductive Part where
   | stands
   | whole
@@ -51,28 +45,18 @@ deriving DecidableEq, Repr
 inductive Answer where
   | split
   | refused
-  | holds
   | rows (p : Part)
 deriving DecidableEq, Repr
 
 /-- How a page's watch stands to the page when its latest answer is seen, in the order the device
-decides (Watch): it names another span, part, owed count or bound; it names other rows and is the
-open, or its answer is one it took; it holds no answer it has not taken; its answer came before
-the newest push the session's results reach (Applied); it is the open, naming the page; it names
-other rows; or it names the page's rows. -/
+decides (Watch): it names another span, owed count or bound; it holds no answer it has not taken;
+its answer came before the newest push the session's results reach (Applied); it is the open; or
+it is the page's watch. -/
 inductive Seen where
   | off
-  | drifted
   | taken
   | fenced
   | opened
-  | drifts
-  | names
-deriving DecidableEq, Repr
-
-/-- Whether the watch an answer was fetched through names the page's rows. -/
-inductive Rel where
-  | drifts
   | names
 deriving DecidableEq, Repr
 
@@ -119,8 +103,8 @@ inductive State where
   | watched
   /-- Its watch's latest answer has arrived, not yet seen. -/
   | answered
-  /-- The answer is fetched through a watch that names the page's rows or not. -/
-  | fetched (r : Rel)
+  /-- The answer is fetched through the page's watch. -/
+  | fetched
   /-- Its answer waits on the push fence. -/
   | fenced
   /-- Its watch is to be subscribed again. -/
@@ -165,8 +149,6 @@ inductive Effect where
   | stands
   /-- Its refusal is reported again, when its reason is another (Owed). -/
   | report
-  /-- The page holds other rows than its watch names: watched again. -/
-  | drift
   /-- The subscription's answer is settled. -/
   | settle
   | take (k : Kept)
@@ -179,53 +161,41 @@ inductive Effect where
 deriving DecidableEq, Repr
 
 /-- docs/spec/sync/pages.yaml, Watch, Owed: an owed read, a moved end or other than one
-read piece is `split`; nothing to carry is `holds`. -/
+read piece is `split`. -/
 def Read.answer : Read → Answer
   | .pieces | .owed | .moved => .split
   | .refused => .refused
-  | .same => .holds
-  | .rows => .rows .stands
   | .whole => .rows .whole
 
 def Part.kept : Part → Kept
   | .stands => .stood
   | .whole => .asked
 
-/-- What a page whose watch names other rows also does once its answer is held. -/
-def Rel.drift : Rel → List Effect
-  | .drifts => [.drift]
-  | .names => []
-
 /-- docs/spec/sync/pages.yaml, Watch, Owed; docs/spec/queries/watches.yaml, StoreRefused: a split
-reads the page again; an answer that changes nothing the page holds is held, through a watch
-naming other rows only when it carries the rows (a bare `holds` waits for the read subscribed
-again); a refused page's answer naming its refused rows stands, any other reads it again. -/
-def taken : Rel → Answer → Names → State × List Effect
-  | _, .split, _ => (.rerun, [.unfollow, .took, .lapse, .rerun])
-  | .drifts, .holds, _ => (.rewatch, [.rewatch])
-  | .names, .holds, _ => (.watched, [.unrefuse, .held, .settle])
-  | r, .refused, .held => (.watched, [.unrefuse, .report, .held] ++ r.drift ++ [.settle])
-  | _, .refused, _ => (.staged, [.unrefuse, .take .asked])
-  | _, .rows _, .refused => (.watched, [.took, .stands, .settle])
-  | _, .rows _, .refusal => (.rerun, [.unrefuse, .unfollow, .lapse, .rerun, .settle])
-  | r, .rows _, .held => (.watched, [.held] ++ r.drift ++ [.settle])
-  | _, .rows p, .other => (.staged, [.take p.kept])
+reads the page again; an answer that changes nothing the page holds is held; a refused page's
+answer naming its refused rows stands, any other reads it again. -/
+def taken : Answer → Names → State × List Effect
+  | .split, _ => (.rerun, [.unfollow, .took, .lapse, .rerun])
+  | .refused, .held => (.watched, [.unrefuse, .report, .held, .settle])
+  | .refused, _ => (.staged, [.unrefuse, .take .asked])
+  | .rows _, .refused => (.watched, [.took, .stands, .settle])
+  | .rows _, .refusal => (.rerun, [.unrefuse, .unfollow, .lapse, .rerun, .settle])
+  | .rows _, .held => (.watched, [.held, .settle])
+  | .rows p, .other => (.staged, [.take p.kept])
 
 /-- docs/spec/sync/pages.yaml, Watch, Applied. -/
 def seen : Seen → State × List Effect
-  | .off | .drifted => (.rewatch, [.rewatch])
+  | .off => (.rewatch, [.rewatch])
   | .taken => (.watched, [])
   | .fenced => (.fenced, [.fence])
   | .opened => (.reopened, [.reopen])
-  | .drifts => (.fetched .drifts, [])
-  | .names => (.fetched .names, [])
+  | .names => (.fetched, [])
 
 def step : State → Event → State × List Effect
   | .watched, .read r => (.answered, [.answer r.answer])
   | .answered, .see s => seen s
-  | .fetched r, .take a n => taken r a n
-  | .fetched .drifts, .desync => (.rewatch, [.rewatch])
-  | .fetched .names, .desync => (.desynced, [.unfollow, .took, .lapse, .desync])
+  | .fetched, .take a n => taken a n
+  | .fetched, .desync => (.desynced, [.unfollow, .took, .lapse, .desync])
   | .fenced, .reach => (.answered, [])
   | .rewatch, .watch | .reopened, .watch => (.watched, [.watch])
   | .reopened, .lands | .rerun, .ran => (.staged, [.stage])
@@ -237,32 +207,18 @@ def step : State → Event → State × List Effect
 
 /-! ## Laws -/
 
-theorem holds_same (r : Read) : r.answer = .holds ↔ r = .same := by
-  cases r <;> simp [Read.answer]
-
-/-- An answer the device fetches is taken up, held, or has its page watched or read again. -/
-theorem taken_kept (r : Rel) (a : Answer) (n : Names) :
-    (taken r a n).1 = .staged ∨ (taken r a n).1 = .watched ∨ (taken r a n).1 = .rewatch ∨
-      (taken r a n).1 = .rerun := by
-  cases r <;> cases a <;> (try rename_i p; cases p) <;> cases n <;> simp [taken]
+/-- An answer the device fetches is taken up, held, or has its page read again. -/
+theorem taken_kept (a : Answer) (n : Names) :
+    (taken a n).1 = .staged ∨ (taken a n).1 = .watched ∨ (taken a n).1 = .rerun := by
+  cases a <;> (try rename_i p; cases p) <;> cases n <;> simp [taken]
 
 /-- Held answers settle: every fetched answer the page holds settles its subscription. -/
-theorem held_settles (r : Rel) (a : Answer) (n : Names) (h : (taken r a n).1 = .watched) :
-    Effect.settle ∈ (taken r a n).2 := by
-  cases r <;> cases a <;> (try rename_i p; cases p) <;> cases n <;> simp_all [taken, Rel.drift]
+theorem held_settles (a : Answer) (n : Names) (h : (taken a n).1 = .watched) :
+    Effect.settle ∈ (taken a n).2 := by
+  cases a <;> (try rename_i p; cases p) <;> cases n <;> simp_all [taken]
 
-/-- A bare `holds` seen through a watch naming other rows is never held as the page's. -/
-theorem drifted_rewatched (a : Answer) (n : Names) (h : a = .holds) :
-    taken .drifts a n = (.rewatch, [.rewatch]) := by
-  subst h; cases n <;> rfl
-
-/-- A page held through a watch naming other rows is watched again. -/
-theorem drift_watched (a : Answer) (n : Names) (h : Effect.held ∈ (taken .drifts a n).2) :
-    Effect.drift ∈ (taken .drifts a n).2 := by
-  cases a <;> (try rename_i p; cases p) <;> cases n <;> simp_all [taken, Rel.drift]
-
-theorem split_reruns (r : Rel) (n : Names) : (taken r .split n).1 = .rerun := by
-  cases r <;> cases n <;> rfl
+theorem split_reruns (n : Names) : (taken .split n).1 = .rerun := by
+  cases n <;> rfl
 
 /-- A write the store took nothing of or refused is never taken: its page is read again or
 watched holding what the store holds. -/
@@ -272,7 +228,7 @@ theorem untaken_reread (e : Event) (h : e = .untake ∨ e = .discard ∨ e = .re
 
 /-- Only a fetched answer, an open's landing or a re-run stages a write. -/
 theorem staged_by (s : State) (e : Event) (h : s ≠ .staged) (h' : (step s e).1 = .staged) :
-    (∃ r a n, s = .fetched r ∧ e = .take a n) ∨ (s = .reopened ∧ e = .lands) ∨
+    (∃ a n, s = .fetched ∧ e = .take a n) ∨ (s = .reopened ∧ e = .lands) ∨
       (s = .rerun ∧ e = .ran) := by
   cases s <;> cases e <;> (try rename_i x y; cases x <;> cases y) <;>
     (try rename_i x; cases x) <;> simp_all [step, seen, taken]

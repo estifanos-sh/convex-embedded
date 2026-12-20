@@ -342,9 +342,7 @@ impl Bench {
         table: &str,
         row: &str,
     ) -> Result<(), StorageError> {
-        let connected = self.connected;
-        let moved =
-            crate::broken::stepped(store, |step| self.rooms.landed(step, table, row, connected))?;
+        let moved = crate::broken::stepped(store, |step| self.rooms.landed(step, table, row))?;
         self.moved.join(moved);
         Ok(())
     }

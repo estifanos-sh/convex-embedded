@@ -737,7 +737,30 @@ const pagesAxis = async (size: number): Promise<void> => {
   await owner.ask("release");
   await cold.ask("answers");
 
+  // The control: the same first page of pages:list watched by Convex's own client, no device.
+  const plain = new ConvexClient(backend.url);
+  let plainTokens = await passkey.signIn(backend.url, USER);
+  plain.setAuth(async ({ forceRefreshToken }) => {
+    if (forceRefreshToken)
+      plainTokens = (await Passkey.refreshed(backend.url, plainTokens.refresh)) ?? plainTokens;
+    return plainTokens.access;
+  });
+  let listed = "";
+  const listing: Array<() => void> = [];
+  const unlist = plain.onUpdate(
+    makeFunctionReference<"query">("pages:list"),
+    { space: id, paginationOpts: { numItems: PAGE, cursor: null } },
+    (page) => {
+      listed = JSON.stringify(page);
+      for (const each of listing.splice(0)) each();
+    },
+  );
+  const plainUntil = async (needle: string): Promise<number> => {
+    while (!listed.includes(needle)) await new Promise<void>((done) => listing.push(done));
+    return performance.now();
+  };
   const changes: number[] = [];
+  const plainChanges: number[] = [];
   const answered: number[] = [];
   await timed(`pages ${size} remote`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
@@ -745,11 +768,21 @@ const pagesAxis = async (size: number): Promise<void> => {
       const needle = `Moved ${size}-${at}`;
       const shown = cold.until("pages", needle);
       const began = performance.now();
+      const plainShown = plainUntil(needle);
       await hosted.mutation("pages:editTitle", { space: id, id: page, title: needle });
       const seen = await shown;
       changes.push(performance.now() - began);
+      plainChanges.push((await plainShown) - began);
       answered.push(seen.answers);
     }
+  });
+  unlist();
+  await plain.close();
+  report({
+    axis: "pages",
+    size,
+    operation: "remote title change shown (plain Convex control)",
+    ms: spread(plainChanges),
   });
   report(
     {
@@ -1632,7 +1665,9 @@ try {
     let read = 0;
     let written = 0;
     let readBytes = 0;
-    for (const stats of functions.functions(found).values()) {
+    let pulls = 0;
+    for (const [name, stats] of functions.functions(found)) {
+      if (name === "embedded:pull") pulls += stats.count;
       runs += stats.count;
       read += stats.databaseReadDocuments * stats.count;
       written += stats.databaseWriteDocuments * stats.count;
@@ -1642,6 +1677,7 @@ try {
     row.counted = {
       ...row.counted,
       runsPerOp: per(runs),
+      pullsPerOp: per(pulls),
       docsReadPerOp: per(read),
       docsWrittenPerOp: per(written),
       bytesReadPerOp: per(readBytes),

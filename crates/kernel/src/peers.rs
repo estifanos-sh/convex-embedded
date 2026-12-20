@@ -87,7 +87,7 @@ pub(crate) struct Peers {
 enum RoomWork {
     Down,
     Land(Vec<u8>),
-    Landed(String, String, bool),
+    Landed(String, String),
     Settled(
         remote::link::room::Principal,
         String,
@@ -103,7 +103,7 @@ impl RoomWork {
         match self {
             Self::Down => rooms.down(store),
             Self::Land(units) => rooms.land(store, units),
-            Self::Landed(table, row, online) => rooms.landed(store, table, row, *online),
+            Self::Landed(table, row) => rooms.landed(store, table, row),
             Self::Settled(principal, mutation, rejected, mapped, framed) => rooms.settled(
                 store,
                 *principal,
@@ -282,12 +282,9 @@ impl Peers {
         self.drive(store, broken)
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
-    pub(crate) fn landed(&mut self, store: &EmbeddedStore, table: &str, row: &str, online: bool) {
-        self.room_work(
-            store,
-            RoomWork::Landed(table.to_owned(), row.to_owned(), online),
-        );
+    /// docs/spec/sync/peers.yaml, Released
+    pub(crate) fn landed(&mut self, store: &EmbeddedStore, table: &str, row: &str) {
+        self.room_work(store, RoomWork::Landed(table.to_owned(), row.to_owned()));
     }
 
     fn room_work(&mut self, store: &EmbeddedStore, work: RoomWork) {

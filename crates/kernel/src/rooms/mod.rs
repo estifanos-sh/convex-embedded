@@ -329,8 +329,7 @@ impl Rooms {
                 .get(&seat.scope)
                 .is_none_or(|room| room.root != seat.root)
             {
-                let (stream, shown) =
-                    self.opened((store, step), &mut seat, (key, secret), online)?;
+                let (stream, shown) = self.opened(store, &mut seat, (key, secret))?;
                 self.unshown.join(shown);
                 if let Some(old) = self.held.get_mut(&seat.scope) {
                     Self::release(
@@ -420,35 +419,10 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Room
     fn opened(
         &self,
-        (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
+        store: &Arc<EmbeddedStore>,
         seat: &mut Seated,
         (key, secret): (&[u8; 32], &[u8; 32]),
-        online: bool,
     ) -> Result<(Stream, Moved), StorageError> {
-        let mut followed = Vec::new();
-        if online {
-            let mut rows = BTreeSet::new();
-            for page in step.remote().held().list()? {
-                for print in page
-                    .prints
-                    .iter()
-                    .filter(|print| seat.tables.contains_key(print.table.as_ref()))
-                {
-                    if (seat.rule)(
-                        &|table, id| Ok(step.id().resolve(table, id)?.hosted()),
-                        &print.table,
-                        &print.id,
-                        stored(step, &print.table, &print.id)?.as_ref(),
-                    )? && let Some(id) = filed(step, &print.table, &print.id)?
-                    {
-                        rows.insert((print.table.to_string(), id));
-                    }
-                }
-            }
-            followed = step
-                .fields()
-                .prepare(&rows.into_iter().collect::<Vec<_>>())?;
-        }
         let mut stream = Stream::new(
             (Arc::clone(store), seat.scope.ordered()),
             seat.root,
@@ -463,7 +437,6 @@ impl Rooms {
         );
         let mut moved = Self::logged(&mut stream, &seat.before, &seat.log)?;
         moved.join(stream.restore()?.1);
-        moved.followed.extend(followed);
         for (handle, carried) in &self.carried {
             if carried.scope == seat.scope
                 && let Some(link) = self.links.get(&carried.link)

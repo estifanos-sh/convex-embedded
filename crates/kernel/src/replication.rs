@@ -553,7 +553,7 @@ impl Core {
         self.roomed(&row.table, &row.id);
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/peers.yaml, Released
     fn unroomed(&mut self, now: Time) {
         let moved = self.peers.drive(&self.store, &mut self.broken);
         self.rendered(now, moved);
@@ -561,8 +561,7 @@ impl Core {
 
     /// docs/spec/sync/peers.yaml, Released, Frame
     fn roomed(&mut self, table: &str, id: &str) {
-        let online = matches!(&self.client, ClientState::Active(client) if client.connected());
-        self.peers.landed(&self.store, table, id, online);
+        self.peers.landed(&self.store, table, id);
     }
 
     pub(crate) fn reported(&mut self, now: Time, report: Report) {

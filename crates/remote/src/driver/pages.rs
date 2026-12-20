@@ -11,10 +11,6 @@ pub enum Read {
     /// docs/spec/sync/remote.yaml, Stepped
     Moved,
     /// docs/spec/sync/remote.yaml, Stepped
-    Same,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Rows,
-    /// docs/spec/sync/remote.yaml, Stepped
     Whole,
 }
 
@@ -30,7 +26,6 @@ pub enum Part {
 pub enum Answer {
     Split,
     Refused,
-    Holds,
     Rows(Part),
 }
 
@@ -40,22 +35,11 @@ pub enum Seen {
     /// docs/spec/sync/remote.yaml, Stepped
     Off,
     /// docs/spec/sync/remote.yaml, Stepped
-    Drifted,
-    /// docs/spec/sync/remote.yaml, Stepped
     Taken,
     /// docs/spec/sync/remote.yaml, Stepped
     Fenced,
     /// docs/spec/sync/remote.yaml, Stepped
     Opened,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Drifts,
-    Names,
-}
-
-/// docs/spec/sync/remote.yaml, Stepped
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rel {
-    Drifts,
     Names,
 }
 
@@ -98,7 +82,7 @@ pub enum Event {
 pub enum State {
     Watched,
     Answered,
-    Fetched(Rel),
+    Fetched,
     Fenced,
     Rewatch,
     Reopened,
@@ -138,8 +122,6 @@ pub enum Effect {
     Stands,
     /// docs/spec/sync/pages.yaml, Owed
     Report,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Drift,
     Settle,
     Take(Kept),
     Watch,
@@ -160,18 +142,13 @@ pub struct Effects([Option<Effect>; CAP]);
 impl Effects {
     fn of<const N: usize>(effects: [Effect; N]) -> Self {
         const { assert!(N <= CAP, "a step's effects fit its array") };
-        Self::filled(&effects, &[])
-    }
-
-    fn joined<const N: usize, const M: usize>(first: [Effect; N], rest: [Effect; M]) -> Self {
-        const { assert!(N + M <= CAP, "a step's effects fit its array") };
-        Self::filled(&first, &rest)
+        Self::filled(&effects)
     }
 
     #[inline(never)]
-    fn filled(first: &[Effect], rest: &[Effect]) -> Self {
+    fn filled(effects: &[Effect]) -> Self {
         let mut out = [None; CAP];
-        for (slot, effect) in out.iter_mut().zip(first.iter().chain(rest)) {
+        for (slot, effect) in out.iter_mut().zip(effects) {
             *slot = Some(*effect);
         }
         Self(out)
@@ -189,8 +166,6 @@ impl Read {
         match self {
             Self::Pieces | Self::Owed | Self::Moved => Answer::Split,
             Self::Refused => Answer::Refused,
-            Self::Same => Answer::Holds,
-            Self::Rows => Answer::Rows(Part::Stands),
             Self::Whole => Answer::Rows(Part::Whole),
         }
     }
@@ -213,11 +188,8 @@ impl State {
                 (Self::Answered, Effects::of([Effect::Answer(read.answer())]))
             }
             (Self::Answered, Event::See(seen)) => seen_as(seen),
-            (Self::Fetched(rel), Event::Take(answer, names)) => taken(rel, answer, names),
-            (Self::Fetched(Rel::Drifts), Event::Desync) => {
-                (Self::Rewatch, Effects::of([Effect::Rewatch]))
-            }
-            (Self::Fetched(Rel::Names), Event::Desync) => (
+            (Self::Fetched, Event::Take(answer, names)) => taken(answer, names),
+            (Self::Fetched, Event::Desync) => (
                 Self::Desynced,
                 Effects::of([
                     Effect::Unfollow,
@@ -247,7 +219,7 @@ impl State {
             (
                 Self::Watched
                 | Self::Answered
-                | Self::Fetched(_)
+                | Self::Fetched
                 | Self::Fenced
                 | Self::Rewatch
                 | Self::Reopened
@@ -274,46 +246,39 @@ impl State {
 /// docs/spec/sync/pages.yaml, Watch, Applied
 fn seen_as(seen: Seen) -> (State, Effects) {
     match seen {
-        Seen::Off | Seen::Drifted => (State::Rewatch, Effects::of([Effect::Rewatch])),
+        Seen::Off => (State::Rewatch, Effects::of([Effect::Rewatch])),
         Seen::Taken => (State::Watched, Effects::default()),
         Seen::Fenced => (State::Fenced, Effects::of([Effect::Fence])),
         Seen::Opened => (State::Reopened, Effects::of([Effect::Reopen])),
-        Seen::Drifts => (State::Fetched(Rel::Drifts), Effects::default()),
-        Seen::Names => (State::Fetched(Rel::Names), Effects::default()),
+        Seen::Names => (State::Fetched, Effects::default()),
     }
 }
 
 /// docs/spec/sync/pages.yaml, Watch, Owed; docs/spec/queries/watches.yaml, `StoreRefused`
-fn taken(rel: Rel, answer: Answer, names: Names) -> (State, Effects) {
-    fn held<const N: usize>(rel: Rel, first: [Effect; N]) -> (State, Effects) {
-        let effects = match rel {
-            Rel::Drifts => Effects::joined(first, [Effect::Drift, Effect::Settle]),
-            Rel::Names => Effects::joined(first, [Effect::Settle]),
-        };
-        (State::Watched, effects)
-    }
-    match (rel, answer, names) {
-        (_, Answer::Split, _) => (
+fn taken(answer: Answer, names: Names) -> (State, Effects) {
+    match (answer, names) {
+        (Answer::Split, _) => (
             State::Rerun,
             Effects::of([Effect::Unfollow, Effect::Took, Effect::Lapse, Effect::Rerun]),
         ),
-        (Rel::Drifts, Answer::Holds, _) => (State::Rewatch, Effects::of([Effect::Rewatch])),
-        (Rel::Names, Answer::Holds, _) => (
+        (Answer::Refused, Names::Held) => (
             State::Watched,
-            Effects::of([Effect::Unrefuse, Effect::Held, Effect::Settle]),
+            Effects::of([
+                Effect::Unrefuse,
+                Effect::Report,
+                Effect::Held,
+                Effect::Settle,
+            ]),
         ),
-        (_, Answer::Refused, Names::Held) => {
-            held(rel, [Effect::Unrefuse, Effect::Report, Effect::Held])
-        }
-        (_, Answer::Refused, Names::Refused | Names::Refusal | Names::Other) => (
+        (Answer::Refused, Names::Refused | Names::Refusal | Names::Other) => (
             State::Staged,
             Effects::of([Effect::Unrefuse, Effect::Take(Kept::Asked)]),
         ),
-        (_, Answer::Rows(_), Names::Refused) => (
+        (Answer::Rows(_), Names::Refused) => (
             State::Watched,
             Effects::of([Effect::Took, Effect::Stands, Effect::Settle]),
         ),
-        (_, Answer::Rows(_), Names::Refusal) => (
+        (Answer::Rows(_), Names::Refusal) => (
             State::Rerun,
             Effects::of([
                 Effect::Unrefuse,
@@ -323,8 +288,10 @@ fn taken(rel: Rel, answer: Answer, names: Names) -> (State, Effects) {
                 Effect::Settle,
             ]),
         ),
-        (_, Answer::Rows(_), Names::Held) => held(rel, [Effect::Held]),
-        (_, Answer::Rows(part), Names::Other) => {
+        (Answer::Rows(_), Names::Held) => {
+            (State::Watched, Effects::of([Effect::Held, Effect::Settle]))
+        }
+        (Answer::Rows(part), Names::Other) => {
             (State::Staged, Effects::of([Effect::Take(part.kept())]))
         }
     }

@@ -59,8 +59,9 @@ impl PullChange {
     fn decode(
         change: Change<'_>,
         answer: &Shared,
-        (plain_hash, fingerprint): (String, storage::Fingerprint),
+        (plain, fingerprint): (Option<value::Digest>, storage::Fingerprint),
     ) -> RemoteResult<Self> {
+        let plain_hash = plain.map_or_else(String::new, |plain| Hex::encode(&plain));
         let wire = match change {
             Change::Withheld { table, id } => {
                 return Ok(Self {
@@ -172,14 +173,22 @@ pub fn hashed(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<(String, storage
         .map(Change::decode)
         .collect::<RemoteResult<Vec<_>>>()?;
     let files: Vec<&[u8]> = Items::decode(files).into_iter().flatten().collect();
-    hashes(&changes, &files)
+    Ok(hashes(&changes, &files)?
+        .into_iter()
+        .map(|(plain, fingerprint)| {
+            (
+                plain.map_or_else(String::new, |plain| Hex::encode(&plain)),
+                fingerprint,
+            )
+        })
+        .collect())
 }
 
 /// docs/spec/sync/pages.yaml, Lean, Fingerprint
 fn hashes(
     changes: &[Change<'_>],
     files: &[&[u8]],
-) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
+) -> RemoteResult<Vec<(Option<value::Digest>, storage::Fingerprint)>> {
     let mut held = BTreeMap::new();
     for &file in files {
         let file = Spans::open(file, "page file")?;
@@ -199,7 +208,7 @@ fn hashes(
         .map(|change| {
             let change = match change {
                 Change::Withheld { table, id } => {
-                    return Ok((String::new(), storage::Fingerprint::withheld(table, id)));
+                    return Ok((None, storage::Fingerprint::withheld(table, id)));
                 }
                 Change::Row(change) => change,
             };
@@ -221,8 +230,9 @@ fn hashes(
                 let text = text(id, "a row's files must be strings")?;
                 named.push((id, held.get(&text).copied().unwrap_or(&[Tag::NULL])));
             }
-            let fingerprint = storage::Fingerprint::new(table, row_id, &plain, &named);
-            Ok((plain, fingerprint))
+            let fingerprint =
+                storage::Fingerprint::new(table, row_id, &Hex::spelled(&plain), &named);
+            Ok((Some(plain), fingerprint))
         })
         .collect()
 }
@@ -233,7 +243,7 @@ fn spells_text(value: &[u8]) -> bool {
 }
 
 /// docs/spec/sync/pages.yaml, Fingerprint
-fn plain(fields: &[u8], embedded: Option<&[u8]>) -> RemoteResult<String> {
+fn plain(fields: &[u8], embedded: Option<&[u8]>) -> RemoteResult<value::Digest> {
     let body = Spans::open(fields, "a page change's fields")
         .map_err(|_| RemoteError::protocol("a page change holds no fields"))?;
     let kept = |(name, _): &(&str, &[u8])| {
@@ -259,7 +269,7 @@ fn plain(fields: &[u8], embedded: Option<&[u8]>) -> RemoteResult<String> {
     if let Some(entries) = embedded {
         field(&mut hash, "embedded", entries);
     }
-    Ok(Hex::encode(&hash.finish()))
+    Ok(hash.finish())
 }
 
 fn field(hash: &mut Hasher, name: &str, value: &[u8]) {
@@ -403,8 +413,12 @@ fn keys(value: Option<&[u8]>) -> RemoteResult<Vec<String>> {
 /// docs/spec/sync/pages.yaml, Fingerprint
 pub(crate) enum Listed<'a> {
     Members(Option<Vec<PullMember>>),
-    /// docs/spec/sync/pages.yaml, Lean
-    Prints(Vec<u8>, &'a std::sync::Arc<[storage::RemotePrint]>),
+    /// docs/spec/sync/pages.yaml, Lean, Unchanged
+    Prints(
+        Vec<u8>,
+        &'a std::sync::Arc<[storage::RemotePrint]>,
+        Option<&'a str>,
+    ),
 }
 
 /// docs/spec/sync/pages.yaml, Lean, Applied
@@ -606,15 +620,27 @@ impl PullPage {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Lean
-    pub(crate) fn fields(
+    /// docs/spec/sync/pages.yaml, Lean, Unchanged
+    fn unheld(
         fields: &Spans<'_>,
         answer: &Shared,
-        listed: Listed<'_>,
-        seam: Option<Value>,
-    ) -> RemoteResult<Self> {
-        let changes = fields
-            .pages("changes")?
+        listed: &Listed<'_>,
+    ) -> RemoteResult<(Vec<PullChange>, Vec<storage::RemoteFile>)> {
+        let held = match listed {
+            Listed::Prints(_, held, _) => Some(*held),
+            Listed::Members(_) => None,
+        };
+        let holds = |print: &[u8; 8]| {
+            held.is_some_and(|held| held.binary_search_by(|row| row.print.cmp(print)).is_ok())
+        };
+        let mut changes = fields.pages("changes")?;
+        if let Listed::Prints(prints, ..) = listed
+            && prints.len() == changes.len() * 8
+        {
+            let mut listed = prints.as_chunks::<8>().0.iter();
+            changes.retain(|_| listed.next().is_none_or(|print| !holds(print)));
+        }
+        let changes = changes
             .into_iter()
             .map(Change::decode)
             .collect::<RemoteResult<Vec<_>>>()?;
@@ -623,8 +649,35 @@ impl PullPage {
         let changes = changes
             .into_iter()
             .zip(hashes)
+            .filter(|(_, (_, print))| !holds(&print.print))
             .map(|(change, hashed)| PullChange::decode(change, answer, hashed))
             .collect::<RemoteResult<Vec<_>>>()?;
+        let mut files = files
+            .into_iter()
+            .map(PullFile::decode)
+            .collect::<RemoteResult<Vec<_>>>()?;
+        if held.is_some() {
+            let named = changes
+                .iter()
+                .flat_map(|change| change.files.iter().map(String::as_str))
+                .collect::<std::collections::BTreeSet<_>>();
+            files.retain(|file| named.contains(file.storage_id.as_str()));
+        }
+        Ok((changes, files))
+    }
+
+    /// docs/spec/sync/pages.yaml, Lean
+    pub(crate) fn fields(
+        fields: &Spans<'_>,
+        answer: &Shared,
+        listed: Listed<'_>,
+        seam: Option<Value>,
+    ) -> RemoteResult<Self> {
+        let (changes, files) = Self::unheld(fields, answer, &listed)?;
+        let part = match &listed {
+            Listed::Prints(_, _, part) => *part,
+            Listed::Members(_) => None,
+        };
         let mut tables = Names::default();
         let carried = |change: &PullChange| PullMember {
             table: tables.name(0, &change.row.table),
@@ -634,7 +687,7 @@ impl PullPage {
         let (members, removed, prints) = match listed {
             Listed::Members(Some(members)) => (members, None, None),
             Listed::Members(None) => (changes.iter().map(carried).collect(), None, None),
-            Listed::Prints(prints, held) => {
+            Listed::Prints(prints, held, _) => {
                 let (members, removed) = Self::listed(&changes, &prints, held)?;
                 (
                     members,
@@ -643,11 +696,9 @@ impl PullPage {
                 )
             }
         };
-        let files = files
-            .into_iter()
-            .map(PullFile::decode)
-            .collect::<RemoteResult<Vec<_>>>()?;
+        let standing = part.is_some() && fields.optional_string("resultHash")?.as_deref() == part;
         let result = match fields.present("result") {
+            Some(_) if standing => PullPart::Stands,
             Some(skeleton) => {
                 let skeleton =
                     Value::decode(skeleton).map_err(|_| fields.invalid("result", "a value"))?;

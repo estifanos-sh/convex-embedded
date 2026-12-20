@@ -27,8 +27,8 @@ Tail:
     one entry further on, so no field named first starves the rest, the fields whose writes wait
     ahead of those whose do not. Its answer carries a named field's tail, the feed's answer of it
     bound by the run's snapshot or the entry's `upTo` where that is earlier, which it names
-    (`upTo`), only when the run returned the row with that field and either the device does not hold
-    the row's fingerprint or the entry names `behind`, `own` or `upTo`: row and tail are one read at
+    (`upTo`), only when the run returned the row with that field and the entry names `behind`,
+    `own` or `upTo`: row and tail are one read at
     one snapshot, disclosed by the run itself, so no capability guards it. The answer reads its
     tails in one component call after the run, and only an answer carrying one makes it, for the
     run's keys are read before it and the rows it returns are known only after; a watch naming no

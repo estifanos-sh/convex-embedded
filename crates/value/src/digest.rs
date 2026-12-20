@@ -164,6 +164,17 @@ impl Drop for Hasher {
 /// docs/spec/runtime/value.yaml, Hashed
 pub struct Hex;
 
+/// docs/spec/runtime/value.yaml, Hashed
+pub struct Spelled([[ascii::Char; 2]; 32]);
+
+impl std::ops::Deref for Spelled {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0.as_flattened().as_str()
+    }
+}
+
 impl Hex {
     const DIGITS: [ascii::Char; 16] = {
         use ascii::Char::{
@@ -205,6 +216,12 @@ impl Hex {
     #[must_use]
     pub fn digits<const N: usize>(bytes: &[u8; N]) -> [[ascii::Char; 2]; N] {
         bytes.map(|byte| Self::PAIRS[usize::from(byte)])
+    }
+
+    /// docs/spec/runtime/value.yaml, Hashed
+    #[must_use]
+    pub fn spelled(digest: &Digest) -> Spelled {
+        Spelled(Self::digits(digest))
     }
 
     /// docs/spec/runtime/value.yaml, Hashed

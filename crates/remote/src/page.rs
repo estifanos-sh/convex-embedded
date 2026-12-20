@@ -194,7 +194,6 @@ impl Follows {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spanned {
     Rows(Box<PageAnswer>),
-    Holds,
     Split,
     Refused(Box<PageAnswer>),
 }
@@ -204,24 +203,11 @@ impl Span {
     #[must_use]
     pub fn rows(
         seam: &::value::Object,
-        known: Vec<u8>,
-        (result, owed, since): (Option<&str>, bool, Option<i64>),
+        (owed, since): (bool, Option<i64>),
         follows: &[Follows],
-        withholds: Option<[u8; 12]>,
         scoped: &[storage::RemotePrint],
     ) -> ConvexArgs {
-        let mut rows = Self::scoped(
-            Object::of(seam.clone())
-                .text("kind", "rows")
-                .value("known", Value::Bytes(known)),
-            scoped,
-        );
-        if let Some(withholds) = withholds {
-            rows = rows.value("withholds", Value::Bytes(withholds.to_vec()));
-        }
-        if let Some(result) = result {
-            rows = rows.text("result", result);
-        }
+        let mut rows = Self::scoped(Object::of(seam.clone()).text("kind", "rows"), scoped);
         if owed {
             rows = rows.value("owed", Value::Boolean(true));
         }
@@ -239,7 +225,7 @@ impl Span {
     pub fn fetched(
         answer: &::value::Shared,
         page_id: &str,
-        held: &std::sync::Arc<[storage::RemotePrint]>,
+        (held, part): (&std::sync::Arc<[storage::RemotePrint]>, Option<&str>),
     ) -> RemoteResult<Spanned> {
         let fields = match Self::other(answer, page_id, "embedded:pull rows")? {
             Ok(spanned) => return Ok(spanned),
@@ -247,7 +233,6 @@ impl Span {
         };
         fields.only(&[
             "split",
-            "holds",
             "fingerprints",
             "tails",
             "seam",
@@ -259,17 +244,9 @@ impl Span {
             "resultItems",
             "withheld",
             "resultHash",
-            "withholds",
             "rooms",
         ])?;
-        let mut prints = Self::prints(&fields)?;
-        if fields.present("withholds").is_some() {
-            let named = fields.bytes("withholds")?;
-            if Self::withholds(held).as_ref().map(<[u8; 12]>::as_slice) != Some(named.as_slice()) {
-                return Err(unwithheld());
-            }
-            prints.extend(Self::withheld(held).flat_map(|row| row.print));
-        }
+        let prints = Self::prints(&fields)?;
         let tails = match fields.optional_array("tails")? {
             None => Vec::new(),
             Some(tails) => tails
@@ -277,7 +254,7 @@ impl Span {
                 .collect::<RemoteResult<Vec<_>>>()?,
         };
         let seam = fields.value("seam")?;
-        let mut page = PullPage::fields(&fields, answer, Listed::Prints(prints, held), seam)?;
+        let mut page = PullPage::fields(&fields, answer, Listed::Prints(prints, held, part), seam)?;
         page.tails = tails;
         Ok(Spanned::Rows(Box::new(PageAnswer::Rows {
             page_id: page_id.to_owned(),
@@ -300,34 +277,6 @@ impl Span {
             })
             .collect();
         request.value("scoped", Value::Array(rows))
-    }
-
-    /// docs/spec/sync/pages.yaml, Withholds
-    #[must_use]
-    pub fn withholds(held: &[storage::RemotePrint]) -> Option<[u8; 12]> {
-        let mut count = 0_u32;
-        let mut sum = 0_u64;
-        for row in Self::withheld(held) {
-            count = count.wrapping_add(1);
-            sum = sum.wrapping_add(u64::from_be_bytes(row.print));
-        }
-        if count == 0 {
-            return None;
-        }
-        let mut withholds = [0_u8; 12];
-        for (slot, byte) in withholds
-            .iter_mut()
-            .zip(count.to_be_bytes().into_iter().chain(sum.to_be_bytes()))
-        {
-            *slot = byte;
-        }
-        Some(withholds)
-    }
-
-    /// docs/spec/sync/pages.yaml, Fingerprint
-    fn withheld(held: &[storage::RemotePrint]) -> impl Iterator<Item = &storage::RemotePrint> {
-        held.iter()
-            .filter(|row| storage::Fingerprint::withheld(&row.table, &row.id).print == row.print)
     }
 
     fn prints(fields: &Spans<'_>) -> RemoteResult<Vec<u8>> {
@@ -354,10 +303,6 @@ impl Span {
         if fields.optional_boolean("split")? == Some(true) {
             fields.only(&["split"])?;
             return Ok(Ok(Spanned::Split));
-        }
-        if fields.optional_boolean("holds")? == Some(true) {
-            fields.only(&["split", "holds"])?;
-            return Ok(Ok(Spanned::Holds));
         }
         Ok(Err(fields))
     }
@@ -481,16 +426,4 @@ impl PageAnswer {
         let page = PullPage::fields(fields, answer, Listed::Members(members), seam)?;
         Ok(Self::Rows { page_id, page })
     }
-}
-
-/// docs/spec/sync/pages.yaml, Withholds
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unwithheld() -> RemoteError {
-    RemoteError::Storage(storage::StorageError::Desync {
-        table: "withholds".to_owned(),
-        row_id: String::new(),
-        lacks: "held withheld rows",
-    })
 }

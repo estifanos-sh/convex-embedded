@@ -26,7 +26,6 @@ import { KnownPrints } from "./known";
 import { Position } from "./position";
 import { Sized } from "./sized";
 import { WithheldRow } from "./withheld";
-import { WithheldSum } from "./withholds";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Ranked, Scope } from "../../../../docs/spec/sync/peers.yaml";
@@ -120,8 +119,6 @@ export const askValidator = () =>
     bytes: v.optional(v.number()),
     prints: v.optional(v.literal(false)),
     follows: v.optional(v.array(v.string())),
-    /** {@link Withholds} */
-    withholds: v.optional(v.bytes()),
     /** {@link Scope} */
     scoped: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
   });
@@ -147,8 +144,6 @@ export const answeredValidator = () =>
     part: v.optional(resultPartValidator()),
     resultHash: v.string(),
     followed: v.optional(v.array(v.string())),
-    /** {@link Withholds} */
-    withholds: v.optional(v.bytes()),
   });
 export type Answered = Infer<ReturnType<typeof answeredValidator>>;
 
@@ -248,7 +243,6 @@ export class Answer {
     const hashes = new Prints();
     const sent: Sent[] = [];
     const none: string[] = [];
-    const withholds = new WithheldSum();
     const part = resultPart(value, rows, returned, minted);
     const sized = new Sized(this.ctx.meta);
     await sized.set("prints", prints.buffer);
@@ -263,10 +257,8 @@ export class Answer {
       if (row === undefined) continue;
       if (!returned.has(row)) {
         if (printing) prints.set(hashes.withheld(row.table, row.rowId), at * 8);
-        if (!printing || ask.whole || !known.has(printed, at * 8)) {
+        if (!printing || ask.whole || !known.has(printed, at * 8))
           await send({ row, files: none, text: WithheldRow.encode(row.table, row.rowId) });
-          withholds.unknown();
-        } else withholds.add(memberKey(row.table, row.rowId), printed, at * 8);
         continue;
       }
       const files = await this.#stored(row, stored);
@@ -288,10 +280,6 @@ export class Answer {
       );
       prints.set(print, at * 8);
       if (!known.has(printed, at * 8)) await send({ row, files });
-    }
-    if (!ask.whole && printing && withholds.names(ask.withholds)) {
-      await sized.set("prints", Answer.#returned(prints, rows, returned));
-      await sized.set("withholds", withholds.encode());
     }
     if (ask.follows !== undefined) {
       const follows = new Set(ask.follows);
@@ -351,18 +339,6 @@ export class Answer {
   }
 
   /** {@link Withholds} */
-  static #returned(
-    this: void,
-    prints: Uint8Array,
-    rows: readonly QueryRow[],
-    returned: ReadonlySet<QueryRow>,
-  ): ArrayBuffer {
-    const places = rows.flatMap((row, place) => (returned.has(row) ? [place] : []));
-    const kept = new Uint8Array(places.length * 8);
-    places.forEach((place, at) => kept.set(prints.subarray(place * 8, place * 8 + 8), at * 8));
-    return kept.buffer;
-  }
-
   /** {@link Watch} */
   static kept(this: void, answered: Answered, known: KnownPrints): Answered {
     const prints = new DataView(answered.prints);
