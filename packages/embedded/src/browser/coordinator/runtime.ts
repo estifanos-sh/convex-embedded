@@ -535,7 +535,10 @@ export class Coordinator {
 
   /** {@link Build} */
   private readonly foreign = (frame: Frame): void => {
-    if (frame.op === "lead" && (this.state.kind === "unled" || this.state.kind === "asked"))
+    if (frame.op === "seek" && this.state.kind === "leader")
+      this.control?.send({ op: "lead", term: this.state.leader.term });
+    const { kind } = this.state;
+    if (frame.op === "lead" && (kind === "unled" || kind === "asked" || kind === "apart"))
       this.apart(frame.release);
   };
 

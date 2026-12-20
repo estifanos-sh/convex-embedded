@@ -2,6 +2,7 @@
 import { makeFunctionReference } from "convex/server";
 
 import { Coordinator } from "../../src/browser/coordinator/runtime";
+import { CURRENT_BROWSER_COORDINATION_CONTRACT_ID } from "../../src/browser/coordinator/contract";
 import type {
   BroadcastChannelLike,
   Frame,
@@ -35,6 +36,20 @@ import { Trace } from "../../src/client/trace";
 import type { WorkerPage } from "../../src/worker/runtime";
 
 const BUNDLE = new BundleIdentity("m", "s");
+
+/**
+ * {@link Tabs}: the build a tab runs, as its frames show it: its bundle, its coordination contract
+ * (a tab of another contract sees this build's frames as foreign and they its), and the release
+ * its frames name in place of this build's.
+ */
+interface Build {
+  readonly bundle: BundleIdentity;
+  readonly foreign: boolean;
+  readonly release?: string;
+}
+
+const SAME: Build = { bundle: BUNDLE, foreign: false };
+const OTHER_CONTRACT = `sha256:${"0".repeat(64)}`;
 const FUNCTIONS = new Functions([{ kind: "mutation", name: "notes:add" }]);
 const ADD = makeFunctionReference<"mutation", { write: string }, string>("notes:add");
 
@@ -65,8 +80,8 @@ class Channels {
 
   constructor(readonly tasks: Tasks) {}
 
-  handle(name: string, owner: string): Handle {
-    return this.adopt(new Handle(this, name, owner));
+  handle(name: string, owner: string, build: Build = SAME): Handle {
+    return this.adopt(new Handle(this, name, owner, build));
   }
 
   adopt(handle: Handle): Handle {
@@ -128,6 +143,7 @@ class Handle implements BroadcastChannelLike {
     private readonly channels: Channels,
     readonly name: string,
     readonly owner: string,
+    private readonly build: Build = SAME,
   ) {}
 
   addEventListener(_: "message", callback: (event: { data: Frame }) => void): void {
@@ -139,14 +155,28 @@ class Handle implements BroadcastChannelLike {
   }
 
   postMessage(message: Frame): void {
-    this.channels.post(this, message);
+    const { release = message.release } = this.build;
+    this.channels.post(this, { ...this.contract(message), release });
+  }
+
+  /** Swaps the two coordination contracts for a tab of the other one, as its frames read. */
+  private contract(frame: Frame): Frame {
+    if (!this.build.foreign) return frame;
+    const ours = frame.coordinationId === CURRENT_BROWSER_COORDINATION_CONTRACT_ID;
+    const theirs = frame.coordinationId === OTHER_CONTRACT;
+    if (!ours && !theirs) return frame;
+    return {
+      ...frame,
+      coordinationId: ours ? OTHER_CONTRACT : CURRENT_BROWSER_COORDINATION_CONTRACT_ID,
+    };
   }
 
   close(): void {
     this.channels.drop(this);
   }
 
-  deliver(data: Frame): void {
+  deliver(frame: Frame): void {
+    const data = this.contract(frame);
     for (const listener of this.listeners) listener({ data });
   }
 }
@@ -494,7 +524,7 @@ class Thread {
 
   constructor(
     private readonly world: World,
-    private readonly bundle = BUNDLE,
+    private readonly build = SAME,
   ) {}
 
   get alive(): boolean {
@@ -584,10 +614,10 @@ class Thread {
     };
     this.coordinator = new Coordinator(
       init,
-      this.bundle,
+      this.build.bundle,
       global,
       this.world.locks.worker(this.id),
-      { open: (name) => this.world.channels.handle(name, this.id) },
+      { open: (name) => this.world.channels.handle(name, this.id, this.build) },
       async () => {
         if (this.world.disk.held > 0) {
           this.world.disk.held -= 1;
@@ -621,15 +651,15 @@ class Follower {
 
   constructor(
     private readonly world: World,
-    bundle = BUNDLE,
+    build = SAME,
   ) {
     this.inline = new Inline(
-      bundle,
+      build.bundle,
       {
         request: (name, options, callback) =>
           world.locks.request(this.id, name, options, () => callback()),
       },
-      { open: (name) => world.channels.handle(name, this.id) },
+      { open: (name) => world.channels.handle(name, this.id, build) },
     );
   }
 
@@ -725,17 +755,17 @@ class Tab {
     private readonly world: World,
     readonly name: string,
     stalled = false,
-    bundle = BUNDLE,
+    build = SAME,
   ) {
     this.owner = `page:${name}`;
     if (stalled) world.locks.stall("client", this.owner);
-    this.runner = new WorkerRunner({ bundle, functions: FUNCTIONS });
+    this.runner = new WorkerRunner({ bundle: build.bundle, functions: FUNCTIONS });
     const { channels } = world;
     const { owner } = this;
     const global: BrowserGlobal = {
       BroadcastChannel: class extends Handle {
         constructor(name: string) {
-          super(channels, name, owner);
+          super(channels, name, owner, build);
           channels.adopt(this);
         }
       },
@@ -745,8 +775,8 @@ class Tab {
       navigator: { locks: world.locks.page(this.owner), onLine: true },
     };
     Reflect.set(this.runner, "global", global);
-    Reflect.set(this.runner, "worker", () => this.adopt(new Thread(world, bundle)));
-    Reflect.set(this.runner, "inline", () => this.adopt(new Follower(world, bundle)));
+    Reflect.set(this.runner, "worker", () => this.adopt(new Thread(world, build)));
+    Reflect.set(this.runner, "inline", () => this.adopt(new Follower(world, build)));
     Reflect.set(globalThis, "window", {
       addEventListener: (_: string, warn: (event: { preventDefault(): void }) => void) => {
         this.warn = warn;
@@ -1803,7 +1833,10 @@ export class CarryCost {
   private static async apart(n: number): Promise<number> {
     const world = new World();
     const leader = await world.tab("a");
-    const page = new Tab(world, "b", false, new BundleIdentity("m-next", "s"));
+    const page = new Tab(world, "b", false, {
+      bundle: new BundleIdentity("m-next", "s"),
+      foreign: false,
+    });
     world.tabs.push(page);
     const refused = page.opened.then(
       () => false,
@@ -1815,6 +1848,46 @@ export class CarryCost {
     let failures = page.writes.filter(({ outcome }) => outcome !== "unanswered").length;
     if (page.client.protocol() !== "tabs") failures += 1;
     await leader.leave();
+    if (await refused) failures += 1;
+    await world.tasks.quiet();
+    for (const write of page.writes)
+      if (write.outcome !== "answered" || world.disk.applied.get(write.name) !== 1) failures += 1;
+    if (page.client.protocol() !== "current") failures += 1;
+    return failures;
+  }
+
+  /**
+   * {@link Tabs}: a tab of another coordination contract holds as a tab of another bundle does: the
+   * leader answers its seek, so it says `tabs`; a later leader of a newer release moves it to
+   * `update`; and once every other build's tab leaves it leads and every write applies once.
+   */
+  private static async foreign(n: number): Promise<number> {
+    const world = new World();
+    const leader = await world.tab("a");
+    const newer = new Tab(world, "c", false, {
+      bundle: BUNDLE,
+      foreign: false,
+      release: "999.0.0",
+    });
+    world.tabs.push(newer);
+    await newer.opened;
+    await world.tasks.quiet();
+    const page = new Tab(world, "b", false, { bundle: BUNDLE, foreign: true });
+    world.tabs.push(page);
+    const refused = page.opened.then(
+      () => false,
+      () => true,
+    );
+    await world.tasks.quiet();
+    page.call(n);
+    await world.tasks.quiet();
+    let failures = page.writes.filter(({ outcome }) => outcome !== "unanswered").length;
+    if (page.client.protocol() !== "tabs") failures += 1;
+    await leader.leave();
+    await world.tasks.quiet();
+    failures += page.writes.filter(({ outcome }) => outcome !== "unanswered").length;
+    if (page.client.protocol() !== "update") failures += 1;
+    await newer.leave();
     if (await refused) failures += 1;
     await world.tasks.quiet();
     for (const write of page.writes)
@@ -1859,6 +1932,14 @@ export class CarryCost {
       held &&= pass;
       lines.push(
         `gate ${JSON.stringify({ item: "L4", gate: `carry another build's tab holds, then leads (${at === 0 ? "n" : "m"})`, unit: "failures", n: count, m: count, at: failures, atM: failures, bound: "= 0", pass })}`,
+      );
+    }
+    for (const [at, count] of [n, 10 * n].entries()) {
+      const failures = await CarryCost.foreign(count);
+      const pass = failures === 0;
+      held &&= pass;
+      lines.push(
+        `gate ${JSON.stringify({ item: "L4", gate: `carry another contract's tab holds, then leads (${at === 0 ? "n" : "m"})`, unit: "failures", n: count, m: count, at: failures, atM: failures, bound: "= 0", pass })}`,
       );
     }
     const offlineFailures = await CarryCost.offlineBoot();
