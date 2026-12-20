@@ -3,7 +3,7 @@ language: typescript
 severity: error
 message: Construction is `new`, or `static open` where it does I/O; never `of`, `make`, `init` or `create`.
 note: |
-  docs/engineering/shape.yaml, Construction: a pure `of` is `new` (or a decoder if it can fail), an
+  docs/engineering/shape.yaml, Records: a pure `of` is `new` (or a decoder if it can fail), an
   async one `static open`; `make`, `init` and `create` are the factory spellings the rule bans.
 files:
   - packages/embedded/src/**/*.ts

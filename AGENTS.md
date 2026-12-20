@@ -160,6 +160,12 @@ saved: fix it, never work around it. The skills show each rule in real code.
   `Signal<T>`; lifecycle is `open`/`close`; no module state or side tables.
 - **Decoders, not predicates**: `X.decode(input)` returns the value or `undefined`; no `is*`,
   `normalize*`, `to*`, `from*`. **No casts**: no `any`, `!` or value `as`.
+- **Fewer, more general**: a change to the spec or the laws leaves them fewer and more general,
+  never longer for the same behaviour. Rules that are cases of one cause become the one rule that
+  says why; examples, histories and numbers the code or another rule states are deleted; a rule
+  the code no longer follows is deleted, not kept for history.
+- **Falsities die on sight**: a rule, comment, doc line or test expectation that is false is
+  deleted or corrected in the change that finds it, never noted for later or left with a TODO.
 - **Typed errors** (enforced): `lib/error.ts` alone constructs an `Error`.
 - **Time** (enforced): through `lib/time.ts` or a host adapter; every Rust core call receives
   `value::Time`.

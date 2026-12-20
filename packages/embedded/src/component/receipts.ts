@@ -8,7 +8,7 @@ import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 
 export const experimental_reuseContext = true;
 
-// docs/engineering/size.yaml, Component
+// docs/engineering/size.yaml, Deployment
 /** {@link Diverged} */
 export const below = query({
   get args() {

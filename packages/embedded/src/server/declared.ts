@@ -4,12 +4,12 @@ import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex
 import { declaredKinds, encodeValidator, redactedFields } from "../schema/meta";
 import { SealedArgs } from "./sealed";
 import { Transport } from "./transport";
-import type { Validators } from "../../../../docs/engineering/size.yaml";
+import type { Analysis } from "../../../../docs/engineering/size.yaml";
 
 type Redacted = ReturnType<typeof v.object<PropertyValidators>>;
 
-// docs/engineering/size.yaml, Validators
-/** {@link Validators} */
+// docs/engineering/size.yaml, Analysis
+/** {@link Analysis} */
 export class Declared {
   #redacted: Redacted | undefined;
   #transport: GenericValidator | undefined;

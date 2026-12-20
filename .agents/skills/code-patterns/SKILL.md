@@ -38,7 +38,7 @@ second event emitter or listener set.
 A class of statics alone is a value's decoder or codec only: its public statics are `decode` and
 `encode` (`Hex`, `Block`, `Reference` in `packages/embedded/src/lib`), with private helpers and
 constants beside them (**enforced**: `no-static-only-class`, `docs/engineering/shape.yaml`,
-Statics). Any other behaviour is an instance, built once at the composition root and passed in
+Records). Any other behaviour is an instance, built once at the composition root and passed in
 (`Lines`, `packages/embedded/src/client/lines.ts`, built by the client over its logger), or a
 method or getter on the class that owns the data (`new TableNumber(number).length`,
 `new Pointer(path).read(root)`, `new Seal(key).cap(...)`).

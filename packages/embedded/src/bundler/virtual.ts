@@ -6,14 +6,14 @@ import { VirtualId } from "./id";
 import type { Trusted } from "../../../../docs/spec/runtime/pack/signature.yaml";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Bundled, Rendered } from "../../../../docs/spec/runtime/bundler.yaml";
-import type { Device, Entry } from "../../../../docs/engineering/size.yaml";
+import type { Deployment, Device } from "../../../../docs/engineering/size.yaml";
 
 export const VIRTUAL_MODULE_ID = "virtual:convex-embedded";
 export const VIRTUAL_IDENTITY_MODULE_ID = "virtual:convex-embedded/identity";
 export const VIRTUAL_SERVER_MODULE_ID = "virtual:convex-embedded/server";
 /** {@link Bundled} {@link Device} */
 export const SERVER_ENTRY = "@estifanos-sh/convex-embedded/server";
-/** {@link Bundled} {@link Entry} */
+/** {@link Bundled} {@link Deployment} */
 export const MODULE_ENTRY = "@estifanos-sh/convex-embedded/internal/replicated";
 /** {@link Bundled} {@link Device} */
 export const DEVICE_SERVER_ENTRY = "@estifanos-sh/convex-embedded/internal/device";

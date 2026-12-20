@@ -7,53 +7,43 @@ Profiles:
     `[profile.release-wasm]` is fat LTO at `opt-level = "z"`, except that package overrides build
     `lsm`, `storage`, `value`, `binding` and `sha2`, which every read and write runs through, at
     `opt-level = 3`: fat LTO keeps each function's level in the merged module, so those crates run
-    as a whole-module `opt-level = 3` build does (Chromium, 100,000 rows, warm medians 15 to 22%
-    faster) for about half its size cost (+19% brotli against +34%), while `std`, `sequence`,
-    `remote` and the root stay small. `[profile.release-native]` is `release` with fat LTO, for the
-    Node addon and the mobile libraries, each built with `-Cprofile-use` of one profile
-    `tools/build.ts` trains per run (the addon built instrumented for the host, the workloads of
-    `packages/embedded/bench/pgo.ts` run through it, `llvm-profdata merge`, kept in `target/pgo` by the
-    digest of its sources, so a build that runs before install takes it from there); `tools/pin.ts`
-    pins each crate's id and `tools/build.ts` renames the prebuilt std's in the profile per target,
-    so a function has the same name on the host and on a mobile target; the browser module
-    has no profiler runtime and keeps the profile above. `tools/build.ts` verifies every rustc
-    invocation against them, `-Cprofile-use` on every target crate of a shipped native library
-    included.
+    as an `opt-level = 3` build does for about half its size cost, while `std`, `sequence`, `remote`
+    and the root stay small. `[profile.release-native]` is `release` with fat LTO, for the Node
+    addon and the mobile libraries, each built with `-Cprofile-use` of one profile `tools/build.ts`
+    trains per run from the workloads of `packages/embedded/bench/pgo.ts` and keeps in `target/pgo`
+    by the digest of its sources; `tools/pin.ts` pins each crate's id and `tools/build.ts` renames
+    the prebuilt std's per target, so a function has the same name on the host and on a mobile
+    target. The browser module has no profiler runtime and keeps the profile above.
+    `tools/build.ts` verifies every rustc invocation against these, `-Cprofile-use` on every target
+    crate of a shipped native library included.
   from: [principles.Cost]
-
 Split:
   rule: >-
     The browser module is split by capability: `tools/build.ts wasm` moves every function whose
     symbol is defined under one of a capability's paths in `tools/cold.ts` (never one a path only
     instantiated: LTO keeps one copy of a generic all crates share, which the engine calls too)
-    into that capability's module with binaryen's `wasm-split --multi-split`
-    (pinned by digest as a build tool, never shipped), and the engine reaches each through a
-    table slot that a placeholder module it carries fills until the first call into that
-    capability loads its module (docs/spec/runtime/code.yaml, Cold). The rule is the list of paths
-    alone: no profile trains it, so a function a later change adds lands where its path puts it,
-    and a path the list does not name is engine code. The kernel's and the store's per-turn glue
-    around a capability is engine code, so a session that never uses one never loads it. The
-    placeholders are WebAssembly, not JavaScript: a JavaScript function per import costs V8 a
-    wrapper and a closure each in the worker's heap. For the same reason a capability module calls
-    the engine through the table too: after the split, `tools/build.ts` turns each of its function
-    imports into a function that makes a `call_indirect` through a slot the engine's own element
-    segment fills, and drops the engine's exports of those functions, which V8 would otherwise wrap
-    as JavaScript functions at the engine's instantiation. V8 keeps a module's wire bytes and
-    per-function metadata resident from its compile on, about 2 MiB a megabyte of module, so code
-    no session runs costs memory in every tab that holds a store. Native hosts map their library
-    from a file and pay only for the pages they touch, so only the browser module is split.
+    into that capability's module with binaryen's `wasm-split --multi-split` (pinned by digest as a
+    build tool, never shipped), and the engine reaches each through a table slot that a
+    placeholder module fills until the first call into that capability loads its module
+    (docs/spec/runtime/code.yaml, Cold). The list of paths is the whole rule: no profile trains it,
+    a function a later change adds lands where its path puts it, and a path the list does not name
+    is engine code, the kernel's and the store's per-turn glue included. The placeholders are
+    WebAssembly, not JavaScript, since a JavaScript function per import costs V8 a wrapper and a
+    closure each in the worker's heap; for the same reason a capability module calls the engine
+    through the table too, `tools/build.ts` turning each of its function imports into a
+    `call_indirect` through a slot the engine's own element segment fills and dropping the engine's
+    exports of those functions. V8 keeps a module's wire bytes and per-function metadata resident
+    from its compile on, so code no session runs costs memory in every tab that holds a store.
+    Native hosts map their library from a file and pay only for the pages they touch, so only the
+    browser module is split.
   from: [principles.Cost, principles.OnePath]
-
 Interpreter:
   rule: >-
     QuickJS-ng's C is never compiled for size: under a profile built for size (`release-wasm`) the
     `runtime` build script compiles it at 2, while the crate's Rust keeps the profile's level. At
-    `-Oz` the interpreter ran handler-shaped JavaScript 1.21 times and the TypeScript merge engine
-    1.43 times as long under V8's WebAssembly tiers (1,066 against 874 ms; a head replay 23.5
-    against 16.5 G cycles), and `-O3` was slower than 2 and larger; the cost is 59 KB brotli on
-    the browser module (1.904 to 1.963 MB) and 1 ms more to compile it.
+    `-Oz` the interpreter ran handler-shaped JavaScript and the TypeScript merge engine 1.2 to 1.4
+    times as long under V8's WebAssembly tiers, and `-O3` was slower than 2 and larger.
   from: [principles.Cost]
-
 Browser:
   rule: >-
     The browser module is the `node` crate for `wasm32-wasip1` without threads: one unshared
@@ -65,20 +55,13 @@ Compiles:
   rule: >-
     A function the browser runs hot stays small enough that V8's optimizing tier compiles it in a
     few MiB: TurboFan's scratch for one function grows with its body, about 300 bytes a byte, and
-    the browser keeps what it frees charged, so the largest compiles are the worker's memory peak.
-    Fat LTO inlines every function with one caller, so a turn's stages, a dispatch's arms, a check's
-    once-a-partition tail and each variant of a generated union's codec are `#[inline(never)]`
-    units, each compiled only once it runs hot. Before this the core's turn was one 97 KB function
-    whose compile took 28.1 MiB, and the floor's rows stage peaked 35 to 40 MiB over its footprint;
-    after it no Rust compile there passes 5 MiB, TurboFan's scratch fell from 389 to 251 MiB, and
-    the rows peak fell to the open peak, which QuickJS's interpreter loop set. That loop is C, so
-    the same split is a patch (`crates/runtime/quickjs/interpreter.patch`): every helper it calls
-    for a cold opcode, a throw or one of the collector's phases is `no_inline`, leaving the loop
-    the hot opcodes alone. Its body fell from 76 to 48 KB and its compile from 18.4 to 9.9 MiB,
-    TurboFan's scratch to the floor's answer from 327 to 310 MiB, and the open peak from 93.7 to
-    91.0 MiB.
+    the largest compiles are the worker's memory peak. Fat LTO inlines every function with one
+    caller, so a turn's stages, a dispatch's arms, a check's once-a-partition tail and each variant
+    of a generated union's codec are `#[inline(never)]` units, each compiled only once it runs hot;
+    QuickJS's interpreter loop is split the same way (`crates/runtime/quickjs/interpreter.patch`:
+    every helper it calls for a cold opcode, a throw or one of the collector's phases is
+    `no_inline`, leaving the loop the hot opcodes alone).
   from: [principles.Cost]
-
 Generics:
   rule: >-
     A generic function is a thin shell over one non-generic body, which closures reach as `&mut dyn
@@ -105,14 +88,12 @@ Blocks:
   rule: >-
     Each LSM segment block is one LZ4 block: its keys share prefixes and LZ4 takes the repeated
     names, ids and text left, and the cache holds blocks unpacked, so only a miss decodes; Zstd kept
-    rows smaller but took 2.6 times as long for a cold point read and 55 to 75 KB more brotli in the
-    browser module.
+    rows smaller but cost more per cold point read and more browser bytes.
   from: [principles.Cost]
   source:
     - name: LZ4
       what: the block format each segment block is compressed in
       url: https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
-
 Resident:
   rule: >-
     A field's directory holds its leaves' data only where a walk may read an entry from it again:
@@ -142,48 +123,36 @@ Device:
 
 Deployment:
   rule: >-
-    An application's deployment modules load only what their functions run, since Convex evaluates
-    a module's graph for every call: the replicated builders and the
-    deployment's run of a record or a page, never the merge engine or the sequencer's store; a
-    validator they share with the component lives in a file of validators (`sequenced/cut.ts`,
-    `answers.ts`).
+    A module loads only what its functions run, since Convex evaluates a module's graph for every
+    call. An application's deployment modules load the replicated builders and the deployment's run
+    of a record or a page, never the merge engine or the sequencer's store (a validator they share
+    with the component lives in a file of validators, `sequenced/cut.ts`, `answers.ts`). A module
+    the bundler generates imports the package through the entry that holds only what its functions
+    run: the builders (`_embedded/<module>`) through `internal/replicated`, a module's transport
+    through `internal/transport`, `_settle` through `internal/settle`, because Convex's bundler
+    places a file's code in the one chunk of every entry point that reaches it, so one entry loads
+    every file its imports reach; a registration that only schedules a fold or names its rows
+    reaches it by reference (`server/settles.ts`), never through `Settle` or `Folds`. The
+    component's modules are held to the same bar: the settle of a record whose run wrote no
+    collaborative field (`component/receipts.ts`) bundles neither the merge engine nor the
+    sequencer's store, and a page's `render` sits in `component/rows.ts` beside the `read` it calls
+    first.
   from: [principles.Cost]
-
-Entry:
-  rule: >-
-    A module the bundler generates for the deployment imports the package through the entry that
-    holds only what its functions run: the builders (`_embedded/<module>`) through
-    `internal/replicated`, a module's transport through `internal/transport`, `_settle` through
-    `internal/settle`. Convex's bundler places a file's code in the one chunk of the set of entry
-    points that reach it by import, whatever each of them uses, so a module loads every file its
-    imports reach: through one entry, `_settle` loaded every application module's code (621 KB
-    against 470 KB through its own), and every application module the run of a batch. A
-    registration that only schedules a fold or names its rows reaches it by reference
-    (`server/settles.ts`), never through `Settle` or `Folds`.
-  from: [Deployment, principles.Cost]
-
 Analysis:
   rule: >-
-    A module the bundler generates (`_embedded/<module>`, `_settle`) reads what its schema places
-    where, and the device store's tables, from `_embedded/schema.ts`: the schema's analysis as the
-    JSON text the bundler writes, the placements and each store table apart, each parsed at its
-    first read, the tables the placements place decoded apart from their indexes, and imports
-    `schema.ts` for its type alone. A nested context would otherwise
-    evaluate every validator the schema declares and place every table, about a third of a
-    transport's evaluation, and one that reads no placement parses nothing. Convex's CLI deploys no module named `schema.ts`, so that file registers nothing;
+    Convex reads a function's validators only when it analyzes a module (`exportArgs`,
+    `exportReturns`), never while the function runs, so a context's load builds none of them and
+    places no table: a registration declares `args` and `returns` as getters, a module's validator
+    is a function that builds it, and what a registration derives from its validators (`Declared`)
+    is built at its first read. A module the bundler generates (`_embedded/<module>`, `_settle`)
+    reads what its schema places where, and the device store's tables, from `_embedded/schema.ts`:
+    the schema's analysis as the JSON text the bundler writes, the placements and each store table
+    apart, each parsed at its first read, the tables the placements place decoded apart from their
+    indexes, and imports `schema.ts` for its type alone. A nested context would otherwise build
+    every validator of every module it imports and place every table, about a third of its load.
+    Convex's CLI deploys no module named `schema.ts`, so that file registers nothing;
     `convex/embedded.ts` reads the schema it hands `defineEmbedded`.
   from: [Deployment, principles.Cost]
-
-Validators:
-  rule: >-
-    Convex reads a function's validators only when it analyzes a module (`exportArgs`,
-    `exportReturns`), never while the function runs, so a context's load builds none of them: a
-    registration declares `args` and `returns` as getters, a module's validator is a function that
-    builds it, and what a registration derives from its validators (`Declared`) is built at its
-    first read. A nested context would otherwise build every validator of every module it imports,
-    about a third of its load.
-  from: [Deployment, principles.Cost]
-
 Drift:
   rule: >-
     The generated `embeddedManifest` carries the JSON of the analysis the builders read, and
@@ -191,18 +160,6 @@ Drift:
     JSON, so a `schema.ts` deployed without regenerating fails as Convex analyzes `embedded.ts`
     rather than splitting the deployment's two readers of one schema.
   from: [Analysis, principles.OnePath]
-
-Component:
-  rule: >-
-    The component's modules are held to the same bar, Convex evaluating a module's graph for each
-    call into it as for an application's: the settle of a record whose run wrote no collaborative
-    field (`component/receipts.ts`) bundles neither the merge engine nor the sequencer's store: a
-    request's first call into `receipts.ts` (154 KB) takes 34 ms against 72 into the sequencer's
-    (483 KB).
-    A page's read and watch render their rows' collaborative fields (`render`) in
-    `component/rows.ts`, beside the `read` they call first, so a watch evaluates one module (394 KB
-    with its shared chunks) where it evaluated `rows.ts` (240 KB) and the sequencer's (499 KB).
-  from: [Deployment, principles.Cost]
 
 Pack:
   rule: >-

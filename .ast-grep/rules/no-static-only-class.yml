@@ -3,7 +3,7 @@ language: typescript
 severity: error
 message: A class of statics alone is a namespace; only a value's decoder or codec may be one.
 note: |
-  docs/engineering/shape.yaml, Statics: a class with no instance member is a namespace, the
+  docs/engineering/shape.yaml, Records: a class with no instance member is a namespace, the
   `no-namespace-object` object literal under another spelling. It may be one only as a value's
   decoder or codec: its public statics are `decode` and `encode` (with private helpers and
   constants beside them). Any other behaviour is an instance built once at the composition root and

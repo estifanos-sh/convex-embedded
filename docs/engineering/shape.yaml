@@ -3,24 +3,14 @@
 Records:
   rule: >-
     Data is a record: a value-only shape is an `interface` (Rust: a `struct` with derives), a frozen
-    plain object; behaviour is a class (Rust: `impl`), and no function returns a bag of methods.
+    plain object; behaviour is a class (Rust: `impl`), and no function returns a bag of methods. A
+    class of statics alone is a value's decoder or codec, `X.decode` and `X.encode` beside private
+    helpers and constants, never a namespace: any other behaviour is an instance built once at the
+    composition root and passed in, or a method on the class that owns the data. Construction is
+    `new`; the one factory is `static open(...)`, for construction doing I/O (Rust: `Type::new`,
+    `Type::open`); no `createX`, `buildX`, `bindX` or `makeX`, and `create` is for persisted
+    entities (`revisions.create`, `store.fields().create`).
   from: []
-
-Statics:
-  rule: >-
-    A class of statics alone is a value's decoder or codec, `X.decode` and `X.encode` over a record
-    type with private helpers and constants beside them (`Hex`, `Block`, `Reference`); any other
-    behaviour is an instance, built once at the composition root and passed in (`new Lines(logger)`,
-    `new Seal(key).cap(...)`), or a method on the class that owns the data (`new
-    TableNumber(n).length`), never a class standing in for a namespace.
-  from: [Records]
-
-Construction:
-  rule: >-
-    Construction is `new`; the one factory is `static open(...)`, for construction doing I/O (Rust:
-    `Type::new`, `Type::open`); no `createX`, `buildX`, `bindX` or `makeX`, and `create` is for
-    persisted entities (`revisions.create`, `store.fields().create`).
-  from: [Records]
 
 Composition:
   rule: >-
@@ -44,7 +34,7 @@ Builders:
     Builders are the one higher-order function: a receiver's method taking a definition and
     returning a registered thing to export (`replicated.query(def)`, `replicated.mutation(def)`),
     stateless and never a free `buildX`.
-  from: [Construction]
+  from: [Records]
 
 Machines:
   rule: >-
@@ -82,11 +72,8 @@ State:
     registers functions from (the endpoints' `convex/embedded.ts`, a replicated transport,
     `_settle`, `_embedded/keyrings.ts`, each component function module) exports exactly
     `export const experimental_reuseContext = true;`, so Convex keeps its evaluated context
-    across calls. On Playground a nested call into the
-    0.66 MB transport module goes from 5.08 to 0.53 ms, a top-level call saves 3.9 ms, and a
-    component call into `fields` goes from 14.75 to 11.58 ms. Reuse
-    makes a module-level value outlive its request, so a module holds constants and nothing
-    that varies by request.
+    across calls. Reuse makes a module-level value outlive its request, so a module holds
+    constants and nothing that varies by request.
   from: []
 
 Root:
@@ -105,9 +92,8 @@ Files:
 Types:
   rule: >-
     TypeScript has no `any`, non-null `!` or value `as`; Rust borrows rather than `.clone()`s,
-    returns errors rather than `unwrap` or `expect`, and waives no clippy lint without a `reason`.
-    A lint that misfires on one target is waived on that target alone: on Android, which has no
-    native thread locals, `missing_const_for_thread_local` flags a `thread_local!` already `const`.
+    returns errors rather than `unwrap` or `expect`, and waives no clippy lint without a `reason`,
+    a lint that misfires on one target waived on that target alone.
   from: [principles.Typed]
 
 Run:

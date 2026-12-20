@@ -12,7 +12,7 @@ import type { EmbeddedFunctionManifest, EmbeddedFunctionManifestEntry } from "./
 import { Contexts } from "./contexts";
 import { Mount } from "./mount";
 import { CONTRACT, LOCAL, type Project } from "./project";
-import type { Analysis, Entry } from "../../../../docs/engineering/size.yaml";
+import type { Analysis, Deployment } from "../../../../docs/engineering/size.yaml";
 import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type {
   Compiled,
@@ -48,7 +48,7 @@ export interface GeneratedGraph {
   readonly reach: Readonly<Record<string, ReadonlyArray<readonly string[]>>>;
 }
 
-/** {@link Written} {@link Entry} */
+/** {@link Written} {@link Deployment} */
 export class Generated {
   /** {@link Counted} {@link Guarded} */
   #contexts: Readonly<Record<string, number>> = {};
@@ -166,7 +166,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
     return relative.startsWith(".") ? relative : `./${relative}`;
   }
 
-  /** {@link Written} docs/engineering/size.yaml, Entry */
+  /** {@link Written} docs/engineering/size.yaml, Deployment */
   transports(): Map<string, string> {
     const sources = new Map<string, string>();
     for (const moduleId of this.#replicated()) {

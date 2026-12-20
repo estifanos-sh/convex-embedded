@@ -1,6 +1,6 @@
 ---
 name: embedded-laws
-description: Which of Convex Embedded's spec files (docs/spec/**) and engineering rules (docs/engineering/*.yaml) govern which code, so the right rule is read before behaviour changes -- collaborative fields and the write law, conflicts and merge, ids and lifecycle, admission, the component's tables, search, disclosure, errors, settlement and durability, tabs, pages, files, retention and reclaim, contracts, shape, size and names -- mapped to packages/embedded/src (component/sequenced, server, runtime, browser, storage, sequence, schema, bundler, contract) and crates/ (sequence, storage, remote, lsm, value, binding, node, host). Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a rule (docs/spec/fields/merge.yaml, Head; docs/engineering/size.yaml, Blocks), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
+description: Which of Convex Embedded's spec files (docs/spec/**) and engineering laws (docs/engineering/*.yaml) govern which code, mapped to packages/embedded/src and crates/. Use before changing, reviewing or explaining behaviour there, when a comment cites a rule (docs/spec/fields/merge.yaml, Head), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
 ---
 
 # Embedded laws
@@ -24,6 +24,10 @@ Rules:
 - Read the governing rule before changing behaviour. If your change moves what a rule states,
   change the rule in the same change, verbatim where it still holds and tightened where it does
   not. A behaviour no rule states, on a path the spec covers, is a finding.
+- The spec and the laws only shrink for the same behaviour: rules that are special cases of one
+  cause become the one rule that says why, and a rule the code does not follow, that no principle
+  requires, is deleted, never kept for history. A falsity found is corrected or deleted in the
+  change that finds it.
 - The engine has two ports held to one output: a rule about fields, conflicts or ids binds
   `crates/sequence` and `packages/embedded/src/sequence` alike, and a change to one is a change to
   both (`node packages/embedded/bench/run.ts --race merge` holds them).
