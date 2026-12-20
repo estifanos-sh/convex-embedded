@@ -188,7 +188,7 @@
       }
     ],
     "owner": "unrouted",
-    "cause": "a page trashed offline, its trash landed and its expiry purging the page and its meta: the device still shows the page with no meta (principles.Deterministic: a page appears whole)"
+    "cause": "a page trashed online, its device then offline while the trash lands and its expiry purges the page and its meta: once quiet the device still shows the page with no meta (principles.Deterministic: a page appears whole)"
   },
   {
     "side": "oracle",
@@ -248,7 +248,7 @@
         "block": 2
       }
     ],
-    "owner": "unrouted",
+    "owner": "typed-failures (T-01a29208-74ac)",
     "cause": "a block this device split off and has not pushed is not found by its own next keystroke, once the co-member's keystroke in the split block landed and this device took the moved queries (principles.NoLoss)"
   },
   {
@@ -300,52 +300,8 @@
         "op": "quiet"
       }
     ],
-    "owner": "unrouted",
+    "owner": "typed-failures (T-01a29208-74ac)",
     "cause": "a page created after two writes its device makes to a trashed page and a block of it born offline never reaches the deployment (principles.NoLoss)"
-  },
-  {
-    "side": "oracle",
-    "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
-    "steps": [
-      {
-        "op": "split",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "block",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "break",
-        "at": 0,
-        "block": 3
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "split",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "relaunch",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "split",
-        "at": 0,
-        "block": 5
-      }
-    ],
-    "owner": "unrouted",
-    "cause": "once quiet after a relaunch, a split of the block the co-member split off is refused MOVED by the device's own run: its seen stamp or order row parts from the block's (principles.Deterministic)"
   },
   {
     "side": "oracle",
@@ -389,42 +345,12 @@
         "block": 1
       }
     ],
-    "owner": "unrouted",
+    "owner": "typed-failures (T-01a29208-74ac)",
     "cause": "online, a keystroke in a block both members removed, which this device still shows, is refused EMBEDDED_UNHELD instead of waiting for the field (principles.Deterministic)"
   },
   {
     "side": "oracle",
-    "class": "written | device # blocks:insert:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
-    "steps": [
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "block",
-        "at": 1,
-        "page": 1
-      },
-      {
-        "op": "reconnect",
-        "at": 1
-      },
-      {
-        "op": "serve",
-        "at": 1
-      },
-      {
-        "op": "block",
-        "at": 1,
-        "page": 1
-      }
-    ],
-    "owner": "unrouted",
-    "cause": "a page and its first block pushed, the connection dropped and back: once both resent pushes settle, the page's order row, born in the first and rewritten in the second, is gone from the device, so its next block insert is refused (principles.NoLoss)"
-  },
-  {
-    "side": "oracle",
-    "class": "online | device # shows block # as Some(\"z\"), the deployment holds Some(\"zzzz\")",
+    "class": "online | device # shows block # other than the deployment holds it",
     "steps": [
       {
         "op": "split",
@@ -468,7 +394,7 @@
         "op": "quiet"
       }
     ],
-    "owner": "unrouted",
+    "owner": "storage (T-01a2923c)",
     "cause": "after a power cut, the block this device broke off and typed into shows its own text once quiet while the deployment holds the co-member's later keystrokes; green with 50b9e394e's deletion of the Pass::Taken gate in Holds::moved (crates/storage/src/store/held.rs) reverted, so that commit's every-pass render shows a stale seed here (principles.Deterministic: online, an answer is the deployment's)"
   },
   {
@@ -522,7 +448,46 @@
         "op": "quiet"
       }
     ],
-    "owner": "unrouted",
+    "owner": "typed-failures (T-01a29208-74ac)",
     "cause": "a block this device inserted, then went offline, never reaches the deployment once quiet, after its break of a block the co-member removed and relaunched past (principles.NoLoss)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 2
+      }
+    ],
+    "owner": "unrouted",
+    "cause": "online and quiet, a keystroke in a block of Alice's sample workspace, which the deployment's own code inserted plain (samples.workspace), is refused for good: no device roots the sample space, so no keyring names it (fields/sealed.yaml, Rooted, Unkeyed)"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows no page # once the world is quiet",
+    "steps": [
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "unrouted",
+    "cause": "a page made on a core relaunched a moment before, its view opened as the demo's (space, page, blocks, outline): once quiet its pages:get has answered nothing, still loading (principles.Deterministic)"
   }
 ]

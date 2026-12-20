@@ -332,6 +332,30 @@ fn components(into: &mut BTreeMap<String, u64>, called: &serde_json::Value) -> u
     total
 }
 
+/// The first row of `table` whose `field` names `id`.
+pub(super) fn within(
+    socket: &mut Socket,
+    table: &str,
+    field: &str,
+    id: &Value,
+) -> Result<Value, String> {
+    socket
+        .rows(table)?
+        .iter()
+        .find(|row| Some(row[field].clone()) == json(id))
+        .and_then(|row| row["_id"].as_str())
+        .map(|id| Value::String(id.to_owned()))
+        .ok_or_else(|| format!("the deployment holds no {table} row of {id:?}"))
+}
+
+/// An id as the deployment's JSON writes it.
+pub(super) fn json(id: &Value) -> Option<serde_json::Value> {
+    match id {
+        Value::String(id) => Some(serde_json::Value::String(id.clone())),
+        _ => None,
+    }
+}
+
 pub(super) fn id(socket: &mut Socket, table: &str, at: usize) -> Result<Value, String> {
     socket
         .rows(table)?
@@ -402,6 +426,18 @@ pub(super) fn space(
         world.peers.push(peer);
     }
     world.settle()?;
+    // Alice signed up as the demo seeds every account (`seed.ts`, `run`): her sample workspace,
+    // written plain by the deployment's own code, before any space of hers. The socket stores no
+    // file, so the showcase image names a stand-in id.
+    world.socket.write(
+        "samples:workspace",
+        &serde_json::json!({
+            "user": "alice",
+            "name": "alice",
+            "image": { "storageId": "kg2oracle", "size": 0 },
+        }),
+    )?;
+    let seeded: Vec<serde_json::Value> = world.socket.rows("spaces")?;
     world.call(
         0,
         CallKind::Mutation,
@@ -411,7 +447,13 @@ pub(super) fn space(
             ("name", Value::String("Room".to_owned())),
         ]),
     )?;
-    let space = id(&mut world.socket, "spaces", 0)?;
+    let space = world
+        .socket
+        .rows("spaces")?
+        .into_iter()
+        .find(|row| !seeded.iter().any(|sample| sample["_id"] == row["_id"]))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or("the deployment holds no room")?;
     world.call(
         0,
         CallKind::Mutation,
@@ -423,7 +465,7 @@ pub(super) fn space(
             ("title", Value::String(String::new())),
         ]),
     )?;
-    let page = id(&mut world.socket, "pages", 0)?;
+    let page = within(&mut world.socket, "pages", "space", &space)?;
     let invited = world.call(
         0,
         CallKind::Mutation,
@@ -507,6 +549,7 @@ pub(super) fn space(
         )?;
     }
     let mut blocks: Vec<serde_json::Value> = world.socket.rows("blocks")?;
+    blocks.retain(|row| Some(row["page"].clone()) == json(&page));
     blocks.sort_by(|a, b| {
         a["_creationTime"]
             .as_f64()

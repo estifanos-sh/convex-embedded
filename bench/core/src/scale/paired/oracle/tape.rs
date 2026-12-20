@@ -38,9 +38,11 @@ impl Tape {
     }
 }
 
-/// A failure's class: its check and what it found with every word holding a digit erased (a
-/// count, an id, a key), so one defect met at another page, block or device is one class.
+/// A failure's class: its check and the first line of what it found, every word holding a digit
+/// erased (a count, an id, a key), so one defect met at another page, block or device is one
+/// class; the lines after the first are detail.
 fn class(check: &str, found: &str) -> String {
+    let found = found.lines().next().unwrap_or_default();
     let mut erased = String::with_capacity(found.len());
     let mut word = String::new();
     for char in found.chars().chain([' ']) {
@@ -60,17 +62,62 @@ fn class(check: &str, found: &str) -> String {
     format!("{check} | {erased}")
 }
 
+/// What one history draws from, all chosen from its seed before its first step: its length, up to
+/// [`STEPS`]; its swarm, the kinds of step it takes at all (each one in two, `quiet` always); and
+/// a weight for each pair of kinds, by which a step's kind follows the one before it. A defect
+/// that needs a few kinds in a run is then met by the many short histories whose swarm and pairs
+/// favour that run, where one draw over every kind at once almost never makes it.
+struct Plan {
+    length: u32,
+    swarm: u64,
+    pairs: Vec<u32>,
+}
+
+impl Plan {
+    fn new(tape: &mut Tape) -> Self {
+        let length = 1 + u32::try_from(tape.next() % u64::from(STEPS)).unwrap_or(0);
+        let swarm = tape.next() | 1 << Act::Quiet.kind();
+        let pairs = (0..Act::KINDS * Act::KINDS)
+            .map(|_| 1 << (tape.next() % 4))
+            .collect();
+        Self {
+            length,
+            swarm,
+            pairs,
+        }
+    }
+
+    /// The weight of a step of kind `next` the world offers at `weight`, after one of kind `last`.
+    fn weight(&self, last: usize, next: usize, weight: u32) -> u32 {
+        if self.swarm & 1 << next == 0 {
+            return 0;
+        }
+        weight
+            * self
+                .pairs
+                .get(last * Act::KINDS + next)
+                .copied()
+                .unwrap_or(1)
+    }
+}
+
 /// One history drawn from `seed`, checked after every step.
 fn drawn(notes: &Notes, seed: u64) -> Result<Ran, String> {
     let mut rooms = notes.open()?;
     let mut tape = Tape(seed);
+    let plan = Plan::new(&mut tape);
+    let mut last = Act::Quiet.kind();
     let mut steps = Vec::new();
-    for _ in 0..STEPS {
+    for _ in 0..plan.length {
         let choices = rooms.choices();
-        let weights: Vec<u32> = choices.iter().map(|(_, weight)| *weight).collect();
+        let weights: Vec<u32> = choices
+            .iter()
+            .map(|(act, weight)| plan.weight(last, act.kind(), *weight))
+            .collect();
         let Some((act, _)) = choices.into_iter().nth(tape.draw(&weights)) else {
             break;
         };
+        last = act.kind();
         let failed = stepped(&mut rooms, &act);
         steps.push(act);
         if failed.is_some() {
