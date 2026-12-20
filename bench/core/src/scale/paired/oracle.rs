@@ -69,8 +69,8 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 38 kinds, Alice's `sample` and `react`, `quiet`, `gather` and `elapse`:
-/// 81 actions.
+/// One step. Per device: 39 kinds, Alice's `sample` and her sample comment's `react`, `quiet`,
+/// `gather` and `elapse`: 83 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -230,11 +230,14 @@ pub(super) enum Act {
     Withhold {
         at: usize,
     },
-    /// Alice's reaction (`comments:react`) to the first comment of her sample pages, as its count
-    /// beside the comment offers it, whether or not her device holds the comment: a call the
-    /// deployment decides where it does not (docs/spec/mutations/online.yaml, Unheld).
+    /// A reaction (`comments:react`) to the room's first comment where `room`, which both members
+    /// reach, else to the first comment of Alice's sample pages, as its count beside the comment
+    /// offers it, whether or not the device holds the comment: a call the deployment decides where
+    /// it does not (docs/spec/mutations/online.yaml, Unheld).
     React {
         at: usize,
+        #[serde(default)]
+        room: bool,
     },
     /// Device `at`'s visit (`pages:visit`) to the first room page the deployment holds, which the
     /// sharded counter the deployment installs counts: a call the deployment decides
@@ -1901,14 +1904,14 @@ impl Rooms {
                 }
                 served?;
             }
-            Act::React { at } => {
-                let room = self.space.clone();
+            Act::React { at, room } => {
+                let space = self.space.clone();
                 let Some((id, held)) = self
                     .world
                     .socket
                     .rows("comments")?
                     .iter()
-                    .find(|row| row["space"].as_str() != room.as_str())
+                    .find(|row| (row["space"].as_str() == space.as_str()) == room)
                     .and_then(|row| {
                         let held = row["reactions"].as_i64()?;
                         Some((row["_id"].as_str()?.to_owned(), held))
@@ -2267,8 +2270,9 @@ impl Rooms {
                 choices.push((Act::Visit { at }, 1));
             }
             if at == 0 && !self.samples.is_empty() && self.pages.len() < PAGES {
-                choices.extend([(Act::Sample { at }, 1), (Act::React { at }, 1)]);
+                choices.extend([(Act::Sample { at }, 1), (Act::React { at, room: false }, 1)]);
             }
+            choices.push((Act::React { at, room: true }, 1));
             if self.pages.len() < PAGES {
                 choices.push((Act::Page { at }, 1));
                 choices.push((Act::Draft { at }, 1));

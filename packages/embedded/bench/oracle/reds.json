@@ -710,51 +710,6 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # _embedded/keys:unlock: EMBEDDED_INVALID_ARGUMENT keys.unlock: the audience admits this account already",
-    "steps": [
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": false
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "join",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "leave",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": false
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "join",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "a member who leaves a shared space cannot be invited back: a shared space seals nothing, so its keyring never opens a generation, and the leaver's owed Remove returns before depart (crates/kernel/src/sealer/keys/rekeys.rs, remove: `newest.is_none()`), so the log still admits them and keys.unlock of a fresh link refuses"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # _embedded/keys:invite: EMBEDDED_UNHELD the device's keys is not held on this device; its state has not been loaded",
     "steps": [
       {
@@ -941,49 +896,6 @@
     "entropy": 0,
     "owner": "seed-replay (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "990d7c00: a refused delete of a row only room frames placed keeps its hosted id"
-  },
-  {
-    "side": "oracle",
-    "class": "lost | the deployment holds no block # device # made by blocks:split amid crash, offline, refused",
-    "steps": [
-      {
-        "op": "invite",
-        "at": 1,
-        "sealed": true
-      },
-      {
-        "op": "split",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "crash",
-        "at": 1
-      },
-      {
-        "op": "gather"
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      },
-      {
-        "op": "split",
-        "at": 1,
-        "block": 2
-      },
-      {
-        "op": "space",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 178,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "after a sealed invite, a split made offline beside a private space never reaches the deployment"
   },
   {
     "side": "oracle",
@@ -1191,27 +1103,6 @@
     "entropy": 154,
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "the fold steps an Insert whose span names chunk incarnation 1, which the relaunched router no longer holds (fold/step.rs text, fold/load.rs load), and the driver exits; before the slot fix this tape was lost: a retired writer index (2^32 - 2) failed the TS port u32 slot read on push"
-  },
-  {
-    "side": "oracle",
-    "class": "keyed | the deployment holds no keyring of private space \"#\"",
-    "steps": [
-      {
-        "op": "invite",
-        "at": 1,
-        "sealed": true
-      },
-      {
-        "op": "relaunch",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 85,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "a sealed invite then relaunch leaves a private space with no keyring row"
   },
   {
     "side": "planted",
@@ -1451,5 +1342,156 @@
     "entropy": 262,
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "the sealer took a running client for online (docs/spec/sync/sealer.yaml, Needed): a core reopened offline, its keys loaded with no audience read in the session, waited on an entries read no offline device gets, so the keystroke was refused EMBEDDED_UNHELD; online is now the host network state the core was told"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 3,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a store emptied with its outbox kept creates a page in the room and the device refuses it for want of the room's row, never disclosed again: likely the emptied store losing its device seed, which the marker fix keeps (seeds 3 55 64 119 147 149 154 170 233 278 283 of 1 to 300 on main 145f783e)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # spaces:create:  {\"code\":\"UNAUTHENTICATED\"}",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "withhold",
+        "at": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      }
+    ],
+    "entropy": 98,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "after an emptied store, a sealed invite's space create is refused UNAUTHENTICATED by the deployment (seeds 98 148 239)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # comments:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "comment",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "refuse",
+        "at": 0,
+        "refused": true
+      }
+    ],
+    "entropy": 269,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "after an emptied store, a comment in the room is refused for want of the audience's answer as the deployment's sockets are refused (seed 269)"
+  },
+  {
+    "side": "oracle",
+    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "space",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 90,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "after a power cut, a sealed invite to a private space made since never settles (seed 90)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "crash",
+        "at": 0
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "serve",
+        "at": 0
+      }
+    ],
+    "entropy": 262,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "after a power cut, a keystroke made offline is refused for want of the audience's answer (seed 262)"
+  },
+  {
+    "side": "oracle",
+    "class": "agreed | device # out of the deployment's reach lists a block of page # twice",
+    "steps": [
+      {
+        "op": "split",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      }
+    ],
+    "entropy": 204,
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "both devices split a block, then one goes offline and its outline lists one block twice (seed 204)"
   }
 ]

@@ -330,9 +330,16 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
     }
     let mut classes: Vec<(String, Vec<u64>)> = Vec::new();
     let mut steps_taken = 0;
+    let mut reacted = Vec::new();
     for seed in from..from.saturating_add(n) {
         let (steps, failed) = drawn(notes, seed)?;
         steps_taken += steps.len();
+        if steps
+            .iter()
+            .any(|step| matches!(step, Act::React { room: true, .. }))
+        {
+            reacted.push(seed.to_string());
+        }
         let Some((check, found)) = failed else {
             continue;
         };
@@ -365,6 +372,10 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
             owner.map_or_else(String::new, |owner| format!("; listed, owner {owner}"))
         );
     }
+    println!(
+        "oracle: room reactions drawn by seed(s): {}",
+        reacted.join(" ")
+    );
     println!(
         "oracle: {n} histories from seed {from}, {steps_taken} steps, {} failure class(es), {} listed",
         classes.len(),
