@@ -295,11 +295,10 @@ export class Field {
 
   /** {@link Floor} */
   get retired(): number | undefined {
-    const least = this.router.entries.reduce(
-      (at, { inc }) => Math.min(at, inc),
-      this.control.mapped?.least ?? Infinity,
+    return this.router.entries.reduce<number | undefined>(
+      (at, { inc }) => (at === undefined || inc < at ? inc : at),
+      this.control.mapped?.least,
     );
-    return least === Infinity ? undefined : least;
   }
 
   /** {@link Parted} */
@@ -553,11 +552,13 @@ export class Field {
           ? this.#first.maps.find((each) => each.inc === inc)?.map
           : undefined;
     if (bytes === undefined) {
+      const retired = this.retired;
       if (
         item === undefined &&
         this.#first === undefined &&
         this.control.mapped?.collected !== undefined &&
-        inc < (this.retired ?? -Infinity)
+        retired !== undefined &&
+        inc < retired
       )
         throw new ConvexError({ [Transport.REKEY]: true });
       return;
