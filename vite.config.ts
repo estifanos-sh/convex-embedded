@@ -270,6 +270,7 @@ export default defineConfig({
           "lint",
           "shape",
           "dead",
+          "dupes",
           "generated",
           "spec",
           "rustfmt",
@@ -285,6 +286,11 @@ export default defineConfig({
       dead: {
         command:
           "fallow dead-code --unused-files --unused-exports --unused-types --fail-on-issues && fallow architecture --boundaries --fail-on-issues && fallow dead-code --unused-files --unused-exports --production --fail-on-issues && fallow dead-code --unused-exports --include-entry-exports --production --type-aware --file demos/notes/convex/_embedded/contract.ts --fail-on-issues",
+        cache: false,
+      },
+      // No clone lands and duplication only shrinks (AGENTS.md, Reuse, never copy).
+      dupes: {
+        command: "node tools/dupes.ts",
         cache: false,
       },
     },

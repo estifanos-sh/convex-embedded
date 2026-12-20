@@ -187,6 +187,9 @@ saved: fix it, never work around it. The skills show each rule in real code.
   `Signal<T>`; lifecycle is `open`/`close`; no module state or side tables.
 - **Decoders, not predicates**: `X.decode(input)` returns the value or `undefined`; no `is*`,
   `normalize*`, `to*`, `from*`. **No casts**: no `any`, `!` or value `as`.
+- **Reuse, never copy** (enforced): before writing a behaviour, find the component that already
+  does it and reuse or extend it; the per-edit hook reports a copy, and the duplication gate
+  (`vp run dupes`, in the checks) refuses a clone its baselines in `tools/dupes` do not hold.
 - **Fewer, more general**: a change to the spec or `docs/engineering` leaves them fewer and more general,
   never longer for the same behaviour. Rules that are cases of one cause become the one rule that
   says why; examples, histories and numbers the code or another rule states are deleted; a rule

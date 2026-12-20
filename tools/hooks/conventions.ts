@@ -20,8 +20,8 @@ import { type Citation, Citations, Library, Spec } from "../spec/spec.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const SOURCES = new Set([".ts", ".mts", ".cts", ".tsx", ".rs"]);
-// Clones: fallow reads the TypeScript and jscpd these, each scoped by its config
-// (`.fallowrc.json` duplicates, `.jscpd.json`).
+// Clones: fallow reads the TypeScript and jscpd these, each scoped by its config and judged
+// against its baseline in `tools/dupes`, as `tools/dupes.ts` gates them.
 const NATIVE = new Set([".rs", ".swift", ".kt"]);
 const HUNK = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm;
 const BASE = "heads(::@ & ::main)";
@@ -270,7 +270,7 @@ const added = async (file: string, before: string | undefined): Promise<[number,
   }
 };
 
-// Every clone group the file is part of, as the spans of its copies.
+// Every clone group the file is part of that its baseline does not hold, as its copies' spans.
 const groups = async (file: string): Promise<Span[][]> => {
   if (!NATIVE.has(extname(file))) {
     const { out } = await output(bin("fallow"), [
@@ -280,6 +280,8 @@ const groups = async (file: string): Promise<Span[][]> => {
       "--format",
       "json",
       "--no-fragments",
+      "--baseline",
+      "tools/dupes/fallow.json",
     ]);
     return list(field(json(out), "clone_groups")).map((group) =>
       list(field(group, "instances")).map((copy) => ({
@@ -291,16 +293,26 @@ const groups = async (file: string): Promise<Span[][]> => {
   }
   const dir = mkdtempSync(join(tmpdir(), "conventions-"));
   try {
-    await output(bin("jscpd"), ["-s", "-r", "json", "-o", dir]);
+    await output(bin("jscpd"), [
+      "-s",
+      "-r",
+      "json",
+      "-o",
+      dir,
+      "--baseline",
+      "tools/dupes/jscpd.json",
+    ]);
     const report = join(dir, "jscpd-report.json");
     const found = existsSync(report) ? json(readFileSync(report, "utf8")) : undefined;
-    return list(field(found, "duplicates")).map((pair) =>
-      ["firstFile", "secondFile"].map((side) => ({
-        file: text(field(field(pair, side), "name")),
-        start: number(field(field(pair, side), "start")),
-        end: number(field(field(pair, side), "end")),
-      })),
-    );
+    return list(field(found, "duplicates"))
+      .filter((pair) => field(pair, "isNew") === true)
+      .map((pair) =>
+        ["firstFile", "secondFile"].map((side) => ({
+          file: text(field(field(pair, side), "name")),
+          start: number(field(field(pair, side), "start")),
+          end: number(field(field(pair, side), "end")),
+        })),
+      );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
