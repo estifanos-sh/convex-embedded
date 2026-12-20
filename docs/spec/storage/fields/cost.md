@@ -11,13 +11,9 @@ length `L` is the field's lifetime history, not its value's size.
 
 ## Resident
 
-A decoded field stays while one of these holds, and each ends at an event, never a size, a count or
-a clock:
+A decoded field stays only while work touches it, and each reason ends at an event, never a size, a
+count or a clock:
 
-- It has a live follower: a feed read stands on it, a fact the driver sets when it subscribes the
-  read and clears when the read ends, never read off a held capability, which a field keeps asleep.
-  It leaves at the follow's end: a refused capability, a read the driver stopped, or the field
-  leaving the store, or once the write or answer that held it past that end is done.
 - The last local write that touched a field touched it. It leaves at the next local write that
   touches a field; a mutation that touches none changes nothing, so a plain mutation between
   keystrokes rebuilds nothing.
@@ -25,11 +21,13 @@ a clock:
   answered. It leaves when that field's last pending row is answered. An accepted answer touches no
   fold, so a queue of one row a field holds one fold.
 
-A field put out is rebuilt when next touched (Reopen), so each operation of a followed field costs
-what it touches, and `n` refusals across `k` fields cost at most one reopen a field. Resident memory
-is one fold for each followed field a feed, an answer or a write has touched, and what in-flight work
-reads, never the backlog. Two fields nothing follows, written in turn, reopen at each turn. What stays
-past that is its rendering (Rendered).
+Following a field keeps no fold: a field a held page lists, a feed follows or a room prepares is
+rebuilt when an answer carrying records, a write or a placement touches it, and leaves when that
+work ends, so scrolling a list holds no fold for the rows it shows, whose reads take the rendering
+(Rendered). A field put out is rebuilt when next touched (Reopen), so each operation costs what it
+touches, and `n` refusals across `k` fields cost at most one reopen a field. Resident memory is one
+fold for each field a write or a pending row holds, and what in-flight work reads, never the backlog
+or the fields followed. What stays past that is its rendering (Rendered).
 
 ## Rendered
 

@@ -109,8 +109,6 @@ pub struct Holds {
     written: BTreeSet<String>,
     /// docs/spec/storage/fields/cost.md, Rendered
     renderings: BTreeMap<String, Rendition>,
-    /// docs/spec/storage/fields/cost.md, Resident
-    followed: BTreeSet<String>,
     /// docs/spec/fields/base.yaml, Restart
     landings: BTreeMap<String, Vec<(u64, u64)>>,
     /// docs/spec/fields/floor.yaml, Retained
@@ -282,7 +280,6 @@ impl Holds {
     fn put_out<'n>(&mut self, names: impl IntoIterator<Item = &'n String>) {
         for name in names {
             if self.written.contains(name)
-                || self.followed.contains(name)
                 || self.trailing.contains(name)
                 || self.unread.contains(name)
             {
@@ -306,24 +303,6 @@ impl Holds {
                 landings,
             });
         }
-    }
-
-    /// docs/spec/storage/fields/cost.md, Resident
-    fn follow(&mut self, names: &[String]) {
-        for name in names {
-            if self.fields.contains_key(name) {
-                self.followed.insert(name.clone());
-            }
-        }
-    }
-
-    /// docs/spec/storage/fields/cost.md, Resident
-    pub(super) fn unfollow(&mut self, name: Option<&String>) {
-        let followed = match name {
-            Some(name) => self.followed.take(name).into_iter().collect(),
-            None => std::mem::take(&mut self.followed),
-        };
-        self.put_out(&followed);
     }
 
     pub fn reject(&mut self, rejected: Rejected) {
@@ -662,7 +641,8 @@ impl Txn<'_> {
             }
         }
         self.held_flush(&mut held, &names)?;
-        held.follow(&names);
+        // docs/spec/storage/fields/cost.md, Resident
+        held.put_out(&names);
         Ok(names)
     }
 
@@ -894,9 +874,6 @@ impl Txn<'_> {
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         let answered = answering(&before, shown);
         let (moved, mut filed) = holds.moved(&answered)?;
-        if let Pass::Taken { .. } = pass {
-            holds.follow(names);
-        }
         let rejected = std::mem::take(&mut holds.rejected);
         #[cfg(feature = "counters")]
         let refused = rejected

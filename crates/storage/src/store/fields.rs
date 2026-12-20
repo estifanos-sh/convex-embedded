@@ -601,11 +601,6 @@ impl Txn<'_> {
     pub(crate) fn fields_unfollowed(&self, place: &FieldPlace) -> Result<(), StorageError> {
         let key = self.fields_key(place)?;
         self.store().fields.lock().named.remove(&key);
-        let (table, row, field) = place;
-        self.store()
-            .held
-            .lock()
-            .unfollow(Some(&super::reference(table, row, field)));
         self.fields_released(place)
     }
 
@@ -623,8 +618,6 @@ impl Txn<'_> {
         let mut residents = self.store().fields.lock();
         residents.reading.clear();
         residents.named.clear();
-        drop(residents);
-        self.store().held.lock().unfollow(None);
     }
 
     /// docs/spec/fields/log.yaml, Dot, Born; docs/spec/fields/disclosure.yaml, Absent

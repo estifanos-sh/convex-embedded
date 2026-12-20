@@ -1275,7 +1275,8 @@ impl Watch {
     /// docs/spec/sync/remote.yaml, Transited
     fn placed(store: &storage::Step<'_>, name: Name) -> RemoteResult<Option<Placement>> {
         let name = name.text();
-        let (place, _) = store.fields().held(&[], |holds| {
+        // docs/spec/storage/fields/cost.md, Resident, Reopen
+        let (place, _) = store.fields().held(&[name.to_owned()], |holds| {
             Ok(holds.places.get(&*name).cloned().map(|place| {
                 let field = holds.fields.get(&*name);
                 let unwritten = field.and_then(storage::held::Field::unwritten);
