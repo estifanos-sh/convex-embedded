@@ -12,7 +12,10 @@ import sh.estifanos.convex.embedded.wire.CallKind
 import sh.estifanos.convex.embedded.wire.Paused
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -286,6 +290,8 @@ class ConvexClientWithAuth<T>(
     /// docs/spec/runtime/kotlin.yaml, Signed
     private val owner = Mutex()
     private var auth: Auth<T> = Auth.SignedOut()
+    /// docs/spec/runtime/kotlin.yaml, Signed
+    private var refresh: Deferred<Result<T>>? = null
 
     /// docs/spec/runtime/kotlin.yaml, Signed
     private sealed interface Auth<T> {
@@ -305,7 +311,7 @@ class ConvexClientWithAuth<T>(
 
     /// docs/spec/runtime/kotlin.yaml, Signed
     suspend fun loginFromCache(): Result<T> =
-        loginWithStrategy { cb -> authProvider.loginFromCache(cb) }
+        loginWithStrategy { cb -> fromCache(cb) }
 
     /// docs/spec/runtime/kotlin.yaml, Signed
     suspend fun logout(context: Context): Result<Void?> {
@@ -340,7 +346,7 @@ class ConvexClientWithAuth<T>(
                 val bridge = AuthTokenProviderBridge(
                     token = token,
                     getValidToken = {
-                        authProvider.loginFromCache(idTokenHandler).getOrNull()
+                        fromCache(idTokenHandler).getOrNull()
                             ?.let { authProvider.extractIdToken(it) }
                     }
                 )
@@ -367,6 +373,18 @@ class ConvexClientWithAuth<T>(
         }
         return result
     }
+
+    /// docs/spec/runtime/kotlin.yaml, Signed
+    private suspend fun fromCache(onIdToken: (String?) -> Unit): Result<T> =
+        owner.withLock {
+            refresh ?: coroutineScope.async {
+                try {
+                    authProvider.loginFromCache(onIdToken)
+                } finally {
+                    withContext(NonCancellable) { owner.withLock { refresh = null } }
+                }
+            }.also { refresh = it }
+        }.await()
 
     /// docs/spec/runtime/kotlin.yaml, Signed
     private fun onIdTokenHandler(): (String?) -> Unit = { token ->

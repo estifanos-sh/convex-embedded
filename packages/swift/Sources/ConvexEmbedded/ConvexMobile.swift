@@ -333,6 +333,7 @@ private final class AuthSession<T>: @unchecked Sendable {
 public class ConvexClientWithAuth<T>: ConvexClient, @unchecked Sendable {
   private let authProvider: any AuthProvider<T>
   private let authSession = AuthSession<T>()
+  private let refresh = Refresh<T>()
 
   /// docs/spec/runtime/swift.yaml, Shape
   public let authState: AnyPublisher<AuthState<T>, Never>
@@ -354,7 +355,9 @@ public class ConvexClientWithAuth<T>: ConvexClient, @unchecked Sendable {
 
   /// docs/spec/runtime/swift.yaml, Shape
   public func loginFromCache() async -> Result<T, Error> {
-    await login(strategy: authProvider.loginFromCache)
+    await login(strategy: { [authProvider, refresh] onIdToken in
+      try await refresh.run { try await authProvider.loginFromCache(onIdToken: onIdToken) }
+    })
   }
 
   /// docs/spec/runtime/swift.yaml, Shape
@@ -383,10 +386,10 @@ public class ConvexClientWithAuth<T>: ConvexClient, @unchecked Sendable {
     let bridge = AuthTokenProviderBridge(
       token: token,
       getValidToken: {
-        [authProvider, idTokenHandler] in
-        let refreshData = try await authProvider.loginFromCache(
-          onIdToken: idTokenHandler
-        )
+        [authProvider, refresh, idTokenHandler] in
+        let refreshData = try await refresh.run {
+          try await authProvider.loginFromCache(onIdToken: idTokenHandler)
+        }
         return authProvider.extractIdToken(from: refreshData)
       }
     )
@@ -409,6 +412,23 @@ public class ConvexClientWithAuth<T>: ConvexClient, @unchecked Sendable {
   }
 
   private typealias LoginStrategy = (@Sendable @escaping (String?) -> Void) async throws -> T
+}
+
+/// docs/spec/runtime/swift.yaml, Authed
+private final class Refresh<T>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var flight: Task<T, Error>?
+
+  func run(_ body: @escaping () async throws -> T) async throws -> T {
+    let task = lock.withLock {
+      if let flight { return flight }
+      let task = Task { try await body() }
+      flight = task
+      return task
+    }
+    defer { lock.withLock { if flight == task { flight = nil } } }
+    return try await task.value
+  }
 }
 
 private struct Updates<T: Decodable>: Publisher {

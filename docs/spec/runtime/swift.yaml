@@ -139,7 +139,9 @@ Authed:
     a call runs as the identity set before it, and the device keeps each identity's rows and writes
     apart. `ConvexClientWithAuth` adapts its `AuthProvider`'s pushed tokens to that pulled source
     through an immutable bridge answering the token last pushed, or a fresh one when the core
-    forces a refresh; a pushed token installs a new bridge. Its login, logout and token pushes may
+    forces a refresh; a pushed token installs a new bridge. One cached login runs at a time and every
+    caller, the app's or the bridge's, awaits its result, since a rotating refresh token presented
+    twice ends the session. Its login, logout and token pushes may
     come concurrently, so they queue synchronously in call order and one loop runs them one at a
     time, the core call included, so the bridge, the source the core holds and the published
     `AuthState` never disagree; the token handler holds the session weakly, since the bridge it

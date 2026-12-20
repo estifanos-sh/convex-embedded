@@ -281,7 +281,9 @@ Signed:
     its provider and ends only if the state is still that login, so a later login or a logout
     supersedes it, and a bridge that fails to install restores the state it left. The bridge turns
     the provider's pushed tokens into the core's pulls, the token last pushed or, asked to refresh,
-    a fresh one from the provider's cached login; the core holds the token it read and decides when
+    a fresh one from the provider's cached login. One cached login runs at a time and every caller,
+    the app's or the bridge's, awaits its result, since a rotating refresh token presented twice ends
+    the session; the core holds the token it read and decides when
     to read another, so a pushed token installs a new bridge. A call runs as the identity set before
     it, and the device keeps each identity's rows and writes apart.
   from: [Shape, runtime/calls.Providers, sync/auth/claims.Holder, principles.Explicit]
