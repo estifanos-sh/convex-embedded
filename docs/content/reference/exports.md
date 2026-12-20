@@ -28,5 +28,12 @@ pack compiler) on Linux x86-64 with glibc ([Node and Bun](../platform/node.md)).
 | `/internal/local`, `/internal/replicated`, `/internal/transport`, `/internal/settle`, `/internal/device`, `/internal/keyrings` | read by the generated `_embedded/` and the device pack; not for applications                                                                                                                                                                                                                                                                                                                                     |
 | `/_generated/component.js`, `/bundler`                                                                                         | read by Convex's code generator and the adapters; not for applications                                                                                                                                                                                                                                                                                                                                           |
 
+## Outside semver
+
+After 1.0 any release may still change `/internal/*`, `/bun/native`, `/_generated/component.js`,
+`/bundler` and `/test`. The first four are read in step with the package by the generated
+`_embedded/`, the device pack, the Bun client's worker and Convex's code generator, and `/test`
+follows `convex-test`'s component registration. None of them is removed.
+
 The iOS and Android clients are the Swift package `ConvexEmbedded` and the Android library
 `sh.estifanos.convex.embedded` ([iOS](../platform/ios.md), [Android](../platform/android.md)).

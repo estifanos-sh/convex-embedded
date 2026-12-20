@@ -44,7 +44,7 @@ const TEXT = new Set([
   ".mm",
 ]);
 const SKILLS = ".agents/skills/";
-const LINK = /\]\((?!https?:|mailto:|#)([^)#\s]+)(?:#[^)]*)?\)/g;
+const LINK = /\]\((?!https?:|mailto:|#)([^)#\s]+)(?:#([^)\s]*))?\)/g;
 const SAMPLE = /<!-- sample: (\S+) -->\s*```[a-z]*\n(.*?)```/gs;
 const ROOTED =
   /`((?:packages|crates|scripts|demos|docs|\.agents|\.claude|\.codex|\.ast-grep)\/[^`\s*<>{}|]*)`/g;
@@ -84,10 +84,35 @@ const pages = [
   "README.md",
 ].sort();
 
+// The anchors a Markdown page's headings get, as the docs engine and GitHub slug them: the heading's
+// text lowercased, apostrophes dropped, every other run of non-alphanumerics one `-`, a repeat
+// suffixed `-1`, `-2`.
+const anchors = (page: string): Set<string> => {
+  const seen = new Set<string>();
+  let fenced = false;
+  for (const line of readFileSync(page, "utf8").split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const heading = fenced ? null : /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    if (heading === null) continue;
+    const base =
+      (heading[1] ?? "")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/[`*]/g, "")
+        .toLowerCase()
+        .replace(/['’]/gu, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "section";
+    let id = base;
+    for (let n = 1; seen.has(id); n++) id = `${base}-${n}`;
+    seen.add(id);
+  }
+  return seen;
+};
+
 const found: string[] = [];
 for (const page of pages) {
   const text = readFileSync(page, "utf8");
-  for (const [, target] of text.matchAll(LINK)) {
+  for (const [, target, fragment] of text.matchAll(LINK)) {
     if (target.startsWith("/")) {
       found.push(
         `${page}: link \`${target}\` is rooted, which GitHub resolves from the repository root: name the file relative to this page`,
@@ -96,6 +121,9 @@ for (const page of pages) {
     }
     const path = posix.normalize(posix.join(posix.dirname(page), target));
     if (!existsSync(path)) found.push(`${page}: link \`${target}\` names no file or directory`);
+    else if (fragment && path.endsWith(".md") && !anchors(path).has(fragment)) {
+      found.push(`${page}: link \`${target}#${fragment}\` names no heading of \`${path}\``);
+    }
   }
   for (const [, path, code] of text.matchAll(SAMPLE)) {
     if (!existsSync(path) || !readFileSync(path, "utf8").includes(code)) {
