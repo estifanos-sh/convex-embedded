@@ -51,13 +51,14 @@ Thrown:
     A call or subscription fails with `ClientError`: `ConvexError(data:)` for a handler's
     `ConvexError`, its data as JSON text; `EmbeddedError(msg:code:refusal:)` for a failure carrying
     one of the store's codes, and the refusal it names when it names one, which an application
-    switches on by `code`, never `msg`; `ServerError(msg:)` for any other error a handler threw; and
-    `InternalError(msg:)` for a failure of the client itself (a subscription that could not start,
-    a subscription value that is not its type). A returning call whose result is not its type
+    switches on by `code`, never `msg`, and which every failure the core or the library raised is
+    (errors/codes.yaml, Bridged); `ServerError(msg:)` for any other error a handler threw; and
+    `InternalError(msg:)` only for the application's own arguments a subscription cannot encode or
+    a subscription value that is not its type. A returning call whose result is not its type
     throws the `DecodingError`. A `QuerySubscriber`'s `onError` takes the message and the data's
     JSON text (nil for any other error), which drop the code, so the library's own subscribers hear
     the typed failure whole.
-  from: [Shape, errors/codes.Typed, principles.Typed]
+  from: [Shape, errors/codes.Typed, errors/codes.Bridged, principles.Typed]
 
 Started:
   rule: >-

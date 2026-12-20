@@ -187,12 +187,14 @@ Thrown:
     A failure reaches the application as convex-mobile's: a `ConvexError` carrying the JSON text of
     a `ConvexError`'s data, a `ServerError` for any other failure, its message the failure's words
     alone as the deployment's error message reads, carrying the Convex Embedded `code` and the
-    `refusal` it names (both null for a deployment's own failure), and an `InternalError` for a
+    `refusal` it names (both null for a deployment's own failure; every failure the core or the
+    library raised carries its code, errors/codes.yaml, Bridged), and an `InternalError` only for a
     result that cannot be decoded as the type asked for, its `code` `EMBEDDED_INVALID_ARGUMENT`. A
     call that asks no type (`mutation` or `action` with no type argument) decodes nothing, so any
     value the function returns resolves it. A native call that answers no record answers the JSON
     text of its code, refusal and message; an application branches on the code, never the message.
-  from: [Shape, errors/names.Embedded, errors/codes.Typed, runtime/calls.Coded]
+  from:
+    [Shape, errors/names.Embedded, errors/codes.Typed, errors/codes.Bridged, runtime/calls.Coded]
 
 Serial:
   rule: >-

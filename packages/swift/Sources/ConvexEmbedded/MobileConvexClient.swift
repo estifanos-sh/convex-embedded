@@ -242,7 +242,6 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     case let error as Wire.Refused: return internalError(error.failure)
     case let error as Wire.Malformed: return coded("EMBEDDED_INVALID_ARGUMENT", error.message)
     case let error as CocoaError where error.isFileError: return coded("EMBEDDED_STORAGE", error.localizedDescription)
-    case let error as POSIXError: return coded("EMBEDDED_STORAGE", error.localizedDescription)
     default: return coded("EMBEDDED_INVARIANT", error.localizedDescription)
     }
   }

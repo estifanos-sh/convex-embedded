@@ -483,7 +483,6 @@ class MobileConvexClient(
                 is WireFailure -> internal(error.failure)
                 is WireException -> coded("EMBEDDED_INVALID_ARGUMENT", error.message ?: "invalid value")
                 is IllegalStateException -> internal(StoreFailure.bridge(error.message ?: "the native call failed").failure)
-                is java.io.IOException -> coded("EMBEDDED_STORAGE", error.message ?: error.javaClass.simpleName)
                 else -> coded("EMBEDDED_INVARIANT", error.message ?: error.javaClass.simpleName)
             }
     }

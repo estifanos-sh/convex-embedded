@@ -39,10 +39,10 @@ Bridged:
     panic a bridge catches answers that call `EMBEDDED_INVARIANT` through the C ABI, JNI and the
     Node addon alike (storage/end.md, Panic). A worker answers its client's call with its failure's
     code, and with none only where the application threw the error. The Swift and Kotlin clients
-    answer a failure the core or their own library raised as an `EmbeddedError` with its code by
-    the same rule, a platform file error `EMBEDDED_STORAGE` and any other `EMBEDDED_INVARIANT`,
-    keeping `InternalError` for the application's own arguments or result type
-    (runtime/swift.yaml, Thrown; runtime/kotlin.yaml, Thrown).
+    answer every failure the core or their own library raised with its code by the same rule, a
+    platform file error `EMBEDDED_STORAGE` and any other `EMBEDDED_INVARIANT`, and answer without
+    one only a failure of the application's own arguments or result type; each host's runtime rule
+    names the errors that carry them (runtime/swift.yaml, Thrown; runtime/kotlin.yaml, Thrown).
   from: [Typed, Invariant, Storage, Runtime]
 
 Inadmissible:
