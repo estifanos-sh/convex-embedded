@@ -2006,6 +2006,8 @@ struct Reader {
     opened: Vec<bool>,
     /// docs/spec/storage/lsm.yaml, Scanned
     part: Option<Arc<Part>>,
+    /// docs/spec/storage/lsm.yaml, Scanned
+    unpacked: [Option<(usize, Arc<Block>)>; 2],
 }
 
 impl Reader {
@@ -2019,6 +2021,7 @@ impl Reader {
             places: Vec::new(),
             opened: Vec::new(),
             part: None,
+            unpacked: [None, None],
         }
     }
 
@@ -2029,6 +2032,7 @@ impl Reader {
         self.buffered = 0..0;
         self.places.clear();
         self.opened.clear();
+        self.unpacked = [None, None];
     }
 }
 
@@ -2059,6 +2063,7 @@ impl Lane {
         self.reader.part = None;
         self.reader.buffer = Vec::new();
         self.reader.buffered = 0..0;
+        self.reader.unpacked = [None, None];
         if let Some(keyed) = self.spare.as_mut().and_then(Arc::get_mut) {
             keyed.block = None;
         }
@@ -2086,6 +2091,15 @@ impl Blocks<'_> {
         let touch = self.admit == Admit::Cache;
         if let Some(block) = segment.cache.read(segment.id, number, touch) {
             return Ok(block);
+        }
+        if let Some((_, block)) = self
+            .reader
+            .unpacked
+            .iter()
+            .flatten()
+            .find(|(unpacked, _)| *unpacked == number)
+        {
+            return Ok(Arc::clone(block));
         }
         if !self.reader.buffered.contains(&number) {
             let first = self.run(number)?;
@@ -2127,6 +2141,8 @@ impl Blocks<'_> {
                 .cache
                 .write(segment.id, number, &block, self.read >= CACHED);
         }
+        reader.unpacked.rotate_right(1);
+        reader.unpacked[0] = Some((number, Arc::clone(&block)));
         Ok(block)
     }
 

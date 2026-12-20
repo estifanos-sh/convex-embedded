@@ -308,7 +308,8 @@ Scanned:
     segment's lane and reader, the merge's members and heap, key buffers and walks) is lent from
     one transaction to the next, holding no block or bytes once taken back, so a scan after the
     first allocates none of it; a merge keeps each member's reader across its slices and never
-    reads a byte twice.
+    reads a byte twice, and keeps the last two blocks it unpacked, the two a slice resuming past
+    the last key written seeks through, so it unpacks no block twice.
   from:
     [
       storage/segments.Partitions,
