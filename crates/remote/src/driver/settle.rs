@@ -19,6 +19,9 @@ use crate::{
     sync::{Timestamp, Value},
 };
 
+/// docs/spec/fields/merge.yaml, Assigned
+type Wrote = (RemoteTick, storage::Written, Vec<(String, i64)>);
+
 /// docs/spec/sync/remote.yaml, Settled
 pub(super) struct Settlement<'a> {
     pub envelope: &'a PushEnvelope,
@@ -34,7 +37,7 @@ impl Settlement<'_> {
         &self,
         session: &Session,
         verdicts: Option<&mut dyn storage::RemoteVerdicts>,
-    ) -> RemoteResult<(RemoteTick, storage::Written)> {
+    ) -> RemoteResult<Wrote> {
         #[cfg(feature = "counters")]
         let _settle = storage::Phase::enter("settle");
         let now = session.clock.now_ms();
@@ -133,7 +136,7 @@ impl Settlement<'_> {
             framed: framed(self.envelope),
             rooms: rooms(self.envelope),
         });
-        Ok((tick, answered))
+        Ok((tick, answered, settled.unkeyed))
     }
 
     /// docs/spec/sync/remote.yaml, Settled

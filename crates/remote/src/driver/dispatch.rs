@@ -933,16 +933,16 @@ impl PushLane {
         session: &Session,
         writer: Writer,
     ) -> RemoteResult<(&'h mut Held, HeldCall)> {
-        if let Some(held) = slot.as_mut() {
-            Self::took(held, watch, session)?;
+        if slot.is_some() {
+            Self::took(watch, session)?;
         }
         let held = match slot {
             Some(held) if held.writer == writer => held,
             _ => {
-                let (_, written) = session
+                let retaken = session
                     .store
                     .step(Partition, |store| Ok(store.replica().retake()?))?;
-                told(carried, (Vec::new(), written));
+                told(carried, (Vec::new(), retaken.written));
                 slot.insert(Self::resumed(session, writer)?)
             }
         };
@@ -955,26 +955,20 @@ impl PushLane {
         Ok((held, bound))
     }
 
-    /// docs/spec/fields/merge.yaml, Assigned; docs/spec/fields/feeds.yaml, Reasked
-    fn took(
-        held: &mut Held,
-        watch: &mut super::held::Watch,
-        session: &Session,
-    ) -> RemoteResult<()> {
-        let (refused, granted) = session.store.step(Partition, |store| {
-            let fields = store.fields();
-            let granted = fields
+    /// docs/spec/fields/feeds.yaml, Reasked
+    fn took(watch: &mut super::held::Watch, session: &Session) -> RemoteResult<()> {
+        let granted = session.store.step(Partition, |store| {
+            store
+                .fields()
                 .granted()?
                 .into_iter()
                 .map(|(table, row)| {
                     let hosted = hosted_id_of(store, &table, &row)?.unwrap_or_else(|| row.clone());
                     Ok((table, row, hosted))
                 })
-                .collect::<RemoteResult<Vec<_>>>()?;
-            Ok((fields.refused()?, granted))
+                .collect::<RemoteResult<Vec<_>>>()
         })?;
         watch.handed(granted);
-        held.respelled(refused);
         Ok(())
     }
 
@@ -1054,7 +1048,7 @@ impl PushLane {
         for name in self.followed.drain(..) {
             held.hold(&name);
         }
-        Self::took(held, &mut self.watch, session)?;
+        Self::took(&mut self.watch, session)?;
         if !self.placed.is_empty() {
             held.placed(std::mem::take(&mut self.placed));
         }
@@ -1133,7 +1127,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut().filter(|held| carried && held.busy()) else {
             return Ok(Taken::default());
         };
-        Self::took(held, &mut self.watch, session)?;
+        Self::took(&mut self.watch, session)?;
         held.heard = session
             .store
             .step(Partition, |store| Ok(store.fields().heard()?))?;
@@ -1145,12 +1139,12 @@ impl PushLane {
         names.sort_unstable();
         names.dedup();
         session.store.step(Partition, |store| {
-            Ok(store.fields().held(&names, |holds| {
+            Ok(store.fields().settled(&names, |holds| {
                 let settled = held
                     .answer(&mut holds.fields, answer)
                     .map_err(storage::StorageError::from)?;
-                super::held::reject(holds, &settled, None);
-                Ok(settled)
+                let rejected = super::held::rejected(&settled, None);
+                Ok((settled, rejected))
             })?)
         })
     }
@@ -1163,7 +1157,7 @@ impl PushLane {
         if !held.retracts(through) {
             return Ok(Taken::default());
         }
-        Self::took(held, &mut self.watch, session)?;
+        Self::took(&mut self.watch, session)?;
         let names = held.retracted(through);
         session.store.step(Partition, |store| {
             Ok(store.fields().held(&names, |holds| {
@@ -1179,7 +1173,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(Taken::default());
         };
-        Self::took(held, &mut self.watch, session)?;
+        Self::took(&mut self.watch, session)?;
         let deferring = held.deferring();
         if deferring.is_empty() {
             return Ok(Taken::default());
@@ -1188,12 +1182,12 @@ impl PushLane {
             .store
             .step(Partition, |store| Ok(store.fields().heard()?))?;
         session.store.step(Partition, |store| {
-            Ok(store.fields().held(&deferring, |holds| {
+            Ok(store.fields().settled(&deferring, |holds| {
                 let settled = held
                     .hear(&mut holds.fields, heard)
                     .map_err(storage::StorageError::from)?;
-                super::held::reject(holds, &settled, None);
-                Ok(settled)
+                let rejected = super::held::rejected(&settled, None);
+                Ok((settled, rejected))
             })?)
         })
     }
@@ -1244,12 +1238,11 @@ impl PushLane {
                     records.iter().map(|(name, ..)| name.clone()).collect();
                 fields.sort_unstable();
                 fields.dedup();
-                store.fields().held(&fields, |holds| {
+                store.fields().settled(&fields, |holds| {
                     let settled = held
                         .denied(&mut holds.fields, &records)
                         .map_err(storage::StorageError::from)?;
-                    super::held::reject(holds, &settled, None);
-                    Ok(())
+                    Ok(((), super::held::rejected(&settled, None)))
                 })?;
             }
             let logged: Vec<(Writer, String, u64, storage::Rejection)> = logged
@@ -1422,8 +1415,11 @@ impl PushLane {
                 );
                 let settled = verdicts.map_or_default(|verdicts| verdicts.settled);
                 match written {
-                    Ok((written, answered)) => {
+                    Ok((written, answered, unkeyed)) => {
                         self.answered = self.answered.wrapping_add(1);
+                        if let Some(held) = self.held.as_mut() {
+                            held.respelled(unkeyed);
+                        }
                         tick.merge(written);
                         told(&mut tick, (settled, answered));
                     }
@@ -1474,8 +1470,8 @@ impl PushLane {
             })?;
             call.grants.clear();
         }
-        if let Some(held) = self.held.as_mut() {
-            Self::took(held, &mut self.watch, session)?;
+        if self.held.is_some() {
+            Self::took(&mut self.watch, session)?;
         }
         if let Some(call) = &self.call
             && call.held
@@ -1667,6 +1663,7 @@ impl PushLane {
         let Some(storage::Rotated {
             id: fresh,
             released,
+            unkeyed,
             written,
         }) = rotated
         else {
@@ -1677,6 +1674,7 @@ impl PushLane {
             .step(Partition, |store| Ok(store.wal().fence_write()?))?;
         if let Some(held) = self.held.as_mut() {
             held.rotate(Writer::replica(&value::Hex::encode(&fresh)), released);
+            held.respelled(unkeyed);
         }
         self.failure = Failure::default();
         self.crossed = None;
@@ -2381,12 +2379,15 @@ impl storage::RemoteVerdicts for Verdicts<'_> {
         self.held.answering(self.pending.len())
     }
 
-    fn answer(&mut self, holds: &mut storage::Holds) -> Result<Vec<String>, storage::StorageError> {
+    fn answer(
+        &mut self,
+        holds: &mut storage::Holds,
+    ) -> Result<(BTreeSet<String>, Vec<storage::Rejected>), storage::StorageError> {
         let verdicts = std::mem::take(&mut self.pending);
         let verdicted = self.held.verdicts(&mut holds.fields, self.ts, verdicts)?;
-        super::held::reject(holds, &verdicted.settled, self.data.as_ref());
+        let rejected = super::held::rejected(&verdicted.settled, self.data.as_ref());
         self.settled = verdicted.settled;
-        Ok(verdicted.shown.into_iter().collect())
+        Ok((verdicted.shown, rejected))
     }
 }
 

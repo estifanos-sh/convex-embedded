@@ -7,6 +7,8 @@ scoped! { Replica }
 pub struct Rotated {
     pub id: [u8; 16],
     pub released: Vec<(String, i64)>,
+    /// docs/spec/fields/merge.yaml, Assigned
+    pub unkeyed: Vec<(String, i64)>,
     pub written: crate::Written,
 }
 
@@ -27,7 +29,7 @@ impl Replica<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate
-    pub fn retake(&self) -> Result<(Vec<(String, i64)>, crate::Written), StorageError> {
+    pub fn retake(&self) -> Result<crate::Retaken, StorageError> {
         self.store.lock().replica_retake()
     }
 

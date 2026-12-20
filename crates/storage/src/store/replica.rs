@@ -255,15 +255,16 @@ impl Txn<'_> {
             self.fields_rotate(fresh)?;
             #[cfg(feature = "counters")]
             if crate::UNTAKEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                return Ok((Vec::new(), super::held::Written::default()));
+                return Ok(super::held::Retaken::default());
             }
             self.held_retake(fresh)
         })?;
         *self.store().replica_id.lock() = Some(id);
         Ok(super::views::replica::Rotated {
             id,
-            released: released.0,
-            written: released.1,
+            released: released.released,
+            unkeyed: released.unkeyed,
+            written: released.written,
         })
     }
 

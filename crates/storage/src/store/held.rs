@@ -10,7 +10,7 @@ use super::Txn;
 use super::batch::BatchRows;
 use crate::error::StorageError;
 use crate::fields::Kinds;
-use crate::held::{Field, Mutation, Phase, Rendition, SHOWN};
+use crate::held::{Field, Mutation, Phase, Rendition, SHOWN, Unkeyed};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::push::HeldRow;
 use crate::store::codec::push_seq;
@@ -86,6 +86,15 @@ pub struct Rejected {
     pub archived: Archived,
 }
 
+/// docs/spec/fields/held.yaml, Unborn
+#[derive(Debug, Default)]
+pub struct Passed {
+    /// docs/spec/fields/log.yaml, Settled
+    pub rejected: Vec<Rejected>,
+    /// docs/spec/fields/held.yaml, Unborn
+    pub unborn: BTreeSet<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct Written {
     pub committed: Vec<CommitResult>,
@@ -116,15 +125,10 @@ pub struct Holds {
     /// docs/spec/fields/floor.yaml, Retained
     trailing: BTreeSet<String>,
     cache: Cache,
-    rejected: Vec<Rejected>,
-    /// docs/spec/fields/held.yaml, Unborn
-    unborn: Vec<String>,
     /// docs/spec/fields/sequencer.yaml, Lag
     fallen: BTreeSet<String>,
     /// docs/spec/fields/feeds.yaml, Reasked
     pub(super) granted: Vec<(String, String)>,
-    /// docs/spec/fields/merge.yaml, Assigned
-    unkeyed: Vec<(String, i64)>,
     /// docs/spec/storage/durability.md, Cached
     unread: BTreeSet<String>,
     /// docs/spec/storage/durability.md, Cached
@@ -153,7 +157,6 @@ enum Undo {
 pub(super) struct Mark {
     undone: usize,
     granted: usize,
-    unkeyed: usize,
 }
 
 impl Holds {
@@ -170,7 +173,6 @@ impl Holds {
         let begun = Mark {
             undone: 0,
             granted: self.granted.len(),
-            unkeyed: self.unkeyed.len(),
         };
         self.journal = Some((begun, Vec::new()));
     }
@@ -190,7 +192,6 @@ impl Holds {
         self.journal.as_ref().map(|(_, undone)| Mark {
             undone: undone.len(),
             granted: self.granted.len(),
-            unkeyed: self.unkeyed.len(),
         })
     }
 
@@ -269,7 +270,6 @@ impl Holds {
             }
         }
         self.granted.truncate(mark.granted);
-        self.unkeyed.truncate(mark.unkeyed);
         for name in unread {
             self.fields.remove(&name);
             self.unread.insert(name);
@@ -303,15 +303,6 @@ impl Holds {
                 landings,
             });
         }
-    }
-
-    pub fn reject(&mut self, rejected: Rejected) {
-        self.rejected.push(rejected);
-    }
-
-    /// docs/spec/fields/held.yaml, Unborn
-    pub fn unborn(&mut self, names: Vec<String>) {
-        self.unborn = names;
     }
 
     fn unwrite(&mut self, written: &[(String, i64)]) -> Result<(), StorageError> {
@@ -425,8 +416,8 @@ impl Holds {
     fn moved(
         &mut self,
         before: &BTreeMap<String, u64>,
+        unborn: &BTreeSet<String>,
     ) -> Result<(Vec<Moved>, Vec<String>), StorageError> {
-        let unborn = std::mem::take(&mut self.unborn);
         let mut moved = Vec::new();
         let mut filed = Vec::new();
         for (name, sequence) in before {
@@ -787,7 +778,27 @@ fn argument<'a>(
         .map(|(arg, _)| arg.as_str())
 }
 
-type Shown = Option<Vec<String>>;
+/// docs/spec/fields/log.yaml, Prepared
+enum Shown {
+    Every,
+    Answered(BTreeSet<String>),
+}
+
+/// docs/spec/fields/log.yaml, Prepared
+type Worked = (Shown, Passed);
+
+impl Shown {
+    fn answering(&self, before: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
+        match self {
+            Self::Every => before.clone(),
+            Self::Answered(shown) => before
+                .iter()
+                .filter(|(name, _)| shown.contains(*name))
+                .map(|(name, sequence)| (name.clone(), *sequence))
+                .collect(),
+        }
+    }
+}
 
 /// docs/spec/fields/merge.yaml, Holds
 #[derive(Clone, Copy)]
@@ -805,18 +816,19 @@ impl Pass {
     }
 }
 
-fn answering(before: &BTreeMap<String, u64>, shown: Shown) -> BTreeMap<String, u64> {
-    match shown {
-        Some(shown) => before
-            .iter()
-            .filter(|(name, _)| shown.contains(name))
-            .map(|(name, sequence)| (name.clone(), *sequence))
-            .collect(),
-        None => before.clone(),
-    }
+/// docs/spec/sync/reclaim.yaml, Rotate
+#[derive(Debug, Default)]
+pub struct Retaken {
+    pub released: Vec<(String, i64)>,
+    /// docs/spec/fields/merge.yaml, Assigned
+    pub unkeyed: Vec<(String, i64)>,
+    pub written: Written,
 }
 
-pub(crate) type Retaken = (Vec<(String, i64)>, Written);
+type Unkey<'a> = dyn FnMut(&String, &mut Field) -> Result<Vec<Unkeyed>, StorageError> + 'a;
+
+/// docs/spec/fields/merge.yaml, Assigned
+type Respelled = (Written, Vec<Rejection>, Vec<(String, i64)>);
 
 #[cold]
 #[optimize(size)]
@@ -834,7 +846,25 @@ impl Txn<'_> {
     ) -> Result<Written, StorageError> {
         self.held_pass(names, Pass::Untaken, &mut |holds| {
             work(holds)?;
-            Ok(None)
+            Ok((Shown::Every, Passed::default()))
+        })
+    }
+
+    /// docs/spec/fields/log.yaml, Settled
+    pub(crate) fn held_settled(
+        &self,
+        names: &[String],
+        work: &mut dyn FnMut(&mut Holds) -> Result<Vec<Rejected>, StorageError>,
+    ) -> Result<Written, StorageError> {
+        self.held_pass(names, Pass::Untaken, &mut |holds| {
+            let rejected = work(holds)?;
+            Ok((
+                Shown::Every,
+                Passed {
+                    rejected,
+                    unborn: BTreeSet::new(),
+                },
+            ))
         })
     }
 
@@ -843,11 +873,10 @@ impl Txn<'_> {
         &self,
         names: &[String],
         ts: i64,
-        work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
+        work: &mut dyn FnMut(&mut Holds) -> Result<Passed, StorageError>,
     ) -> Result<Written, StorageError> {
         self.held_pass(names, Pass::Taken { ts }, &mut |holds| {
-            work(holds)?;
-            Ok(None)
+            Ok((Shown::Every, work(holds)?))
         })
     }
 
@@ -856,7 +885,7 @@ impl Txn<'_> {
         &self,
         names: &[String],
         pass: Pass,
-        work: &mut dyn FnMut(&mut Holds) -> Result<Shown, StorageError>,
+        work: &mut dyn FnMut(&mut Holds) -> Result<Worked, StorageError>,
     ) -> Result<Written, StorageError> {
         #[cfg(feature = "counters")]
         let _phase = crate::Phase::enter("held pass");
@@ -867,14 +896,11 @@ impl Txn<'_> {
         }
         let before = holds.states(names);
         holds.showing(&before)?;
-        holds.rejected.clear();
-        holds.unborn.clear();
-        let shown = work(&mut holds)?;
+        let (shown, Passed { rejected, unborn }) = work(&mut holds)?;
         self.held_landed(&mut holds, &before, true)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
-        let answered = answering(&before, shown);
-        let (moved, mut filed) = holds.moved(&answered)?;
-        let rejected = std::mem::take(&mut holds.rejected);
+        let answered = shown.answering(&before);
+        let (moved, mut filed) = holds.moved(&answered, &unborn)?;
         #[cfg(feature = "counters")]
         let refused = rejected
             .iter()
@@ -1129,7 +1155,7 @@ impl Txn<'_> {
     pub(super) fn held_respelled(
         &self,
         settled: &[super::refs::Settled<'_>],
-    ) -> Result<(Written, Vec<Rejection>), StorageError> {
+    ) -> Result<Respelled, StorageError> {
         let renamed: rustc_hash::FxHashMap<&str, &str> =
             settled.iter().map(|row| (row.minted, row.hosted)).collect();
         let mut names = Vec::new();
@@ -1146,19 +1172,33 @@ impl Txn<'_> {
             }
         }
         if names.is_empty() {
-            return Ok((Written::default(), Vec::new()));
+            return Ok((Written::default(), Vec::new(), Vec::new()));
         }
         let rename = |text: &str| renamed.get(text).map(|hosted| (*hosted).to_owned());
+        self.held_unkeying(&names, &mut |_, field| match field {
+            Field::Kinds(containers) => containers.respelled(&rename),
+            Field::Text(_) => Ok(Vec::new()),
+        })
+    }
+
+    /// docs/spec/fields/merge.yaml, Assigned
+    fn held_unkeying(
+        &self,
+        names: &[String],
+        unkey: &mut Unkey<'_>,
+    ) -> Result<Respelled, StorageError> {
         let mut refused = Vec::new();
-        let written = self.held_with(&names, &mut |holds| {
-            for name in &names {
-                let Some(Field::Kinds(containers)) = holds.fields.get_mut(name) else {
+        let mut unsent = Vec::new();
+        let written = self.held_settled(names, &mut |holds| {
+            let mut rejected = Vec::new();
+            for name in names {
+                let Some(field) = holds.fields.get_mut(name) else {
                     continue;
                 };
-                for unkeyed in containers.respelled(&rename)? {
+                for unkeyed in unkey(name, field)? {
                     let rejection = refusing(&unkeyed.refusal);
-                    holds.unkeyed.push((name.clone(), unkeyed.counter));
-                    holds.reject(Rejected {
+                    unsent.push((name.clone(), unkeyed.counter));
+                    rejected.push(Rejected {
                         field: name.clone(),
                         shown: unkeyed.shown,
                         mutation_id: unkeyed.mutation.id,
@@ -1168,9 +1208,9 @@ impl Txn<'_> {
                     refused.push(rejection);
                 }
             }
-            Ok(())
+            Ok(rejected)
         })?;
-        Ok((written, refused))
+        Ok((written, refused, unsent))
     }
 
     /// docs/spec/fields/log.yaml, Prepared
@@ -1180,13 +1220,15 @@ impl Txn<'_> {
     ) -> Result<Written, StorageError> {
         let names = verdicts.names();
         self.held_pass(&names, Pass::Untaken, &mut |holds| {
-            verdicts.answer(holds).map(Some)
+            let (shown, rejected) = verdicts.answer(holds)?;
+            Ok((
+                Shown::Answered(shown),
+                Passed {
+                    rejected,
+                    unborn: BTreeSet::new(),
+                },
+            ))
         })
-    }
-
-    /// docs/spec/fields/merge.yaml, Assigned
-    pub(crate) fn held_refused(&self) -> Vec<(String, i64)> {
-        std::mem::take(&mut self.store().held.lock().unkeyed)
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -1405,7 +1447,7 @@ impl Txn<'_> {
     pub(crate) fn held_retake(&self, own: sequence::Writer) -> Result<Retaken, StorageError> {
         let sealed = self.held_sealed()?;
         if sealed.is_empty() {
-            return Ok((Vec::new(), Written::default()));
+            return Ok(Retaken::default());
         }
         let names: Vec<String> =
             self.holds()?
@@ -1419,34 +1461,23 @@ impl Txn<'_> {
                 .map(|(name, _)| name.clone())
                 .collect();
         if names.is_empty() {
-            return Ok((Vec::new(), Written::default()));
+            return Ok(Retaken::default());
         }
         let queued = self.held_queued()?;
         let mut released = Vec::new();
-        let written = self.held_with(&names, &mut |holds| {
-            for name in &names {
-                let Some(field) = holds.fields.get_mut(name) else {
-                    continue;
-                };
-                let carried = queued.get(name);
-                let (moved, refused) = field.retaken(own, &sealed, &|counter| {
-                    carried.is_some_and(|carried| carried.contains(&counter))
-                })?;
-                released.extend(moved.into_iter().map(|counter| (name.clone(), counter)));
-                for unkeyed in refused {
-                    holds.unkeyed.push((name.clone(), unkeyed.counter));
-                    holds.reject(Rejected {
-                        field: name.clone(),
-                        shown: unkeyed.shown,
-                        mutation_id: unkeyed.mutation.id,
-                        time: unkeyed.mutation.time,
-                        archived: Archived::Refused(refusing(&unkeyed.refusal), None),
-                    });
-                }
-            }
-            Ok(())
+        let (written, _, unsent) = self.held_unkeying(&names, &mut |name, field| {
+            let carried = queued.get(name);
+            let (moved, refused) = field.retaken(own, &sealed, &|counter| {
+                carried.is_some_and(|carried| carried.contains(&counter))
+            })?;
+            released.extend(moved.into_iter().map(|counter| (name.clone(), counter)));
+            Ok(refused)
         })?;
-        Ok((released, written))
+        Ok(Retaken {
+            released,
+            unkeyed: unsent,
+            written,
+        })
     }
 
     fn held_queued(&self) -> Result<BTreeMap<String, BTreeSet<i64>>, StorageError> {

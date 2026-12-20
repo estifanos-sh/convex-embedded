@@ -1768,7 +1768,7 @@ impl Held {
     }
 
     /// docs/spec/fields/held.yaml, Unborn
-    pub(crate) fn unborn(delta: &Delta, fields: &Fields) -> Vec<String> {
+    pub(crate) fn unborn(delta: &Delta, fields: &Fields) -> BTreeSet<String> {
         delta
             .edits
             .fields

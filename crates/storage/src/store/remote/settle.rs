@@ -74,7 +74,7 @@ impl Txn<'_> {
             self.refs_drop(target.table, &target.local_document_id)?;
         }
         projection.committed.extend(self.rekey(&settled)?);
-        let (respelled, refused) = self.held_respelled(&settled)?;
+        let (respelled, refused, unkeyed) = self.held_respelled(&settled)?;
         projection.committed.extend(respelled.committed);
         let mut flipped = respelled.kept;
         if let (Some(rows), Some(envelope)) = (&settlement.rows, &envelope) {
@@ -88,6 +88,7 @@ impl Txn<'_> {
             projection,
             flipped,
             refused,
+            unkeyed,
         })
     }
 

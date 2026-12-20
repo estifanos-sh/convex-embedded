@@ -8,6 +8,8 @@ use crate::types::{CommitResult, RetainedRevision};
 
 type Unlogged = (Vec<CommitResult>, Vec<RetainedRevision>);
 type RowGrant = (String, String, Vec<(String, String, i64)>);
+/// docs/spec/sync/reclaim.yaml, Ahead
+type Transitioned<T> = (T, Option<(u64, u64)>, crate::store::Passed);
 
 scoped! {
     Fields
@@ -359,12 +361,6 @@ impl Fields<'_> {
             .read(|txn| Ok::<_, StorageError>(txn.held_granted()))
     }
 
-    /// docs/spec/fields/merge.yaml, Assigned
-    pub fn refused(&self) -> Result<Vec<(String, i64)>, StorageError> {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.held_refused()))
-    }
-
     /// docs/spec/fields/sequencer.yaml, Lag
     pub fn fallen(&self) -> Result<Vec<String>, StorageError> {
         self.store
@@ -397,20 +393,25 @@ impl Fields<'_> {
         self.store.read(|txn| txn.atomic(|| txn.held_prepare(rows)))
     }
 
-    pub fn held<T>(
+    /// docs/spec/fields/log.yaml, Settled
+    pub fn settled<T>(
         &self,
         names: &[String],
-        work: impl FnOnce(&mut crate::store::Holds) -> Result<T, StorageError>,
+        work: impl FnOnce(
+            &mut crate::store::Holds,
+        ) -> Result<(T, Vec<crate::store::Rejected>), StorageError>,
     ) -> Result<(T, crate::store::Written), StorageError> {
         let mut work = Some(work);
         let mut out = None;
         let committed = self.store.read(|txn| {
             txn.atomic(|| {
-                txn.held_with(names, &mut |holds| {
-                    if let Some(work) = work.take() {
-                        out = Some(work(holds)?);
-                    }
-                    Ok(())
+                txn.held_settled(names, &mut |holds| {
+                    let Some(work) = work.take() else {
+                        return Ok(Vec::new());
+                    };
+                    let (value, rejected) = work(holds)?;
+                    out = Some(value);
+                    Ok(rejected)
                 })
             })
         })?;
@@ -418,19 +419,28 @@ impl Fields<'_> {
         Ok((out, committed))
     }
 
+    pub fn held<T>(
+        &self,
+        names: &[String],
+        work: impl FnOnce(&mut crate::store::Holds) -> Result<T, StorageError>,
+    ) -> Result<(T, crate::store::Written), StorageError> {
+        self.settled(names, |holds| Ok((work(holds)?, Vec::new())))
+    }
+
     /// docs/spec/fields/merge.yaml, Holds
     pub fn transition<T>(
         &self,
         names: &[String],
         ts: i64,
-        work: impl Fn(&mut crate::store::Holds) -> Result<(T, Option<(u64, u64)>), StorageError>,
+        work: impl Fn(&mut crate::store::Holds) -> Result<Transitioned<T>, StorageError>,
     ) -> Result<(T, crate::store::Written), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let mut out = None;
                 let committed = txn.held_taken(names, ts, &mut |holds| {
-                    out = Some(work(holds)?);
-                    Ok(())
+                    let (value, ahead, passed) = work(holds)?;
+                    out = Some((value, ahead));
+                    Ok(passed)
                 })?;
                 let (out, ahead) = out.ok_or_else(unran)?;
                 if let Some((counter, clock)) = ahead {

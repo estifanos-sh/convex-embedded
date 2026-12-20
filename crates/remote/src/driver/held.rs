@@ -28,11 +28,11 @@ pub(crate) type Taken = (Vec<Settled>, storage::Written);
 
 /// docs/spec/fields/log.yaml, Settled; docs/spec/mutations/revisions.yaml, Archive;
 /// docs/spec/errors/redaction.yaml, Settlement
-pub(crate) fn reject(
-    holds: &mut storage::Holds,
+pub(crate) fn rejected(
     settled: &[Settled],
     data: Option<&std::sync::Arc<::value::Value>>,
-) {
+) -> Vec<storage::Rejected> {
+    let mut rejected = Vec::new();
     for settled in settled {
         let (field, shown, mutation, archived) = match settled {
             Settled::Refused {
@@ -55,7 +55,7 @@ pub(crate) fn reject(
             } => (field, shown, mutation, storage::Archived::Replaced),
             Settled::Folded { .. } => continue,
         };
-        holds.reject(storage::Rejected {
+        rejected.push(storage::Rejected {
             field: field.clone(),
             shown: shown.clone(),
             mutation_id: mutation.id.clone(),
@@ -63,6 +63,7 @@ pub(crate) fn reject(
             archived,
         });
     }
+    rejected
 }
 
 /// docs/spec/sync/remote.yaml, Transited
@@ -984,9 +985,11 @@ impl Watch {
                     Self::ahead(heard, &transition, plan.ahead.map(|own| (held.writer, own)));
                 let (settled, delta) =
                     held.transition(&mut holds.fields, transition, &paged.values, heard)?;
-                holds.unborn(Held::unborn(&delta, &holds.fields));
-                reject(holds, &settled, None);
-                Ok(((settled, delta), ahead))
+                let passed = storage::Passed {
+                    rejected: rejected(&settled, None),
+                    unborn: Held::unborn(&delta, &holds.fields),
+                };
+                Ok(((settled, delta), ahead, passed))
             })?;
             Ok(((settled, written), delta))
         })

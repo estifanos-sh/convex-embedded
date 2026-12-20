@@ -567,7 +567,16 @@ pub struct RemoteHeldWrite {
 /// docs/spec/fields/log.yaml, Prepared
 pub trait RemoteVerdicts {
     fn names(&mut self) -> Vec<String>;
-    fn answer(&mut self, holds: &mut crate::store::Holds) -> Result<Vec<String>, StorageError>;
+    fn answer(
+        &mut self,
+        holds: &mut crate::store::Holds,
+    ) -> Result<
+        (
+            std::collections::BTreeSet<String>,
+            Vec<crate::store::Rejected>,
+        ),
+        StorageError,
+    >;
 }
 
 /// docs/spec/sync/pages.yaml, Untaken
@@ -906,6 +915,8 @@ pub struct RemoteSettlementWriteResult {
     pub flipped: Vec<RetainedRevision>,
     /// docs/spec/fields/merge.yaml, Assigned
     pub refused: Vec<Rejection>,
+    /// docs/spec/fields/merge.yaml, Assigned
+    pub unkeyed: Vec<(String, i64)>,
 }
 
 impl SettledRows {

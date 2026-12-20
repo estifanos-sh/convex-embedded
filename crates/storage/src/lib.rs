@@ -199,8 +199,8 @@ pub use store::views::replica::Rotated;
 pub use store::walk;
 pub use store::{
     Archived, Builds, Built, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, LeftHeld,
-    MaintenanceStep, Moved, PlacedHeld, Rejected, Rendered, SEALED, Step, Target, Written,
-    reference,
+    MaintenanceStep, Moved, Passed, PlacedHeld, Rejected, Rendered, Retaken, SEALED, Step, Target,
+    Written, reference,
 };
 pub use types::push;
 pub use types::{
