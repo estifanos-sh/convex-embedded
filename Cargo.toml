@@ -36,6 +36,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.102"
 license = "Apache-2.0"
+homepage = "https://estifanos.sh/convex-embedded/"
 repository = "https://github.com/estifanos-sh/convex-embedded"
 publish = false
 

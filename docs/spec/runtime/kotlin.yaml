@@ -102,7 +102,9 @@ Published:
     carrying `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` under `META-INF`. The AAR keeps `META-INF/LICENSE` and `NOTICE`, which Android's packaging drops unless told to keep them. The
     library's AAR holds the JNI libraries `node tools/build.ts mobile android` writes, so an app
     builds no core. Test doubles (`FakeFfiClient`) are test sources and never in an artifact. A
-    release is signed when a signing key is given.
+    release is signed when a signing key is given, and `node tools/build.ts publish` is the only
+    path that releases (it runs after everything is built, with `pnpm publish` stopped at each
+    package's `prepublishOnly`).
   from: [Shape, Packed]
 
 Located:

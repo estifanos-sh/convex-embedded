@@ -1,0 +1,35 @@
+# Changelog
+
+Every package of a release has one version (the npm packages, the Android library and Gradle
+plugin, the Swift package); see the [support matrix](docs/content/reference/support.md). Until 1.0
+any release may change the API. [Entrypoints outside semver](docs/content/reference/exports.md#outside-semver)
+may change in any release.
+
+Releases up to 0.0.19 are not recorded here.
+
+## Unreleased
+
+### Changed
+
+- The license is the Apache License 2.0, Copyright Estifanos, LLC (`LICENSE`, `NOTICE`). Versions
+  published before this release stay under the MIT license they shipped with.
+- **Android:** the library and the Gradle plugin move from `dev.convex.android` and
+  `dev.convex.embedded` to `sh.estifanos.convex.embedded`: the Kotlin package, the Maven group, the
+  plugin id and the React Native module's package. Replace `dev.convex.android.*` and
+  `dev.convex.embedded.*` imports, `dev.convex:android` and `id("dev.convex.embedded")`.
+- **iOS:** the Swift module and product `ConvexMobile` are now `ConvexEmbedded`, so an app can link
+  convex-swift as well. Replace `import ConvexMobile` with `import ConvexEmbedded`. The package's
+  minimum is iOS 15.1, as the podspec's always was.
+
+### Added
+
+- Every package and release carries `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` (QuickJS-ng, ICU,
+  wasi-libc, libc++ and the Rust crates each links).
+- The Android library and Gradle plugin publish to Maven Central as `sh.estifanos.convex.embedded`
+  (library artifact `android`) at the npm version.
+- `node tools/build.ts publish` releases the packages in lockstep; `pnpm publish` by hand stops.
+- `SECURITY.md`, this changelog and the [support matrix](docs/content/reference/support.md).
+
+### Removed
+
+- `FakeFfiClient` no longer ships in the Android library; it is a test source.

@@ -9,7 +9,7 @@
     "react-native",
     "wasm"
   ],
-  "homepage": "https://github.com/estifanos-sh/convex-embedded#readme",
+  "homepage": "https://estifanos.sh/convex-embedded/",
   "bugs": {
     "url": "https://github.com/estifanos-sh/convex-embedded/issues"
   },
@@ -91,6 +91,7 @@
     "dist/wasm/icu.wasm",
     "dist/wasm/index.wasm",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES",
     "NOTICE"
@@ -223,8 +224,12 @@
     },
     "./package.json": "./package.json"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
-    "prepack": "node ../../tools/build.ts all"
+    "prepack": "node ../../tools/build.ts all",
+    "prepublishOnly": "echo 'release with: node tools/build.ts publish' >&2 && exit 1"
   },
   "dependencies": {
     "cjs-module-lexer": "catalog:",

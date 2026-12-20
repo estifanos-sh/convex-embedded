@@ -25,7 +25,7 @@ extensions.configure<PublishingExtension> {
         pom {
             name.set("Convex Embedded: ${project.name}")
             description.set(project.description ?: "Convex Embedded for Android")
-            url.set("https://github.com/estifanos-sh/convex-embedded")
+            url.set("https://estifanos.sh/convex-embedded/")
             licenses {
                 license {
                     name.set("Apache License, Version 2.0")

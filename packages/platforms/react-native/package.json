@@ -8,7 +8,7 @@
     "offline",
     "react-native"
   ],
-  "homepage": "https://github.com/estifanos-sh/convex-embedded#readme",
+  "homepage": "https://estifanos.sh/convex-embedded/",
   "bugs": {
     "url": "https://github.com/estifanos-sh/convex-embedded/issues"
   },
@@ -50,6 +50,12 @@
     "NOTICE"
   ],
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepublishOnly": "echo 'release with: node tools/build.ts publish' >&2 && exit 1"
+  },
   "devDependencies": {
     "@estifanos-sh/convex-embedded": "workspace:*",
     "react-native": "^0.88.1"

@@ -2607,6 +2607,18 @@ const mobile = async (
 };
 
 /** Type-checks the Swift and Kotlin libraries against the core's header and wire types, both halves reporting. */
+/** Gradle over `project`, on the JDK and Android SDK this machine has. */
+const gradle = (project: string, tasks: string[], env: Env): void => {
+  const home = jdk(env);
+  const sdk = androidSdk(env);
+  if (home === undefined)
+    fail(`no JDK ${JDK_MAJOR}: set JAVA_HOME or install openjdk@${JDK_MAJOR}`);
+  if (sdk === undefined) fail("no Android SDK: point ANDROID_HOME or ANDROID_SDK_ROOT at it");
+  run("gradle", ["-p", project, ...tasks], {
+    env: { ...env, JAVA_HOME: home, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk },
+  });
+};
+
 const hosts = (env: Env = process.env): void => {
   const failures: string[] = [];
   const attempt = (half: () => void): void => {
@@ -2630,7 +2642,7 @@ const hosts = (env: Env = process.env): void => {
         "-swift-version",
         "5",
         "-target",
-        "arm64-apple-ios15.0-simulator",
+        `arm64-apple-ios${IOS_DEPLOYMENT_TARGET}-simulator`,
         "-sdk",
         sdk,
         "-I",
@@ -2640,16 +2652,7 @@ const hosts = (env: Env = process.env): void => {
       { env },
     );
   });
-  attempt(() => {
-    const home = jdk(env);
-    const sdk = androidSdk(env);
-    if (home === undefined)
-      fail(`no JDK ${JDK_MAJOR}: set JAVA_HOME or install openjdk@${JDK_MAJOR}`);
-    if (sdk === undefined) fail("no Android SDK: point ANDROID_HOME or ANDROID_SDK_ROOT at it");
-    run("gradle", ["-p", join(ROOT, "packages/kotlin"), "compileDebugKotlin"], {
-      env: { ...env, JAVA_HOME: home, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk },
-    });
-  });
+  attempt(() => gradle(join(ROOT, "packages/kotlin"), ["compileDebugKotlin"], env));
   if (failures.length > 0) fail(failures.join("\n"));
 };
 
@@ -2701,6 +2704,179 @@ const lockstep = (): string => {
     noticed(meta, `sh.estifanos.convex.embedded: ${heading}`, shipment);
   }
   return PLATFORMS;
+};
+
+/** The packages `publish` releases: the workspace's public packages, which publish in lockstep. */
+const RELEASED = [
+  PACKAGE_NAME,
+  `${PACKAGE_NAME}-darwin-arm64`,
+  `${PACKAGE_NAME}-linux-x64-gnu`,
+  `${PACKAGE_NAME}-react-native`,
+];
+
+/** What every released artifact says of where it lives; `publish` refuses one that says otherwise. */
+const RELEASE_URLS = {
+  homepage: "https://estifanos.sh/convex-embedded/",
+  repository: "https://github.com/estifanos-sh/convex-embedded",
+  bugs: "https://github.com/estifanos-sh/convex-embedded/issues",
+} as const;
+
+const repositoryOf = (url: string): string =>
+  url
+    .replace(/^git\+/, "")
+    .replace(/^scm:git:(?:ssh:\/\/git@)?/, "https://")
+    .replace(/\.git$/, "");
+
+/** The URLs the npm packages, the Cargo manifests and the React Native podspec carry. */
+const checkManifestUrls = (directories: readonly string[]): string[] => {
+  const wrong: string[] = [];
+  const expect = (
+    where: string,
+    name: string,
+    actual: string | undefined,
+    wanted: string,
+  ): void => {
+    if (actual !== wanted) wrong.push(`${where} ${name} is ${actual ?? "missing"}, not ${wanted}`);
+  };
+  for (const directory of directories) {
+    const manifest: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+    const field = (key: string): unknown =>
+      typeof manifest === "object" && manifest !== null && key in manifest
+        ? Reflect.get(manifest, key)
+        : undefined;
+    const text = (value: unknown, key: string): string | undefined => {
+      const inner =
+        typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+      return typeof inner === "string" ? inner : undefined;
+    };
+    const where = relative(ROOT, join(directory, "package.json"));
+    const homepage = field("homepage");
+    expect(
+      where,
+      "homepage",
+      typeof homepage === "string" ? homepage : undefined,
+      RELEASE_URLS.homepage,
+    );
+    expect(where, "bugs.url", text(field("bugs"), "url"), RELEASE_URLS.bugs);
+    const repository = text(field("repository"), "url");
+    expect(
+      where,
+      "repository.url",
+      repository && repositoryOf(repository),
+      RELEASE_URLS.repository,
+    );
+  }
+  const literal = (file: string, key: string): string | undefined =>
+    new RegExp(`^${key} = "([^"]*)"$`, "m").exec(readFileSync(join(ROOT, file), "utf8"))?.[1];
+  for (const file of ["Cargo.toml", "crates/relay/Cargo.toml"]) {
+    expect(file, "homepage", literal(file, "homepage"), RELEASE_URLS.homepage);
+    expect(file, "repository", literal(file, "repository"), RELEASE_URLS.repository);
+  }
+  for (const group of ["crates", "bench"])
+    for (const each of readdirSync(join(ROOT, group))) {
+      const file = join(group, each, "Cargo.toml");
+      if (!existsSync(join(ROOT, file)) || each === "relay") continue;
+      const text = readFileSync(join(ROOT, file), "utf8");
+      for (const key of ["homepage", "repository"])
+        if (!text.includes(`${key}.workspace = true`))
+          wrong.push(`${file} does not inherit ${key}`);
+    }
+  const podspec = "packages/platforms/react-native/ConvexEmbeddedNative.podspec";
+  const pod = readFileSync(join(ROOT, podspec), "utf8");
+  if (/^\s*s\.(?:homepage|source) = .*https?:/m.test(pod))
+    wrong.push(`${podspec} names a URL its package.json does not`);
+  if (!pod.includes('package["homepage"]') || !pod.includes('package["repository"]'))
+    wrong.push(`${podspec} does not take its homepage and source from package.json`);
+  return wrong;
+};
+
+/** The URLs every POM `publishAllPublicationsToLocalRepository` wrote carries. */
+const checkPomUrls = (repositories: readonly string[]): string[] => {
+  const wrong: string[] = [];
+  for (const repository of repositories) {
+    const poms: string[] = [];
+    const collect = (directory: string): void => {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) collect(path);
+        else if (entry.name.endsWith(".pom")) poms.push(path);
+      }
+    };
+    if (existsSync(repository)) collect(repository);
+    if (poms.length === 0) wrong.push(`${relative(ROOT, repository)} holds no POM`);
+    for (const pom of poms) {
+      const text = readFileSync(pom, "utf8");
+      const url = (block: string): string | undefined =>
+        new RegExp(`<${block}>[\\s\\S]*?<url>([^<]*)</url>`).exec(text)?.[1];
+      const top = text
+        .replace(/<(scm|issueManagement|licenses|organization|developers)>[\s\S]*?<\/\1>/g, "")
+        .match(/<url>([^<]*)<\/url>/)?.[1];
+      const where = relative(ROOT, pom);
+      const scm = url("scm");
+      const found: [string, string | undefined, string][] = [
+        ["homepage", top, RELEASE_URLS.homepage],
+        ["scm url", scm && repositoryOf(scm), RELEASE_URLS.repository],
+        ["issueManagement url", url("issueManagement"), RELEASE_URLS.bugs],
+      ];
+      for (const [name, actual, wanted] of found)
+        if (actual !== wanted)
+          wrong.push(`${where} ${name} is ${actual ?? "missing"}, not ${wanted}`);
+    }
+  }
+  return wrong;
+};
+
+/**
+ * Every release is made here: it builds everything `npm pack` ships, writes the Android library
+ * and Gradle plugin to their local repositories (`build/repo`), and only then, unless `dry`,
+ * publishes the npm packages and, given a repository URL, the Maven ones. `pnpm publish` run by
+ * hand stops at each package's `prepublishOnly`.
+ */
+const publish = async (dry: boolean, maven: string | undefined): Promise<void> => {
+  const listed: unknown = JSON.parse(read("pnpm", ["ls", "-r", "--depth", "-1", "--json"]));
+  const found = new Set<string>();
+  const directories: string[] = [];
+  for (const each of Array.isArray(listed) ? listed : []) {
+    if (typeof each !== "object" || each === null || ("private" in each && each.private === true))
+      continue;
+    if ("name" in each && typeof each.name === "string") found.add(each.name);
+    if ("path" in each && typeof each.path === "string") directories.push(each.path);
+  }
+  if (found.size !== RELEASED.length || RELEASED.some((name) => !found.has(name)))
+    fail(
+      `the workspace's public packages are ${[...found].join(", ")}, not ${RELEASED.join(", ")}`,
+    );
+  const unfit = checkManifestUrls(directories);
+  if (unfit.length > 0) fail(`a manifest's URLs differ from the release's:\n${unfit.join("\n")}`);
+  if (!dry) {
+    if (read("git", ["status", "--porcelain", "--untracked-files=no"]).trim() !== "")
+      fail("the working tree has changes: release from a committed tree");
+    if (maven !== undefined && !process.env.ORG_GRADLE_PROJECT_signingInMemoryKey)
+      fail("a Maven release is signed: set ORG_GRADLE_PROJECT_signingInMemoryKey");
+  }
+  await ARTIFACTS.all.build();
+  const library = join(ROOT, "packages/kotlin");
+  const plugin = join(library, "plugin");
+  gradle(library, ["publishReleasePublicationToLocalRepository"], process.env);
+  gradle(plugin, ["publishAllPublicationsToLocalRepository"], process.env);
+  const askew = checkPomUrls([join(library, "build/repo"), join(plugin, "build/repo")]);
+  if (askew.length > 0) fail(`a POM's URLs differ from the release's:\n${askew.join("\n")}`);
+  if (dry) {
+    run("pnpm", ["publish", "-r", "--ignore-scripts", "--no-git-checks", "--dry-run"]);
+    return;
+  }
+  run("pnpm", ["publish", "-r", "--ignore-scripts"]);
+  if (maven === undefined) return;
+  gradle(
+    library,
+    ["publishReleasePublicationToRemoteRepository", `-PconvexEmbeddedMaven=${maven}`],
+    process.env,
+  );
+  gradle(
+    plugin,
+    ["publishAllPublicationsToRemoteRepository", `-PconvexEmbeddedMaven=${maven}`],
+    process.env,
+  );
 };
 
 /** What one artifact name builds: its usage, the source trees it fetches first, and its build. */
@@ -2829,16 +3005,33 @@ const ARTIFACTS: Record<string, Artifact> = {
     sources: EVERY,
     build: async () => console.log(`target/sources`),
   },
+  publish: {
+    args: "[--dry-run] [--maven <url>]",
+    does: `a release: everything npm pack ships, then the four npm packages in lockstep
+                         (pnpm publish -r) and, with --maven, the Android library and Gradle plugin
+                         to that repository, signed with the key in ORG_GRADLE_PROJECT_signingInMemoryKey;
+                         --dry-run publishes nothing and leaves the Maven files in
+                         packages/kotlin/build/repo and packages/kotlin/plugin/build/repo`,
+    sources: EVERY,
+    build: async () => {
+      const at = rest.indexOf("--maven");
+      const url = at < 0 ? undefined : rest[at + 1];
+      if (at >= 0 && (url === undefined || url.startsWith("--")))
+        fail("--maven takes a repository URL");
+      await publish(flag("--dry-run"), url);
+    },
+  },
   all: {
     args: "",
     does: `everything npm pack ships in the four packages, and the root README.md
-                         beside the main package's`,
+                         and CHANGELOG.md beside the main package's`,
     sources: EVERY,
     build: async () => {
       run("node", [join(ROOT, "tools/generate.ts"), "--check"]);
       // The tree's one README is the root's; the tarball carries a gitignored copy.
       // pnpm 11 stats every packed file after `postpack`, so a `postpack` that removes the copy fails the pack.
       copyFileSync(join(ROOT, "README.md"), join(PACKAGE, "README.md"));
+      copyFileSync(join(ROOT, "CHANGELOG.md"), join(PACKAGE, "CHANGELOG.md"));
       built(lockstep());
       run(VP, ["pack"], { cwd: PACKAGE });
       built(await wasm(false, false));
