@@ -10,8 +10,8 @@ files:
   - demos/notes/swift/**/*.swift
   - packages/platforms/react-native/**/*.swift
 ignores:
-  - packages/swift/Sources/ConvexMobile/ErrorCode.swift
-  - packages/swift/Sources/ConvexMobile/Wire/**
+  - packages/swift/Sources/ConvexEmbedded/ErrorCode.swift
+  - packages/swift/Sources/ConvexEmbedded/Wire/**
 rule:
   kind: property_declaration
   has: { kind: value_binding_pattern, regex: "^var$" }

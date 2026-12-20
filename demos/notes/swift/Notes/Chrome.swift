@@ -1,4 +1,4 @@
-import ConvexMobile
+import ConvexEmbedded
 import SwiftUI
 import UIKit
 

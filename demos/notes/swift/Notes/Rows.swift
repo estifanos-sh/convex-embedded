@@ -1,4 +1,4 @@
-import ConvexMobile
+import ConvexEmbedded
 import Foundation
 
 struct DocumentID<Row>: RawRepresentable, Codable, Hashable, Sendable, ConvexEncodable {

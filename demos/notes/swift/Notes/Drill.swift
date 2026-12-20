@@ -1,7 +1,7 @@
 // The drills build only into the Bench configuration (`DRILL`): a shipped app carries none of this.
 #if DRILL
 import Combine
-import ConvexMobile
+import ConvexEmbedded
 import OSLog
 import Observation
 import SwiftUI

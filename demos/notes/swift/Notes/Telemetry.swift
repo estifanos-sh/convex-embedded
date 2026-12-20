@@ -1,4 +1,4 @@
-import ConvexMobile
+import ConvexEmbedded
 import Foundation
 import UIKit
 
@@ -71,7 +71,7 @@ final class Telemetry: SpanExporter, @unchecked Sendable {
     task.resume()
   }
 
-  static func json(_ value: ConvexMobile.SpanValue) -> Any {
+  static func json(_ value: ConvexEmbedded.SpanValue) -> Any {
     switch value {
     case .string(let value): value
     case .double(let value): value
@@ -99,7 +99,7 @@ private final class Builder: SpanBuilder {
     return self
   }
 
-  func setAttribute(key: String, value: ConvexMobile.SpanValue) -> Self {
+  func setAttribute(key: String, value: ConvexEmbedded.SpanValue) -> Self {
     attributes[key] = Telemetry.json(value)
     return self
   }
@@ -124,11 +124,11 @@ private final class Recorded: ExportedSpan {
     self.telemetry = telemetry
   }
 
-  func setAttribute(key: String, value: ConvexMobile.SpanValue) {
+  func setAttribute(key: String, value: ConvexEmbedded.SpanValue) {
     attributes[key] = Telemetry.json(value)
   }
 
-  func addEvent(name: String, attributes: [String: ConvexMobile.SpanValue], timestamp: Date) {
+  func addEvent(name: String, attributes: [String: ConvexEmbedded.SpanValue], timestamp: Date) {
     events.append([
       "name": name,
       "offset": timestamp.timeIntervalSince(start) * 1000,

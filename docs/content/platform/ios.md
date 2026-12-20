@@ -3,11 +3,12 @@ title: iOS (Swift)
 description: The Convex Swift client's API over the device's own store, for native iOS apps.
 ---
 
-`ConvexMobile`, the Swift package (iOS 15 or later), is Convex's Swift client
-(`convex-swift`) with its calls over the device's store, plus `flush()`, `clear()` and `close()`, the `store`
+`ConvexEmbedded`, the Swift package (iOS 15.1 or later), is Convex's Swift client
+(`convex-swift`, module `ConvexMobile`) with its calls over the device's store, plus `flush()`, `clear()` and `close()`, the `store`
 parameter of the initializer, `EmbeddedStore`, and `ClientError.EmbeddedError` for a failure that
-carries an error code: code written against `convex-swift` compiles against it unchanged, except
-an exhaustive `switch` over `ClientError`, which needs the `EmbeddedError` case. Replicated queries
+carries an error code: code written against `convex-swift` compiles against it unchanged once it imports
+`ConvexEmbedded` instead of `ConvexMobile` (the module has its own name, so an app can link both),
+except an exhaustive `switch` over `ClientError`, which needs the `EmbeddedError` case. Replicated queries
 and mutations and device-only functions run on the device, online or offline, and every other
 function on the deployment. An empty `deploymentUrl` makes a device-only client, whose deployment
 calls fail `EMBEDDED_OFFLINE`. The package links the core as
@@ -16,11 +17,13 @@ calls fail `EMBEDDED_OFFLINE`. The package links the core as
 Add it in Xcode with File, Add Package Dependencies, the URL
 `https://pkg.estifanos.sh/swift/convex-embedded.git`, and the version matching the
 `@estifanos-sh/convex-embedded` the app installs (the repository holds one tag per release,
-the npm version), then link its `ConvexMobile` product to the
-app's target. The package names the core, `ConvexEmbedded.xcframework`, by its URL and checksum.
+the npm version), then link its `ConvexEmbedded` product to the
+app's target. The package names the core, `ConvexEmbedded.xcframework`, by its URL and checksum. That
+release tree, from `node tools/build.ts mobile ios --release <version> <dir>`, is the only form of the
+package an app can consume: `packages/swift` in a checkout points at a local XCFramework build.
 
 ```swift
-import ConvexMobile
+import ConvexEmbedded
 
 let client = ConvexClient(deploymentUrl: "https://<deployment>.convex.cloud")
 

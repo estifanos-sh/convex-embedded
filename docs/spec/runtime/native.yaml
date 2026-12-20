@@ -14,7 +14,7 @@ Platform:
   rule: >-
     The platform hands the effects a store's core asks of the device (its socket, transfers,
     fetches, secret slots, DNS-SD and the device's reachability) whole to its native library's
-    `Platform` (`ConvexMobile`'s, the Kotlin library's), as that library's own stores do, from the
+    `Platform` (`ConvexEmbedded`'s, the Kotlin library's), as that library's own stores do, from the
     store's open until its release. The module keeps only what React Native alone has: the key read
     before the open, files in the store's cache directory and React Native's blob module.
   from: [Module]

@@ -1,5 +1,5 @@
 import Combine
-import ConvexMobile
+import ConvexEmbedded
 import SwiftUI
 
 /// A page's line while the deployment is out of reach and this device is linked directly to some

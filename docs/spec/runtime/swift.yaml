@@ -1,9 +1,10 @@
-# Swift: the iOS library over the core (`packages/swift`, `ConvexMobile`), in the convex-swift
+# Swift: the iOS library over the core (`packages/swift`, `ConvexEmbedded`), in the convex-swift
 # shape.
 
 Shape:
   rule: >-
-    The library is convex-swift's `ConvexMobile`: `ConvexClient`, `ConvexClientWithAuth`,
+    The library is convex-swift's `ConvexMobile` API under its own module name, `ConvexEmbedded`, so an
+    app can link both packages: `ConvexClient`, `ConvexClientWithAuth`,
     `AuthProvider`, `AuthState`, `ConvexEncodable` and the decoding wrappers keep the SDK's names,
     signatures and documentation (`ConvexMobile.swift`, `Encoding.swift` and `Decoding.swift` are
     the SDK's, Apache License 2.0, per the root `NOTICE`), and the types the SDK takes from its UniFFI module

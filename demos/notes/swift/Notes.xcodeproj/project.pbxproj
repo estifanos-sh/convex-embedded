@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A10000000000000000000010 /* ConvexMobile in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000020 /* ConvexMobile */; };
+		A10000000000000000000010 /* ConvexEmbedded in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000020 /* ConvexEmbedded */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -23,7 +23,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000010 /* ConvexMobile in Frameworks */,
+				A10000000000000000000010 /* ConvexEmbedded in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -67,7 +67,7 @@
 			);
 			name = Embedded;
 			packageProductDependencies = (
-				A10000000000000000000020 /* ConvexMobile */,
+				A10000000000000000000020 /* ConvexEmbedded */,
 			);
 			productName = Embedded;
 			productReference = A10000000000000000000030 /* Embedded.app */;
@@ -293,9 +293,9 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		A10000000000000000000020 /* ConvexMobile */ = {
+		A10000000000000000000020 /* ConvexEmbedded */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = ConvexMobile;
+			productName = ConvexEmbedded;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

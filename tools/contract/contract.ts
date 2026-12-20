@@ -50,10 +50,10 @@ export const FILES = {
   "Wire.kt": "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/wire/Wire.kt",
   "Limits.kt": "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/wire/Limits.kt",
   "Contract.kt": "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/wire/Contract.kt",
-  "Wire.swift": "packages/swift/Sources/ConvexMobile/Wire/Wire.swift",
-  "Limits.swift": "packages/swift/Sources/ConvexMobile/Wire/Limits.swift",
-  "Contract.swift": "packages/swift/Sources/ConvexMobile/Wire/Contract.swift",
-  "ErrorCode.swift": "packages/swift/Sources/ConvexMobile/ErrorCode.swift",
+  "Wire.swift": "packages/swift/Sources/ConvexEmbedded/Wire/Wire.swift",
+  "Limits.swift": "packages/swift/Sources/ConvexEmbedded/Wire/Limits.swift",
+  "Contract.swift": "packages/swift/Sources/ConvexEmbedded/Wire/Contract.swift",
+  "ErrorCode.swift": "packages/swift/Sources/ConvexEmbedded/ErrorCode.swift",
   "ErrorCode.kt":
     "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/EmbeddedErrorCode.kt",
 } as const;

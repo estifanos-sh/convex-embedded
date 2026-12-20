@@ -3,8 +3,8 @@ Convex Embedded, Copyright Estifanos, LLC
 This product includes files derived from the Convex Swift and Android SDKs, Copyright Convex, Inc.,
 also under the Apache License, Version 2.0:
 
-`ConvexMobile.swift`, `Encoding.swift` and `Decoding.swift` under `Sources/ConvexMobile` are the
-Convex Swift SDK's (https://github.com/get-convex/convex-swift, `Sources/ConvexMobile`), Apache
+`ConvexMobile.swift`, `Encoding.swift` and `Decoding.swift` under `Sources/ConvexEmbedded` are the
+Convex Swift SDK's (https://github.com/get-convex/convex-swift, `Sources/ConvexEmbedded`), Apache
 License 2.0, kept as the SDK writes them except that `ConvexClient` and `ConvexClientWithAuth`
 take an `EmbeddedStore` and gain `flush` and `close`, and the UniFFI module's types are declared
 in `Client.swift` instead of imported.

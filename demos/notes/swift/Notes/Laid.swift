@@ -1,4 +1,4 @@
-import ConvexMobile
+import ConvexEmbedded
 
 /// The optimistic updates of a page's structural block writes, as `demos/notes/lib/laid.ts` lays
 /// them for the TypeScript apps (docs/spec/mutations/optimistic.yaml, Plain): each lays its

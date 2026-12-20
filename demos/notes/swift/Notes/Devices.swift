@@ -1,4 +1,4 @@
-import ConvexMobile
+import ConvexEmbedded
 import SwiftUI
 
 /// Settings: the account, which opens its devices; Trash, sync as words and sign out.

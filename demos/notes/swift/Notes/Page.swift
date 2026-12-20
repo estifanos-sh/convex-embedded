@@ -1,4 +1,4 @@
-import ConvexMobile
+import ConvexEmbedded
 import SwiftUI
 
 /// One page (arch/demo-workspace.md §8.2): writing fills the screen. One line above the title says

@@ -2180,8 +2180,24 @@ const mobileFlags = (log: string, env: Env, file: string): void =>
     file,
   );
 
+/** The iOS minimum the Swift package and the podspec name is the one the library is built for. */
+const iosMinimum = (): void => {
+  for (const [file, pattern] of [
+    [join(ROOT, "packages/swift/Package.swift"), /\.iOS\("([\d.]+)"\)/],
+    [
+      join(ROOT, "packages/platforms/react-native/ConvexEmbeddedNative.podspec"),
+      /:ios => "([\d.]+)"/,
+    ],
+  ] as const) {
+    const named = pattern.exec(readFileSync(file, "utf8"))?.[1];
+    if (named !== IOS_DEPLOYMENT_TARGET)
+      fail(`${relative(ROOT, file)} names iOS ${named ?? "nothing"}, not ${IOS_DEPLOYMENT_TARGET}`);
+  }
+};
+
 const ios = (env: Env = process.env): void => {
   if (process.platform !== "darwin") fail("iOS XCFrameworks need Xcode on macOS");
+  iosMinimum();
   const chosen = slices(IOS_TRIPLES);
   for (const triple of chosen) {
     const use = profiled(triple);
@@ -2224,7 +2240,7 @@ const ios = (env: Env = process.env): void => {
   });
   mkdirSync(dirname(destination), { recursive: true });
   run("xcodebuild", ["-create-xcframework", ...libraries, "-output", destination], { env });
-  placeSources(join(SWIFT, "Sources/ConvexMobile"), join(NATIVE, "apple/ConvexMobile"));
+  placeSources(join(SWIFT, "Sources/ConvexEmbedded"), join(NATIVE, "apple/ConvexEmbedded"));
   verifyApple();
 };
 
@@ -2291,6 +2307,7 @@ const LOCAL_BINARY =
 const swiftRelease = (version: string | undefined, dir: string | undefined): void => {
   if (version === undefined || !/^\d+\.\d+\.\d+$/.test(version) || dir === undefined)
     return fail("--release takes a version (0.0.19) and a directory outside the checkout");
+  iosMinimum();
   const out = resolve(dir);
   if (!relative(ROOT, out).startsWith("..")) fail(`${out} is inside the checkout`);
   const tree = join(out, "package");
@@ -2601,10 +2618,10 @@ const hosts = (env: Env = process.env): void => {
     }
   };
   attempt(() => {
-    const sources = readdirSync(join(SWIFT, "Sources/ConvexMobile"), { recursive: true })
+    const sources = readdirSync(join(SWIFT, "Sources/ConvexEmbedded"), { recursive: true })
       .map(String)
       .filter((file) => file.endsWith(".swift"))
-      .map((file) => join(SWIFT, "Sources/ConvexMobile", file));
+      .map((file) => join(SWIFT, "Sources/ConvexEmbedded", file));
     const sdk = read("xcrun", ["--sdk", "iphonesimulator", "--show-sdk-path"], { env }).trim();
     run(
       "swiftc",

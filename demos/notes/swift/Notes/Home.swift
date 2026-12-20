@@ -1,4 +1,4 @@
-import ConvexMobile
+import ConvexEmbedded
 import SwiftUI
 
 /// Home: what needs the person first, in plain words, then the spaces, favorites and recent pages.

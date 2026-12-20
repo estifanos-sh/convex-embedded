@@ -1,4 +1,4 @@
-import ConvexMobile
+import ConvexEmbedded
 import SwiftUI
 
 /// Who a space is shared with (arch/demo-workspace.md §8.2, Share): each member under their mark

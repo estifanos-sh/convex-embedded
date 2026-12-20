@@ -1,5 +1,5 @@
 import Combine
-import ConvexMobile
+import ConvexEmbedded
 import Foundation
 import Observation
 import os

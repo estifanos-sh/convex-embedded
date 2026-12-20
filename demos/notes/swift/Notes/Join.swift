@@ -1,4 +1,4 @@
-import ConvexMobile
+import ConvexEmbedded
 import SwiftUI
 
 /// An invite link opened (docs/spec/sync/keys.yaml, Invited), over the workspace once someone is

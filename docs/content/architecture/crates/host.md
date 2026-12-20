@@ -39,7 +39,7 @@ loop.
 
 - **Depends on:** `kernel`, `binding`, `storage`, `pack`, `value`, `mio`; `jni` with `abi-jni`;
   `endpoint` (with its byte-stream relay carrier), `seal` and `libc` with `endpoint`.
-- **Used by:** `packages/swift` (only `Sources/ConvexMobile/Core.swift` calls the C ABI),
+- **Used by:** `packages/swift` (only `Sources/ConvexEmbedded/Core.swift` calls the C ABI),
   `packages/kotlin` (through JNI), the React Native module in `packages/platforms/react-native`
   (`cpp/`, `ios/`, `android/`), the Node addon (`crates/node`, for the endpoint), and `bench/core`
   with `abi-c`.

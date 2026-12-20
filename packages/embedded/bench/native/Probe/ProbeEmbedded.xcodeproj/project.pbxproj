@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		2770475184A3BD6137EFE9DE /* ConvexMobile in Frameworks */ = {isa = PBXBuildFile; productRef = C156DD826D48C60D7FB56147 /* ConvexMobile */; };
+		2770475184A3BD6137EFE9DE /* ConvexEmbedded in Frameworks */ = {isa = PBXBuildFile; productRef = C156DD826D48C60D7FB56147 /* ConvexEmbedded */; };
 		72B0D387869DF6E0F13BED9A /* Probe.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAB5C5B00E6A1218C15A5E93 /* Probe.swift */; };
 /* End PBXBuildFile section */
 
@@ -22,7 +22,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				2770475184A3BD6137EFE9DE /* ConvexMobile in Frameworks */,
+				2770475184A3BD6137EFE9DE /* ConvexEmbedded in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -71,7 +71,7 @@
 			);
 			name = ProbeEmbedded;
 			packageProductDependencies = (
-				C156DD826D48C60D7FB56147 /* ConvexMobile */,
+				C156DD826D48C60D7FB56147 /* ConvexEmbedded */,
 			);
 			productName = ProbeEmbedded;
 			productReference = 88F63D8A035D7F0DE3FDCF4A /* ProbeEmbedded.app */;
@@ -336,9 +336,9 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		C156DD826D48C60D7FB56147 /* ConvexMobile */ = {
+		C156DD826D48C60D7FB56147 /* ConvexEmbedded */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = ConvexMobile;
+			productName = ConvexEmbedded;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
