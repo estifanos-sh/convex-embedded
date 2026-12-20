@@ -5,7 +5,7 @@ use super::super::retained::Hold;
 use super::super::scope::Watch;
 use super::super::{Watches, unrange};
 use crate::handlers::cursor::Cursor;
-use crate::handlers::{Done, Ends, Reads};
+use crate::handlers::{Done, Ends, Reads, key_of, stood};
 use crate::outbox::Outbox;
 use remote::RemoteCursor;
 use std::collections::BTreeSet;
@@ -220,6 +220,18 @@ impl Watches {
             ));
         };
         let named = value::RowId::decode(row);
+        let fields: Vec<String> = position.iter().map(|(field, _)| field.clone()).collect();
+        let key = position.iter().map(|(_, col)| col.clone()).collect();
+        // docs/spec/queries/pagination.yaml, Seeked
+        let key = match named.and_then(value::RowId::table) {
+            Some(table) => stood(key, &fields, &mut |id| {
+                Ok::<_, StorageError>(step.doc().image(table, id)?.and_then(|row| match row {
+                    Value::Object(row) => Some(key_of(&row, &fields)),
+                    _ => None,
+                }))
+            })?,
+            None => key,
+        };
         let convex_id = if let Some((table, id)) = named.and_then(|id| Some((id.table()?, id))) {
             touched.insert((table.to_owned(), row.clone()));
             match Self::hosted_id(step, table, id)? {
@@ -236,8 +248,7 @@ impl Watches {
             ));
         };
         let mut values = Vec::with_capacity(position.len());
-        // docs/spec/queries/pagination.yaml, Seeked
-        for (field, col) in position {
+        for (field, col) in fields.iter().zip(key) {
             let mut entry = Object::new();
             entry.insert("field", Value::String(field.clone()));
             if field == "_id" {
