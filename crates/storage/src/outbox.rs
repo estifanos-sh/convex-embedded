@@ -2634,6 +2634,25 @@ fn know(known: &mut FxHashSet<String>, record: &Record<'_>) {
 }
 
 /// docs/spec/storage/outbox.md, Current, Incompatible
+/// docs/spec/storage/outbox.md, Rewritten
+fn written_again(file: &dyn lsm::File, end: u64) -> Result<(), StorageError> {
+    let mut buffer = vec![0; COPY];
+    let mut at = 0;
+    while at < end {
+        let length = usize::try_from(end - at).map_or(COPY, |left| left.min(COPY));
+        let Some(piece) = buffer.get_mut(..length) else {
+            break;
+        };
+        let read = file.read(at, piece).map_err(io)?;
+        let Some(piece) = piece.get(..read).filter(|piece| !piece.is_empty()) else {
+            break;
+        };
+        file.write(at, piece).map_err(io)?;
+        at += read as u64;
+    }
+    Ok(())
+}
+
 fn scan(
     file: &Arc<dyn lsm::File>,
     form: Form,
@@ -3144,6 +3163,7 @@ impl Outbox {
             } else {
                 header.mend(outbox.files[index].as_ref());
                 outbox.cut(scanned.last)?;
+                written_again(outbox.files[index].as_ref(), outbox.end)?;
                 if !header.left && left {
                     outbox.renew = Renew::Mark;
                 }

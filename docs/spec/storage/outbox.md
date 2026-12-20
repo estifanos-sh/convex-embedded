@@ -455,6 +455,17 @@ an open treats all its current file holds as unsynced, so the first fence after 
 failed sync or order of the outbox ends the instance. A kept index written ahead of those frames
 stays: its sync may already have emptied the kept file the one before it named.
 
+## Rewritten
+
+An open writes every byte of the current file its scan kept back in place, a copy's worth at a
+time, before any fence: a sync that failed may have left those bytes only in the platform's cache,
+marked written though no disk holds them, and a later sync on the reopened file reports nothing of
+that (Linux clears the error once one descriptor saw it). Written again, they are dirty once more,
+so the first fence after the open (Order) makes them durable or fails and ends the instance, and no
+commit a reopen answers as landed rests on bytes only a cache holds. An open after a clean close
+rewrites them too: no event tells it the last sync before it held, a launch after a crash
+included.
+
 ## Invariant
 
 After any power cut every queued push is live in the outbox, and a live call the store lacks is one
