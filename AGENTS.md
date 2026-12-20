@@ -90,10 +90,13 @@ service or credential, or shared infrastructure goes to the owner.
    mutations, `ctx.db`, pagination, file storage and their errors behave as Convex's do. Where the
    device must differ (offline) it differs in the one way its spec rule states, never by a mode or option.
 2. **One clean path.** One implementation and one rule per behaviour: no arbitrary number, no
-   threshold that switches algorithms, no fallback, no second read path. Every write, access and
-   sealing invariant has one choke point that every verb passes through, never a per-verb recheck.
-   A bound exists only where something outside imposes it (a Convex limit, an approved protocol
-   rule such as 256 commands a record), and crossing it is a typed refusal
+   threshold that switches algorithms, no fallback, no second read path. Every change starts from
+   the existing primitives: it reuses or extends the receiver that already does the job and writes
+   new code only where none fits, since a copy is a second path. Every write, access and sealing
+   invariant has one choke point that every verb passes through, never a per-verb recheck.
+   A bound exists only where something outside imposes it (a Convex limit, or a named format or
+   protocol bound the spec declares, never a heuristic or algorithm-switching threshold), and
+   crossing it is a typed refusal
    (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing, but only for the application's
    own work: the protocol's own overhead or backlog never refuses an application call and is split
    into bounded steps. Code no product path reaches is deleted.
@@ -126,18 +129,21 @@ service or credential, or shared infrastructure goes to the owner.
    as a `rejected` revision; never vanished, silently partial, or retried forever. Every deferred
    effect is transactional: a refusal or rollback undoes only its own unit's delta and never drops
    deferred work queued before or beside it.
-6. **Authorization is the application's code.** A query discloses exactly what its handler
-   returns, a mutation checks access again, and the device holds only what a held query disclosed.
-   A table naming an `e.audience` room discloses to that room's verified members what membership
-   admits (`docs/spec/fields/sealed.yaml`, Audience), and confidentiality fails closed: an
-   audience without a verified keyless root is keyed.
+6. **Authorization is the application's code.** A mutation checks access again. Outside an
+   `e.audience` room a query discloses exactly what its handler returns and the device holds only
+   what a held query disclosed; inside one, room membership is the disclosure boundary: a table
+   naming an `e.audience` room discloses to that room's verified members what membership admits,
+   whatever its queries return (`docs/spec/fields/sealed.yaml`, Audience), and confidentiality
+   fails closed: an audience without a verified keyless root is keyed.
 7. **Cost is what is touched.** Every path costs what it reads, writes or returns times a
    logarithmic factor; a quadratic is a bug. A value keeps one representation inside the system.
 8. **Typed and measured.** Every visible failure is a typed lexicon code. Problems are found by
    reading the paths, by cross-model review and by one seeded whole-system oracle
    (`node packages/embedded/bench/run.ts --race oracle`); no example suites. Its growth sweep is the
    quadratic gate: an operation whose counted work a unit grows more than twofold when one size axis
-   grows tenfold from at least 100 is red. Size is reported, never gated.
+   grows tenfold, from at least 100 and past every fixed format bound (a chunk or block) so that a
+   step across a bound is no red and a constant base hides no quadratic, is red. Size is reported,
+   never gated.
 9. **Nothing ships for compatibility before release.** A protocol or layout change rotates its
    contract and deletes the old path; no aliases or translation paths. The three frozen surfaces
    are the only ones read across versions: the outbox (`docs/spec/storage/outbox.md`, Frozen), the
@@ -157,9 +163,10 @@ service or credential, or shared infrastructure goes to the owner.
     staged writes belong to the transaction and its savepoints, never a per-call shadow); a call
     valid only after another is a state or a typestate; a consumer requiring a prerequisite
     receives it from the state that holds it, never by reading an unset slot; a derived value is
-    derived, never stored beside its source. A state changes only on its owner's thread, queue or
-    actor. An invalid combination that can be written down is a bug whether or not any path reaches
-    it.
+    derived, never stored beside its source. Protocol state whose invariant spans a push, a
+    reconnect or a restart is persisted in the store or re-derived from it on open, never held only
+    in memory. A state changes only on its owner's thread, queue or actor. An invalid combination
+    that can be written down is a bug whether or not any path reaches it.
 11. **Usage decides a trade-off** (`docs/spec/principles.yaml`, Usage). Where the principles above
     leave a choice between costs, the design follows how the product actually uses the system: the
     calls Convex, the core, the store and the engine make of one another, in the order they make
@@ -220,3 +227,5 @@ The notes demo is documentation: the example people copy to build a scalable Emb
 idiomatic Convex and works within Convex's limits by design (every list paginated or provably
 bounded, every write touching a constant number of rows), with no workaround for an Embedded bug;
 a bug found there is fixed in Embedded.
+Demo apps surface client errors directly, never catch `EMBEDDED_*` codes, and never re-subscribe on
+reconnect to mask core behaviour.
