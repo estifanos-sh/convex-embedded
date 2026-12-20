@@ -77,7 +77,10 @@ and beside the burst's asked fence for a frame, the two syncing at once, a file 
 holds (sync/keys.yaml, Slot): one atomic write and sync each, none for a later push of a stretch
 already armed, so a store rolled back behind any send it made counts fewer than its marker. The
 count is the store's, kept in the commit that sets the marker and in the commit of each own room
-frame's write, every partition's together, and no clear takes it back; a send fenced before the
+frame's write, every partition's together, and no clear takes it back, nor the core's own emptying
+of the store (storage/outbox.md, Recovery; sync/reset.md, Epoch), whose open reads the count of
+the store it empties and lays it into the fresh store's bootstrap, so only a restore, which carries
+nothing of the store it replaces, or a store whose count itself rotted, counts fewer than its marker; a send fenced before the
 store held its device key is written into the marker once it does. A push goes beside its write,
 asked before it, never waiting for its answer. Every link message of the turn whose burst writes
 the marker or asks a fence, and of each turn after it until both returned, waits for the write's

@@ -1274,5 +1274,27 @@
     "entropy": 283,
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "the room's record floor absorbed a peer's offline split whole (docs/spec/sync/peers.yaml, Ranked): its patch of the block ranked below the source of a keystroke the deployment had answered, so its insert of the new block was hidden too, though the deployment commits a record holding an insert whole (Superseded); such a record now goes under no record floor and its overwrites stand over the source"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "an open that emptied its store laid a fresh one counting no sends, so the host read a restore against its device slot marker and emptied the seed, and the device held no account key (docs/spec/storage/durability.md, Marker; docs/spec/sync/keys.yaml, Slot)"
   }
 ]

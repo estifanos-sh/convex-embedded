@@ -148,7 +148,8 @@ pub struct EmbeddedStore {
     commit_seq: Guarded<Option<i64>>,
     path_key: String,
     operation_lock: Arc<Guarded<core::Found>>,
-    emptied: bool,
+    /// docs/spec/storage/durability.md, Marker
+    emptied: Option<u32>,
     #[cfg(not(target_arch = "wasm32"))]
     owner_lease: Guarded<Option<Arc<OwnerLease>>>,
     tables: Guarded<documents::Tables>,

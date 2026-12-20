@@ -235,9 +235,9 @@ pub(super) enum Act {
     React {
         at: usize,
     },
-    /// Device `at` closed and relaunched with its store gone and its outbox kept, as an open
-    /// that cannot read its store empties it and replays the outbox's calls
-    /// (docs/spec/storage/outbox.md, Recovery, Reconcile).
+    /// Device `at` closed and relaunched with its store's layout unreadable, so its open empties
+    /// the store, keeps its outbox and replays the outbox's calls (docs/spec/storage/outbox.md,
+    /// Recovery, Reconcile).
     Empty {
         at: usize,
     },
@@ -1957,12 +1957,10 @@ impl Rooms {
                     if crash {
                         driven.relaunch_crashed(true)
                     } else {
-                        driven.relaunch_between(true, &|path| {
-                            if empty {
-                                emptied(path)?;
-                            }
-                            Ok(())
-                        })?;
+                        if empty {
+                            driven.unlaid()?;
+                        }
+                        driven.relaunch_between(true, &|_| Ok(()))?;
                         Ok(driven)
                     }
                 })?;
@@ -3031,30 +3029,4 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         dir: PathBuf::from(dir),
     };
     tape::run(&notes, args.get(3..).unwrap_or_default())
-}
-
-/// The store at `path` deleted, its outbox's files left: the store's slots are `path` and
-/// `path-<n>`, the outbox's `path-outbox-…`.
-fn emptied(path: &Path) -> Result<(), String> {
-    let (Some(dir), Some(name)) = (
-        path.parent(),
-        path.file_name().and_then(|name| name.to_str()),
-    ) else {
-        return Err("a store path names no file".to_owned());
-    };
-    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let file = entry.file_name();
-        let Some(rest) = file.to_str().and_then(|file| file.strip_prefix(name)) else {
-            continue;
-        };
-        let slot = rest.is_empty()
-            || rest
-                .strip_prefix('-')
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        if slot {
-            std::fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
 }

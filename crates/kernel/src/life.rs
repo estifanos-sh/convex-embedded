@@ -54,6 +54,12 @@ impl Core {
         self.store.corrupted();
     }
 
+    /// docs/spec/storage/outbox.md, Recovery
+    #[cfg(feature = "counters")]
+    pub fn unlaid(&self) -> Result<(), StorageError> {
+        self.store.unlaid()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Freed
     #[cfg(feature = "counters")]
     pub fn unsynced(&self) {

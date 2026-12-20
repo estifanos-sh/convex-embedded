@@ -110,7 +110,7 @@ impl EmbeddedStore {
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn emptied(&self) -> bool {
-        self.emptied
+        self.emptied.is_some()
     }
 
     #[cfg(feature = "counters")]
@@ -139,11 +139,14 @@ impl EmbeddedStore {
             ));
         }
         let empty = empty || found == Found::Corrupt;
+        let mut emptied = None;
         if empty {
             let _guard = operation_lock.lock();
+            let sends = Driver::open(path, &lsm::Key::new(key, value::Entropy::new(seed).read()))
+                .map_or_default(|driver| Self::counted(&driver));
             Driver::wipe(path)?;
+            emptied = Some(sends);
         }
-        let mut wiped = empty;
         let mut salts = value::Entropy::new(seed);
         loop {
             let mut entropy = value::Entropy::new(seed);
@@ -162,7 +165,7 @@ impl EmbeddedStore {
                 commit_seq: Guarded::new(None),
                 path_key: path_key.clone(),
                 operation_lock: Arc::clone(&operation_lock),
-                emptied: wiped,
+                emptied,
                 #[cfg(not(target_arch = "wasm32"))]
                 owner_lease: Guarded::new(owner_lease.clone()),
                 tables: Guarded::new(Tables::default()),
@@ -191,15 +194,25 @@ impl EmbeddedStore {
                 shapes: Guarded::new(FxHashMap::default()),
                 barrier: Guarded::new(None),
             });
-            match store.and_then(|store| store.admitted(selector_key).map(|()| store)) {
-                Err(error) if !wiped && unreadable(&error) => {
-                    let _guard = operation_lock.lock();
-                    Driver::wipe(path)?;
-                    wiped = true;
-                }
-                opened => return opened,
+            let (error, sends) = match store {
+                Ok(store) => match store.admitted(selector_key) {
+                    Ok(()) => return Ok(store),
+                    Err(error) => (error, Self::counted(&store.driver)),
+                },
+                Err(error) => (error, 0),
+            };
+            if emptied.is_some() || !unreadable(&error) {
+                return Err(error);
             }
+            let _guard = operation_lock.lock();
+            Driver::wipe(path)?;
+            emptied = Some(sends);
         }
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    fn counted(driver: &Driver) -> u32 {
+        driver.keys(&mut |keys| keys.sends()).unwrap_or(0)
     }
 
     fn admitted(&self, selector_key: &str) -> Result<(), StorageError> {
@@ -271,7 +284,7 @@ impl EmbeddedStore {
         self.release();
         drop(txn);
         if end == Some(End::Corrupt) {
-            *self.operation_lock.lock() = if self.emptied {
+            *self.operation_lock.lock() = if self.emptied.is_some() {
                 Found::Refused
             } else {
                 Found::Corrupt
@@ -411,6 +424,13 @@ impl EmbeddedStore {
         };
         txn.driver
             .keys(&mut |keys| keys.rev_write(&identity, &state, 0))
+    }
+
+    /// docs/spec/storage/outbox.md, Recovery
+    #[cfg(feature = "counters")]
+    pub fn unlaid(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.atomic(|| txn.bootstrap_delete(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY))
     }
 
     /// docs/spec/storage/end.md, Corrupt
@@ -758,6 +778,13 @@ impl Txn<'_> {
             )?;
             let contract = StoreContract::for_schema(schema).encode();
             self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
+            // docs/spec/storage/durability.md, Marker
+            if let Some(sends) = self.store().emptied {
+                self.write_bootstrap(
+                    crate::keyspace::bootstrap::SENT_KEY,
+                    &crate::keyspace::bootstrap::number(i64::from(sends)),
+                )?;
+            }
             Ok(())
         })();
         match written {

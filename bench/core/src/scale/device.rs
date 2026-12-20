@@ -219,6 +219,12 @@ impl Driven {
         Ok(())
     }
 
+    /// The store's layout made unreadable before a close, as a format its next open cannot read
+    /// (docs/spec/storage/outbox.md, Recovery).
+    pub(super) fn unlaid(&self) -> Result<(), String> {
+        self.core.unlaid().map_err(|error| error.to_string())
+    }
+
     /// As [`Self::relaunch_between`], the core ended with no close, as a host's crash or a power
     /// cut ends it, so its store keeps its marker (docs/spec/storage/durability.md, Marker).
     pub(super) fn relaunch_crashed(self, online: bool) -> Result<Self, String> {
