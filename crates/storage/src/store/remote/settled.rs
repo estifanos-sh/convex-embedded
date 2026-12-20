@@ -144,7 +144,7 @@ impl Txn<'_> {
         else {
             return Ok(false);
         };
-        // docs/spec/sync/pages.yaml, Release
+        // docs/spec/sync/pages.yaml, Release, Dropped
         if let Some(mut head) = self.remote_doc_read(&member.table, &local_id)?
             && head.born
         {
@@ -152,6 +152,7 @@ impl Txn<'_> {
             self.remote_doc_write(&head)?;
         }
         if self.row_has_pending_edit(&member.table, &local_id)? {
+            self.origin_base_dropped(&member.table, &local_id)?;
             return Ok(false);
         }
         let commit = self.commit(

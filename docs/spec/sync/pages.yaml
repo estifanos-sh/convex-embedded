@@ -419,6 +419,15 @@ Release:
     query lists it or its birth holds it.
   from: [Held, principles.Deterministic]
 
+Dropped:
+  rule: >-
+    A held query that stops listing a row while a write of this device stands on it keeps the row
+    for that write (Release) and records in the same turn that the deployment's last answer holds
+    the row no more, which ends the hold this device's insert gave it: the write's refusal takes
+    the row away as the deployment's answer (Rejected), and the release after an applied write
+    finds it held by nothing, so no row outlives a deletion the device was answered.
+  from: [Release, Rejected, Applied, principles.Deterministic, principles.NoLoss]
+
 Quiet:
   rule: >-
     A release runs only once every held page has landed and nothing is opening or untaken.

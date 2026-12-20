@@ -195,6 +195,26 @@ impl Txn<'_> {
         )
     }
 
+    /// docs/spec/sync/pages.yaml, Dropped
+    pub(super) fn origin_base_dropped(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<(), StorageError> {
+        let Some(head) = self.remote_doc_read(table, local_id)? else {
+            return Ok(());
+        };
+        let (standing, units) = match self.origin_projection(table, local_id)? {
+            Some(projection) => (projection.standing, projection.units),
+            None => (Residue::default(), Units::new()),
+        };
+        self.origin_write(
+            OriginKind::RemoteProjection,
+            &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+            &Origin::projection_payload(&head, None, None, standing, &units),
+        )
+    }
+
     pub(super) fn origin_projection(
         &self,
         table: &str,

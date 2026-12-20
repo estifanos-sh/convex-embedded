@@ -1,6 +1,6 @@
 use super::super::{
-    AuthoritativeRow, FxHashSet, IdMap, IdMappingContent, Ident, ProjectionRemoteIdMap, RowHead,
-    StorageError, Txn,
+    AuthoritativeRow, FxHashSet, IdMap, IdMappingContent, Ident, ProjectionRemoteIdMap,
+    RemoteMember, RowHead, StorageError, Txn,
 };
 use crate::types::HeldRow;
 use std::borrow::Cow;
@@ -70,6 +70,18 @@ impl Txn<'_> {
         local_document_id: &str,
     ) -> Result<bool, StorageError> {
         Ok(self.remote_doc_read(table, local_document_id)?.is_some())
+    }
+
+    /// docs/spec/sync/pages.yaml, Release, Dropped
+    pub(super) fn remote_listed(&self, member: &RemoteMember) -> Result<(), StorageError> {
+        if let Some(mut head) =
+            self.remote_projection_read(&member.table, &member.server_document_id)?
+            && head.born
+        {
+            head.born = false;
+            self.remote_doc_write(&head)?;
+        }
+        Ok(())
     }
 
     pub(in super::super) fn remote_projection_read(

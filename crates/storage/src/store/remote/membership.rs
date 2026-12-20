@@ -64,6 +64,7 @@ impl Txn<'_> {
         }
         for member in &entered {
             self.store().def(&member.table)?;
+            self.remote_listed(member)?;
         }
         self.membership_holdings_write(&identity, subscription, &held, &entered)?;
         if let Some((members, carried, withheld)) = members {
