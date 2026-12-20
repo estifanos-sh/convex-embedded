@@ -1932,6 +1932,14 @@ impl<'a> System<'a> {
         if bare {
             device.unflipped(&call.records);
         }
+        // push.ts `log`: the answer lands the folds past the version the device's head stands at,
+        // never the field whole (docs/spec/fields/log.yaml, Follow).
+        let since = device
+            .held
+            .wants(NAME)
+            .chunks
+            .flatten()
+            .and_then(|control| u32::try_from(control.counter).ok());
         let judges: BTreeMap<i64, Judge> = device
             .records
             .iter()
@@ -2060,7 +2068,7 @@ impl<'a> System<'a> {
             self.deployment.born = Some((tie, counters.collect(), answer.clone()));
             answer
         } else {
-            self.deployment.chunks(call.writer, whom.0, None)?
+            self.deployment.chunks(call.writer, whom.0, since)?
         };
         let mut chunks = chunks;
         if let Chunks::Started { admitted, .. } = &mut chunks {
