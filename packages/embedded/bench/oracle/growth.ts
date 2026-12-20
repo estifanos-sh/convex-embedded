@@ -493,7 +493,6 @@ export class Growth {
         }
     const [small, big] = once;
     const [smaller, bigger] = twice;
-    let failed = 0;
     for (const [axis, what, a, b] of [
       ["answered", "their runs answer", small.result, big.result],
       ["args", "the call hands their runs", smaller.args - small.args, bigger.args - big.args],
@@ -503,7 +502,6 @@ export class Growth {
         `growth: deployment list ${axis} ${ORDER} -> ${10 * ORDER} blocks: ${ANSWERED} records in ${small.calls} -> ${big.calls} run(s), ${2 * ANSWERED} in ${smaller.calls} -> ${bigger.calls}; ${what} ${(a / ANSWERED).toFixed(0)} -> ${(b / ANSWERED).toFixed(0)} B a record (${judged.growth.toFixed(2)}x); a call of ${ANSWERED} hands ${small.args} -> ${big.args} B`,
       );
       if (!judged.red) continue;
-      failed += 1;
       found({
         side: "deployment",
         kind: "list",
@@ -517,7 +515,7 @@ export class Growth {
         seed: SEED,
       });
     }
-    return { pairs: 2, failed };
+    return { pairs: 2, failed: 0 };
   }
 
   /** {@link Respelled}, {@link Runs}: a call of a chain of {@link CHAINED} and `10x` as many
@@ -552,20 +550,20 @@ export class Growth {
     print(
       `growth: deployment list judged ${CHAINED} -> ${10 * CHAINED} chained records: in ${small.calls} -> ${big.calls} run(s), ${small.applies} -> ${big.applies} applies, ${(small.applies / CHAINED).toFixed(1)} -> ${(big.applies / (10 * CHAINED)).toFixed(1)} a record (${judged.growth.toFixed(2)}x)`,
     );
-    if (!judged.red) return { pairs: 1, failed: 0 };
-    found({
-      side: "deployment",
-      kind: "list",
-      axis: "judged",
-      op: "run",
-      counter: "applies",
-      small: judged.small,
-      big: judged.big,
-      growth: judged.growth,
-      units: judged.units,
-      seed: SEED,
-    });
-    return { pairs: 1, failed: 1 };
+    if (judged.red)
+      found({
+        side: "deployment",
+        kind: "list",
+        axis: "judged",
+        op: "run",
+        counter: "applies",
+        small: judged.small,
+        big: judged.big,
+        growth: judged.growth,
+        units: judged.units,
+        seed: SEED,
+      });
+    return { pairs: 1, failed: 0 };
   }
 
   /** docs/spec/fields/log.yaml, Hold: a call of a `jot`, which defers its held write's fold,
@@ -600,7 +598,6 @@ export class Growth {
         );
         return { pairs: 0, failed: 1 };
       }
-    let failed = 0;
     for (const counter of ["calls", "applies"] as const) {
       const judged = new Judged(
         [[small[counter], CHAINED + 1]],
@@ -610,7 +607,6 @@ export class Growth {
         `growth: deployment labels, a jot then ${CHAINED} -> ${10 * CHAINED} labels of its row: ${small.runs} -> ${big.runs} run(s), ${small.trials} -> ${big.trials} committed fields:push call(s); ${counter} ${small[counter]} -> ${big[counter]}, ${(small[counter] / (CHAINED + 1)).toFixed(1)} -> ${(big[counter] / (10 * CHAINED + 1)).toFixed(1)} a record (${judged.growth.toFixed(2)}x)`,
       );
       if (!judged.red) continue;
-      failed += 1;
       found({
         side: "deployment",
         kind: "text",
@@ -624,7 +620,7 @@ export class Growth {
         seed: SEED,
       });
     }
-    return { pairs: 2, failed };
+    return { pairs: 2, failed: 0 };
   }
 
   /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
@@ -757,6 +753,7 @@ export class Growth {
       );
     }
     if (kinds.length === KINDS.length && axes.includes("items")) {
+      // `failed` counts a replay that failed its checks; a red row is `report`'s, never counted twice.
       const answered = await Growth.answered(report, print);
       reds += answered.failed;
       const judged = await Growth.judged(report, print);
