@@ -76,7 +76,7 @@ export class Failures {
     return error instanceof this.#embedded ? error.code : undefined;
   }
 
-  /** A failure of `spaces.join`: a link someone else used or turned off reads as gone. */
+  /** A failure of `spaces.join`: a link already used or turned off (sync/keys.yaml, Invited). */
   joining(error: unknown): Failure {
     const failure = this.decode(error);
     switch (failure.code) {
@@ -91,14 +91,14 @@ export class Failures {
         return {
           ...failure,
           kind: "said",
-          message: "Someone else joined with this link, or it was turned off. Ask for a new one.",
+          message: "This link was already used or turned off. Ask for a new one.",
         };
       default:
         return failure;
     }
   }
 
-  /** A failure to mint an invite link: a space with no keys of its own takes none. */
+  /** A failure to mint an invite link: this device is not in the space's keyring (sync/keys.yaml, Invited). */
   sharing(error: unknown): Failure {
     const failure = this.decode(error);
     switch (failure.code) {
@@ -113,32 +113,33 @@ export class Failures {
           ...failure,
           kind: "said",
           message:
-            "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can.",
+            "This device doesn’t hold this space’s keys yet, so it can’t make an invite link.",
         };
       default:
         return failure;
     }
   }
 
-  /** A failure of `keys.unlock` opening an invite link: one used or turned off reads as gone. */
+  /**
+   * A failure of `keys.unlock` opening an invite link: one spent, voided, or for a space that
+   * already admits the account (sync/keys.yaml, Unlock).
+   */
   opening(error: unknown): Failure {
     switch (this.code(error)) {
       case "EMBEDDED_UNHELD":
         return saying("You’re offline. Open the link again once you’re back online.");
       case "EMBEDDED_INVALID_ARGUMENT":
-        return saying(
-          "Someone else joined with this link, or it was turned off. Ask for a new one.",
-        );
+        return saying("This link was already used or turned off, or you’re already in this space.");
       default:
         return this.decode(error);
     }
   }
 
-  /** A failure of `keys.unlock`: a code it doesn't take is one for another account, or mistyped. */
+  /** A failure of `keys.unlock`: a code matching no unused link or recovery code (sync/keys.yaml, Codes). */
   unlocking(error: unknown): Failure {
     const failure = this.decode(error);
     return failure.code === "EMBEDDED_INVALID_ARGUMENT"
-      ? saying("That code isn’t for this account. Check it and try again.")
+      ? saying("That code doesn’t match an unused code for this account. Check it and try again.")
       : failure;
   }
 }
