@@ -419,11 +419,13 @@ by what it found live, so a count that reads wrong costs no more than the bytes 
 the other file empty, synced, since a write that failed may have landed whole. No compaction runs while a file of calls is left (Left). Once dead bytes of the
 kept file match its live ones and a reserve's worth, a compaction copies its runs, while no file of calls is left and no restore holds them still (Restored), each
 partition's together, to the other kept file, which the index it then writes names. A copy overwrites
-only a kept file no index a power cut can read may name: from an open until its first fence that is
-neither, and after a fence every kept file an index since names stays so until the next; a copy that
+only a kept file no index a power cut can read may name: from an open until its first fence or
+barrier that is neither, and after one every kept file an index since names stays so until the next,
+since a barrier lands nothing written after it before what it ordered (storage/durability.md,
+Barrier); a copy that
 cannot run, or fails, leaves the runs where they lie, and what it wrote, or what a compaction that
-then failed left of its copy, goes at the next fence, since no index names it. A kept file is emptied once a synced index names
-none of its bytes and no file of calls is left, and an open's first sync, of all its current file holds, header too, empties the
+then failed left of its copy, goes at the next fence, since no index names it. A kept file is emptied once an index a fence or a
+barrier ordered names none of its bytes and no file of calls is left, and an open's first sync, of all its current file holds, header too, empties the
 one its index does not name.
 A compaction runs only once a sync has made the current file the one a power cut keeps.
 
