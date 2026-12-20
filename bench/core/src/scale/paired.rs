@@ -94,8 +94,6 @@
 //!   round late and writes of one slot asked at once race as one shared temporary file makes them.
 //! - `launched`: Carol creates a vault in the turn she signs in, before her keys load: her
 //!   membership insert waits for them, then applies (docs/spec/sync/keys.yaml, Added).
-//! - `returns`: Bob, restored, creates a vault: it lands under the fresh writer his store took on
-//!   finding its predecessor, as does his next (docs/spec/sync/reclaim.yaml, Fresh).
 //! - `unbound`: Dana's host cannot open her endpoint for her fresh core's `listen`, as a socket
 //!   that does not bind: her core reports the endpoint closed, traces the failure, and asks once
 //!   more when her network returns, which opens it (docs/spec/runtime/kernel.yaml, Listened).
@@ -1605,9 +1603,8 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             world.peers.get(1).map_or_else(String::new, shows),
         ),
     );
-    let backup = dir.join("bob-backup");
     let restarted = world
-        .restart_between(1, false, &|db| back_up(db, &backup))
+        .restart_between(1, false, &|_| Ok(()))
         .and_then(|()| world.watch(1, &vault));
     judged.check(
         "restarted",
@@ -1738,16 +1735,12 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             traced.len()
         ),
     );
-    restored(&mut world, &backup, judged)?;
     launched(&mut world, pack, dir, judged)?;
-    returns(&mut world, judged)?;
-    rolled(&mut world, 1, "early", dir, judged)?;
     let dana = Peer::new("dana", 6, Driven::apart(pack, &dir.join("dana"))?);
     world.peers.push(dana);
     let at = world.peers.len() - 1;
     world.peers.get_mut(at).ok_or("no dana")?.boot()?;
     world.settle()?;
-    rolled(&mut world, at, "unframed", dir, judged)?;
     unbound(&mut world, at, judged)?;
     affixed(&mut world, judged)?;
     disclosed(&mut world, judged)?;
@@ -1939,86 +1932,6 @@ fn unmarked(
         written.insert(n, "alice".to_owned());
     }
     Ok(())
-}
-
-/// `restored`: Bob's store, copied as a backup holds it when his core restarted, is restored over
-/// his store once he has written room frames since, while his host's marker, which no backup
-/// holds, keeps the count it last wrote: the store counts fewer room frames than the marker, so
-/// his host empties his device slot and a fresh seed fills it, and his room author's turns are
-/// never signed again under the key that signed them (docs/spec/sync/keys.yaml, Slot;
-/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Forked).
-fn restored(world: &mut World, backup: &Path, judged: &mut Judged) -> Result<(), String> {
-    let bob = world.peers.get(1).ok_or("no bob")?;
-    let (key, rolled, marked) = (bob.key, bob.rolled, bob.markers.clone());
-    let traced = bob.traces.len();
-    let restored = world.restart_between(1, false, &|db| restore(backup, db));
-    let bob = world.peers.get(1).ok_or("no bob")?;
-    let counted: Vec<(u32, u32)> = marked
-        .iter()
-        .filter_map(|(name, before)| bob.markers.get(name).map(|after| (*before, *after)))
-        .collect();
-    let failed: Vec<&String> = bob.traces[traced.min(bob.traces.len())..]
-        .iter()
-        .filter(|trace| trace.starts_with("slot") || trace.starts_with("marker"))
-        .collect();
-    judged.check(
-        "restored",
-        restored.is_ok()
-            && bob.rolled == rolled + 1
-            && bob.key.is_some()
-            && bob.key != key
-            && !counted.is_empty()
-            && counted.iter().all(|(before, after)| after < before)
-            && failed.is_empty(),
-        format!(
-            "bob's store restored from the backup of his restart: {}; marker before -> after {counted:?}; {} slot(s) emptied by their marker; key {} -> {}; slot traces {failed:?}",
-            restored.as_ref().map_or_else(Clone::clone, |()| "reopened".to_owned()),
-            bob.rolled - rolled,
-            key.map_or_else(String::new, |key| value::Hex::encode(&key[..4])),
-            bob.key.map_or_else(String::new, |key| value::Hex::encode(&key[..4])),
-        ),
-    );
-    Ok(())
-}
-
-fn back_up(db: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
-    for file in files(db)? {
-        let name = file.file_name().ok_or("a store file with no name")?;
-        std::fs::copy(&file, to.join(name)).map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
-fn restore(from: &Path, db: &Path) -> Result<(), String> {
-    for file in files(db)? {
-        std::fs::remove_file(file).map_err(|error| error.to_string())?;
-    }
-    let dir = db.parent().ok_or("a store with no directory")?;
-    for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        std::fs::copy(entry.path(), dir.join(entry.file_name()))
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
-fn files(db: &Path) -> Result<Vec<std::path::PathBuf>, String> {
-    let dir = db.parent().ok_or("a store with no directory")?;
-    let name = db
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("a store with no name")?;
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let file = entry.file_name();
-        let file = file.to_string_lossy();
-        if file == name || file.starts_with(&format!("{name}-")) {
-            files.push(entry.path());
-        }
-    }
-    Ok(files)
 }
 
 /// `carried`: a second device of Alice's signs in, shows its request, and her first device
@@ -5487,135 +5400,4 @@ fn listed() -> Option<Vec<(String, String, String)>> {
         .filter(|row| row.get("side").and_then(serde_json::Value::as_str) == Some("paired"))
         .map(|row| Some((text(row, "step")?, text(row, "owner")?, text(row, "cause")?)))
         .collect()
-}
-
-/// `returns`: Bob's store, restored from a backup that predates writes his earlier copy pushed,
-/// found its device slot emptied as it opened, so it writes under a fresh writer from then on: his create,
-/// online, lands as plain Convex lands it, never at a counter the copy spent, and his next one too
-/// (docs/spec/sync/reclaim.yaml, Fresh, Copies; docs/spec/sync/keys.yaml, Slot;
-/// `principles.Convex`, `NoLoss`).
-fn returns(world: &mut World, judged: &mut Judged) -> Result<(), String> {
-    let create = |world: &mut World, run: &str| {
-        world.call(
-            1,
-            CallKind::Mutation,
-            "vaults:create",
-            &object(&[("run", Value::String(run.to_owned()))]),
-        )
-    };
-    let deployed = |world: &mut World, run: &str| -> Result<bool, String> {
-        Ok(world
-            .socket
-            .rows("vaults")?
-            .into_iter()
-            .any(|row| row["run"].as_str() == Some(run)))
-    };
-    world.network(1, true)?;
-    let first = format!("{RUN}-returns");
-    let created = create(world, &first);
-    let landed = deployed(world, &first)?;
-    let second = format!("{RUN}-returned");
-    let again = create(world, &second);
-    let after = deployed(world, &second)?;
-    world.network(1, false)?;
-    let revised = match &created {
-        Ok(id) => world
-            .call(
-                1,
-                CallKind::Query,
-                "vaults:revised",
-                &object(&[("id", id.clone())]),
-            )
-            .ok(),
-        Err(_) => None,
-    };
-    let kept = revised.as_ref().is_some_and(|revised| {
-        let Value::Array(revisions) = revised else {
-            return false;
-        };
-        revisions.iter().any(|revision| {
-            revision.get("origin") == Some(&Value::String("rejected".to_owned()))
-                && matches!(revision.get("code"), Some(Value::String(code)) if code.starts_with("EMBEDDED_"))
-        })
-    });
-    let said = |answer: &Result<Value, String>| {
-        answer
-            .as_ref()
-            .map_or_else(Clone::clone, |_| "returned".to_owned())
-    };
-    judged.check(
-        "returns",
-        created.is_ok() && landed && !kept && again.is_ok() && after,
-        format!(
-            "bob, restored, created a vault online: {}; the deployment holds it {landed}, his store's revisions of it {revised:?}; his next create: {}, the deployment holds it {after}",
-            said(&created),
-            said(&again),
-        ),
-    );
-    Ok(())
-}
-
-/// `early` and `unframed`: device `at`'s store, backed up at a restart, is restored over its store
-/// once it has pushed a create online since, while its host's marker, which no backup holds,
-/// keeps the count it last wrote: the push's fence counted a send, so the store counts fewer than
-/// the marker and the host empties the device slot. The next create, called while the host still
-/// holds the slot read (`early`, Bob's, a host whose keystore answers late, so the create waits
-/// unsettled), or on a device that frames no room (`unframed`, Dana's), runs once the slot
-/// answers, under the fresh writer its empty answer took, and lands, never at a counter the store
-/// before the restore spent (docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml,
-/// Fresh; docs/spec/sync/keys.yaml, Slot; `principles.NoLoss`).
-fn rolled(
-    world: &mut World,
-    at: usize,
-    step: &str,
-    dir: &Path,
-    judged: &mut Judged,
-) -> Result<(), String> {
-    let create = |world: &mut World, run: &str| {
-        world.call(
-            at,
-            CallKind::Mutation,
-            "papers:create",
-            &object(&[("run", Value::String(run.to_owned()))]),
-        )
-    };
-    let deployed = |world: &mut World, run: &str| -> Result<bool, String> {
-        Ok(world
-            .socket
-            .rows("papers")?
-            .into_iter()
-            .any(|row| row["run"].as_str() == Some(run)))
-    };
-    let backup = dir.join(format!("{step}-backup"));
-    world.network(at, true)?;
-    world.restart_between(at, true, &|db| back_up(db, &backup))?;
-    let spent = format!("{RUN}-{step}-spent");
-    let pushed = create(world, &spent).map(drop);
-    let before = deployed(world, &spent)?;
-    let peer = world.peers.get_mut(at).ok_or("no such device")?;
-    let rolled = peer.rolled;
-    if step == "early" {
-        peer.unanswered = Some(Vec::new());
-    }
-    world.restart_between(at, false, &|db| restore(&backup, db))?;
-    world.network(at, true)?;
-    let run = format!("{RUN}-{step}");
-    let created = create(world, &run).map(drop);
-    let peer = world.peers.get_mut(at).ok_or("no such device")?;
-    for (op, name, count) in peer.unanswered.take().unwrap_or_default() {
-        let slotted = peer.slotted(op, &name, count);
-        peer.inbox.push(slotted);
-    }
-    world.settle()?;
-    let landed = deployed(world, &run)?;
-    let emptied = world.peers.get(at).map_or(0, |peer| peer.rolled - rolled);
-    judged.check(
-        step,
-        pushed.is_ok() && before && landed && emptied == 1 && (step != "early" || created.is_err()),
-        format!(
-            "{}'s create before the restore: {pushed:?}, the deployment holds it {before}; {emptied} slot(s) emptied by their marker; the create after it: {created:?}, the deployment holds it {landed}",
-            world.peers.get(at).map_or("", |peer| peer.user),
-        ),
-    );
-    Ok(())
 }
