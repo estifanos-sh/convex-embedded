@@ -1524,7 +1524,66 @@ const freshAxis = async (size: number): Promise<void> => {
   await owner.ask("release");
 };
 
+/**
+ * The core's live bytes a listed row while a linked device scrolls a shared space of `size` pages
+ * 50 rows a page, `HEAP_DEEP` pages (default 50) between reads of the counting allocator: on an
+ * addon built with `--features heap` and named by `CONVEX_EMBEDDED_NATIVE`. `HEAP_LINKED=0` scrolls
+ * on a device the account never added.
+ */
+const heapAxis = async (size: number): Promise<void> => {
+  const owner = await writing();
+  const id = await space(owner, `Heap ${size}`);
+  await fill(id, size);
+  const reader = device();
+  await reader.start();
+  if (process.env.HEAP_LINKED !== "0") await linked(reader);
+  await reader.hold("space", "spaces:get", { id });
+  await reader.ask("idle");
+  const live = async (): Promise<number> => (await reader.ask("heap")).live ?? 0;
+  const base = await live();
+  const chunk = Number(process.env.HEAP_DEEP ?? "50");
+  let cursor: string | null = null;
+  let rows = 0;
+  let first = 0;
+  let last = base;
+  const window = `heap ${size} scroll`;
+  await timed(window, async () => {
+    for (;;) {
+      const scrolled = await reader.ask<{ rows: number; cursor: string | null }>("scroll", {
+        tag: "pages",
+        name: "pages:children",
+        args: { space: id, parent: null },
+        numItems: 50,
+        limit: chunk,
+        from: cursor,
+        first,
+      });
+      await reader.ask("idle");
+      first += chunk;
+      rows += scrolled.rows;
+      const now = await live();
+      console.log(
+        `heap ${size} rows ${rows} live ${now} perRow ${Math.round((now - base) / Math.max(1, rows))} perRowChunk ${Math.round((now - last) / Math.max(1, scrolled.rows))} rss ${await memory(reader)}`,
+      );
+      last = now;
+      cursor = scrolled.cursor;
+      if (cursor === null || scrolled.rows === 0 || rows >= size) break;
+    }
+  });
+  report(
+    {
+      axis: "heap",
+      size,
+      operation: "scroll pages:children (linked)",
+      counted: { liveBytesPerRow: Math.round((last - base) / Math.max(1, rows)), rows },
+    },
+    window,
+  );
+  await reader.ask("release");
+};
+
 const AXES: Record<string, [string, (size: number) => Promise<void>]> = {
+  heap: [process.env.HEAP ?? "1000,10000", heapAxis],
   fresh: [process.env.FRESH ?? "20", freshAxis],
   pages: [values.pages, pagesAxis],
   blocks: [values.blocks, blocksAxis],

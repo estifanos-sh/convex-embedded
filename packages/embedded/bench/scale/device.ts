@@ -5,6 +5,7 @@
 // stdin and answering one JSON line a request on stdout (`{ id, ...answer }`), so the harness
 // times each operation in the process that runs it and reads that process's memory. It signs in
 // as `<name>` with the run user's software passkey (`bench/scale/passkey.ts`). Never shipped.
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
@@ -174,12 +175,20 @@ class Device {
    * first page from the start, each next from the cursor the one before answered, every page held.
    * Answers each page's time from its request to its first answer.
    */
-  async scroll(tag: string, name: string, args: Args, numItems: number, limit: number) {
+  async scroll(
+    tag: string,
+    name: string,
+    args: Args,
+    numItems: number,
+    limit: number,
+    from: string | null = null,
+    first = 0,
+  ) {
     const pages: number[] = [];
     const bytes: number[] = [];
-    let cursor: string | null = null;
+    let cursor: string | null = from;
     let total = 0;
-    for (let at = 0; at < limit; at++) {
+    for (let at = first; at < first + limit; at++) {
       const answered = await this.hold(`${tag}#${at}`, name, {
         ...args,
         paginationOpts: { numItems, cursor },
@@ -192,7 +201,19 @@ class Device {
       cursor = text(page?.continueCursor) ?? null;
       if (cursor === null) break;
     }
-    return { pages, bytes, rows: total };
+    return { pages, bytes, rows: total, cursor };
+  }
+
+  /**
+   * The counting allocator's process totals (`crates/node/src/counted.rs`), on an addon built with
+   * `--features heap` and named by `CONVEX_EMBEDDED_NATIVE`.
+   */
+  async heap(): Promise<Record<string, number>> {
+    const path = process.env.CONVEX_EMBEDDED_NATIVE;
+    if (path === undefined) throw new Error("heap needs CONVEX_EMBEDDED_NATIVE");
+    const addon: { heapRead(): number[] } = createRequire(import.meta.url)(path);
+    const [allocated = 0, blocks = 0, live = 0, peak = 0] = addon.heapRead();
+    return { allocated, blocks, live, peak };
   }
 
   /** Answers per held query since the last `answers`, by tag. */
@@ -295,7 +316,11 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
         args,
         Number(request.numItems),
         Number(request.limit ?? Infinity),
+        text(request.from) ?? null,
+        Number(request.first ?? 0),
       );
+    case "heap":
+      return device.heap();
     case "answers":
       return device.answers();
     case "mutate":
