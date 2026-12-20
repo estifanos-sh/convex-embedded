@@ -1,7 +1,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 
-use super::search::unsatisfiable;
+use super::search::{invalid, unsatisfiable};
 use super::{StorageError, Txn};
 use crate::keyspace::search::{Tiebreak, filter_key};
 use crate::keyspace::vector::{Group, Layout, Query, score};
@@ -92,7 +92,12 @@ impl Txn<'_> {
                         .iter()
                         .position(|held| held.field == *field)
                         .ok_or_else(|| unsatisfiable("no vector filter field", field))?;
-                    let key = filter_key(value.as_deref(), index.filters[position].ids.as_deref());
+                    // docs/spec/principles.yaml, Typed
+                    if let Some(value) = value {
+                        value::Value::decode(value)
+                            .map_err(|refusal| invalid("a vector filter value", &refusal))?;
+                    }
+                    let key = filter_key(value.as_deref(), index.filters[position].ids.as_deref())?;
                     groups.push((position, key));
                 }
                 groups.sort_unstable();

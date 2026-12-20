@@ -6,7 +6,8 @@
 //! and as a named id notes it, a forward record beside a call not forwarded, a document an index entry names gone, a search
 //! index's heads gone, a file body whose runs cover fewer chunks than its size, a count of sends
 //! past its range, a negative count of queued pushes, a push's frames keyed by no mutation id and
-//! one whose header its codec refuses), an outbox header of another format and one whose two copies disagree on the
+//! one whose header its codec refuses, a searched row's text that is no UTF-8, a vector whose
+//! element is text in no UTF-8), an outbox header of another format and one whose two copies disagree on the
 //! format, each with `n` and `10n` calls queued and as many applied (docs/spec/storage/end.md,
 //! Corrupt and Torn; docs/spec/storage/outbox.md, Rot and Frozen: an outbox of another format
 //! empties with the store, its queued calls not replayed).
@@ -47,7 +48,7 @@ type Case = (
     bool,
 );
 
-const CASES: [Case; 25] = [
+const CASES: [Case; 27] = [
     (8, Flaw::Frame, "frame", None, 1, true, true),
     (8, Flaw::Tail, "tail", None, 1, false, false),
     (8, Flaw::Format, "format", None, 1, false, true),
@@ -227,6 +228,24 @@ const CASES: [Case; 25] = [
         8,
         Flaw::Unheadered,
         "unheadered",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Untexted,
+        "untexted",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Unvectored,
+        "unvectored",
         Some("EMBEDDED_STORE_ENDED"),
         2,
         true,

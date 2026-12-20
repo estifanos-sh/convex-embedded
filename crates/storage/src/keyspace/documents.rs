@@ -273,15 +273,15 @@ impl Layout {
             return Ok(Vec::new());
         }
         let fields = self.data.entries(data)?;
-        Ok(self
-            .search
+        self.search
             .iter()
             .enumerate()
             .map(|(at, index)| {
                 (!kept.get(at).copied().unwrap_or(false))
-                    .then(|| index.entry(&mut fields.clone(), time).terms)
+                    .then(|| Ok(index.entry(&mut fields.clone(), time)?.terms))
+                    .transpose()
             })
-            .collect())
+            .collect()
     }
 
     /// docs/spec/storage/layout.md, Vectors
@@ -290,11 +290,10 @@ impl Layout {
             return Ok(Vec::new());
         }
         let fields = self.data.entries(data)?;
-        Ok(self
-            .vector
+        self.vector
             .iter()
             .map(|index| index.entry(&mut fields.clone()))
-            .collect())
+            .collect()
     }
 
     fn compared(
@@ -1409,7 +1408,8 @@ impl Documents<'_, '_> {
             };
             let entry = doc
                 .zip(fields.clone())
-                .map(|(doc, mut fields)| index.entry(&mut fields, doc.creation_time()));
+                .map(|(doc, mut fields)| index.entry(&mut fields, doc.creation_time()))
+                .transpose()?;
             let mut search = super::search::Search::new(self.keys, base, self.table, self.identity);
             let before = written
                 .terms
@@ -1460,7 +1460,9 @@ impl Documents<'_, '_> {
         for (at, index) in layout.vector.iter().enumerate() {
             let now = fields
                 .clone()
-                .and_then(|mut fields| index.entry(&mut fields));
+                .map(|mut fields| index.entry(&mut fields))
+                .transpose()?
+                .flatten();
             let was = written.was.get(at).and_then(Option::as_ref);
             if was.is_none() && now.is_none() {
                 continue;
@@ -1524,7 +1526,7 @@ impl Documents<'_, '_> {
             held = layout
                 .data
                 .split(value)
-                .and_then(|(_, data)| Ok(index.normalized(&mut layout.data.entries(data)?)));
+                .and_then(|(_, data)| index.normalized(&mut layout.data.entries(data)?));
         })?;
         self.keys.done(prefix.into());
         held
@@ -1547,7 +1549,7 @@ impl Documents<'_, '_> {
         self.keys.read_with(key, &mut |value| {
             indexed = layout.data.split(value).and_then(|(number, data)| {
                 let mut fields = layout.data.entries(data)?;
-                let terms = index.entry(&mut fields, stored_time(value)?).terms;
+                let terms = index.entry(&mut fields, stored_time(value)?)?.terms;
                 Ok(number.map(|number| (number, terms)))
             });
         })?;

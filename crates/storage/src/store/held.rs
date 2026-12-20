@@ -479,7 +479,7 @@ impl MergeFieldDef {
             .as_ref()
             .map(value::Encoded::value)
             .transpose()
-            .map_err(|refusal| StorageError::Invariant(format!("a held validator: {refusal}")))?;
+            .map_err(|refusal| StorageError::unread("a held validator", &refusal))?;
         Ok(holds(&Kinds::of(self.kind, shape.as_ref())))
     }
 }

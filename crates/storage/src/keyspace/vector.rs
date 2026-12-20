@@ -42,7 +42,27 @@ pub(crate) struct Entry {
 }
 
 /// docs/spec/search/vector.yaml, Indexed
-pub(crate) fn narrowed(value: &[u8], dimensions: usize) -> Option<Vec<f32>> {
+pub(crate) fn narrowed(value: &[u8], dimensions: usize) -> Result<Option<Vec<f32>>, StorageError> {
+    let Some(elements) = floats(value, dimensions) else {
+        value::Value::decode(value).map_err(crate::data::unread)?;
+        return Ok(None);
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "docs/spec/search/vector.yaml, Indexed"
+    )]
+    Ok(Some(
+        elements
+            .iter()
+            .map(|[_, a, b, c, d, e, f, g, h]| {
+                f64::from_le_bytes([*a, *b, *c, *d, *e, *f, *g, *h]) as f32
+            })
+            .collect(),
+    ))
+}
+
+/// docs/spec/search/vector.yaml, Indexed
+fn floats(value: &[u8], dimensions: usize) -> Option<&[[u8; 9]]> {
     let mut input = value::Reader::new(value);
     if input.byte().ok()? != value::Tag::ARRAY || input.count().ok()? != dimensions {
         return None;
@@ -52,21 +72,10 @@ pub(crate) fn narrowed(value: &[u8], dimensions: usize) -> Option<Vec<f32>> {
         .ok()?
         .as_chunks::<9>();
     input.finish().ok()?;
-    if !elements.iter().all(|[tag, ..]| *tag == value::Tag::FLOAT64) {
-        return None;
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "docs/spec/search/vector.yaml, Indexed"
-    )]
-    Some(
-        elements
-            .iter()
-            .map(|[_, a, b, c, d, e, f, g, h]| {
-                f64::from_le_bytes([*a, *b, *c, *d, *e, *f, *g, *h]) as f32
-            })
-            .collect(),
-    )
+    elements
+        .iter()
+        .all(|[tag, ..]| *tag == value::Tag::FLOAT64)
+        .then_some(elements)
 }
 
 /// docs/spec/search/vector.yaml, Score
@@ -325,30 +334,45 @@ impl Query {
 
 impl Layout {
     /// docs/spec/search/vector.yaml, Indexed, Filter
-    pub(crate) fn entry(&self, fields: &mut dyn Iterator<Item = (&str, &[u8])>) -> Option<Entry> {
-        let (vector, filters) = picked(&self.field, &self.filters, fields);
-        let mut vector = narrowed(vector?, self.dimensions)?;
+    pub(crate) fn entry(
+        &self,
+        fields: &mut dyn Iterator<Item = (&str, &[u8])>,
+    ) -> Result<Option<Entry>, StorageError> {
+        let (vector, filters) = picked(&self.field, &self.filters, fields)?;
+        let Some(mut vector) = vector
+            .map(|vector| narrowed(vector, self.dimensions))
+            .transpose()?
+            .flatten()
+        else {
+            return Ok(None);
+        };
         normalize(&mut vector);
-        Some(Entry {
+        Ok(Some(Entry {
             coded: Coded::new(&vector),
             filters,
-        })
+        }))
     }
 
     /// docs/spec/search/vector.yaml, Score
     pub(crate) fn normalized(
         &self,
         fields: &mut dyn Iterator<Item = (&str, &[u8])>,
-    ) -> Option<Vec<f32>> {
+    ) -> Result<Option<Vec<f32>>, StorageError> {
         let mut value = None;
         for (name, held) in fields {
             if Data::head(&self.field) == name {
-                value = Data::at(&self.field, held).ok().flatten();
+                value = Data::at(&self.field, held).map_err(crate::data::unread)?;
             }
         }
-        let mut vector = narrowed(value?, self.dimensions)?;
+        let Some(mut vector) = value
+            .map(|value| narrowed(value, self.dimensions))
+            .transpose()?
+            .flatten()
+        else {
+            return Ok(None);
+        };
         normalize(&mut vector);
-        Some(vector)
+        Ok(Some(vector))
     }
 }
 

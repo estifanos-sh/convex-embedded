@@ -14,6 +14,9 @@
 //! - `own rows` (C3): a mutation inserting `n` rows into a table that holds no committed row,
 //!   then searching a term they hold: it ranks each of them
 //!   (docs/spec/search/consistency.yaml, Staged).
+//! - `input doors` (D5): a search staging a row whose text is no UTF-8, and one whose filter values
+//!   are no value, each refused `EMBEDDED_INVALID_ARGUMENT` with the store open
+//!   (docs/spec/principles.yaml, Typed).
 
 use std::path::Path;
 
@@ -288,6 +291,50 @@ fn unranked(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(n.saturating_sub(ranked) as u64)
 }
 
+/// The malformed inputs a search took instead of refusing them `EMBEDDED_INVALID_ARGUMENT` with the
+/// store open.
+fn doors(dir: &Path) -> Result<u64, StorageError> {
+    let store = open(dir, "scale-search-doors")?;
+    start(&store)?;
+    let mut row = Object::new();
+    row.insert("title", Value::String("needle".to_owned()));
+    let mut fields = Value::Object(row).encode();
+    let at = fields
+        .windows(6)
+        .position(|bytes| bytes == b"needle")
+        .unwrap_or_default();
+    fields[at + 5] = 0xff;
+    let staged = SearchSpec {
+        table: NOTES.to_owned(),
+        index: INDEX.to_owned(),
+        query: "needle".to_owned(),
+        staged: vec![SearchRow {
+            id: note(0),
+            creation_time: 0.0,
+            fields: &fields,
+        }],
+        ..SearchSpec::default()
+    };
+    let filtered = SearchSpec {
+        table: NOTES.to_owned(),
+        index: INDEX.to_owned(),
+        query: "needle".to_owned(),
+        filters: vec!["run".to_owned()],
+        filter_values: Some(&[0xff]),
+        ..SearchSpec::default()
+    };
+    let mut took = 0;
+    for spec in [&staged, &filtered] {
+        let refused = store.doc().search().read(spec, 0).err();
+        if refused.is_none_or(|error| error.code() != "EMBEDDED_INVALID_ARGUMENT") || store.ended()
+        {
+            took += 1;
+        }
+    }
+    store.run().finish(RunFinish::Threw)?;
+    Ok(took)
+}
+
 pub fn run(dir: &Path) -> Result<(), StorageError> {
     let unit = "lookups, scans and entries stepped";
     let mut flat = super::flat(
@@ -324,7 +371,16 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         unranked(dir, 16)?,
         unranked(dir, 160)?,
     );
-    if flat && owned {
+    let took = doors(dir)?;
+    let doors = super::none(
+        "D5",
+        "input doors",
+        "malformed inputs a search took",
+        2,
+        took,
+        took,
+    );
+    if flat && owned && doors {
         Ok(())
     } else {
         Err(StorageError::Invariant(

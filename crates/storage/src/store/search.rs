@@ -63,8 +63,8 @@ pub(super) fn unsatisfiable(what: &str, name: &str) -> StorageError {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn broken(what: &str, name: &str) -> StorageError {
-    StorageError::Invariant(format!("{what} {name}"))
+pub(super) fn invalid(what: &str, refusal: &value::Refusal) -> StorageError {
+    StorageError::InvalidArgument(format!("{what}: {refusal}"))
 }
 
 impl Txn<'_> {
@@ -82,6 +82,15 @@ impl Txn<'_> {
             .iter()
             .find(|index| index.name == spec.index)
             .ok_or_else(|| unsatisfiable("unknown search index", &spec.index))?;
+        // docs/spec/principles.yaml, Typed
+        let values = spec
+            .filter_values
+            .map(|values| {
+                value::Value::decode(values)
+                    .and_then(|_| value::Entries::new(values))
+                    .map_err(|refusal| invalid("search filter values", &refusal))
+            })
+            .transpose()?;
         let mut wanted = Vec::with_capacity(spec.filters.len());
         for (nth, field) in spec.filters.iter().enumerate() {
             let at = layout
@@ -90,22 +99,22 @@ impl Txn<'_> {
                 .position(|held| held.field == *field)
                 .ok_or_else(|| unsatisfiable("no search filter field", field))?;
             let name = format!("f{nth}");
-            let value = spec
-                .filter_values
-                .and_then(|values| value::Entries::new(values).ok())
+            let value = values
+                .clone()
                 .and_then(|mut values| values.find(|(held, _)| *held == name))
                 .map(|(_, value)| value);
             wanted.push((
                 at,
-                search::filter_key(value, layout.filters[at].ids.as_deref()),
+                search::filter_key(value, layout.filters[at].ids.as_deref())?,
             ));
         }
         let mut entries = Vec::with_capacity(spec.staged.len());
         for row in &spec.staged {
-            let Ok(mut fields) = value::Entries::new(row.fields) else {
-                return Err(broken("a staged document is not an object", &row.id));
-            };
-            entries.push(layout.entry(&mut fields, row.creation_time));
+            // docs/spec/principles.yaml, Typed
+            let mut fields = value::Value::decode(row.fields)
+                .and_then(|_| value::Entries::new(row.fields))
+                .map_err(|refusal| invalid("a staged document", &refusal))?;
+            entries.push(layout.entry(&mut fields, row.creation_time)?);
         }
         let staged = Staged {
             rows: &spec.staged,

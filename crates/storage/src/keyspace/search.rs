@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::Keys;
 use super::key::{Fields, Key};
-use crate::data::Data;
+use crate::data::{Data, unread};
 use crate::error::StorageError;
 
 pub(crate) const POSTINGS: u8 = 0;
@@ -69,10 +69,15 @@ impl Layout {
         &self,
         fields: &mut dyn Iterator<Item = (&str, &[u8])>,
         creation_time: f64,
-    ) -> Entry {
-        let (field, filters) = picked(&self.field, &self.filters, fields);
-        let field = field.and_then(Data::text).unwrap_or_default();
-        Entry::new(&field, creation_time, filters)
+    ) -> Result<Entry, StorageError> {
+        let (field, filters) = picked(&self.field, &self.filters, fields)?;
+        let field = field
+            .map(value::Value::spelled)
+            .transpose()
+            .map_err(unread)?
+            .flatten()
+            .unwrap_or_default();
+        Ok(Entry::new(&field, creation_time, filters))
     }
 
     /// docs/spec/search/cost.yaml, Write
@@ -122,20 +127,23 @@ impl Entry {
 }
 
 /// docs/spec/search/cost.yaml, Write; docs/spec/search/vector.yaml, Filter
+pub(crate) type Picked<'v> = (Option<&'v [u8]>, Vec<Vec<u8>>);
+
+/// docs/spec/search/cost.yaml, Write; docs/spec/search/vector.yaml, Filter
 pub(crate) fn picked<'v>(
     field: &str,
     filters: &[Filter],
     fields: &mut dyn Iterator<Item = (&str, &'v [u8])>,
-) -> (Option<&'v [u8]>, Vec<Vec<u8>>) {
+) -> Result<Picked<'v>, StorageError> {
     let mut picked = None;
     let mut held = vec![None; filters.len()];
     for (name, value) in fields {
         if Data::head(field) == name {
-            picked = Data::at(field, value).ok().flatten();
+            picked = Data::at(field, value).map_err(unread)?;
         }
         for (filter, held) in filters.iter().zip(&mut held) {
             if Data::head(&filter.field) == name {
-                *held = Data::at(&filter.field, value).ok().flatten();
+                *held = Data::at(&filter.field, value).map_err(unread)?;
             }
         }
     }
@@ -143,22 +151,18 @@ pub(crate) fn picked<'v>(
         .into_iter()
         .zip(filters)
         .map(|(value, filter)| filter_key(value, filter.ids.as_deref()))
-        .collect();
-    (picked, keys)
+        .collect::<Result<_, _>>()?;
+    Ok((picked, keys))
 }
 
 /// docs/spec/search/rank.yaml, Match
-pub(crate) fn filter_key(value: Option<&[u8]>, ids: Option<&str>) -> Vec<u8> {
+pub(crate) fn filter_key(value: Option<&[u8]>, ids: Option<&str>) -> Result<Vec<u8>, StorageError> {
     let mut key = Vec::new();
     match value {
         None => crate::types::ColValue::Undefined.write_key(&mut key),
-        Some(value) => {
-            if Data::key(value, &mut key, ids).is_err() {
-                return vec![0xFF, 0xFF];
-            }
-        }
+        Some(value) => Data::key(value, &mut key, ids).map_err(unread)?,
     }
-    key
+    Ok(key)
 }
 
 impl Head {

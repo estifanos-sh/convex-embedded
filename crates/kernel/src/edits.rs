@@ -1,10 +1,9 @@
 //! docs/spec/runtime/kernel.yaml, Diffed; docs/spec/queries/watches.yaml, Publish, Shared
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use binding::WatchEdit;
-use value::{Minted, Reader, Refusal, Tag, Value, Writer};
+use value::{Reader, Refusal, Tag, Value, Writer};
 
 /// docs/spec/runtime/kernel.yaml, Diffed
 const FILE: &str = "/__convex_embedded/file/";
@@ -374,7 +373,7 @@ fn leaf<'a>(
     path: &[String],
     edits: &mut Edits<'a>,
 ) -> Result<(), Refusal> {
-    match (text(previous)?, text(next)?) {
+    match (Value::spelled(previous)?, Value::spelled(next)?) {
         (Some(before), Some(after)) if !before.contains(FILE) && !after.contains(FILE) => {
             splice(&before, &after, path, &mut edits.made);
         }
@@ -490,16 +489,6 @@ fn splice(before: &str, after: &str, path: &[String], edits: &mut Vec<WatchEdit>
         cut: count(units(&left[..left.len() - tail])),
         put: right[..right.len() - tail].to_owned(),
     });
-}
-
-/// docs/spec/runtime/kernel.yaml, Diffed
-fn text(value: &[u8]) -> Result<Option<Cow<'_, str>>, Refusal> {
-    let mut input = Reader::new(value);
-    Ok(match input.byte()? {
-        Tag::STRING => Some(Cow::Borrowed(input.text()?)),
-        Tag::ID => Some(Cow::Owned(Minted::read(&mut input)?.text())),
-        _ => None,
-    })
 }
 
 /// docs/spec/runtime/kernel.yaml, Diffed

@@ -161,7 +161,7 @@ impl TableRuntime {
             encoded
                 .map(value::Encoded::value)
                 .transpose()
-                .map_err(|refusal| StorageError::Invariant(format!("a held validator: {refusal}")))
+                .map_err(|refusal| StorageError::unread("a held validator", &refusal))
         };
         let document = def.validator()?;
         let layout = Layout::new(&def, document.as_ref());

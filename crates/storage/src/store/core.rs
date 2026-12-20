@@ -353,20 +353,15 @@ impl EmbeddedStore {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
-    pub fn malformed(&self, table: &str, id: &str, value: &[u8]) -> Result<(), StorageError> {
+    pub fn remade(
+        &self,
+        table: &str,
+        id: &str,
+        edit: &mut dyn FnMut(Option<Vec<u8>>) -> Option<Vec<u8>>,
+    ) -> Result<(), StorageError> {
         let txn = self.lock();
         let table = txn.store().runtime(table)?;
-        txn.documents(&table, |documents| {
-            documents.remake(id, &mut |_| Some(value.to_vec()))
-        })
-    }
-
-    /// docs/spec/storage/end.md, Corrupt
-    #[cfg(feature = "counters")]
-    pub fn unbodied(&self, table: &str, id: &str) -> Result<(), StorageError> {
-        let txn = self.lock();
-        let table = txn.store().runtime(table)?;
-        txn.documents(&table, |documents| documents.remake(id, &mut |_| None))
+        txn.documents(&table, |documents| documents.remake(id, edit))
     }
 
     /// docs/spec/storage/end.md, Corrupt

@@ -717,7 +717,7 @@ impl TableDef {
             .as_deref()
             .map(Value::parse)
             .transpose()
-            .map_err(|error| unparsed(&error))
+            .map_err(|error| StorageError::corrupt("a table's validator", error))
     }
 
     fn decode_layout(&self) -> Result<(), StorageError> {
@@ -733,6 +733,10 @@ impl TableDef {
                     self.name, column.name
                 )));
             }
+        }
+        // docs/spec/principles.yaml, Typed
+        if let Some(document) = self.document.as_deref() {
+            Value::parse(document).map_err(|error| unparsed(&error))?;
         }
         let mut merge_fields = FxHashSet::default();
         for field in &self.merge_fields {

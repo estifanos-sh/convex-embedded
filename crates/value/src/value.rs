@@ -31,6 +31,16 @@ impl Value {
         Self::decode_with(bytes, &mut Names::default())
     }
 
+    /// docs/spec/runtime/value.yaml, Encoded
+    pub fn spelled(bytes: &[u8]) -> Result<Option<std::borrow::Cow<'_, str>>, Refusal> {
+        let mut input = Reader::new(bytes);
+        Ok(match input.byte()? {
+            Tag::STRING => Some(std::borrow::Cow::Borrowed(input.text()?)),
+            Tag::ID => Some(std::borrow::Cow::Owned(Minted::read(&mut input)?.text())),
+            _ => None,
+        })
+    }
+
     /// docs/spec/runtime/value.yaml, Names
     pub fn decode_with(bytes: &[u8], names: &mut Names) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);

@@ -1,6 +1,5 @@
 //! docs/spec/storage/layout.md, Data
 
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -17,7 +16,7 @@ pub(crate) type Fields = value::Object;
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn unread(refusal: Refusal) -> StorageError {
+pub(crate) fn unread(refusal: Refusal) -> StorageError {
     StorageError::unread("a stored document", &refusal)
 }
 
@@ -390,17 +389,6 @@ impl Data {
             held = inner;
         }
         Ok(Some(held))
-    }
-
-    pub(crate) fn text(value: &[u8]) -> Option<Cow<'_, str>> {
-        let mut input = Reader::new(value);
-        match input.byte().ok()? {
-            Tag::STRING => input.text().ok().map(Cow::Borrowed),
-            Tag::ID => Minted::read(&mut input)
-                .ok()
-                .map(|id| Cow::Owned(id.text())),
-            _ => None,
-        }
     }
 
     pub(crate) fn entries<'a>(&'a self, data: &'a [u8]) -> Result<value::Fields<'a>, StorageError> {

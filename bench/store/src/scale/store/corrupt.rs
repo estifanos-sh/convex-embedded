@@ -12,6 +12,14 @@ use storage::{EmbeddedStore, Rejection, RemoteRowTarget, RemoteSettlementOutcome
 
 use super::{NOTES, applied, io, note, notes, put, settle, upload};
 
+/// `held` with its first `from` spelled `to`.
+fn respelled(mut held: Vec<u8>, from: &[u8], to: &[u8]) -> Vec<u8> {
+    if let Some(at) = held.windows(from.len()).position(|bytes| bytes == from) {
+        held.splice(at..at + from.len(), to.iter().copied());
+    }
+    held
+}
+
 /// The search index the `Headless` flaw damages.
 const SEARCH: &str = "search";
 
@@ -28,14 +36,19 @@ fn searched() -> storage::StoreSchema {
     schema
 }
 
-/// A pushed insert of a row titled `needle`.
-fn titled(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
+/// A pushed insert of the row `at` holding `value` in `field`, by the mutation `mutation`.
+fn inserted(
+    store: &EmbeddedStore,
+    (mutation, at): (&str, usize),
+    field: &str,
+    value: storage::Value,
+) -> Result<(), StorageError> {
     store.run().start(storage::RunStart {
         device: false,
         args: Some(storage::Value::Object(value::Object::new())),
         call: None,
         push: Some(storage::RunPush {
-            mutation_id: "titled".to_owned(),
+            mutation_id: mutation.to_owned(),
             function: "notes:put".to_owned(),
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
@@ -45,7 +58,7 @@ fn titled(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
         }),
     })?;
     let mut row = value::Object::new();
-    row.insert("title", storage::Value::String("needle".to_owned()));
+    row.insert(field, value);
     store.run().write(
         &storage::RunWrite::Insert {
             table: NOTES.to_owned(),
@@ -62,6 +75,32 @@ fn titled(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
         changes: false,
     })?;
     Ok(())
+}
+
+fn titled(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
+    inserted(
+        store,
+        ("titled", at),
+        "title",
+        storage::Value::String("needle".to_owned()),
+    )
+}
+
+/// The vector index the `Unvectored` flaw damages.
+const VECTOR: &str = "vector";
+
+/// The notes table with a vector index of 2 dimensions over an `embedding` field.
+fn vectored() -> storage::StoreSchema {
+    let mut schema = notes();
+    let mut table = (*schema.tables[0]).clone();
+    table.vector_indexes.push(storage::VectorIndexDef {
+        name: VECTOR.to_owned(),
+        field: "embedding".to_owned(),
+        dimensions: 2,
+        filters: Vec::new(),
+    });
+    schema.tables = vec![Arc::new(table)];
+    schema
 }
 
 /// The room whose kept frame the `Room` flaw damages.
@@ -120,6 +159,10 @@ pub enum Flaw {
     Unkeyed,
     /// A push's frame whose header its codec refuses, met as the push settles.
     Unheadered,
+    /// A searched row's text that is no UTF-8, met as a staged row replaces it.
+    Untexted,
+    /// A vector row's element that is text in no UTF-8, met as a search scores it.
+    Unvectored,
 }
 
 impl Flaw {
@@ -150,6 +193,8 @@ impl Flaw {
             Self::Uncounted => "uncounted",
             Self::Unkeyed => "unkeyed",
             Self::Unheadered => "unheadered",
+            Self::Untexted => "untexted",
+            Self::Unvectored => "unvectored",
         }
     }
 }
@@ -363,7 +408,9 @@ pub(super) fn damage(
         | Flaw::Unsent
         | Flaw::Uncounted
         | Flaw::Unkeyed
-        | Flaw::Unheadered => {}
+        | Flaw::Unheadered
+        | Flaw::Untexted
+        | Flaw::Unvectored => {}
     }
     Ok(path)
 }
@@ -409,14 +456,14 @@ fn meet(
         Flaw::Arena => chunk(store, content).err(),
         Flaw::Record => {
             store.migration().prepare(&notes())?;
-            store.malformed(NOTES, &note(0), &[0; 3])?;
+            store.remade(NOTES, &note(0), &mut |_| Some(vec![0; 3]))?;
             store.doc().image(NOTES, &note(0)).err()
         }
         Flaw::Fields => {
             store.migration().prepare(&notes())?;
             let mut value = 1.5_f64.to_bits().to_be_bytes().to_vec();
             value.extend([0xff; 3]);
-            store.malformed(NOTES, &note(0), &value)?;
+            store.remade(NOTES, &note(0), &mut |_| Some(value.clone()))?;
             store
                 .step(&mut |step| step.doc().image(NOTES, &note(0)).map(drop))
                 .err()
@@ -521,7 +568,7 @@ fn meet(
         }
         Flaw::Unbodied => {
             store.migration().prepare(&notes())?;
-            store.unbodied(NOTES, &note(0))?;
+            store.remade(NOTES, &note(0), &mut |_| None)?;
             let spec = storage::ReadSpec {
                 table: NOTES.to_owned(),
                 index: None,
@@ -584,6 +631,57 @@ fn meet(
             let seq = put(store, "unheadered", at)?;
             store.unframed(b"unheadered", &[0xff; 3])?;
             store.step(&mut |_| applied(store, "unheadered", seq)).err()
+        }
+        Flaw::Untexted => {
+            store.migration().prepare(&searched())?;
+            let at = 1 << 20;
+            titled(store, at)?;
+            store.remade(NOTES, &note(at), &mut |held| {
+                Some(respelled(held?, b"needle", b"needl\xff"))
+            })?;
+            let mut row = value::Object::new();
+            row.insert("title", storage::Value::String("other".to_owned()));
+            let fields = storage::Value::Object(row).encode();
+            let spec = storage::SearchSpec {
+                table: NOTES.to_owned(),
+                index: SEARCH.to_owned(),
+                query: "needle".to_owned(),
+                staged: vec![storage::SearchRow {
+                    id: note(at),
+                    creation_time: 0.0,
+                    fields: &fields,
+                }],
+                ..storage::SearchSpec::default()
+            };
+            store
+                .step(&mut |_| store.doc().search().read(&spec, 0).map(drop))
+                .err()
+        }
+        Flaw::Unvectored => {
+            store.migration().prepare(&vectored())?;
+            let at = 1 << 20;
+            let embedding = storage::Value::Array(vec![
+                storage::Value::Float64(1.0),
+                storage::Value::Float64(2.0),
+            ]);
+            inserted(store, ("vectored", at), "embedding", embedding)?;
+            let mut float = vec![value::Tag::ARRAY, 2, value::Tag::FLOAT64];
+            float.extend(1.0_f64.to_le_bytes());
+            let mut text = vec![value::Tag::ARRAY, 2, value::Tag::STRING, 7];
+            text.extend([0xff; 7]);
+            store.remade(NOTES, &note(at), &mut |held| {
+                Some(respelled(held?, &float, &text))
+            })?;
+            let spec = storage::VectorSpec {
+                table: NOTES.to_owned(),
+                index: VECTOR.to_owned(),
+                vector: vec![1.0, 2.0],
+                limit: 1,
+                filter: Vec::new(),
+            };
+            store
+                .step(&mut |_| store.doc().vector().search(&spec).map(drop))
+                .err()
         }
         Flaw::Frame | Flaw::Tail | Flaw::Format | Flaw::Mixed => None,
     })
