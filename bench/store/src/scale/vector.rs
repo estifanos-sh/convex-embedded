@@ -149,6 +149,11 @@ fn fill(
             effects: RunEffects::default(),
             changes: false,
         })?;
+        store.wal().fence_write()?;
+        let due = store.maintenance().due();
+        if due > 0 {
+            store.maintenance().step(due)?;
+        }
         at += batch;
     }
     Ok(())
@@ -497,6 +502,19 @@ fn recall(
     Ok(found as f64 / wanted.max(1) as f64)
 }
 
+fn split(path: &Path) -> String {
+    let (mut outbox, mut other) = (0u64, 0u64);
+    for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        let size = entry.metadata().map_or(0, |meta| meta.len());
+        if entry.file_name().to_string_lossy().contains("outbox") {
+            outbox += size;
+        } else {
+            other += size;
+        }
+    }
+    format!("outbox files {outbox} B, segments and manifest {other} B")
+}
+
 fn stored(path: &Path) -> u64 {
     std::fs::read_dir(path).map_or(0, |entries| {
         entries
@@ -529,6 +547,7 @@ pub fn measure(
     held(&store, "after the fill")?;
     let label = format!("scale-vector-measure-{rows}-{dimensions}");
     let disk = stored(&dir.join(&label));
+    println!("vector disk split: {}", split(&dir.join(&label)));
     println!(
         "vector disk: {disk} B on disk after the fill, {} B a row, of which the documents alone \
          {} B a row; a row's document {} B, its raw f32 vector {} B; the documents alone fill in \
