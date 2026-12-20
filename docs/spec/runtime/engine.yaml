@@ -154,11 +154,14 @@ Memory:
     An engine's heap holds Convex's function memory limit: every block its runtime holds, the
     modules', the runtime's and each run's, counts against Convex's V8 heap limit,
     `ISOLATE_MAX_USER_HEAP_SIZE` plus `ISOLATE_MAX_HEAP_EXTRA_SIZE` (96 MiB), which Convex's own
-    wasm runtime holds its modules and function to. An allocation past it is refused, and the run
-    it was made for ends past every catch at its next poll or settle, with Convex's text
-    `JavaScript execution ran out of memory (maximum memory usage: 64 MB)`; the run may allocate
-    until it has unwound, and the next run is held to the limit again. The device's process is
-    never the one killed for a handler's memory.
+    wasm runtime holds its modules and function to. Every allocation past it is refused, a catch's
+    as much as the one it caught, and so is one the platform cannot make; the run it was made for,
+    or the module whose evaluation made it, ends past every catch at its next poll, settle or
+    resume, with Convex's text `JavaScript execution ran out of memory (maximum memory usage: 64
+    MB)`, ahead of any ending that follows from the refusal (a rejection it left unhandled). The
+    run's ending collects the runtime's garbage, cycles included, so no run is refused for what an
+    ended run left; a refusal no run took (the engine's own work past a run's ending) ends no
+    later run. The device's process is never the one killed for a handler's memory.
   from: [runtime/limits/transactions.Memory, principles.Convex, principles.Typed]
   source:
     - name: convex-backend

@@ -32,32 +32,38 @@ impl Heap {
 
     /// docs/spec/runtime/engine.yaml, Memory
     pub(crate) fn refused(&self) -> bool {
-        self.refused.load(Ordering::Relaxed)
+        self.refused.swap(false, Ordering::Relaxed)
     }
 
     /// docs/spec/runtime/engine.yaml, Memory
-    pub(crate) fn spared(&self) {
-        self.refused.store(false, Ordering::Relaxed);
+    fn refuse(&self) -> *mut c_void {
+        self.refused.store(true, Ordering::Relaxed);
+        ptr::null_mut()
     }
 }
 
 pub(crate) unsafe extern "C" fn malloc(opaque: *mut c_void, size: usize) -> *mut c_void {
-    let Ok(layout) = Layout::from_size_align(size.max(1), 16) else {
-        return ptr::null_mut();
-    };
     // SAFETY: docs/spec/storage/arenas.md, Regions
     let heap = unsafe { &*opaque.cast::<Heap>() };
+    let Ok(layout) = Layout::from_size_align(size.max(1), 16) else {
+        return heap.refuse();
+    };
     // docs/spec/runtime/engine.yaml, Memory
-    if !heap.refused() && heap.held.load(Ordering::Relaxed) + layout.size() > LIMIT {
-        heap.refused.store(true, Ordering::Relaxed);
-        return ptr::null_mut();
+    if heap
+        .held
+        .load(Ordering::Relaxed)
+        .saturating_add(layout.size())
+        > LIMIT
+    {
+        return heap.refuse();
     }
     let block = heap.region.alloc(layout);
-    if !block.is_null() {
-        // SAFETY: docs/spec/storage/arenas.md, Regions
-        let usable = unsafe { Region::usable(block) };
-        heap.held.fetch_add(usable, Ordering::Relaxed);
+    if block.is_null() {
+        return heap.refuse();
     }
+    // SAFETY: docs/spec/storage/arenas.md, Regions
+    let usable = unsafe { Region::usable(block) };
+    heap.held.fetch_add(usable, Ordering::Relaxed);
     block.cast()
 }
 
@@ -67,7 +73,8 @@ pub(crate) unsafe extern "C" fn calloc(
     size: usize,
 ) -> *mut c_void {
     let Some(total) = count.checked_mul(size) else {
-        return ptr::null_mut();
+        // SAFETY: docs/spec/storage/arenas.md, Regions
+        return unsafe { &*opaque.cast::<Heap>() }.refuse();
     };
     // SAFETY: docs/spec/storage/arenas.md, Regions
     unsafe {

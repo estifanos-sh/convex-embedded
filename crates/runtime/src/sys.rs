@@ -248,6 +248,7 @@ unsafe extern "C" {
     ) -> *mut JSRuntime;
     pub(crate) fn JS_FreeRuntime(rt: *mut JSRuntime);
     pub(crate) fn JS_UpdateStackTop(rt: *mut JSRuntime);
+    pub(crate) fn JS_RunGC(rt: *mut JSRuntime);
     pub(crate) fn JS_SetModuleLoaderFunc(
         rt: *mut JSRuntime,
         normalize: Option<JSModuleNormalize>,

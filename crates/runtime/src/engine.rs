@@ -236,12 +236,17 @@ pub(crate) fn state<'a>(ctx: *mut JSContext) -> &'a mut State {
 }
 
 impl State {
-    /// docs/spec/runtime/engine.yaml, Ended, Memory
-    pub(crate) fn ended(&mut self) -> bool {
+    /// docs/spec/runtime/engine.yaml, Memory
+    fn refusal(&mut self) {
         // SAFETY: docs/spec/runtime/engine.yaml, Memory, Freed
         if unsafe { self.heap.as_ref() }.refused() {
             self.segment.end(Failed::Exceeded(region::MESSAGE));
         }
+    }
+
+    /// docs/spec/runtime/engine.yaml, Ended, Memory
+    pub(crate) fn ended(&mut self) -> bool {
+        self.refusal();
         self.segment.ended()
     }
 
@@ -287,6 +292,7 @@ impl State {
 
     /// docs/spec/runtime/modules.yaml, Import, Failed
     pub(crate) fn resume(&mut self, ctx: *mut JSContext, mut caller: Caller) -> Option<Failed> {
+        self.refusal();
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let counter = unsafe { sys::JS_GetInterruptCounter(ctx) };
         caller.segment.start =
@@ -591,6 +597,8 @@ impl Engine {
     /// docs/spec/runtime/engine.yaml, Polled
     fn begin(&mut self, run: RunId, kind: Kind, base: u64, budget: Option<u64>) {
         let ctx = self.ctx();
+        // SAFETY: docs/spec/runtime/engine.yaml, Memory, Freed
+        unsafe { state(ctx).heap.as_ref() }.refused();
         // SAFETY: docs/spec/runtime/engine.yaml, Entered
         unsafe { sys::JS_UpdateStackTop(self.rt()) };
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -969,7 +977,7 @@ impl Engine {
     /// docs/spec/runtime/engine.yaml, Ended
     fn exceeded(&mut self, run: RunId) {
         // SAFETY: docs/spec/runtime/engine.yaml, Memory
-        unsafe { state(self.ctx()).heap.as_ref() }.spared();
+        unsafe { sys::JS_RunGC(self.rt()) };
         let segment = &mut state(self.ctx()).segment;
         let ended = match segment.ended {
             Some(Failed::Exceeded(message)) => Some(Failed::Exceeded(message)),
@@ -1183,7 +1191,8 @@ impl Engine {
         let ctx = self.ctx();
         let held = state(ctx);
         let run = held.segment.run;
-        if run == RunId(0) || held.segment.importing || held.segment.ended() {
+        // docs/spec/runtime/engine.yaml, Memory
+        if run == RunId(0) || held.segment.importing || held.ended() {
             return;
         }
         if !held

@@ -264,6 +264,27 @@ export const caught = replicated.mutation({
   },
 });
 
+/** Title `n` of `run` inserted, then `mib` strings of 1 MiB held at once, or with `caught` one
+ * buffer of `mib` MiB whose refusal it catches before asking for a buffer of 1 GiB: past Convex's
+ * function memory limit the run ends and its insert never lands. */
+export const exhaust = replicated.mutation({
+  args: { run: v.string(), n: v.number(), mib: v.number(), caught: v.optional(v.boolean()) },
+  handler: async (ctx, { run, n, mib, caught }) => {
+    await ctx.db.insert("titles", { run, n, title: "exhausted" });
+    if (caught === true) {
+      try {
+        new Uint8Array(mib << 20);
+      } catch {
+        return new Uint8Array(1 << 30).length;
+      }
+      return 0;
+    }
+    const held: string[] = [];
+    for (let at = 0; at < mib; at++) held.push(`${at}`.padEnd(1 << 20, "x"));
+    return held.length;
+  },
+});
+
 /** `remove` scalars at `pos` of title `id` replaced by `text`. */
 export const edit = replicated.mutation({
   args: { id: v.id("titles"), pos: v.number(), remove: v.number(), text: v.string() },

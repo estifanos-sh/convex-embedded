@@ -1392,6 +1392,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core ended replication", core, ["scale", "ended", pack, socket, join(stores, "ended")]],
     ["core closed push", core, ["scale", "closed", pack, socket, join(stores, "closed")]],
     ["core forward overrun", core, ["scale", "overrun", pack, socket, join(stores, "overrun")]],
+    ["core memory limit", core, ["scale", "exhausted", pack, join(stores, "exhausted")]],
     ["core first watch", core, ["scale", "first", pack, socket, join(stores, "first")]],
     ["core idle rows", core, ["scale", "idle", pack, socket, join(stores, "idle")]],
     ["core received blocks", core, ["scale", "received", pack, socket, join(stores, "received")]],
