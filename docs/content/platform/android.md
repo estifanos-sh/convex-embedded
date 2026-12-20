@@ -127,13 +127,12 @@ serializable class of the state's fields, and `client.mutation("_embedded/keys:u
 mapOf("value" to code))`. The device's key is a file beside the store, sealed under a key the
 Android Keystore holds; a backup restored to another device reads it as empty.
 
-## Sessions
+## Peers
 
-`Session.open(client)` opens a [session](../features/peers.md) of the client's store, which shares each write with the
-signed-in user's other devices as it lands, before the deployment answers; `stateFlow` is a
-`StateFlow` of where it stands, `SessionState.Open(links, refused)` with the links whose handshake
-completed and the `PeerRefusal` of the latest refused link, or `SessionState.Closed` after
-`close()`. A session advertises on the local network through `NsdManager` and finds the user's
+The client's store shares each write with the signed-in user's other devices as it lands, before
+the deployment answers, once the account's keyring names this device ([Peers](../features/peers.md));
+`peersFlow` emits a `PeersState` while collected: `links`, the links whose handshake completed,
+`refused`, the `PeerRefusal` of the latest refused link, and `rooms`. The device advertises on the local network through `NsdManager` and finds the user's
 devices there from API 34 (below it the device is found by them, and dials them through a relay),
 and reaches the rest through the relays the deployment's `CONVEX_EMBEDDED_RELAYS` environment
 variable names (`npx convex env set CONVEX_EMBEDDED_RELAYS https://relay.example`, several

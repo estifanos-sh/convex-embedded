@@ -4,13 +4,12 @@ import { dirname, join } from "node:path";
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Session, type SessionState } from "../src/peer/session";
 import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import { Stopper } from "./stopper";
-import type { Carried, Return } from "../../../docs/spec/sync/peers.yaml";
+import type { Carried, Return, Scope } from "../../../docs/spec/sync/peers.yaml";
 import type { Carried as Admitted, Resend } from "../../../docs/spec/mutations/admission.yaml";
 import type { Idle } from "../../../docs/spec/sync/status.yaml";
 
@@ -82,7 +81,7 @@ function contents(answer: unknown): string[] {
 
 /**
  * The `carry` product check: two devices of one principal, each on the addon in this process, each
- * with a {@link Session} open. Each keystroke of device A inserts a block naming it
+ * linked to the other ({@link Scope}). Each keystroke of device A inserts a block naming it
  * (`structured:place`), so a record run twice holds two blocks.
  *
  * 1. `carry`: A's socket to the deployment is cut, its link to B kept; A types `operations`
@@ -93,7 +92,7 @@ function contents(answer: unknown): string[] {
  *    pushes left ({@link Resend}, {@link Return}): 0 lost, 0 duplicated.
  *
  * `plain` (`carry-plain`, its control) runs the same devices, keystrokes, cut and return with no
- * session: A pushes every record itself on its reconnect. Each phase reports, per record, the push
+ * link waited for: A pushes every record itself on its reconnect. Each phase reports, per record, the push
  * calls and bytes each device sent on its socket and the bytes its endpoint sent.
  */
 export class CarryCheck {
@@ -148,16 +147,6 @@ export class CarryCheck {
         }, resolve),
       );
     };
-    const linked = (session: Session): Promise<SessionState> =>
-      new Promise((resolve) => {
-        const now = session.state();
-        if (now.kind === "open" && now.links > 0) return resolve(now);
-        const stop = session.subscribeToState((state) => {
-          if (state.kind !== "open" || state.links === 0) return;
-          stop();
-          resolve(state);
-        });
-      });
     const counted = async (device: Replica): Promise<Counted> => {
       const frames = record(await bounded("frames", device.frames()));
       const peered = record(await bounded("peered", device.peered()));
@@ -212,13 +201,7 @@ export class CarryCheck {
     await bounded("seed: b holds the sheet", b.hold<unknown>(held, { run }, seeded));
 
     stage = "link";
-    const sessions = this.plain
-      ? []
-      : ((await bounded(
-          "link: open",
-          Promise.all([Session.open(a.embedded), Session.open(b.embedded)]),
-        )) ?? []);
-    if (!this.plain) await bounded("link", Promise.all(sessions.map(linked)));
+    if (!this.plain) await bounded("link", Promise.all([a.linked(), b.linked()]));
 
     let typed = 0;
     const type = async (count: number, midway?: () => void): Promise<void> => {
@@ -298,9 +281,8 @@ export class CarryCheck {
       failures.push(`a holds ${heldA} blocks, b ${heldB}, the deployment ${deployed.length}`);
     const carriedCalls = carry.b.carried + back.b.carried;
     if (!this.plain && carriedCalls === 0) failures.push("b pushed no carried batch");
-    if (this.plain && carriedCalls !== 0) failures.push("b pushed a carried batch with no session");
+    if (this.plain && carriedCalls !== 0) failures.push("b pushed a carried batch with no link");
 
-    for (const session of sessions) await session.close();
     await live.close();
     await a.destroy();
     await b.destroy();

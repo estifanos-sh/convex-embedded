@@ -85,10 +85,8 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   var onStatus: ((Wire.Status) -> Void)? {
     didSet { if let status { onStatus?(status) } }
   }
-  /// docs/spec/runtime/swift.yaml, Session
-  let shared = CurrentValueSubject<SessionState, Never>(.closed)
   /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
-  let rooms = CurrentValueSubject<[PeerRoom]?, Never>(nil)
+  let peers = CurrentValueSubject<PeersState?, Never>(nil)
   /// docs/spec/runtime/swift.yaml, Rooms
   private var observers = 0
 
@@ -623,12 +621,9 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       spans?.span(span)
     case .share(let link, _):
       Self.share(link)
-    case .shared(let open, let links, let refused):
-      shared.send(
-        open ? .open(links: Int(links), refused: refused.flatMap(PeerRefusal.init(rawValue:))) : .closed)
     case .peers(let report):
-      let next = report.rooms.map(PeerRoom.init)
-      if rooms.value != next { rooms.send(next) }
+      let next = PeersState(report)
+      if peers.value != next { peers.send(next) }
     case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse, .keyed,
       .listen, .unlisten, .dial, .transmit, .channel, .unlink, .advertise, .keys, .urls:
       return

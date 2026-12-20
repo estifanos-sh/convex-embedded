@@ -391,6 +391,24 @@ export class Replica implements ReplicaPort {
     return this.opened.peered();
   }
 
+  /**
+   * Resolves with the account scope's links once it holds `want` of them
+   * (docs/spec/sync/peers.yaml, Observed).
+   */
+  linked(want = 1): Promise<number> {
+    const client = this.client();
+    return new Promise((resolve) => {
+      const now = client.peers()?.links ?? 0;
+      if (now >= want) return resolve(now);
+      const stop = client.subscribeToPeers((peers) => {
+        const links = peers?.links ?? 0;
+        if (links < want) return;
+        stop();
+        resolve(links);
+      });
+    });
+  }
+
   /** The client the device's application holds. */
   get embedded(): EmbeddedClient {
     return this.client();

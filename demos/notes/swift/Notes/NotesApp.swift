@@ -371,8 +371,8 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
   }
 }
 
-/// The app's one composition root: the client, the sign-in, the peer session the client's store
-/// shares with this user's other devices, and the signed-in user's workspace.
+/// The app's one composition root: the client, the sign-in, the links the client's store holds to
+/// this user's other devices, and the signed-in user's workspace.
 @MainActor @Observable
 final class AppModel {
   /// Where sign-in stands. `restore`, `signingIn` and `newAccount` wait on a sign-in and end on its
@@ -405,8 +405,8 @@ final class AppModel {
   var workspace: Workspace? {
     if case .signedIn(let workspace) = auth { workspace } else { nil }
   }
-  /// Where this device's peer session stands: how many of the user's other devices it links to.
-  private(set) var session: SessionState = .closed
+  /// How many of the user's other devices this one links to (docs/spec/sync/peers.yaml, Observed).
+  private(set) var links = 0
   var signInFailure: String? { failure?.message }
   /// The typed code under a sign-in failure the demo has no words for.
   var signInDetail: String? { failure?.detail }
@@ -417,11 +417,8 @@ final class AppModel {
     }
   }
   private let provider: SignIn
-  private enum Peers {
-    case idle, requested
-    case watched(Session, Task<Void, Never>)
-  }
-  @ObservationIgnored private var peers = Peers.idle
+  /// Reads each peers report from `start()` on, for the app's life.
+  @ObservationIgnored private var peers: Task<Void, Never>?
   /// Holds every failed read again each time the socket opens: a failure ends a subscription, as
   /// convex-swift's publisher ends (docs/spec/runtime/swift.yaml, Shape), and what failed offline
   /// may answer now.
@@ -446,21 +443,15 @@ final class AppModel {
     }
   }
 
-  /// Opens the session, which costs nothing while no other device of the user is reachable
-  /// (docs/spec/sync/peers.yaml, Dialed), then signs in again as the name this device used last.
+  /// Follows the device's links, then signs in again as the name this device used last.
   func start() async {
-    guard case .idle = peers else { return }
-    peers = .requested
-    if let opened = try? await Session.open(client) {
-      let following = Task { [weak self] in
-        for await state in opened.watchState().values {
-          guard let self else { return }
-          if self.session != state { self.session = state }
-        }
+    guard peers == nil else { return }
+    let client = client
+    peers = Task { [weak self] in
+      for await report in client.watchPeers().values {
+        guard let self else { return }
+        if self.links != report.links { self.links = report.links }
       }
-      peers = .watched(opened, following)
-    } else {
-      peers = .idle
     }
     guard case .restore = auth else { return }
     guard SignIn.remembered else {

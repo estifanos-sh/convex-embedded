@@ -228,7 +228,7 @@ Requested:
     public (Published), so it is stable across restarts with nothing stored and another for every
     root, its secret wiped as it drops; it names an account whose root begins with its prefix. The
     public itself the device writes with its directory row (sync/peers.yaml, Members), which a
-    locked device holding a `Session` open lists without keys: the deployment keeps it as a
+    locked device lists without keys: the deployment keeps it as a
     document of its own beside the row, written and dropped with it, so no directory read carries
     it, names it itself from its bytes (a caller names none, and bytes that are no public layout
     are refused `EMBEDDED_PEER_REFUSED`), holds one public a name under a principal, and answers

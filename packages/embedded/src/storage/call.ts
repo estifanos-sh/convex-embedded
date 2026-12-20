@@ -342,7 +342,6 @@ export interface PeersRoom {
   convicted: PeersDevice[];
 }
 export interface PeersReport {
-  open: boolean;
   endpoint: boolean;
   key?: Uint8Array;
   relay?: string;
@@ -565,7 +564,6 @@ export type CoreInput =
   | { kind: "found"; key: Uint8Array; addresses: Uint8Array }
   | { kind: "browsed" }
   | { kind: "endpoint"; open: boolean; relay?: string; failure?: HostFailure }
-  | { kind: "session"; call: number; open: boolean }
   | { kind: "dialed"; key: Uint8Array; link?: number }
   | { kind: "linked"; link: number; key: Uint8Array; dialed: boolean }
   | { kind: "received"; link: number; channel: number; bytes: Uint8Array }
@@ -641,7 +639,6 @@ export type CoreEffect =
   | { kind: "transmit"; link: number; channel: number; bytes: Uint8Array }
   | { kind: "channel"; link: number }
   | { kind: "unlink"; link: number; refusal?: string }
-  | { kind: "shared"; open: boolean; links: number; refused?: string }
   | { kind: "advertise"; key: Uint8Array; port: number }
   | { kind: "peers"; report: PeersReport }
   | { kind: "keys"; report: KeysReport };
@@ -1605,7 +1602,6 @@ function readPeersRoom(input: Reader): PeersRoom {
   return result;
 }
 function readPeersReport(input: Reader): PeersReport {
-  const $open = input.bool();
   const $endpoint = input.bool();
   const $key = input.bool() ? input.bytes() : undefined;
   const $relay = input.bool() ? input.str() : undefined;
@@ -1619,7 +1615,6 @@ function readPeersReport(input: Reader): PeersReport {
   const $removals = input.list(() => readPeersRemoval(input));
   const $rooms = input.list(() => readPeersRoom(input));
   const result: PeersReport = {
-    open: $open,
     endpoint: $endpoint,
     relayed: $relayed,
     links: $links,
@@ -2322,13 +2317,8 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         writeHostFailure(out, value.failure);
       }
       return;
-    case "session":
-      out.u32(39);
-      out.u32(value.call);
-      out.bool(value.open);
-      return;
     case "dialed":
-      out.u32(40);
+      out.u32(39);
       out.bytes(value.key);
       if (value.link === undefined || value.link === null) out.byte(0);
       else {
@@ -2337,24 +2327,24 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "linked":
-      out.u32(41);
+      out.u32(40);
       out.u32(value.link);
       out.bytes(value.key);
       out.bool(value.dialed);
       return;
     case "received":
-      out.u32(42);
+      out.u32(41);
       out.u32(value.link);
       out.u32(value.channel);
       out.bytes(value.bytes);
       return;
     case "writable":
-      out.u32(43);
+      out.u32(42);
       out.u32(value.link);
       out.u32(value.channel);
       return;
     case "channeled":
-      out.u32(44);
+      out.u32(43);
       out.u32(value.link);
       if (value.channel === undefined || value.channel === null) out.byte(0);
       else {
@@ -2364,12 +2354,12 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.bool(value.opened);
       return;
     case "unlinked":
-      out.u32(45);
+      out.u32(44);
       out.u32(value.link);
       out.str(value.ended);
       return;
     case "slotted":
-      out.u32(46);
+      out.u32(45);
       out.u32(value.op);
       if (value.secret === undefined || value.secret === null) out.byte(0);
       else {
@@ -2384,7 +2374,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.bool(value.marker);
       return;
     case "filled":
-      out.u32(47);
+      out.u32(46);
       out.u32(value.op);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2393,7 +2383,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "emptied":
-      out.u32(48);
+      out.u32(47);
       out.u32(value.op);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2402,7 +2392,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "marked":
-      out.u32(49);
+      out.u32(48);
       out.u32(value.op);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2411,13 +2401,13 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "observe":
-      out.u32(50);
+      out.u32(49);
       out.bool(value.peers);
       out.bool(value.keys);
       out.bool(value.spans);
       return;
     case "relay":
-      out.u32(51);
+      out.u32(50);
       if (value.down === undefined || value.down === null) out.byte(0);
       else {
         out.byte(1);
@@ -2425,7 +2415,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "visibility":
-      out.u32(52);
+      out.u32(51);
       out.u32(value.provider);
       out.bool(value.visible);
       return;
@@ -2506,7 +2496,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(43)) {
+  switch (input.tag(42)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2852,18 +2842,6 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 39: {
-      const $open = input.bool();
-      const $links = input.u32();
-      const $refused = input.bool() ? input.str() : undefined;
-      const result: Extract<CoreEffect, { kind: "shared" }> = {
-        kind: "shared",
-        open: $open,
-        links: $links,
-      };
-      if ($refused !== undefined) result.refused = $refused;
-      return result;
-    }
-    case 40: {
       const $key = input.bytes();
       const $port = input.u32();
       const result: Extract<CoreEffect, { kind: "advertise" }> = {
@@ -2873,7 +2851,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 41: {
+    case 40: {
       const $report = readPeersReport(input);
       const result: Extract<CoreEffect, { kind: "peers" }> = { kind: "peers", report: $report };
       return result;

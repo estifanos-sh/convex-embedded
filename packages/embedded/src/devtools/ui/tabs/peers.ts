@@ -109,8 +109,6 @@ function endpoint(peers: Peers): HTMLElement {
       el(
         "div",
         { className: "ce-kv" },
-        el("span", { text: "Session" }),
-        el("span", {}, badge(peers.open ? "open" : "closed", peers.open ? "success" : "neutral")),
         el("span", { text: "Endpoint" }),
         el(
           "span",

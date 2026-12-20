@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,8 +21,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import sh.estifanos.convex.embedded.ConvexClientWithAuth
-import sh.estifanos.convex.embedded.Session
-import sh.estifanos.convex.embedded.SessionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -32,15 +29,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * The local network permission the peer session's discovery needs from API 37: the session opens
- * once the user has answered, granted or not, since its endpoint advertises only as it opens.
+ * The local network permission the device's peer discovery needs from API 37, asked once on
+ * launch; without it the device dials its peers through the relay (docs/spec/runtime/kotlin.yaml, Browsed).
  */
 enum class LocalNetwork { Unasked, Asked, Answered }
 
@@ -155,16 +151,12 @@ sealed interface AuthPhase {
 class NotesViewModel(val services: AppServices) : ViewModel() {
     val client = services.client
 
-    private val _session = MutableStateFlow<SessionState>(SessionState.Closed)
-    val session: StateFlow<SessionState> = _session.asStateFlow()
-
     private val _localNetwork = MutableStateFlow(LocalNetwork.Unasked)
     val localNetwork: StateFlow<LocalNetwork> = _localNetwork.asStateFlow()
 
     val connection = Connection(
         scope = viewModelScope,
         client = client,
-        sessionFlow = _session,
     )
 
     private val _auth = MutableStateFlow<AuthPhase>(
@@ -194,16 +186,6 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
-        viewModelScope.launch {
-            _localNetwork.first { it == LocalNetwork.Answered }
-            try {
-                Session.open(client).stateFlow.collect { _session.value = it }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Log.w("Notes", "The peer session did not open; sharing stays off: ${explain(error).told}")
-            }
-        }
         val initial = _auth.value
         if (initial is AuthPhase.Remembered) {
             viewModelScope.launch {

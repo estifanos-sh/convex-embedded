@@ -243,10 +243,10 @@ Attached:
 
 Peered:
   rule: >-
-    The loop performs the session's endpoint effects itself (`listen`, `unlisten`, `dial`,
+    The loop performs the device's endpoint effects itself (`listen`, `unlisten`, `dial`,
     `transmit`, `channel`, `unlink`, `browse`) on the station its poll serves, `listen` opening it
     under the device key the store's slot holds, and hands the core back what the station reports
-    as inputs (runtime/calls.yaml, Endpoint, Session, Book); no platform sees them. A `listen` with
+    as inputs (runtime/calls.yaml, Endpoint, Links, Book); no platform sees them. A `listen` with
     no key held, or whose socket does not open, is handed back closed with that failure. Where the station
     runs no DNS-SD of its own (Android), the platform performs that part, handed `advertise` once
     the station opens, then each `browse` and the `unlisten` that closes it (sync/peers.yaml,
@@ -255,7 +255,7 @@ Peered:
     [
       Loop,
       runtime/calls.Endpoint,
-      runtime/calls.Session,
+      runtime/calls.Links,
       runtime/calls.Book,
       sync/peers.Advertised,
       sync/keys.Slot,

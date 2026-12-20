@@ -43,7 +43,6 @@ itself.
 | `browser`     | the page (`BrowserClient`, the worker's proxy, a following tab's coordinator, the offline shell) and the worker (OPFS, the relay socket) | the WebAssembly module, its capability and ICU modules                     |
 | `node`, `bun` | the main thread (`ThreadClient`) and the worker thread (`Thread`)                                                                        | the N-API addon                                                            |
 | `native`      | the React Native JS thread                                                                                                               | the TurboModule over `host`'s C ABI                                        |
-| `peer`        | the application's thread: `Session`, a store's shared session with its principal's other devices                                         | `kernel`, `endpoint`                                                       |
 | `runtime`     | inside QuickJS on the device: Convex's globals and `ctx`                                                                                 | `runtime`, compiled into the pack's `shim` section                         |
 | `bundler`     | build time, in the application's bundler or Metro                                                                                        | the `pack` compiler                                                        |
 | `server`      | the deployment: the builders and the `push` and `pull` endpoints                                                                         | the component                                                              |
@@ -102,13 +101,8 @@ addon is resolved from the platform package; `bun/addon.ts` names it statically,
 
 **`native/`.** `MobileRuntime` checks the bridge, wire and storage identities, then `StoreHandle`
 calls the TurboModule (`call` and `give`, with effects returned through a JSI callback). Sockets,
-transfers and the session's endpoint are performed natively; rows are decoded natively into JSI
+transfers and the device's endpoint are performed natively; rows are decoded natively into JSI
 values.
-
-**`peer/`.** `Session.open(client)` shares the client's store with its principal's other
-signed-in devices; its state is the number of member links and the reason the latest link was
-refused (`docs/spec/sync/peers.yaml`, Members, Gated). Discovery, dialing and the links themselves
-are the core's and the host's.
 
 **`runtime/`.** The JavaScript inside the device's engine: `Engine` takes the port and natives off
 the global object once, `Registry` evaluates modules lazily, `Context` builds a fresh `ctx` per

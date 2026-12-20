@@ -9,13 +9,11 @@ import { Clock } from "../../lib/clock";
 import { Failures } from "../../lib/failure";
 import { Invites } from "../../lib/invites";
 import { Joins } from "../../lib/joins";
-import { Peers } from "../../lib/peers";
 import { Signal } from "../../lib/signal";
 import { Status } from "../../lib/stance";
 import { Telemetry } from "../../lib/telemetry";
 
 import { Account } from "./account";
-import { device } from "./device";
 import type { Drill } from "./drill";
 import { Menus } from "./menus";
 import { Navigator } from "./navigator";
@@ -60,8 +58,7 @@ class Composition {
   readonly upload = new UploadFetch(this.client).fetch;
   readonly failures = new Failures(EmbeddedError);
   readonly account = new Account();
-  readonly peers = new Peers(this.client);
-  readonly standing = new Status(this.client, this.peers.state);
+  readonly standing = new Status(this.client);
   readonly navigator = new Navigator();
   readonly menus = new Menus();
   readonly clock = new Clock();
@@ -82,12 +79,9 @@ class Composition {
     if (process.env.EXPO_PUBLIC_DRILL === "1")
       void import("./drill").then(({ Drill }) =>
         this.drill.write(
-          new Drill(this.client, this.upload, this.account, this.navigator, this.joins, this.peers),
+          new Drill(this.client, this.upload, this.account, this.navigator, this.joins),
         ),
       );
-    this.peers
-      .open()
-      .catch((error: unknown) => device.log(`the peer session never opened: ${String(error)}`));
     AppState.addEventListener("change", (state) => {
       if (state !== "active") this.telemetry?.flush();
     });

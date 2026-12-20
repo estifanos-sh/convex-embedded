@@ -327,7 +327,8 @@ impl Driven {
     }
 
     /// A core over `pack` at `path` keeping its sockets, its store laid out and its core opened on
-    /// entropies no other open drew: a device of its own beside others on one deployment, online.
+    /// entropies no other open drew: a device of its own beside others on one deployment, online,
+    /// keeping the host effects its open asks for (its endpoint's listen among them).
     pub(super) fn apart(pack: &str, path: &Path) -> Result<Self, String> {
         std::fs::remove_dir_all(path).ok();
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
@@ -343,7 +344,9 @@ impl Driven {
                 .prepare(&schema)
                 .map_err(|error| error.to_string())?;
         }
-        Self::drawing(Host::default(), &db, true, entropy(), 1)?.started(placed.root, Vec::new())
+        let mut drawn = Self::drawing(Host::default(), &db, true, entropy(), 1)?;
+        drawn.others = Some(Vec::new());
+        drawn.started(placed.root, Vec::new())
     }
 
     /// A core over `pack` placed at `path`, its manifest read from `manifest` when one is named,

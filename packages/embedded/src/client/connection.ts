@@ -8,8 +8,8 @@ import {
 } from "../lib/error";
 import type { KeysReport, Logged, Status, Upgrade } from "../storage/call";
 import type { Behind, Tabs } from "../../../../docs/spec/sync/upgrade.yaml";
-import type { Peers, Shared } from "../storage/peer";
-import type { Checked, Forked, Observed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Peers } from "../storage/peer";
+import type { Checked, Forked, Gated, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type {
   Derived,
@@ -57,6 +57,16 @@ export type ProtocolState = Upgrade | "tabs";
 /** {@link Paused} */
 export type PausedState = "token" | "identity" | null;
 
+/** {@link Gated} */
+export type PeerRefusal = "contract" | "schema" | "identity" | "limit";
+
+/** {@link Reports} {@link Observed} */
+export interface PeersState {
+  readonly links: number;
+  readonly refused: PeerRefusal | null;
+  readonly rooms: readonly PeerRoom[];
+}
+
 /** {@link Reports} {@link Observed} {@link Checked} {@link Forked} */
 export interface PeerRoom {
   readonly audience: string;
@@ -73,22 +83,39 @@ export interface PeerMember {
   readonly via: string | null;
 }
 
+/** {@link Gated} */
+function decodePeerRefusal(reason: string | undefined): PeerRefusal | null {
+  switch (reason) {
+    case "contract":
+    case "schema":
+    case "identity":
+    case "limit":
+      return reason;
+    default:
+      return null;
+  }
+}
+
 /** {@link Reports} */
-export function peerRooms(report: Peers): readonly PeerRoom[] {
-  return Object.freeze(
-    report.rooms.map(({ audience, members, deepest, convicted }) =>
-      Object.freeze({
-        audience,
-        members: Object.freeze(
-          members.map(({ user, held, heard, via }) =>
-            Object.freeze({ user, held, heard, via: via ?? null }),
+export function peersState(report: Peers): PeersState {
+  return Object.freeze({
+    links: report.links,
+    refused: decodePeerRefusal(report.refused),
+    rooms: Object.freeze(
+      report.rooms.map(({ audience, members, deepest, convicted }) =>
+        Object.freeze({
+          audience,
+          members: Object.freeze(
+            members.map(({ user, held, heard, via }) =>
+              Object.freeze({ user, held, heard, via: via ?? null }),
+            ),
           ),
-        ),
-        deepest: deepest === undefined ? null : Object.freeze({ ...deepest }),
-        convicted: Object.freeze(convicted.map((device) => Object.freeze({ ...device }))),
-      }),
+          deepest: deepest === undefined ? null : Object.freeze({ ...deepest }),
+          convicted: Object.freeze(convicted.map((device) => Object.freeze({ ...device }))),
+        }),
+      ),
     ),
-  );
+  });
 }
 
 /** {@link Sides} {@link Facts} */
@@ -150,7 +177,6 @@ export interface ConnectionFrame {
   readonly paused?: PausedState;
   readonly refused?: readonly Refused[];
   readonly logs?: readonly Heard[];
-  readonly shared?: Shared;
   /** {@link Reports} */
   readonly peers?: Peers;
   readonly keys?: KeysReport;

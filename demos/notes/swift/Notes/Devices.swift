@@ -40,7 +40,7 @@ struct SettingsScreen: View {
           LabeledContent("Stopped by") { Text(code.rawValue).textSelection(.enabled) }
         }
       } footer: {
-        if let words = Phase.words(connection, linked: links(app.session)) { Footer(words) }
+        if let words = Phase.words(connection, linked: app.links) { Footer(words) }
       }
       Section {
         Button("Sign out") { Task { await app.signOut() } }
@@ -197,7 +197,7 @@ private struct DeviceList: View {
     }
     .grouped()
     .navigationTitle("Devices")
-    .navigationSubtitle(Phase.words(app.connection, linked: links(app.session)) ?? "")
+    .navigationSubtitle(Phase.words(app.connection, linked: app.links) ?? "")
     .confirmationDialog(
       "Remove \(removing?.name ?? "this device")?",
       isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),

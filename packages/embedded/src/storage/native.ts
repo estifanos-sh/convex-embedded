@@ -186,10 +186,6 @@ export class NativeStore implements StorePort {
     this.watch = watches;
     this.calls = calls;
     this.session = {
-      share: async (open) => {
-        await client.ask({ kind: "session", open });
-      },
-      shared: host.shared,
       observe: (peers, keys, spans) => client.give({ kind: "observe", peers, keys, spans }),
       peers: host.peers,
       keys: host.keys,

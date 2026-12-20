@@ -52,13 +52,13 @@ import {
   type ConnectionFrame,
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
-  peerRooms,
+  peersState,
   type PausedState,
-  type PeerRoom,
+  type PeersState,
   type ProtocolState,
   type SessionState,
 } from "./connection";
-import type { Peers, Shared } from "../storage/peer";
+import type { Peers } from "../storage/peer";
 import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
@@ -212,10 +212,9 @@ export class EmbeddedClient implements QuerySource {
   );
   /** {@link Sides} {@link Convex} */
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
-  private readonly shared = new Signal<Shared>({ open: false, links: 0 });
   /** {@link Reports} {@link Observed} */
   private readonly reported = new Signal<Peers | undefined>(undefined);
-  private readonly rooms = new Signal<readonly PeerRoom[] | undefined>(undefined);
+  private readonly rooms = new Signal<PeersState | undefined>(undefined);
   private readonly keys = new Signal<KeysReport | undefined>(undefined);
   /** {@link Presented} */
   private readonly invites = new Invites();
@@ -270,7 +269,7 @@ export class EmbeddedClient implements QuerySource {
 
   /** {@link Sides} {@link Surface} */
   subscribeToConnectionState(cb: (connectionState: ConnectionState) => void): () => void {
-    return this.ended ? () => undefined : this.convex.subscribe(cb);
+    return this.listen(this.convex, cb);
   }
 
   /** {@link Protocol} */
@@ -280,7 +279,7 @@ export class EmbeddedClient implements QuerySource {
 
   /** {@link Protocol} */
   subscribeToProtocol(cb: (protocol: ProtocolState) => void): () => void {
-    return this.ended ? () => undefined : this.protocolState.subscribe(cb);
+    return this.listen(this.protocolState, cb);
   }
 
   /** {@link Sides} {@link Failed} */
@@ -290,7 +289,7 @@ export class EmbeddedClient implements QuerySource {
 
   /** {@link Failed} */
   subscribeToFailure(cb: (failure: EmbeddedConnectionError | null) => void): () => void {
-    return this.ended ? () => undefined : this.failureState.subscribe(cb);
+    return this.listen(this.failureState, cb);
   }
 
   /** {@link Paused} */
@@ -300,16 +299,16 @@ export class EmbeddedClient implements QuerySource {
 
   /** {@link Paused} */
   subscribeToPaused(cb: (paused: PausedState) => void): () => void {
-    return this.ended ? () => undefined : this.pausedState.subscribe(cb);
+    return this.listen(this.pausedState, cb);
   }
 
   /** {@link Reports} {@link Observed} */
-  peers(): readonly PeerRoom[] | undefined {
+  peers(): PeersState | undefined {
     return this.rooms.get();
   }
 
   /** {@link Reports} */
-  subscribeToPeers(cb: (peers: readonly PeerRoom[] | undefined) => void): () => void {
+  subscribeToPeers(cb: (peers: PeersState | undefined) => void): () => void {
     return this.ended ? () => undefined : this.observe("peers", this.rooms.subscribe(cb));
   }
 
@@ -330,7 +329,7 @@ export class EmbeddedClient implements QuerySource {
     connection: {
       get: (): EmbeddedConnectionState => this.state.get(),
       subscribe: (listener: (state: EmbeddedConnectionState) => void): (() => void) =>
-        this.ended ? () => undefined : this.state.subscribe(listener),
+        this.listen(this.state, listener),
     },
     upload: (url: string, body: UploadBody, contentType?: string): Promise<{ storageId: string }> =>
       this.upload(url, body, contentType),
@@ -343,12 +342,6 @@ export class EmbeddedClient implements QuerySource {
       remove: (table: string, id: string) =>
         this.ready(async (runner) => runner.rows.delete(table, id)),
       clear: () => this.clear(),
-    },
-    session: {
-      share: (open: boolean): Promise<void> => this.ready((runner) => runner.share(open)),
-      get: (): Shared => this.shared.get(),
-      subscribe: (listener: (shared: Shared) => void): (() => void) =>
-        this.shared.subscribe(listener),
     },
     // docs/spec/runtime/client.yaml, Reports
     peers: {
@@ -368,6 +361,10 @@ export class EmbeddedClient implements QuerySource {
         this.invites.links.subscribe(listener),
     },
   };
+
+  private listen<T>(signal: Signal<T>, cb: (value: T) => void): () => void {
+    return this.ended ? () => undefined : signal.subscribe(cb);
+  }
 
   /** {@link Reports} */
   private observe(report: Report, stop: () => void): () => void {
@@ -881,10 +878,9 @@ export class EmbeddedClient implements QuerySource {
     for (const { functionName, code, message, mutationId } of frame.refused ?? [])
       this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
     for (const { logged } of frame.logs ?? []) this.lines.print(logged);
-    if (frame.shared !== undefined) this.shared.write(frame.shared);
     if (frame.peers !== undefined) {
       this.reported.write(frame.peers);
-      this.rooms.write(peerRooms(frame.peers));
+      this.rooms.write(peersState(frame.peers));
     }
     if (frame.keys !== undefined) this.keys.write(frame.keys);
     if (frame.invite !== undefined) this.invites.frame(frame.invite);

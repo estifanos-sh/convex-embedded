@@ -29,9 +29,9 @@ invariant (a gapless list of pages). Components own rendering, local interaction
 accessibility and event wiring; they do not own reusable workflows, transport error handling or
 record mapping.
 
-**Canonical: `Peers`, `demos/notes/lib/peers.ts`**: one private `#held` state union, one-word verbs
-(`open`, `close`), and a `state` `Signal` whose stable `subscribe` and `get` feed
-`useSyncExternalStore`.
+**Canonical: `Joins`, `demos/notes/lib/joins.ts`**: one `JoinState` union, each opening numbered
+so only its own answer settles it, a one-word verb (`open`), and a `state` `Signal` whose stable
+`subscribe` and `get` feed `useSyncExternalStore`.
 
 - One composition site: `demos/notes/web/src/lib/client.ts` builds the client and its owners
   once; components import the owners, never assemble clients themselves.

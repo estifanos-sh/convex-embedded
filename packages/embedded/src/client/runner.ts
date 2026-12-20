@@ -29,7 +29,6 @@ import type {
   Window,
 } from "../../../../docs/spec/runtime/client.yaml";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
-import type { Session } from "../../../../docs/spec/runtime/calls.yaml";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { Once } from "../../../../docs/spec/mutations/scheduler.yaml";
 import type { Transition } from "../lib/transition";
@@ -122,8 +121,6 @@ export interface Runner {
   close?(): Promise<void> | void;
   /** {@link Flushed} */
   flush(): Promise<void>;
-  /** {@link Session} */
-  share(open: boolean): Promise<void>;
   /** {@link Reports} {@link Observed} */
   report(report: Report, on: boolean): Promise<void>;
   readonly trace: Trace;

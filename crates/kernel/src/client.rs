@@ -478,7 +478,6 @@ impl Client {
             | CoreInput::Endpoint { .. }
             | CoreInput::Observe { .. }
             | CoreInput::Relay { .. }
-            | CoreInput::Session { .. }
             | CoreInput::Dialed { .. }
             | CoreInput::Linked { .. }
             | CoreInput::Received { .. }

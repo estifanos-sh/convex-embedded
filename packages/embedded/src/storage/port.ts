@@ -20,10 +20,10 @@ import type { Judge, Superseded } from "../../../../docs/spec/runtime/tabs.yaml"
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 import type { Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
-import type { Providers, Session } from "../../../../docs/spec/runtime/calls.yaml";
+import type { Providers } from "../../../../docs/spec/runtime/calls.yaml";
 import type { Crossed, Receivers } from "../../../../docs/spec/runtime/port.yaml";
 import type { Signal } from "../lib/signal";
-import type { Peers, Shared } from "./peer";
+import type { Peers } from "./peer";
 import type { Decoder } from "./decoder";
 
 /** {@link Receivers} */
@@ -51,11 +51,8 @@ export interface StorePort {
   readonly decoder: Decoder;
 }
 
-/** {@link Session} {@link Members} */
+/** {@link Members} {@link Observed} */
 export interface SessionSurface {
-  /** {@link Session} {@link Members} */
-  share(open: boolean): Promise<void>;
-  readonly shared: Pick<Signal<Shared>, "get" | "subscribe">;
   /** {@link Observed} */
   observe(peers: boolean, keys: boolean, spans: boolean): void;
   readonly peers: Pick<Signal<Peers | undefined>, "get" | "subscribe">;

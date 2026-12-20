@@ -36,14 +36,6 @@ extension ConvexClient {
     try await hosted { try await $0.install(source) }
   }
 
-  /// docs/spec/sync/peers.yaml, Members; docs/spec/runtime/swift.yaml, Session
-  func share(_ open: Bool) async throws -> Host {
-    try await hosted { device in
-      _ = try await device.ask { .session(call: $0, open: open) }
-      return device
-    }
-  }
-
   /// docs/spec/mutations/optimistic.yaml, Plain
   var optimism: Optimism { taken.optimism }
 
@@ -54,16 +46,16 @@ extension ConvexClient {
   }
 
   /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
-  func peers() -> AnyPublisher<[PeerRoom], Never> {
+  func peers() -> AnyPublisher<PeersState, Never> {
     let opening = opening
     return Deferred {
       Future<Host?, Never> { promise in
         Task { promise(.success(try? await opening.device())) }
       }
     }
-    .flatMap { device -> AnyPublisher<[PeerRoom], Never> in
+    .flatMap { device -> AnyPublisher<PeersState, Never> in
       guard let device else { return Empty().eraseToAnyPublisher() }
-      return device.rooms
+      return device.peers
         .compactMap { $0 }
         .handleEvents(
           receiveSubscription: { _ in device.report(true) },

@@ -343,7 +343,6 @@ export const BINDING_DECLARATION = {
     // docs/spec/runtime/calls.yaml, Peers
     PeersReport: {
       fields: {
-        open: "bool",
         endpoint: "bool",
         key: "bytes?",
         relay: "str?",
@@ -585,8 +584,7 @@ export const BINDING_DECLARATION = {
         browsed: {},
         // docs/spec/runtime/calls.yaml, Endpoint
         endpoint: { open: "bool", relay: "str?", failure: "HostFailure?" },
-        // docs/spec/runtime/calls.yaml, Session
-        session: { call: "u32", open: "bool" },
+        // docs/spec/runtime/calls.yaml, Links
         dialed: { key: "bytes", link: "u32?" },
         linked: { link: "u32", key: "bytes", dialed: "bool" },
         received: { link: "u32", channel: "u32", bytes: "bytes" },
@@ -702,7 +700,6 @@ export const BINDING_DECLARATION = {
         transmit: { link: "u32", channel: "u32", bytes: "bytes" },
         channel: { link: "u32" },
         unlink: { link: "u32", refusal: "str?" },
-        shared: { open: "bool", links: "u32", refused: "str?" },
         // docs/spec/runtime/calls.yaml, Listen
         advertise: { key: "bytes", port: "u32" },
         // docs/spec/runtime/calls.yaml, Observed

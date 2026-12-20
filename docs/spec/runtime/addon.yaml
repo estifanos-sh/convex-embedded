@@ -59,7 +59,7 @@ Station:
     `EMBEDDED_PEER_REFUSED` reason its peer's end names too; takes the core's `browse` effect as the
     keys to dial and to drop, 32 bytes each; learns its addresses again and browses again when the
     host's network changes; and ends every link with its thread at `close`.
-  from: [runtime/calls.Endpoint, runtime/calls.Session, runtime/calls.Book, sync/peers.Room]
+  from: [runtime/calls.Endpoint, runtime/calls.Links, runtime/calls.Book, sync/peers.Room]
 
 Relayed:
   rule: >-
@@ -69,7 +69,7 @@ Relayed:
     worker performs: whether to let go of the relay's socket and where and under which subprotocol to
     open the next, the streams that took every byte an order handed them (reported writable before
     any event of the exchange, never after the link's end), the room streams it opened, and the
-    endpoint's events; its counts are read by a host that observes its session (sync/peers.yaml,
+    endpoint's events; its counts are read by a host that observes its peers (sync/peers.yaml,
     Observed). Every instant is an offset of the worker's monotonic clock at a base, and the event
     list is kept across exchanges, so an answer allocates none. Its close closes every link it holds
     and answers as an exchange does, its last: the worker hands the relay's socket the close each

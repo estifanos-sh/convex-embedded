@@ -15,7 +15,9 @@ export type {
   EmbeddedConnectionError,
   PausedState,
   PeerMember,
+  PeerRefusal,
   ProtocolState,
   PeerRoom,
+  PeersState,
 } from "./client/connection";
 export { UploadFetch, type ConvexEmbeddedUploadFetch } from "./client/upload";

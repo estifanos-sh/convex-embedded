@@ -172,7 +172,6 @@ export class Thread {
       landing: new Map(),
       framing: new Map(),
       watches: new Map(),
-      sessions: 0,
       observers: { peers: 0, keys: 0 },
     };
     // docs/spec/runtime/node.yaml, Deferred

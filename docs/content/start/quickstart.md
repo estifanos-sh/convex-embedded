@@ -280,7 +280,6 @@ import { Clock } from "../../../lib/clock";
 import { Failures } from "../../../lib/failure";
 import { Invites } from "../../../lib/invites";
 import { Joins } from "../../../lib/joins";
-import { Peers } from "../../../lib/peers";
 import { Status } from "../../../lib/stance";
 
 import { options } from "./exporter";
@@ -325,8 +324,7 @@ while sync waits to sign in, and `client.failure()` says when sync stopped for g
 ```ts
   #stance(): Stance {
     const connection = this.client.connectionState();
-    const session = this.session.get();
-    const links = session.kind === "open" ? session.links : 0;
+    const links = this.client.peers()?.links ?? 0;
     const unsent = connection.inflightMutations;
     if (this.client.protocol() !== "current") return { kind: "outdated", links };
     const failure = this.client.failure();

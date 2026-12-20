@@ -4,13 +4,11 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Session, type SessionState } from "../src/peer/session";
 import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Members, Placed, Return, Scope } from "../../../docs/spec/sync/peers.yaml";
-import type { Requested } from "../../../docs/spec/sync/seal.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const signIn = makeFunctionReference<"mutation">("accounts:signInWithUsernamePassword");
@@ -78,14 +76,12 @@ function token(answer: unknown): Tokens {
 
 /**
  * The `shared` product check: two devices of one principal, each on the addon in this process,
- * each with a {@link Session} open, write one sheet's plain name (`structured:rename`), each write
- * the name with one more mark ({@link Members}). Both sessions open, then A approves B's device
- * request (`_embedded/keys:unlock`), so the account's keyring names both ({@link Scope}): a locked
- * device shows its request only once its public rides its directory row, which it lists only while
- * a session is open ({@link Requested}). A frame carries a record's documents, not its
+ * each linked to the other ({@link Scope}), write one sheet's plain name (`structured:rename`), each write
+ * the name with one more mark ({@link Members}). Before the sessions open, A approves B's device
+ * request (`_embedded/keys:unlock`), so the account's keyring names both and they link ({@link Scope}). A frame carries a record's documents, not its
  * collaborative fields' log, so the name is a plain field.
  *
- * 1. `link`: timed until each session reports a link, found by DNS-SD and dialed.
+ * 1. `link`: timed until each reports a link, found by DNS-SD and dialed.
  * 2. `peer`: device B's socket to the deployment is cut; A types `operations` keystrokes, each
  *    awaited until B's own run of `structured:snapshot` shows it: B can only hold it through A's frames,
  *    placed in B's store ({@link Placed}). Counted per keystroke: the messages and bytes each end
@@ -98,8 +94,8 @@ function token(answer: unknown): Tokens {
  *    causally follow A's and land after them ({@link Return}); a late push of A's that overwrote
  *    B's later name would be no plain Convex outcome.
  *
- * `plain` (`shared-plain`, its control) runs the same devices, writes, cut and return with no
- * session: no link, and a keystroke is awaited only on its own device, so its pushes and write
+ * `plain` (`shared-plain`, its control) runs the same devices, writes, cut and return with B's
+ * device never approved: no link, and a keystroke is awaited only on its own device, so its pushes and write
  * conflicts are the plain path's ({@link Return}). B's socket comes back only once A is idle,
  * every push of its keystrokes answered: A's writes return before their pushes land, so a push
  * of A's still on the wire as B returns commits after B's and leaves A's last name, as plain
@@ -158,16 +154,6 @@ export class SharedCheck {
         }, resolve),
       );
     };
-    const linked = (session: Session): Promise<SessionState> =>
-      new Promise((resolve) => {
-        const now = session.state();
-        if (now.kind === "open" && now.links > 0) return resolve(now);
-        const stop = session.subscribeToState((state) => {
-          if (state.kind !== "open" || state.links === 0) return;
-          stop();
-          resolve(state);
-        });
-      });
     const peered = async (device: Replica): Promise<Peered> =>
       decodePeered(await bounded("peered", device.peered()));
 
@@ -189,14 +175,6 @@ export class SharedCheck {
 
     stage = "approve";
     console.error(`shared: ${stage}`);
-    const opened = this.plain
-      ? []
-      : await bounded(
-          `${stage}: open`,
-          Promise.all([Session.open(a.embedded), Session.open(b.embedded)]),
-        );
-    if (opened === undefined) throw new Error(`shared: ${failures.join("; ")}`);
-    const sessions = opened;
     if (!this.plain) {
       const requested = (answer: unknown): unknown => record(answer)?.request;
       const pending = await bounded(
@@ -211,10 +189,10 @@ export class SharedCheck {
     stage = "link";
     console.error(`shared: ${stage}`);
     const linking = performance.now();
-    const states = await bounded("link", Promise.all(sessions.map(linked)));
+    const links = this.plain ? [] : await bounded("link", Promise.all([a.linked(), b.linked()]));
     const link = {
       ms: performance.now() - linking,
-      states,
+      links,
       a: await peered(a),
       b: await peered(b),
     };
@@ -295,8 +273,6 @@ export class SharedCheck {
       b: less(await peered(b), beforeLandB),
     };
 
-    for (const session of sessions) await session.close();
-    const closed = sessions.map((session) => session.state().kind);
     await a.destroy();
     await b.destroy();
     clearTimeout(guard);
@@ -324,7 +300,6 @@ export class SharedCheck {
       land,
       deployed,
       lost,
-      closed,
       check: { pass: failures.length === 0, failures, lost },
     };
     console.log(`shared: ${JSON.stringify(report)}`);

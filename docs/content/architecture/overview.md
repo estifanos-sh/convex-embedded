@@ -139,8 +139,8 @@ keyring, written only by members' devices and stored by the component without be
 (`crates/seal`, `packages/embedded/src/keyrings`; `docs/spec/fields/sealed.yaml`;
 `docs/spec/sync/keys.yaml`; [sealed fields](../features/sealed-fields.md)).
 
-**Peers.** A client that opens a `Session` (`@estifanos-sh/convex-embedded/peer`) shares its
-writes with its principal's other signed-in devices before the deployment answers. Each write
+**Peers.** A client whose device its account's keyring names shares its writes with its
+principal's other signed-in devices before the deployment answers. Each write
 travels as its effect (the rows it wrote, signed by its author's device key), never as a call to run
 again; the deployment's directory names the members, and each device finds and dials them itself
 over `crates/endpoint`, an iroh-compatible QUIC endpoint with no I/O of its own, on the local

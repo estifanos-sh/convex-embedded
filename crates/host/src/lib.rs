@@ -462,8 +462,7 @@ fn opened<'a>(input: &'a mut CoreInput<'_>) -> Option<&'a mut u32> {
         | CoreInput::Auth { call, .. }
         | CoreInput::Stage { call, .. }
         | CoreInput::Write { call, .. }
-        | CoreInput::Open { call, .. }
-        | CoreInput::Session { call, .. } => Some(call),
+        | CoreInput::Open { call, .. } => Some(call),
         CoreInput::Watch { watch, .. } => Some(watch),
         _ => None,
     }

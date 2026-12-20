@@ -127,7 +127,6 @@ export class CoreRunner implements Runner {
         }),
       ),
       store.remote.turned((tick) => this.turn(tick)),
-      store.session.shared.subscribe((shared) => this.frame({ shared })),
       store.session.peers.subscribe((peers) => {
         if (peers !== undefined) this.frame({ peers });
       }),
@@ -206,10 +205,6 @@ export class CoreRunner implements Runner {
 
   flush(): Promise<void> {
     return this.store.flush();
-  }
-
-  share(open: boolean): Promise<void> {
-    return this.store.session.share(open);
   }
 
   /** {@link Reports} {@link Traced} {@link Observed} */

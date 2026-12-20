@@ -11,7 +11,7 @@ Shape:
     `Convex-Client` header naming its version): an application written against it reads and calls
     the same. What Convex's client lacks is added beside it and named as added: `flush`, `clear`,
     `close`, `connectionStateFlow`, `protocolFlow`, `failureFlow`, `pausedFlow`, `peersFlow`,
-    `transitionFlow`, `Session`, `EmbeddedStore`, `ServerError.code` and `refusal`,
+    `transitionFlow`, `EmbeddedStore`, `ServerError.code` and `refusal`,
     `InternalError.code`, `ClientException.EmbeddedException`, and `mutation`'s `optimisticUpdate`
     with its `OptimisticLocalStore` (Optimistic).
   from: [principles.Convex]
@@ -295,15 +295,14 @@ Cleared:
     client's `reset()`, which erases the whole store and its outbox, has no counterpart.
   from: [runtime/calls.Store, principles.NoLoss]
 
-Session:
+Peers:
   rule: >-
-    `Session.open(client)` opens a handle of the store's session and `peersFlow` reports its rooms,
-    each while collected (sync/peers.yaml, Handle, Observed); a handle's state is the store's
-    session state while it is open, whatever the core last said, since only the last handle's close
-    closes the session. For a client whose calls reach no store of this device `open` fails
-    `EMBEDDED_UNSUPPORTED` and `peersFlow` emits nothing. Members on the local network are found
-    through `NsdManager` (Browsed).
-  from: [Shape, sync/peers.Handle, sync/peers.Stance, sync/peers.Observed, sync/peers.Scope]
+    `peersFlow` emits a `PeersState` while collected (sync/peers.yaml, Observed): the account
+    scope's completed member links, the `EMBEDDED_PEER_REFUSED` reason the latest link was refused
+    for until a link opens (sync/peers.yaml, Gated), and the rooms the device is seated in. For a
+    client whose calls reach no store of this device it emits nothing. Members on the local network
+    are found through `NsdManager` (Browsed).
+  from: [Shape, sync/peers.Observed, sync/peers.Gated, sync/peers.Scope]
 
 Browsed:
   rule: >-

@@ -8,7 +8,6 @@ import sh.estifanos.convex.embedded.EmbeddedErrorCode
 import sh.estifanos.convex.embedded.InternalError
 import sh.estifanos.convex.embedded.ProtocolState
 import sh.estifanos.convex.embedded.ServerError
-import sh.estifanos.convex.embedded.SessionState
 import sh.estifanos.convex.embedded.toError
 import sh.estifanos.convex.embedded.wire.Paused
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -407,7 +408,6 @@ sealed interface SyncState {
 class Connection(
     scope: CoroutineScope,
     client: ConvexClient,
-    sessionFlow: StateFlow<SessionState>,
 ) {
     private val _state = MutableStateFlow<SyncState>(
         if (client.connectionStateFlow.value.connectionRetries > 0) SyncState.Offline(0, 0) else SyncState.Dialed(0, 0),
@@ -421,12 +421,9 @@ class Connection(
                 client.protocolFlow,
                 client.failureFlow,
                 client.pausedFlow,
-                sessionFlow,
-            ) { conn, protocol, failure, paused, session ->
-                val peers = when (session) {
-                    is SessionState.Open -> session.links
-                    SessionState.Closed -> 0
-                }
+                // docs/spec/sync/peers.yaml, Observed
+                client.peersFlow.map { it.links }.onStart { emit(0) },
+            ) { conn, protocol, failure, paused, peers ->
                 val unsent = conn.inflightMutations.toInt()
                 when {
                     protocol != ProtocolState.CURRENT -> SyncState.Outdated(unsent, peers)

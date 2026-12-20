@@ -1,9 +1,9 @@
 import type {
   EmbeddedConnectionError,
   PausedState,
+  PeersState,
   ProtocolState,
 } from "@estifanos-sh/convex-embedded/browser";
-import type { SessionState } from "@estifanos-sh/convex-embedded/peer";
 import type { ConnectionState } from "convex/browser";
 
 import { Signal } from "./signal.ts";
@@ -18,13 +18,15 @@ export interface Reports {
   subscribeToFailure(cb: (failure: EmbeddedConnectionError | null) => void): () => void;
   paused(): PausedState;
   subscribeToPaused(cb: (paused: PausedState) => void): () => void;
+  peers(): PeersState | undefined;
+  subscribeToPeers(cb: (peers: PeersState | undefined) => void): () => void;
 }
 
 /**
  * Where this device's writes stand, each variant holding only what it says: `links` the account's
  * devices this one is linked to directly; `unsent` the writes the deployment has not answered,
  * where they can still go or wait; `code` the typed code sync stopped by (`client.failure()`).
- * `unsigned` is the session's wait to sign in (`client.paused()`), ahead of the link's own state
+ * `unsigned` is the wait to sign in (`client.paused()`), ahead of the link's own state
  * once the deployment is in reach: offline, a token cannot refresh, so the missing link is the cause.
  */
 export type Stance =
@@ -46,8 +48,7 @@ function away(connection: ConnectionState): boolean {
 }
 
 /**
- * The device's stance, built once at an app's composition root over its client and its peer
- * session, and written only when what it says changes: a keystroke moves the unsent count, and
+ * The device's stance, built once at an app's composition root over its client, and written only when what it says changes: a keystroke moves the unsent count, and
  * the stance only while it says that count. `away` is the link alone, for lines that show only
  * offline.
  */
@@ -56,10 +57,7 @@ export class Status {
   readonly away: Signal<boolean>;
   readonly #stops: readonly (() => void)[];
 
-  constructor(
-    private readonly client: Reports,
-    private readonly session: Signal<SessionState>,
-  ) {
+  constructor(private readonly client: Reports) {
     this.state = new Signal(this.#stance());
     this.away = new Signal(away(client.connectionState()));
     const read = (): void => {
@@ -72,7 +70,7 @@ export class Status {
       client.subscribeToProtocol(read),
       client.subscribeToFailure(read),
       client.subscribeToPaused(read),
-      session.subscribe(read),
+      client.subscribeToPeers(read),
     ];
   }
 
@@ -82,8 +80,7 @@ export class Status {
 
   #stance(): Stance {
     const connection = this.client.connectionState();
-    const session = this.session.get();
-    const links = session.kind === "open" ? session.links : 0;
+    const links = this.client.peers()?.links ?? 0;
     const unsent = connection.inflightMutations;
     if (this.client.protocol() !== "current") return { kind: "outdated", links };
     const failure = this.client.failure();

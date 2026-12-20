@@ -6,7 +6,6 @@ import { jsonToConvex, type Value } from "convex/values";
 import { SignIn } from "../../../../demos/notes/lib/signin";
 import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
-import { Session, type SessionState } from "../../src/peer/session";
 import type { Closed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Leader } from "../../../../docs/spec/runtime/tabs.yaml";
 
@@ -23,16 +22,15 @@ declare global {
   function tabConvex(state: ConnectionState): Promise<void>;
   /** The open `?open=` started as the page loaded: its refusal, or `undefined` once open. */
   var opening: Promise<string | undefined> | undefined;
-  /** The bench page's session of its store, which the `shared` check drives. */
-  var sharing: Share;
-  /** Each state the tab's session moved to. */
-  function tabShared(state: SessionState): Promise<void>;
+  /** The bench page's peers report, which the `shared` check reads. */
+  var reported: Reported;
+  /** Each count of links the tab's peers report moved to. */
+  function tabLinked(links: number): Promise<void>;
 }
 
-/** What the `shared` check calls on a bench page's tab: one session of its store. */
-export interface Share {
-  share(): Promise<void>;
-  unshare(): Promise<void>;
+/** What the `shared` check calls on a bench page's tab: its store's peers report. */
+export interface Reported {
+  peers(): void;
 }
 
 /** What a device process calls on a tab, whichever application the tab loads. */
@@ -53,9 +51,10 @@ export interface Driver {
  * an application's page holds it. Every tab of a device shares its origin's one store, led by one
  * tab's worker and followed by the others' ({@link Leader}).
  */
-export class Tab implements Driver, Share {
+export class Tab implements Driver, Reported {
   private client: ConvexEmbeddedClient | undefined;
-  private session: Session | undefined;
+  /** Ends the tab's read of its peers report, while it reads one. */
+  private peered: (() => void) | undefined;
   private readonly watches = new Map<number, () => void>();
 
   /** Opens the client, replicating with the deployment at `url` when one is given. */
@@ -122,24 +121,18 @@ export class Tab implements Driver, Share {
     this.watches.delete(id);
   }
 
-  /** Opens a session of the tab's store, each state it moves to handed to the device process. */
-  async share(): Promise<void> {
-    const session = await Session.open(this.opened());
-    this.session = session;
-    session.subscribeToState((state) => void tabShared(state));
-    void tabShared(session.state());
-  }
-
-  /** Closes the tab's session. */
-  async unshare(): Promise<void> {
-    await this.session?.close();
-    this.session = undefined;
+  /** Reads the store's peers report, each count of links handed to the device process. */
+  peers(): void {
+    if (this.peered !== undefined) return;
+    const client = this.opened();
+    this.peered = client.subscribeToPeers((peers) => void tabLinked(peers?.links ?? 0));
+    void tabLinked(client.peers()?.links ?? 0);
   }
 
   /** Closes the client as a page's unload does, its watches held ({@link Closed}). */
   async close(): Promise<void> {
-    await this.session?.close();
-    this.session = undefined;
+    this.peered?.();
+    this.peered = undefined;
     await this.client?.close();
     this.client = undefined;
     this.watches.clear();
@@ -191,7 +184,7 @@ const rows = Number(search.get("render") ?? 0);
 
 const driven = new Tab();
 globalThis.tab = driven;
-globalThis.sharing = driven;
+globalThis.reported = driven;
 // An application's page opens its client as it loads, so its worker starts while the page that
 // unloaded may still be ending its own.
 const opens = search.get("open");

@@ -1,7 +1,7 @@
 // Copyright 2024 Convex, Inc. Licensed under the Apache License, Version 2.0 (LICENSE).
 // Modified by Estifanos, LLC from https://github.com/get-convex/convex-mobile/blob/main/android/convexmobile/src/main/java/dev/convex/android/ConvexClient.kt:
 // the package is sh.estifanos.convex.embedded, calls run over the device's EmbeddedStore, and the
-// client gains flush, clear, close, Session, the connection, protocol and failure flows, and
+// client gains flush, clear, close, the peers flow, the connection, protocol and failure flows, and
 // optimistic updates. See NOTICE.
 
 package sh.estifanos.convex.embedded
@@ -158,8 +158,8 @@ open class ConvexClient(
     /// docs/spec/sync/status.yaml, Paused
     val pausedFlow: StateFlow<Paused?> = _pausedFlow.asStateFlow()
 
-    /// docs/spec/runtime/kotlin.yaml, Session; docs/spec/sync/peers.yaml, Observed
-    val peersFlow: Flow<List<PeerRoom>> = flow {
+    /// docs/spec/runtime/kotlin.yaml, Peers; docs/spec/sync/peers.yaml, Observed
+    val peersFlow: Flow<PeersState> = flow {
         val client = ffiClient
         if (client is MobileConvexClient) emitAll(client.peers())
     }

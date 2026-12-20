@@ -4,7 +4,7 @@ import { createRoot } from "@opentui/react";
 
 import { api } from "../../convex/_generated/api.ts";
 import { App } from "./app.tsx";
-import { callback, client, deployment, peers, tokens } from "./lib/client.ts";
+import { callback, client, deployment, tokens } from "./lib/client.ts";
 
 if (deployment === undefined) {
   process.stderr.write(
@@ -18,11 +18,7 @@ const renderer = await createCliRenderer({
   consoleMode: "disabled",
   onDestroy: () => {
     callback.close();
-    // The peer session holds the store's links; it lets go of them before the store closes.
-    void peers
-      .close()
-      .then(() => client.close())
-      .finally(() => process.exit(0));
+    void client.close().finally(() => process.exit(0));
   },
 });
 

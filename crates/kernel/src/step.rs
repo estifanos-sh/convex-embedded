@@ -629,8 +629,6 @@ impl Core {
         if self.broke() {
             self.refuse_calls();
         }
-        self.peers
-            .answer((&self.store, &mut self.broken), &mut self.outbox);
         // docs/spec/runtime/kernel.yaml, Broken, Owes
         let outbox = &mut self.outbox;
         (self.broken).read(&self.store, &mut self.budgets.flush, |step| {

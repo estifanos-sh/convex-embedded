@@ -283,13 +283,6 @@ export class Performer {
       case "keys":
         this.host.keys.write(effect.report);
         return;
-      case "shared":
-        this.host.shared.write({
-          open: effect.open,
-          links: effect.links,
-          ...(effect.refused === undefined ? {} : { refused: effect.refused }),
-        });
-        return;
       case "settle": {
         const answer = this.answers.get(effect.call);
         this.answers.delete(effect.call);

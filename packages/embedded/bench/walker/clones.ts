@@ -80,7 +80,6 @@ export class CloneCost {
         relayed.call(follower, clone(response));
         posted.resolve();
       },
-      sessions: 0,
       observers: { peers: 0, keys: 0 },
       remoteConfigured: false,
       watches: new Map(),

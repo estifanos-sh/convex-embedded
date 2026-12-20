@@ -3,7 +3,7 @@ import type { Id } from "$convex/_generated/dataModel";
 import type {
   ConvexEmbeddedClient,
   ConvexEmbeddedUploadFetch,
-  PeerRoom,
+  PeersState,
 } from "@estifanos-sh/convex-embedded/native";
 import type { ConnectionState } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
@@ -16,7 +16,6 @@ import type { Lead } from "./lead";
 import { device } from "./device";
 import { decodeRequest, invite, state, unlock } from "./keys";
 import type { Joins } from "../../lib/joins";
-import type { Peers } from "../../lib/peers";
 import type { Navigator } from "./navigator";
 import { wideWidth } from "./theme";
 
@@ -68,7 +67,6 @@ export class Drill {
     private readonly account: Account,
     private readonly navigator: Navigator,
     private readonly joins: Joins,
-    private readonly peers: Peers,
   ) {}
 
   /**
@@ -182,27 +180,14 @@ export class Drill {
       return;
     }
     if (verb === "linked") {
-      await until(this.peers.state, (state) => state.kind === "open" && state.links >= 1);
+      await this.#peers((peers) => peers.links >= 1);
       // docs/spec/sync/peers.yaml, Keyrings
-      await new Promise<void>((resolve) => {
-        const seated = (rooms: readonly unknown[] | undefined) => {
-          if ((rooms?.length ?? 0) > 0) resolve();
-        };
-        this.#held.push(this.client.subscribeToPeers(seated));
-        seated(this.client.peers());
-      });
+      await this.#peers((peers) => peers.rooms.length > 0);
       return;
     }
     if (verb === "roomed") {
       // docs/spec/sync/peers.yaml, Scope, Homes: a room seats another user.
-      await until(this.peers.state, (state) => state.kind === "open");
-      await new Promise<void>((resolve) => {
-        const seated = (rooms: readonly PeerRoom[] | undefined) => {
-          if (rooms?.some((room) => room.members.length > 0) === true) resolve();
-        };
-        this.#held.push(this.client.subscribeToPeers(seated));
-        seated(this.client.peers());
-      });
+      await this.#peers((peers) => peers.rooms.some((room) => room.members.length > 0));
       return;
     }
     if (verb === "made") {
@@ -379,7 +364,7 @@ export class Drill {
     // reached the store, beside what the watch above shows (docs/spec/sync/peers.yaml, Observed).
     let reached = "";
     const rooms = this.client.subscribeToPeers((report) => {
-      const line = (report ?? [])
+      const line = (report?.rooms ?? [])
         .flatMap((room) => room.members.map((member) => `${member.held}/${member.heard}`))
         .join(" ");
       if (line === reached) return;
@@ -587,6 +572,17 @@ export class Drill {
   }
 
   /** Resolves once the client's connection state is one `done` accepts. */
+
+  /** Resolves once the client's peers report reads as `test` asks, holding the report open. */
+  #peers(test: (peers: PeersState) => boolean): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const seated = (peers: PeersState | undefined) => {
+        if (peers !== undefined && test(peers)) resolve();
+      };
+      this.#held.push(this.client.subscribeToPeers(seated));
+      seated(this.client.peers());
+    });
+  }
   #connection(done: (state: ConnectionState) => boolean): Promise<void> {
     if (done(this.client.connectionState())) return Promise.resolve();
     return new Promise((resolve) => {

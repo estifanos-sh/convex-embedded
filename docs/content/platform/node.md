@@ -95,16 +95,15 @@ carries.
 
 Node and Bun do not use the browser's WebAssembly module, Metro, or cross-origin isolation.
 
-## Sessions
+## Peers
 
-`Session.open(client)` from `@estifanos-sh/convex-embedded/peer` opens a [session](../features/peers.md) of the store, as
-on every client: each write is shared with the signed-in user's other devices as it lands, before
+As on every client ([Peers](../features/peers.md)), each write is shared with the signed-in user's other devices as it lands, before
 the deployment answers. The worker's endpoint finds them on the local network through DNS-SD
 (macOS's mDNSResponder, or on Linux, with a source-built addon, the addon's own Multicast DNS),
 and reaches the rest through the relays the deployment's
 `CONVEX_EMBEDDED_RELAYS` environment variable names (`npx convex env set CONVEX_EMBEDDED_RELAYS
-https://relay.example`, several comma-separated). `state()` and `subscribeToState(cb)` read where
-it stands, and `close()` ends it.
+https://relay.example`, several comma-separated). `client.peers()` and `subscribeToPeers(cb)` read
+where its links stand.
 
 ## Further reading
 

@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import type { PeerRoom } from "@estifanos-sh/convex-embedded/native";
+import type { PeersState } from "@estifanos-sh/convex-embedded/native";
 import { useQuery } from "convex/react";
 import { useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
@@ -13,7 +13,7 @@ import { gathered, listed } from "../../lib/together";
 import { useSignal } from "./signal";
 
 const subscribe = (listener: () => void): (() => void) => client.subscribeToPeers(listener);
-const read = (): readonly PeerRoom[] | undefined => client.peers();
+const read = (): PeersState | undefined => client.peers();
 
 /**
  * A page's line while the deployment is out of reach and this device is linked directly to some of
@@ -26,7 +26,7 @@ export function Together({ space: audience, me }: { space: Id<"spaces">; me: str
   const styles = sheets[useScheme()];
   const offline = useSignal(standing.away);
   const rooms = useSyncExternalStore(subscribe, read);
-  const room = rooms?.find((each) => each.audience === audience);
+  const room = rooms?.rooms.find((each) => each.audience === audience);
   const members = useQuery(
     api.members.named,
     room === undefined ? "skip" : { space: audience, users: room.members.map(({ user }) => user) },

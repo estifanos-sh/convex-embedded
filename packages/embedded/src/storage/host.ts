@@ -38,12 +38,11 @@ import type {
   Moved,
   Phase,
   Providers,
-  Session,
   Ticks,
   Trace,
   Watch,
 } from "../../../../docs/spec/runtime/calls.yaml";
-import type { NativeEndpoints, Peers, Shared } from "./peer";
+import type { NativeEndpoints, Peers } from "./peer";
 
 /** {@link Sourced} */
 export class Host {
@@ -71,8 +70,6 @@ export class Host {
   private readonly ends = new Set<(error: Error) => void>();
   /** {@link Slotted} {@link Keys} */
   readonly device = new Signal<Uint8Array | undefined>(undefined);
-  /** {@link Session} */
-  readonly shared = new Signal<Shared>({ open: false, links: 0 });
   /** {@link Observed} */
   readonly peers = new Signal<Peers | undefined>(undefined);
   readonly keys = new Signal<KeysReport | undefined>(undefined);

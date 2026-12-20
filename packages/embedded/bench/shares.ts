@@ -5,7 +5,6 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
-import type { SessionState } from "../src/peer/session";
 import type { Tapped } from "./runner/tap";
 import type { Venue } from "./search";
 import { BrowserReplica } from "./tabs/replica";
@@ -59,8 +58,8 @@ function less(after: Tapped, before: Tapped): Tapped {
 }
 
 /**
- * The `shared` product check on browser devices: two browsers of one signed-in name, each with a
- * session of its store open, write one sheet's plain name (`structured:rename`), each write the
+ * The `shared` product check on browser devices: two browsers of one signed-in name, each linked to
+ * the other, write one sheet's plain name (`structured:rename`), each write the
  * name with one more mark ({@link Members}). A page has no UDP socket, so every link is dialed by
  * key through the relay the deployment's directory names ({@link Dialed}): `run.ts` stands up a
  * stock relay behind a counting hop and sets it as the deployment's `CONVEX_EMBEDDED_RELAYS`, and the frames
@@ -113,7 +112,7 @@ export class ShareCheck {
       if (answer === undefined) {
         failures.push(`${what}: no answer within ${settleMs} ms`);
         console.error(
-          `shared: ${what}: no answer within ${settleMs} ms, a ${JSON.stringify(a.shared)}, b ${JSON.stringify(b.shared)}`,
+          `shared: ${what}: no answer within ${settleMs} ms, a ${a.links} links, b ${b.links}`,
         );
       }
       return answer?.value;
@@ -128,7 +127,6 @@ export class ShareCheck {
         process.once("message", (answer: unknown) => resolve(decodeTapped(answer)));
         process.send({ relayed: true });
       });
-    const linked = (state: SessionState): boolean => state.kind === "open" && state.links > 0;
 
     await a.open(true);
     await b.open(true);
@@ -156,11 +154,11 @@ export class ShareCheck {
     console.error(`shared: ${host} ${stage}`);
     const beforeLink = await relayed();
     const linking = performance.now();
-    await bounded("link: open", Promise.all([a.share(), b.share()]));
-    const states = await bounded("link", Promise.all([a.sharing(linked), b.sharing(linked)]));
+    await bounded("link: report", Promise.all([a.peers(), b.peers()]));
+    const links = await bounded("link", Promise.all([a.linked(), b.linked()]));
     const link = {
       ms: performance.now() - linking,
-      states,
+      links,
       relayed: less(await relayed(), beforeLink),
     };
     console.error(`shared: ${host} link ${JSON.stringify(link)}`);
@@ -222,10 +220,6 @@ export class ShareCheck {
       );
     const land = { ms: landed };
 
-    await a.unshare();
-    await b.unshare();
-    const closed = [a.shared.kind, b.shared.kind];
-    if (closed.some((kind) => kind !== "closed")) failures.push(`close: ${closed.join(", ")}`);
     await a.destroy();
     await b.destroy();
     clearTimeout(guard);
@@ -251,7 +245,6 @@ export class ShareCheck {
       land,
       deployed,
       lost,
-      closed,
       check: { pass: failures.length === 0, failures, lost },
     };
     console.log(`shared: ${JSON.stringify(report)}`);

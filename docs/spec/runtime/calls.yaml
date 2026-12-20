@@ -374,11 +374,9 @@ Endpoint:
     partition the store stands in, less itself, and each open is answered with `browse`.
   from: [sync/peers.Members]
 
-Session:
+Links:
   rule: >-
-    `session`: A session (sync/peers.yaml, Scope): `session` opens one handle, or closes one,
-    answered once the handles left say: the first open seats the account scope and the last close
-    unseats it. The endpoint's links: `dialed`, the dial of `key` the `dial` effect asked made
+    The endpoint's links (sync/peers.yaml, Scope): `dialed`, the dial of `key` the `dial` effect asked made
     `link`, none when it cannot be dialed; `linked`, the link's handshake completed with `key`
     proven; `received`, bytes of its stream `channel`, in order; `writable`, that stream takes bytes
     again; `channeled`, a room's stream `channel` on the link, `opened` when the `channel` effect

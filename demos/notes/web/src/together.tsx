@@ -22,7 +22,7 @@ export function Together(props: { space: Id<"spaces"> }): ReactElement | null {
   const away = useSignal(standing.away);
   const rooms = useSyncExternalStore(subscribe, read);
   const space = useQuery(api.spaces.get, { id: props.space });
-  const room = rooms?.find((each) => each.audience === props.space);
+  const room = rooms?.rooms.find((each) => each.audience === props.space);
   const members = useQuery(
     api.members.named,
     room === undefined

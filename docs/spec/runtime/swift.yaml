@@ -13,9 +13,9 @@ Shape:
     and shapes, spelled as the SDK spells them, so code written against convex-swift compiles
     against this package unchanged. It adds only what the device needs: a `store` parameter
     (`EmbeddedStore`), `ClientError.EmbeddedError`, `flush`, `clear`, `close`,
-    `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers`, `watchTransitions`,
-    `Session` and `mutation(_:with:optimisticUpdate:)` with its `OptimisticLocalStore` (Optimistic),
-    each marked "Not in convex-swift" where it is public. Its `Convex-Client` header
+    `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers`, `watchTransitions` and
+    `mutation(_:with:optimisticUpdate:)` with its `OptimisticLocalStore` (Optimistic), each marked
+    "Not in convex-swift" where it is public. Its `Convex-Client` header
     reports `convexMobileVersion`. `MobileConvexClientProtocol` marshals JSON text: each argument is
     the Convex JSON text of one value, and each result is Convex JSON text.
   from: [principles.Convex]
@@ -64,8 +64,8 @@ Started:
   rule: >-
     A client's store opens, and its replication starts, on its first call, as the deployment's
     client connects on its first: a client is not opened yet, its open asked, open, or fenced by
-    its close (storage/lifecycle.yaml, Client), on one actor. `flush`, `clear`, `watchPeers` and
-    `Session.open` open the store too; `watchWebSocketState` and `watchConnectionState` publish
+    its close (storage/lifecycle.yaml, Client), on one actor. `flush`, `clear` and `watchPeers` open
+    the store too; `watchWebSocketState` and `watchConnectionState` publish
     nothing connected and nothing in flight until it opens.
   from: [storage/lifecycle.Client, principles.Explicit]
 
@@ -366,29 +366,26 @@ Codec:
 
 Rooms:
   rule: >-
-    `watchPeers` publishes the rooms the device is seated in, each time the core's `peers` report
-    moves; the host tells the core when the rooms gain their first reader and lose their last, the
-    core reporting only while one observes them (sync/peers.yaml, Observed), so nothing is
-    published before the first report and a client whose calls reach no store of the device
-    publishes nothing. A `PeerRoom` is the audience row's id, each member account but the device
+    `watchPeers` publishes a `PeersState` each time the core's `peers` report moves: the account
+    scope's completed member links, the `EMBEDDED_PEER_REFUSED` reason (sync/peers.yaml, Gated) the
+    latest link was refused for until a link opens, and the rooms the device is seated in. The host
+    tells the core when the report gains its first reader and loses its last, the core reporting
+    only while one observes it (sync/peers.yaml, Observed), so nothing is published before the
+    first report and a client whose calls reach no store of the device publishes nothing. Links
+    reach members on the local network through Bonjour, which needs the app's
+    `NSLocalNetworkUsageDescription` and `_convex-embedded._udp` in `NSBonjourServices`. A
+    `PeerRoom` is the audience row's id, each member account but the device
     alone by the user id its verified keyring log names, `deepest` (sync/peers.yaml, Checked) and
     `convicted` (sync/peers.yaml, Forked); a `PeerMember` the turns of its devices held and heard
     of, and the user whose device carries them (sync/peers.yaml, Fingers).
-  from: [sync/peers.Observed, sync/peers.Checked, sync/peers.Forked, sync/peers.Fingers]
-
-Session:
-  rule: >-
-    `Session.open` opens one handle of the store's session, returned once the core holds it, never
-    waiting on a peer, the network or sign-in (sync/peers.yaml, Scope, Members); a closed client
-    refuses it `EMBEDDED_CLOSED`. A handle reports open while it is, whatever the core last said,
-    since only the last handle's close closes the store's session, with its completed member links
-    and the `EMBEDDED_PEER_REFUSED` reason (sync/peers.yaml, Gated) the latest link was refused for,
-    until a link opens; one lock guards its phase and every send of its state, recursive since a
-    subscriber may close the handle from the send it hears. `close` returns once the core let the
-    handle go, a second at once. Links reach members on the local network through Bonjour, which
-    needs the app's `NSLocalNetworkUsageDescription` and `_convex-embedded._udp` in
-    `NSBonjourServices`.
-  from: [sync/peers.Scope, sync/peers.Members, sync/peers.Gated, Started]
+  from:
+    [
+      sync/peers.Observed,
+      sync/peers.Gated,
+      sync/peers.Checked,
+      sync/peers.Forked,
+      sync/peers.Fingers,
+    ]
 
 Sheet:
   rule: >-

@@ -2,11 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::broken::{Broken, Took};
-use binding::{CoreAnswer, CoreEffect, CoreInput, HostFailure, PeersMember, PeersReport};
+use binding::{CoreEffect, CoreInput, HostFailure, PeersMember, PeersReport};
 use remote::Card;
 use remote::link::room::Moved;
 use storage::{EmbeddedStore, Owed, StorageError};
@@ -62,24 +61,6 @@ enum Relay {
     Down(String),
 }
 
-/// docs/spec/sync/peers.yaml, Scope
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Shared {
-    #[default]
-    Closed,
-    Open {
-        handles: NonZeroU32,
-    },
-}
-
-/// docs/spec/sync/peers.yaml, Observed
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Told {
-    open: bool,
-    links: u32,
-    refused: Option<&'static str>,
-}
-
 #[derive(Default)]
 pub(crate) struct Peers {
     endpoint: Endpoint,
@@ -89,14 +70,10 @@ pub(crate) struct Peers {
     opened: bool,
     /// docs/spec/runtime/kernel.yaml, Listened
     stale: bool,
-    shared: Shared,
-    /// docs/spec/runtime/kernel.yaml, Listened
-    owed: Vec<u32>,
-    told: Option<Told>,
     heard: Relay,
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) rooms: Rooms,
-    seated: Option<([u8; 32], u64, bool)>,
+    seated: Option<([u8; 32], u64)>,
     /// docs/spec/sync/peers.yaml, Book
     browsing: BTreeSet<[u8; 32]>,
     /// docs/spec/sync/peers.yaml, Book
@@ -251,36 +228,6 @@ impl Peers {
     /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn listing(&self) -> Option<&Card> {
         self.listing.as_ref()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Listened
-    pub(crate) fn share(&mut self, call: u32, open: bool) {
-        let handles = match self.shared {
-            Shared::Closed => 0,
-            Shared::Open { handles } => handles.get(),
-        };
-        let handles = if open {
-            handles.saturating_add(1)
-        } else {
-            handles.saturating_sub(1)
-        };
-        self.shared =
-            NonZeroU32::new(handles).map_or(Shared::Closed, |handles| Shared::Open { handles });
-        if open {
-            self.retry();
-        }
-        self.owed.push(call);
-    }
-
-    /// docs/spec/sync/peers.yaml, Scope
-    pub(crate) fn answer(
-        &mut self,
-        (store, broken): (&EmbeddedStore, &mut crate::broken::Broken),
-        outbox: &mut Outbox,
-    ) {
-        for call in self.owed.drain(..) {
-            outbox.settle((store, &mut *broken), call, CoreAnswer::Done);
-        }
     }
 
     /// docs/spec/sync/peers.yaml, Dialed
@@ -478,7 +425,7 @@ impl Peers {
         runtime: Option<(&str, &str)>,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
-        let listen = self.shared != Shared::Closed && slot.listed().is_some();
+        let listen = slot.listed().is_some();
         let stands = match &self.endpoint {
             Endpoint::Open { home, .. } | Endpoint::Failed { home } => {
                 listen && *home == Self::home(store, slot)?
@@ -551,26 +498,6 @@ impl Peers {
         outbox
             .sealer
             .convicted(self.rooms.reported().convicted.clone());
-        let told = match self.shared {
-            Shared::Closed => Told {
-                open: false,
-                links: 0,
-                refused: None,
-            },
-            Shared::Open { .. } => Told {
-                open: true,
-                links: self.rooms.accounted(),
-                refused: self.rooms.refusal,
-            },
-        };
-        if self.told != Some(told) {
-            self.told = Some(told);
-            outbox.effect(&CoreEffect::Shared {
-                open: told.open,
-                links: told.links,
-                refused: told.refused.map(str::to_owned),
-            });
-        }
         Ok(std::mem::take(&mut self.unrendered))
     }
 
@@ -593,8 +520,7 @@ impl Peers {
             .listed()
             .map(|(_, key, ..)| *key)
             .zip(slot.seed(store).map(|seed| *seed.bytes()));
-        let open = self.shared != Shared::Closed;
-        let at = held.map(|(key, _)| (key, outbox.sealer.moves(), open));
+        let at = held.map(|(key, _)| (key, outbox.sealer.moves()));
         if self.seated == at {
             return Ok(Moved::default());
         }
@@ -607,7 +533,7 @@ impl Peers {
             return Ok(moved);
         };
         let mut seated = outbox.sealer.seated(step, &key)?;
-        if open && let Some(Approval::Approved(account)) = outbox.sealer.account(&key) {
+        if let Some(Approval::Approved(account)) = outbox.sealer.account(&key) {
             seated.push(*account);
         }
         let moved = self
@@ -647,10 +573,8 @@ impl Peers {
             rooms.removals.clone(),
             rooms.rooms.clone(),
         );
-        let open = self.shared != Shared::Closed;
         let reach = self.endpoint.reach();
         Ok(PeersReport {
-            open,
             endpoint: matches!(reach, Reach::Open(_)),
             key: key.map(|key| key.to_vec()),
             relay: match reach {
@@ -662,8 +586,8 @@ impl Peers {
                 Relay::Down(down) => Some(down.clone()),
                 Relay::Unheard | Relay::Up => None,
             },
-            links: if open { self.rooms.accounted() } else { 0 },
-            refused: self.rooms.refusal.filter(|_| open).map(str::to_owned),
+            links: self.rooms.accounted(),
+            refused: self.rooms.refusal.map(str::to_owned),
             members,
             strangers: self.rooms.strangers(),
             routes,

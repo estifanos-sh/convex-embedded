@@ -197,10 +197,6 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     return this.invoke("flush", []);
   }
 
-  share(open: boolean): Promise<void> {
-    return this.invoke("share", [open]);
-  }
-
   report(report: Report, on: boolean): Promise<void> {
     return this.invoke("report", [report, on]);
   }

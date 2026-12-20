@@ -16,7 +16,7 @@ extension Image {
 enum Phase: CaseIterable {
   case dialed, paused, synced, unsettled, offline, outdated, stopped
 
-  /// The phase and the session's links as one or two sentences, nil while all is well.
+  /// The phase and the device's links as one or two sentences, nil while all is well.
   @MainActor static func words(_ connection: Connection, linked: Int) -> String? {
     let unsent = connection.stance.unsent
     let here =
@@ -61,7 +61,7 @@ struct SyncButton: View {
   let workspace: Workspace
 
   var body: some View {
-    let linked = links(app.session)
+    let linked = app.links
     Button {
       workspace.show(.settings)
     } label: {
@@ -117,11 +117,6 @@ struct SyncBadge: View {
 /// This device as the screens name it.
 enum Device {
   @MainActor static var model: String { UIDevice.current.localizedModel }
-}
-
-/// The member links the session holds now.
-func links(_ state: SessionState) -> Int {
-  if case .open(let links, _) = state { links } else { 0 }
 }
 
 /// A region with nothing in it: one line, one more, and at most one action.

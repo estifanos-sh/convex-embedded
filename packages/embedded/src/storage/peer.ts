@@ -3,7 +3,6 @@ import { record } from "../lib/record";
 import type { CoreInput, PeersReport } from "./call";
 import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Linked } from "../../../../docs/spec/runtime/port.yaml";
-import type { Session } from "../../../../docs/spec/runtime/calls.yaml";
 import type { Unwind } from "../../../../docs/spec/storage/end.md";
 
 /** {@link Linked} */
@@ -49,13 +48,6 @@ export interface NativeEndpoints {
     relay: string | undefined,
     reports: (heard: unknown) => void,
   ): NativeEndpoint;
-}
-
-/** {@link Session} */
-export interface Shared {
-  readonly open: boolean;
-  readonly links: number;
-  readonly refused?: string;
 }
 
 type PeerState = { kind: "closed" } | { kind: "open"; endpoint: NativeEndpoint };

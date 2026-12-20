@@ -295,7 +295,7 @@ impl Peer {
     }
 
     /// The host's own opening of a fresh core: its network, its reports observed, the client and
-    /// its provider signed in, and the application's peer session held.
+    /// its provider signed in.
     fn boot(&mut self) -> Result<(), String> {
         self.driven.heard.get_or_insert_with(Vec::new);
         self.driven.peered.get_or_insert_with(Vec::new);
@@ -304,7 +304,6 @@ impl Peer {
         self.socket = None;
         self.endpoint = false;
         let arrive = self.driven.next_call();
-        let handle = self.driven.next_call();
         self.driven.drive(vec![
             CoreInput::Network {
                 online: self.online,
@@ -317,10 +316,6 @@ impl Peer {
             CoreInput::Arrive {
                 call: arrive,
                 hosted: true,
-            },
-            CoreInput::Session {
-                call: handle,
-                open: true,
             },
         ])?;
         let Some(CoreAnswer::Provider { provider }) = self.driven.settled(arrive) else {

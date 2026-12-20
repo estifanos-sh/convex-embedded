@@ -2386,7 +2386,6 @@ impl PeersRoom {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeersReport {
-    pub open: bool,
     pub endpoint: bool,
     pub key: Option<Vec<u8>>,
     pub relay: Option<String>,
@@ -2403,7 +2402,6 @@ pub struct PeersReport {
 
 impl PeersReport {
     pub fn encode(&self, out: &mut Writer) {
-        out.bool(self.open);
         out.bool(self.endpoint);
         out.option(self.key.as_ref(), &mut |out, v0| {
             out.bytes(v0);
@@ -2438,7 +2436,6 @@ impl PeersReport {
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            open: input.bool()?,
             endpoint: input.bool()?,
             key: input.option(&mut |input| input.bytes())?,
             relay: input.option(&mut |input| input.str())?,
@@ -3624,10 +3621,6 @@ pub enum CoreInput<'a> {
         relay: Option<String>,
         failure: Option<HostFailure>,
     },
-    Session {
-        call: u32,
-        open: bool,
-    },
     Dialed {
         key: Vec<u8>,
         link: Option<u32>,
@@ -3729,7 +3722,6 @@ impl<'a> CoreInput<'a> {
             Self::Found { .. } => self.encode_found(out),
             Self::Browsed => out.u64(37),
             Self::Endpoint { .. } => self.encode_endpoint(out),
-            Self::Session { .. } => self.encode_session(out),
             Self::Dialed { .. } => self.encode_dialed(out),
             Self::Linked { .. } => self.encode_linked(out),
             Self::Received { .. } => self.encode_received(out),
@@ -4238,21 +4230,11 @@ impl<'a> CoreInput<'a> {
     }
 
     #[inline(never)]
-    fn encode_session(&self, out: &mut Writer) {
-        let Self::Session { call, open } = self else {
-            return;
-        };
-        out.u64(39);
-        out.u32(*call);
-        out.bool(*open);
-    }
-
-    #[inline(never)]
     fn encode_dialed(&self, out: &mut Writer) {
         let Self::Dialed { key, link } = self else {
             return;
         };
-        out.u64(40);
+        out.u64(39);
         out.bytes(key);
         out.option(link.as_ref(), &mut |out, v0| {
             out.u32(*v0);
@@ -4264,7 +4246,7 @@ impl<'a> CoreInput<'a> {
         let Self::Linked { link, key, dialed } = self else {
             return;
         };
-        out.u64(41);
+        out.u64(40);
         out.u32(*link);
         out.bytes(key);
         out.bool(*dialed);
@@ -4280,7 +4262,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(42);
+        out.u64(41);
         out.u32(*link);
         out.u32(*channel);
         out.bytes(bytes);
@@ -4291,7 +4273,7 @@ impl<'a> CoreInput<'a> {
         let Self::Writable { link, channel } = self else {
             return;
         };
-        out.u64(43);
+        out.u64(42);
         out.u32(*link);
         out.u32(*channel);
     }
@@ -4306,7 +4288,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(44);
+        out.u64(43);
         out.u32(*link);
         out.option(channel.as_ref(), &mut |out, v0| {
             out.u32(*v0);
@@ -4319,7 +4301,7 @@ impl<'a> CoreInput<'a> {
         let Self::Unlinked { link, ended } = self else {
             return;
         };
-        out.u64(45);
+        out.u64(44);
         out.u32(*link);
         out.str(ended);
     }
@@ -4335,7 +4317,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(46);
+        out.u64(45);
         out.u32(*op);
         out.option(secret.as_ref(), &mut |out, v0| {
             out.bytes(v0);
@@ -4351,7 +4333,7 @@ impl<'a> CoreInput<'a> {
         let Self::Filled { op, failure } = self else {
             return;
         };
-        out.u64(47);
+        out.u64(46);
         out.u32(*op);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4363,7 +4345,7 @@ impl<'a> CoreInput<'a> {
         let Self::Emptied { op, failure } = self else {
             return;
         };
-        out.u64(48);
+        out.u64(47);
         out.u32(*op);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4375,7 +4357,7 @@ impl<'a> CoreInput<'a> {
         let Self::Marked { op, failure } = self else {
             return;
         };
-        out.u64(49);
+        out.u64(48);
         out.u32(*op);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4387,7 +4369,7 @@ impl<'a> CoreInput<'a> {
         let Self::Observe { peers, keys, spans } = self else {
             return;
         };
-        out.u64(50);
+        out.u64(49);
         out.bool(*peers);
         out.bool(*keys);
         out.bool(*spans);
@@ -4398,7 +4380,7 @@ impl<'a> CoreInput<'a> {
         let Self::Relay { down } = self else {
             return;
         };
-        out.u64(51);
+        out.u64(50);
         out.option(down.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
@@ -4409,13 +4391,13 @@ impl<'a> CoreInput<'a> {
         let Self::Visibility { provider, visible } = self else {
             return;
         };
-        out.u64(52);
+        out.u64(51);
         out.u32(*provider);
         out.bool(*visible);
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(53)? {
+        Ok(match input.tag(52)? {
             0 => Self::decode_start(input)?,
             1 => Self::decode_stop(input)?,
             2 => Self::decode_flush(input)?,
@@ -4455,19 +4437,18 @@ impl<'a> CoreInput<'a> {
             36 => Self::decode_found(input)?,
             37 => Self::Browsed,
             38 => Self::decode_endpoint(input)?,
-            39 => Self::decode_session(input)?,
-            40 => Self::decode_dialed(input)?,
-            41 => Self::decode_linked(input)?,
-            42 => Self::decode_received(input)?,
-            43 => Self::decode_writable(input)?,
-            44 => Self::decode_channeled(input)?,
-            45 => Self::decode_unlinked(input)?,
-            46 => Self::decode_slotted(input)?,
-            47 => Self::decode_filled(input)?,
-            48 => Self::decode_emptied(input)?,
-            49 => Self::decode_marked(input)?,
-            50 => Self::decode_observe(input)?,
-            51 => Self::decode_relay(input)?,
+            39 => Self::decode_dialed(input)?,
+            40 => Self::decode_linked(input)?,
+            41 => Self::decode_received(input)?,
+            42 => Self::decode_writable(input)?,
+            43 => Self::decode_channeled(input)?,
+            44 => Self::decode_unlinked(input)?,
+            45 => Self::decode_slotted(input)?,
+            46 => Self::decode_filled(input)?,
+            47 => Self::decode_emptied(input)?,
+            48 => Self::decode_marked(input)?,
+            49 => Self::decode_observe(input)?,
+            50 => Self::decode_relay(input)?,
             _ => Self::decode_visibility(input)?,
         })
     }
@@ -4775,14 +4756,6 @@ impl<'a> CoreInput<'a> {
     }
 
     #[inline(never)]
-    fn decode_session(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(Self::Session {
-            call: input.u32()?,
-            open: input.bool()?,
-        })
-    }
-
-    #[inline(never)]
     fn decode_dialed(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self::Dialed {
             key: input.bytes()?,
@@ -5035,7 +5008,6 @@ impl<'a> CoreInput<'a> {
                 relay,
                 failure,
             },
-            Self::Session { call, open } => CoreInput::Session { call, open },
             Self::Dialed { key, link } => CoreInput::Dialed { key, link },
             Self::Linked { link, key, dialed } => CoreInput::Linked { link, key, dialed },
             Self::Received {
@@ -5453,11 +5425,6 @@ pub enum CoreEffect {
         link: u32,
         refusal: Option<String>,
     },
-    Shared {
-        open: bool,
-        links: u32,
-        refused: Option<String>,
-    },
     Advertise {
         key: Vec<u8>,
         port: u32,
@@ -5512,7 +5479,6 @@ impl CoreEffect {
             Self::Transmit { .. } => self.encode_transmit(out),
             Self::Channel { .. } => self.encode_channel(out),
             Self::Unlink { .. } => self.encode_unlink(out),
-            Self::Shared { .. } => self.encode_shared(out),
             Self::Advertise { .. } => self.encode_advertise(out),
             Self::Peers { .. } => self.encode_peers(out),
             Self::Keys { .. } => self.encode_keys(out),
@@ -5984,29 +5950,11 @@ impl CoreEffect {
     }
 
     #[inline(never)]
-    fn encode_shared(&self, out: &mut Writer) {
-        let Self::Shared {
-            open,
-            links,
-            refused,
-        } = self
-        else {
-            return;
-        };
-        out.u64(39);
-        out.bool(*open);
-        out.u32(*links);
-        out.option(refused.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-    }
-
-    #[inline(never)]
     fn encode_advertise(&self, out: &mut Writer) {
         let Self::Advertise { key, port } = self else {
             return;
         };
-        out.u64(40);
+        out.u64(39);
         out.bytes(key);
         out.u32(*port);
     }
@@ -6016,7 +5964,7 @@ impl CoreEffect {
         let Self::Peers { report } = self else {
             return;
         };
-        out.u64(41);
+        out.u64(40);
         report.encode(out);
     }
 
@@ -6025,12 +5973,12 @@ impl CoreEffect {
         let Self::Keys { report } = self else {
             return;
         };
-        out.u64(42);
+        out.u64(41);
         report.encode(out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(43)? {
+        Ok(match input.tag(42)? {
             0 => Self::decode_settle(input)?,
             1 => Self::decode_connect(input)?,
             2 => Self::decode_send(input)?,
@@ -6070,9 +6018,8 @@ impl CoreEffect {
             36 => Self::decode_transmit(input)?,
             37 => Self::decode_channel(input)?,
             38 => Self::decode_unlink(input)?,
-            39 => Self::decode_shared(input)?,
-            40 => Self::decode_advertise(input)?,
-            41 => Self::decode_peers(input)?,
+            39 => Self::decode_advertise(input)?,
+            40 => Self::decode_peers(input)?,
             _ => Self::decode_keys(input)?,
         })
     }
@@ -6377,15 +6324,6 @@ impl CoreEffect {
     }
 
     #[inline(never)]
-    fn decode_shared(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Shared {
-            open: input.bool()?,
-            links: input.u32()?,
-            refused: input.option(&mut |input| input.str())?,
-        })
-    }
-
-    #[inline(never)]
     fn decode_advertise(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Advertise {
             key: input.bytes()?,
@@ -6423,7 +6361,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(43)? {
+        Ok(match input.tag(42)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 => {
                 input.u32()?;
@@ -6543,7 +6481,7 @@ impl CoreEffect {
                 Status::skip(input)?;
                 Err(Unread::Passed)
             }
-            23 | 40 => {
+            23 | 39 => {
                 input.slice()?;
                 input.u32()?;
                 Err(Unread::Passed)
@@ -6613,15 +6551,7 @@ impl CoreEffect {
                 link: input.u32()?,
                 refusal: input.option(&mut |input| input.str())?,
             }),
-            39 => {
-                input.bool()?;
-                input.u32()?;
-                if input.bool()? {
-                    input.slice()?;
-                }
-                Err(Unread::Passed)
-            }
-            41 => {
+            40 => {
                 PeersReport::skip(input)?;
                 Err(Unread::Passed)
             }
@@ -6939,7 +6869,6 @@ impl PeersRoom {
 
 impl PeersReport {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        input.bool()?;
         input.bool()?;
         if input.bool()? {
             input.slice()?;

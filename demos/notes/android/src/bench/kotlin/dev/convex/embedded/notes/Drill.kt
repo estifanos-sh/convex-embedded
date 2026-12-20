@@ -6,7 +6,6 @@ import android.util.Log
 import android.view.Choreographer
 import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.ui.text.TextRange
-import sh.estifanos.convex.embedded.SessionState
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
@@ -150,10 +149,11 @@ object Drill {
             }
             "unlock" -> Log.i(TAG, "drill unlock ${workspace.unlock(rest)}")
             "peers" -> {
-                val rooms = workspace.client.peersFlow.first().joinToString(" | ") { room ->
+                val report = workspace.client.peersFlow.first()
+                val rooms = report.rooms.joinToString(" | ") { room ->
                     "${room.audience}: " + room.members.joinToString(", ") { "${it.user} ${it.held}/${it.heard} via ${it.via ?: "none"}" }
                 }
-                Log.i(TAG, "drill peers session ${app.session.value} rooms $rooms")
+                Log.i(TAG, "drill peers links ${report.links} rooms $rooms")
             }
             "keys" -> {
                 val report = workspace.client.keysFlow.first()
@@ -174,12 +174,11 @@ object Drill {
             "idle" -> app.connection.state.first { it.isOnlineIdle }
             "offline" -> app.connection.state.first { it.isOffline }
             "linked" -> {
-                app.session.first { (it as? SessionState.Open)?.links?.let { n -> n >= 1 } == true }
-                workspace.client.peersFlow.first { it.isNotEmpty() }
+                workspace.client.peersFlow.first { it.links >= 1 }
+                workspace.client.peersFlow.first { it.rooms.isNotEmpty() }
             }
             "roomed" -> {
-                app.session.first { it is SessionState.Open }
-                workspace.client.peersFlow.first { rooms -> rooms.any { it.members.isNotEmpty() } }
+                workspace.client.peersFlow.first { report -> report.rooms.any { it.members.isNotEmpty() } }
             }
             "exchange" -> exchange(workspace, rest)
             "newspace" -> {
@@ -333,7 +332,7 @@ object Drill {
         }
         val rooms = workspace.scope.launch {
             workspace.client.peersFlow
-                .map { report -> report.flatMap { room -> room.members.map { "${it.held}/${it.heard}" } }.joinToString(" ") }
+                .map { report -> report.rooms.flatMap { room -> room.members.map { "${it.held}/${it.heard}" } }.joinToString(" ") }
                 .distinctUntilChanged()
                 .collect { line ->
                     val args = mapOf("id" to other.raw, "paginationOpts" to HELD)

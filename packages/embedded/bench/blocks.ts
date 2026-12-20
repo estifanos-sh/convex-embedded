@@ -6,7 +6,6 @@ import { makeFunctionReference } from "convex/server";
 
 import { Minted } from "../src/lib/minted";
 import { record, text } from "../src/lib/record";
-import { Session, type SessionState } from "../src/peer/session";
 import { type Rich, stamp } from "../../../demos/notes/lib/rich";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
@@ -555,22 +554,7 @@ export class BlocksCheck {
       { paper, paginationOpts: { numItems: 100, cursor: null } },
       (held) => (held as Page | undefined)?.page.some(({ _id }) => _id === order[3]) === true,
     );
-    const sessions = await Promise.all([Session.open(f.embedded), Session.open(g.embedded)]);
-    await Promise.all(
-      sessions.map(
-        (session) =>
-          new Promise<SessionState>((resolve) => {
-            const meshed = (state: SessionState): boolean =>
-              state.kind === "open" && state.links === 1;
-            if (meshed(session.state())) return resolve(session.state());
-            const stop = session.subscribeToState((state) => {
-              if (!meshed(state)) return;
-              stop();
-              resolve(state);
-            });
-          }),
-      ),
-    );
+    await Promise.all([f.linked(), g.linked()]);
     const paired = await coldStart("f", order[3] ?? "", texts[3] ?? "", "landed", f);
     await g.idle();
     const cold = await read((query, args) => hosted.query(query, args as never));
@@ -593,7 +577,6 @@ export class BlocksCheck {
         failures.push(
           `${stage}: ${side} shows ${JSON.stringify(shows)}, not ${JSON.stringify(want)}`,
         );
-    for (const session of sessions) await session.close();
     await Promise.all([c.device.destroy(), d.device.destroy(), e.device.destroy()]);
     await Promise.all([f.destroy(), g.destroy()]);
 

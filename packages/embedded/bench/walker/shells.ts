@@ -163,7 +163,6 @@ class PortRuns extends PortRunner<Link> {
       id: "page",
       observed: false,
       post: (response: WorkerResponse) => this.receive(link, structuredClone(response)),
-      sessions: 0,
       observers: { peers: 0, keys: 0 },
       remoteConfigured: false,
       watches: new Map(),

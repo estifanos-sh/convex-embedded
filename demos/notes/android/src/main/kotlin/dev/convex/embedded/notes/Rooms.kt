@@ -718,7 +718,7 @@ fun Together(workspace: Workspace, space: SpaceId) {
     }.collectAsStateWithLifecycle(initialValue = workspace.sync.value.isOffline)
     if (!offline) return
     val rooms by remember(workspace) { workspace.client.peersFlow }.collectAsStateWithLifecycle(initialValue = null)
-    val room = rooms?.firstOrNull { it.audience == space.raw } ?: return
+    val room = rooms?.rooms?.firstOrNull { it.audience == space.raw } ?: return
     val users = room.members.map { it.user }
     val members = remember(space, users) {
         workspace.client.live<List<MemberRow>>(

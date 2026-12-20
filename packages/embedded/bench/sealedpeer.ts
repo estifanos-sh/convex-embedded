@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Session, type SessionState } from "../src/peer/session";
 import { record, text } from "../src/lib/record";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
@@ -55,13 +54,13 @@ function code(error: unknown): string {
 
 /**
  * The `sealedpeer` product check ({@link Sealed}, {@link Keyrings}): three devices of one Convex
- * Auth user, each with a {@link Session} open. A creates a vault and B, joined to the account by
+ * Auth user, each linked to the others. A creates a vault and B, joined to the account by
  * A's link code, writes its first row sealed online, so both hold the vault's keyring; C signs in
- * and is never unlocked, so it is a session member outside the audience. Every device names the
+ * and is never unlocked, so it is an account member outside the audience. Every device names the
  * vault by the hosted id A reads back once its create settled, as a plain Convex app would use
  * the id a settled mutation returned; A's minted id never leaves A.
  *
- * 1. `link`: every session links both other devices. C holds no keyring, and key records cross
+ * 1. `link`: every device links both other devices. C holds no keyring, and key records cross
  *    only a link whose two ends hold it ({@link Keyrings}), so a cut before A and B link would
  *    leave a path through C alone, carrying A's frame and never its sender record.
  * 2. `peer`: every device's socket to the deployment is cut; A writes `operations` rows whose pay
@@ -159,24 +158,10 @@ export class SealedPeerCheck {
     for (const device of devices) await bounded(`${stage}: idle`, device.idle());
 
     stage = "link";
-    const linked = (session: Session): Promise<SessionState> =>
-      new Promise((resolve) => {
-        const now = session.state();
-        const meshed = (state: SessionState): boolean =>
-          state.kind === "open" && state.links === devices.length - 1;
-        if (meshed(now)) return resolve(now);
-        const stop = session.subscribeToState((state) => {
-          if (!meshed(state)) return;
-          stop();
-          resolve(state);
-        });
-      });
-    const sessions =
-      (await bounded(
-        `${stage}: open`,
-        Promise.all(devices.map((device) => Session.open(device.embedded))),
-      )) ?? [];
-    const states = await bounded(stage, Promise.all(sessions.map(linked)));
+    const links = await bounded(
+      stage,
+      Promise.all(devices.map((device) => device.linked(devices.length - 1))),
+    );
 
     stage = "peer";
     for (const device of devices) device.network.cut();
@@ -239,7 +224,6 @@ export class SealedPeerCheck {
     }
     const peered = await Promise.all(devices.map((device) => device.peered()));
 
-    for (const session of sessions) await session.close();
     for (const device of devices) await device.destroy();
     clearTimeout(guard);
     for (const failure of failures) console.error(`sealedpeer: ${failure}`);
@@ -249,7 +233,7 @@ export class SealedPeerCheck {
       rows: [row],
       scale,
       operations,
-      states,
+      links,
       peer: { seen, ms: peerMs },
       outside: refused,
       deployed: deployed.length,

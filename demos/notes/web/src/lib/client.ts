@@ -8,7 +8,6 @@ import { Clock } from "../../../lib/clock";
 import { Failures } from "../../../lib/failure";
 import { Invites } from "../../../lib/invites";
 import { Joins } from "../../../lib/joins";
-import { Peers } from "../../../lib/peers";
 import { Status } from "../../../lib/stance";
 
 import { options } from "./exporter";
@@ -30,10 +29,7 @@ export const router = new Router();
 
 export const viewport = new Viewport();
 
-export const peers = new Peers(client);
-void peers.open();
-
-export const standing = new Status(client, peers.state);
+export const standing = new Status(client);
 
 export const clock = new Clock();
 clock.open();

@@ -8,7 +8,6 @@ import { convexToJson, type Value } from "convex/values";
 import { chromium, webkit, type BrowserContext, type Page } from "playwright";
 
 import type { EmbeddedConnectionState } from "../../src/client/connection";
-import type { SessionState } from "../../src/peer/session";
 import type { ReplicaPort } from "../linear/replica";
 import { adapt } from "./app";
 import type { Stranded as StrandedRule } from "../../../../docs/spec/runtime/tabs.yaml";
@@ -78,8 +77,8 @@ export class BrowserReplica implements ReplicaPort {
   private readonly states = new Map<Page, EmbeddedConnectionState>();
   /** Every `ConnectionState` the calling tab's client handed its subscriber, in order. */
   readonly convex: Observed[] = [];
-  /** Where the calling tab's session stands, as it last moved. */
-  shared: SessionState = { kind: "closed" };
+  /** The calling tab's account scope links, as its peers report last said. */
+  links = 0;
   /** What the calling tab's `navigator.onLine` reads, which a reload loads with. */
   private onLine = true;
   private readonly answers = new Map<number, (answer: unknown) => void>();
@@ -119,23 +118,18 @@ export class BrowserReplica implements ReplicaPort {
     return this.add(true);
   }
 
-  /** Opens a session of the calling tab's store (`bench/tabs/page.ts`, `Sharing`). */
-  async share(): Promise<void> {
-    await this.calling().evaluate(() => sharing.share());
+  /** Reads the calling tab's peers report (`bench/tabs/page.ts`, `Reported`). */
+  async peers(): Promise<void> {
+    await this.calling().evaluate(() => reported.peers());
   }
 
-  /** Closes the calling tab's session. */
-  async unshare(): Promise<void> {
-    await this.calling().evaluate(() => sharing.unshare());
-  }
-
-  /** Resolves with the calling tab's session state once it satisfies `reached`. */
-  sharing(reached: (state: SessionState) => boolean): Promise<SessionState> {
+  /** Resolves with the calling tab's links once it holds one. */
+  linked(): Promise<number> {
     return new Promise((resolve) => {
       const check = () => {
-        if (!reached(this.shared)) return;
+        if (this.links === 0) return;
         this.listeners.delete(check);
-        resolve(this.shared);
+        resolve(this.links);
       };
       this.listeners.add(check);
       check();
@@ -656,9 +650,9 @@ export class BrowserReplica implements ReplicaPort {
     await context.exposeBinding("tabState", ({ page }, state: EmbeddedConnectionState) =>
       this.observe(page, state),
     );
-    await context.exposeBinding("tabShared", ({ page }, state: SessionState) => {
+    await context.exposeBinding("tabLinked", ({ page }, links: number) => {
       if (page !== this.tabs.at(-1)) return;
-      this.shared = state;
+      this.links = links;
       for (const listener of this.listeners) listener();
     });
     await context.exposeBinding("tabConvex", ({ page }, state: ConnectionState) => {

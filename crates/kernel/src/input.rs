@@ -107,8 +107,7 @@ impl Core {
             }
             CoreInput::Relay { down } => self.peers.relay(down),
             CoreInput::Marked { op, failure } => self.outbox.marked(op, failure),
-            input @ (CoreInput::Session { .. }
-            | CoreInput::Dialed { .. }
+            input @ (CoreInput::Dialed { .. }
             | CoreInput::Linked { .. }
             | CoreInput::Received { .. }
             | CoreInput::Writable { .. }
@@ -130,12 +129,8 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Listened
     pub(super) fn peer(&mut self, now: Time, input: CoreInput<'_>) {
-        if let CoreInput::Session { call, open } = input {
-            self.peers.share(call, open);
-        } else {
-            let moved = self.peers.link(input, &mut self.outbox);
-            self.rendered(now, moved);
-        }
+        let moved = self.peers.link(input, &mut self.outbox);
+        self.rendered(now, moved);
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened, Broken; docs/spec/sync/peers.yaml, Book

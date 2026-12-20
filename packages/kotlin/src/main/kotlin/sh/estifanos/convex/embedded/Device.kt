@@ -31,10 +31,8 @@ import android.content.res.Configuration
 import android.util.Log
 import sh.estifanos.convex.embedded.EmbeddedStore
 import sh.estifanos.convex.embedded.Optimism
-import sh.estifanos.convex.embedded.PeerRefusal
-import sh.estifanos.convex.embedded.PeerRoom
+import sh.estifanos.convex.embedded.PeersState
 import sh.estifanos.convex.embedded.Publication
-import sh.estifanos.convex.embedded.SessionState
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
@@ -150,10 +148,8 @@ internal class Device private constructor(
   val identity = Identity(this)
   /// docs/spec/sync/status.yaml, Derived
   private var status: Status? = null
-  /// docs/spec/sync/peers.yaml, Stance
-  val shared = MutableStateFlow<SessionState>(SessionState.Closed)
   /// docs/spec/sync/peers.yaml, Observed
-  val rooms = MutableStateFlow<List<PeerRoom>?>(null)
+  val peers = MutableStateFlow<PeersState?>(null)
   /** docs/spec/sync/peers.yaml, Observed */
   val keys = MutableStateFlow<KeysReport?>(null)
   private val observers = IntArray(Report.entries.size)
@@ -388,11 +384,8 @@ internal class Device private constructor(
       is CoreEffect.Transmit -> Unit
       is CoreEffect.Channel -> Unit
       is CoreEffect.Unlink -> Unit
-      is CoreEffect.Peers -> rooms.value = effect.report.rooms.map(::PeerRoom)
+      is CoreEffect.Peers -> peers.value = PeersState(effect.report)
       is CoreEffect.Keys -> keys.value = effect.report
-      is CoreEffect.Shared ->
-        shared.value =
-          if (effect.open) SessionState.Open(effect.links.toInt(), PeerRefusal.decode(effect.refused)) else SessionState.Closed
     }
   }
 

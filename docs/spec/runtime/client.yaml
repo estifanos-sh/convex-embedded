@@ -239,7 +239,9 @@ Reports:
     Observed): the client tells its runner when a report gains its first listener and loses its last,
     a runner counts its readers and tells the core only at those edges, a leader ends the readers of a
     page that is gone, and each is framed alone and read `undefined` until the core first reports it.
-    The public `peers()` answer is the rooms of the report: each room's audience row, its members by
+    The public `peers()` answer is the account scope's completed member links, the reason the
+    latest link was refused for until a link opens (sync/peers.yaml, Gated), and the rooms of the
+    report: each room's audience row, its members by
     the user id their verified keyring log names, never the deployment's word, how far each member's
     edits reached this device and through whom, the device the deepest unheld reference blames as
     evidence (sync/peers.yaml, Checked) and the devices a fork proof convicts (sync/peers.yaml,
@@ -247,6 +249,7 @@ Reports:
   from:
     [
       sync/peers.Observed,
+      sync/peers.Gated,
       sync/keys.Observed,
       sync/peers.Checked,
       sync/peers.Forked,

@@ -180,22 +180,11 @@ class MobileConvexClient(
         }
     }
 
-    /// docs/spec/runtime/kotlin.yaml, Session; docs/spec/sync/peers.yaml, Handle, Members
-    internal suspend fun share(open: Boolean): Device =
-        try {
-            hosted { device ->
-                device.ask { CoreInput.Session(it, open) }
-                device
-            }
-        } catch (error: StoreFailure) {
-            throw internal(error.failure)
-        }
-
     /// docs/spec/runtime/kotlin.yaml, Transitioned
     internal fun transitions(): Flow<Unit> = taken.transitions
 
     /// docs/spec/sync/peers.yaml, Observed
-    internal fun peers(): Flow<List<PeerRoom>> = flow {
+    internal fun peers(): Flow<PeersState> = flow {
         val device = try {
             hosted { it }
         } catch (error: StoreFailure) {
@@ -203,7 +192,7 @@ class MobileConvexClient(
         }
         device.report(Device.Report.Peers, true)
         try {
-            emitAll(device.rooms.filterNotNull())
+            emitAll(device.peers.filterNotNull())
         } finally {
             device.report(Device.Report.Peers, false)
         }

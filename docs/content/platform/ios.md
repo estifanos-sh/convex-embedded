@@ -119,17 +119,16 @@ KeyState.self)` with a `Decodable` of the state's fields, and `client.mutation("
 with: ["value": code])`. The device's key is a Keychain item of the app, or of
 `keychainAccessGroup`, never synchronized or migrated to another device.
 
-## Sessions
+## Peers
 
-`Session.open(_:)` opens a [session](../features/peers.md) of the client's store, which shares each write with the
-signed-in user's other devices as it lands, before the deployment answers; `state()` and
-`watchState()` (the current value first) read where it stands, `.open(links:refused:)` with the
-links whose handshake completed and the `PeerRefusal` of the latest refused link, or `.closed`
-after `close()`. A session finds the user's devices on the local network through Bonjour and
+The client's store shares each write with the signed-in user's other devices as it lands, before
+the deployment answers, once the account's keyring names this device ([Peers](../features/peers.md));
+`watchPeers()` publishes a `PeersState`: `links`, the links whose handshake completed, `refused`,
+the `PeerRefusal` of the latest refused link, and `rooms`. The device finds the user's devices on the local network through Bonjour and
 reaches the rest through the relays the deployment's `CONVEX_EMBEDDED_RELAYS` environment variable
 names (`npx convex env set CONVEX_EMBEDDED_RELAYS https://relay.example`, several
 comma-separated). iOS asks the user before an app uses the local network, so the
-app's `Info.plist` names why and the service the session advertises:
+app's `Info.plist` names why and the service the device advertises:
 
 ```xml
 <key>NSLocalNetworkUsageDescription</key>

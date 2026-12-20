@@ -5,7 +5,6 @@ import { Home } from "./home.ts";
 import { Failures } from "../../../lib/failure.ts";
 import { Invites } from "../../../lib/invites.ts";
 import { Joins } from "../../../lib/joins.ts";
-import { Peers } from "../../../lib/peers.ts";
 import { Status } from "../../../lib/stance.ts";
 import { FileTokens } from "./tokens.ts";
 
@@ -28,9 +27,7 @@ export const tokens = new FileTokens(home.session);
 
 export const callback = new Callback(site.href);
 
-export const peers = new Peers(client);
-
-export const standing = new Status(client, peers.state);
+export const standing = new Status(client);
 
 export const failures = new Failures(EmbeddedError);
 

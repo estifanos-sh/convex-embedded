@@ -140,7 +140,6 @@ export class PostCost {
       id: "page",
       observed: false,
       post: (response: WorkerResponse) => page?.answer(response),
-      sessions: 0,
       observers: { peers: 0, keys: 0 },
       remoteConfigured: false,
       watches: new Map(),

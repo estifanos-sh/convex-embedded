@@ -97,14 +97,13 @@ and store. Its data tab edits and erases the rows of device tables; a replicated
 read only there, since they change through the application's mutations, and the deployment's copy
 through the Convex dashboard.
 
-`Session.open(client)` from `/peer` opens a [session](../features/peers.md) of the store, which shares each write with
-the signed-in user's other devices as it lands, before the deployment answers; `state()` and
-`subscribeToState(cb)` read where it stands (`{ kind: "open", links, refused }` or
-`{ kind: "closed" }`), and `close()` ends it. A page has no UDP
+The store shares each write with the signed-in user's other devices as it lands, before the
+deployment answers ([Peers](../features/peers.md)); `client.peers()` and `subscribeToPeers(cb)` read
+where its links stand (`{ links, refused, rooms }`). A page has no UDP
 and no local discovery, so the worker links every member through a relay named by the deployment's
 `CONVEX_EMBEDDED_RELAYS` environment variable (`npx convex env set CONVEX_EMBEDDED_RELAYS
 https://relay.example`, several comma-separated), which the deployment's directory hands every
-device; with it unset, a browser's session links to nobody.
+device; with it unset, a browser links to nobody.
 
 ## Further reading
 

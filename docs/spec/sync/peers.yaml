@@ -217,9 +217,9 @@ Members:
     principal's rows, through `embedded:pull`, while its endpoint is open, and the book keeps
     them for when the deployment is out of reach; of another principal's rows it reads only the home
     relays of its rooms' co-members (Homes). The device's wanted set is derived from them and
-    from the rooms it holds (Room): the members of its open session, the principal the store stands
-    in, less this device, the keys of each held room, and none while no session is open (while its
-    endpoint is closed). The directory admits no device of another principal. Each row carries the author index the
+    from the rooms it holds (Room): the members of its account scope, the principal the store
+    stands in, less this device, the keys of each held room, and none while its endpoint is
+    closed. The directory admits no device of another principal. Each row carries the author index the
     directory assigned its key at its first row of that principal, one past the principal's
     highest, kept while the key is listed: no two of a principal's members share one, so no index
     is refused for colliding. The book keeps this device's own. While no directory answer has
@@ -891,8 +891,8 @@ Return:
     leaving and ends no wait. The driver pushes none of the member's records from the first
     that waits so, and the
     wait ends only on the store's answer to the row (the feed's row, the log's answer that none
-    will land, its writer sealed) or on the session's close (`Session.close()`), which lowers the
-    record's rows (Scope), never on a refusal of the record or on elapsed time. One rule judges
+    will land, its writer sealed) or on the account scope's unseat, which lowers the record's rows
+    (Scope), never on a refusal of the record or on elapsed time. One rule judges
     the wait, the link machine's and the driver's alike. An own held record waits as
     Waited says, and every later own record with it. A record pushed past such an
     absent author lands what its run wrote, and that author's record, pushed by its author or by an
@@ -1338,8 +1338,9 @@ Scope:
     Every room is a scope of the one peer engine, and so is the device's own account: the account
     scope, whose keyring is the account's own log (sync/keys.yaml, Keyring), whose members are the
     devices that log names, read from the verified log alone as a room's are and never from a
-    directory row, so a device is seated in it, and a `Session` links it to its own devices, only
-    once its account log names it (sync/keys.yaml, Approved), a `Session` thus needing keys; and
+    directory row, so a device is seated in it, and links to its own devices, once its account
+    log names it (sync/keys.yaml, Approved) and for as long as it does, with no handle or mode an
+    application opens (principles.Convex); and
     whose rows are those of tables naming no audience. A row's write is in one scope: the room its
     audience field names, else its writer's account scope, so a plain row two principals wrote is in
     two account scopes. A room author is a place in its scope's logs, unique within the scope
@@ -1357,10 +1358,10 @@ Scope:
     rule: which rows a record projects into it (Projected), and whether
     records cross it by custody or need, which only the account scope, whose members are one
     principal, allows (Carried). The `peers` report's `rooms`, which an application reads as
-    `client.peers()`, lists the audience scopes alone (Observed). The last `Session` handle's close
-    unseats the account scope as a room the logs no longer seat closes (Room): its cells render as
-    the deployment last answered them under this device's own writes, and only the session's close
-    ends a wait on them.
+    `client.peers()`, lists the audience scopes alone (Observed). The account scope is unseated as a
+    room the logs no longer seat closes (Room), once the account log stops naming this device or
+    the store leaves the principal: its cells render as the deployment last answered them under
+    this device's own writes, and only that unseat ends a wait on them.
   from: [sync/keys.Keyring, principles.OnePath, principles.Authorization, principles.NoLoss]
 
 Homes:
@@ -2069,33 +2070,45 @@ Superseded:
 
 Observed:
   rule: >-
-    The core reports a session to its host only while the host observes it: the `peers` report (the
-    endpoint, its relay's state and its counts, each wanted member with its book's addresses counted
-    by family and never listed, its link and that link's state, the links to no member, each
-    author's route, with `held`, the turn this end holds of the author, `heard`, the greatest turn
-    a head or `hello` named, and `via`, the link it takes the author from (Fingers), a room
-    author's also naming its `room`, the audience row's id, and its `member`, the account and
-    device places of its author (Room), the link
-    machine's counts, `deepest`, each room's unheld reference of greatest depth this end holds with
-    the account and device it blames, the reference's author where an answer carried it as a source
-    and its carrier otherwise (Checked),
-    `convicted`, each room's convicted authors, each the account and device a proof convicted,
-    Checked, and `removals`, each membership removal pending at this device with the count of the
-    room's member devices whose frames show they hold it, sync/keys.yaml, Added, and `rooms`, each
-    room by its audience row's id with each member account but this device alone, named by the user
-    its verified account log roots, never the deployment's word: the turns `held` and `heard` of its
-    devices this end has, summed, and `via`, the user whose device it takes them from, the member
-    itself where a device of its own is that link, none while no link carries one; and the room's
-    `deepest` and `convicted`, each device named by the user its account log roots and its key, as
-    `keys.devices()` lists it, a device the logs no longer seat named by neither; an application
-    reads `rooms` as `client.peers()`, observing it while subscribed) is read from the
-    structures that hold each part, sent whole when it moved at the end of a turn, and neither read
-    nor sent while no reader observes it, so a host with no reader pays no walk and no byte; a
-    room's `deepest` is one lookup of the unheld references its held frames carry, an index kept as
-    frames are held and let go, so a turn's report costs its members and convictions, never the
-    frames the room holds; the
-    `shared` effect, which every host shows, is sent as it moves whatever is observed.
-  from: [Members, Book, Tree, Fingers, Checked, sync/keys.Added, principles.Cost, principles.Events]
+    The core reports its peers to its host only while the host observes it: the `peers` report
+    (the endpoint, the account scope's member links whose handshake completed (`links`) and the
+    `EMBEDDED_PEER_REFUSED` reason (`contract`, `schema`, `identity` or `limit`) the latest link
+    was refused for until a link opens (`refused`), its relay's state and its counts, each
+    wanted member with its book's addresses counted by family and never listed, its link and
+    that link's state, the links to no member, each author's route, with `held`, the turn this
+    end holds of the author, `heard`, the greatest turn a head or `hello` named, and `via`, the
+    link it takes the author from (Fingers), a room author's also naming its `room`, the
+    audience row's id, and its `member`, the account and device places of its author (Room), the
+    link machine's counts, `deepest`, each room's unheld reference of greatest depth this end
+    holds with the account and device it blames, the reference's author where an answer carried
+    it as a source and its carrier otherwise (Checked), `convicted`, each room's convicted
+    authors, each the account and device a proof convicted, Checked, and `removals`, each
+    membership removal pending at this device with the count of the room's member devices whose
+    frames show they hold it, sync/keys.yaml, Added, and `rooms`, each room by its audience
+    row's id with each member account but this device alone, named by the user its verified
+    account log roots, never the deployment's word: the turns `held` and `heard` of its devices
+    this end has, summed, and `via`, the user whose device it takes them from, the member itself
+    where a device of its own is that link, none while no link carries one; and the room's
+    `deepest` and `convicted`, each device named by the user its account log roots and its key,
+    as `keys.devices()` lists it, a device the logs no longer seat named by neither; an
+    application reads `links`, `refused` and `rooms` as `client.peers()`, observing it while
+    subscribed) is read from the structures that hold each part, sent whole when it moved at the
+    end of a turn, and neither read nor sent while no reader observes it, so a host with no
+    reader pays no walk and no byte; a room's `deepest` is one lookup of the unheld references
+    its held frames carry, an index kept as frames are held and let go, so a turn's report costs
+    its members and convictions, never the frames the room holds.
+  from:
+    [
+      Members,
+      Book,
+      Tree,
+      Fingers,
+      Checked,
+      Gated,
+      sync/keys.Added,
+      principles.Cost,
+      principles.Events,
+    ]
 
 Frozen:
   rule: >-
@@ -2132,9 +2145,9 @@ Connection:
     drains (RFC 9000 10.2.1). That end tells the core of neither the dial its link ended nor one that
     closes as it opens: the link standing to the key answered that dial. No idle deadline ends a link and no
     keep-alive keeps one: a silent link stays open, and a far end that vanished leaves it standing
-    until one of these events. An endpoint that stops (its session's last handle closed, or its
-    relay moved) closes every link it holds before it goes, in the turn that stops it, so each far
-    end hears the close; and its core takes the stop as every link's end, so a session opened again
+    until one of these events. An endpoint that stops (the device's key gone, or its relay
+    moved) closes every link it holds before it goes, in the turn that stops it, so each far
+    end hears the close; and its core takes the stop as every link's end, so an endpoint opened again
     dials anew and no link outlives the endpoint that held it. Early data rides a TLS session ticket
     an earlier link to that key issued; the endpoint keeps tickets for at most 256 far ends in
     memory, rustls's own default, so a restarted endpoint's first dial to each key sends none.
@@ -2180,7 +2193,8 @@ Reflected:
     world by QUIC address discovery at the relay's host, on iroh-relay's QUIC port 7842: it opens
     one connection there when its relay's socket opens and when its network changes, never a second
     while one stands, takes the address the relay observes as its reflexive address, which every
-    opened link it dialed takes as a NAT traversal candidate (Dialed), and closes the connection
+    opened link takes as a NAT traversal candidate in place of the one it replaces, each link it
+    dialed starting a traversal round from it (Dialed), and closes the connection
     with iroh-relay's own code 1 and reason `finished`. Its initial round-trip estimate is
     iroh-relay's client's 111 ms, so a lost first packet is sent again within a second (RFC 9002
     6.2), and a relay whose QUIC port nothing answers ends the connection at QUIC's idle timeout,
@@ -2240,21 +2254,3 @@ Frame:
       Placed: { Settled: Placed, Released: Placed, Landed: Header, Cut: Cut, Decided: Kept }
       Cut: { Landed: Header, Decided: Kept }
       Kept: { Landed: Header }
-
-Handle:
-  rule: >-
-    `Session.open` resolves once the client's core holds the handle, never waiting on a peer, the
-    network or sign-in, and rejects `EMBEDDED_CLOSED` on a closed client; from then on, once the
-    account's keyring names this device, each write it makes reaches the members it links to as it
-    lands, and theirs reach it, before the deployment answers, every link found and dialed by the
-    device itself, and nothing a member does changes what the deployment decides. `close` resolves
-    once the core let its handle go, a second close at once.
-  from: [Scope, principles.Events, principles.Authorization]
-
-Stance:
-  rule: >-
-    A session's state is open, with the member links whose handshake completed and the
-    `EMBEDDED_PEER_REFUSED` reason (`contract`, `schema`, `identity` or `limit`) the latest link was
-    refused for until a link opens, none for none; or closed. Its subscribers hear every move of
-    it.
-  from: [Gated, Observed]

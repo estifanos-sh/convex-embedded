@@ -37,9 +37,9 @@ final class Together {
     client = workspace.client
     let client = workspace.client
     watch = Task { [weak self] in
-      for await rooms in client.watchPeers().values {
+      for await report in client.watchPeers().values {
         guard let self else { return }
-        if self.rooms != rooms { self.rooms = rooms }
+        if self.rooms != report.rooms { self.rooms = report.rooms }
         self.ask()
       }
     }

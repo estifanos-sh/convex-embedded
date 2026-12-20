@@ -26,13 +26,13 @@ import SwiftUI
 /// `-drill lead:<title>|<offset>|<keys>` types into that field at a UTF-16 offset (`⏎` Enter, `⌫`
 /// backspace), `-drill kill` ends the process at once, as the system kills it, and `-drill dump` logs each shared
 /// page's title and block texts in order, and a block's `text` where it differs from its content,
-/// `-drill peers` logs the session's links and each room member's turns and carrier, `-drill request`
+/// `-drill peers` logs the device's links and each room member's turns and carrier, `-drill request`
 /// logs the text a locked device asks one of its account's devices to scan, and `-drill unlock:<text>`
 /// gives a text to `keys.unlock`, as a scan of it does;
 /// `-drill join:<text>` opens an invite link's text as the link `<site>/join#<text>` does;
 /// `-drill invite:<space>` logs `drill invite <text>`, the text of an editor's link to that space,
 /// and `-drill accept:<text>` opens such a text and joins, logging `drill accept ok`;
-/// `-drill unlocked` waits until this device's keys are unlocked, `-drill linked` until the session links another device and the logs seat this one in a room, `-drill roomed` until a room seats another user, `-drill offline` until the socket
+/// `-drill unlocked` waits until this device's keys are unlocked, `-drill linked` until the device links another of its own and the logs seat this one in a room, `-drill roomed` until a room seats another user, `-drill offline` until the socket
 /// to the deployment is lost, `-drill idle` until it is open with no write unsettled; `-drill exchange:<mine>|<theirs>|<n>|<ms>`
 /// shows the page `theirs`, appends `n` letters to the first block of the page `mine`, one write each
 /// `ms` apart, logging `drill wrote <i>` as each is called, logs `drill saw <length>` each time the first block of
@@ -66,14 +66,13 @@ final class Drill {
     } else if step == "peers" {
       await peers(app, workspace)
     } else if step == "linked" {
-      await until { if case .open(let links, _) = app.session { links > 0 } else { false } }
+      await until { app.links > 0 }
       // docs/spec/sync/peers.yaml, Keyrings
-      for await report in workspace.client.watchPeers().values where !report.isEmpty { break }
+      for await report in workspace.client.watchPeers().values where !report.rooms.isEmpty { break }
     } else if step == "roomed" {
       // docs/spec/sync/peers.yaml, Scope, Homes
-      await until { if case .open = app.session { true } else { false } }
       for await report in workspace.client.watchPeers().values
-      where report.contains(where: { !$0.members.isEmpty }) { break }
+      where report.rooms.contains(where: { !$0.members.isEmpty }) { break }
     } else if step == "unlocked" {
       await until { workspace.keys.value?.kind == .unlocked }
     } else if step == "offline" {
@@ -563,17 +562,19 @@ final class Drill {
     }
   }
 
-  /// Logs the session's links and, for each room, each member's held and heard turns and the user
+  /// Logs the device's links and, for each room, each member's held and heard turns and the user
   /// whose device carries them here.
   private func peers(_ app: AppModel, _ workspace: Workspace) async {
     var rooms: [String] = []
+    var links = 0
     for await report in workspace.client.watchPeers().values {
-      rooms = report.map { room in
+      links = report.links
+      rooms = report.rooms.map { room in
         "\(room.audience): " + room.members.map { "\($0.user) \($0.held)/\($0.heard) via \($0.via ?? "none")" }.joined(separator: ", ")
       }
       break
     }
-    log.notice("peers session \(String(describing: app.session), privacy: .public) rooms \(rooms.joined(separator: " | "), privacy: .public)")
+    log.notice("peers links \(links, privacy: .public) rooms \(rooms.joined(separator: " | "), privacy: .public)")
   }
 
   private func exchange(_ spec: String, _ workspace: Workspace) async {
@@ -609,7 +610,7 @@ final class Drill {
     let rooms = Task { @MainActor in
       var last = ""
       for await report in client.watchPeers().values {
-        let line = report.flatMap { $0.members.map { "\($0.held)/\($0.heard)" } }.joined(separator: " ")
+        let line = report.rooms.flatMap { $0.members.map { "\($0.held)/\($0.heard)" } }.joined(separator: " ")
         guard line != last else { continue }
         last = line
         log.notice("drill held \(line, privacy: .public)")

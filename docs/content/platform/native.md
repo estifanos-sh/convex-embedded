@@ -69,9 +69,9 @@ on every client ([Client](../guide/client.md#options)). The module needs iOS 18.
 
 A native app ships its code in the binary and starts offline with no service worker.
 
-`Session.open(client)` from `/peer` opens a [session](../features/peers.md) of the store, as on every client. The core's
-own thread runs its endpoint: on iOS it finds the user's devices through Bonjour, which needs the
-`Info.plist` keys [iOS](./ios.md#sessions) names (Expo's `ios.infoPlist`); on Android it
+A device links to its user's other devices as on every client ([Peers](../features/peers.md)), read
+through `client.peers()`. The core's own thread runs its endpoint: on iOS it finds the user's devices through Bonjour, which needs the
+`Info.plist` keys [iOS](./ios.md#peers) names (Expo's `ios.infoPlist`); on Android it
 links through the relays the deployment's `CONVEX_EMBEDDED_RELAYS` environment variable names,
 with no local discovery yet.
 

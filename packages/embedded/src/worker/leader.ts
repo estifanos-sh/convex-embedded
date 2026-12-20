@@ -72,8 +72,6 @@ export interface RunnerState {
   landing: Map<Transition, WatchAnswer[]>;
   /** {@link Relayed} {@link TransitionLaw} */
   framing: Map<Transition, WorkerResponse[]>;
-  /** {@link Relayed} */
-  sessions: number;
   /** {@link Reports} */
   observers: Record<Report, number>;
 }
@@ -232,7 +230,6 @@ export class Leader {
       landing: new Map(),
       framing: new Map(),
       watches: new Map(),
-      sessions: 0,
       observers: { peers: 0, keys: 0 },
     };
   }
@@ -381,8 +378,6 @@ export class Leader {
     }
     const { path } = request;
     let args = request.args;
-    if (path === "share")
-      runner.sessions = Math.max(0, runner.sessions + (args[0] === true ? 1 : -1));
     if (path === "report" && (args[0] === "peers" || args[0] === "keys"))
       runner.observers[args[0]] = Math.max(
         0,
@@ -445,8 +440,6 @@ export class Leader {
     const provider = attach.kind === "attached" ? attach.provider : undefined;
     this.runtime.store.scope.gone(runner.id, provider);
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
-    for (; runner.sessions > 0; runner.sessions -= 1)
-      void this.runtime.runner.share(false).catch(() => undefined);
     for (const report of ["peers", "keys"] as const)
       for (; runner.observers[report] > 0; runner.observers[report] -= 1)
         void this.runtime.runner.report(report, false).catch(() => undefined);

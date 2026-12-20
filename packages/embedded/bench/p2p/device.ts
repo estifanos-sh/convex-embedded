@@ -9,8 +9,7 @@
 // its session linked, until the harness ends it.
 import { createInterface } from "node:readline";
 
-import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
-import { Session } from "@estifanos-sh/convex-embedded/peer";
+import { ConvexEmbeddedClient, type PeersState } from "@estifanos-sh/convex-embedded/node";
 import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
@@ -32,12 +31,9 @@ type Args = Record<string, Value>;
 const LISTED = { numItems: 200, cursor: null };
 class Device {
   private readonly client: ConvexEmbeddedClient;
-  private session: Session;
 
-  constructor(client: ConvexEmbeddedClient, session: Session) {
+  constructor(client: ConvexEmbeddedClient) {
     this.client = client;
-    this.session = session;
-    session.subscribeToState((state) => this.print(`session ${JSON.stringify(state)}`));
     // The core's whole peers report, as the devtools panel reads it, each time it moves.
     const shown = (value: unknown): unknown =>
       value instanceof Uint8Array
@@ -86,7 +82,20 @@ class Device {
       return tokens.access;
     });
     await client.open();
-    return new Device(client, await Session.open(client));
+    return new Device(client);
+  }
+
+  /** Resolves once the peers report reads as `test` asks. */
+  private peered(test: (peers: PeersState) => boolean): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const peers = this.client.peers();
+      if (peers !== undefined && test(peers)) return resolve();
+      const stop = this.client.subscribeToPeers((next) => {
+        if (next === undefined || !test(next)) return;
+        stop();
+        resolve();
+      });
+    });
   }
 
   print(line: string): void {
@@ -278,59 +287,11 @@ class Device {
         }
         break;
       }
-      // docs/spec/sync/peers.yaml, Connection: this end's session closed, every link it held ended.
-      case "part":
-        await this.session.close();
-        break;
-      // docs/spec/sync/peers.yaml, Connection: a session again, dialing anew.
-      case "share":
-        this.session = await Session.open(this.client);
-        this.session.subscribeToState((state) => this.print(`session ${JSON.stringify(state)}`));
-        break;
-      // docs/spec/sync/peers.yaml, Connection: no link held, the far end's close heard.
-      case "parted":
-        await new Promise<void>((resolve) => {
-          const parted = () => {
-            const state = this.session.state();
-            return state.kind !== "open" || state.links === 0;
-          };
-          if (parted()) return resolve();
-          const stop = this.session.subscribeToState(() => {
-            if (!parted()) return;
-            stop();
-            resolve();
-          });
-        });
-        break;
-      case "reshare":
-        await this.session.close();
-        this.session = await Session.open(this.client);
-        this.session.subscribeToState((state) => this.print(`session ${JSON.stringify(state)}`));
-        break;
-      // docs/spec/sync/peers.yaml, Gated: the session `reshare` opened holds a link again.
-      case "relinked":
+      // docs/spec/sync/peers.yaml, Gated
       case "linked":
-        await new Promise<void>((resolve) => {
-          const linked = () => {
-            const state = this.session.state();
-            return state.kind === "open" && state.links > 0;
-          };
-          if (linked()) return resolve();
-          const stop = this.session.subscribeToState(() => {
-            if (!linked()) return;
-            stop();
-            resolve();
-          });
-        });
+        await this.peered((peers) => peers.links > 0);
         // docs/spec/sync/peers.yaml, Keyrings
-        await new Promise<void>((resolve) => {
-          if ((this.client.peers()?.length ?? 0) > 0) return resolve();
-          const stop = this.client.subscribeToPeers((rooms) => {
-            if ((rooms?.length ?? 0) === 0) return;
-            stop();
-            resolve();
-          });
-        });
+        await this.peered((peers) => peers.rooms.length > 0);
         break;
       // docs/spec/sync/pages.yaml, Stand: the page held to the deployment's end with its stand
       // taken off, its sealed cursor alone, answered online; each answer kept with the socket's state.
@@ -404,21 +365,9 @@ class Device {
         break;
       }
       // docs/spec/sync/peers.yaml, Scope, Homes: two users' devices link through the room they
-      // share, which a session's links never count.
+      // share, which the account scope's links never count.
       case "roomed":
-        await new Promise<void>((resolve) => {
-          const roomed = () =>
-            this.session.state().kind === "open" &&
-            (this.client.peers() ?? []).some((room) => room.members.length > 0);
-          if (roomed()) return resolve();
-          const stops: Array<() => void> = [];
-          const check = () => {
-            if (!roomed()) return;
-            for (const stop of stops) stop();
-            resolve();
-          };
-          stops.push(this.session.subscribeToState(check), this.client.subscribeToPeers(check));
-        });
+        await this.peered((peers) => peers.rooms.some((room) => room.members.length > 0));
         break;
       case "offline":
       case "online":
