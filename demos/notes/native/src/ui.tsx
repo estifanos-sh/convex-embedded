@@ -1,5 +1,6 @@
 import * as Haptics from "expo-haptics";
-import { Children, Fragment, useState, type ReactNode } from "react";
+import type { PaginationStatus } from "convex/react";
+import { Children, Fragment, useContext, useEffect, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -11,6 +12,7 @@ import {
 } from "react-native";
 
 import { said, type Failure } from "../../lib/failure";
+import { Ends } from "./end";
 import { Icon, type Sense } from "./icon";
 import {
   caret,
@@ -244,6 +246,19 @@ export function IconButton({
       <Icon color={color ?? colors.content.primary} name={glyph} size={size} />
     </Pressable>
   );
+}
+
+/**
+ * What closes a paginated list at its scroll's end: reads the next page once the scroll shows its
+ * end ({@link Ends}), and says so while it loads.
+ */
+export function Further({ status, onMore }: { status: PaginationStatus; onMore: () => void }) {
+  const end = useContext(Ends);
+  useEffect(() => {
+    if (end === undefined || status !== "CanLoadMore") return;
+    return end.hold(onMore);
+  }, [end, status, onMore]);
+  return status === "LoadingMore" ? <Row title="Loading…" /> : null;
 }
 
 /**

@@ -1,6 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Keyboard,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +15,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackHeaderRightView, ScreenStackItem } from "react-native-screens";
 
 import { navigator } from "./client";
+import { End, Ends } from "./end";
 import {
   corner,
   ground,
@@ -24,6 +28,31 @@ import {
   type Palette,
 } from "./theme";
 import { IconButton } from "./ui";
+
+/** The {@link End} of a ScrollView, and the handlers that keep it measured from the view's events. */
+function useEnd() {
+  const [end] = useState(() => new End());
+  const at = useRef({ offset: 0, visible: 0, content: 0 });
+  const measure = (next: Partial<typeof at.current>): void => {
+    at.current = { ...at.current, ...next };
+    end.measure(at.current.offset, at.current.visible, at.current.content);
+  };
+  const scrolled = ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>): void =>
+    measure({
+      offset: nativeEvent.contentOffset.y,
+      visible: nativeEvent.layoutMeasurement.height,
+      content: nativeEvent.contentSize.height,
+    });
+  return {
+    end,
+    scroll: {
+      onLayout: (event: LayoutChangeEvent) => measure({ visible: event.nativeEvent.layout.height }),
+      onContentSizeChange: (_: number, content: number) => measure({ content }),
+      onScrollEndDrag: scrolled,
+      onMomentumScrollEnd: scrolled,
+    },
+  };
+}
 
 /**
  * A screen pushed over the workspace. iOS: the navigation bar's large title, its back button and
@@ -54,6 +83,7 @@ export function Pushed({
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
+  const { end, scroll } = useEnd();
   const head = ios ? (
     subtitle === undefined ? null : (
       <Text style={[text.subhead, styles.subtitle]}>{subtitle}</Text>
@@ -101,13 +131,14 @@ export function Pushed({
       )}
       {scrolls ? (
         <ScrollView
+          {...scroll}
           contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space.xxxl }]}
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
           style={styles.ground}
         >
           {head}
-          {children}
+          <Ends.Provider value={end}>{children}</Ends.Provider>
         </ScrollView>
       ) : (
         <>
@@ -197,6 +228,7 @@ export function Sheet({
   const insets = useSafeAreaInsets();
   const close = () => navigator.dismissed(screen);
   const dialog = full && !ios;
+  const { end, scroll } = useEnd();
   const window = useWindowDimensions();
   const [keyboard, setKeyboard] = useState(0);
   const [width, setWidth] = useState(0);
@@ -262,12 +294,13 @@ export function Sheet({
         style={[styles.sheetBody, { paddingBottom: covered }]}
       >
         <ScrollView
+          {...scroll}
           contentContainerStyle={[styles.sheetContent, { paddingBottom: insets.bottom + space.xl }]}
           keyboardShouldPersistTaps="handled"
           nestedScrollEnabled
           style={dialog ? styles.dialog : styles.sheet}
         >
-          {children}
+          <Ends.Provider value={end}>{children}</Ends.Provider>
         </ScrollView>
         {footer}
       </View>

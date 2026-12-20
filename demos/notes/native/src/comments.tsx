@@ -10,7 +10,7 @@ import { type Failure } from "../../lib/failure";
 import { Sheet } from "./screens";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, type Palette } from "./theme";
-import { Banner, Button, Empty, Field, Footnote, Loading, Row } from "./ui";
+import { Banner, Button, Empty, Field, Footnote, Loading, Further } from "./ui";
 import { useNow } from "./when";
 import { ago } from "../../lib/when";
 import { COMMENTS, readable } from "../../lib/workspace";
@@ -118,14 +118,7 @@ export function CommentsSheet({
           </Pressable>
         ))
       )}
-      {comments.status === "CanLoadMore" || comments.status === "LoadingMore" ? (
-        <Row
-          {...(comments.status === "CanLoadMore"
-            ? { onPress: () => comments.loadMore(COMMENTS) }
-            : {})}
-          title={comments.status === "CanLoadMore" ? "More comments" : "Loading…"}
-        />
-      ) : null}
+      <Further onMore={() => comments.loadMore(COMMENTS)} status={comments.status} />
       {kind === "private" ? (
         <Footnote>Comments here are sealed: only members’ devices can read them.</Footnote>
       ) : null}

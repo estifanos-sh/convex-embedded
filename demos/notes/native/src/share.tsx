@@ -162,7 +162,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
           </Footnote>
         </>
       ) : null}
-      {held === undefined ? null : <Ending onFailed={fail} space={held} />}
+      {held === undefined ? null : <Further onFailed={fail} space={held} />}
     </Sheet>
   );
 }
@@ -171,7 +171,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
  * The foot of Share: Delete space for an owner, Leave space for anyone else, each asking first
  * with the space's name, as the Swift and web apps do. Either way the screens over it close.
  */
-function Ending({ space: entry, onFailed }: { space: Space; onFailed: (error: unknown) => void }) {
+function Further({ space: entry, onFailed }: { space: Space; onFailed: (error: unknown) => void }) {
   const styles = sheets[useScheme()];
   const name = spaceTitle(entry);
   const remove = useMutation(api.spaces.remove);

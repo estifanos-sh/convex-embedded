@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -248,6 +249,17 @@ fun Waiting(modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.primary,
         )
     }
+}
+
+/**
+ * What closes a paginated list: reads the next page once the lazy list composes it, as it scrolls
+ * into view, and shows that read while it loads. Keyed by the rows loaded, so it reads again after
+ * each page while the list still ends on screen.
+ */
+@Composable
+fun Further(count: Int, load: () -> Unit) {
+    LaunchedEffect(count) { load() }
+    Waiting(Modifier.height(56.dp))
 }
 
 @Composable

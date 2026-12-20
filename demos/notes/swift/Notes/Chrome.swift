@@ -245,6 +245,33 @@ struct Chevron: View {
   }
 }
 
+/// What closes a paginated list: once it scrolls into view, as a lazy row appears, it reads the
+/// next page, and it shows that read while it loads. Keyed by the rows loaded, so it appears again
+/// after each page while the list still ends on screen.
+struct Further: View {
+  let more: Bool
+  let count: Int
+  let load: () -> Void
+
+  init(more: Bool, count: Int, load: @escaping () -> Void) {
+    self.more = more
+    self.count = count
+    self.load = load
+  }
+
+  init<Item>(_ pages: Pages<Item>) {
+    more = pages.status == .canLoadMore || pages.status == .loadingMore
+    count = pages.results.count
+    load = { pages.loadMore() }
+  }
+
+  var body: some View {
+    if more {
+      ProgressView().frame(maxWidth: .infinity).id(count).onAppear(perform: load)
+    }
+  }
+}
+
 /// A failure said in a row, with its dismiss.
 struct FailureRow: View {
   let failure: Failure

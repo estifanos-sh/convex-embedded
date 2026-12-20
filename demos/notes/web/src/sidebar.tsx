@@ -91,7 +91,7 @@ import type { Route } from "./lib/route";
 import { Badge } from "./status";
 import { useShell } from "./shell";
 import { unheld, type Failure } from "../../lib/failure";
-import { Banner, Region } from "./ui";
+import { Banner, More, Region } from "./ui";
 
 /** The drag of a page in the sidebar carries its id under this type. */
 const pageType = "application/x-convex-embedded-notes-page";
@@ -279,19 +279,7 @@ function Spaces(props: Routed): ReactElement {
             ),
           )
         )}
-        {status === "CanLoadMore" || status === "LoadingMore" ? (
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              className="text-muted-foreground"
-              aria-busy={status === "LoadingMore"}
-              onClick={() => {
-                if (status === "CanLoadMore") loadMore(SPACES);
-              }}
-            >
-              <span>More spaces</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        ) : null}
+        <More status={status} onMore={() => loadMore(SPACES)} />
       </SidebarMenu>
     </SidebarGroup>
   );

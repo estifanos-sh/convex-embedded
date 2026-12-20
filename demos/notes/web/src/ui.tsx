@@ -1,6 +1,6 @@
 import { ShieldCheck, TriangleAlert } from "lucide-react";
 import type { PaginationStatus } from "convex/react";
-import { Component, type ReactElement, type ReactNode } from "react";
+import { Component, useEffect, useRef, type ReactElement, type ReactNode } from "react";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -38,20 +38,25 @@ export function Loading(props: { label?: string }): ReactElement {
   );
 }
 
-/** What stands after a paginated list: its next page loading, or the button that reads it. */
+/**
+ * What stands after a paginated list: a mark that reads the next page once it scrolls into view,
+ * and the indicator while that page loads.
+ */
 export function More(props: { status: PaginationStatus; onMore: () => void }): ReactElement | null {
-  if (props.status === "LoadingMore") return <Loading />;
-  if (props.status !== "CanLoadMore") return null;
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      className="self-center text-muted-foreground"
-      onClick={props.onMore}
-    >
-      More pages
-    </Button>
-  );
+  const { status, onMore } = props;
+  const mark = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = mark.current;
+    if (node === null || status !== "CanLoadMore") return;
+    const seen = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) onMore();
+    });
+    seen.observe(node);
+    return () => seen.disconnect();
+  }, [status, onMore]);
+  if (status === "LoadingMore") return <Loading />;
+  if (status !== "CanLoadMore") return null;
+  return <div ref={mark} aria-hidden className="h-px" />;
 }
 
 /** An inline failure: the typed message, and its one action where there is one. */

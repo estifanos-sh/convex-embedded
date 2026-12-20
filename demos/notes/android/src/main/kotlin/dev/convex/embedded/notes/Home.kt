@@ -392,18 +392,7 @@ private fun LazyListScope.homeSpacesSection(
             if (more) {
                 item(key = "spaces-more") {
                     CardSlice(spaces.size, slices, Modifier) {
-                        if (spaces.isNotEmpty()) CardHairline()
-                        ListItem(
-                            content = {
-                                Text(
-                                    "More spaces",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                            modifier = Modifier.clickable { workspace.spaces.loadMore() },
-                        )
+                        Further(spaces.size, workspace.spaces::loadMore)
                     }
                 }
             }
@@ -652,7 +641,12 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
                                 expanded = space.expanded(line.row.page),
                                 isPinned = line.row.page in pinned,
                             )
-                            is TreeLine.More -> ListItem(
+                            // The top level closes the list, so it reads on as its end composes; a
+                            // level inside it ends above its next sibling, so it keeps its row to press.
+                            is TreeLine.More -> if (depth == 0) {
+                                val level = space.level(line.parent)
+                                Further(level.results.size, level::loadMore)
+                            } else ListItem(
                                 content = {
                                     Text(
                                         "More notes",

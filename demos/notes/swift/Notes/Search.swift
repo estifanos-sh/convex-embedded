@@ -247,12 +247,9 @@ struct TrashScreen: View {
                 }
               }
             }
-            if more {
-              Button("More") {
-                if workspace.spaces.status == .canLoadMore { workspace.spaces.loadMore() }
-                for pages in trashed.values where pages.status == .canLoadMore { pages.loadMore() }
-              }
-              .foregroundStyle(Theme.contentSecondary)
+            Further(more: more, count: rows.count) {
+              if workspace.spaces.status == .canLoadMore { workspace.spaces.loadMore() }
+              for pages in trashed.values where pages.status == .canLoadMore { pages.loadMore() }
             }
           } footer: {
             Footer("Swipe right to restore a page, left to delete it for good.")

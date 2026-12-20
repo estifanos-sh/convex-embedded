@@ -140,14 +140,7 @@ struct HomeScreen: View {
       ForEach(workspace.ordered) { space in
         SpaceLine(workspace: workspace, space: space, ending: $ending)
       }
-      switch workspace.spaces.status {
-      case .canLoadMore, .loadingMore:
-        Button("More spaces") { workspace.spaces.loadMore() }
-          .disabled(workspace.spaces.status != .canLoadMore)
-          .foregroundStyle(Theme.contentSecondary)
-      case .loadingFirstPage, .exhausted:
-        EmptyView()
-      }
+      Further(workspace.spaces)
     }
   }
 }
@@ -423,11 +416,17 @@ struct SpaceScreen: View {
           TreeLine(workspace: workspace, space: space, row: row)
         case .more(let parent, let depth):
           let level = space.level(parent)
-          Button("More pages") { level.loadMore() }
-            .disabled(level.status != .canLoadMore)
-            .foregroundStyle(Theme.contentSecondary)
-            .padding(.leading, CGFloat(depth) * Theme.layoutIndent + 28)
-            .moveDisabled(true)
+          // The top level closes the list, so it reads on as its end appears; a level inside it
+          // ends above its next sibling, where no scroll reaches an end, so it keeps its button.
+          if depth == 0 {
+            Further(level).moveDisabled(true)
+          } else {
+            Button("More pages") { level.loadMore() }
+              .disabled(level.status != .canLoadMore)
+              .foregroundStyle(Theme.contentSecondary)
+              .padding(.leading, CGFloat(depth) * Theme.layoutIndent + 28)
+              .moveDisabled(true)
+          }
         }
       }
       .onMove { from, to in

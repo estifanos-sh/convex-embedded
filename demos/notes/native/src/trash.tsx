@@ -8,7 +8,7 @@ import { Pushed } from "./screens";
 import { named } from "./commands";
 import { SPACES, spaceTitle } from "../../lib/workspace";
 import { counted, none, Told, type Tally } from "./tally";
-import { Banner, Group, IconButton, Loading, Row, Section } from "./ui";
+import { Banner, Further, Group, IconButton, Loading, Row, Section } from "./ui";
 import { useNow } from "./when";
 import { ago } from "../../lib/when";
 
@@ -51,7 +51,7 @@ type Spaces = {
 /** Each space's trashed pages in turn, each carrying what those before it showed to the next. */
 function Trashed({ spaces, more, tally, onFailed }: Spaces) {
   const [space, ...rest] = spaces;
-  if (space === undefined && more !== null) return <Group>{more}</Group>;
+  if (space === undefined && more !== null) return more;
   if (space === undefined) {
     return (
       <Told
@@ -157,13 +157,7 @@ function SpaceTrash({ space, spaces, more, tally, onFailed }: Spaces & { space: 
   );
 }
 
-/** The row that loads the caller's next spaces, `null` once `status` says every one has loaded. */
+/** What reads the caller's next spaces at the scroll's end, `null` once every one has loaded. */
 export function more(status: PaginationStatus, onMore: () => void): ReactNode {
-  if (status === "Exhausted") return null;
-  return (
-    <Row
-      {...(status === "CanLoadMore" ? { onPress: onMore } : {})}
-      title={status === "CanLoadMore" ? "More spaces" : "Loading…"}
-    />
-  );
+  return status === "Exhausted" ? null : <Further onMore={onMore} status={status} />;
 }

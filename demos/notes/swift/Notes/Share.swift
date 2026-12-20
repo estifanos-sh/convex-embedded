@@ -124,14 +124,7 @@ struct ShareSheet: View {
           unverified: workspace.keys.value?.unverified.first(where: { $0.user == member.user })?.kind
         ) { shown = .verify }
       }
-      switch members.status {
-      case .canLoadMore, .loadingMore:
-        Button("More members") { members.loadMore() }
-          .disabled(members.status != .canLoadMore)
-          .foregroundStyle(Theme.contentSecondary)
-      case .loadingFirstPage, .exhausted:
-        EmptyView()
-      }
+      Further(members)
     } else if let failure = members?.failed {
       FailureRow(failure: failure) { members?.reopen() }
     } else {

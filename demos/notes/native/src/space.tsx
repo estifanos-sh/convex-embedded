@@ -12,7 +12,7 @@ import { type Failure } from "../../lib/failure";
 import { Icon } from "./icon";
 import { Pushed } from "./screens";
 import { icon, layout, space as spacing, usePalette, useWide } from "./theme";
-import { Banner, Empty, Group, IconButton, Loading, Row } from "./ui";
+import { Banner, Empty, Further, Group, IconButton, Loading, Row } from "./ui";
 
 import { place, type Page, type Place, type Space } from "../../lib/workspace";
 
@@ -196,8 +196,12 @@ function Level({
       ) : null}
     </Fragment>
   ));
+  // The top level closes the screen's scroll, so it reads on at its end; a level inside it ends
+  // above its next sibling, where no scroll reaches an end, so it keeps its row to press.
   const more =
-    status === "Exhausted" ? null : (
+    depth === 0 ? (
+      <Further onMore={() => loadMore(LEVEL)} status={status} />
+    ) : status === "Exhausted" ? null : (
       <Row
         depth={depth}
         {...(status === "CanLoadMore" ? { onPress: () => loadMore(LEVEL) } : {})}

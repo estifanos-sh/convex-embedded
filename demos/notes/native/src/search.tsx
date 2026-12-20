@@ -120,7 +120,7 @@ type Region = Spaces & { space: Space };
 /** Each space's matches in turn, each carrying what those before it showed to the next. */
 function Regions({ spaces, more, query, tally }: Spaces) {
   const [space, ...rest] = spaces;
-  if (space === undefined && more !== null) return <Group>{more}</Group>;
+  if (space === undefined && more !== null) return more;
   if (space === undefined) return <Told empty={{ title: "No results" }} tally={tally} />;
   const region = { space, spaces: rest, more, query, tally };
   return space.space.kind === "private" ? (

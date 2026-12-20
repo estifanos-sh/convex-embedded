@@ -667,14 +667,7 @@ private struct CommentsSheet: View {
             }
           }
           }
-          switch comments.status {
-          case .canLoadMore, .loadingMore:
-            Button("More comments") { comments.loadMore() }
-              .disabled(comments.status != .canLoadMore)
-              .foregroundStyle(Theme.contentSecondary)
-          case .loadingFirstPage, .exhausted:
-            EmptyView()
-          }
+          Further(comments)
         }
         .grouped()
       }

@@ -1004,9 +1004,7 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
                                 }
                             }
                             if (current.tail !is PagesState.Tail.Exhausted) {
-                                item(key = "more") {
-                                    TextButton(onClick = sheet.list::loadMore) { Text("More comments") }
-                                }
+                                item(key = "more") { Further(current.rows.size, sheet.list::loadMore) }
                             }
                         }
                     }
