@@ -295,12 +295,12 @@ export class ProjectedQuery implements HostedQuery {
       const { fields, near, settled } = await this.position(boundary);
       this.capture.start({ cursor: null, near: near.slice().buffer });
       return await this.capture.paginated(async () => {
-        const skip = await this.before(this.target.make(), fields, near);
+        const skip = await this.before(this.target.make(), fields, near, settled);
         const read = await this.target.inner.paginate({
           ...options,
           numItems: options.numItems + skip,
         });
-        return { ...read, page: read.page.slice(skip).filter((row) => row._id !== settled) };
+        return { ...read, page: read.page.slice(skip) };
       });
     }
     const refused = ProjectedQuery.sized(options.numItems);
@@ -383,7 +383,7 @@ export class ProjectedQuery implements HostedQuery {
             ? null
             : await sealed(
                 split,
-                rows.filter((row) => !this.past(row, fields, near)),
+                rows.filter((row) => !this.past(row, fields, near, undefined)),
               ),
         pageStatus: scan.status(rows.length),
       };
@@ -399,7 +399,8 @@ export class ProjectedQuery implements HostedQuery {
         const bytes = DocumentSize.value(row);
         budget.read(bytes);
         if (!seek.past(row) || row._id === settled) continue;
-        if (pin !== undefined && this.past(row, fields, pin.near)) return pinned(pin.end);
+        if (pin !== undefined && this.past(row, fields, pin.near, undefined))
+          return pinned(pin.end);
         scan.read(row, bytes);
         this.capture.paged.documentsRead += 1;
         this.capture.paged.bytesRead += bytes;
@@ -438,10 +439,11 @@ export class ProjectedQuery implements HostedQuery {
     query: OrderedQuery<GenericTableInfo>,
     fields: readonly string[],
     near: Uint8Array,
+    settled: string | undefined,
   ): Promise<number> {
     let rows = 0;
     for await (const row of query) {
-      if (this.past(row, fields, near)) break;
+      if (this.past(row, fields, near, settled)) break;
       rows += 1;
     }
     return rows;
@@ -452,8 +454,8 @@ export class ProjectedQuery implements HostedQuery {
     page: PaginationResult<GenericDocument>,
     boundary: Boundary,
   ): Promise<Measured> {
-    const { fields, near } = await this.position(boundary);
-    const rows = page.page.findIndex((row) => this.past(row, fields, near));
+    const { fields, near, settled } = await this.position(boundary);
+    const rows = page.page.findIndex((row) => this.past(row, fields, near, settled));
     return rows === -1 ? { rows: page.page.length, reached: page.isDone } : { rows, reached: true };
   }
 
@@ -478,7 +480,14 @@ export class ProjectedQuery implements HostedQuery {
     return [...fields];
   }
 
-  private past(row: GenericDocument, fields: readonly string[], near: Uint8Array): boolean {
+  /** {@link Seeked} */
+  private past(
+    row: GenericDocument,
+    fields: readonly string[],
+    near: Uint8Array,
+    settled: string | undefined,
+  ): boolean {
+    if (settled !== undefined && row._id === settled) return false;
     const order = IndexKey.compare(
       IndexKey.encode(fields.map((field) => fieldValue(row, field))),
       near,

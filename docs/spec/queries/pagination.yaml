@@ -317,10 +317,14 @@ Seeked:
     with the index's fields, its creation time the device's own until a page answers the row
     (sync/pages.yaml, Newer), and the run seeks strictly past it, whether the deployment still
     holds the row there, deleted it, moved it or never held it: the pages tile the list as Convex's
-    do, the next repeating no row of the one before and skipping none. The boundary's row standing past it
-    unmoved but for the creation time it adopted is the row the page before listed, which the run
-    passes over; a row moved by a write is listed where it now stands, as a Convex cursor is a
-    position a moved row does not move. A seek fixes the leading values of the boundary past the
+    do, the next repeating no row of the one before and skipping none past its position. A row the
+    deployment holds behind that position and the device did not stays behind it, as a row
+    inserted behind a Convex cursor does, wherever the deployment's clock stands to the device's.
+    The boundary's row, still held unmoved but for the creation time it adopted, is the row the
+    page before listed, wherever that creation time sorts: the run passes over it, and a count to
+    the boundary (Position) takes it in; a row moved by a write is listed where it now stands, as a
+    Convex cursor is a position a moved row does not move.
+    A seek fixes the leading values of the boundary past the
     range's equality prefix: the boundary's own, every field of the key, so every run of a chain
     seeks the same ranges whatever the deployment holds at it; a boundary naming less than the whole
     key is refused `EMBEDDED_INVALID_ARGUMENT`.
