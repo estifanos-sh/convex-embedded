@@ -216,7 +216,7 @@ Paired:
     the log that no seed item pairs with may be a seed item changed since, so an op naming an
     unpaired seed item, a drop included, or a key placed right after it, is refused for the view to
     fold every record again, never dropped as an op of nothing.
-  from: [fields/log.Flipped, fields/log.Reseeded]
+  from: [fields/log.Reseeded, fields/log.Unlanded]
 
 Retracted:
   rule: >-

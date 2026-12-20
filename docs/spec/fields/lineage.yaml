@@ -50,18 +50,7 @@ Respelled:
     its write, not the write, where that write with each id the run inserted or found spelled as
     its device minted it holds that digest and names none of those minted ids; the call spells
     `render(S + ops)` with every id it found, its run's among them, and holds it to that digest.
-    So a record's answer carries no held value its call already holds. A shared run's ids are those
-    of its records so far: a later record of the run names an earlier one's insert by its hosted
-    id where its ops name the minted one, and the call's records after it that ran in its run stand
-    past its correction as they ran past it, each spelling the item it corrects beside `S + ops`
-    as the field then renders: each is admitted again at its own judge on `S` as the correction
-    left it, so a run of such records costs each what it touches; one whose ops `S` then refuses
-    is refused on that field with the code that check refuses with, as preparing refuses a record
-    (fields/log.yaml, Prepared), `S` standing without its ops and its device keeping the value it
-    showed as a refused revision (mutations/revisions.yaml, Archive), and one whose `S + ops`, its
-    ids spelled hosted, renders other than it was prepared is corrected to what its handler wrote,
-    its ids spelled hosted; the run's records after either stand past it as they ran past it
-    (`lean/Embedded/Admit.lean`, `again_refused`).
+    So a record's answer carries no held value its call already holds.
   from: [Held, Pair, principles.Convex, principles.NoLoss, principles.Cost]
 
 Carried:
@@ -144,27 +133,22 @@ Uninserted:
 
 Shared:
   rule: >-
-    A push looks each id up once: before a record runs, the call finds at once each minted id its
-    arguments name that no lookup of the call found yet, and hands the run the pairs the call knows
-    of the ids its records, fields and rows hold, so a run's request carries what its records name,
-    never the call's every pair; each run answers the pairs it learned (the rows it inserted, read
-    or looked up either way) beyond those it was handed, a row a device insert took by the record's
-    inserts and its answer's hosted ids alone (mutations/replay.yaml, Inserts), which the call hands each later record that
-    holds those ids, so a run's answer carries what it learned, not the call's every pair. So the call reads an id's `mints` page or
-    `insertions` row (Filed) once, not once a record, but within a run: a record's lookup reads one
-    index range for each run of consecutive `mints` pages of a prefix its record's minted ids reach,
-    from the first page an id it looks up reaches to the last, so a page only ids the call found
-    before or the record inserts reach is read again inside a run and never splits it, as the device counts a range for
-    each run (runtime/limits/transactions.yaml, Started); and a record rewriting a list the call's earlier
-    records wrote looks up only the members they did not name. A pair Behind fabricated
-    (storage/ids.md, Behind) goes to the run too, so a handler writing the id it was handed stores
-    the device's bytes; an id no lookup found is looked up again, since a later record may insert it.
+    A push looks each id up once: before its record runs, the call finds at once each minted id the
+    record's arguments name and hands the run the pairs it knows of the ids the record, its fields
+    and its rows hold; the run answers the pairs it learned (the rows it inserted, read or looked up
+    either way) beyond those it was handed, a row a device insert took by the record's inserts and
+    its answer's hosted ids alone (mutations/replay.yaml, Inserts), so a run's answer carries what
+    it learned. A record's lookup reads one index range for each run of consecutive `mints` pages
+    of a prefix its minted ids reach, from the first page an id it looks up reaches to the last, as
+    the device counts a range for each run (runtime/limits/transactions.yaml, Started). A pair
+    Behind fabricated (storage/ids.md, Behind) goes to the run too, so a handler writing the id it
+    was handed stores the device's bytes.
     Within a record a nested call is handed the pairs its caller knows of the ids its arguments
     hold, a hosted id that names itself among them, and answers the pairs it learned beyond them,
     which its caller takes; and a record's first lookup of hosted ids takes every row its fields
     name with it. So a record looks its fields' rows up in one call, and a nested call looks up
     again only an id it reaches outside its arguments, read from a row or held as an object's key
-    (runtime/limits/transactions.yaml, Room).
+    (runtime/limits/transactions.yaml, Guarded).
   from: [Rendered, principles.Cost]
 
 Unhosted:

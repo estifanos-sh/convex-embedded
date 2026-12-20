@@ -37,7 +37,7 @@ A write's run, admission, replay, settlement, revisions, nested calls, `ctx.sche
 | File                                                                 | What it states                                                                  |
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | [mutations/admission.yaml](mutations/admission.yaml)                 | what the deployment admits of a replica's records, and what each verdict writes |
-| [mutations/replay.yaml](mutations/replay.yaml)                       | how the deployment runs a device's batch, each record's mutation once           |
+| [mutations/replay.yaml](mutations/replay.yaml)                       | how the deployment runs a device's push, its record's mutation once             |
 | [mutations/settlement.yaml](mutations/settlement.yaml)               | how a mutation's outcome is decided, kept, reported and ordered                 |
 | [mutations/revisions.yaml](mutations/revisions.yaml)                 | a refused write is never lost; it is recovered through revisions                |
 | [mutations/online.yaml](mutations/online.yaml)                       | a mutation whose device run throws while the device is online                   |

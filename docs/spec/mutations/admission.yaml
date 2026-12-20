@@ -65,7 +65,7 @@ Bound:
     a record of it pushed under another identity, or naming another root, is answered `unbound`,
     writing nothing and spending no counter, its run rolled back (mutations/replay.yaml, Admitted), so
     no identity spends another's counters: its handler runs as the identity its replica is bound to,
-    which is the pusher's, a carried batch's too, reading only what that identity's own authorization
+    which is the pusher's, a carried push's too, reading only what that identity's own authorization
     allows. A field's hosted writer has no root and is bound to none.
   from: [Writer, sync/auth/partitions.Partition, sync/reclaim.Rotate, principles.Authorization]
 
@@ -79,7 +79,7 @@ Partitioned:
     that names a partition its caller's identity is not, or names neither, or an answer of a replica
     not bound to its caller, is answered `unbound` for every record and as a whole, a call of no
     records too, and takes no pin and seals nothing, so no root is bound to an identity, or to signed
-    out, its device's records were not written under. A carried batch names its pusher's partition,
+    out, its device's records were not written under. A carried push names its pusher's partition,
     which is its author's (Carried).
   from: [Bound, sync/push.Durable, sync/auth/partitions.Partition, sync/auth/switch.PartitionedLane]
 
@@ -108,8 +108,7 @@ Based:
 Counter:
   rule: >-
     Records are admitted in the replica's counter order across fields, next `readyThrough + 1`; a
-    later one is answered `out-of-order` with `readyThrough`, writing and settling nothing, and resent
-    from there.
+    later one is answered `out-of-order` with `readyThrough`, writing and settling nothing, and resent from there (sync/push.yaml, Behind).
   from: [Verdict]
 
 Clock:
@@ -123,13 +122,13 @@ Claim:
     A record's claim is one digest (`record-claim`) over the record and its envelope: replica,
     mutation id, logical fingerprint (as its record sends it, sync/push.yaml, Sent),
     runtime, function, arguments, id paths, time, seed, schedules, uploads, revisions and inserts,
-    so two sends are one record only when every input of its run agrees. Its inserts go as the
+    so two sends are one record only when every input of its run agrees. A stub (sync/push.yaml, Refused) carries the seed of the record it stands for and no claim, for its device cannot spell the claim the receipt holds (an id a peer minted that the deployment resolved first spells it otherwise), so a stub of a counter already filed is matched by its seed alone, as Asked matches, and answered from its receipt. Its inserts go as the
     record sends them, one string of the ids its device minted joined by `,` (sync/push.yaml,
     Sent), so no count of rows a record inserts fails a call carrying its envelope untyped past
     Convex's 8,192 items an array where plain Convex applies the record. Its arguments and revision
     checkpoints are spelled as the deployment holds their ids, not as its sender bound them
-    (storage/ids.md, Bound): each minted id a replay inserted, an earlier call's or an earlier
-    record of its run's (mutations/replay.yaml, Runs), as the row it inserted, and every other id as
+    (storage/ids.md, Bound): each minted id an earlier call's replay inserted, as the row it
+    inserted, and every other id as
     the record sends it, whether the record is settled, refused or resent. Its field rows go as
     written, for their values hold lineage ids, which no sender binds (storage/ids.md, Named). So a
     resend meets the claim its receipt holds whichever spelling its device or a carrier bound
@@ -142,56 +141,46 @@ Resend:
     A settled counter resent with the same claim is answered from its receipt as the deployment
     judged it (outcome, the commit timestamp it settled at (sync/push.yaml, Lost), inserted rows,
     scheduled functions, upload URLs, revisions, a refusal's
-    error, each field its call held bare with the index the judge gave its pusher:
+    error, each field its record left bare with the index the judge gave its pusher:
     sync/reclaim.yaml, Resent), and its handler does not run again; one resent with another claim of its seed is
     answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), one whose receipt holds another seed,
     another record, `taken` (sync/reclaim.yaml, Taken), and one at or below the acknowledged
     counter `acked`, which retired its receipt, `acked`. A held field's minted rows are no part
-    of the claim; one resent with rows minted again is answered as Reminted says. A component call that settles records
-    keeps their receipts in one document of their writer, each at its counter's place from the
-    first through the last,
-    and starts another only where the next would carry one past Convex's document bounds, so a call
-    writes one receipt document however many records it settles, filed under its last counter; a
-    counter's receipt is the one at its place in the document of the least such counter at or past
-    it whose first counter is the greatest at or below it. A receipt keeps its
+    of the claim; one resent with rows minted again is answered as Reminted says. A writer keeps its receipts in pages by counter range, each within Convex's 1,024 fields and 1 MiB a document, beside its admission naming its next counter: each call patches the page of its record's counter with its outcome and the admission with the next (sync/push.yaml, Behind), and a resend of a filed counter is answered from that page, so a writer's documents grow only with the receipts `acked` has not covered, which leave as it covers them (Retired), never with the records it pushed (principles.Cost). A receipt keeps its
     inserted rows as one string, each insert's hosted id at its ordinal's place joined by `,`, and
-    a record's held verdicts only up to the last that is not applied, as its answer names them
-    (fields/merge.yaml, Verdicts), one letter each beside the one refusal code they share and the
-    corrections of those replaced, so the call writes them on it only where one was replaced; held
-    verdicts that would carry their document past those bounds pack its receipts again as the call
-    packed them, and a receipt past those bounds alone goes as the documents its counter's lists
+    no verdict of a collaborative field, which the settle decides and the push never answers
+    (fields/merge.yaml, Verdicts); a receipt past Convex's document bounds alone goes as the documents its counter's lists
     fill in order, the first naming how many, so no push fails on them untyped and a receipt costs
     a document a document's bytes it holds. A field the answer names with the row the log holds
     under the record's dot (fields/log.yaml, Prepared) the receipt names logged, never copying the
     row, and a resend reads the row there by `["field", "writer", "counter"]`, one document a
     field, so a Head of a whole value costs the log its row once and the receipt none of it; a row
     since collected with its document (fields/log.yaml, Collected) is answered refused. No settle writes a receipt: a settle's refusal of a field is read beside the log
-    (fields/log.yaml, Flipped). A document packed again by held verdicts keeps the last counter the
-    one it replaces was filed under (Retired).
-  from: [Claim, principles.NoLoss, principles.Cost]
+    (fields/log.yaml, Flipped).
+  from: [Claim, sync/push.Behind, principles.NoLoss, principles.Cost]
 
 Reminted:
   rule: >-
     A settled record's receipt keeps the held rows its push sent, each by its held field's place,
-    paged across its documents as its other lists are, a row past a document's bytes split in
-    order, so no push fails on them untyped; they leave once `acked` covers the record, by the
-    step that retires its document or, where the document stands past `acked`, by that step's
-    patch of it (Retired), never by elapsed time. A resend whose held rows of a field its receipt
-    answered applied are not the receipt's, its store having minted the record again (a restored
-    copy's, sync/reclaim.yaml, Copies), is answered from its receipt with that field `reminted`
-    and the receipt's rows of it, and every later record of its call goes again: the device takes
-    the receipt's rows as the record's, each key and id it minted becoming the receipt's in order,
-    rewrites each later record naming them, and sends those again, so a later record's op names
-    the char or item the deployment's log holds of the record, and none is lost or doubled. A
+    paged as its other lists are, a row past a document's bytes split in order, so no push fails on
+    them untyped; they leave with the receipt once `acked` covers the record (Retired), never by
+    elapsed time. A resend whose held rows of a field its receipt answered applied are not the
+    receipt's, its store having minted the record again (a restored copy's, sync/reclaim.yaml,
+    Copies), is answered from its receipt with that field `reminted` and the receipt's rows of it:
+    the device takes the receipt's rows as the record's, each key and id it minted becoming the
+    receipt's in order, rewrites each later record of its writer naming them, and sends those
+    again, the writer's later calls already on the wire answered `out-of-order` until the reminted record
+    is filed (sync/push.yaml, Behind), so a later record's op names the char or item the
+    deployment's log holds of the record, and none is lost or doubled. A
     record's key is a dense position between the neighbours its minter saw (fields/log.yaml,
     Runs), so a record minted twice holds other keys, and only the receipt's rows name the log's.
-  from: [Resend, Retired, fields/merge.Verdicts, principles.NoLoss]
+  from: [Resend, Retired, sync/push.Behind, fields/merge.Verdicts, principles.NoLoss]
 
 Asked:
   rule: >-
-    A push may ask, before its records, the answers of the counters it heard a carrier's push
+    A push may ask, before its record, the answers of the counters it heard a carrier's push
     admitted, each named by its counter and its seed and no body, in counter order: the call's admit,
-    its one component call before its records (runtime/limits/transactions.yaml, Replay), answers
+    its one component call before its record (runtime/limits/transactions.yaml, Replay), answers
     them all from their receipts, under the replica's Bound as its records run, each as Resend
     answers it, a seed its receipt does not hold answered `taken`, a counter past the replica's
     `readyThrough` `out-of-order`; its receipt holds the seed for this. So an author pays for what
@@ -205,47 +194,28 @@ Asked:
     list out of counter order, or naming a counter twice, is refused `EMBEDDED_INVALID_ARGUMENT`;
     each counter's receipt is read as Resend finds it, one read a document, and the answers stop
     at the push's result bound,
-    the records after them going again in the next call.
+    the counters after them asked again in the next call.
   from: [Resend, Bound, Carried, principles.Cost]
 
 Retired:
   rule: >-
     A push whose acknowledgement passes the one its replica's admission row holds records it there
-    as a record settles, in the settle's own component call, and schedules a job that retires the
-    receipt documents it passed whole and the row's acknowledgement before it had not, as many a
-    step as its transaction holds short of the line at which Convex warns of one near its limits
-    (runtime/limits/transactions.yaml, Line), scheduling the next step from the last counter it
-    deleted where it stopped short with a document left, so the rest of a receipt in parts goes
-    too, until none is left, and a step that deleted the last schedules none:
-    a replica's backlog drains in a bounded transaction each, one step an acknowledgement at the
-    sizes a push writes, each document it retires read twice, by its range and by its delete, and
-    the first past `acked` once, read and patched where it keeps held rows, looked for no further
-    than the counter the row was ready through when its settle scheduled the job, which every
-    receipt filed before that settle lies within and none the writer files after reaches, so the
-    writer's next push lands in no range a step reads, no push reads a receipt it retires, and a counter at or below `acked`
-    answers `acked` before and after alike, its document retired or not. A call that files a
-    writer's receipts again (a flip's halving, a hold that outgrew its document) files each
-    document under the last counter of the one it replaces, which a job's range reaches exactly
-    when it would have reached that one, so no part of it lies below every range a retire still
-    reads, and the call reads no admission row: a flip, run once a refused record, never meets its
-    writer's push and settle, which write the row. Every settle reads and writes the row, so
-    Convex commits a writer's acknowledgements one after another, each past the one before: the
-    ranges of a writer's jobs never overlap, and jobs due together never conflict; a carried batch names no `acked` and retires none, so the receipts it
-    filed wait for its author's own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no
-    push of it follows, is acknowledged through its last admitted counter, its job retiring past
-    the row's acknowledgement before it as a push's does. `replicas:retire` is one fact: a retired row of the
+    as its record settles, in the settle's own component call, and the same call deletes at most one receipt page (Resend), the first past the admission row's `retiredThrough` that acknowledgement covers whole, with the held rows its receipts keep (Reminted), and advances `retiredThrough` past it, so a call's retirement is bounded whatever its acknowledgement jumped, and the pages it leaves go one a call after; a page the acknowledgement covers in part stays whole, and a counter at or below `acked` answers `acked` whatever pages remain. Every settle reads and writes the row,
+    so Convex commits a writer's acknowledgements one after another, each past the one before; a
+    carried push names no `acked` and drops none, so the receipts it filed wait for its author's
+    own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no push of it follows, is acknowledged through its last admitted counter, and its receipt pages go by a collection pass, bounded a step as Collected's are (fields/log.yaml, Collected). `replicas:retire` is one fact: a retired row of the
     replica's writer and of the key its directory row named, which replaces that row, so neither the
     replica nor that key lists again, under any replica, and no member wants its device again
     (sync/peers.yaml, Members); no reset clears it, as none clears the directory, and its own pushes
     stay its own. What its writer leaves goes after that fact in metered steps (sync/retention.yaml,
     Retired), so a replica that pushed for years retires in bounded transactions and its
     retirement never fails at Convex's write limit.
-  from: [Resend, Carried, principles.Cost, runtime/limits/transactions.Line]
+  from: [Resend, Carried, principles.Cost]
 
 Carried:
   rule: >-
     A carried push is a device pushing another replica of its own principal's records, which Bound
-    admits as it admits that replica's own push: the batch names its pusher's partition, the
+    admits as it admits that replica's own push: the push names its pusher's partition, the
     records run as the pusher's live identity, which is their author's, and spend only that
     replica's counters, with no certificate and no signature. It is marked `carried`, names no
     `acked`, answers verdicts only (outcome and `readyThrough`, no rows), and holds no record with

@@ -169,11 +169,12 @@ A push's arguments, after-images and read rows are bound to hosted ids at dispat
 
 ## Behind
 
-An unsettled row's id goes as minted only behind the record inserting it, in the same batch or a
-later one, so a chain of writes each naming the row the last inserted goes as one batch; before the
-function's argument validator runs, the deployment maps each minted argument id to the row a replay
-inserted for it, an earlier batch-mate's included, and each other one to an id of its table naming
-no row, so a write built on a refused insert reads it missing.
+An unsettled row's id goes as minted only behind the record inserting it, in a later call, so a
+chain of writes each naming the row the last inserted goes call after call, none waiting on the
+answer before it (docs/spec/sync/push.yaml, Chained); before the function's argument validator
+runs, the deployment maps each minted argument id to the row a replay inserted for it and each
+other one to an id of its table naming no row, so a write built on a refused insert reads it
+missing.
 
 ## Absent
 

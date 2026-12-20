@@ -46,10 +46,20 @@ Requests:
     withheld from every new connection until resumed, and signing out a session that names no user
     sends nothing, as convex-js clears auth only while it holds one. The session has synced past its
     last restart once everything that restart sent again is answered
-    (`hasSyncedPastLastReconnect`); a failure the deployment closed a connection with is laid on
-    the first mutation handed to it unanswered, which goes again as a stub (sync/push.yaml,
-    Refused), and on none while an action is handed over unanswered.
-  from: [Chains, sync/remote.Clocked, sync/push.Lost, principles.Convex, principles.NoLoss]
+    (`hasSyncedPastLastReconnect`); a failure the deployment closed a connection with lays no
+    failure on a record by itself: the first mutation handed to it unanswered goes again alone, on
+    a session of its own, then as a stub only where it fails untyped there too, and a stub that
+    fails untyped ends replication, the states Alone, Stubbed and Ended of the
+    resend's machine (sync/push.yaml, Resent); none goes so while an action is handed over unanswered.
+  from:
+    [
+      Chains,
+      sync/remote.Clocked,
+      sync/push.Lost,
+      sync/push.Resent,
+      principles.Convex,
+      principles.NoLoss,
+    ]
 
 Results:
   rule: >-
@@ -139,28 +149,19 @@ Counted:
   rule: >-
     The work the gates count (lookups, visits, store jobs, copies of a value across the sync edge,
     landings) is counted where it is done, and what only the bench reads (its counts, a cut that ends
-    the driver once a call's records settled, as a process killed there ends) is compiled only under
+    the driver once a call's record settled, as a process killed there ends) is compiled only under
     the bench's `counters` feature, which no shipped build carries.
   from: [principles.Typed, principles.Cost]
 
 Called:
   rule: >-
-    A held writer has one call on the wire at a time, the next going on its answer (sync/push.yaml,
-    Serial), and nothing in sending waits on a fold or a feed. A call carries the longest prefix of
-    the writer's records whose runs each fit Convex's 1 s user time at the warning line, whose
-    predicted time and contexts fit the system line and the push's 64 contexts (a run's rows read,
-    its transport and its log, and the call's check and a refusal's two held back), and whose field
-    rows fit a document (runtime/limits/transactions.yaml, Line, Predicted). A closed call goes
-    again in halves (sync/push.yaml, Untyped); a record answered not run goes first in the next call
-    as minted, byte for byte; a call answered `unread` goes again with its check reading every
-    chunk; and one the push lane keeps is sent again as it sizes it, every record still minted.
-  from:
-    [
-      sync/push.Serial,
-      sync/push.Untyped,
-      runtime/limits/transactions.Line,
-      runtime/limits/transactions.Predicted,
-    ]
+    A held writer sends each record as a call of its own (sync/push.yaml, Batch) behind the calls
+    already on its session, waiting on none of their answers but keeping at most Convex's 1,000
+    unanswered on the session (sync/push.yaml, Serial), and nothing in sending waits on a fold or a
+    page watch. A call that fails untyped goes again alone, on a session holding no query and no
+    other call, and only one that fails untyped again there goes as a stub carrying its record's seed (sync/push.yaml, Resent); a call answered `out-of-order` wrote nothing and goes
+    again behind the one before it, as minted, byte for byte (sync/push.yaml, Behind).
+  from: [sync/push.Batch, sync/push.Serial, sync/push.Resent, sync/push.Untyped]
 
 Folded:
   rule: >-
@@ -168,8 +169,7 @@ Folded:
     at or past its push's commit, markers refusing first, then the statuses showing what is folded,
     then the chunk answers landing, and its overlay drops once a chunk answer read at or past that
     transition has landed, for a page pair an outside write restored can read current while the
-    chunks are not. A chunk answer read before one already landed lands nothing, for a push's answer
-    can land its commit's chunks ahead of a transition read before it. A field's chunk read stays
+    chunks are not. A chunk answer read before one already landed lands nothing. A field's chunk read stays
     open until its first answer, then while its page's pair is not its answer's, a record of its
     writer is pending, a folded record waits on an answer past its fold or a refusal asked; a
     retired writer's status is read while records of it are pending, and the markers of every
@@ -178,7 +178,7 @@ Folded:
   from:
     [
       Called,
-      fields/log.Hold,
+      fields/log.Control,
       fields/log.Flipped,
       fields/log.Unlanded,
       sync/reclaim.Wait,

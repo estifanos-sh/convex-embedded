@@ -236,9 +236,7 @@ Sealed:
     writer filed under the call's root and identity, filing one it never admitted as admitted
     through no counter, and acknowledges one it admitted through its last admitted counter: a later
     push of it, one on the wire at the cut or a copy's, is answered `reclaimed` past that counter
-    and `acked` at or below it (mutations/admission.yaml, Resend, Bound), and a job retires its
-    receipts a bounded step at a time, each step scheduling the next while it retired a full one
-    (mutations/admission.yaml, Retired). The store seals the writer once the answer that named it
+    and `acked` at or below it (mutations/admission.yaml, Resend, Bound), and its receipt pages go by a bounded collection pass (mutations/admission.yaml, Retired). The store seals the writer once the answer that named it
     lands, unless it is answered `unbound`, which seals nothing and leaves it named (mutations/admission.yaml, Partitioned), names it no more, and names it again after a cut that took that answer back, which
     changes nothing (`lean/Embedded/Cut.lean`, `sealed_final`); it keeps a sealed writer, its rows
     the store's own (Owners), while any field holds a row or record of it, a log's row owed,
@@ -300,10 +298,9 @@ Resent:
   rule: >-
     A record whose answer a power cut took back goes again as it stands and is answered from its
     receipt as its first push was answered (mutations/admission.yaml, Resend), naming each field
-    its call held bare with the index the judge gave its pusher (fields/log.yaml, Born): the call's
-    log, once its hold decided which fields stay bare, keeps each with the row's digest and that
-    index on the receipt of every record of the call that logged it, and a call answering any of
-    them from its receipt answers the field unstarted so again, once, before the chunks it lands. The
+    its record left bare with the index the judge gave its pusher (fields/log.yaml, Born): the push
+    keeps each with the row's digest and that index on the record's receipt, and a call answering
+    it from its receipt answers the field unstarted so again, once, before the chunks it lands. The
     field's adoption keeps the items the record inserted under that index, so the device names
     them there from the index its view held them under, its writer's whether current or retired
     (Owners), and folds the record into the head as the first answer did; chunks the answer

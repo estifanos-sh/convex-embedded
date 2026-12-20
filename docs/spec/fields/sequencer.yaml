@@ -4,9 +4,11 @@
 
 Lag:
   rule: >-
-    A record's collaborative effect reaches its row when its settle runs, or at once where its push
-    writes the row anyway (fields/log.yaml, Hold); until then every client reading the row reads
-    it without the record, as it reads a Convex mutation not yet committed. Its device reads
+    A mixed record's collaborative effect reaches its row in its own push, which settles the row
+    inline, and a pure record's when the row's settle folds it, a settle and an inline settle being
+    the only writers of a collaborative column (fields/log.yaml, Hold, Settled); until then every
+    client reading the row reads it without the pure record, as it reads a Convex mutation not yet
+    committed. Its device reads
     `queued` until its feed brings the record's row, every collaborative kind alike, and shows its
     own write meanwhile, never the field without it (fields/log.yaml, Feed, Reread). A row no
     watched page lists has no page coming, so it holds no `idle` once it leaves the last of them,

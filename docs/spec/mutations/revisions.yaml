@@ -245,7 +245,7 @@ Patch:
     which no view answers, is a Head of what the run wrote (fields/merge.yaml, Head), so no op its
     handler did not write merges (principles.yaml, Authorization). The push asks every marked
     row's frontier view of the record in one view of the component. A marked held field's frontier
-    is rebuilt from `S` as the call's records left it and the folds the floor keeps past the
+    is rebuilt from `S` and the folds the floor keeps past the
     version the device wrote the restore on (fields/merge.yaml, Floor; fields/log.yaml, Follow),
     never one a chunk answer landed under the record after it: the control version its head
     stood at, or, written on its seed of the row's value, the latest kept version that renders the

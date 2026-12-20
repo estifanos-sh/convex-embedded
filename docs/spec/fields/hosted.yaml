@@ -3,11 +3,19 @@
 
 Write:
   rule: >-
-    Each field it writes is a row of the field's hosted writer at head, compiled from what its
-    reads of the field rendered, the row with the hosted writer's own unfolded rows (fields/log.yaml,
-    Hosted), in the mutation's own transaction, folded there or the mutation refused whole, so later
-    mutations and queries read it.
-  from: [principles.Convex, fields/log.Hosted]
+    No device keeps its refusal, so it settles each row it writes inline, in the mutation's own
+    transaction, as a mixed record's push does (fields/log.yaml, Hold, Hosted): after its handler it
+    adopts a write outside the log first, judged against the row as it stood before the handler
+    (fields/log.yaml, Adopted), folds every unfolded row of the row in log order, refusing a bad pure
+    row there as a settle would (fields/log.yaml, Settled), then folds, for each field it wrote, a
+    row of the deployment's writer at head compiled from what its reads of the field rendered to the
+    whole value it wrote, and renders the row, with the settle's own fold and render. A write that
+    does not fit the row throws in the run, rolling back its writes and the inline settle together,
+    as plain Convex's write of the row throws, so later mutations and queries read the write once
+    it commits, as Convex's read a committed mutation's, and no settle meets a hosted row
+    (`lean/Embedded/Appended.lean`, `field_writers`).
+  from:
+    [principles.Convex, fields/log.Hosted, fields/log.Hold, fields/log.Settled, fields/log.Adopted]
 
 Atomicity:
   rule: >-
@@ -24,19 +32,26 @@ Counter:
 
 Concurrency:
   rule: >-
-    Two hosted writes of a field serialize on the admission row; a hosted write meets a push only on
-    the row's fence, under OCC (fields/log.yaml, Hold).
-  from: [Write, fields/log.Hold, principles.Convex]
+    A hosted run settles its row inline, reading and writing the row's control as a settle does
+    (Write), so two hosted runs of a row, or a hosted run and a mixed push or a settle of it,
+    conflict under OCC as two plain Convex writes of the row conflict, and the one that commits
+    second folds the other's write already rendered; a hosted run and a pure push meet as a settle
+    and a pure push do: a pure row the run's inline settle reads is folded there, a later one by the
+    row's next settle (fields/log.yaml, Hold, Control;
+    sync/push.yaml, Clean).
+  from: [Write, fields/log.Control, fields/log.Hold, sync/push.Clean, principles.Convex]
 
 Unnamed:
   rule: >-
     A device's record whose replay writes a held field the record does not name (its device held no
     row of it, so its run wrote none) writes it as a run no device made does (Write): no op of the
     device's stands for it, so no head lands it, and Convex's run of the same handler writes it.
-    Its write is the hosted writer's row, folded in the push's transaction as a hosted run's is
-    (fields/log.yaml, Hosted), so no nested call's write of it is lost. A field the replay
-    leaves as the run found it (a field absent never as one holding null), as a nested write the
-    run then restored, is no write: its
-    compile holds no op (fields/log.yaml, Hosted), so the replay holds nothing of it and meets no field's
-    documents.
-  from: [Write, fields/log.Hosted, principles.Convex, principles.NoLoss]
+    Such a record is mixed, for that write is no op of its own (fields/log.yaml, Hold): its push settles each row it writes inline, after the handler, folding
+    the row's unfolded rows in log order, then the deployment writer's row compiled for the
+    unauthored field, its own record last, and rendering the row; where either does not fit or a
+    premise fails, the nested call throws, the handler's writes and the inline settle roll back
+    together and the push files the record refused, so no nested call's write of it is lost or
+    stands alone. A field the replay leaves as the run found it (a field absent never as one holding
+    null), as a nested write the run then restored, is no write: its compile holds no op
+    (fields/log.yaml, Hosted), so it makes no record mixed and the replay folds nothing of it.
+  from: [Write, fields/log.Hosted, fields/log.Hold, principles.Convex, principles.NoLoss]

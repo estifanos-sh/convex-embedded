@@ -41,7 +41,7 @@ admitted write, neither is refused, and none runs twice.
 
 ## Marker
 
-The first send after an open or an edge, a push (a carried batch's too) or a frame, follows a fence that keeps the
+The first send after an open or an edge, a push (a carried push's too) or a frame, follows a fence that keeps the
 store's marker and its writer; a batch fence keeps the marker, and only an edge's fence or a
 `close` clears it, in the commit it syncs. Every host's edge reaches the core as one path, a
 `flush` (the browser's hidden page and departing worker, Android's and React Native's background,
@@ -71,7 +71,7 @@ then the frames in author and turn order, then the landings of the units those f
 them, one point read a unit, so the room's order, its conviction index and its own turns stand
 as they stood, it reads what the room holds and never its history, and nothing that decides a
 frame's fate lives only in memory. On Apple and Android each fence that counts a send, a
-stretch's first send (a push, a carried batch or a frame) and each burst that carries a room frame,
+stretch's first send (a push, a carried push or a frame) and each burst that carries a room frame,
 writes the count of sends the store has fenced into its slot's marker, after the fence for a push
 and beside the burst's asked fence for a frame, the two syncing at once, a file no backup
 holds (sync/keys.yaml, Slot): one atomic write and sync each, none for a later push of a stretch

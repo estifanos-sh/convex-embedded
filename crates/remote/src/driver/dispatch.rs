@@ -380,7 +380,7 @@ struct Limit {
 const UNKEYED: &str =
     "a collaborative field's write was refused as it was keyed on the field's first answer";
 
-/// docs/spec/sync/push.yaml, Batch; docs/spec/runtime/limits/transactions.yaml, Room
+/// docs/spec/sync/push.yaml, Batch
 const CARRIES: usize = 1 + Limits::PUSH_CONTEXTS - Limits::SETTLE_CONTEXTS;
 
 /// docs/spec/sync/remote.yaml, Batched

@@ -732,13 +732,13 @@ Moved:
     (sync/reclaim.Rotate) keeps its frame, signed naming the retired writer, and the deployment
     alone names the move, from what the fresh writer's push states. The rotation's commit keeps,
     with the replica's writer, the retired writer's push the fresh writer's push 0 takes over (the
-    first it moved), and the batch carrying push 0 states it; the fresh writer's first admitted
+    first it moved), and the call carrying push 0 states it; the fresh writer's first admitted
     push files it with the writer's ancestry beside the writer it succeeded
     (mutations/admission.Bound), never changed after. A status read of a member's placed record
     answers, beside the writer's own, the writer that succeeded it, that push, and the successor's
     status, decided push and index on the same snapshot, and a push's answer names them of each
     member writer it carries. The retired writer counts as decided only below that push. A carried
-    batch states none, so a record moved and then carried by another store keeps the frame's
+    push states none, so a record moved and then carried by another store keeps the frame's
     writer.
   from:
     [
@@ -879,9 +879,9 @@ Return:
     over one hop while that member's lane is down, from its close or error to its reopen, and those
     a need carried to it once their author left the link set (Carried), in causal order, each
     carried record as another replica of the member's own principal (mutations/admission.yaml,
-    Carried), a creator's batch answered before the batch that read its row, and an author's records
-    as one run in counter order from the one after the last the deployment admitted, which admits a
-    batch in its order: the member's own go in the batches its driver pushes with no session, held
+    Carried), a creator's record answered before the record that read its row, and an author's records
+    in counter order from the one after the last the deployment admitted, each a call of its own
+    (sync/push.yaml, Batch): the member's own go in the calls its driver pushes with no session, held
     back from the first that waits, and one a neighbour pushes for it holds back every later one
     until the neighbour's admission is heard, so no record is pushed twice. A record that stands on
     another member's record, its run having read a row that record inserted or its field rows
@@ -971,8 +971,9 @@ Carried:
     (sync/upgrade.yaml, Held), telling each link so (`lane`) as it opens and on each change; a later link
     to the same device takes over from an earlier one, which may be half open, and a record handed
     over a link that ends, or to an end whose lane fell, is handed again. Its host pushes the
-    records it takes as carried batches under the replica and root their author pushes them as,
-    one call on the wire at a time, each author's as one run in counter order, each carrying as
+    records it takes as carried pushes, one record a call (sync/push.yaml, Batch), under the
+    replica and root their author pushes them as, one call on the wire at a time, each author's in
+    counter order, each carrying as
     `y` the room frames its author signed in its commit as this end's scopes hold them, its frame
     having reached the end by the stream before the record, and each only once the deployment
     admitted every record this end itself queued before taking it, since its author may have

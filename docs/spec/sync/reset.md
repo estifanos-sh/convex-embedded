@@ -151,8 +151,8 @@ device, never vanished (principles.NoLoss).
 
 It clears every table a contract shaped: the fields' control documents, rendered digests,
 roots, list and key indexes, seeds and their marks, id ranges, nodes, pages and logs; each chunked
-field's heads, bodies, maps, names, rows, markers, hosted counters, adoption logs and applied states; each writer's admission, receipts and
-ancestry; uploads; and every pass's marker. Rows of the application stand with the values
+field's heads, bodies, maps, names, rows, markers, hosted counters, adoption logs and applied states; each writer's admission, receipts, renders of each field it
+wrote and ancestry; uploads; and every pass's marker. Rows of the application stand with the values
 rendered in them (fields/log.yaml, Rendered).
 
 ## Kept
@@ -396,11 +396,12 @@ the moved epoch again, is the event that keeps and empties it.
 
 ## Pushed
 
-Each push that writes (a batch, an upload's reservation or binding, a snapshot's open or close)
-names the epoch its store replicated, and the deployment refuses one naming another
-`EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing: each component write the
-push makes reads the epoch in its own transaction, before the state's stamp, so a push that writes
-nothing reads none. A push the session sends
+Each push that writes (a record's call, an upload's reservation or binding, a snapshot's open or
+close) names the epoch its store replicated, and the deployment refuses one naming another
+`EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing: the push reads the epoch with
+the state's stamp on its stale snapshot, before its handler, and an epoch that moved past that
+snapshot rolls the call back whole (fields/log.yaml, Snapshot), so a push that writes nothing reads
+none. A push the session sends
 again on a new connection after a reset, as Convex resends every unanswered mutation, is held
 (Held), and its record replays from the reopened store's outbox. A store that has read no epoch
 sends none of them: the session's first identity read, whose answer names the epoch, ends the wait.

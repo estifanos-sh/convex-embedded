@@ -49,7 +49,9 @@ Tail:
     its page's newest write lands, naming the cursor it filed and the rows landed beside it, one
     read an answer however much it moved (sync/pages.yaml, Watch), as a paginated Convex client
     subscribes anew with new arguments, for a rerun of the old watch reads again every row since the cursor it
-    named; a tail stopping at the device's own row whose push has not answered files nothing and
+    named. The advance is one query-set modification: the device adds the watch naming the new
+    cursor and removes the one it replaces in one `ModifyQuerySet` message, as Convex's client
+    does, so an advance costs no round trip beyond the watch's own answer; a tail stopping at the device's own row whose push has not answered files nothing and
     watches again when a push answers; a tail stopping before a row naming a counter of another
     writer the field lacks files what preceded it and names the field `behind` in its page's next
     read; a follow that changes what a page names of its field, the field followed anew, first under

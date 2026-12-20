@@ -20,12 +20,10 @@ Reads:
   rule: >-
     The run reads every collaborative field of a row at one state, the head: what the row renders
     on the push's snapshot with its writer's rows the record's frontier names on top, for a field
-    of the row the record does not name its writer's rows before the record, the call's
-    records before it among them (the call's own if the call started it), one set closed per writer
+    of the row the record does not name its writer's rows before the record, one set closed per writer
     (Cut; `lean/Embedded/Snapshot.lean`, `rendered_one`, `own_closed`), never a field at the
     frontier its device read it and another at the row. A field held as chunks reads its row, the
-    render of its control (Versioned), as the run read it on the stale snapshot or as the run's
-    records before it left it, a declared argument held to `render(S + ops)` (fields/log.yaml,
+    render of its control (Versioned), as the run read it on the stale snapshot, a declared argument held to `render(S + ops)` (fields/log.yaml,
     Prepared, Hold); plain reads answer the deployment's state. A
     record still carries its frontier for each field it writes: its row is logged against it, and
     its write is judged by that row applied at the head (fields/log.yaml, Faithful).
@@ -107,15 +105,13 @@ Cut:
     (Answered) (`lean/Embedded/Snapshot.lean`,
     `closed_one`, `cut_closed`, `landed_cut`, `rendered_cut`, `pending_cut`, `rendered_closed`,
     `rendered_one`, `answered_one`; torn otherwise, `split_torn`, `hosted_counters`). In a push, a
-    record's run writing a held field it does not name writes it through the hosted path (fields/log.yaml,
-    Hosted), below every later record of the call: the push's step folds the record's write as its
-    run returns, and the step of each later record holding the field prepares it on what that write
-    left, never adopting it as an outside write nor starting the field a second time; a chunk row
-    keys at its record's place in the push (fields/log.yaml, Cursor). No record of the call before
-    that write folds above it: each record's step folds it before the next record runs
-    (fields/log.yaml, Hold), so the write stands on `S` with every earlier record of the call, as
-    Convex runs a mutation on what the last one committed. A row's held fields land at one bound, its settle and its
-    hold folding them together (fields/log.yaml, Slice, Hold).
+    record's run writing a held field it does not name makes the record mixed (fields/hosted.yaml,
+    Unnamed): its push settles the row inline, after the handler, folding every unfolded row of the
+    row in log order, then the deployment writer's row compiled for that field (fields/log.yaml,
+    Hosted) and the record's own last, never adopting the write as an outside one (fields/log.yaml,
+    Hold), so the write stands on `S` with every earlier record, as Convex runs a mutation on what
+    the last one committed. A row's held fields land at one bound, its settle or inline settle
+    folding them together (fields/log.yaml, Slice, Hold).
   from: [principles.Convex, principles.Deterministic, Row, Frontier, fields/log.Cursor]
 
 Named:
@@ -465,23 +461,21 @@ Versioned:
     control last wrote there (an outside write: a restore, a forged or an erased entry). So two
     folds of one field both write its row and conflict there, as two plain patches of one row do,
     and a component document two folds write is never written by one the row does not order (owner
-    ruling 12-11). A holding push writes the row with the fold (fields/log.yaml, Hold), and its
-    settle finds nothing to patch. Every push that leaves a row's ordered ops unfolded (Last: a
-    move, a hang, an item's set, a mark, any keyed op but a count field's difference), logged for
-    the settle, writes the row as a plain patch would, its entry a fresh version the control never
-    wrote: a push folding or leaving ordered ops of the field beside it meets it on the row and
-    Convex orders them, the conflict on the row alone, never on component state, at one row write,
-    and the next fold, finding the entry other than the control's, writes the row
-    (`lean/Embedded/Snapshot.lean`, `logged_writes_entry`, `logged_folds`). A call is refused as a
+    ruling 12-11). A pure push writes neither the row's entry nor the field's value: it appends only
+    its log row, and the row's settle folds it and writes both; a mixed push and a hosted run settle
+    the row inline with the settle's own fold and render, and write both as it does. A settle and an
+    inline settle are the only writers of the field's state and of the row's collaborative column,
+    its version among it (fields/log.yaml, Settled, Hold, Hosted; `lean/Embedded/Appended.lean`,
+    `field_writers`). A call is refused as a
     restored pair against the row version the control keeps. So after every commit the row's entry
-    is the control's row version, or the one a push left ordered ops under, and the row's value is
+    is the control's row version, and the row's value is
     what the control's state renders, or, for a first state whose row holds items without `_id`s,
     what it renders less the `_id`s it derives (Assigned); a reader judges an outside write
     by the value against the control's digest and lays the field again from the row
     (fields/log.yaml, Reseeded), never by the entry, which a first state leaves unwritten. A re-seed
     issues counter plus one under a nonce every reader derives alike, and the control names it as
     `seeded`, which a chunk answer carries so a device realigns its head on every answer naming
-    another (fields/log.yaml, Flipped).
+    another (fields/log.yaml, Reseeded).
   from: [Last, principles.Cost, principles.NoLoss]
 
 Behind:
@@ -548,8 +542,8 @@ Holds:
     wspikem2 measured 1.23 MB, a 20,000-item list in 478 documents). A held text renders its row
     only where a char it shows moved since its row last showed it (placed, taken out, hidden, shown
     again or spelled otherwise), or while it shows none: a landing or a verdict that leaves every
-    shown char where it stood writes nothing, so the calls a push is cut into (sync/push.yaml,
-    Batch) render the text once a change, never once a call.
+    shown char where it stood writes nothing, so a writer's calls, one a record (sync/push.yaml,
+    Batch), render the text once a change, never once a call.
   from: [Unlogged, fields/base.Device, fields/log.Unrendered, principles.OnePath, principles.Events]
 
 Born:

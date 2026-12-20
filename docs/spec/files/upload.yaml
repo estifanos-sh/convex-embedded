@@ -3,7 +3,7 @@
 Order:
   rule: >-
     A record naming a file still uploading (in its arguments, a carried revision or its stored
-    files) waits for it however many are queued, the batch before it ending first.
+    files) waits for it however many are queued, the calls before it going first.
   from: [principles.NoLoss, principles.Deterministic]
 
 Named:
@@ -15,7 +15,7 @@ Named:
 
 Reserve:
   rule: >-
-    Uploads go through the push endpoint beside its batches on the one session, and there is no
+    Uploads go through the push endpoint beside its records' calls on the one session, and there is no
     upload function: `upload` reserves by identity key, replica, local id, sha256, size and
     whether the file is sealed (fields/sealed.yaml, Stated), answering an upload URL or the file
     an earlier attempt bound.

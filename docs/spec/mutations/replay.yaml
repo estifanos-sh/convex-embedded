@@ -1,4 +1,4 @@
-# Replay: how the deployment runs a device's batch (`embedded:push`): each record's replicated
+# Replay: how the deployment runs a device's call (`embedded:push`): its record's replicated
 # mutation, once.
 
 Transport:
@@ -12,7 +12,7 @@ Transport:
     build from what the push already validated, carry no validator Convex would parse and check
     again on every nested call; each list their validator declares goes as pages of at most
     Convex's 8,192 items an array, walked along that validator, and what it holds as `v.any()`
-    (rows, arguments, a handler's value) as it is, so no count of rows, fields or records a call
+    (rows, arguments, a handler's value) as it is, so no count of rows or fields a call
     carries fails a nested call untyped.
   from: [principles.Convex, principles.Cost, sync/pages.Transport]
 
@@ -40,22 +40,21 @@ Stale:
 
 Admitted:
   rule: >-
-    A record's admission is decided in the transaction of its settle, which reads its replica's
-    admission row: a record that row does not admit (a receipt, an acknowledged, reclaimed,
-    out-of-order or clock-refused counter, an unbound root) has its run rolled back, writing nothing,
-    and is answered from that row; one whose handler throws commits nothing and is refused as its
-    stub (sync/push.yaml, Refused). A call reads ahead only what its
-    records name: the `B` of the collaborative fields each reads or writes, and the admission of its
-    records only once one of them was not admitted, so a plain record's push makes one component call, its settle, and a batch of plain records one
-    a record.
+    A record's admission is decided in its push's transaction before its handler runs, by reading
+    its replica's admission row: a counter that row does not file as the next (a receipt, an
+    acknowledged, reclaimed, out-of-order or clock-refused counter, an unbound root) runs nothing,
+    writes nothing and is answered from that row (sync/push.yaml, Behind); one whose handler throws
+    commits none of the handler's writes and is filed refused (sync/push.yaml, Refused). A call
+    reads ahead only what its record names: the `B` of the collaborative fields it reads or writes,
+    so a plain record's push reads one admission row and writes its receipt.
   from: [mutations/admission.Verdict, sync/push.Refused, principles.Cost]
 
 Held:
   rule: >-
-    A push call reads its replica's admission row once, in its admit, or in its first settle where it
-    asked no answer and made no admit, and holds it: each settle of
-    the call, a replay's or a refusal's, is handed the row as the call holds it and answers the row
-    as it leaves it, so no settle reads it again, and the call answers a record whose counter the
+    A push call reads its replica's admission row once, in its admit, or in its settle where it
+    asked no answer and made no admit, and holds it: the call's settle, a replay's or a refusal's,
+    is handed the row as the call holds it and answers the row as it leaves it, so no settle reads
+    it again, and the call answers a record whose counter the
     row's cursor passed from its receipt without running its handler. Only the call's own settles
     write the row in its transaction, and a settle rolled back with its run leaves the call holding
     the row as it was, so the row held is the row stored.
@@ -67,53 +66,40 @@ Calls:
     run makes one component mutation for all the fields it writes: it compiles them on the run's
     snapshot by a stale query of its own, for Convex reads a snapshot outside the read set only so
     (fields/log.yaml, Snapshot), naming there the ids the run knows no lineage of
-    (fields/lineage.yaml, Unhosted), and logs them under the digest their rows render to, the pairs
-    it named hosting the lineages its cuts place, and hands those pairs back, so the run renders its
-    rows with no call more. A pushed record makes two nested calls: its step, handed every row it
-    names as the push's call read it in its transaction before it crossed, once for all its
-    records, for a component reads no application table and the call reads those rows already to
-    place its held fields (fields/log.yaml, Snapshot), so no record reads a row it names again; and
-    `fields/view`, which answers, in one call at the first read or verdict that needs a field it
-    names, every field it names, each with its row's digest alone, and hands back the pairs of the
-    minted ids its cuts place (fields/lineage.yaml, Rendered), so a record carries its change into
-    the component and never its row's value or its ids' lineages; and the push's step logs its writes
-    after, for the handler is the application's code and runs in the application's context between
-    them. A field of a row the run finds none of, the record's own insert among them, is viewed
-    holding nothing: an id the record inserts names no hosted row before it runs, so it is not
-    looked up. A stale answer stands only on the transaction's snapshot, and a pushed row lagged or
-    unstated stands only once the transaction reads it, for only a read in the transaction enters
-    the read set Convex checks at commit (fields/log.yaml, Stated, Hold), and a row whose digest
-    differs is adopted only there (fields/log.yaml, Adopted): a component reads no application
-    table, so only the run can hand it the row's value, and handing it on every record to spare this
-    call costs each the row's bytes; those fields alone are asked once more, together, in one
-    `fields/view` in its transaction, each with its row's value and the positions of the ids the run
-    knows no lineage of, which the view names from the field and its insertions, and a render on an
-    older snapshot is rendered again there (fields/log.yaml, Snapshot). A Head makes no call more:
-    its run hands the push's step the value it wrote and the row's value, each id it knows the lineage
-    of spelled as that lineage, with the positions of the ids it knows no lineage of, and the push
-    names them (fields/lineage.yaml, Unhosted). A batch reads no admission before its records, each
-    record's push reading its own, as Admitted designs it. A merge's run renders its row from the
-    cuts its view answered before the call and hands the digest that render names and whether it
-    leaves the row unmoved, never the row's value; handed what a Head's row holds, the mutation that
-    logs it hosts the minted ids its cuts place by their insertions, this record's filed first;
-    either names the digest the row renders to and raises what it leaves unmoved, so the run stamps
-    a Head's digest again only for a minted id its cuts place that no replay inserted; a row holding
-    an id whose hosting moves is handed nothing, and its run stamps it. A record whose handler calls
-    another replicated function seats its values in its rows for the call to read
-    (mutations/nested.yaml, Seated), so a nested call makes no call of the component's. A held
-    field has no field log (fields/merge.yaml, Unlogged), so `fields/view` names none: a record
-    writing only held fields, at head or not, makes the push's one call alone, its fields judged on their
-    chunks.
+    (fields/lineage.yaml, Unhosted), and settles each row it wrote inline in the same call, the pairs
+    it named hosting the lineages its cuts place (fields/hosted.yaml, Write; fields/log.yaml,
+    Hosted). A pushed record is one call (sync/push.yaml, Batch), its handler run through its
+    transport as one nested `ctx.runMutation` whose `transactionLimits` keep back what filing a
+    refusal costs (sync/push.yaml, Refused). A pure record's push then appends a log row to each
+    field the record wrote and files its receipt, writing no field's state and rendering nothing,
+    and the row's settle folds it later (fields/log.yaml, Hold, Settled): it reads the rows it
+    names, each field's settled state and its writer's own unfolded rows on its stale snapshot,
+    outside its read set, reading in its transaction only what the record names that the snapshot
+    lacks, a point read of rows never rewritten (fields/log.yaml, Snapshot), and leaves the record's
+    premises to its settle, the only record a settle refuses. A mixed record's push settles each row
+    it writes inline, inside the handler's nested call after the handler, with the settle's own fold
+    and render: it adopts a write outside the log first, judged against the row as it stood before
+    the handler (fields/log.yaml, Adopted), folds the row's unfolded rows in log order and its own
+    record last, judging every premise of the record there, and renders the row, reading and writing
+    the row's control as a settle does, so it conflicts as plain Convex's write of the row does; a
+    record that does not fit or whose premise fails throws there, and the push files it refused
+    (fields/log.yaml, Hold, Prepared). A field of a row the run finds
+    none of, the record's own insert among them, is read holding nothing: an id the record inserts
+    names no hosted row before it runs, so it is not looked up. A record whose handler calls another
+    replicated function seats its values in its rows for the call to read (mutations/nested.yaml,
+    Seated), so a nested call makes no call of the component's.
   from:
     [
       Admitted,
-      fields/merge.Unlogged,
+      sync/push.Batch,
+      sync/push.Refused,
       fields/log.Hosted,
       fields/log.Snapshot,
-      fields/log.Rendered,
-      fields/log.Adopted,
-      fields/log.Stated,
       fields/log.Hold,
+      fields/log.Prepared,
+      fields/log.Adopted,
+      fields/log.Settled,
+      fields/log.Control,
       fields/lineage.Unhosted,
       runtime/meta.Stale,
       principles.Cost,
@@ -121,11 +107,12 @@ Calls:
 
 Run:
   rule: >-
-    Each admitted record runs its mutation through its transport in a nested `ctx.runMutation` of its
-    own, under what the call has left less what settling a refusal spends; a record whose admission or
-    read-ahead throws is refused as a run that throws is, so only Convex's own rollback (time,
-    memory) leaves a call untyped; a conflict past its retries closes the socket (sync/push.yaml,
-    Lost).
+    An admitted record runs its mutation through its transport as one nested `ctx.runMutation`, its
+    `transactionLimits` leaving the headroom to file a refusal: a throw, a Convex limit, the user
+    timeout or memory exhausted, or a throw of its admission or read-ahead, is caught and filed
+    refused on the record's receipt (sync/push.yaml, Refused), so only a failure no handler threw
+    leaves a call untyped (sync/push.yaml, Resent); a conflict past its retries closes the socket
+    (sync/push.yaml, Lost).
   from: [principles.Typed, principles.NoLoss]
 
 Addressed:
@@ -135,8 +122,7 @@ Addressed:
     table holds the number, which it learns from the id of each row of that table it reads and
     from a table that takes an id; until then it asks, in turn, each visible table whose number the
     run does not know, and learns the number of the one that takes the id. A nested call starts
-    knowing the numbers its caller knows, which its arguments carry. A record's run hands the
-    numbers it learned to its call's later records with its pairs (fields/lineage.yaml, Shared), so
+    knowing the numbers its caller knows, which its arguments carry, so
     a call scans in turn at most once for each table it addresses, that first access still asking
     each visible table whose number the call does not yet know, and every later access of that
     table asks it alone. An id no visible table takes reads as none to `get`, and `patch`, `replace`
@@ -145,63 +131,15 @@ Addressed:
 
 Runs:
   rule: >-
-    Consecutive records of a call naming replicated functions of one module, carrying no file nor
-    the reserved argument and naming, in their arguments or fields, only rows the call has not
-    written and the deployment holds, are a run, which ends before the first record that is not,
-    one naming a row an earlier record of the run inserts among them, in its fields or its held
-    fields, whose id the call binds only once that record ran (storage/ids.md, Behind); one naming
-    such a row in its arguments alone is of the run, the call leaving that id as its device minted
-    it and the run binding it as its call would once the records before it ran: to the row the
-    earlier record's run inserted for it, or to an id of its table naming no row where none did
-    (`lean/Embedded/Behind.lean`, `run_binds_alone`), which only a lookup binds, so the run ends
-    before a record naming an id an earlier record of it minted for an insert its run did not make
-    and that record runs first in the next, its call counting the lookup; a record a run ended before runs
-    alone, and the call reads no record twice to find a run (principles.Cost): a run that ends
-    short of its walk keeps the views of the records after it: each record of the next run on a
-    field the run before named is handed what that field's last record of it left, the base of the
-    next record on that field, and renders from a view of its own (fields/log.yaml, Settled); only a record naming a row the call wrote, or one whose field's record
-    before it in the walk ran alone, is prepared again; the push's call reads every row its
-    records name once, in its transaction before it crosses, and hands each record's step its own
-    of them, those the call's earlier records wrote aside, which the step reads in the transaction
-    (fields/log.yaml, Snapshot), one `fields/walk` answers each record what its own
-    view would with the run's earlier records logged (fields/log.yaml, Settled), and the push runs
-    each record through the module's run transport, a nested step a record whose throw rolls back
-    that record alone, each under its own run, seed, clock, name and argument validation, its plain
-    effects staying in the push's transaction, and logs and folds it in that step before the next
-    record runs (fields/log.yaml, Hold), so each record is prepared on what the call's records
-    before it left, a respelled write leaving its field as its ops would and the next record on the
-    field reading what it wrote (fields/lineage.yaml, Respelled). The run is handed once the
-    call's tail of every field its records name, the tails the walk was asked with, and each record
-    those of the fields it names, raised by the rows the call logged before it; a record renders
-    from the walk's view of it where no record before it in its walk named the field or the one of
-    the call before it on the field rendered its row there unrefused, for the walk renders a later
-    record as if the ones before it rendered, and otherwise from a view on the snapshot over its
-    tails (fields/log.yaml, Snapshot, Settled), in the push's transaction. A record that throws is
-    refused with its first error, its step rolled back with every effect its handler made, and the
-    call goes on past it, so a handler runs once in a call. A run ends where a record
-    would cross the line or the call's answer bytes, the line holding back each field's fold once
-    a run however many of its records log to it, and holds the records its argument's bytes, as
-    Convex measures them, admit; past a run of its call that ended before the records it was
-    handed, it holds at most twice the records that run replayed, and past one that replayed every
-    record it was handed, twice those (the factor is any ratio above one, doubling as a Vec grows, not
-    a tuned number), so however early its runs end a call hands each record a
-    bounded number of times (principles.Cost); no other count of records bounds it. A field held
-    as chunks crosses into the run as its merged value: each record reads its row as the run read it
-    or as the call's record before it on the field left it, and its declared argument is handed
-    `render(S + ops)` by the push's step that runs it (fields/log.yaml, Hold); a record answers what
-    it left only when that is another value. The push reads its replica's
-    admission once and writes it once, at its end, each record after the first admitted from what
-    the one before it settled when it names the same root, identity and epoch at the next counter.
-    It opens every tail its records are handed before it logs a row (fields/log.yaml, Shown) and
-    shares each field's tail across its records, the push handed it once however many of
-    them name it, the tails its records hand of one field merged into one before the call
-    (fields/log.yaml, Settled), so a record's prior row is the run's row before it
-    on its field, held by binary search and read from nothing once the field's rows of the run's
-    counters are its own, and each record answers only the rows it added. Its records wake as a
-    call's do (fields/log.yaml, Settled): the first to name a field schedules its wake, and every row
-    of the call naming it names that job. A run or its walk whose context passes its second of user
-    time fails the call untyped, and the device halves it (sync/push.yaml, Untyped).
-  from: [Calls, Run, Admitted, fields/log.Hold, fields/log.Snapshot, principles.Cost]
+    A call carries one record (sync/push.yaml, Batch), so no two records share a run: each record's
+    handler runs once, in its own call (Run), on what the calls before it committed, for they
+    committed before it began (sync/push.yaml, Serial). A record naming a row an earlier record
+    inserted, in its arguments, its fields or its held fields, names it by the id its device
+    minted, which its push binds through its writer's `mints` pages to the row the earlier record's
+    run inserted for it, or to none where that run made no such insert (sync/push.yaml, Chained;
+    storage/ids.md, Behind). A pure record's log rows wake their row's settle, and a mixed record's
+    push settles its row inline as a hosted run does (fields/log.yaml, Settled, Hold, Hosted).
+  from: [Calls, Run, Admitted, sync/push.Batch, sync/push.Chained, principles.Cost]
 
 Owned:
   rule: >-
@@ -213,8 +151,7 @@ Owned:
 
 Budget:
   rule: >-
-    A later record the call's budget cannot hold, or that crosses a Convex limit, ends the call, which
-    answers the records it ran; a first record crossing a limit is refused `limitExceeded`.
+    A record crossing a Convex limit is refused `limitExceeded`, filed on its receipt (Run).
   from: [Run, principles.OnePath]
 
 Truth:

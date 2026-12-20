@@ -51,7 +51,7 @@ Own:
   rule: >-
     The mutations in flight are the application's own, as Convex's `inflightMutations` counts the
     mutations its code asked for: the protocol's requests (pages, opens, snapshots, identity reads,
-    uploads, push batches) never count, and the device writes committed and not yet settled count
+    uploads, push calls) never count, and the device writes committed and not yet settled count
     through the store, from the commit to the deployment's settlement.
   from: [Inflight, principles.Convex]
 

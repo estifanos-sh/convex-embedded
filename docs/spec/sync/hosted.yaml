@@ -114,7 +114,7 @@ Logs:
     runtime has (`udf-runtime/src/02_console.ts`), which the device strips to the line Convex
     prints, a timer's warning among them; a line of a push no record's tag names (Convex's own, its
     log overflow notice or a limit's warning) prints with the record whose line it follows, or the
-    call's first record, as Convex's client prints every line of its call; a page is named by the
+    call's record, as Convex's client prints every line of its call; a page is named by the
     query it holds (a call it cannot name is named by its own path). The native libraries print none, as
     Convex's mobile clients print none until the application asks for their log.
   from: [principles.Convex]
