@@ -123,15 +123,6 @@
     "side": "device",
     "kind": "text",
     "axis": "history",
-    "op": "push",
-    "counter": "file bytes",
-    "growth": 3.9,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
     "op": "refuse",
     "counter": "allocations",
     "growth": 3.1,
@@ -144,15 +135,6 @@
     "op": "refuse",
     "counter": "allocated",
     "growth": 3.8,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "refuse",
-    "counter": "file bytes",
-    "growth": 25.0,
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
   },
   {
@@ -180,24 +162,6 @@
     "op": "sync:held",
     "counter": "allocations",
     "growth": 2.4,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "sync:held",
-    "counter": "allocated",
-    "growth": 2.9,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "sync:held",
-    "counter": "file bytes",
-    "growth": 3.4,
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
   },
   {
@@ -252,15 +216,6 @@
     "op": "refuse",
     "counter": "allocated",
     "growth": 3.9,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "records",
-    "op": "refuse",
-    "counter": "file bytes",
-    "growth": 16.7,
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
   },
   {
@@ -731,31 +686,6 @@
     "entropy": 282,
     "owner": "relaunch carry (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
     "cause": "a page drafted, then a private space created and the app relaunched before quiet: the drafted page never reaches the deployment"
-  },
-  {
-    "side": "oracle",
-    "class": "agreed | device # out of the deployment's reach lists a block of page # twice",
-    "steps": [
-      {
-        "op": "break",
-        "at": 1,
-        "block": 0
-      },
-      {
-        "op": "break",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "gather"
-      }
-    ],
-    "entropy": 43,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "both devices break a block, then quiet and the deployment out of reach: a device's outline or blocks page lists one block twice"
   },
   {
     "side": "planted",
