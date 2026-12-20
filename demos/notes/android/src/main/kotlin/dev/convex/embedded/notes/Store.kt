@@ -288,7 +288,6 @@ class Pages<Item>(
     private val taken = ArrayList<PageResult<Item>>()
     private val given = ArrayList<Int>()
     private val seen = HashSet<String>()
-    private var reopened = false
 
     init {
         add(null)
@@ -305,9 +304,10 @@ class Pages<Item>(
         if (!last.isDone && pages.all { it.value != null }) add(last.continueCursor)
     }
 
+    /** Asks a failed page again: the list is loading at that page until it answers. */
     fun reopen() {
-        if (_state.value.broken) reopened = true
         pages.forEach { it.reopen() }
+        read()
     }
 
     fun close() {
@@ -348,7 +348,6 @@ class Pages<Item>(
             taken.add(result)
             given.add(tail.size - before)
         }
-        if (missingAt < 0) reopened = false
         val combined = if (tail == previous.subList(kept, previous.size)) previous else previous.subList(0, kept) + tail
         val failed = if (missingAt >= 0) {
             when (val s = pages[missingAt].current) {
@@ -362,7 +361,7 @@ class Pages<Item>(
             missingAt == 0 && failed != null -> PagesState.FailedFirst(failed.failure, failed.code)
             missingAt == 0 -> PagesState.LoadingFirst
             failed != null -> PagesState.Loaded(combined, PagesState.Tail.FailedMore(failed.failure, failed.code), taken.size)
-            missingAt > 0 || reopened -> PagesState.Loaded(combined, PagesState.Tail.LoadingMore, taken.size)
+            missingAt > 0 -> PagesState.Loaded(combined, PagesState.Tail.LoadingMore, taken.size)
             pages.lastOrNull()?.value?.isDone == true -> PagesState.Loaded(combined, PagesState.Tail.Exhausted, taken.size)
             else -> PagesState.Loaded(combined, PagesState.Tail.CanLoadMore, taken.size)
         }
