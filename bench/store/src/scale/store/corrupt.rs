@@ -47,6 +47,13 @@ pub enum Flaw {
     Identity,
     /// A cached identity state naming another partition than the one the store holds active.
     Misidentified,
+    /// A table's hosted number record its codec refuses, met as a write reads it.
+    Hosted,
+    /// The same record, met as the store notes a number the deployment named.
+    Noted,
+    /// A forward record beside a call that is not forwarded (docs/spec/storage/outbox.md,
+    /// Forwarded), met as a carry reads it.
+    Forwarded,
 }
 
 impl Flaw {
@@ -67,6 +74,9 @@ impl Flaw {
             Self::Replica => "replica",
             Self::Identity => "identity",
             Self::Misidentified => "misidentified",
+            Self::Hosted => "hosted",
+            Self::Noted => "noted",
+            Self::Forwarded => "forwarded",
         }
     }
 }
@@ -270,7 +280,10 @@ pub(super) fn damage(
         | Flaw::Sends
         | Flaw::Replica
         | Flaw::Identity
-        | Flaw::Misidentified => {}
+        | Flaw::Misidentified
+        | Flaw::Hosted
+        | Flaw::Noted
+        | Flaw::Forwarded => {}
     }
     Ok(path)
 }
@@ -295,6 +308,7 @@ fn keyed(
 
 /// Meets `flaw` with the instance open over the damaged image: the error the call that met it
 /// answered, if one did.
+#[expect(clippy::too_many_lines, reason = "docs/spec/storage/end.md, Corrupt")]
 fn meet(
     store: &Arc<EmbeddedStore>,
     path: &str,
@@ -398,6 +412,32 @@ fn meet(
             store.migration().prepare(&notes())?;
             store.misidentified()?;
             store.step(&mut |_| store.identity().user().map(drop)).err()
+        }
+        Flaw::Hosted => {
+            store.migration().prepare(&notes())?;
+            store.unhosted(NOTES)?;
+            store
+                .step(&mut |_| store.id().hosted().number(NOTES).map(drop))
+                .err()
+        }
+        Flaw::Noted => {
+            store.migration().prepare(&notes())?;
+            let at = 1 << 20;
+            put(store, "noted", at)?;
+            store.unhosted(NOTES)?;
+            let named = [storage::RemoteIdMap {
+                table: NOTES.to_owned(),
+                server_document_id: super::convex_id(at),
+                local_document_id: note(at),
+            }];
+            store.step(&mut |_| store.id().name(&named).map(drop)).err()
+        }
+        Flaw::Forwarded => {
+            store.migration().prepare(&notes())?;
+            store.unforwarded("forwarded")?;
+            store
+                .step(&mut |_| store.outbox().carry(&[]).map(drop))
+                .err()
         }
         Flaw::Frame | Flaw::Tail | Flaw::Format | Flaw::Mixed => None,
     })

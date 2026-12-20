@@ -1,7 +1,5 @@
 //! docs/spec/storage/outbox.md, Reconcile
 
-use std::convert::Infallible;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::scoped;
@@ -256,15 +254,16 @@ impl Outbox<'_> {
                         let Some(mut call) = outbox.read(&id)? else {
                             continue;
                         };
-                        match std::mem::replace(&mut call.outcome, Outcome::Run) {
-                            Outcome::Forwarded(forward) => {
-                                requeued.waiting.push((call, forward, forwarded));
-                            }
-                            outcome => {
-                                call.outcome = outcome;
-                                requeued.replays.push(call);
-                            }
-                        }
+                        // docs/spec/storage/outbox.md, Forwarded
+                        let Outcome::Forwarded(forward) =
+                            std::mem::replace(&mut call.outcome, Outcome::Run)
+                        else {
+                            return Err(StorageError::corrupt(
+                                "a forwarded call",
+                                format!("call {id} has a forward record but is not forwarded"),
+                            ));
+                        };
+                        requeued.waiting.push((call, forward, forwarded));
                     }
                     Ok(requeued)
                 })
@@ -806,9 +805,7 @@ impl Txn<'_> {
         let time = fields.remove("_creationTime");
         let row = value::Value::Object(fields);
         let numbers = self.numbers();
-        if let Ok(Some(_)) =
-            validator.refusal(&row, table, &|table| Ok::<_, Infallible>(numbers(table)))
-        {
+        if validator.refusal(&row, table, &numbers)?.is_some() {
             return Ok(None);
         }
         let value::Value::Object(mut fields) = row else {

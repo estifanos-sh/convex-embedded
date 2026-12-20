@@ -1,5 +1,4 @@
 use std::cell::OnceCell;
-use std::convert::Infallible;
 
 use rustc_hash::FxHashMap;
 use value::{Reader, Validator, Value};
@@ -108,7 +107,7 @@ impl Target {
     pub(crate) fn admits(
         &self,
         push: &Push,
-        numbers: &dyn Fn(&str) -> Option<u32>,
+        numbers: &dyn Fn(&str) -> Result<Option<u32>, StorageError>,
     ) -> Result<bool, StorageError> {
         let tables = self.tables()?;
         let replicated = |name: &str| {
@@ -127,14 +126,9 @@ impl Target {
                     let Some(held) = replicated(table) else {
                         return Ok(false);
                     };
-                    if held.wire.as_ref().is_some_and(|wire| {
-                        matches!(
-                            wire.refusal(value, &held.def.name, &|table| {
-                                Ok::<_, Infallible>(numbers(table))
-                            }),
-                            Ok(Some(_))
-                        )
-                    }) {
+                    if let Some(wire) = &held.wire
+                        && wire.refusal(value, &held.def.name, numbers)?.is_some()
+                    {
                         return Ok(false);
                     }
                 }
@@ -193,9 +187,7 @@ impl Txn<'_> {
                 let id = row.remove("_id");
                 row.remove("_creationTime");
                 let numbers = self.numbers();
-                if let Ok(Some(detail)) = whole.refusal(&Value::Object(row), &def.name, &|table| {
-                    Ok::<_, Infallible>(numbers(table))
-                }) {
+                if let Some(detail) = whole.refusal(&Value::Object(row), &def.name, &numbers)? {
                     let id = match id {
                         Some(Value::String(id)) => id,
                         _ => String::new(),

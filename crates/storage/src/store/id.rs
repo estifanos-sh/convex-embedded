@@ -37,13 +37,16 @@ impl Txn<'_> {
         at: i64,
     ) -> Result<(), StorageError> {
         let key = format!("{HOSTED_TABLE_META}{table}");
-        let held = self.meta_kept(&key)?.and_then(|bytes| {
-            let (held, seen) = bytes.split_first_chunk()?;
-            Some((
-                u32::from_le_bytes(*held),
-                i64::from_le_bytes(*seen.as_array()?),
-            ))
-        });
+        let held = self
+            .meta_kept(&key)?
+            .map(|bytes| {
+                let (held, seen) = bytes
+                    .split_first_chunk()
+                    .and_then(|(held, seen)| Some((*held, *seen.as_array()?)))
+                    .ok_or_else(|| unhosted(table))?;
+                Ok::<_, StorageError>((u32::from_le_bytes(held), i64::from_le_bytes(seen)))
+            })
+            .transpose()?;
         if held.is_some_and(|(_, seen)| at <= seen) {
             return Ok(());
         }
@@ -105,8 +108,8 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(super) fn numbers(&self) -> impl Fn(&str) -> Option<u32> + '_ {
-        |table| self.hosted_number(table).ok().flatten()
+    pub(super) fn numbers(&self) -> impl Fn(&str) -> Result<Option<u32>, StorageError> + '_ {
+        |table| self.hosted_number(table)
     }
 
     pub(super) fn hosted_number(&self, table: &str) -> Result<Option<u32>, StorageError> {
@@ -117,9 +120,7 @@ impl Txn<'_> {
             .get(..4)
             .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
             .filter(|_| held.len() == 12)
-            .ok_or_else(|| {
-                StorageError::Invariant(format!("hosted table number of {table} is not 12 bytes"))
-            })?;
+            .ok_or_else(|| unhosted(table))?;
         Ok(Some(u32::from_le_bytes(number)))
     }
 
@@ -127,7 +128,10 @@ impl Txn<'_> {
         self.read_meta(&format!("{HOSTED_NUMBER_META}{number}"))?
             .map(|bytes| {
                 String::from_utf8(bytes).map_err(|_| {
-                    StorageError::Invariant(format!("table of hosted number {number} is not text"))
+                    StorageError::corrupt(
+                        "a hosted table record",
+                        format!("table of hosted number {number} is not text"),
+                    )
                 })
             })
             .transpose()
@@ -656,4 +660,14 @@ impl Txn<'_> {
 pub(super) enum Alias {
     Record(i64),
     Derive,
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unhosted(table: &str) -> StorageError {
+    StorageError::corrupt(
+        "a hosted table record",
+        format!("hosted table number of {table} is not 12 bytes"),
+    )
 }

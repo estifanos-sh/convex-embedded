@@ -441,6 +441,38 @@ impl EmbeddedStore {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
+    pub fn unhosted(&self, table: &str) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.write_meta(
+            &format!("{}{table}", super::views::id::HOSTED_TABLE_META),
+            b"x",
+        )
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unforwarded(&self, mutation_id: &str) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.driver.outbox_stage(crate::outbox::Frame::patched(
+                mutation_id.to_owned(),
+                txn.identity_key.read().as_ref().to_owned(),
+                "notes:put",
+                &value::Value::Null,
+                &[],
+                &[],
+                &[],
+                &crate::outbox::Outcome::Run,
+            ))?;
+            txn.origin_record_put(
+                mutation_id.as_bytes(),
+                &crate::types::Origin::PushForwarded(crate::types::Forwarded { barrier: 0 }),
+            )
+        })
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
     pub fn misframed(&self, room: &str) -> Result<(), StorageError> {
         let txn = self.lock();
         let identity = txn.identity_key.read();

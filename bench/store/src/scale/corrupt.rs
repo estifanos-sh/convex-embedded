@@ -2,7 +2,8 @@
 //! it, a torn tail, an arena record, store records their codec refuses (a document's stored
 //! value, a document's fields past its creation time, a kept room frame, a revision snapshot that
 //! is no object, a queued push's envelope, the count of sends, the replica record, the cached
-//! identity state and one naming another partition), an outbox header of another format and one whose two copies disagree on the
+//! identity state and one naming another partition, a table's hosted number met as a write reads it
+//! and as a named id notes it, a forward record beside a call not forwarded), an outbox header of another format and one whose two copies disagree on the
 //! format, each with `n` and `10n` calls queued and as many applied (docs/spec/storage/end.md,
 //! Corrupt and Torn; docs/spec/storage/outbox.md, Rot and Frozen: an outbox of another format
 //! empties with the store, its queued calls not replayed).
@@ -43,7 +44,7 @@ type Case = (
     bool,
 );
 
-const CASES: [Case; 15] = [
+const CASES: [Case; 18] = [
     (8, Flaw::Frame, "frame", None, 1, true, true),
     (8, Flaw::Tail, "tail", None, 1, false, false),
     (8, Flaw::Format, "format", None, 1, false, true),
@@ -133,6 +134,33 @@ const CASES: [Case; 15] = [
         8,
         Flaw::Misidentified,
         "misidentified",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Hosted,
+        "hosted",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Noted,
+        "noted",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Forwarded,
+        "forwarded",
         Some("EMBEDDED_STORE_ENDED"),
         2,
         true,

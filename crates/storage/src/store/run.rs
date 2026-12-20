@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
@@ -1704,7 +1703,7 @@ fn collaborative(
     runtime: &TableRuntime,
     keys: &[&str],
     value: &Object,
-    numbers: &dyn Fn(&str) -> Option<u32>,
+    numbers: &dyn Fn(&str) -> Result<Option<u32>, StorageError>,
 ) -> Result<Vec<Arc<str>>, StorageError> {
     let mut written = Vec::new();
     for key in keys {
@@ -1746,12 +1745,9 @@ fn collaborative(
         else {
             continue;
         };
-        if members.iter().any(|entry| {
-            matches!(
-                member.refusal(entry, "value", &|table| Ok::<_, Infallible>(numbers(table))),
-                Ok(Some(_))
-            )
-        }) {
+        if members.iter().try_fold(false, |refused, entry| {
+            Ok::<_, StorageError>(refused || member.refusal(entry, "value", numbers)?.is_some())
+        })? {
             return Err(refused(format!(
                 "{}.{key} holds a member its set's validator refuses",
                 runtime.def.name
@@ -1801,7 +1797,7 @@ fn stage_check(
     runtime: &TableRuntime,
     fields: Object,
     hosted: usize,
-    numbers: &dyn Fn(&str) -> Option<u32>,
+    numbers: &dyn Fn(&str) -> Result<Option<u32>, StorageError>,
 ) -> Result<(Object, usize), StorageError> {
     if fields.len() + 2 > Limits::OBJECT_FIELDS {
         return Err(exceeded(format!(
@@ -1816,9 +1812,7 @@ fn stage_check(
         return Err(exceeded(nested));
     }
     if let Some(validator) = &runtime.validator
-        && let Ok(Some(refusal)) = validator.refusal(&row, &runtime.def.name, &|table| {
-            Ok::<_, Infallible>(numbers(table))
-        })
+        && let Some(refusal) = validator.refusal(&row, &runtime.def.name, numbers)?
     {
         return Err(refused(refusal));
     }
