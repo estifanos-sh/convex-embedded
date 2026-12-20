@@ -1043,6 +1043,38 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               uploads: Array<{ ordinal: number }>;
             };
+            resent?: Array<{
+              entries: Array<ArrayBuffer>;
+              escrows?: Array<{
+                bytes: ArrayBuffer;
+                invite: string;
+                key: string;
+              }>;
+              invite?: {
+                escrow?: { bytes: ArrayBuffer; key: string };
+                token: string;
+              };
+              principal: string;
+              root?: string;
+              senders: Array<{
+                bytes: ArrayBuffer;
+                key: string;
+                sender: string;
+              }>;
+              stage?: {
+                device: string;
+                entries: Array<ArrayBuffer>;
+                key: string;
+              };
+              wraps: Array<{
+                bytes: ArrayBuffer;
+                filed?: true;
+                key: string;
+                kind: "device" | "link" | "recovery" | "account";
+                member: string;
+                recipient: ArrayBuffer;
+              }>;
+            }>;
             unrun?: {
               error: {
                 code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";

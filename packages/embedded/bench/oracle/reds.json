@@ -395,26 +395,6 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
-    "steps": [
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "type",
-        "at": 0,
-        "block": 2
-      }
-    ],
-    "owner": "engine (T-01a291c9), rift/carried",
-    "cause": "online and quiet, a keystroke in a block of Alice's sample workspace, which the deployment's own code inserted plain (samples.workspace), is refused for good: no device roots the sample space, so no keyring names it (fields/sealed.yaml, Rooted, Unkeyed)"
-  },
-  {
-    "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -431,30 +411,6 @@
     ],
     "owner": "coordinator (T-01a291cd-debc)",
     "cause": "a page made on a core relaunched a moment before, its view opened as the demo's (space, page, blocks, outline): once quiet its pages:get has answered nothing, still loading (principles.Deterministic)"
-  },
-  {
-    "side": "oracle",
-    "class": "written | device # pages:editTitle: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
-    "steps": [
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "title",
-        "at": 0,
-        "page": 2
-      }
-    ],
-    "owner": "engine (T-01a291c9), rift/carried",
-    "cause": "online and quiet, a keystroke in the title of Alice's sample page, which the deployment's own code inserted plain (samples.workspace), is refused for good: no device roots the sample space, so no keyring names it (fields/sealed.yaml, Rooted, Unkeyed)"
   },
   {
     "side": "oracle",

@@ -254,6 +254,8 @@ enum Then {
     Remove {
         block: usize,
     },
+    /// The device seated in the space its view opened (`spaces:seat`).
+    Seated,
 }
 
 /// A page the history made, the id its call returned, and each device's view of it.
@@ -319,6 +321,10 @@ pub(super) struct Rooms {
     /// What each device met since the last quiet: offline, a reconnect, a stall, a sign-in
     /// again, a relaunch, a power cut.
     episodes: [BTreeSet<&'static str>; DEVICES],
+    /// The spaces each device is seated in (`spaces:seat`), and the views whose `spaces:get`
+    /// has not answered yet, each `(device, watch, space)`.
+    seated: Vec<(usize, Value)>,
+    seating: Vec<(usize, u32, Value)>,
 }
 
 impl Rooms {
@@ -388,6 +394,7 @@ impl Rooms {
             ));
         }
         samples.reverse();
+        let seated = (0..DEVICES).map(|at| (at, space.clone())).collect();
         let mut rooms = Self {
             world,
             space,
@@ -395,6 +402,8 @@ impl Rooms {
             blocks,
             samples,
             episodes: [BTreeSet::new(), BTreeSet::new()],
+            seated,
+            seating: Vec::new(),
             pending: Vec::new(),
             failed: Vec::new(),
             watches: WATCHES,
@@ -568,6 +577,7 @@ impl Rooms {
 
     /// The calls that settled since the last step.
     fn collect(&mut self) -> Result<(), String> {
+        self.seat()?;
         for (at, call, name, excused, then) in std::mem::take(&mut self.pending) {
             let settled = self
                 .world
@@ -657,6 +667,7 @@ impl Rooms {
                     made.removed = true;
                 }
             }
+            Then::Seated => {}
         }
         Ok(())
     }
@@ -710,6 +721,43 @@ impl Rooms {
             .and_then(|page| page.views.get_mut(at))
         {
             *view = Some((get, blocks));
+        }
+        let space = self.place(page);
+        if !self.seated.contains(&(at, space.clone())) {
+            self.seating.push((at, blocks + 1, space));
+        }
+        Ok(())
+    }
+
+    /// The demo's seat (`spaces.ts`, `seat`): each view whose `spaces:get` answered its device
+    /// unseated calls `spaces:seat` once, as the apps do as a space opens.
+    fn seat(&mut self) -> Result<(), String> {
+        for (at, watch, space) in std::mem::take(&mut self.seating) {
+            let seated = match self.answer(at, watch) {
+                Some(CoreAnswer::Returned { value }) => match Value::decode(value) {
+                    Ok(Value::Object(fields)) => fields.get("seated").cloned(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match seated {
+                None => self.seating.push((at, watch, space)),
+                Some(seated) => {
+                    if self.seated.contains(&(at, space.clone())) {
+                        continue;
+                    }
+                    self.seated.push((at, space.clone()));
+                    if seated == Value::Boolean(false) {
+                        self.call(
+                            at,
+                            "spaces:seat",
+                            &object(&[("space", space)]),
+                            false,
+                            Then::Seated,
+                        )?;
+                    }
+                }
+            }
         }
         Ok(())
     }
