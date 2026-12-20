@@ -355,10 +355,13 @@ export class Replay {
       const key = this.#key();
       const order = (): Value =>
         Registry.value(
-          this.#store.docs(App.BLOCKS).find((each) => each.key === key)?.order ?? null,
+          this.#store.docs(this.#store.scoped(App.BLOCKS)).find((each) => each.key === key)
+            ?.order ?? null,
         );
       const hosted = (named: string): string => {
-        const doc = this.#store.docs(App.BLOCKS).find((each) => each.key === named);
+        const doc = this.#store
+          .docs(this.#store.scoped(App.BLOCKS))
+          .find((each) => each.key === named);
         if (doc === undefined) this.#fail("threw", `no block ${named}`);
         return String(doc._id);
       };
@@ -470,7 +473,9 @@ export class Replay {
 
   /** The block `rowId`'s `name` as its row holds it. */
   #blockRow(rowId: string, name: "order" | "cells"): Opened {
-    const doc = this.#store.docs(App.BLOCKS).find((each) => String(each._id) === rowId);
+    const doc = this.#store
+      .docs(this.#store.scoped(App.BLOCKS))
+      .find((each) => String(each._id) === rowId);
     return { kind: "value", value: Registry.value(doc?.[name] ?? []) };
   }
 
@@ -479,7 +484,9 @@ export class Replay {
   async #block(rowId: string, name: "order" | "cells" = "order"): Promise<Viewed> {
     const kind = name === "order" ? this.#app.order : this.#app.cells;
     const ref = Lineage.ref(App.BLOCKS, rowId, name);
-    const doc = this.#store.docs(App.BLOCKS).find((each) => String(each._id) === rowId);
+    const doc = this.#store
+      .docs(this.#store.scoped(App.BLOCKS))
+      .find((each) => String(each._id) === rowId);
     const seed = Registry.value(doc?.[name] ?? []);
     return await this.#store.read(this.#store.now, async (ctx) => {
       const reads = queried(ctx);
@@ -585,7 +592,7 @@ export class Replay {
 
   /** The deployment's `notes` row of `key`. */
   #row(key: string): Doc {
-    const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+    const doc = this.#store.docs(this.#store.scoped(App.TABLE)).find((each) => each.key === key);
     if (doc === undefined) this.#fail("lost", `the row ${key} is gone`);
     return doc;
   }
@@ -683,14 +690,14 @@ export class Replay {
   async #settle(most = JOBS): Promise<number> {
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
-        `debug before settle: logged ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [row.rowId, row.seed, row.hosted ?? null]))}; ids ${JSON.stringify([...this.#ids])}; ${["chunkRows", "chunkHeads", "chunkBodies", "_scheduled_functions"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; rows ${JSON.stringify(this.#store.docs(App.TABLE).map((doc) => [doc.key, doc.body]))}; jobs ${JSON.stringify([...this.#store.docs("_scheduled_functions")].filter((job) => Reflect.get(Object(job.state), "kind") === "pending").map((job) => job.name))}`,
+        `debug before settle: logged ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [row.rowId, row.seed, row.hosted ?? null]))}; ids ${JSON.stringify([...this.#ids])}; ${["chunkRows", "chunkHeads", "chunkBodies", "_scheduled_functions"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; rows ${JSON.stringify(this.#store.docs(this.#store.scoped(App.TABLE)).map((doc) => [doc.key, doc.body]))}; jobs ${JSON.stringify([...this.#store.docs("_scheduled_functions")].filter((job) => Reflect.get(Object(job.state), "kind") === "pending").map((job) => job.name))}`,
       );
     const { runs, failed } = await this.#registry.drain(most);
     this.#cost();
     if (runs > 0) this.#say(`settled in ${runs} job(s)`);
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
-        `debug after settle: markers ${JSON.stringify(this.#store.docs("chunkMarkers").map((marker) => marker.flipped))}; ${["chunkRows", "chunkHeads", "chunkBodies", "chunkMarkers"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; ran ${JSON.stringify([...this.#registry.ran])}; rows ${JSON.stringify(this.#store.docs(App.TABLE).map((doc) => [doc.key, doc.items, doc.nodes, doc.embedded]))}`,
+        `debug after settle: markers ${JSON.stringify(this.#store.docs("chunkMarkers").map((marker) => marker.flipped))}; ${["chunkRows", "chunkHeads", "chunkBodies", "chunkMarkers"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; ran ${JSON.stringify([...this.#registry.ran])}; rows ${JSON.stringify(this.#store.docs(this.#store.scoped(App.TABLE)).map((doc) => [doc.key, doc.items, doc.nodes, doc.embedded]))}`,
       );
     if (failed.length > 0) this.#fail("threw", `a scheduled job failed: ${failed.join("; ")}`);
     this.#settled = true;
@@ -722,7 +729,8 @@ export class Replay {
   /** {@link principles.NoLoss}: every row as plain Convex's run of the applied records leaves it. */
   #hold(): void {
     const stored = new Map<string, Record<string, unknown>>();
-    for (const doc of this.#store.docs(App.TABLE)) stored.set(String(doc.key), doc);
+    for (const doc of this.#store.docs(this.#store.scoped(App.TABLE)))
+      stored.set(String(doc.key), doc);
     for (const key of new Set([...stored.keys(), ...this.#model.keys()])) {
       const row = stored.get(key);
       const model = this.#model.get(key);
@@ -1163,7 +1171,7 @@ export class Replay {
   }
 
   #rowValue(key: string, field: Viewable): Value {
-    const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+    const doc = this.#store.docs(this.#store.scoped(App.TABLE)).find((each) => each.key === key);
     if (doc === undefined) this.#fail("threw", `the deployment holds no row ${key}`);
     return Registry.value(doc[field] ?? blank(field));
   }
