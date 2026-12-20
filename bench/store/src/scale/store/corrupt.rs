@@ -39,6 +39,14 @@ pub enum Flaw {
     Mixed,
     /// A queued push's envelope record its codec refuses, met as the push settles.
     Envelope,
+    /// The store's count of sends, a bootstrap number its codec refuses.
+    Sends,
+    /// The partition's replica record its codec refuses.
+    Replica,
+    /// The cached identity state its codec refuses.
+    Identity,
+    /// A cached identity state naming another partition than the one the store holds active.
+    Misidentified,
 }
 
 impl Flaw {
@@ -55,6 +63,10 @@ impl Flaw {
             Self::Format => "format",
             Self::Mixed => "mixed",
             Self::Envelope => "envelope",
+            Self::Sends => "sends",
+            Self::Replica => "replica",
+            Self::Identity => "identity",
+            Self::Misidentified => "misidentified",
         }
     }
 }
@@ -254,7 +266,11 @@ pub(super) fn damage(
         | Flaw::Fields
         | Flaw::Room
         | Flaw::Snapshot
-        | Flaw::Envelope => {}
+        | Flaw::Envelope
+        | Flaw::Sends
+        | Flaw::Replica
+        | Flaw::Identity
+        | Flaw::Misidentified => {}
     }
     Ok(path)
 }
@@ -362,6 +378,26 @@ fn meet(
                     )
                 })
                 .err()
+        }
+        Flaw::Sends => {
+            store.migration().prepare(&notes())?;
+            store.unnumbered()?;
+            store.step(&mut |_| store.replica().sends().map(drop)).err()
+        }
+        Flaw::Replica => {
+            store.migration().prepare(&notes())?;
+            store.unreplicated()?;
+            store.step(&mut |_| store.replica().root().map(drop)).err()
+        }
+        Flaw::Identity => {
+            store.migration().prepare(&notes())?;
+            store.unidentified()?;
+            store.step(&mut |_| store.identity().user().map(drop)).err()
+        }
+        Flaw::Misidentified => {
+            store.migration().prepare(&notes())?;
+            store.misidentified()?;
+            store.step(&mut |_| store.identity().user().map(drop)).err()
         }
         Flaw::Frame | Flaw::Tail | Flaw::Format | Flaw::Mixed => None,
     })

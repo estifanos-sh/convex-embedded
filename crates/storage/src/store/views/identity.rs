@@ -38,19 +38,17 @@ impl Identity<'_> {
             let state = txn
                 .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
                 .map(|state| {
-                    IdentityState::decode(&state).map_err(|error| {
-                        StorageError::IncompatibleStore(format!(
-                            "the cached identity state is corrupt: {error}"
-                        ))
-                    })
+                    IdentityState::decode(&state)
+                        .map_err(|error| StorageError::corrupt("identity state", error.to_string()))
                 })
                 .transpose()?;
             match state {
                 Some(state) if *state.identity_key == *identity_key => {
                     Ok((identity_key.as_ref().to_owned(), Some(state)))
                 }
-                Some(_) => Err(StorageError::IncompatibleStore(
-                    "the cached identity key does not match the active partition".to_owned(),
+                Some(_) => Err(StorageError::corrupt(
+                    "identity state",
+                    "names another partition than the active one".to_owned(),
                 )),
                 None => Ok((identity_key.as_ref().to_owned(), None)),
             }

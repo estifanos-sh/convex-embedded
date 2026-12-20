@@ -211,11 +211,8 @@ impl EmbeddedStore {
             && let Some(state) =
                 self.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
         {
-            let state = IdentityState::decode(&state).map_err(|error| {
-                StorageError::IncompatibleStore(format!(
-                    "the cached identity state is corrupt: {error}"
-                ))
-            })?;
+            let state = IdentityState::decode(&state)
+                .map_err(|error| StorageError::corrupt("identity state", error.to_string()))?;
             super::views::identity::Identity { store: self }.write(
                 &state.identity_key,
                 state.identity.as_ref(),
@@ -381,6 +378,47 @@ impl EmbeddedStore {
         };
         txn.driver
             .keys(&mut |keys| keys.rev_write(&identity, &state, 0))
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unnumbered(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.driver.keys(&mut |keys| {
+            keys.bootstrap_write(crate::keyspace::bootstrap::SENT_KEY, b"x");
+            Ok(())
+        })
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unreplicated(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let identity = txn.identity_key.read();
+        txn.driver.keys(&mut |keys| {
+            let key = keys.scoped(Table::Replicas, &identity)?;
+            keys.write(key, b"x".to_vec());
+            Ok(())
+        })
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unidentified(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.write_meta_for_identity(&self.selector_key, IDENTITY_STATE_META, b"x")
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn misidentified(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let state = IdentityState {
+            identity_key: format!("{}-other", txn.identity_key.read()),
+            identity: None,
+            user: None,
+        };
+        txn.write_meta_for_identity(&self.selector_key, IDENTITY_STATE_META, &state.encode())
     }
 
     /// docs/spec/storage/end.md, Corrupt
@@ -592,11 +630,8 @@ impl Txn<'_> {
     pub(super) fn stored_schema_manifest(&self) -> Result<Option<StoreSchema>, StorageError> {
         self.read_meta(SCHEMA_MANIFEST_KEY)?
             .map(|manifest| {
-                StoreSchema::read(&manifest).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "the stored schema manifest is corrupt: {error}; the existing store was preserved"
-                    ))
-                })
+                StoreSchema::read(&manifest)
+                    .map_err(|error| StorageError::corrupt("schema manifest", error.to_string()))
             })
             .transpose()
     }
@@ -670,11 +705,8 @@ impl Txn<'_> {
                     "leader fence is missing; the store was preserved".to_owned(),
                 )
             })?;
-        let value = std::str::from_utf8(&bytes).map_err(|error| {
-            StorageError::IncompatibleStore(format!(
-                "leader fence is not UTF-8: {error}; the store was preserved"
-            ))
-        })?;
+        let value = std::str::from_utf8(&bytes)
+            .map_err(|error| StorageError::corrupt("leader fence", error.to_string()))?;
         let canonical = value == "0"
             || value
                 .as_bytes()
@@ -682,16 +714,14 @@ impl Txn<'_> {
                 .is_some_and(|first| first.is_ascii_digit() && *first != b'0')
                 && value.as_bytes()[1..].iter().all(u8::is_ascii_digit);
         if !canonical {
-            return Err(StorageError::IncompatibleStore(
-                "leader fence is not a canonical nonnegative integer; the store was preserved"
-                    .to_owned(),
+            return Err(StorageError::corrupt(
+                "leader fence",
+                "not a canonical nonnegative integer".to_owned(),
             ));
         }
-        value.parse::<i64>().map_err(|error| {
-            StorageError::IncompatibleStore(format!(
-                "leader fence is outside the signed integer range: {error}; the store was preserved"
-            ))
-        })
+        value
+            .parse::<i64>()
+            .map_err(|error| StorageError::corrupt("leader fence", error.to_string()))
     }
 
     pub(super) fn bootstrap_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
@@ -713,9 +743,7 @@ impl Txn<'_> {
         self.bootstrap_read(key)?
             .map(|bytes| {
                 StoreContract::decode(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} contract is corrupt: {error}"
-                    ))
+                    StorageError::corrupt("bootstrap contract", format!("{key}: {error}"))
                 })
             })
             .transpose()
@@ -926,9 +954,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.mark_read(Mark::CommitSeq, identity))?
             .map(|high| {
                 i64::try_from(high).map_err(|_| {
-                    StorageError::IncompatibleStore(format!(
-                        "the commit-sequence mark {high} is past an i64"
-                    ))
+                    StorageError::corrupt("commit-sequence mark", format!("{high} is past an i64"))
                 })
             })
             .transpose()

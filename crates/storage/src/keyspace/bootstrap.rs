@@ -237,5 +237,5 @@ pub(crate) fn manifest() -> Vec<String> {
 #[optimize(size)]
 #[inline(never)]
 fn unnumbered(key: &str) -> StorageError {
-    StorageError::IncompatibleStore(format!("bootstrap {key} is not an integer"))
+    StorageError::corrupt("bootstrap number", format!("{key} is not an integer"))
 }

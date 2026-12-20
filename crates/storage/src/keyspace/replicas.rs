@@ -116,9 +116,7 @@ impl ReplicaRecord {
     #[optimize(size)]
     #[inline(never)]
     fn refused(what: &str) -> StorageError {
-        StorageError::IncompatibleStore(format!(
-            "durable replica identity {what}; the store was preserved"
-        ))
+        StorageError::corrupt("replica record", what.to_owned())
     }
 }
 
