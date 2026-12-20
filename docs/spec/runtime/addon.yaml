@@ -11,6 +11,21 @@ Native:
     finalizer runs, and deleting a store is refused while any store holds it open.
   from: [runtime/calls.Protocol, runtime/calls.Exchange]
 
+Hosted:
+  rule: >-
+    A Node or Bun client's store runs on the native host's thread, as iOS's, Android's and React
+    Native's do (runtime/host.yaml, Loop), through the addon's `Host` class: `open` takes the
+    store's path, its selector and identity keys, the key its host read (Keyed) and the callback
+    each turn's effects reach the worker through, a weak threadsafe callback that keeps no process
+    alive, in the order the host performed them; `open`, `call`, `close` and `delete` answer as
+    promises, and `give` hands inputs encoded as the call table writes them; inputs the worker gives
+    before the open answered wait for that answer, since the host's first turn can reach the worker
+    first. Each export takes its arguments as the owned values N-API converts them to. The host's
+    endpoint
+    performs the peer effects (runtime/host.yaml, Peered), its clock wakes the core and its sync
+    thread takes the fences, so the worker performs only the platform's effects.
+  from: [runtime/host.Loop, runtime/host.Performed, runtime/host.Peered, Keyed]
+
 Synced:
   rule: >-
     The addon hands a fence the core asks (storage/durability.md, Asked) to one sync thread of its

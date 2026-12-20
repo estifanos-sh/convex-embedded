@@ -9,6 +9,8 @@ pub mod addon;
 pub mod counted;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod endpoint;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hosted;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 

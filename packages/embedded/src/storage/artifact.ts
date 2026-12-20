@@ -4,8 +4,10 @@ import { record } from "../lib/record";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "./contract";
 import type { NativeArtifactStore } from "./native";
 import type { NativeEndpoints } from "./peer";
+import type { NativeHosts } from "../node/core";
 import type { Early } from "../../../../docs/spec/sync/driver.yaml";
 import type { Linked, Loaded } from "../../../../docs/spec/runtime/port.yaml";
+import type { Hosted } from "../../../../docs/spec/runtime/addon.yaml";
 
 const PACKAGE = "@estifanos-sh/convex-embedded";
 
@@ -14,6 +16,8 @@ export interface ArtifactModule {
   contractId(): string;
   dial(deployment: string, header?: string): readonly string[] | null;
   Store: NativeArtifactStore;
+  /** {@link Hosted} */
+  Host: NativeHosts;
   /** {@link Linked} */
   Endpoint?: NativeEndpoints;
 }
@@ -86,6 +90,12 @@ export class Artifact {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
         `storage artifact did not export Store.open: ${source}`,
+      );
+    }
+    if (typeof Reflect.get(Object(module.Host), "open") !== "function") {
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        `storage artifact did not export Host.open: ${source}`,
       );
     }
     // docs/spec/runtime/port.yaml, Loaded

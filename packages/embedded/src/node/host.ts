@@ -5,15 +5,12 @@ import { WsDialer } from "./socket";
 import { FileSlot } from "./slot";
 import { NodeTransfer } from "./transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import {
-  EmbeddedDefinitionError,
-  EmbeddedError,
-  EmbeddedInvariantError,
-  errorMessage,
-  storageError,
-} from "../lib/error";
+import { EmbeddedDefinitionError, EmbeddedError, errorMessage, storageError } from "../lib/error";
 import { Artifact, type Dialed } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
+import { Host } from "../storage/host";
+import { ScriptDecoder } from "../storage/decoder";
+import { HostCore } from "./core";
 import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
 import type { Hosted } from "../../../../docs/spec/runtime/node.yaml";
 import { record, text } from "../lib/record";
@@ -125,23 +122,34 @@ export class NativeHost implements ThreadHost {
         { cause: error },
       );
     }
-    return await NativeStore.open(
-      this.artifact.module.Store,
-      path,
-      new FileSlot(path),
-      `${process.versions.bun === undefined ? "Node" : "Bun"} on ${PLATFORMS[process.platform] ?? process.platform}`,
-      basename(path),
-      EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-      this.artifact.module.Endpoint,
-    );
+    try {
+      const slot = new FileSlot(path);
+      const host = new Host(
+        `${process.versions.bun === undefined ? "Node" : "Bun"} on ${PLATFORMS[process.platform] ?? process.platform}`,
+        slot,
+      );
+      const key = await NativeStore.key(slot, path);
+      try {
+        const core = await HostCore.open(
+          this.artifact.module.Host,
+          host,
+          path,
+          basename(path),
+          EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+          key,
+        );
+        return new NativeStore(core, host, new ScriptDecoder());
+      } finally {
+        key.fill(0);
+      }
+    } catch (error) {
+      throw storageError(error);
+    }
   }
 
   async delete(path: string): Promise<void> {
-    const { Store: addon } = this.artifact.module;
-    if (addon.delete === undefined)
-      throw new EmbeddedInvariantError("The native artifact cannot delete a store.");
     try {
-      await addon.delete(path);
+      await this.artifact.module.Host.delete(path);
       await new FileSlot(path).clear();
     } catch (error) {
       throw storageError(error);

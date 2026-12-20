@@ -371,7 +371,11 @@ impl Runner {
         let mut platform = Vec::new();
         for effect in turn.answered() {
             match effect {
-                CoreEffect::Taken { socket } => self.taken(socket),
+                CoreEffect::Taken { socket } => {
+                    if !self.taken(socket) {
+                        turn.pass(&CoreEffect::Taken { socket });
+                    }
+                }
                 CoreEffect::Settle { call: 0, answer } => self.stopped(answer),
                 #[cfg(feature = "endpoint")]
                 effect => {
@@ -413,12 +417,14 @@ impl Runner {
     }
 
     /// docs/spec/runtime/host.yaml, Framed
-    fn taken(&mut self, socket: u32) {
-        if let Some(at) = self.frames.iter().position(|(held, _)| *held == socket)
-            && let Some((_, taken)) = self.frames.remove(at)
-        {
+    fn taken(&mut self, socket: u32) -> bool {
+        let Some(at) = self.frames.iter().position(|(held, _)| *held == socket) else {
+            return false;
+        };
+        if let Some((_, taken)) = self.frames.remove(at) {
             taken.send(true);
         }
+        true
     }
 
     fn stopped(&mut self, answer: CoreAnswer) {

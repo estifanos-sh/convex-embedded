@@ -55,7 +55,7 @@ Hosted:
     asked. Its `require` comes from `process.getBuiltinModule`, since a static `node:module` import
     is hoisted into the browser's entry chunks when the package is packed. A device names itself
     `Node` or `Bun` on its platform (sync/keys.yaml, Labeled).
-  from: [runtime/thread.Start, runtime/port.Loaded, sync/keys.Labeled, runtime/addon.Native]
+  from: [runtime/thread.Start, runtime/port.Loaded, sync/keys.Labeled, runtime/addon.Hosted]
 
 Spawned:
   rule: >-

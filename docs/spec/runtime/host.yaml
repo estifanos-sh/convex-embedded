@@ -96,7 +96,10 @@ Framed:
     are held in the order they gave their frames and the core's `taken` releases the oldest of that
     socket's. The reader is answered that the frame was taken, or the core's reason it reads no
     more, which the platform closes the socket with. A bench build's gate (`cem_gate`) holds every
-    reader before it hands a frame, as behind a slow client, until the gate opens.
+    reader before it hands a frame, as behind a slow client, until the gate opens. A host whose
+    sockets are read on a JavaScript thread (Node and Bun, runtime/addon.yaml, Hosted) cannot wait
+    there: it gives each frame as an input, and a `taken` no waiting reader holds passes to its
+    performer, which releases that socket's oldest frame (runtime/port.yaml, Sockets).
   from: [Loop, runtime/calls.Socket, principles.Events]
 
 Performed:

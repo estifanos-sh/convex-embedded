@@ -68,8 +68,6 @@ export class Performer {
   /** {@link Performed} {@link Taken} */
   private readonly taking = new Map<number, (transition: Transition) => void>();
   /** {@link Performed} {@link Taken} */
-  private took = 0;
-  /** {@link Performed} {@link Taken} */
   private untaken = 0;
   private behind: CoreEffect[] = [];
   /** {@link Landed} */
@@ -125,7 +123,6 @@ export class Performer {
 
   /** {@link Taken} */
   exchanging(): void {
-    this.took = this.calls;
     this.untaken = 0;
   }
 
@@ -166,7 +163,8 @@ export class Performer {
       return step;
     }
     if (this.behind.length > 0) effects = this.release(effects);
-    const took = this.took;
+    // docs/spec/queries/watches.yaml, Taken
+    const took = this.calls;
     let transition = new Transition(this.stamp);
     let hand = this.hand(transition);
     let thrown: { error: unknown } | undefined;
