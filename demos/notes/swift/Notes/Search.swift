@@ -7,10 +7,13 @@ import SwiftUI
 /// queries; the results shown are the newest search whose first pages have answered.
 @MainActor @Observable
 final class Search {
-  struct Found {
-    var pages: [(space: SpaceModel, page: PageRow)] = []
-    var hits: [(space: SpaceModel, hit: Hit)] = []
-    var loading = false
+  /// What the query finds: nothing while it is blank, a wait while the caller's spaces have not
+  /// answered, then the matches so far and whether a page is ahead that may hold more, a read
+  /// still on its first page among them.
+  enum Found {
+    case blank
+    case asked
+    case matched(pages: [(space: SpaceModel, page: PageRow)], hits: [(space: SpaceModel, hit: Hit)], more: Bool)
   }
 
   var query = "" {
@@ -53,40 +56,31 @@ final class Search {
   }
 
   var found: Found {
-    var next = Found()
     let words = words
-    guard !words.isEmpty else { return next }
-    next.loading = workspace.spaces.status == .loadingFirstPage
+    guard !words.isEmpty else { return .blank }
+    guard workspace.spaces.status != .loadingFirstPage else { return .asked }
+    var pages: [(space: SpaceModel, page: PageRow)] = []
+    var hits: [(space: SpaceModel, hit: Hit)] = []
+    var more = workspace.spaces.more
     for space in workspace.ordered {
       if space.kind == .private {
-        if space.pages.status == .loadingFirstPage { next.loading = true }
+        more = more || space.pages.more || space.pages.status == .loadingFirstPage
         for page in space.pages.results where page.trashedAt == nil {
           guard let name = page.title.opened else { continue }
           let held = name.lowercased().split(whereSeparator: \.isWhitespace)
-          if words.allSatisfy({ word in held.contains { $0.hasPrefix(word) } }) { next.pages.append((space, page)) }
+          if words.allSatisfy({ word in held.contains { $0.hasPrefix(word) } }) { pages.append((space, page)) }
         }
         continue
       }
-      guard let (pages, hits) = reads[space.id] else {
-        next.loading = true
+      guard let (titles, texts) = reads[space.id] else {
+        more = true
         continue
       }
-      if pages.status == .loadingFirstPage || hits.status == .loadingFirstPage { next.loading = true }
-      next.pages += pages.results.filter { $0.trashedAt == nil }.map { (space, $0) }
-      next.hits += hits.results.map { (space, $0) }
+      more = more || titles.status == .loadingFirstPage || texts.status == .loadingFirstPage || titles.more || texts.more
+      pages += titles.results.filter { $0.trashedAt == nil }.map { (space, $0) }
+      hits += texts.results.map { (space, $0) }
     }
-    return next
-  }
-
-  /// Whether a read the results come from has a page not read yet: the caller's spaces, a shared
-  /// space's matches, or a private space's pages, whose sealed titles are matched on this device.
-  var more: Bool {
-    workspace.spaces.more
-      || workspace.ordered.contains { space in
-        if space.kind == .private { return space.pages.more }
-        guard let (pages, hits) = reads[space.id] else { return false }
-        return pages.more || hits.more
-      }
+    return .matched(pages: pages, hits: hits, more: more)
   }
 
   /// How many times each read the results come from moved, which `Further` is keyed by.
@@ -182,54 +176,62 @@ struct SearchResults: View {
   var body: some View {
     let found = search.found
     List {
-      if !found.pages.isEmpty {
-        Section {
-          ForEach(found.pages, id: \.page.id) { item in
-            Button {
-              open(item.page.id, in: item.space)
-            } label: {
-              PageLabel(icon: item.page.icon, name: item.page.shown, detail: Text(item.space.name))
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-          }
-        } header: {
-          Header("Pages")
-        }
+      if case .matched(let pages, let hits, let more) = found {
+        matches(pages, hits)
+        Further(more: more, answers: search.answers) { search.loadMore() }
       }
-      if !found.hits.isEmpty {
-        Section {
-          ForEach(found.hits, id: \.hit.id) { item in
-            Button {
-              open(item.hit.page, in: item.space)
-            } label: {
-              let page = item.space.row(item.hit.page)
-              PageLabel(icon: page?.icon, name: page?.shown ?? "Untitled", detail: Text(search.snippet(item.hit.text)), lines: 2)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-          }
-        } header: {
-          Header("In pages")
-        }
-      }
-      Further(more: search.more, answers: search.answers) { search.loadMore() }
     }
     .grouped()
     .overlay {
-      if search.query.trimmingCharacters(in: .whitespaces).isEmpty {
+      switch found {
+      case .blank:
         EmptyState(title: "Search", message: "Find pages by their title, and by the words in them.")
-      } else if found.pages.isEmpty, found.hits.isEmpty {
-        if found.loading {
-          LoadingState()
-        } else if !search.more {
+      case .asked:
+        LoadingState()
+      case .matched(let pages, let hits, let more):
+        if pages.isEmpty, hits.isEmpty, !more {
           EmptyState(title: "Nothing found", message: "No page holds “\(search.query)”.")
         }
       }
     }
     .onChange(of: workspace.ordered.map(\.id)) { search.open() }
+  }
+
+  @ViewBuilder
+  private func matches(_ pages: [(space: SpaceModel, page: PageRow)], _ hits: [(space: SpaceModel, hit: Hit)]) -> some View {
+    if !pages.isEmpty {
+      Section {
+        ForEach(pages, id: \.page.id) { item in
+          Button {
+            open(item.page.id, in: item.space)
+          } label: {
+            PageLabel(icon: item.page.icon, name: item.page.shown, detail: Text(item.space.name))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+          }
+          .buttonStyle(.plain)
+        }
+      } header: {
+        Header("Pages")
+      }
+    }
+    if !hits.isEmpty {
+      Section {
+        ForEach(hits, id: \.hit.id) { item in
+          Button {
+            open(item.hit.page, in: item.space)
+          } label: {
+            let page = item.space.row(item.hit.page)
+            PageLabel(icon: page?.icon, name: page?.shown ?? "Untitled", detail: Text(search.snippet(item.hit.text)), lines: 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+          }
+          .buttonStyle(.plain)
+        }
+      } header: {
+        Header("In pages")
+      }
+    }
   }
 
   private func open(_ page: PageID, in space: SpaceModel) {
