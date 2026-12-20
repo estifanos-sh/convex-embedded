@@ -111,7 +111,7 @@ Located:
   rule: >-
     The plugin's `root` is the nearest directory from the project's upward whose `node_modules`
     holds the package, as Node resolves it, and `convex`, `local` and `name` override the functions
-    directory, the device-only directories and the pack's name. Its tasks run `node` 22.12 or later
+    directory, the device-only directories and the pack's name. Its tasks run `node` 24 or later
     found, since a Dock-launched Android Studio hands Gradle launchd's `PATH`, in this order: the
     file `CONVEX_EMBEDDED_NODE` names, `PATH`, Homebrew's and the installer's directories, Volta,
     fnm's default version and nvm's newest, a task's own `PATH` led by that `node`'s directory. Each

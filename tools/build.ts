@@ -43,6 +43,8 @@ const PACKAGE = join(ROOT, "packages/embedded");
 const PLATFORMS = join(ROOT, "packages/platforms");
 const REACT_NATIVE = join(PLATFORMS, "react-native");
 if (existsSync(join(ROOT, ".env.local"))) process.loadEnvFile(join(ROOT, ".env.local"));
+// The macOS the Node addon and the pack compiler run on, which rustc and `cc` read from here.
+process.env.MACOSX_DEPLOYMENT_TARGET = "15.0";
 const TARGET = process.env.CARGO_TARGET_DIR
   ? join(ROOT, process.env.CARGO_TARGET_DIR)
   : join(ROOT, "target");
@@ -1809,7 +1811,9 @@ const runtime = async (
 
 const ANDROID_NDK_VERSION = "28.1.13356709";
 const CARGO_NDK_VERSION = "4.1.2";
-const IOS_DEPLOYMENT_TARGET = "15.1";
+const IOS_DEPLOYMENT_TARGET = "18.0";
+// The Android API the libraries are linked for, and the `minSdk` of the Kotlin library and the React Native module.
+const ANDROID_MIN_SDK = "31";
 const IOS_TRIPLES = ["aarch64-apple-ios", "aarch64-apple-ios-sim"];
 const ANDROID_TARGETS: Record<string, string> = {
   "arm64-v8a": "aarch64-linux-android",
@@ -2360,7 +2364,20 @@ const cargoNdk = (env: Env): string => {
   }
 };
 
+/** The `minSdk` the Kotlin library and the React Native module name is the API the libraries are linked for. */
+const androidMinimum = (): void => {
+  for (const [file, pattern] of [
+    [join(ROOT, "packages/kotlin/build.gradle.kts"), /minSdk = (\d+)/],
+    [join(REACT_NATIVE, "android/build.gradle"), /minSdk (\d+)/],
+  ] as const) {
+    const named = pattern.exec(readFileSync(file, "utf8"))?.[1];
+    if (named !== ANDROID_MIN_SDK)
+      fail(`${relative(ROOT, file)} names minSdk ${named ?? "nothing"}, not ${ANDROID_MIN_SDK}`);
+  }
+};
+
 const android = (env: Env = process.env): void => {
+  androidMinimum();
   const ndk = androidNdk(env);
   const found = cargoNdk(env);
   if (!found.includes(CARGO_NDK_VERSION))
@@ -2380,7 +2397,7 @@ const android = (env: Env = process.env): void => {
       [
         "ndk",
         "--platform",
-        "24",
+        ANDROID_MIN_SDK,
         "--target",
         abi,
         "--output-dir",

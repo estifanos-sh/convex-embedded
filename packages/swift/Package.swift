@@ -5,7 +5,7 @@ import PackageDescription
 // docs/spec/runtime/swift.yaml, Linked, Plugins
 let package = Package(
   name: "ConvexEmbedded",
-  platforms: [.iOS("15.1")],
+  platforms: [.iOS("18.0")],
   products: [
     .library(name: "ConvexEmbedded", targets: ["ConvexEmbedded"]),
     .plugin(name: "PackConvexEmbedded", targets: ["PackConvexEmbedded"]),
@@ -13,7 +13,9 @@ let package = Package(
   ],
   targets: [
     .binaryTarget(name: "ConvexEmbeddedHost", path: "ConvexEmbedded.xcframework"),
-    .target(name: "ConvexEmbedded", dependencies: ["ConvexEmbeddedHost"]),
+    .target(
+      name: "ConvexEmbedded", dependencies: ["ConvexEmbeddedHost"],
+      linkerSettings: [.linkedLibrary("c++")]),
     .plugin(name: "PackConvexEmbedded", capability: .buildTool()),
     .plugin(
       name: "GenerateConvexEmbedded",

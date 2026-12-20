@@ -3,7 +3,7 @@ title: iOS (Swift)
 description: The Convex Swift client's API over the device's own store, for native iOS apps.
 ---
 
-`ConvexEmbedded`, the Swift package (iOS 15.1 or later), is Convex's Swift client
+`ConvexEmbedded`, the Swift package (iOS 18.0 or later), is Convex's Swift client
 (`convex-swift`, module `ConvexMobile`) with its calls over the device's store, plus `flush()`, `clear()` and `close()`, the `store`
 parameter of the initializer, `EmbeddedStore`, and `ClientError.EmbeddedError` for a failure that
 carries an error code: code written against `convex-swift` compiles against it unchanged once it imports
@@ -42,7 +42,7 @@ directory, from the Xcode project's upward, whose `node_modules` holds
 `@estifanos-sh/convex-embedded` (`npm install` there first), and from there the package finds the
 rest as the Vite and Metro adapters do: `convex.json`'s `functions` (default `convex/`), its
 `schema.ts`, and `local/` beside it when it exists. Both run the package's
-`dist/internal/platform.mjs` with the first `node` they find, which must be 22.12 or later (its
+`dist/internal/platform.mjs` with the first `node` they find, which must be 24 or later (its
 version is not checked): the file `CONVEX_EMBEDDED_NODE` names, else
 the first on the build's `PATH`, in `/opt/homebrew/bin`, `/usr/local/bin`, Volta's, fnm's default
 or the newest nvm version's directory. Xcode asks once to trust each. A build reruns the pack when

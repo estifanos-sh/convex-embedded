@@ -18,10 +18,12 @@ Releases up to 0.0.19 are not recorded here.
   plugin id and the React Native module's package. Replace `dev.convex.android.*` and
   `dev.convex.embedded.*` imports, `dev.convex:android` and `id("dev.convex.embedded")`.
 - **iOS:** the Swift module and product `ConvexMobile` are now `ConvexEmbedded`, so an app can link
-  convex-swift as well. Replace `import ConvexMobile` with `import ConvexEmbedded`. The package's
-  minimum is iOS 15.1, as the podspec's always was.
-- **React Native on Android:** the module's minimum is API 26 (it was 24), the Kotlin library's, so
-  an app with `minSdkVersion` 24 or 25 fails to merge the manifest.
+  convex-swift as well. Replace `import ConvexMobile` with `import ConvexEmbedded`.
+- **Minimum versions rise:** iOS 18.0 (the Swift package, the React Native pod and the iOS
+  libraries; the package said 15 and the podspec 15.1), Android API 31 (the Kotlin library, the
+  React Native module and the libraries' NDK platform; the library said 26, the other two 24), macOS 15 for the
+  Node addon and the pack compiler, and Node 24 for the package and the build plugins (it said
+  22.12). An app below a floor fails to install, merge its manifest or resolve the package.
 
 ### Added
 

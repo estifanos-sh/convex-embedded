@@ -1,10 +1,8 @@
 package dev.convex.embedded.notes
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -1284,15 +1282,11 @@ private suspend fun picked(context: Context, uri: Uri): Picked? =
             val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             } ?: "Image.jpg"
-            val preview = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-                    val width = info.size.width
-                    if (width > 1440) decoder.setTargetSize(1440, info.size.height * 1440 / width)
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }
-            } else {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } ?: return@runCatching null
+            val preview = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                val width = info.size.width
+                if (width > 1440) decoder.setTargetSize(1440, info.size.height * 1440 / width)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
             Picked(bytes, preview.asImageBitmap(), name, resolver.getType(uri) ?: "image/jpeg")
         }.getOrNull()
     }

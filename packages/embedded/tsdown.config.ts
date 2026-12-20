@@ -218,7 +218,7 @@ const metro = defineConfig({
   dts: { tsconfig: "../tsconfig.build.json", generator: "tsgo", tsgo },
   entry: { metro: "src/metro.ts" },
   format: ["esm", "cjs"],
-  target: "node22.12",
+  target: "node24",
   deps: { neverBundle: ["unplugin"] },
 });
 
@@ -232,7 +232,7 @@ const config = defineConfig({
     values: "src/values.ts",
   },
   format: "cjs",
-  target: "node22.12",
+  target: "node24",
 });
 
 export default defineConfig([main, worker, types, bunAddon, config, metro, device, ...chunks, rev]);

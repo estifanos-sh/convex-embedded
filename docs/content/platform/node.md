@@ -7,7 +7,7 @@ description: Run the native core on a worker thread with the packaged addon.
 npm install @estifanos-sh/convex-embedded convex
 ```
 
-The package needs Node 22.12 or later. Node and Bun run the core (the store, replication and the QuickJS runtime the device-capable
+The package needs Node 24 or later. Node and Bun run the core (the store, replication and the QuickJS runtime the device-capable
 Convex functions run in) on a `worker_threads` Worker the client starts, from the packaged
 native addon. Your program's
 main thread only posts calls to it and receives their answers, as a browser page does with its

@@ -104,7 +104,7 @@ struct Application {
     }
     throw ApplicationError(
       description:
-        "no node 22.12 or later: set \(setting) to its path, or install it where Xcode finds it (\(found.joined(separator: ", ")))"
+        "no node 24 or later: set \(setting) to its path, or install it where Xcode finds it (\(found.joined(separator: ", ")))"
     )
   }
 

@@ -404,7 +404,7 @@ Plugins:
     The `PackConvexEmbedded` build tool plugin packs the application's Convex functions into the
     app's bundle as `<name>.pack/` (`CONVEX_EMBEDDED_PACK_NAME`, `convex-embedded` by default), and
     the `GenerateConvexEmbedded` command plugin writes the files the bundler generates beside them
-    (`_embedded/`), each by running the installed package's `platform.mjs` with `node` 22.12 or
+    (`_embedded/`), each by running the installed package's `platform.mjs` with `node` 24 or
     later, as the Vite and Metro adapters do; a failure carries what it wrote to its error stream.
     The application's root is the nearest directory upward of the package's or Xcode project's
     whose `node_modules` holds `@estifanos-sh/convex-embedded`, and the rest is `platform.mjs`'s;
@@ -428,7 +428,9 @@ Linked:
     In a checkout the package's `ConvexEmbedded.xcframework` links to the one
     `node tools/build.ts mobile ios` writes under `packages/platforms/react-native/native/apple`;
     the released package, which `node tools/build.ts mobile ios --release <version> <dir>` writes,
-    names it zipped by its URL and checksum.
+    names it zipped by its URL and checksum. The static library holds C++ (ICU4C's) that names no
+    C++ runtime, so the package links `c++` itself, as the podspec does: an app on iOS 18 or later
+    gets no `libswiftCompatibility` archive, which was carrying `-lc++` in without anyone asking.
   from: [Reached]
 
 Counted:

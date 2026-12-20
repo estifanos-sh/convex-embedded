@@ -18,12 +18,12 @@ Pod::Spec.new do |s|
   s.author = package["author"]
   s.homepage = package["homepage"]
   s.source = { :git => package["repository"]["url"].delete_prefix("git+"), :tag => s.version.to_s }
-  s.platforms = { :ios => "15.1" }
+  s.platforms = { :ios => "18.0" }
   s.swift_version = "5.9"
   s.static_framework = true
 
   s.frameworks = "CoreFoundation", "Network", "Security", "UIKit"
-  s.libraries = "iconv"
+  s.libraries = "iconv", "c++"
   # `node tools/build.ts mobile ios` places the Swift library's sources
   # (`packages/swift/Sources/ConvexEmbedded`) beside the XCFramework, whose `Platform` performs each
   # store's effects as it does the library's own stores'.

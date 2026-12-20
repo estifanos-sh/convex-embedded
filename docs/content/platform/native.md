@@ -65,7 +65,7 @@ process's open of the same store waits until the first closes it, or, on iOS, en
 or ends the background time it was launched with, where the store is let go until the app is active
 again. `otel` is your
 `@opentelemetry/api` module, as
-on every client ([Client](../guide/client.md#options)). The module needs iOS 15.1 and Android API 26, as the Kotlin library does.
+on every client ([Client](../guide/client.md#options)). The module needs iOS 18.0 and Android API 31, as the Swift and Kotlin libraries do.
 
 A native app ships its code in the binary and starts offline with no service worker.
 

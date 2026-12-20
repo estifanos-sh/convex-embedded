@@ -285,6 +285,6 @@
     "codemirror": "catalog:"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=24.0.0"
   }
 }

@@ -1,6 +1,5 @@
 package dev.convex.embedded.notes
 
-import android.os.Build
 import androidx.biometric.AuthenticationRequest
 import androidx.biometric.AuthenticationRequest.Companion.biometricRequest
 import androidx.biometric.AuthenticationRequest.Companion.credentialRequest
@@ -631,8 +630,7 @@ fun ApproveSheet(workspace: Workspace, request: String, close: () -> Unit) {
         manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
     }
     val credential = remember {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
+        manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
     }
     val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
     val spaces = spacesState.items
@@ -694,7 +692,7 @@ fun ApproveSheet(workspace: Workspace, request: String, close: () -> Unit) {
                             biometric -> launcher.launch(
                                 biometricRequest("Add device", AuthenticationRequest.Biometric.Fallback.DeviceCredential) {},
                             )
-                            credential && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> launcher.launch(
+                            credential -> launcher.launch(
                                 credentialRequest("Add device") {},
                             )
                             else -> add()

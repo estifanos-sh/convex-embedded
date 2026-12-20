@@ -218,7 +218,7 @@ Precached:
 
 Invoked:
   rule: >-
-    The Swift and Gradle plugins run the package's `dist/internal/platform.mjs` with Node 22.12 or
+    The Swift and Gradle plugins run the package's `dist/internal/platform.mjs` with Node 24 or
     later from the application's installation, finding it as the adapters do (Found):
     `sources <root>` prints what a build watches (Watched), `generate <root>` writes the generated
     files, and `pack <root> <out> <name>` compiles straight into `<out>/<name>.pack` (the only place

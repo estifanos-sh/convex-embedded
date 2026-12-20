@@ -3,7 +3,7 @@ title: Android (Kotlin)
 description: The Convex Android client's API over the device's own store, for native Android apps.
 ---
 
-The Android library in `packages/kotlin` (package `sh.estifanos.convex.embedded`, minimum SDK 26) is Convex's
+The Android library in `packages/kotlin` (package `sh.estifanos.convex.embedded`, minimum SDK 31) is Convex's
 Android client with its calls over the device's store, plus `flush()`, `clear()` and `close()`,
 `ServerError.code` and `ServerError.refusal` for a failure that carries an error code,
 `ClientException.EmbeddedException`, and `EmbeddedStore`, which `MobileConvexClient` takes as its
@@ -70,7 +70,7 @@ private key, a PKCS #8 PEM file (`signingKeyFile.set(file("signing.pem"))`; writ
 reruns the pack when it changes, and the pack's manifest is signed with it and its public half is bundled as `<name>.key`, the key the
 device verifies every pack it installs under; a build without one installs unverified, and a
 schema with a [sealed field](../features/sealed-fields.md) fails the build `EMBEDDED_DEFINITION` without one. The tasks run the first `node`
-they find, which must be 22.12 or later (its version is not checked), with the package's `dist/internal/platform.mjs`: each build bundles the device functions
+they find, which must be 24 or later (its version is not checked), with the package's `dist/internal/platform.mjs`: each build bundles the device functions
 and compiles them with the packer the package carries, into the app's assets, one
 `packConvexEmbedded<Variant>` task for each variant. A task reruns when any file the functions
 import, the application's `package.json`, its lockfile or the installed package changes. Android
