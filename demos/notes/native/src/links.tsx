@@ -3,10 +3,12 @@ import { usePaginatedQuery } from "convex/react";
 import { useEffect, useRef } from "react";
 import { Linking } from "react-native";
 
-import { client, drill, joins, navigator } from "./client";
+import { client, drill, failures, joins, menus, navigator } from "./client";
+import type { Drill } from "./drill";
 import type { Route } from "./navigator";
 import { useWide } from "./theme";
 
+import { detail } from "../../lib/failure";
 import { decodeInvite } from "../../lib/invite";
 import { decodePageId, decodeSpaceId, SPACES } from "../../lib/workspace";
 import { useSignal } from "./signal";
@@ -15,7 +17,7 @@ import { useSignal } from "./signal";
 async function decodePage(text: string | undefined) {
   const id = decodePageId(text);
   if (id === undefined) return undefined;
-  const got = await client.query(api.pages.get, { id }).catch(() => null);
+  const got = await client.query(api.pages.get, { id });
   return got === null ? undefined : { space: got.page.space, page: got.page._id };
 }
 
@@ -23,35 +25,38 @@ async function decodePage(text: string | undefined) {
 async function decodeSpace(text: string | undefined) {
   const id = decodeSpaceId(text);
   if (id === undefined) return undefined;
-  const got = await client.query(api.spaces.get, { id }).catch(() => null);
+  const got = await client.query(api.spaces.get, { id });
   return got === null ? undefined : got.space._id;
 }
 
 /**
  * Where a link lands, `convex-embedded-demo://<where>/<id>`: a page (`page`, or its `history` or
  * `comments`), a space's `share`, `search?q=`, `trash`, `settings`, `devices`, or the workspace
- * (`home`); an invite link lands on its join. An id this device holds no space or page of lands nowhere.
+ * (`home`); an invite link lands on its join. An id no space or page answers for lands nowhere.
  */
 async function routes(url: string): Promise<readonly Route[] | undefined> {
   const match = /^[a-z-]+:\/\/([a-z]+)(?:\/([^?#]+))?(?:\?q=([^#]*))?/.exec(url);
   if (match === null) return undefined;
   const [, where, id, query] = match;
-  const page = await decodePage(id);
   switch (where) {
     case "home":
       return [];
-    case "page":
+    case "page": {
+      const page = await decodePage(id);
       return page === undefined ? undefined : [{ kind: "page", ...page }];
+    }
     case "history":
-    case "comments":
+    case "comments": {
+      const page = await decodePage(id);
       return page === undefined
         ? undefined
         : [
             { kind: "page", ...page },
             { kind: where, ...page },
           ];
+    }
     case "share": {
-      const space = (await decodeSpace(id)) ?? page?.space;
+      const space = await decodeSpace(id);
       return space === undefined ? undefined : [{ kind: "share", space }];
     }
     case "search":
@@ -68,23 +73,35 @@ async function routes(url: string): Promise<readonly Route[] | undefined> {
 }
 
 /**
- * Follows the link the app opened with and each one after. A drill or an invite needs no space,
- * so it is followed at once, offline on a store that has never synced too; a link to a space or a
- * page once the spaces have answered.
+ * Follows the link the app opened with and each one after: a drill, an invite to its join, and a
+ * link to a space or a page to the screens its id names, as `pages:get` or `spaces:get` answers
+ * for it. A read refused (offline, a field this device holds only as a manifest) says why.
  */
 export function Links() {
   const wide = useWide();
-  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
-  const held = listed.status === "LoadingFirstPage" ? undefined : listed.results;
   const drilled = useSignal(drill);
   const launched = useRef(false);
-  const opened = useRef(false);
   useEffect(() => {
     drilled?.launch();
+    const land = (landed: readonly Route[] | undefined) => {
+      if (landed === undefined) return;
+      const shown = landed.find((route) => route.kind === "page");
+      if (wide && shown?.kind === "page") {
+        navigator.open(shown.space, shown.page, true);
+        navigator.reset(landed.filter((route) => route.kind !== "page"));
+        return;
+      }
+      navigator.reset(landed);
+    };
     const follow = (url: string | null | undefined) => {
       if (url == null) return;
       const invite = decodeInvite(url);
-      if (invite === undefined) return;
+      if (invite === undefined) {
+        routes(url).then(land, (error: unknown) =>
+          menus.confirm("That link didn’t open", detail(failures.decode(error)), "OK", () => {}),
+        );
+        return;
+      }
       if (invite.kind === "whole") joins.open(invite.text);
       navigator.reset([{ kind: "join", invite }]);
     };
@@ -97,27 +114,16 @@ export function Links() {
       follow(url);
     });
     return () => subscription.remove();
-  }, [drilled]);
+  }, [drilled, wide]);
+  return drilled === undefined ? null : <Listed drill={drilled} />;
+}
+
+/** The spaces the sidebar reads, handed to a bench build's drill. */
+function Listed({ drill }: { drill: Drill }) {
+  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
+  const held = listed.status === "LoadingFirstPage" ? undefined : listed.results;
   useEffect(() => {
-    if (held === undefined) return;
-    drilled?.spaces.write(held);
-    const follow = async (url: string | null | undefined) => {
-      const landed = url == null ? undefined : await routes(url);
-      if (landed === undefined) return;
-      const shown = landed.find((route) => route.kind === "page");
-      if (wide && shown?.kind === "page") {
-        navigator.open(shown.space, shown.page, true);
-        navigator.reset(landed.filter((route) => route.kind !== "page"));
-        return;
-      }
-      navigator.reset(landed);
-    };
-    if (!opened.current) {
-      opened.current = true;
-      void Linking.getInitialURL().then(follow);
-    }
-    const subscription = Linking.addEventListener("url", ({ url }) => void follow(url));
-    return () => subscription.remove();
-  }, [drilled, held, wide]);
+    if (held !== undefined) drill.spaces.write(held);
+  }, [drill, held]);
   return null;
 }
