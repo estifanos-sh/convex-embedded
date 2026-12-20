@@ -133,14 +133,14 @@ export const find = query({
 });
 
 /** {@link Rooted} */
-export const keyless = query({
+export const rooted = query({
   get args() {
     return { table: v.string(), row: v.string() };
   },
   get returns() {
-    return v.boolean();
+    return v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"));
   },
-  handler: async (ctx, { table, row }) => await new Keyrings(ctx).keyless(table, row),
+  handler: async (ctx, { table, row }) => await new Keyrings(ctx).rooted(table, row),
 });
 
 /** {@link Invited} */

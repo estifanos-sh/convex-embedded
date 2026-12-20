@@ -334,7 +334,12 @@ Rooted:
     value against it is refused as against a keyed row and its device waits online or refuses
     `EMBEDDED_UNHELD` offline (Unkeyed). A row the checking transaction inserted itself is decided by
     its `e.keyed` field alone, read from the write it holds, since its inserting device roots it as
-    that field states after the write commits. So code the deployment holds, a seed or a server
+    that field states after the write commits; a field it does not hold states keyed. The
+    transaction checks that row again as it commits, and is refused `EMBEDDED_INVALID_ARGUMENT`
+    unless the row still stands, its field still states keyless, and no root names its lineage
+    keyed. Every write naming a sealed field or its audience field, an insert, a patch, a replace or
+    a move alike, checks the field's value as the write leaves it against the audience the write
+    leaves the row in, a collaborative field's before its write is logged. So code the deployment holds, a seed or a server
     function, writes plain values to a keyless row in the transaction that inserts it, or once a
     member's device has rooted it keyless (sync/keys.yaml, Added). Checking a call's or a write's
     plain value against its audience reads the root's status by its index and never the audience

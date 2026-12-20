@@ -1907,13 +1907,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      keyless: FunctionReference<
-        "query",
-        "internal",
-        { row: string; table: string },
-        boolean,
-        Name
-      >;
       recipients: FunctionReference<
         "query",
         "internal",
@@ -1933,6 +1926,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             recipient: ArrayBuffer;
           }>;
         },
+        Name
+      >;
+      rooted: FunctionReference<
+        "query",
+        "internal",
+        { row: string; table: string },
+        "keyed" | "keyless" | "unrooted",
         Name
       >;
       senders: FunctionReference<

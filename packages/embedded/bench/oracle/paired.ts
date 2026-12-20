@@ -100,6 +100,81 @@ export const stow = replicated.mutation({
   },
 });
 
+/** An open vault inserted by the deployment's own code, with a secret holding `pay` and a memo
+ * holding `text`, both plain, written in the transaction that inserts it. */
+export const furnish = replicated.mutation({
+  args: {
+    run: v.string(),
+    pay: v.object({ owner: v.string(), salary: v.number() }),
+    text: v.string(),
+  },
+  handler: async (ctx, { run, pay, text }) => {
+    const vault = await ctx.db.insert("vaults", { run, kind: "open" });
+    const secret = await ctx.db.insert("secrets", {
+      vault,
+      n: 1,
+      pay: await ctx.open([], () => pay),
+    });
+    const memo = await ctx.db.insert("memos", {
+      vault,
+      n: 1,
+      memo: await ctx.open([], () => text),
+    });
+    return { vault, secret, memo };
+  },
+});
+
+/** The secret `id` replaced whole by the deployment's own code, its pay `pay` plain. */
+export const rewrite = replicated.mutation({
+  args: { id: v.id("secrets"), pay: v.object({ owner: v.string(), salary: v.number() }) },
+  handler: async (ctx, { id, pay }) => {
+    const row = await ctx.db.get("secrets", id);
+    if (row !== null)
+      await ctx.db.replace("secrets", id, {
+        vault: row.vault,
+        n: row.n,
+        pay: await ctx.open([], () => pay),
+      });
+    return null;
+  },
+});
+
+/** The memo `id`'s collaborative text set to `text` plain by the deployment's own code, a patch of
+ * that field alone. */
+export const scrawl = replicated.mutation({
+  args: { id: v.id("memos"), text: v.string() },
+  handler: async (ctx, { id, text }) => {
+    await ctx.db.patch("memos", id, { memo: await ctx.open([], () => text) });
+    return null;
+  },
+});
+
+/** The secret `id` moved into the vault `vault` by the deployment's own code, its pay as it stands. */
+export const rehome = replicated.mutation({
+  args: { id: v.id("secrets"), vault: v.id("vaults") },
+  handler: async (ctx, { id, vault }) => {
+    await ctx.db.patch("secrets", id, { vault });
+    return null;
+  },
+});
+
+/** An open vault and a secret holding `pay` plain inserted by the deployment's own code, the vault
+ * then made sealed, or deleted, in the same transaction. */
+export const flip = replicated.mutation({
+  args: {
+    run: v.string(),
+    pay: v.object({ owner: v.string(), salary: v.number() }),
+    ending: v.union(v.literal("sealed"), v.literal("deleted")),
+  },
+  handler: async (ctx, { run, pay, ending }) => {
+    const vault = await ctx.db.insert("vaults", { run, kind: "open" });
+    await ctx.db.insert("secrets", { vault, n: 1, pay: await ctx.open([], () => pay) });
+    if (ending === "sealed") await ctx.db.patch("vaults", vault, { kind: "sealed" });
+    else await ctx.db.delete("vaults", vault);
+    return null;
+  },
+});
+
 /** The vault `id` deleted by the deployment's own code. */
 export const drop = replicated.mutation({
   args: { id: v.id("vaults") },

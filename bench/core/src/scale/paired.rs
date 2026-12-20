@@ -1659,6 +1659,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     rooted(&mut world, judged)?;
     keyless(&mut world, judged)?;
     unrooted(&mut world, judged);
+    bypassed(&mut world, judged);
     stamped(&mut world, judged)?;
     spread(&mut world, judged)?;
     orphaned(&mut world, judged)?;
@@ -4063,6 +4064,92 @@ fn unrooted(world: &mut World, judged: &mut Judged) {
             said(&gone_weighed),
             said(&at_once),
             said(&open),
+        ),
+    );
+}
+
+/// `replaced`, `scrawled`, `rehomed`, `flipped`: the deployment's own code inserts an open vault
+/// with a plain pay and a plain memo, which its transaction admits; once that commits, no root
+/// names the vault, so it is keyed. A replace writing the pay plain again, a patch of the memo's
+/// collaborative text alone, plain, and a patch moving the plain pay into a sealed vault, naming
+/// no sealed field, are each refused `EMBEDDED_INVALID_ARGUMENT`; so is one transaction that
+/// inserts an open vault and a plain pay into it and then makes the vault sealed, or deletes it,
+/// since what the transaction commits is what is checked (docs/spec/fields/sealed.yaml, Rooted,
+/// Audience).
+fn bypassed(world: &mut World, judged: &mut Judged) {
+    let run = format!("{RUN}-bypassed");
+    let pay = serde_json::json!({ "owner": "alice", "salary": 5.0 });
+    let refused = |answer: &Result<serde_json::Value, String>| {
+        answer
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.contains("EMBEDDED_INVALID_ARGUMENT"))
+    };
+    let said = |answer: &Result<serde_json::Value, String>| {
+        answer
+            .as_ref()
+            .map_or_else(Clone::clone, |_| "written".to_owned())
+    };
+    let furnished = world.socket.write(
+        "paired:furnish",
+        &serde_json::json!({ "run": run, "pay": pay, "text": "plain" }),
+    );
+    let made = furnished.clone().unwrap_or(serde_json::Value::Null);
+    let sealed = world.socket.write(
+        "paired:plant",
+        &serde_json::json!({ "run": format!("{run}-sealed"), "kind": "sealed" }),
+    );
+    let rewritten = world.socket.write(
+        "paired:rewrite",
+        &serde_json::json!({ "id": made["secret"], "pay": pay }),
+    );
+    judged.check(
+        "replaced",
+        furnished.is_ok() && refused(&rewritten),
+        format!(
+            "the deployment furnished an open vault with a plain pay: {}; then replaced the pay plain: {}",
+            said(&furnished),
+            said(&rewritten),
+        ),
+    );
+    let scrawled = world.socket.write(
+        "paired:scrawl",
+        &serde_json::json!({ "id": made["memo"], "text": "again" }),
+    );
+    judged.check(
+        "scrawled",
+        furnished.is_ok() && refused(&scrawled),
+        format!(
+            "the deployment patched the memo's collaborative text alone, plain: {}",
+            said(&scrawled),
+        ),
+    );
+    let rehomed = world.socket.write(
+        "paired:rehome",
+        &serde_json::json!({ "id": made["secret"], "vault": sealed.clone().unwrap_or_default() }),
+    );
+    judged.check(
+        "rehomed",
+        sealed.is_ok() && refused(&rehomed),
+        format!(
+            "the deployment planted a sealed vault: {}; then moved the plain pay into it: {}",
+            said(&sealed),
+            said(&rehomed),
+        ),
+    );
+    let flips = ["sealed", "deleted"].map(|ending| {
+        world.socket.write(
+            "paired:flip",
+            &serde_json::json!({ "run": format!("{run}-{ending}"), "pay": pay, "ending": ending }),
+        )
+    });
+    judged.check(
+        "flipped",
+        flips.iter().all(refused),
+        format!(
+            "one transaction inserted an open vault and a plain pay, then made it sealed: {}; then deleted it: {}",
+            said(&flips[0]),
+            said(&flips[1]),
         ),
     );
 }

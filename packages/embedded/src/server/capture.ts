@@ -144,6 +144,8 @@ export class Capture implements HostedWriter {
   readonly #rows = new Map<string, GenericDocument | null>();
   /** {@link Answered} */
   readonly #inserted = new Map<string, GenericDocument>();
+  /** {@link Rooted} */
+  readonly #admitted = new Map<GenericId<string>, string>();
   readonly #snapshot = new Set<string>();
   readonly lineages: Lineages;
   readonly reads: Reads | undefined;
@@ -323,9 +325,12 @@ export class Capture implements HostedWriter {
     current: GenericDocument | null,
   ): Promise<void> {
     for (const sealed of this.installation.sealed.get(table) ?? []) {
-      const held = value[sealed.field];
+      const named = Object.hasOwn(value, sealed.field);
+      const moved = Object.hasOwn(value, sealed.audience);
+      if (!named && !moved) continue;
+      const held = named ? value[sealed.field] : current?.[sealed.field];
       if (held === undefined || held instanceof ArrayBuffer) continue;
-      const row = value[sealed.audience] ?? current?.[sealed.audience];
+      const row = moved ? value[sealed.audience] : current?.[sealed.audience];
       const id = typeof row === "string" ? this.real.normalizeId(sealed.table, row) : null;
       const keyless = id !== null && (await this.keyless(sealed.table, id));
       const enveloped =
@@ -351,16 +356,47 @@ export class Capture implements HostedWriter {
 
   /** {@link Rooted} */
   async keyless(table: string, id: GenericId<string>): Promise<boolean> {
+    if (this.installation.placements.keyed[table] === undefined) return false;
+    if (!this.ledger.inserted(id))
+      return (
+        (await this.#ask.runQuery(this.installation.component.keyrings.rooted, {
+          table,
+          row: id,
+        })) === "keyless"
+      );
+    const admitted = await this.#stated(table, id, this.#inserted.get(id));
+    if (admitted) this.#admitted.set(id, table);
+    return admitted;
+  }
+
+  /** {@link Rooted} */
+  async #stated(
+    table: string,
+    id: GenericId<string>,
+    inserted?: GenericDocument,
+  ): Promise<boolean> {
     const keyed = this.installation.placements.keyed[table];
     if (keyed === undefined) return false;
-    if (this.ledger.inserted(id)) {
-      const row = this.#inserted.get(id) ?? (await this.row(table, id));
-      return row !== null && row[keyed.field] !== keyed.keyed;
+    const stated = (inserted ?? (await this.row(table, id)))?.[keyed.field];
+    return stated !== undefined && stated !== keyed.keyed;
+  }
+
+  /** {@link Rooted} */
+  async rooted(): Promise<void> {
+    for (const [id, table] of this.#admitted) {
+      const lineage = this.lineages.insertion(table, id) ?? id;
+      const stands =
+        (await this.#stated(table, id)) &&
+        (await this.#ask.runQuery(this.installation.component.keyrings.rooted, {
+          table,
+          row: lineage,
+        })) !== "keyed";
+      if (!stands)
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `${table} row ${id} held plain values as keyless, and this transaction commits it keyed or deleted: only a keyless audience's sealed field is plain.`,
+        );
     }
-    return await this.#ask.runQuery(this.installation.component.keyrings.keyless, {
-      table,
-      row: id,
-    });
   }
 
   /** {@link Stated} */
@@ -395,9 +431,10 @@ export class Capture implements HostedWriter {
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     if (this.#hosted.has(table)) return await this.writer().patch(table, id, value);
+    const current = await this.row(table, id);
+    await this.#plain(table, value, current);
     this.collaborative(table, id, value, false);
     const merged = this.installation.mergeFields.get(table);
-    const current = await this.row(table, id);
     const presence = this.#presence(table, value, false, current);
     this.#unkeyed(table, id, current, presence);
     if (
@@ -412,7 +449,6 @@ export class Capture implements HostedWriter {
       return;
     }
     this.ledger.track(table, id, true, false);
-    await this.#plain(table, value, current);
     const plain = this.plainValue(table, value);
     this.#cell(table, id, Object.keys(plain));
     this.#keep(table, plain, current, (field) => Object.hasOwn(plain, root(field)));
@@ -483,6 +519,7 @@ export class Capture implements HostedWriter {
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     if (this.#hosted.has(table)) return await this.writer().replace(table, id, value);
+    await this.#plain(table, value, null);
     this.collaborative(table, id, value, true);
     this.ledger.track(table, id, true, false);
     this.#replaced.add(memberKey(table, id));

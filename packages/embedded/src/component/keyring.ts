@@ -949,9 +949,9 @@ export class Keyrings {
   }
 
   /** {@link Rooted} */
-  async keyless(table: string, row: string): Promise<boolean> {
+  async rooted(table: string, row: string): Promise<"keyed" | "keyless" | "unrooted"> {
     const [lineage = row] = await new Lineage(this.ctx.db).of([{ table, id: row }]);
-    let keyless = false;
+    let rooted: "keyless" | "unrooted" = "unrooted";
     for (const named of new Set([row, lineage]))
       for (const kind of ["staged", "keyed", "succeeded", "keyless"] as const) {
         const head = await this.ctx.db
@@ -961,10 +961,10 @@ export class Keyrings {
           )
           .first();
         if (head === null) continue;
-        if (kind !== "keyless") return false;
-        keyless = true;
+        if (kind !== "keyless") return "keyed";
+        rooted = "keyless";
       }
-    return keyless;
+    return rooted;
   }
 
   /** {@link Succeeded}, {@link Hosted} */

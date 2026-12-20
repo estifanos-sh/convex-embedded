@@ -249,6 +249,7 @@ export class Run {
   async settle(): Promise<void> {
     await this.#settled();
     this.#refuse();
+    await this.capture.rooted();
   }
 
   /** {@link Seated} */

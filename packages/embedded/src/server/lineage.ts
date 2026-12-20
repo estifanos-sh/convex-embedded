@@ -104,7 +104,8 @@ export class Lineages {
     this.#took = rows;
   }
 
-  #insertion(table: string, id: string): string | undefined {
+  /** {@link Carried} */
+  insertion(table: string, id: string): string | undefined {
     const held = this.#inserted.get(id);
     return held?.table === table ? held.lineage : undefined;
   }
@@ -160,7 +161,7 @@ export class Lineages {
     );
     const named = ({ table: owner, id }: { table: string; id: string }) => {
       const key = `${owner}\u0000${id}`;
-      return this.#insertion(owner, id) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
+      return this.insertion(owner, id) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
     };
     const moves = references.some((reference) => named(reference) !== reference.id);
     return {
@@ -200,7 +201,7 @@ export class Lineages {
         references
           .filter(
             ({ table: owner, id }) =>
-              this.#insertion(owner, id) === undefined &&
+              this.insertion(owner, id) === undefined &&
               !this.#read.has(`${owner}\u0000${id}`) &&
               !this.#lineaged.has(`${owner}\u0000${id}`),
           )
@@ -272,7 +273,7 @@ export class Lineages {
     });
     return ({ table: owner, id }) => {
       const key = `${owner}\u0000${id}`;
-      return this.#insertion(owner, id) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
+      return this.insertion(owner, id) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
     };
   }
 
@@ -467,8 +468,7 @@ export class Lineages {
       if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
       for (const table of this.installation.walks.keys()) {
         const key = `${table}\u0000${id}`;
-        const lineage =
-          this.#insertion(table, id) ?? this.#read.get(key) ?? this.#lineaged.get(key);
+        const lineage = this.insertion(table, id) ?? this.#read.get(key) ?? this.#lineaged.get(key);
         if (lineage !== undefined) minted(table, id, lineage ?? id);
         const found = this.#found.get(key);
         if (typeof found === "string") minted(table, found, id);
