@@ -149,7 +149,18 @@ const GENERATED = new Set([
   ".kotlin",
   ".swiftpm",
   "xcuserdata",
+  "Pods",
+  ".expo",
+  "DerivedData",
+  "jniLibs",
 ]);
+// What `mobile`, `native`, `icu` and `packer` place in the tree, which is binary.
+const PLACED = new Set([
+  "packages/platforms/react-native/native",
+  "packages/platforms/react-native/icu",
+  "packages/swift/ConvexEmbedded.xcframework",
+]);
+const BINARY = /\.(?:node|so|a|dylib|wasm|pack|aar|jar|dat|bin|png|jpe?g|ttf|otf)$|^pack$/;
 
 /** The checkout's own files, read from the tree so a container without git or `.git` checks the same set. */
 const fenced = (): void => {
@@ -159,8 +170,12 @@ const fenced = (): void => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (!GENERATED.has(entry.name)) walk(path);
-      } else if (entry.isFile() && pattern.test(readFileSync(path, "latin1")))
+        if (!GENERATED.has(entry.name) && !PLACED.has(relative(ROOT, path))) walk(path);
+      } else if (
+        entry.isFile() &&
+        !BINARY.test(entry.name) &&
+        pattern.test(readFileSync(path, "latin1"))
+      )
         named.push(relative(ROOT, path));
     }
   };
