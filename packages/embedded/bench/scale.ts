@@ -13,13 +13,14 @@
 //   --pages 800,8000        pages in one space
 //   --blocks 400,4000       blocks on one page, scrolled 64 a page
 //   --history 1000,10000    edits of one block, and a body of 64 KiB beside it
-//   --spaces 10,100         spaces of one user, 10 pages each
+//   --spaces 10,100,1000    spaces of one user, 10 pages each; at each size the deployment's
+//                           page of spaces:list is red when refused, its ranges a space reported
 //   --devices 5,50          devices holding one space while another writes
 //   --web 300,3000          pages in a space the web demo shows, scrolls and adds to
 //   --samples 50            creates, keystrokes and remote changes measured a size
 //   --out target/bench/scale  where the report goes
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
@@ -52,7 +53,7 @@ const { values } = parseArgs({
     pages: { type: "string", default: "800,8000" },
     blocks: { type: "string", default: "400,4000" },
     history: { type: "string", default: "1000,10000" },
-    spaces: { type: "string", default: "10,100" },
+    spaces: { type: "string", default: "10,100,1000" },
     devices: { type: "string", default: "5,50" },
     web: { type: "string", default: "300,3000" },
     samples: { type: "string", default: "50" },
@@ -93,6 +94,8 @@ interface Row {
   operation: string;
   ms?: Spread;
   counted?: Record<string, number>;
+  /** Why the row is red; a red row fails the run. */
+  red?: string;
 }
 const rows: Row[] = [];
 const windows: Window[] = [];
@@ -112,7 +115,10 @@ const report = (row: Row, window?: string, units = 1): void => {
   rows.push(row);
   if (window !== undefined) counting.set(row, { window, units });
   const ms = row.ms === undefined ? "" : ` p50 ${row.ms.p50} p99 ${row.ms.p99} max ${row.ms.max}`;
-  console.log(`${row.axis} ${row.size} ${row.operation}${ms} ${JSON.stringify(row.counted ?? {})}`);
+  const red = row.red === undefined ? "" : ` RED: ${row.red}`;
+  console.log(
+    `${row.axis} ${row.size} ${row.operation}${ms} ${JSON.stringify(row.counted ?? {})}${red}`,
+  );
 };
 
 // ---- deployment ------------------------------------------------------------------------------
@@ -131,10 +137,39 @@ writeFileSync(
   join(project, "package.json"),
   JSON.stringify({ private: true, dependencies: { convex: "*" } }),
 );
+// The demo's functions with one bench module beside them, `ranges:spent`, which runs a page of a
+// query through `embedded:pull`, or the query's handler as plain Convex does, and answers the index
+// ranges Convex counted (`ctx.meta.getTransactionMetrics`). The copy sits under `target/` so the
+// repository's packages resolve, with the demo's `lib/` beside it as its `../../lib` imports
+// expect.
+const demo = join(ROOT, "target/bench/scale-app/convex");
+rmSync(join(ROOT, "target/bench/scale-app"), { recursive: true, force: true });
+cpSync(join(ROOT, "demos/notes/convex"), demo, { recursive: true });
+symlinkSync(join(ROOT, "demos/notes/lib"), join(ROOT, "target/bench/scale-app/lib"));
 writeFileSync(
-  join(project, "convex.json"),
-  JSON.stringify({ functions: relative(project, join(ROOT, "demos/notes/convex")) }),
+  join(demo, "ranges.ts"),
+  `import { makeFunctionReference } from "convex/server";
+import { v } from "convex/values";
+import { query } from "./_generated/server";
+
+export const spent = query({
+  args: { name: v.string(), via: v.union(v.literal("pull"), v.literal("handler")) },
+  handler: async (ctx, { name, via }) => {
+    let code: string | null = null;
+    if (via === "handler") await ctx.runQuery(makeFunctionReference<"query">(name), {});
+    else {
+      const pulled: { pages?: { code?: string }[] } = await ctx.runQuery(
+        makeFunctionReference<"query">("embedded:pull"),
+        { request: { kind: "open", functionName: name, args: {} } },
+      );
+      code = pulled.pages?.[0]?.code ?? null;
+    }
+    return { ranges: (await ctx.meta.getTransactionMetrics()).databaseQueries.used, code };
+  },
+});
+`,
 );
+writeFileSync(join(project, "convex.json"), JSON.stringify({ functions: relative(project, demo) }));
 const options = { cwd: project, env: backend.env };
 await exec(CONVEX, ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"], options);
 mkdirSync(OUT, { recursive: true });
@@ -845,6 +880,41 @@ const historyAxis = async (size: number): Promise<void> => {
   await owner.ask("release");
 };
 
+/**
+ * The deployment's page of spaces:list as a device opens it, beside the handler as plain Convex
+ * runs it: the index ranges Convex counted for each, a listed space. Red where the page is refused
+ * (docs/spec/runtime/limits/transactions.yaml, Unadded).
+ */
+const pageRanges = async (size: number): Promise<void> => {
+  const listed = await hosted.query("spaces:list", {});
+  const spaces = Array.isArray(listed) ? listed.length : 0;
+  const spent = async (via: string) => {
+    const answered = record(await hosted.query("ranges:spent", { name: "spaces:list", via }));
+    return {
+      ranges: typeof answered?.ranges === "number" ? answered.ranges : Number.NaN,
+      code: text(answered?.code),
+    };
+  };
+  const handler = await spent("handler");
+  const page = await spent("pull");
+  const each = (ranges: number): number => Math.round((ranges / Math.max(spaces, 1)) * 100) / 100;
+  report({
+    axis: "spaces",
+    size,
+    operation: `deployment: spaces:list page ${page.code ?? "answered"}`,
+    counted: {
+      spaces,
+      pageRanges: page.ranges,
+      handlerRanges: handler.ranges,
+      pageRangesPerSpace: each(page.ranges),
+      handlerRangesPerSpace: each(handler.ranges),
+    },
+    ...(page.code === undefined
+      ? {}
+      : { red: `the page is refused ${page.code} where plain Convex answers the handler` }),
+  });
+};
+
 /** One user in `size` spaces of 10 pages each: a cold device listing them and every space's pages. */
 const spacesAxis = async (size: number): Promise<void> => {
   const owner = await writing();
@@ -858,6 +928,7 @@ const spacesAxis = async (size: number): Promise<void> => {
     await owner.ask("idle");
   });
   await owner.ask("release");
+  await pageRanges(size);
   const cold = device();
   const start = await cold.start();
   const listed = await timed(`spaces ${size} list`, () =>
@@ -1219,8 +1290,8 @@ try {
   writeFileSync(join(OUT, "report.json"), JSON.stringify({ rows, windows }, null, 2));
   writeFileSync(join(OUT, "functions.json"), JSON.stringify(functions.report(), null, 2));
   const lines = [
-    "| axis | size | operation | n | p50 ms | p99 ms | max ms | counted |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| axis | size | operation | n | p50 ms | p99 ms | max ms | counted | red |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...rows.map(
       (row) =>
         `| ${row.axis} | ${row.size} | ${row.operation} | ${row.ms?.n ?? ""} | ${row.ms?.p50 ?? ""} | ${row.ms?.p99 ?? ""} | ${row.ms?.max ?? ""} | ${
@@ -1229,11 +1300,12 @@ try {
             : Object.entries(row.counted)
                 .map(([k, v]) => `${k} ${v}`)
                 .join(", ")
-        } |`,
+        } | ${row.red ?? ""} |`,
     ),
   ];
   writeFileSync(join(OUT, "report.md"), `${lines.join("\n")}\n`);
   console.log(lines.join("\n"));
   await backend.close();
+  if (rows.some((row) => row.red !== undefined)) process.exitCode = 1;
   if (!values.keep) rmSync(scratch, { recursive: true, force: true });
 }
