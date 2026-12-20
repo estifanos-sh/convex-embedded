@@ -79,7 +79,7 @@ export const SpaceList = memo(function SpaceList(props: {
       <div className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pb-6">
         {pages.status === "LoadingFirstPage" ? (
           <Loading />
-        ) : pages.results.length === 0 ? (
+        ) : pages.results.length === 0 && pages.status === "Exhausted" ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">
             {editable
               ? "No pages yet. New page starts one, and everyone in the space sees it."

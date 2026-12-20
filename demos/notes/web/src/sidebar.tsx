@@ -263,7 +263,7 @@ function Spaces(props: Routed): ReactElement {
       <SidebarMenu>
         {status === "LoadingFirstPage" ? (
           <SidebarMenuSkeleton showIcon />
-        ) : results.length === 0 ? (
+        ) : results.length === 0 && status === "Exhausted" ? (
           <SidebarMenuItem>
             <SidebarMenuButton className="text-muted-foreground" onClick={shell.newSpace}>
               <Plus />
@@ -409,7 +409,7 @@ function Level(
   );
   const depth = props.above.length;
   if (status === "LoadingFirstPage") return null;
-  if (results.length === 0)
+  if (results.length === 0 && status === "Exhausted")
     return depth === 0 ? null : (
       <SidebarMenuSubItem>
         <span

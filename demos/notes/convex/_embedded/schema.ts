@@ -40,15 +40,15 @@ export const analysis = {
 
 export const contexts: Readonly<Record<string, number>> = {
   "_embedded/transport/_settle": 16,
-  "_embedded/transport/blocks": 31,
+  "_embedded/transport/blocks": 32,
   "_embedded/transport/comments": 29,
   "_embedded/transport/files": 30,
   "_embedded/transport/invites": 30,
   "_embedded/transport/members": 29,
   "_embedded/transport/pages": 32,
   "_embedded/transport/people": 29,
-  "_embedded/transport/rev": 29,
-  "_embedded/transport/samples": 32,
+  "_embedded/transport/rev": 30,
+  "_embedded/transport/samples": 33,
   "_embedded/transport/spaces": 30,
   "_reference/childComponent/embedded/chunks": 19,
   "_reference/childComponent/embedded/contracts": 12,

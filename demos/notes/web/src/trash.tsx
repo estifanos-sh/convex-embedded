@@ -43,7 +43,12 @@ export function Trash(): ReactElement {
         <Loading />
       ) : (
         <>
-          <Groups spaces={spaces.results} now={now} onPurge={setPurging} />
+          <Groups
+            spaces={spaces.results}
+            exhausted={spaces.status === "Exhausted"}
+            now={now}
+            onPurge={setPurging}
+          />
           <More status={spaces.status} onMore={() => spaces.loadMore(SPACES)} />
         </>
       )}
@@ -79,11 +84,12 @@ export function Trash(): ReactElement {
 }
 
 /**
- * Each space's trashed pages; the empty answer shows only while no space shows a page or loads,
- * which `:has` reads from what the spaces rendered.
+ * Each space's trashed pages; the empty answer shows only once every space is listed and while no
+ * space shows a page or loads, which `:has` reads from what the spaces rendered.
  */
 function Groups(props: {
   spaces: Space[];
+  exhausted: boolean;
   now: number;
   onPurge: (page: Page) => void;
 }): ReactElement {
@@ -97,9 +103,11 @@ function Groups(props: {
           <SpaceTrash space={space} now={props.now} onPurge={props.onPurge} />
         </Region>
       ))}
-      <div className="group-has-[[data-trashed],[role=status]]/trash:hidden">
-        <Empty title="Trash is empty" />
-      </div>
+      {props.exhausted ? (
+        <div className="group-has-[[data-trashed],[role=status]]/trash:hidden">
+          <Empty title="Trash is empty" />
+        </div>
+      ) : null}
     </div>
   );
 }

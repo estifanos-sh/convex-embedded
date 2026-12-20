@@ -25,7 +25,7 @@ import {
   useWide,
   type Palette,
 } from "./theme";
-import { Group, Loading, Row, Section } from "./ui";
+import { Further, Group, Loading, Row, Section } from "./ui";
 
 import {
   opened,
@@ -38,7 +38,7 @@ import {
 
 const PAGE = 16;
 
-/** How many of a private space's most recently edited pages its search matches on the device. */
+/** How many of a private space's pages, most recently edited first, its search reads at a time. */
 const OPENED = 256;
 
 /**
@@ -120,8 +120,8 @@ type Region = Spaces & { space: Space };
 /** Each space's matches in turn, each carrying what those before it showed to the next. */
 function Regions({ spaces, more, query, tally }: Spaces) {
   const [space, ...rest] = spaces;
-  if (space === undefined && more !== null) return more;
-  if (space === undefined) return <Told empty={{ title: "No results" }} tally={tally} />;
+  if (space === undefined)
+    return <Told empty={{ title: "No results" }} more={more} tally={tally} />;
   const region = { space, spaces: rest, more, query, tally };
   return space.space.kind === "private" ? (
     <PrivateResults key={space.space._id} {...region} />
@@ -158,8 +158,12 @@ function PrivateResults({ space, spaces, more, query, tally }: Region) {
     { initialNumItems: OPENED },
   );
   const found = pages.status === "LoadingFirstPage" ? undefined : opened(pages.results, query);
+  // A sealed title is matched on this device, so the space's pages read on as the results end.
   return (
-    <Found found={found} more={more} query={query} space={space} spaces={spaces} tally={tally} />
+    <>
+      <Found found={found} more={more} query={query} space={space} spaces={spaces} tally={tally} />
+      <Further onMore={() => pages.loadMore(OPENED)} status={pages.status} />
+    </>
   );
 }
 

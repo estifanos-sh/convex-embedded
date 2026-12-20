@@ -12,7 +12,18 @@ import { client, peers, standing } from "./lib/client.ts";
 import { stanceWord } from "../../lib/stance.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
 import { FIRST, SpaceView, type Focus, type Selection } from "./space.tsx";
-import { Boundary, Hints, INVERSE, Quiet, Row, said, tone, type Hint, useSignal } from "./ui.tsx";
+import {
+  Boundary,
+  Further,
+  Hints,
+  INVERSE,
+  Quiet,
+  Row,
+  said,
+  tone,
+  type Hint,
+  useSignal,
+} from "./ui.tsx";
 
 /** The one sheet over the panes, or a one-line prompt in the status bar. */
 type Overlay =
@@ -127,17 +138,20 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
         <Pane width={wide ? 24 : 20} focused={focus === "spaces"}>
           {spaces.status === "LoadingFirstPage" ? (
             <Quiet> …</Quiet>
-          ) : rows.length === 0 ? (
+          ) : rows.length === 0 && spaces.status === "Exhausted" ? (
             <Quiet> n new space</Quiet>
           ) : (
-            rows.map((row) => (
-              <SpaceLine
-                key={row.space._id}
-                space={row}
-                current={row === space}
-                focused={focus === "spaces"}
-              />
-            ))
+            <>
+              {rows.map((row) => (
+                <SpaceLine
+                  key={row.space._id}
+                  space={row}
+                  current={row === space}
+                  focused={focus === "spaces"}
+                />
+              ))}
+              <Further status={spaces.status} />
+            </>
           )}
         </Pane>
         {overlay.kind === "share" ? (

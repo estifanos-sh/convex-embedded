@@ -969,7 +969,7 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
                 when (val current = commentsState) {
                     PagesState.LoadingFirst -> Waiting()
                     is PagesState.FailedFirst -> Empty("Comments didn’t load", current.failure)
-                    is PagesState.Loaded -> if (current.rows.isEmpty()) {
+                    is PagesState.Loaded -> if (current.rows.isEmpty() && current.isExhausted) {
                         Empty("No comments yet", "Leave a note about this page.")
                     } else {
                         LazyColumn(

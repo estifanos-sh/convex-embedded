@@ -7,6 +7,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, type DataModel, type MutationCtx } from "./_embedded/blocks";
 import { edited, member } from "./lib/access";
+import { fits } from "./lib/room";
 import { attach } from "./lib/attachments";
 import { copied, cut, joined, plainRich, stripped } from "./lib/blocks";
 import { mapped, marked, scalarAt, typed, type Rich } from "../lib/rich";
@@ -244,9 +245,11 @@ async function relocate(
 
 /**
  * Deletes `block` and every block beneath it, each as the device saw it: a block another writer
- * edited or moved beneath it unseen is kept, and the write throws.
+ * edited or moved beneath it unseen is kept, and the write throws. One transaction, so that check
+ * holds for the whole subtree: one larger than Convex's limits hold is refused whole ({@link fits}).
  */
 async function drop(ctx: MutationCtx, block: Block): Promise<void> {
+  await fits(ctx, block._id);
   seen(block);
   const own = await row(ctx, block.page, block._id);
   const listed = own?.blocks ?? [];
@@ -270,7 +273,8 @@ async function orphans(ctx: MutationCtx, block: Block): Promise<BlockId[]> {
 
 /**
  * Merges `block` into `into`: `block`'s children follow `into`'s own, in `block`'s place when it was
- * one of them, and `block` leaves its order and the page.
+ * one of them, and `block` leaves its order and the page. One write a child, as many as one order
+ * row lists, at most Convex's 8,192 ({@link ITEMS}).
  */
 async function absorb(ctx: MutationCtx, block: Block, into: Block): Promise<void> {
   await outside(ctx, block.page, block._id, into._id);

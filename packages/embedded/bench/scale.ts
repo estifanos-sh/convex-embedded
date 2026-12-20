@@ -66,6 +66,8 @@ const sizes = (list: string): number[] => list.split(",").map(Number);
 const axes = new Set(values.axes.split(","));
 if (values.axes === "pages,blocks,history,spaces,devices") axes.add("web");
 const SAMPLES = Number(values.samples);
+/** How many rows a list asks for a page, as the apps do. */
+const LIST = 50;
 
 // ---- numbers ---------------------------------------------------------------------------------
 
@@ -322,12 +324,33 @@ const writing = async (): Promise<Device> => {
 const space = async (owner: Device, name: string): Promise<string> => {
   await owner.mutate("spaces:create", { kind: "shared", name });
   await owner.ask("idle");
-  const listed = await hosted.query("spaces:list", {});
-  for (const row of Array.isArray(listed) ? listed : []) {
-    const id = text(record(record(row)?.space)?._id);
-    if (text(record(record(row)?.name)?.name) === name && id !== undefined) return id;
+  return await named(hosted, name);
+};
+
+/**
+ * Where `spaces:list` was last read through: a new space lists after every earlier one, so each
+ * lookup pages on from there rather than from the first space.
+ */
+const through = new Map<object, string | null>();
+
+/** The id of the caller's space named `name`, paging `spaces:list` on from where it last stopped. */
+const named = async (
+  client: { query(name: string, args: Record<string, Value>): Promise<unknown> },
+  name: string,
+): Promise<string> => {
+  for (let cursor = through.get(client) ?? null; ;) {
+    const listed = record(
+      await client.query("spaces:list", { paginationOpts: { numItems: LIST, cursor } }),
+    );
+    const page = listed?.page;
+    for (const row of Array.isArray(page) ? page : []) {
+      const id = text(record(record(row)?.space)?._id);
+      if (text(record(record(row)?.name)?.name) === name && id !== undefined) return id;
+    }
+    if (listed?.isDone === true) throw new Error(`no space ${name} on the deployment`);
+    cursor = text(listed?.continueCursor) ?? null;
+    through.set(client, cursor);
   }
-  throw new Error(`no space ${name} on the deployment`);
 };
 
 /** `count` pages in `space` through `pages:create`, a hosted call each: their ids and times. */
@@ -385,9 +408,12 @@ const pagesAxis = async (size: number): Promise<void> => {
     const start = await cold.start();
     const shown = await Promise.all([
       cold.hold("me", "people:me"),
-      cold.hold("spaces", "spaces:list"),
+      cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: LIST, cursor: null } }),
       cold.hold("space", "spaces:get", { id }),
-      cold.hold("pages", "pages:list", { space: id }),
+      cold.hold("pages", "pages:list", {
+        space: id,
+        paginationOpts: { numItems: LIST, cursor: null },
+      }),
     ]);
     return { start, shown };
   });
@@ -402,6 +428,44 @@ const pagesAxis = async (size: number): Promise<void> => {
     },
     `pages ${size} cold`,
   );
+  const scrolled = await timed(`pages ${size} scroll`, () =>
+    cold.ask<{ pages: number[]; bytes: number[]; rows: number }>("scroll", {
+      tag: "scroll",
+      name: "pages:list",
+      args: { space: id },
+      numItems: LIST,
+      limit: 6,
+    }),
+  );
+  report(
+    {
+      axis: "pages",
+      size,
+      operation: `pages:list next page (${LIST} rows)`,
+      ms: spread(scrolled.pages.slice(1)),
+      counted: { pages: scrolled.pages.length, rows: scrolled.rows },
+    },
+    `pages ${size} scroll`,
+    Math.max(1, scrolled.pages.length),
+  );
+  const level = await timed(`pages ${size} level`, () =>
+    cold.hold("level", "pages:children", {
+      space: id,
+      parent: null,
+      paginationOpts: { numItems: LIST, cursor: null },
+    }),
+  );
+  report(
+    {
+      axis: "pages",
+      size,
+      operation: "pages:children top level first answer",
+      ms: spread([level.ms]),
+      counted: { bytes: level.bytes, rows: level.rows },
+    },
+    `pages ${size} level`,
+  );
+  await cold.ask("drop", { tag: "level" });
   report({
     axis: "pages",
     size,
@@ -410,7 +474,10 @@ const pagesAxis = async (size: number): Promise<void> => {
   });
 
   // The device that made the space, which holds its keys, writes; it catches up first.
-  const caught = await owner.hold("pages", "pages:list", { space: id });
+  const caught = await owner.hold("pages", "pages:list", {
+    space: id,
+    paginationOpts: { numItems: LIST, cursor: null },
+  });
   await owner.hold("space", "spaces:get", { id });
   report({ axis: "pages", size, operation: "owner catch-up: pages:list", ms: spread([caught.ms]) });
   const creates: number[] = [];
@@ -468,7 +535,10 @@ const pagesAxis = async (size: number): Promise<void> => {
 
   const warm = await timed(`pages ${size} warm`, async () => {
     const start = await cold.start();
-    const list = await cold.hold("pages", "pages:list", { space: id });
+    const list = await cold.hold("pages", "pages:list", {
+      space: id,
+      paginationOpts: { numItems: LIST, cursor: null },
+    });
     return { start, list };
   });
   report({ axis: "pages", size, operation: "warm store open", ms: spread([warm.start.ms]) });
@@ -484,7 +554,10 @@ const pagesAxis = async (size: number): Promise<void> => {
   await cold.ask("close");
   const offline = await (async () => {
     const start = await cold.start(false);
-    const list = await cold.hold("pages", "pages:list", { space: id });
+    const list = await cold.hold("pages", "pages:list", {
+      space: id,
+      paginationOpts: { numItems: LIST, cursor: null },
+    });
     return { start, list };
   })();
   report({
@@ -621,7 +694,7 @@ const blocksAxis = async (size: number): Promise<void> => {
   // The editor as the space's maker holds it: the sidebar's spaces, the page and its first 64
   // blocks.
   await Promise.all([
-    owner.hold("spaces", "spaces:list"),
+    owner.hold("spaces", "spaces:list", { paginationOpts: { numItems: LIST, cursor: null } }),
     owner.hold("get", "pages:get", { id: page }),
     owner.hold("outline", "pages:outline", { id: page }),
     owner.hold("first", "pages:blocks", {
@@ -787,7 +860,9 @@ const spacesAxis = async (size: number): Promise<void> => {
   await owner.ask("release");
   const cold = device();
   const start = await cold.start();
-  const listed = await timed(`spaces ${size} list`, () => cold.hold("spaces", "spaces:list"));
+  const listed = await timed(`spaces ${size} list`, () =>
+    cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: LIST, cursor: null } }),
+  );
   report(
     {
       axis: "spaces",
@@ -798,15 +873,23 @@ const spacesAxis = async (size: number): Promise<void> => {
     },
     `spaces ${size} list`,
   );
-  // The sidebar: every space's pages, held at once.
+  // The sidebar: every space's top level, held at once.
   const sidebar = await timed(`spaces ${size} sidebar`, () =>
-    Promise.all(ids.map((id, at) => cold.hold(`pages-${at}`, "pages:list", { space: id }))),
+    Promise.all(
+      ids.map((id, at) =>
+        cold.hold(`pages-${at}`, "pages:children", {
+          space: id,
+          parent: null,
+          paginationOpts: { numItems: LIST, cursor: null },
+        }),
+      ),
+    ),
   );
   report(
     {
       axis: "spaces",
       size,
-      operation: "sidebar: every space's pages:list answered",
+      operation: "sidebar: every space's top level answered",
       ms: spread([Math.max(...sidebar.map((one) => one.ms))]),
     },
     `spaces ${size} sidebar`,
@@ -831,7 +914,14 @@ const devicesAxis = async (size: number): Promise<void> => {
   // One user's simultaneous sign-ins contend on Convex Auth's `sessions` row until its retries
   // run out, so devices sign in one after another, as people's devices do.
   for (const one of devices) await one.start();
-  await Promise.all(devices.map((one) => one.hold("pages", "pages:list", { space: id })));
+  await Promise.all(
+    devices.map((one) =>
+      one.hold("pages", "pages:list", {
+        space: id,
+        paginationOpts: { numItems: LIST, cursor: null },
+      }),
+    ),
+  );
   const latencies: number[] = [];
   await timed(`devices ${size} remote`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
@@ -899,10 +989,7 @@ const webAxis = async (size: number): Promise<void> => {
   await web.cli("find", "role", "button", "click", "--name", "Create space");
   let id: string | undefined;
   while (id === undefined) {
-    const listed = await writer.query("spaces:list", {});
-    for (const row of Array.isArray(listed) ? listed : [])
-      if (text(record(record(row)?.name)?.name) === name)
-        id = text(record(record(row)?.space)?._id);
+    id = await named(writer, name).catch(() => undefined);
     if (id === undefined) await new Promise((resolve) => setTimeout(resolve, 200));
   }
   const seeded = await timed(`web ${size} seed`, () => seedPages(id, size, 0, writer));
@@ -914,7 +1001,7 @@ const webAxis = async (size: number): Promise<void> => {
   for (let at = 0; at < 5; at++) {
     await web.cli("open", `${web.origin}/${route}`);
     await web.cli("reload");
-    shown.push(await web.until(`${ROWS} >= ${rows}`));
+    shown.push(await web.until(`${ROWS} >= ${Math.min(rows, LIST)}`));
   }
   report({
     axis: "web",
@@ -983,7 +1070,7 @@ const webAxis = async (size: number): Promise<void> => {
   await timed(`web ${size} create`, async () => {
     for (let at = 0; at < Math.min(SAMPLES, 20); at++) {
       await web.eval(`(location.hash = ${JSON.stringify(route)}, true)`);
-      await web.until(`${ROWS} >= ${rows + at}`);
+      await web.until(`${ROWS} >= ${Math.min(rows + at, LIST)}`);
       created.push(
         await web.eval<number>(`new Promise((resolve) => {
           const button = [...document.querySelectorAll("button")].find((each) => each.innerText.trim() === "New page");
@@ -1002,6 +1089,21 @@ const webAxis = async (size: number): Promise<void> => {
     `web ${size} create`,
     created.length,
   );
+  if (size === 300) {
+    await writer.mutation("pages:create", {
+      space: id,
+      parent: seeded.ids[seeded.ids.length - 1] ?? null,
+      after: null,
+      title: "A page inside",
+    });
+    await web.eval(`(location.hash = ${JSON.stringify(route)}, true)`);
+    await web.until(`${ROWS} >= ${LIST}`);
+    await web.cli("find", "role", "button", "click", "--name", "Show pages inside");
+    await web.until(`document.body.innerText.includes("A page inside")`);
+    await web.cli("screenshot", join(OUT, "web-space.png"));
+    await web.eval(`(${SCROLLER}.scrollTop = ${SCROLLER}.scrollHeight, true)`);
+    await web.cli("screenshot", join(OUT, "web-space-end.png"));
+  }
   const heap = await web.eval<{ heap: number; nodes: number }>(
     `({ heap: performance.memory ? performance.memory.usedJSHeapSize : 0, nodes: document.getElementsByTagName("*").length })`,
   );

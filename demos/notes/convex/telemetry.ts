@@ -1,8 +1,12 @@
-import { paginationResultValidator } from "convex/server";
+import {
+  type PaginationResult,
+  paginationOptsValidator,
+  paginationResultValidator,
+} from "convex/server";
 import { v } from "convex/values";
 
-import { internalMutation, internalQuery } from "./_generated/server";
-import { readable } from "./lib/room";
+import { internal } from "./_generated/api";
+import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { spanAttribute, spanEvent } from "./schema";
 
 type SpanValue = string | number | boolean | string[];
@@ -119,52 +123,48 @@ export const record = internalMutation({
   },
 });
 
+/** A span as {@link spans} returns it. */
+type Spanned = {
+  name: string;
+  platform: string;
+  duration: number;
+  events: { name: string; offset: number }[];
+};
+
+/** An execution as {@link executions} returns it. */
+type Ran = { path: string; executionMs: number; retries: number; conflicted: boolean };
+
+/** A window of time: from `since`, up to `until` when given. */
+const within = { since: v.number(), until: v.optional(v.number()) };
+
 /**
- * The count and the p50 and p95, in milliseconds, of each span name's duration on each platform,
- * and of each of its events' offset from the span's start, as the row `<span> <event>`: over the
- * spans from `since`, as many as one query may read, with the cursor that reads the rest.
+ * The spans that started in the window, a page at a time: each one's duration and its events'
+ * offsets from its start, in milliseconds, raw so a caller merges pages into one window's
+ * percentiles ({@link summary}).
  */
-export const summary = internalQuery({
-  args: {
-    since: v.number(),
-    until: v.optional(v.number()),
-    cursor: v.union(v.string(), v.null()),
-  },
+export const spans = internalQuery({
+  args: { ...within, paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(
     v.object({
       name: v.string(),
       platform: v.string(),
-      count: v.number(),
-      p50: v.number(),
-      p95: v.number(),
+      duration: v.number(),
+      events: v.array(v.object({ name: v.string(), offset: v.number() })),
     }),
   ),
-  handler: async (ctx, { since, until, cursor }) => {
+  handler: async (ctx, { since, until, paginationOpts }) => {
     const read = await ctx.db
       .query("telemetry")
       .withIndex("by_start", (q) =>
         until === undefined ? q.gte("start", since) : q.gte("start", since).lt("start", until),
       )
-      .paginate(await readable(ctx, cursor));
-    const groups = new Map<string, { name: string; platform: string; samples: number[] }>();
-    const sample = (name: string, platform: string, value: number) => {
-      const key = JSON.stringify([name, platform]);
-      const group = groups.get(key) ?? { name, platform, samples: [] };
-      group.samples.push(value);
-      groups.set(key, group);
-    };
-    for (const { name, platform, duration, events } of read.page) {
-      sample(name, platform, duration);
-      for (const event of events) sample(`${name} ${event.name}`, platform, event.offset);
-    }
-    const page = [...groups.values()]
-      .map(({ name, platform, samples }) => {
-        samples.sort((a, b) => a - b);
-        const at = (q: number) =>
-          samples[Math.min(samples.length - 1, Math.floor(q * samples.length))] ?? 0;
-        return { name, platform, count: samples.length, p50: at(0.5), p95: at(0.95) };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name) || a.platform.localeCompare(b.platform));
+      .paginate(paginationOpts);
+    const page = read.page.map(({ name, platform, duration, events }) => ({
+      name,
+      platform,
+      duration,
+      events: events.map((event) => ({ name: event.name, offset: event.offset })),
+    }));
     return { ...read, page };
   },
 });
@@ -267,7 +267,10 @@ export const executed = internalMutation({
       for await (const { path, start } of ctx.db
         .query("executions")
         .withIndex("by_request", (q) => q.eq("requestId", each.requestId)))
-        if (path === each.path && start === each.start) known = true;
+        if (path === each.path && start === each.start) {
+          known = true;
+          break;
+        }
       if (!known) await ctx.db.insert("executions", each);
     }
     return null;
@@ -275,48 +278,118 @@ export const executed = internalMutation({
 });
 
 /**
- * Per function path: the executions, their p50 and p95 server time, retries and conflicts, over
- * the executions from `since`, as many as one query may read, with the cursor that reads the rest.
+ * The function executions that started in the window, a page at a time: each one's path, server
+ * time in milliseconds, retries and whether a write conflict retried it, raw so a caller merges
+ * pages into one window's percentiles ({@link summary}).
  */
 export const executions = internalQuery({
-  args: {
-    since: v.number(),
-    until: v.optional(v.number()),
-    cursor: v.union(v.string(), v.null()),
-  },
+  args: { ...within, paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(
     v.object({
       path: v.string(),
-      count: v.number(),
-      p50: v.number(),
-      p95: v.number(),
+      executionMs: v.number(),
       retries: v.number(),
-      conflicts: v.number(),
+      conflicted: v.boolean(),
     }),
   ),
-  handler: async (ctx, { since, until, cursor }) => {
+  handler: async (ctx, { since, until, paginationOpts }) => {
     const read = await ctx.db
       .query("executions")
       .withIndex("by_start", (q) =>
         until === undefined ? q.gte("start", since) : q.gte("start", since).lt("start", until),
       )
-      .paginate(await readable(ctx, cursor));
-    const groups = new Map<string, { durations: number[]; retries: number; conflicts: number }>();
-    for (const { path, executionMs, retries, conflict } of read.page) {
-      const group = groups.get(path) ?? { durations: [], retries: 0, conflicts: 0 };
-      group.durations.push(executionMs);
-      group.retries += retries;
-      group.conflicts += conflict === undefined ? 0 : 1;
-      groups.set(path, group);
-    }
-    const page = [...groups]
-      .map(([path, { durations, retries, conflicts }]) => {
-        durations.sort((a, b) => a - b);
-        const at = (q: number) =>
-          durations[Math.min(durations.length - 1, Math.floor(q * durations.length))] ?? 0;
-        return { path, count: durations.length, p50: at(0.5), p95: at(0.95), retries, conflicts };
-      })
-      .sort((a, b) => a.path.localeCompare(b.path));
+      .paginate(paginationOpts);
+    const page = read.page.map(({ path, executionMs, retries, conflict }) => ({
+      path,
+      executionMs,
+      retries,
+      conflicted: conflict !== undefined,
+    }));
     return { ...read, page };
+  },
+});
+
+/** Convex's per-transaction read limits (https://docs.convex.dev/production/state/limits). */
+const READ = { documents: 32_000, bytes: 16 * 2 ** 20 };
+
+/** One query's page as large as Convex lets it read, with one row of headroom. */
+const LARGEST = { numItems: READ.documents - 1, maximumBytesRead: READ.bytes - 2 ** 20 };
+
+const quantiles = v.object({ count: v.number(), p50: v.number(), p95: v.number() });
+
+/** The count, p50 and p95 of `samples`, sorted in place. */
+function quantiled(samples: number[]): { count: number; p50: number; p95: number } {
+  samples.sort((a, b) => a - b);
+  const at = (q: number) =>
+    samples[Math.min(samples.length - 1, Math.floor(q * samples.length))] ?? 0;
+  return { count: samples.length, p50: at(0.5), p95: at(0.95) };
+}
+
+/**
+ * The window's percentiles, over every page of {@link spans} and {@link executions} read in turn:
+ * the count, p50 and p95 in milliseconds of each span name's duration on each platform and of
+ * each of its events' offset from the span's start, as the row `<span> <event>`; and per function
+ * path, its executions' server time, retries and write conflicts.
+ */
+export const summary = internalAction({
+  args: within,
+  returns: v.object({
+    spans: v.array(v.object({ name: v.string(), platform: v.string(), ...quantiles.fields })),
+    executions: v.array(
+      v.object({
+        path: v.string(),
+        ...quantiles.fields,
+        retries: v.number(),
+        conflicts: v.number(),
+      }),
+    ),
+  }),
+  handler: async (ctx, args) => {
+    const spanned = new Map<string, { name: string; platform: string; samples: number[] }>();
+    const sample = (name: string, platform: string, value: number) => {
+      const key = JSON.stringify([name, platform]);
+      const group = spanned.get(key) ?? { name, platform, samples: [] };
+      group.samples.push(value);
+      spanned.set(key, group);
+    };
+    for (let cursor: string | null = null, done = false; !done;) {
+      const read: PaginationResult<Spanned> = await ctx.runQuery(internal.telemetry.spans, {
+        ...args,
+        paginationOpts: { ...LARGEST, cursor },
+      });
+      for (const { name, platform, duration, events } of read.page) {
+        sample(name, platform, duration);
+        for (const event of events) sample(`${name} ${event.name}`, platform, event.offset);
+      }
+      ({ continueCursor: cursor, isDone: done } = read);
+    }
+    const ran = new Map<string, { durations: number[]; retries: number; conflicts: number }>();
+    for (let cursor: string | null = null, done = false; !done;) {
+      const read: PaginationResult<Ran> = await ctx.runQuery(internal.telemetry.executions, {
+        ...args,
+        paginationOpts: { ...LARGEST, cursor },
+      });
+      for (const { path, executionMs, retries, conflicted } of read.page) {
+        const group = ran.get(path) ?? { durations: [], retries: 0, conflicts: 0 };
+        group.durations.push(executionMs);
+        group.retries += retries;
+        group.conflicts += conflicted ? 1 : 0;
+        ran.set(path, group);
+      }
+      ({ continueCursor: cursor, isDone: done } = read);
+    }
+    return {
+      spans: [...spanned.values()]
+        .map(({ name, platform, samples }) => ({ name, platform, ...quantiled(samples) }))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.platform.localeCompare(b.platform)),
+      executions: [...ran]
+        .map(([path, { durations, retries, conflicts }]) => ({
+          path,
+          ...quantiled(durations),
+          retries,
+          conflicts,
+        }))
+        .sort((a, b) => a.path.localeCompare(b.path)),
+    };
   },
 });

@@ -2,6 +2,7 @@ import { revisionValidator } from "@estifanos-sh/convex-embedded/values";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
+import { internal } from "./_generated/api";
 import { replicated, revisions, type QueryCtx } from "./_embedded/rev";
 import { member } from "./lib/access";
 import { discard, restore as restored, save } from "./lib/saved";
@@ -120,8 +121,19 @@ export const remove = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { id, revId }) => {
     await reach(ctx, id, "editor");
-    await discard(ctx, id, revId);
+    await ctx.scheduler.runAfter(0, internal.rev.discarded, { id, revId });
     return await history.remove(ctx, id, revId);
+  },
+});
+
+/** Deletes what a removed savepoint kept, a batch a transaction (`lib/saved.ts`, `discard`). */
+export const discarded = replicated.internalMutation({
+  args: { id: v.id("pages"), revId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id, revId }) => {
+    if (!(await discard(ctx, id, revId)))
+      await ctx.scheduler.runAfter(0, internal.rev.discarded, { id, revId });
+    return null;
   },
 });
 

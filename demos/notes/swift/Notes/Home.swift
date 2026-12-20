@@ -124,7 +124,7 @@ struct HomeScreen: View {
       } else {
         ProgressView().frame(maxWidth: .infinity)
       }
-    } else if workspace.ordered.isEmpty {
+    } else if workspace.ordered.isEmpty, workspace.spaces.status == .exhausted {
       VStack(alignment: .leading, spacing: Theme.spaceSm) {
         Text("Make your first space").font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
         Text("A space holds your pages. Seal it to your own devices, or share it with people you invite.")

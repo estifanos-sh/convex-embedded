@@ -27,12 +27,17 @@ final class Search {
     query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
   }
 
-  /// Searches every space the workspace holds now, again when its spaces change.
+  /// Searches every space the workspace holds now, from the first page.
   func reopen() {
     close()
+    open()
+  }
+
+  /// Searches each space the workspace listed since, as its spaces read on.
+  func open() {
     let text = query.trimmingCharacters(in: .whitespaces)
     guard !text.isEmpty else { return }
-    for space in workspace.ordered where space.kind == .shared {
+    for space in workspace.ordered where space.kind == .shared && reads[space.id] == nil {
       let args: [String: ConvexEncodable?] = ["space": space.id, "query": text]
       let pages = Pages<PageRow>(workspace.client, "pages:search", args, numItems: 20)
       let hits = Pages<Hit>(workspace.client, "blocks:search", args, numItems: 20)
@@ -64,6 +69,31 @@ final class Search {
       next.hits += hits.results.map { (space, $0) }
     }
     return next
+  }
+
+  /// Whether a read the results come from has a page not read yet: the caller's spaces, a shared
+  /// space's matches, or a private space's pages, whose sealed titles are matched on this device.
+  var more: Bool {
+    workspace.spaces.more
+      || workspace.ordered.contains { space in
+        if space.kind == .private { return space.pages.more }
+        guard let (pages, hits) = reads[space.id] else { return false }
+        return pages.more || hits.more
+      }
+  }
+
+  /// Reads the next page of every read the results come from that has one.
+  func loadMore() {
+    if workspace.spaces.status == .canLoadMore { workspace.spaces.loadMore() }
+    for space in workspace.ordered {
+      if space.kind == .private {
+        if space.pages.status == .canLoadMore { space.pages.loadMore() }
+        continue
+      }
+      guard let (pages, hits) = reads[space.id] else { continue }
+      if pages.status == .canLoadMore { pages.loadMore() }
+      if hits.status == .canLoadMore { hits.loadMore() }
+    }
   }
 
   func close() {
@@ -169,6 +199,7 @@ struct SearchResults: View {
           Header("In pages")
         }
       }
+      Further(more: search.more, count: found.pages.count + found.hits.count) { search.loadMore() }
     }
     .grouped()
     .overlay {
@@ -177,12 +208,12 @@ struct SearchResults: View {
       } else if found.pages.isEmpty, found.hits.isEmpty {
         if found.loading {
           LoadingState()
-        } else {
+        } else if !search.more {
           EmptyState(title: "Nothing found", message: "No page holds “\(search.query)”.")
         }
       }
     }
-    .onChange(of: workspace.ordered.map(\.id)) { search.reopen() }
+    .onChange(of: workspace.ordered.map(\.id)) { search.open() }
   }
 
   private func open(_ page: PageID, in space: SpaceModel) {
@@ -207,15 +238,12 @@ struct TrashScreen: View {
       || workspace.ordered.contains { space in
         trashed[space.id].map { $0.status == .loadingFirstPage } ?? true
       }
-    let more =
-      workspace.spaces.status == .canLoadMore || trashed.values.contains { $0.status == .canLoadMore }
+    let more = workspace.spaces.more || trashed.values.contains(where: \.more)
     Group {
-      if rows.isEmpty {
-        if loading {
-          LoadingState()
-        } else {
-          EmptyState(title: "Trash is empty", message: "Pages you move to Trash stay here for 30 days, then are deleted for good.")
-        }
+      if rows.isEmpty, loading {
+        LoadingState()
+      } else if rows.isEmpty, !more {
+        EmptyState(title: "Trash is empty", message: "Pages you move to Trash stay here for 30 days, then are deleted for good.")
       } else {
         List {
           Section {

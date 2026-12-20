@@ -7,6 +7,11 @@ import android.text.format.DateUtils
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemColors
+import androidx.compose.material3.ListItem
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -260,6 +265,27 @@ fun Waiting(modifier: Modifier = Modifier) {
 fun Further(count: Int, load: () -> Unit) {
     LaunchedEffect(count) { load() }
     Waiting(Modifier.height(56.dp))
+}
+
+/**
+ * The row that closes a list nested inside another, where no scroll reaches its end: `label` to
+ * press while a page is left to read, what is happening while it loads, and a retry after it
+ * failed; nothing once every page is read.
+ */
+@Composable
+fun MoreRow(label: String, pages: Pages<*>, colors: ListItemColors, modifier: Modifier = Modifier) {
+    val state by pages.state.collectAsStateWithLifecycle()
+    val (text, press) = when (val tail = (state as? PagesState.Loaded)?.tail) {
+        null, PagesState.Tail.Exhausted -> return
+        PagesState.Tail.CanLoadMore -> label to pages::loadMore
+        PagesState.Tail.LoadingMore -> "Loading…" to null
+        is PagesState.Tail.FailedMore -> "${tail.failure.message} Try again." to pages::reopen
+    }
+    ListItem(
+        content = { Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+        colors = colors,
+        modifier = if (press == null) modifier else modifier.clickable(onClick = press),
+    )
 }
 
 @Composable

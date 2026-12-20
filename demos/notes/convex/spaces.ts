@@ -107,8 +107,9 @@ export const join = replicated.mutation({
  * Deletes a space, which only an owner may, at once and for good. Its `readers` go in this call:
  * only a member's own device deletes a keyring's membership (docs/spec/sync/keys.yaml, Added), so
  * the owner's run removes every member from the space's keyring. Its `members`, its name and the
- * space row go with them, so every access check refuses what is left; `sweep` deletes the rest a
- * page a transaction, since a space's pages have no bound a transaction's limits hold.
+ * space row go with them, so every access check refuses what is left; `sweep` deletes the rest,
+ * as many pages a transaction as its limits have room for, since a space's pages have no bound
+ * one transaction holds.
  */
 export const remove = replicated.mutation({
   args: { id: v.id("spaces") },
@@ -140,6 +141,7 @@ export const sweep = replicated.internalMutation({
   args: { space: v.id("spaces") },
   returns: v.null(),
   handler: async (ctx, { space }) => {
+    if (!(await room(ctx))) return await later(ctx, space);
     for await (const page of ctx.db
       .query("pages")
       .withIndex("by_space_and_trashedAt_and_updatedAt", (q) => q.eq("space", space))) {
@@ -151,6 +153,7 @@ export const sweep = replicated.internalMutation({
       await ctx.db.delete(page._id);
       await ctx.scheduler.runAfter(0, internal.pages.sweep, { space, page: page._id });
     }
+    if (!(await room(ctx))) return await later(ctx, space);
     for await (const row of ctx.db
       .query("invites")
       .withIndex("by_space_and_joined", (q) => q.eq("space", space)))

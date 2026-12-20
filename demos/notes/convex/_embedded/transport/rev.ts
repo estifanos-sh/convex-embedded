@@ -10,6 +10,7 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "rev").register([
   "blocks",
   "create",
+  "discarded",
   "get",
   "list",
   "newest",
@@ -17,6 +18,6 @@ const $transports = new Transports($app, "rev").register([
   "restore",
 ]);
 
-export const { blocks, create, get, list, newest, remove, restore } = $transports;
+export const { blocks, create, discarded, get, list, newest, remove, restore } = $transports;
 
 export const embeddedRun = new Transports($app, "rev").runs();

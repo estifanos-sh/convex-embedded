@@ -24,6 +24,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     rev: {
       blocks: "query",
       create: "mutation",
+      discarded: "internal mutation",
       get: "query",
       list: "query",
       newest: "query",

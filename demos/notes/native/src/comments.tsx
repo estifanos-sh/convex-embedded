@@ -68,7 +68,7 @@ export function CommentsSheet({
       )}
       {comments.status === "LoadingFirstPage" ? (
         <Loading />
-      ) : comments.results.length === 0 ? (
+      ) : comments.results.length === 0 && comments.status === "Exhausted" ? (
         <Empty
           body="Say something about this page to the people it’s shared with."
           title="No comments yet"

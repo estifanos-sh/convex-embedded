@@ -244,7 +244,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
         <div className="mx-auto flex w-full max-w-3xl flex-col px-3 pt-2 pb-24">
           {pages.status === "LoadingFirstPage" ? (
             <Loading />
-          ) : pages.results.length === 0 ? (
+          ) : pages.results.length === 0 && pages.status === "Exhausted" ? (
             <Empty
               title="No pages yet"
               body={

@@ -632,7 +632,7 @@ private struct CommentsSheet: View {
         } else {
           LoadingState()
         }
-      } else if rows.isEmpty {
+      } else if rows.isEmpty, comments.status == .exhausted {
         EmptyState(title: "No comments yet", message: "Say something about this page. Everyone in the space sees it.")
       } else {
         List {

@@ -8,7 +8,7 @@ import type { Id } from "../../convex/_generated/dataModel.ts";
 import { pageTitle, title, type Space } from "../../lib/workspace.ts";
 import { client } from "./lib/client.ts";
 import { Note } from "./note.tsx";
-import { Boundary, Quiet, Row, tone } from "./ui.tsx";
+import { Boundary, Further, Quiet, Row, tone } from "./ui.tsx";
 
 /** Which pane the keys drive. */
 export type Focus = "spaces" | "pages" | "note";
@@ -107,18 +107,21 @@ export function SpaceView(props: {
       >
         {!loaded ? (
           <Quiet> …</Quiet>
-        ) : rows.length === 0 ? (
+        ) : rows.length === 0 && pages.status === "Exhausted" ? (
           <Quiet>{editable ? " n new page" : " No pages"}</Quiet>
         ) : (
-          rows.map((row) => (
-            <Row
-              key={row._id}
-              text={pageTitle(row)}
-              muted={title(row) === ""}
-              current={row === page}
-              focused={focus === "pages"}
-            />
-          ))
+          <>
+            {rows.map((row) => (
+              <Row
+                key={row._id}
+                text={pageTitle(row)}
+                muted={title(row) === ""}
+                current={row === page}
+                focused={focus === "pages"}
+              />
+            ))}
+            <Further status={pages.status} />
+          </>
         )}
       </box>
       <box flexGrow={1} flexDirection="column">

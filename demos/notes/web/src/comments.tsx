@@ -70,7 +70,7 @@ export function Comments(props: {
         <div className="inspectorScroll">
           {comments.status === "LoadingFirstPage" ? (
             <Loading />
-          ) : comments.results.length === 0 ? (
+          ) : comments.results.length === 0 && comments.status === "Exhausted" ? (
             <Empty
               title="No comments yet"
               body="A comment here is seen by everyone in the space."

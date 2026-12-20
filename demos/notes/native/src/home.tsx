@@ -60,7 +60,7 @@ export function HomeList() {
       ))}
       {spaces.status === "LoadingFirstPage" ? (
         <Loading />
-      ) : spaces.results.length === 0 ? (
+      ) : spaces.results.length === 0 && spaces.status === "Exhausted" ? (
         <Empty
           body="A space holds your pages. Seal it to your own devices, or share it with people you invite."
           title="Make your first space"

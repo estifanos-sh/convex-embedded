@@ -1,4 +1,5 @@
 import { TextAttributes } from "@opentui/core";
+import type { PaginationStatus } from "convex/react";
 import { Component, useSyncExternalStore, type ReactNode } from "react";
 
 import { detail } from "../../lib/failure.ts";
@@ -73,6 +74,16 @@ export function Hints(props: { hints: readonly Hint[] }): ReactNode {
 /** A dim line, for loading and empty states. */
 export function Quiet(props: { children: ReactNode }): ReactNode {
   return <text fg={tone.muted}>{props.children}</text>;
+}
+
+/**
+ * What follows a paginated list: a line the cursor moves past to read the next page, and the
+ * indicator while it loads.
+ */
+export function Further(props: { status: PaginationStatus }): ReactNode {
+  if (props.status === "CanLoadMore") return <Quiet> ↓ more</Quiet>;
+  if (props.status === "LoadingMore") return <Quiet> …</Quiet>;
+  return null;
 }
 
 /** One line of a list: the focused pane's current row inverse, another pane's current row accented. */

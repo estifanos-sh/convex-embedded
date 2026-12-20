@@ -260,7 +260,7 @@ struct Further: View {
   }
 
   init<Item>(_ pages: Pages<Item>) {
-    more = pages.status == .canLoadMore || pages.status == .loadingMore
+    more = pages.more
     count = pages.results.count
     load = { pages.loadMore() }
   }

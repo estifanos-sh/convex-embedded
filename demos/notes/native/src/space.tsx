@@ -175,7 +175,7 @@ function Level({
     ]);
   };
   if (status === "LoadingFirstPage") return depth === 0 ? <Loading /> : null;
-  if (results.length === 0)
+  if (results.length === 0 && status === "Exhausted")
     return depth === 0 ? (
       <Empty body="Pages you make here appear in this list." title="No pages yet" />
     ) : (

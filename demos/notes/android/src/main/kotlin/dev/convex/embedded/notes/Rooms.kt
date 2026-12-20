@@ -318,14 +318,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                             colors = itemColors,
                                         )
                                     }
-                                    val tail = (membersState as? PagesState.Loaded)?.tail
-                                    if (tail != null && tail !is PagesState.Tail.Exhausted) {
-                                        ListItem(
-                                            content = { Text("More members", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                            colors = itemColors,
-                                            modifier = Modifier.clickable { share.members.loadMore() },
-                                        )
-                                    }
+                                    MoreRow("More members", share.members, itemColors)
                                 }
                             }
                         }

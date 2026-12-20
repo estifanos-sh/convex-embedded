@@ -580,6 +580,9 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
     }
 }
 
+/** Whether `pages` has a page not read yet. */
+private fun unread(pages: Pages<*>): Boolean = (pages.current as? PagesState.Loaded)?.tail is PagesState.Tail.CanLoadMore
+
 class SearchModel(private val workspace: Workspace) {
     data class PageMatch(val page: PageRow, val space: SpaceId)
 
@@ -590,7 +593,13 @@ class SearchModel(private val workspace: Workspace) {
 
         data object Asked : Phase
 
-        data class Done(val query: String, val pages: List<PageMatch>, val texts: List<TextMatch>) : Phase
+        /** `more`: a space's pages or matches not read yet, which the list reads at its end. */
+        data class Done(
+            val query: String,
+            val pages: List<PageMatch>,
+            val texts: List<TextMatch>,
+            val more: Boolean,
+        ) : Phase
     }
 
     private val _query = MutableStateFlow("")
@@ -599,50 +608,75 @@ class SearchModel(private val workspace: Workspace) {
     private val _phase = MutableStateFlow<Phase>(Phase.Blank)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
 
-    /** The searches asked for the query, and the collection that reads them as they answer. */
-    private class Searches(
-        val titles: List<Pair<SpaceId, Pages<PageRow>>>,
-        val bodies: List<Pair<SpaceId, Pages<Hit>>>,
-        val watch: Job,
-    ) {
-        val all: List<Pages<*>>
-            get() = titles.map { it.second } + bodies.map { it.second }
+    /**
+     * What one listed space contributes to the query: a shared space's title and text searches, or
+     * a private space's own page list, whose sealed titles are matched on this device; each with the
+     * watch that refreshes the results as it answers.
+     */
+    private sealed interface Held {
+        val watch: Job
+
+        class Shared(val titles: Pages<PageRow>, val bodies: Pages<Hit>, override val watch: Job) : Held
+
+        class Private(val pages: Pages<PageRow>, override val watch: Job) : Held
     }
 
-    private var asked: Searches? = null
+    /** Every listed space's reads for the query, by space, following the list as spaces arrive. */
+    private var held: Map<SpaceId, Held> = emptyMap()
+
+    private val watch = workspace.scope.launch {
+        workspace.spaces.state.collect {
+            follow()
+            refresh()
+        }
+    }
 
     fun type(next: String) {
         if (next == _query.value) return
         _query.value = next
         clearQueries()
-        val words = next.trim()
-        if (words.isEmpty()) {
-            _phase.value = Phase.Blank
-            return
-        }
-        val shared = workspace.spaces.results.filter { !it.space.isPrivate }.map { it.space.id }
-        val titles = shared.map { space ->
-            space to workspace.client.pages<PageRow>(
-                workspace.scope,
-                "pages:search",
-                mapOf("space" to space.raw, "query" to words),
-                numItems = 16.0,
-            ) { it.id.raw }
-        }
-        val bodies = shared.map { space ->
-            space to workspace.client.pages<Hit>(
-                workspace.scope,
-                "blocks:search",
-                mapOf("space" to space.raw, "query" to words),
-                numItems = 16.0,
-            ) { it.id.raw }
-        }
-        val opened = workspace.spaces.results.filter { it.space.isPrivate }.map {
-            workspace.space(it.space.id).pages.state
-        }
-        val states = titles.map { it.second.state } + bodies.map { it.second.state } + opened
-        asked = Searches(titles, bodies, workspace.scope.launch { merge(*states.toTypedArray()).collect { refresh() } })
+        follow()
         refresh()
+    }
+
+    /**
+     * Opens the reads of each space the list newly names while a query is typed, and closes those of
+     * spaces it dropped. A new read's watch starts once `held` names it, as `TrashModel` does.
+     */
+    private fun follow() {
+        val words = _query.value.trim()
+        if (words.isEmpty()) return
+        val opened = ArrayList<Held>()
+        val next = workspace.spaces.results.associate { entry ->
+            entry.space.id to (held[entry.space.id] ?: open(entry, words).also(opened::add))
+        }
+        for ((id, gone) in held) if (id !in next) drop(gone)
+        held = next
+        opened.forEach { it.watch.start() }
+    }
+
+    private fun open(entry: SpaceEntry, words: String): Held {
+        val space = entry.space.id
+        if (entry.space.isPrivate) {
+            val pages = workspace.space(space).pages
+            return Held.Private(pages, workspace.scope.launch(start = CoroutineStart.LAZY) { pages.state.collect { refresh() } })
+        }
+        val args = mapOf("space" to space.raw, "query" to words)
+        val titles = workspace.client.pages<PageRow>(workspace.scope, "pages:search", args, numItems = 16.0) { it.id.raw }
+        val bodies = workspace.client.pages<Hit>(workspace.scope, "blocks:search", args, numItems = 16.0) { it.id.raw }
+        val watch = workspace.scope.launch(start = CoroutineStart.LAZY) {
+            merge(titles.state, bodies.state).collect { refresh() }
+        }
+        return Held.Shared(titles, bodies, watch)
+    }
+
+    /** Cancels a space's watch, and closes its searches; a private space's list is its model's. */
+    private fun drop(gone: Held) {
+        gone.watch.cancel()
+        if (gone is Held.Shared) {
+            gone.titles.close()
+            gone.bodies.close()
+        }
     }
 
     private fun refresh() {
@@ -652,25 +686,24 @@ class SearchModel(private val workspace: Workspace) {
             _phase.value = Phase.Blank
             return
         }
-        val titles = asked?.titles.orEmpty()
-        val bodies = asked?.bodies.orEmpty()
-        val allQueries = asked?.all.orEmpty()
-        if (allQueries.isNotEmpty() && allQueries.all { it.current is PagesState.LoadingFirst }) {
+        val reads = reads()
+        if (workspace.spaces.current is PagesState.LoadingFirst || (reads.isNotEmpty() && reads.all { it.current is PagesState.LoadingFirst })) {
             _phase.value = Phase.Asked
             return
         }
-        val sharedPages = titles.flatMap { (space, found) ->
-            found.results.filter { it.trashedAt == null }.map { PageMatch(it, space) }
+        val pages = held.flatMap { (space, read) ->
+            when (read) {
+                is Held.Shared -> read.titles.results.filter { it.trashedAt == null }.map { PageMatch(it, space) }
+                is Held.Private -> read.pages.results.filter { page ->
+                    val shown = page.title.opened?.lowercase()?.split(Regex("\\s+"))
+                    page.trashedAt == null && shown != null && words.all { word -> shown.any { it.startsWith(word) } }
+                }.map { PageMatch(it, space) }
+            }
         }
-        val privatePages = workspace.spaces.results.filter { it.space.isPrivate }.flatMap { entry ->
-            workspace.space(entry.space.id).pages.results.filter { page ->
-                val held = page.title.opened?.lowercase()?.split(Regex("\\s+"))
-                page.trashedAt == null && held != null && words.all { word -> held.any { it.startsWith(word) } }
-            }.map { PageMatch(it, entry.space.id) }
-        }
-        val textHits = bodies.flatMap { (space, found) ->
+        val texts = held.flatMap { (space, read) ->
+            if (read !is Held.Shared) return@flatMap emptyList()
             val model = workspace.space(space)
-            found.results.map { hit ->
+            read.bodies.results.map { hit ->
                 TextMatch(
                     hit = hit,
                     snippet = Snippet.of(hit.text, currentQuery),
@@ -679,19 +712,35 @@ class SearchModel(private val workspace: Workspace) {
                 )
             }
         }
-        _phase.value = Phase.Done(currentQuery.trim(), sharedPages + privatePages, textHits)
+        _phase.value = Phase.Done(currentQuery.trim(), pages, texts, unread(workspace.spaces) || reads.any(::unread))
     }
 
-    fun reopen() = asked?.all.orEmpty().forEach { it.reopen() }
+    /** Every read the results come from: each shared space's matches, each private space's pages. */
+    private fun reads(): List<Pages<*>> = held.values.flatMap { read ->
+        when (read) {
+            is Held.Shared -> listOf(read.titles, read.bodies)
+            is Held.Private -> listOf(read.pages)
+        }
+    }
+
+    /** Reads the next page of the caller's spaces and of every read that has one. */
+    fun loadMore() {
+        if (unread(workspace.spaces)) workspace.spaces.loadMore()
+        reads().filter(::unread).forEach { it.loadMore() }
+    }
+
+    fun reopen() = held.values.filterIsInstance<Held.Shared>().forEach {
+        it.titles.reopen()
+        it.bodies.reopen()
+    }
 
     private fun clearQueries() {
-        val last = asked ?: return
-        asked = null
-        last.watch.cancel()
-        last.all.forEach { it.close() }
+        held.values.forEach(::drop)
+        held = emptyMap()
     }
 
     fun close() {
+        watch.cancel()
         clearQueries()
     }
 }
@@ -702,7 +751,8 @@ class TrashModel(private val workspace: Workspace) {
     sealed interface Phase {
         data object Asked : Phase
 
-        data class Ready(val items: List<Item>) : Phase
+        /** `more`: spaces or trashed pages not read yet, which the list reads at its end. */
+        data class Ready(val items: List<Item>, val more: Boolean) : Phase
     }
 
     private val _phase = MutableStateFlow<Phase>(Phase.Asked)
@@ -762,7 +812,12 @@ class TrashModel(private val workspace: Workspace) {
         val rows = held.values
             .flatMap { space -> space.pages.results.map { Item(space.entry, it) } }
             .sortedByDescending { it.page.trashedAt ?: 0.0 }
-        _phase.value = Phase.Ready(rows)
+        _phase.value = Phase.Ready(rows, unread(workspace.spaces) || held.values.any { unread(it.pages) })
+    }
+
+    fun loadMore() {
+        if (unread(workspace.spaces)) workspace.spaces.loadMore()
+        held.values.filter { unread(it.pages) }.forEach { it.pages.loadMore() }
     }
 
     fun askPurge(page: PageRow) {

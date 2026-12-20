@@ -51,10 +51,10 @@ type Spaces = {
 /** Each space's trashed pages in turn, each carrying what those before it showed to the next. */
 function Trashed({ spaces, more, tally, onFailed }: Spaces) {
   const [space, ...rest] = spaces;
-  if (space === undefined && more !== null) return more;
   if (space === undefined) {
     return (
       <Told
+        more={more}
         empty={{
           title: "Trash is empty",
           body: "Pages you move to Trash stay here for 30 days, then are deleted for good.",

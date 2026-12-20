@@ -646,20 +646,11 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
                             is TreeLine.More -> if (depth == 0) {
                                 val level = space.level(line.parent)
                                 Further(level.results.size, level::loadMore)
-                            } else ListItem(
-                                content = {
-                                    Text(
-                                        "More notes",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                },
-                                colors = ListItemDefaults.colors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ),
-                                modifier = Modifier
-                                    .padding(start = 16.dp * depth)
-                                    .clickable { space.level(line.parent).loadMore() },
+                            } else MoreRow(
+                                "More notes",
+                                space.level(line.parent),
+                                ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                Modifier.padding(start = 16.dp * depth),
                             )
                         }
                     }
