@@ -4,7 +4,11 @@
 //! `<n> <first seed>` draws `n` histories from seeds `first seed..`, shrinks the first history of
 //! each failure class `reds.json` does not list, replays each listed class's steps, which must
 //! still fail it, and replays each planted tape, which must hold; `replay <steps>` takes a printed
-//! history's steps (JSON) again.
+//! history's steps (JSON) again, its deployment drawing from `entropy` (0 when absent).
+//!
+//! The deployment's random draws (an epoch, a key's secret, a nonce, a mutation id) are a
+//! history's input as its steps are: a drawn history's deployment draws from its seed, a listed
+//! row's from its `entropy`, so one history gives one verdict alone or after any other.
 
 use std::process::ExitCode;
 
@@ -104,7 +108,7 @@ impl Plan {
 
 /// One history drawn from `seed`, checked after every step.
 fn drawn(notes: &Notes, seed: u64) -> Result<Ran, String> {
-    let mut rooms = notes.open()?;
+    let mut rooms = notes.open(seed)?;
     let mut tape = Tape(seed);
     let plan = Plan::new(&mut tape);
     let mut last = Act::Quiet.kind();
@@ -133,10 +137,10 @@ fn stepped(rooms: &mut super::Rooms, act: &Act) -> Option<(&'static str, String)
     rooms.step(act).unwrap_or_else(|error| Some(("act", error)))
 }
 
-/// `steps` taken again in a fresh world, each only where the world offers it then: the steps
-/// taken and the failure they reached.
-fn replayed(notes: &Notes, steps: &[Act]) -> Result<Ran, String> {
-    let mut rooms = notes.open()?;
+/// `steps` taken again in a fresh world drawing from `entropy`, each only where the world offers it
+/// then: the steps taken and the failure they reached.
+fn replayed(notes: &Notes, steps: &[Act], entropy: u64) -> Result<Ran, String> {
+    let mut rooms = notes.open(entropy)?;
     let mut taken = Vec::new();
     for act in steps {
         if !rooms.choices().iter().any(|(offered, _)| offered == act) {
@@ -153,7 +157,7 @@ fn replayed(notes: &Notes, steps: &[Act]) -> Result<Ran, String> {
 
 /// `steps` cut down while they still fail as class `key`: chunks deleted at halving sizes, then
 /// single steps. The shortest history found.
-fn shrunk(notes: &Notes, mut steps: Vec<Act>, key: &str) -> Result<Vec<Act>, String> {
+fn shrunk(notes: &Notes, mut steps: Vec<Act>, key: &str, entropy: u64) -> Result<Vec<Act>, String> {
     let mut chunk = steps.len().div_ceil(2);
     while chunk >= 1 {
         let mut from = 0;
@@ -161,7 +165,7 @@ fn shrunk(notes: &Notes, mut steps: Vec<Act>, key: &str) -> Result<Vec<Act>, Str
         while from < steps.len() {
             let mut fewer = steps.clone();
             fewer.drain(from..(from + chunk).min(steps.len()));
-            match replayed(notes, &fewer)? {
+            match replayed(notes, &fewer, entropy)? {
                 (taken, Some((check, found)))
                     if class(check, &found) == key && taken.len() < steps.len() =>
                 {
@@ -186,6 +190,7 @@ enum Row {
     Red {
         class: String,
         steps: Vec<Act>,
+        entropy: u64,
         owner: String,
     },
     /// A defect the search reaches too rarely to guard (`cause` names the fix, or the plant,
@@ -193,6 +198,7 @@ enum Row {
     Planted {
         class: String,
         steps: Vec<Act>,
+        entropy: u64,
         cause: String,
     },
 }
@@ -201,15 +207,21 @@ impl Row {
     fn decode(row: &serde_json::Value) -> Option<Self> {
         let text = |key: &str| row.get(key)?.as_str().map(str::to_owned);
         let steps = serde_json::from_value(row.get("steps")?.clone()).ok()?;
+        let entropy = match row.get("entropy") {
+            Some(entropy) => entropy.as_u64()?,
+            None => 0,
+        };
         match text("side")?.as_str() {
             "oracle" => Some(Self::Red {
                 class: text("class")?,
                 steps,
+                entropy,
                 owner: text("owner")?,
             }),
             "planted" => Some(Self::Planted {
                 class: text("class")?,
                 steps,
+                entropy,
                 cause: text("cause")?,
             }),
             _ => None,
@@ -241,7 +253,14 @@ pub(super) fn run(notes: &Notes, args: &[String]) -> ExitCode {
             .get(1)
             .ok_or_else(|| "replay takes the steps".to_owned())
             .and_then(|steps| serde_json::from_str::<Vec<Act>>(steps).map_err(|e| e.to_string()))
-            .and_then(|steps| replayed(notes, &steps))
+            .and_then(|steps| {
+                let entropy = args.get(2).map_or(Ok(0), |entropy| {
+                    entropy
+                        .parse()
+                        .map_err(|_| format!("replay's entropy {entropy} is no number"))
+                })?;
+                replayed(notes, &steps, entropy)
+            })
             .map(|(steps, failed)| {
                 let steps = serde_json::to_string(&steps).unwrap_or_default();
                 if let Some((check, found)) = failed {
@@ -272,22 +291,21 @@ pub(super) fn run(notes: &Notes, args: &[String]) -> ExitCode {
 /// listed red still fails, every tape holds and every class was listed.
 fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
     let rows = rows().ok_or("packages/embedded/bench/oracle/reds.json does not decode")?;
-    let listed: Vec<(&String, &Vec<Act>, &String)> = rows
+    let listed: Vec<(&String, &Vec<Act>, u64, &String)> = rows
         .iter()
         .filter_map(|row| match row {
             Row::Red {
                 class,
                 steps,
+                entropy,
                 owner,
-            } => Some((class, steps, owner)),
+            } => Some((class, steps, *entropy, owner)),
             Row::Planted { .. } => None,
         })
         .collect();
     let mut held = true;
-    // The rows first, each from a fresh world: a history leaves state in the process that a world
-    // built after it does not reset, so a row replayed after the histories can miss its class.
-    for &(key, steps, owner) in &listed {
-        let (_, failed) = replayed(notes, steps)?;
+    for &(key, steps, entropy, owner) in &listed {
+        let (_, failed) = replayed(notes, steps, entropy)?;
         if failed.is_none_or(|(check, found)| class(check, &found) != key.as_str()) {
             held = false;
             println!(
@@ -299,12 +317,13 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
         let Row::Planted {
             class,
             steps,
+            entropy,
             cause,
         } = row
         else {
             continue;
         };
-        if let (_, Some((check, found))) = replayed(notes, steps)? {
+        if let (_, Some((check, found))) = replayed(notes, steps, *entropy)? {
             held = false;
             println!("planted {cause} ({class}) fails on this tree: {check}: {found}");
         }
@@ -327,9 +346,9 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
             continue;
         }
         held = false;
-        let shrunk = shrunk(notes, steps, &key)?;
+        let shrunk = shrunk(notes, steps, &key, seed)?;
         println!(
-            "oracle: seed {seed}: {check}: {found}\n  replay: {}",
+            "oracle: seed {seed}: {check}: {found}\n  replay: {} {seed}",
             serde_json::to_string(&shrunk).unwrap_or_default()
         );
     }

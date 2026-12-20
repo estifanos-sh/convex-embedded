@@ -412,9 +412,10 @@ pub(super) fn space(
     pack: &str,
     program: &str,
     dir: &Path,
+    entropy: u64,
 ) -> Result<(World, Value, [Value; 2]), String> {
     let mut world = World {
-        socket: Socket::serving(program, "notes")?,
+        socket: Socket::serving(program, "notes", entropy)?,
         peers: Vec::new(),
         links: BTreeMap::new(),
         dialers: BTreeSet::new(),
@@ -678,7 +679,7 @@ fn unsplit(world: &mut World, space: &Value, splits: u64) -> Result<Option<Strin
 
 fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, String> {
     let dir = dir.join(depth.to_string());
-    let (mut world, space, blocks) = space(pack, program, &dir)?;
+    let (mut world, space, blocks) = space(pack, program, &dir, 0)?;
     let ran = (|| -> Result<Spaced, String> {
         let mut shown = [String::new(), String::new()];
         let (cold, _) = typed(&mut world, &space, &blocks, &mut shown, 1)?;
@@ -785,7 +786,7 @@ fn followed(
     length: usize,
 ) -> Result<BTreeMap<String, f64>, String> {
     let dir = dir.join(format!("followed-{length}"));
-    let (mut world, space, blocks) = space(pack, program, &dir)?;
+    let (mut world, space, blocks) = space(pack, program, &dir, 0)?;
     let ran = (|| -> Result<BTreeMap<String, f64>, String> {
         let [block, _] = &blocks;
         let mut shown = "y".repeat(length);
@@ -922,7 +923,7 @@ fn follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
 fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
     let dir = dir.join("cut");
     let mut world = World {
-        socket: Socket::serving(program, "notes")?,
+        socket: Socket::serving(program, "notes", 0)?,
         peers: Vec::new(),
         links: BTreeMap::new(),
         dialers: BTreeSet::new(),

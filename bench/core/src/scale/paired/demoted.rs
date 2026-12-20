@@ -68,7 +68,7 @@ fn role(world: &mut World, at: usize, member: &Value, role: &str) -> Result<Valu
 /// Alice's shared space, Bob in it by link and an owner beside her, Carol and Dan its editors.
 fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), String> {
     let mut world = World {
-        socket: Socket::serving(program, "notes")?,
+        socket: Socket::serving(program, "notes", 0)?,
         peers: Vec::new(),
         links: BTreeMap::new(),
         dialers: BTreeSet::new(),

@@ -116,7 +116,7 @@ fn world(
     device: Device,
 ) -> Result<(World, usize, Value), String> {
     let mut world = World {
-        socket: Socket::serving(program, "notes")?,
+        socket: Socket::serving(program, "notes", 0)?,
         peers: Vec::new(),
         links: BTreeMap::new(),
         dialers: BTreeSet::new(),

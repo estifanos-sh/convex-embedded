@@ -72,15 +72,16 @@ pub(super) struct Socket {
 
 impl Socket {
     pub(super) fn open(program: &str) -> Result<Self, String> {
-        Self::serving(program, "bench")
+        Self::serving(program, "bench", 0)
     }
 
     /// The socket over `application`'s deployment (`socket.ts`, `APPLICATIONS`): `bench`, or the
-    /// notes demo's own functions, `notes`.
-    pub(super) fn serving(program: &str, application: &str) -> Result<Self, String> {
+    /// notes demo's own functions, `notes`, drawing every random value from `entropy`.
+    pub(super) fn serving(program: &str, application: &str, entropy: u64) -> Result<Self, String> {
         let mut child = Command::new("node")
             .arg(program)
             .arg(application)
+            .arg(entropy.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

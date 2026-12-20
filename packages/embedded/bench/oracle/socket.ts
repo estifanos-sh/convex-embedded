@@ -81,6 +81,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
+import { EntropyStream } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import * as borns from "../linear/convex/borns";
 import * as ceilings from "../linear/convex/ceilings";
@@ -1034,6 +1035,13 @@ const application = APPLICATIONS[process.argv[2] ?? "bench"];
 if (application === undefined)
   throw new EmbeddedInvariantError(`socket: no application ${String(process.argv[2])}`);
 const { convexDir } = application;
+// Every value the deployment draws (an epoch, a key's secret, a nonce, a mutation id) is drawn from
+// one stream seeded alike in every process, so a world's history replays from its tape alone
+// (docs/spec/runtime/globals.yaml, Drawn).
+const drawn = EntropyStream.seeded(process.argv[3] ?? "0");
+Math.random = () => drawn.random();
+crypto.randomUUID = () => drawn.uuid();
+crypto.getRandomValues = (view) => (view === null ? view : drawn.fill(view));
 const contexts = await Contexts.open(convexDir, `${convexDir}/_embedded/transport`, new Set());
 const socket = new Socket(application, contexts.reads);
 const quiet = { log: console.log, info: console.info, warn: console.warn, error: console.error };

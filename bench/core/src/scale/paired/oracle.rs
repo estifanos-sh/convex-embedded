@@ -344,10 +344,15 @@ pub(super) struct Rooms {
 }
 
 impl Rooms {
-    pub(super) fn open(pack: &str, program: &str, dir: &Path) -> Result<Self, String> {
+    pub(super) fn open(
+        pack: &str,
+        program: &str,
+        dir: &Path,
+        entropy: u64,
+    ) -> Result<Self, String> {
         drop(std::fs::remove_dir_all(dir));
         super::super::device::entropy_reset();
-        let (mut world, space, held) = super::spaced::space(pack, program, dir)?;
+        let (mut world, space, held) = super::spaced::space(pack, program, dir, entropy)?;
         let first = super::spaced::within(&mut world.socket, "pages", "space", &space)?;
         let pages = vec![Page {
             id: first,
@@ -1855,15 +1860,16 @@ pub(super) struct Notes {
 }
 
 impl Notes {
-    pub(super) fn open(&self) -> Result<Rooms, String> {
-        Rooms::open(&self.pack, &self.program, &self.dir)
+    /// A fresh world, its deployment drawing from `entropy`.
+    pub(super) fn open(&self, entropy: u64) -> Result<Rooms, String> {
+        Rooms::open(&self.pack, &self.program, &self.dir, entropy)
     }
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program), Some(dir)) = (args.first(), args.get(1), args.get(2)) else {
         eprintln!(
-            "usage: bench-core scale oracle <notes pack> <socket.mjs> <dir> [<n> <first seed> | replay <steps>]"
+            "usage: bench-core scale oracle <notes pack> <socket.mjs> <dir> [<n> <first seed> | replay <steps> [<entropy>]]"
         );
         return ExitCode::FAILURE;
     };

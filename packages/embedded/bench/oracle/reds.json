@@ -170,52 +170,6 @@
     "cause": "a block inserted and split on a device whose socket the deployment no longer sends transitions: once quiet the deployment holds the insert and not the split; the split waits on the insert's hosted id, which arrives only with a transition; to be green once ids are final at creation"
   },
   {
-    "side": "oracle",
-    "class": "written | device # blocks:split: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
-    "steps": [
-      {
-        "op": "split",
-        "at": 1,
-        "block": 0
-      },
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "split",
-        "at": 0,
-        "block": 3
-      }
-    ],
-    "owner": "engine (T-01a291c9), rift/carried",
-    "cause": "a split of a block of Alice's sample page, refused for good as the sample keystroke, title and insert rows are; the same cause (fields/sealed.yaml, Rooted, Unkeyed)"
-  },
-  {
-    "side": "oracle",
-    "class": "answered | device #'s pages:outline of page # shows other than the deployment answers",
-    "steps": [
-      {
-        "op": "break",
-        "at": 1,
-        "block": 0
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "typed-failures (T-01a29208-74ac)",
-    "cause": "a block broken online, the device offline and back: once quiet its outline is not the one the deployment answers another client of its user. The written blocks:split MOVED row (a second break of that block refused) reached this first and is folded into it: a split placed by a stale outline is refused MOVED; not traced"
-  },
-  {
     "side": "planted",
     "class": "lost | the deployment holds no block # device # made by blocks:insert amid reauth, stall",
     "steps": [
@@ -363,5 +317,90 @@
     ],
     "owner": "held pages (T-01a291cc)",
     "cause": "a split of the co-member's new block, the deployment's answer moved, then the deployment refusing the device: its outline and its blocks page list different blocks, one release at two versions; hypothesis, not traced: as the online row, the outline run on the device and the paginated page kept from the deployment"
+  },
+  {
+    "side": "oracle",
+    "class": "kept | device # shows block # the deployment does not hold",
+    "steps": [
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 181,
+    "owner": "storage (T-01a2923c)",
+    "cause": "a block one device removed stays shown on the other device, whose power was cut before the removal reached it"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds no block # device # made by blocks:insert amid relaunch",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 231,
+    "owner": "durable-calls (T-01a29381)",
+    "cause": "a block inserted into a fresh private space's first page after the app relaunched never reaches the deployment"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows no page # once the world is quiet",
+    "steps": [
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "title",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "open",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 46,
+    "owner": "refetch-fix (T-01a29249)",
+    "cause": "a page the other device made, opened right after a relaunch, answers null once the world is quiet"
   }
 ]
