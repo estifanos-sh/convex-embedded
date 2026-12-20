@@ -39,7 +39,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// The head the list left out at its last answer: the lead field shows it.
   private var hidden: String?
   private weak var active: BlockTextView?
-  /// Where the caret goes once the block a structural intent made or kept is laid out.
+  /// Where the caret goes once the block keyed `id` is laid out: a structural write lays the block
+  /// it makes in the same turn (`Laid`), else its run lands it.
   private struct Target {
     let id: String
     let at: Int
@@ -47,32 +48,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let below: Bool
   }
 
-  /// Keystrokes held, typed into the block the caret lands in: none held, held while `count`
-  /// structural intents run (the caret waiting on `target` once one landed), or held while the
-  /// caret waits for `target`'s block to be laid out.
-  private enum Hold {
-    case free
-    case restructured(count: Int, target: Target?, held: String)
-    case aimed(Target, held: String)
-
-    var free: Bool {
-      if case .free = self { true } else { false }
-    }
-
-    var restructured: Bool {
-      if case .restructured = self { true } else { false }
-    }
-
-    func plus(_ text: String) -> Hold {
-      switch self {
-      case .free: self
-      case .restructured(let count, let target, let held): .restructured(count: count, target: target, held: held + text)
-      case .aimed(let target, let held): .aimed(target, held: held + text)
-      }
-    }
-  }
-
-  private var hold: Hold = .free
+  private var aimed: Target?
   /// The head a slash command on the lead field turned into another kind, and where in it the
   /// caret goes once the list shows it.
   private var raised: (id: String, at: Int)?
@@ -288,16 +264,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         refill(line.id)
       }
     }
-    switch hold {
-    case .aimed(let target, let held)
-    where places[target.id] == nil && target.id != head:
-      hold = .free
-      release(held)
-    case .restructured(let count, let target?, let held)
-    where places[target.id] == nil && target.id != head:
-      hold = .restructured(count: count, target: nil, held: held)
-    default: break
-    }
     land()
     if let (id, at) = raised, places[id] != nil {
       raised = nil
@@ -323,22 +289,16 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   // MARK: Caret
 
   private func focus(_ id: String, at: Int, x: CGFloat? = nil, below: Bool = false) {
-    let target = Target(id: id, at: at, x: x, below: below)
-    switch hold {
-    case .free: hold = .aimed(target, held: "")
-    case .restructured(let count, _, let held): hold = .restructured(count: count, target: target, held: held)
-    case .aimed(_, let held): hold = .aimed(target, held: held)
-    }
+    aimed = Target(id: id, at: at, x: x, below: below)
     land()
   }
 
-  /// Puts the caret where `target` asks, once its block is laid out, and types what was held.
+  /// Puts the caret where the target asks, once its block is laid out.
   private func land() {
-    guard case .aimed(let target, _) = hold else { return }
+    guard let target = aimed else { return }
     if target.id == content.head, places[target.id] == nil {
-      guard case .aimed(_, let held) = hold else { return }
-      hold = .free
-      lead.caret(target.at, held)
+      aimed = nil
+      lead.caret(target.at, "")
       return
     }
     guard let index = places[target.id] else { return }
@@ -348,6 +308,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       collection.layoutIfNeeded()
     }
     guard let cell = collection.cellForItem(at: path) as? TextCell else { return }
+    aimed = nil
     let input = cell.input
     if !input.isFirstResponder { input.becomeFirstResponder() }
     if let x = target.x {
@@ -359,39 +320,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       input.selectedRange = NSRange(location: min(target.at, (input.text as NSString).length), length: 0)
     }
     collection.scrollRectToVisible(cell.frame.insetBy(dx: 0, dy: -24), animated: false)
-    guard case .aimed(_, let held) = hold else { return }
-    hold = .free
-    if !held.isEmpty { input.insertText(held) }
-  }
-
-  /// A structural intent: the caret waits for the block it lands in, and keystrokes are held
-  /// until then rather than typed into a block about to change shape.
-  private func restructure(_ work: @escaping () async -> (id: String, at: Int)?) {
-    switch hold {
-    case .free: hold = .restructured(count: 1, target: nil, held: "")
-    case .restructured(let count, let target, let held): hold = .restructured(count: count + 1, target: target, held: held)
-    case .aimed(let target, let held): hold = .restructured(count: 1, target: target, held: held)
-    }
-    Task {
-      let landing = await work()
-      guard case .restructured(let count, let waiting, let held) = hold else { return }
-      let target = landing.map { Target(id: $0.id, at: $0.at, x: nil, below: false) } ?? waiting
-      if count > 1 {
-        hold = .restructured(count: count - 1, target: target, held: held)
-      } else if let target {
-        hold = .aimed(target, held: held)
-        land()
-      } else {
-        hold = .free
-        release(held)
-      }
-    }
-  }
-
-  /// Types what was held into the block being edited, once no structural intent is still to land.
-  private func release(_ held: String) {
-    guard !held.isEmpty, let active else { return }
-    active.insertText(held)
   }
 
   private func previous(_ id: String, text: Bool = true) -> Line? {
@@ -407,7 +335,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// The block before `id` in its own order: what an insert before it is placed after.
   private func sibling(before id: String) -> String? {
     guard let line = line(id) else { return nil }
-    let order = line.parent.flatMap { content.nested[$0] } ?? content.lines.filter { $0.parent == nil }.map(\.id)
+    let order = line.parent.map { content.children(of: $0) } ?? content.lines.filter { $0.parent == nil }.map(\.id)
     guard let at = order.firstIndex(of: id), at > 0 else { return nil }
     return order[at - 1]
   }
@@ -499,10 +427,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
     guard let input = textView as? BlockTextView, let row = row(input.id) else { return true }
-    if !hold.free {
-      hold = hold.plus(text)
-      return false
-    }
     if text == "\n", let kind = formatting.selected {
       choose(kind)
       return false
@@ -535,7 +459,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let base = Self.owned(input.base)
     input.base = text
     if input.markedTextRange == nil || base != text {
-      content.type(input.id, block: row.key, base: base, text: text)
+      content.type(row.key, base: base, text: text)
     }
     if let typed, !armed.isEmpty, typed.length > 0 {
       for (key, value) in armed.sorted(by: { $0.key < $1.key }) {
@@ -547,10 +471,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     typed = nil
     (input.superview?.superview as? TextCell)?.changed()
     if row.type == "paragraph", input.selectedRange.length == 0, let shortcut = Self.shortcut(text, input.selectedRange.location) {
-      content.post("blocks:convert", [
-        "block": .string(row.key), "type": .string(shortcut.kind.type),
-        "props": .object(shortcut.kind.props(keeping: row.props)), "strip": .string(shortcut.strip),
-      ])
+      content.convert(
+        row.key, type: shortcut.kind.type, props: shortcut.kind.props(keeping: row.props), strip: shortcut.strip)
       if shortcut.kind.type == "divider" { after(divider: input.id) }
     }
     update(input)
@@ -614,27 +536,17 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   }
 
   /// Types `text` at the caret of the block being edited, else at the end of the last block, the
-  /// head the lead field shows when no other holds text, through its input; a key that arrives
-  /// before the caret lands is held and typed there.
+  /// head the lead field shows when no other holds text, through its input.
   func keyboard(_ text: String) {
-    if !hold.free {
-      hold = hold.plus(text)
-      return
-    }
     if active == nil {
       if let last = lines.last(where: { Self.shape(row($0.id)) == .text }) {
         focus(last.id, at: Int.max)
       } else if let head = content.head, let shown = lead.rich(head)?.text ?? row(head)?.content.text {
-        let end = (shown as NSString).length
-        hold = .aimed(Target(id: head, at: end, x: nil, below: false), held: text)
-        land()
+        lead.caret((shown as NSString).length, text)
         return
       }
     }
-    guard let active else {
-      hold = hold.plus(text)
-      return
-    }
+    guard let active else { return }
     if text == "\n" {
       enter(active, active.selectedRange)
     } else {
@@ -665,16 +577,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       return
     }
     if at == 0, length > 0 {
-      guard let parent = content.named(line.parent), let after = content.named(sibling(before: id)) else { return }
-      restructure { [content] in
-        await content.send("blocks:insert", [
-          "space": .string(content.space), "page": .string(content.page), "parent": parent, "after": after,
-          "key": .string(Self.minted()), "type": .string("paragraph"), "props": .object(Typeset.base),
-          "text": .string(""),
-        ])
-        return (id, 0)
-      }
-      return
+      guard content.named(line.parent) != nil, content.named(sibling(before: id)) != nil else { return }
+      content.insert(
+        parent: line.parent, after: sibling(before: id), key: Self.minted(), type: "paragraph", props: Typeset.base,
+        text: "")
+      return focus(id, at: 0)
     }
     let next: (type: String, props: [String: JSON])
     if list {
@@ -689,17 +596,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let base = rich.text
     let tail = Typeset.tail(rich, from: at)
     let key = Self.minted()
-    restructure { [content] in
-      guard
-        let made = await content.send("blocks:split", [
-          "block": .string(row.key), "at": .number(Double(at)), "key": .string(key),
-          "type": .string(next.type), "props": .object(next.props),
-          "base": .string(base),
-        ])
-      else { return nil }
-      if !tail.marks.isEmpty { content.post("blocks:edit", ["block": .string(key), "content": tail.json]) }
-      return (made, 0)
-    }
+    content.split(row.key, at: at, key: key, type: next.type, props: next.props, base: base)
+    if !tail.marks.isEmpty { content.post("blocks:edit", ["block": .string(key), "content": tail.json]) }
+    focus(key, at: 0)
   }
 
   /// Enter at the UTF-16 offset `at` of the head, which the lead field shows as `rich`: the head
@@ -709,17 +608,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let props = Kind.all[0].props(keeping: row.props)
     let tail = Typeset.tail(rich, from: at)
     let key = Self.minted()
-    restructure { [content] in
-      guard
-        let made = await content.send("blocks:split", [
-          "block": .string(row.key), "at": .number(Double(at)), "key": .string(key),
-          "type": .string("paragraph"), "props": .object(props),
-          "base": .string(rich.text),
-        ])
-      else { return (id, at) }
-      if !tail.marks.isEmpty { content.post("blocks:edit", ["block": .string(key), "content": tail.json]) }
-      return (made, 0)
-    }
+    content.split(row.key, at: at, key: key, type: "paragraph", props: props, base: rich.text)
+    if !tail.marks.isEmpty { content.post("blocks:edit", ["block": .string(key), "content": tail.json]) }
+    focus(key, at: 0)
   }
 
   /// The rich text an input shows, its marks read from what it draws.
@@ -740,7 +631,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// Backspace at a block's start: a block not of text becomes text, else it joins the one before.
   func backspace(_ input: BlockTextView) -> Bool {
-    guard !hold.restructured, let row = row(input.id) else { return hold.restructured }
+    guard let row = row(input.id) else { return false }
     let id = input.id
     if row.type != "paragraph" {
       content.post("blocks:set", [
@@ -752,10 +643,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     guard index > 0 else {
       guard let head = content.head, let into = self.row(head) else { return true }
       let caret = ((lead.rich(head)?.text ?? into.content.text) as NSString).length
-      restructure { [content] in
-        await content.send("blocks:merge", ["block": .string(row.key), "into": .string(into.key)])
-        return (head, caret)
-      }
+      content.merge(row.key, into: into.key)
+      focus(head, at: caret)
       return true
     }
     let before = lines[index - 1]
@@ -766,11 +655,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     case .media:
       select([before.id])
     case .text:
-      let caret = (into.content.text as NSString).length
-      restructure { [content] in
-        await content.send("blocks:merge", ["block": .string(row.key), "into": .string(into.key)])
-        return (before.id, caret)
-      }
+      content.merge(row.key, into: into.key)
+      focus(before.id, at: (into.content.text as NSString).length)
     }
     return true
   }
@@ -778,43 +664,25 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// A paste of several lines: the first joins the block, each other becomes a paragraph after it.
   private func paste(lines pasted: [String], into input: BlockTextView, _ range: NSRange) {
     guard let first = pasted.first, let line = line(input.id), let row = row(input.id),
-      let parent = content.named(line.parent)
+      content.named(line.parent) != nil
     else { return }
     input.textStorage.replaceCharacters(in: range, with: first)
     textViewDidChange(input)
-    let id = input.id
-    restructure { [content] in
-      var after = row.key
-      var landing = id
-      for text in pasted.dropFirst() {
-        let key = Self.minted()
-        guard
-          let made = await content.send("blocks:insert", [
-            "space": .string(content.space), "page": .string(content.page), "parent": parent,
-            "after": .string(after), "key": .string(key), "type": .string("paragraph"), "props": .object(Typeset.base),
-            "text": .string(text),
-          ])
-        else { return nil }
-        after = key
-        landing = made
-      }
-      return (landing, Int.max)
+    var after = row.key
+    for text in pasted.dropFirst() {
+      let key = Self.minted()
+      content.insert(parent: line.parent, after: after, key: key, type: "paragraph", props: Typeset.base, text: text)
+      after = key
     }
+    focus(after, at: Int.max)
   }
 
   /// A divider just made from `id`: a paragraph follows it for the caret.
   private func after(divider id: String) {
-    guard let row = row(id), let parent = content.named(line(id)?.parent) else { return }
-    restructure { [content] in
-      guard
-        let made = await content.send("blocks:insert", [
-          "space": .string(content.space), "page": .string(content.page), "parent": parent,
-          "after": .string(row.key), "key": .string(Self.minted()), "type": .string("paragraph"),
-          "props": .object(Typeset.base), "text": .string(""),
-        ])
-      else { return nil }
-      return (made, 0)
-    }
+    guard let row = row(id), let line = line(id), content.named(line.parent) != nil else { return }
+    let key = Self.minted()
+    content.insert(parent: line.parent, after: row.key, key: key, type: "paragraph", props: Typeset.base, text: "")
+    focus(key, at: 0)
   }
 
   func check(_ id: String) {
@@ -839,16 +707,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// A paragraph after the body's last top-level block, the caret in it.
   private func append() {
-    guard let after = content.named(lines.last { $0.parent == nil }?.id ?? content.head) else { return }
-    restructure { [content] in
-      guard
-        let made = await content.send("blocks:insert", [
-          "space": .string(content.space), "page": .string(content.page), "parent": .null, "after": after,
-          "key": .string(Self.minted()), "type": .string("paragraph"), "props": .object(Typeset.base), "text": .string(""),
-        ])
-      else { return nil }
-      return (made, 0)
-    }
+    let after = lines.last { $0.parent == nil }?.id ?? content.head
+    guard content.named(after) != nil else { return }
+    let key = Self.minted()
+    content.insert(parent: nil, after: after, key: key, type: "paragraph", props: Typeset.base, text: "")
+    focus(key, at: 0)
   }
 
   func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -912,24 +775,12 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   private func turn(_ id: String, _ row: BlockRow, into kind: Kind) {
     if kind.type == "divider" {
-      guard let parent = content.named(line(id)?.parent) else { return }
+      guard let line = line(id), content.named(line.parent) != nil else { return }
       let rule = Self.minted()
-      content.post("blocks:insert", [
-        "space": .string(content.space), "page": .string(content.page), "parent": parent,
-        "after": .string(row.key), "key": .string(rule), "type": .string("divider"), "props": .object([:]),
-        "text": .string(""),
-      ])
-      restructure { [content] in
-        guard
-          let made = await content.send("blocks:insert", [
-            "space": .string(content.space), "page": .string(content.page), "parent": parent,
-            "after": .string(rule), "key": .string(Self.minted()), "type": .string("paragraph"),
-            "props": .object(Typeset.base), "text": .string(""),
-          ])
-        else { return nil }
-        return (made, 0)
-      }
-      return
+      let key = Self.minted()
+      content.insert(parent: line.parent, after: row.key, key: rule, type: "divider", props: [:], text: "")
+      content.insert(parent: line.parent, after: rule, key: key, type: "paragraph", props: Typeset.base, text: "")
+      return focus(key, at: 0)
     }
     content.post("blocks:set", ["block": .string(row.key), "type": .string(kind.type), "props": .object(kind.props(keeping: row.props))])
   }
@@ -972,11 +823,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     formatting.reset()
     let typed = (input.text as NSString).substring(with: command)
     if at == 0, kind.text {
-      content.post("blocks:convert", [
-        "block": .string(row.key), "type": .string(kind.type), "props": .object(kind.props(keeping: row.props)),
-        "strip": .string(typed),
-      ])
-      return
+      return content.convert(row.key, type: kind.type, props: kind.props(keeping: row.props), strip: typed)
     }
     // A command typed mid-line takes the space that set it off with it.
     let spaced = at > 0 && (input.text as NSString).character(at: at - 1) == 0x20
@@ -1012,10 +859,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   func chose(head id: String, _ kind: Kind, at: Int, command: String, text: String) {
     guard let row = row(id) else { return }
     if at == 0, kind.text {
-      content.post("blocks:convert", [
-        "block": .string(row.key), "type": .string(kind.type), "props": .object(kind.props(keeping: row.props)),
-        "strip": .string(command),
-      ])
+      content.convert(row.key, type: kind.type, props: kind.props(keeping: row.props), strip: command)
     } else {
       chosen(id, row, kind, text: text)
     }
@@ -1186,7 +1030,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       if let table = row.table { item["table"] = table }
       items.append(.object(item))
       text.append(String(repeating: "  ", count: depth) + row.content.text)
-      for child in content.nested[id] ?? [] { walk(child, depth + 1) }
+      for child in content.children(of: id) { walk(child, depth + 1) }
     }
     for id in ids { walk(id, 0) }
     guard let data = try? JSONEncoder().encode(JSON.array(items)) else { return }
@@ -1201,39 +1045,33 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   func pasteBlocks(after id: String) -> Bool {
     guard let data = UIPasteboard.general.data(forPasteboardType: Self.blocksType),
       case .array(let items)? = try? JSONDecoder().decode(JSON.self, from: data), let line = line(id),
-      let below = content.named(id), let parent = content.named(line.parent)
+      content.named(line.parent) != nil
     else { return false }
-    restructure { [content] in
-      // Each pasted block is placed under the key it is made under, in the order the copy held them.
-      var parents: [JSON] = [parent]
-      var last: [String: JSON] = [:]
-      var landing: String?
-      for item in items {
-        guard case .string(let type)? = item["type"] else { continue }
-        let depth = min(Int(item["depth"]?.number ?? 0), parents.count - 1)
-        let parent = parents[depth]
-        let slot = parent.string ?? ""
-        let after = last[slot] ?? (depth == 0 ? below : .null)
-        let text = item["content"]?["text"]?.string ?? ""
-        let key = JSON.string(Self.minted())
-        let insert: [String: JSON] = [
-          "space": .string(content.space), "page": .string(content.page), "parent": parent,
-          "after": after, "key": key, "type": .string(type),
-          "props": item["props"] ?? .object([:]), "text": .string(text),
-        ]
-        let marks: [JSON]
-        if case .array(let held)? = item["content"]?["marks"] { marks = held } else { marks = [] }
-        guard let made = await content.send("blocks:insert", insert) else { continue }
-        if !marks.isEmpty {
-          content.post("blocks:edit", ["block": key, "content": .object(["text": .string(text), "marks": .array(marks)])])
-        }
-        last[slot] = key
-        parents = Array(parents.prefix(depth + 1)) + [key]
-        landing = made
+    // Each pasted block is placed under the key it is made under, in the order the copy held them.
+    var parents: [String?] = [line.parent]
+    var last: [String: String] = [:]
+    var landing: String?
+    for item in items {
+      guard case .string(let type)? = item["type"] else { continue }
+      let depth = min(Int(item["depth"]?.number ?? 0), parents.count - 1)
+      let parent = parents[depth]
+      let slot = parent ?? ""
+      let after = last[slot] ?? (depth == 0 ? id : nil)
+      let text = item["content"]?["text"]?.string ?? ""
+      let key = Self.minted()
+      let props: [String: JSON]
+      if case .object(let held)? = item["props"] { props = held } else { props = [:] }
+      content.insert(parent: parent, after: after, key: key, type: type, props: props, text: text)
+      if case .array(let marks)? = item["content"]?["marks"], !marks.isEmpty {
+        content.post(
+          "blocks:edit", ["block": .string(key), "content": .object(["text": .string(text), "marks": .array(marks)])])
       }
-      return landing.map { ($0, Int.max) }
+      last[slot] = key
+      parents = Array(parents.prefix(depth + 1)) + [key]
+      landing = key
     }
     endSelecting()
+    if let landing { focus(landing, at: Int.max) }
     return true
   }
 

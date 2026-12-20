@@ -49,58 +49,27 @@ final class LeadTextView: UITextView {
 /// at the top of the body, the first of them the second line; Enter in the second line splits that
 /// block and the caret moves to the new one, as in any block; removing the newline between the two
 /// lines joins the block's text onto the title, its children moving up to the top level. Every
-/// keystroke is handed to the client as it is typed; one typed in a line whose insert has not
-/// returned its id yet is written, in order, as soon as it has.
+/// keystroke is handed to the client as it is typed, naming its block by the key it was made under,
+/// so one typed into a line whose insert has not run yet follows it in order.
 @MainActor
 final class Lead: NSObject, UITextViewDelegate {
   let input = LeadTextView()
   private let title: Title
   private let body: Body
-  /// The editor this field is the top of: Enter in the head, a slash command chosen on it, and a
-  /// key typed while a split lands go to it.
+  /// The editor this field is the top of: Enter in the head and a slash command chosen on it go to it.
   weak var editor: EditorController?
   /// The text the input showed before its latest change.
   private var shown = ""
   private var keystroke = Keystroke.rest
-  /// A paragraph this field inserted as its second line, shown from its keys until it is the head.
-  private var made: Made?
   /// Heads this field joined onto the title, each left out until its removal lands.
   private var joined: Set<String> = []
   private let slash = Toolbar()
 
   /// The keystroke the input is taking: `changed` carries the range of the shown text the input is
-  /// replacing, and with what, from `shouldChangeTextIn` to `textViewDidChange`; `split` holds while
-  /// Enter in the second line moves the caret to the block it split off, until `caret` or the end
-  /// of editing.
+  /// replacing, and with what, from `shouldChangeTextIn` to `textViewDidChange`.
   private enum Keystroke {
     case rest
     case changed(range: NSRange, text: String)
-    case split
-  }
-
-  /// `asked` ends on the insert's id, `minted` once the body's head is that id.
-  private enum Made {
-    case asked(key: String, text: String, keys: [(base: String, text: String)])
-    case joined(key: String, keys: [(base: String, text: String)])
-    case minted(id: String, key: String, text: String)
-
-    var id: String? {
-      if case .minted(let id, _, _) = self { id } else { nil }
-    }
-
-    /// The key the paragraph is made under, which every write to it names it by.
-    var key: String {
-      switch self {
-      case .asked(let key, _, _), .joined(let key, _), .minted(_, let key, _): key
-      }
-    }
-
-    var text: String? {
-      switch self {
-      case .asked(_, let text, _), .minted(_, _, let text): text
-      case .joined: nil
-      }
-    }
   }
 
   init(title: Title, body: Body) {
@@ -163,7 +132,6 @@ final class Lead: NSObject, UITextViewDelegate {
   /// Shows the title and the head as the page holds them, except a part with a keystroke still to
   /// land, which shows its keys.
   func render() {
-    if let id = made?.id, body.head == id { made = nil }
     joined = joined.filter { body.rows[$0] != nil }
     guard input.markedTextRange == nil else { return }
     let editing = input.isFirstResponder
@@ -174,10 +142,7 @@ final class Lead: NSObject, UITextViewDelegate {
     // The newline ends the title's paragraph, so the text storage gives it the title's style; built
     // any other way, `rendered` never equals what the input holds, and every keystroke would replace
     // the text under the keyboard, which then puts the caret back where it was a write ago.
-    if let text = made?.text {
-      rendered.append(NSAttributedString(string: "\n", attributes: Self.titled))
-      rendered.append(NSAttributedString(string: text, attributes: Typeset.attributes([:], "paragraph", Typeset.base)))
-    } else if let head, let row = body.rows[head] {
+    if let head, let row = body.rows[head] {
       rendered.append(NSAttributedString(string: "\n", attributes: Self.titled))
       if editing, body.typing(head), let line = parts.line {
         let length = (Self.lines(line).title as NSString).length
@@ -195,7 +160,7 @@ final class Lead: NSObject, UITextViewDelegate {
 
   /// The head's rich text as the field shows it, for a private block's write.
   func rich(_ id: String) -> Rich? {
-    guard id == made?.id || (made == nil && id == head) else { return nil }
+    guard id == head else { return nil }
     let storage = input.textStorage
     let parts = Self.lines(storage.string)
     guard parts.line != nil else { return nil }
@@ -257,7 +222,7 @@ final class Lead: NSObject, UITextViewDelegate {
     let start = (parts.title as NSString).length + 1
     let caret = input.selectedRange
     let open = slash.position != nil
-    if let line = parts.line, made?.id ?? head != nil, caret.location >= start {
+    if let line = parts.line, head != nil, caret.location >= start {
       slash.update(line as NSString, caret: NSRange(location: caret.location - start, length: caret.length))
     } else {
       slash.reset()
@@ -275,7 +240,7 @@ final class Lead: NSObject, UITextViewDelegate {
   /// A kind chosen for the head: the command leaves its text, as in a block, and the editor does
   /// the rest (`EditorController.chose(head:_:at:command:text:)`).
   private func choose(_ kind: Kind) {
-    guard let at = slash.position, let id = made?.id ?? head else { return }
+    guard let at = slash.position, let id = head else { return }
     let parts = Self.lines(input.text ?? "")
     let start = (parts.title as NSString).length + 1
     let command = NSRange(location: start + at, length: input.selectedRange.location - start - at)
@@ -312,24 +277,19 @@ final class Lead: NSObject, UITextViewDelegate {
   }
 
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-    if case .split = keystroke {
-      editor?.keyboard(text)
-      return false
-    }
     if text == "\n", let kind = slash.selected {
       choose(kind)
       return false
     }
     let parts = Self.lines(shown)
     let titleLength = (parts.title as NSString).length
-    if text == "\n", parts.line != nil, made == nil, range.location > titleLength {
+    if text == "\n", parts.line != nil, range.location > titleLength {
       if range.length > 0 {
         input.textStorage.replaceCharacters(in: range, with: "")
         keystroke = .changed(range: range, text: "")
         textViewDidChange(input)
       }
       guard let head, let rich = rich(head) else { return false }
-      keystroke = .split
       editor?.enter(head: range.location - titleLength - 1, rich)
       return false
     }
@@ -392,98 +352,43 @@ final class Lead: NSObject, UITextViewDelegate {
   }
 
   /// The lines of the text up to the head's: the first is the title, each other a new paragraph at
-  /// the top of the body.
+  /// the top of the body, the first of which is the head once its insert is laid (`Laid`).
   private func top(_ parts: [String], keeping head: Bool) {
     let lines = head ? Array(parts.dropLast()) : parts
     title.type(lines.first ?? "")
-    let fresh = Array(lines.dropFirst())
-    guard let first = fresh.first else { return }
-    let keys = fresh.map { _ in EditorController.minted() }
-    made = .asked(key: keys[0], text: first, keys: [])
-    Task {
-      var after = JSON.null
-      for (index, text) in fresh.enumerated() {
-        guard
-          let id = await body.send("blocks:insert", [
-            "space": .string(body.space), "page": .string(body.page), "parent": .null, "after": after,
-            "key": .string(keys[index]), "type": .string("paragraph"), "props": .object(Typeset.base),
-            "text": .string(text),
-          ])
-        else {
-          if index == 0 { made = nil }
-          render()
-          return
-        }
-        if index == 0 { landed(id) }
-        after = .string(keys[index])
-      }
+    var after: String?
+    for text in lines.dropFirst() {
+      let key = EditorController.minted()
+      body.insert(parent: nil, after: after, key: key, type: "paragraph", props: Typeset.base, text: text)
+      after = key
     }
-  }
-
-  /// The paragraph made as the second line has its id: the keys typed into it are written now.
-  private func landed(_ id: String) {
-    switch made {
-    case .joined(let block, let keys):
-      for key in keys { body.type(id, block: block, base: key.base, text: key.text) }
-      made = nil
-      retire(id, block)
-    case .asked(let block, let text, let keys):
-      for key in keys { body.type(id, block: block, base: key.base, text: key.text) }
-      made = .minted(id: id, key: block, text: text)
-    case .minted, nil: return
-    }
-    render()
-    updateSlash()
   }
 
   /// A keystroke in the second line.
   private func second(base: String, text: String) {
-    switch made {
-    case .asked(let block, _, let keys):
-      made = .asked(key: block, text: text, keys: keys + [(base, text)])
-    case .minted(let id, let block, _):
-      body.type(id, block: block, base: base, text: text)
-      made = .minted(id: id, key: block, text: text)
-    case .joined, nil:
-      if let head, let row = body.rows[head] { body.type(head, block: row.key, base: base, text: text) }
-    }
+    if let head { body.type(head, base: base, text: text) }
   }
 
   /// Lines typed or pasted after the second: new paragraphs after the head, in order.
   private func below(_ lines: [String]) {
-    guard let start = made?.key ?? head.flatMap({ body.rows[$0]?.key }) else { return }
-    var after = start
+    guard var after = head else { return }
     for text in lines {
       let key = EditorController.minted()
-      body.post("blocks:insert", [
-        "space": .string(body.space), "page": .string(body.page), "parent": .null,
-        "after": .string(after), "key": .string(key), "type": .string("paragraph"), "props": .object(Typeset.base),
-        "text": .string(text),
-      ])
+      body.insert(parent: nil, after: after, key: key, type: "paragraph", props: Typeset.base, text: text)
       after = key
     }
   }
 
   /// The newline under the title went: the head's text joined the title, and the head leaves.
   private func join() {
-    switch made {
-    case .minted(let id, let key, _):
-      made = nil
-      retire(id, key)
-    case .asked(let key, _, let keys):
-      made = .joined(key: key, keys: keys)
-    case .joined, nil:
-      if let head, let row = body.rows[head] { retire(head, row.key) }
-    }
+    if let head { retire(head) }
   }
 
-  /// Moves the children of `id`, made under `key`, up to the top level after it, keeping their
-  /// order, and removes it.
-  private func retire(_ id: String, _ key: String) {
-    joined.insert(id)
-    for child in (body.nested[id] ?? []).reversed() {
-      if let row = body.rows[child] { body.post("blocks:outdent", ["block": .string(row.key)]) }
-    }
+  /// Moves the children of the block keyed `key` up to the top level after it, keeping their order,
+  /// and removes it.
+  private func retire(_ key: String) {
+    joined.insert(key)
+    for child in body.children(of: key).reversed() { body.post("blocks:outdent", ["block": .string(child)]) }
     body.post("blocks:remove", ["blocks": .array([.string(key)])])
   }
 }

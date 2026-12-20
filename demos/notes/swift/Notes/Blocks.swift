@@ -66,7 +66,8 @@ final class BlockRow: Decodable, Equatable, Identifiable {
   let content: Rich
   let table: JSON?
 
-  var id: String { _id }
+  /// The key, which names the block through the move from its optimistic copy to its landed row.
+  var id: String { key }
 
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -94,7 +95,11 @@ final class BlockRow: Decodable, Equatable, Identifiable {
 
 /// A block as the editor lays it out: its row, how deep it sits, and its place in a numbered list.
 struct Line: Equatable {
+  /// The key the block was made under.
   let id: String
+  /// The id the page's orders name the block by.
+  let block: String
+  /// The key of the block this one is beneath.
   let parent: String?
   let depth: Int
   let number: Int
@@ -102,34 +107,34 @@ struct Line: Equatable {
 }
 
 /// A page's body as its rows, read a page at a time and laid out by the page's and each block's
-/// order, and the intents the editor sends about it: each a function of `blocks.ts`, sent one at a
-/// time in the order the editor asked, so an intent always meets the text the one before it left.
-/// A keystroke is one `blocks:type` of the edit from the text the input showed (`base`) to what it
-/// shows, which the handler lays onto the text as its run reads it; a mark is one `blocks:mark`
-/// over a range of the text the input showed. The device holds no text of its own to lay an edit
-/// on: a read can predate a write still landing. A keystroke into a shared block is handed to the
-/// client as it is typed, never held behind a write still running: the client runs a device's
-/// writes in the order they were made and keeps each from its call (docs/spec/principles.yaml,
-/// NoLoss); one typed while another intent is still to be sent waits behind it, joined with the
-/// keystrokes after it into one write, the latest text with the base the first of them saw. A
-/// private block's intent is the same call, its text sealed to the space by the client and the
-/// value computed on the device that opens it (docs/spec/fields/sealed.yaml, Call).
+/// order, and the writes the editor makes to it: each a function of `blocks.ts`, handed to the
+/// client as the editor asks, as `demos/notes/lib/blocks.ts` hands them on web. The client runs a
+/// device's writes in the order they were made and keeps each from its call
+/// (docs/spec/principles.yaml, NoLoss), so a write always meets the text the one before it left. A
+/// structural write lays its rows through its optimistic update (`Laid`) in the same turn, so the
+/// block it makes is in the lines before the call returns. A keystroke is one `blocks:type` of the
+/// edit from the text the input showed (`base`) to what it shows, which the handler lays onto the
+/// text as its run reads it; a mark is one `blocks:mark` over a range of the text the input
+/// showed. The device holds no text of its own to lay an edit on: a read can predate a write still
+/// landing. A private block's write is the same call, its text sealed to the space by the client
+/// and the value computed on the device that opens it (docs/spec/fields/sealed.yaml, Call). Toward
+/// the editor every block is named by the key it was made under, which stays as its row moves from
+/// the optimistic copy to the row its run lands.
 @MainActor @Observable
 final class Body {
   private enum Coverage { case asked, prefix, whole }
   private var coverage = Coverage.asked
   var loaded: Bool { coverage != .asked }
   var whole: Bool { coverage == .whole }
-  /// Where the writes stand: none to resolve, keystrokes handed to the client (the task ending
-  /// once every one handed so far resolved), or intents draining in order behind them.
+  /// Where the writes stand: none to resolve, or `count` with the client, `last` ending once every
+  /// one handed so far resolved.
   private enum Pipeline {
     case idle
-    case keys(Task<Void, Never>)
-    case drain(Task<Void, Never>)
+    case handed(count: Int, last: Task<Void, Never>)
   }
 
   private var pipeline: Pipeline = .idle
-  /// A nil key names a page-wide intent rather than a block's keystroke.
+  /// A nil key names a page-wide write rather than a block's keystroke.
   private var failures: [String?: Failure] = [:]
   var failure: Failure? { failures[nil] ?? failures.keys.compactMap { $0 }.min().flatMap { failures[$0] } }
   /// The editor showing this body, told in the same turn each time the reads answer, with the
@@ -141,13 +146,14 @@ final class Body {
   }
   private struct Shown { weak var editor: EditorController? }
   private var shown = Shown()
+  /// The rows by the key each block was made under.
   @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
+  /// The key of each held row, by the id the page's orders name it by.
+  @ObservationIgnored private var keys: [String: String] = [:]
   /// The pages' rows the last read met: a read looks up only those between the first and last that differ.
   @ObservationIgnored private var held: [BlockRow] = []
   @ObservationIgnored private(set) var lines: [Line] = []
   @ObservationIgnored private(set) var collapsed: Set<String> = []
-  @ObservationIgnored private var queue: [Intent] = []
-  @ObservationIgnored private var running: Intent?
   /// Keystrokes still with the client, counted by block.
   @ObservationIgnored private var keyed: [String: Int] = [:]
   @ObservationIgnored let space: String
@@ -155,7 +161,7 @@ final class Body {
   /// Whether the page is in a private space, whose files this device does not store yet.
   @ObservationIgnored let sealed: Bool
   @ObservationIgnored private let client: ConvexClient
-  /// Times each keystroke to its commit and weighs each intent's arguments, in a Bench build.
+  /// Times each keystroke to its commit and weighs each write's arguments, in a Bench build.
   @ObservationIgnored private let perf: Perf?
   @ObservationIgnored private let outline: Live<[OrderRow]>
   @ObservationIgnored private let blocks: Pages<BlockRow>
@@ -170,15 +176,6 @@ final class Body {
   /// Inputs held back while typing reconcile with the read after their last write
   /// (docs/spec/mutations/settlement.yaml, Answered).
   @ObservationIgnored private var settling = Set<String>()
-
-  private struct Intent {
-    let name: String
-    var args: [String: JSON]
-    /// The block a keystroke wrote, which a later keystroke into it joins.
-    let typed: String?
-    let since: ContinuousClock.Instant
-    let done: ((String?) -> Void)?
-  }
 
   init(client: ConvexClient, space: String, page: String, sealed: Bool, perf: Perf? = nil) {
     self.client = client
@@ -207,23 +204,14 @@ final class Body {
     files.removeAll()
   }
 
-  /// Whether a keystroke into `id` is still to be written: its input is ahead of its row.
-  func typing(_ id: String) -> Bool {
-    keyed[id] != nil || running?.typed == id || queue.contains { $0.typed == id }
+  /// Whether a keystroke into the block keyed `key` is still to be written: its input is ahead of its row.
+  func typing(_ key: String) -> Bool {
+    keyed[key] != nil
   }
 
-  /// A keystroke: the input of the block `id`, made under the key `block`, changed from `base` to `text`.
-  func type(_ id: String, block: String, base: String, text: String) {
-    let args = spaced("blocks:type", ["block": .string(block), "text": .string(text), "base": .string(base)])
-    guard case .drain = pipeline else {
-      key(id, "blocks:type", args)
-      return
-    }
-    if let last = queue.indices.last, queue[last].typed == id {
-      queue[last].args["text"] = .string(text)
-    } else {
-      enqueue(Intent(name: "blocks:type", args: args, typed: id, since: .now, done: nil))
-    }
+  /// A keystroke: the input of the block keyed `block` changed from `base` to `text`.
+  func type(_ block: String, base: String, text: String) {
+    write("blocks:type", ["block": .string(block), "text": .string(text), "base": .string(base)], typed: block)
   }
 
   /// Sets `key` to `value` over the UTF-16 range `from` to `to` of `base`, the text the input of the
@@ -251,17 +239,50 @@ final class Body {
     return nil
   }
 
-  /// Sends `name` once every intent before it has landed; returns the id it made, if any.
-  @discardableResult
-  func send(_ name: String, _ args: [String: JSON]) async -> String? {
-    await withCheckedContinuation { (resume: CheckedContinuation<String?, Never>) in
-      enqueue(Intent(name: name, args: spaced(name, args), typed: nil, since: .now, done: { resume.resume(returning: $0) }))
-    }
+  /// Hands the write `name` to the client now, its optimistic update `laid` laying its rows before
+  /// this returns.
+  func post(_ name: String, _ args: [String: JSON], laid: Laid.Update? = nil) {
+    write(name, args, laid: laid)
   }
 
-  /// Sends `name` after the intents before it, without waiting for it.
-  func post(_ name: String, _ args: [String: JSON]) {
-    enqueue(Intent(name: name, args: spaced(name, args), typed: nil, since: .now, done: nil))
+  /// `blocks:insert`: a block of `text` made under `key`, under the block keyed `parent` (the body
+  /// when nil) after the one keyed `after` (first when nil).
+  func insert(parent: String?, after: String?, key: String, type: String, props: [String: JSON], text: String) {
+    post(
+      "blocks:insert",
+      [
+        "page": .string(page), "parent": parent.map(JSON.string) ?? .null, "after": after.map(JSON.string) ?? .null,
+        "key": .string(key), "type": .string(type), "props": .object(props), "text": .string(text),
+      ],
+      laid: Laid.inserted(
+        space: space, page: page, parent: parent, after: after, key: key, type: type, props: props, text: text))
+  }
+
+  /// `blocks:split`: Enter at `at` of `base` in the block keyed `block`; the block after it, made
+  /// under `key`, takes `type`, `props` and the text after `at`.
+  func split(_ block: String, at: Int, key: String, type: String, props: [String: JSON], base: String) {
+    post(
+      "blocks:split",
+      [
+        "block": .string(block), "at": .number(Double(at)), "key": .string(key), "type": .string(type),
+        "props": .object(props), "base": .string(base),
+      ],
+      laid: Laid.parted(page: page, from: block, at: at, key: key, type: type, props: props, base: base))
+  }
+
+  /// `blocks:merge`: the block keyed `block` joins the end of the one keyed `into`.
+  func merge(_ block: String, into: String) {
+    post(
+      "blocks:merge", ["block": .string(block), "into": .string(into)],
+      laid: Laid.merged(page: page, from: block, to: into))
+  }
+
+  /// `blocks:convert`: the block keyed `block` becomes `type` with `props`, `strip` leaving its text.
+  func convert(_ block: String, type: String, props: [String: JSON], strip: String) {
+    post(
+      "blocks:convert",
+      ["block": .string(block), "type": .string(type), "props": .object(props), "strip": .string(strip)],
+      laid: Laid.converted(page: page, key: block, type: type, props: props, strip: strip))
   }
 
   /// Shows or hides a toggle's children.
@@ -272,45 +293,69 @@ final class Body {
     editor?.answer([id])
   }
 
-  /// Returns once every intent sent so far has landed or failed.
+  /// Returns once every write handed so far has landed or failed.
   func settle() async {
-    switch pipeline {
-    case .idle: return
-    case .keys(let task), .drain(let task): await task.value
-    }
+    guard case .handed(_, let last) = pipeline else { return }
+    await last.value
   }
 
-  /// Hands the keystroke `name` of `id` to the client now: its write's result is awaited after the
-  /// ones handed over before it.
-  private func key(_ id: String, _ name: String, _ args: [String: JSON]) {
+  /// Hands `name` to the client in this turn: a mutation with its optimistic update laid before
+  /// the call first waits, an action of the device's own once the writes before it resolved, as
+  /// it reads their rows. Its result is awaited after the ones handed over before it; `typed`
+  /// names the block a keystroke wrote.
+  private func write(_ name: String, _ args: [String: JSON], typed: String? = nil, laid: Laid.Update? = nil) {
+    let args = spaced(name, args)
     perf?.wrote(name, (try? JSON.object(args).convexEncode().utf8.count) ?? 0)
     let since = ContinuousClock.now
-    keyed[id, default: 0] += 1
-    let call = Task { [client] in try await client.mutation(name, with: args) }
-    let before: Task<Void, Never>? = if case .keys(let task) = pipeline { task } else { nil }
-    pipeline = .keys(Task { [weak self] in
-      let outcome = await call.result
-      await before?.value
-      guard let self else { return }
-      keyed[id]? -= 1
-      if keyed[id] == 0 {
-        keyed[id] = nil
-        settling.insert(id)
+    if let typed { keyed[typed, default: 0] += 1 }
+    let (count, before): (Int, Task<Void, Never>?) =
+      if case .handed(let count, let last) = pipeline { (count, last) } else { (0, nil) }
+    let call = Task.immediate { @MainActor [client] () -> Result<JSON, Error> in
+      do {
+        if name.hasPrefix("local/") {
+          await before?.value
+          return .success(try await client.action(name, with: args))
+        }
+        if let laid { return .success(try await client.mutation(name, with: args, optimisticUpdate: laid)) }
+        return .success(try await client.mutation(name, with: args))
+      } catch {
+        return .failure(error)
       }
-      switch outcome {
-      case .success:
-        if failures[id] != nil { failures[id] = nil }
-        perf?.record(.keystroke, since: since)
-      case .failure(let error):
-        failures[id] = Failure(error)
-      }
-      guard keyed.isEmpty, case .keys = pipeline else { return }
-      pipeline = .idle
-      read()
-    })
+    }
+    pipeline = .handed(
+      count: count + 1,
+      last: Task { @MainActor [weak self] in
+        let outcome = await call.value
+        await before?.value
+        self?.wrote(outcome, typed: typed, since: since)
+      })
   }
 
-  /// Shows a failure of an intent the editor could not send.
+  private func wrote(_ outcome: Result<JSON, Error>, typed: String?, since: ContinuousClock.Instant) {
+    if let typed {
+      keyed[typed]? -= 1
+      if keyed[typed] == 0 {
+        keyed[typed] = nil
+        settling.insert(typed)
+      }
+    }
+    switch outcome {
+    case .success:
+      if failures[typed] != nil { failures[typed] = nil }
+      if typed != nil { perf?.record(.keystroke, since: since) }
+    case .failure(let error):
+      failures[typed] = Failure(error)
+    }
+    guard case .handed(let count, let last) = pipeline else { return }
+    guard count == 1 else {
+      pipeline = .handed(count: count - 1, last: last)
+      return
+    }
+    pipeline = .idle
+    read()
+  }
+
+  /// Shows a failure of a write the editor could not make.
   func fail(_ message: String) {
     failures[nil] = Failure(message: message)
   }
@@ -320,60 +365,20 @@ final class Body {
     reopen()
   }
 
-  private func enqueue(_ intent: Intent) {
-    queue.append(intent)
-    if case .drain = pipeline { return }
-    let before: Task<Void, Never>? = if case .keys(let task) = pipeline { task } else { nil }
-    pipeline = .drain(Task { [weak self] in
-      await before?.value
-      await self?.run()
-    })
+  /// `key` when the page holds the block keyed `key`, `.null` for none (the body's place); nil
+  /// when the page holds no such block.
+  func named(_ key: String?) -> JSON? {
+    guard let key else { return .null }
+    return rows[key].map { .string($0.key) }
   }
 
-  private func run() async {
-    while !queue.isEmpty {
-      let intent = queue.removeFirst()
-      let name = intent.name
-      let send = intent.args
-      running = intent
-      let args = JSON.object(send)
-      perf?.wrote(name, (try? args.convexEncode().utf8.count) ?? 0)
-      var made: String?
-      var applied = false
-      do {
-        if name.hasPrefix("local/") {
-          made = try await client.action(name, with: send)
-        } else if name == "blocks:insert" || name == "blocks:split" {
-          made = try await client.mutation(name, with: send)
-        } else if name == "blocks:indent" || name == "blocks:outdent" {
-          let _: Bool = try await client.mutation(name, with: send)
-        } else {
-          try await client.mutation(name, with: send)
-        }
-        applied = true
-      } catch {
-        failures[intent.typed] = Failure(error)
-      }
-      running = nil
-      if let block = intent.typed { settling.insert(block) }
-      if applied {
-        if failures[intent.typed] != nil { failures[intent.typed] = nil }
-        if intent.typed != nil { perf?.record(.keystroke, since: intent.since) }
-      }
-      intent.done?(made)
-    }
-    pipeline = .idle
-    read()
+  /// The keys of the children of the block keyed `key`, in its order.
+  func children(of key: String) -> [String] {
+    guard let row = rows[key] else { return [] }
+    return (nested[row._id] ?? []).compactMap { keys[$0] }
   }
 
-  /// The key a write names the held block `id` by, `.null` for none (the body's place); nil when
-  /// the page holds no such block.
-  func named(_ id: String?) -> JSON? {
-    guard let id else { return .null }
-    return rows[id].map { .string($0.key) }
-  }
-
-  /// An intent's arguments with the space its sealed arguments are sealed to, for the functions
+  /// A write's arguments with the space its sealed arguments are sealed to, for the functions
   /// that name it (docs/spec/fields/sealed.yaml, Call).
   private func spaced(_ name: String, _ args: [String: JSON]) -> [String: JSON] {
     let named = ["blocks:type", "blocks:mark", "blocks:convert", "blocks:split", "blocks:insert", "blocks:edit"]
@@ -425,25 +430,25 @@ final class Body {
     var moved: Set<String> = []
     var arrived: Set<String> = []
     var added: [String] = []
+    for row in held[start..<(held.count - end)] { keys[row._id] = nil }
     for row in results[start..<(results.count - end)] {
       arrived.insert(row.id)
+      keys[row._id] = row.key
       let was = rows.updateValue(row, forKey: row.id)
       if was != row { moved.insert(row.id) }
-      if let was {
-        if seen.contains(row.id),
+      if let was, was._id == row._id {
+        if seen.contains(row._id),
           was.type != row.type || was.props["start"] != row.props["start"]
         {
           relay = true
         }
       } else {
-        added.append(row.id)
-        if holes.contains(row.id) { relay = true }
+        added.append(row._id)
+        if holes.contains(row._id) { relay = true }
       }
     }
-    var gone: Set<String> = []
     for row in held[start..<(held.count - end)] where !arrived.contains(row.id) {
       rows[row.id] = nil
-      gone.insert(row.key)
       moved.insert(row.id)
       relay = true
     }
@@ -453,17 +458,14 @@ final class Body {
     guard !moved.isEmpty || relay || grew || !loaded else { return }
     if grew { coverage = .whole }
     top = order
-    queue.removeAll { intent in
-      guard case .string(let key)? = intent.args["block"] else { return false }
-      return gone.contains(key)
-    }
     if relay || !loaded { frames = nil }
     if frames != nil {
       for id in added {
         guard let at = owed.removeValue(forKey: id), at < lines.count else { continue }
         let line = lines[at]
         lines[at] = Line(
-          id: line.id, parent: line.parent, depth: line.depth, number: line.number, children: line.children + 1)
+          id: line.id, block: line.block, parent: line.parent, depth: line.depth, number: line.number,
+          children: line.children + 1)
         moved.insert(line.id)
       }
     }
@@ -478,16 +480,22 @@ final class Body {
   /// The page's first top-level block when it is a paragraph: the second line of the lead field,
   /// which the editor's list leaves out.
   var head: String? {
-    guard let first = top.first, rows[first]?.type == "paragraph" else { return nil }
-    return first
+    guard let first = top.first, let row = row(at: first), row.type == "paragraph" else { return nil }
+    return row.key
   }
-  /// Each block's children, by the outline's rows.
-  @ObservationIgnored private(set) var nested: [String: [String]] = [:]
+  /// Each block's children, by the outline's rows: ids, as the orders name blocks.
+  @ObservationIgnored private var nested: [String: [String]] = [:]
   /// The outline answer `nested` was read from.
   @ObservationIgnored private var outlined = 0
 
+  /// The held row the orders name by `id`.
+  private func row(at id: String) -> BlockRow? {
+    keys[id].flatMap { rows[$0] }
+  }
+
   private struct Frame {
     let ids: [String]
+    /// The key of the block the ids are the children of.
     let parent: String?
     let depth: Int
     var at = 0
@@ -514,7 +522,7 @@ final class Body {
     var shown: Set<String> = []
     if resumed == nil {
       last = lines.last { rows[$0.id] != nil }?.id
-      if !whole { shown = Set(lines.map(\.id)) }
+      if !whole { shown = Set(lines.map(\.block)) }
       laid.reserveCapacity(rows.count)
       seen.removeAll(keepingCapacity: true)
       holes.removeAll()
@@ -531,7 +539,7 @@ final class Body {
         continue
       }
       let id = walk[inner].ids[walk[inner].at]
-      guard let row = rows[id] else {
+      guard let row = row(at: id) else {
         if !whole, !shown.contains(id) {
           missing = missing ?? laid.count
           if passed { break }
@@ -542,7 +550,7 @@ final class Body {
       }
       walk[inner].at += 1
       guard seen.insert(id).inserted else { continue }
-      if id == last { passed = true }
+      if row.key == last { passed = true }
       if row.type == "numberedListItem" {
         walk[inner].number = walk[inner].number == 0 ? Int(row.props["start"]?.number ?? 1) : walk[inner].number + 1
       } else {
@@ -551,12 +559,14 @@ final class Body {
       let ids = nested[id] ?? []
       var children = 0
       for child in ids {
-        if rows[child] != nil { children += 1 } else { owed[child] = laid.count }
+        if self.row(at: child) != nil { children += 1 } else { owed[child] = laid.count }
       }
       let frame = walk[inner]
-      laid.append(Line(id: id, parent: frame.parent, depth: frame.depth, number: frame.number, children: children))
-      if !collapsed.contains(id) || row.type != "toggleListItem" {
-        walk.append(Frame(ids: ids, parent: id, depth: frame.depth + 1))
+      laid.append(
+        Line(
+          id: row.key, block: id, parent: frame.parent, depth: frame.depth, number: frame.number, children: children))
+      if !collapsed.contains(row.key) || row.type != "toggleListItem" {
+        walk.append(Frame(ids: ids, parent: row.key, depth: frame.depth + 1))
       }
     }
     frames = walk

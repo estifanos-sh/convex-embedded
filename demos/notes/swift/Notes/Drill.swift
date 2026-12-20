@@ -346,8 +346,7 @@ final class Drill {
     let client = workspace.client
     let all: [String: ConvexEncodable?] = ["numItems": 8.0, "cursor": nil]
     guard case .array(let rows)? = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"],
-      case .string(let block)? = rows.first?["_id"], case .string(let key)? = rows.first?["key"],
-      case .object(var props)? = rows.first?["props"]
+      case .string(let key)? = rows.first?["key"], case .object(var props)? = rows.first?["props"]
     else { return log.notice("drill refile refused: the page holds no block") }
     props["textColor"] = .string("red")
     do {
@@ -355,7 +354,7 @@ final class Drill {
     } catch {
       return log.error("drill refile write failed: \(describe(error), privacy: .public)")
     }
-    while page.body.rows[block]?.props["textColor"] != .string("red") { await turn() }
+    while page.body.rows[key]?.props["textColor"] != .string("red") { await turn() }
     page.body.editor?.lead.type("!", at: nil)
     await page.settle()
     let after = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"]
