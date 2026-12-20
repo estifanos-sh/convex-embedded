@@ -123,6 +123,7 @@ impl Read {
                 | Answered::Action(_)
                 | Answered::Mutation(_)
                 | Answered::Unanswered { .. }
+                | Answered::Unbound
                 | Answered::Done,
             ) => None,
             Err(error) => Some(Self::Ended(error)),
@@ -921,6 +922,12 @@ impl Client {
             Ok(Answered::Unanswered { request, .. }) => {
                 self.report.unsent.push(asked.numbered(request));
             }
+            Ok(Answered::Unbound) if self.state.closed() => {
+                let answer = crate::hosted::answer(asked.path(), Err(RemoteError::Closed), true);
+                outbox.settle((store, broken), call, answer);
+            }
+            // docs/spec/sync/auth/switch.yaml, PartitionedLane
+            Ok(Answered::Unbound) => self.report.unsent.push(asked.unnumbered()),
             Ok(Answered::Mutation(end)) => {
                 let answer = crate::hosted::answer(asked.path(), Ok(end), true);
                 self.kept(&asked, &answer);

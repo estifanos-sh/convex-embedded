@@ -208,9 +208,14 @@ pub(super) enum Act {
         at: usize,
     },
     /// Device `at`'s host installs its token source again, as an app's sign-in refresh does: an
-    /// in-place authentication, paused until the deployment's identity read answers.
+    /// in-place authentication, paused until the deployment's identity read answers. Its token is
+    /// its own user's, or, when `other`, the co-member's, as a sign-in to another account whose
+    /// store stands in the partition it left until that read answers
+    /// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`). Only a planted row asks `other`.
     Reauth {
         at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        other: bool,
     },
     /// Device `at`'s host turn: its socket exchanged with the deployment while online, its host
     /// effects answered, its frames and link events queued at its co-member.
@@ -1475,7 +1480,7 @@ impl Rooms {
             Act::Network { at, online: false } => Some((at, "offline")),
             Act::Reconnect { at } => Some((at, "reconnect")),
             Act::Stall { at } => Some((at, "stall")),
-            Act::Reauth { at } => Some((at, "reauth")),
+            Act::Reauth { at, .. } => Some((at, "reauth")),
             Act::Relaunch { at } => Some((at, "relaunch")),
             Act::Empty { at } => Some((at, "emptied")),
             Act::Crash { at } => Some((at, "crash")),
@@ -1850,8 +1855,15 @@ impl Rooms {
                 let peer = self.world.peers.get(at).ok_or("no such device")?;
                 self.world.socket.stalled.insert(peer.session);
             }
-            Act::Reauth { at } => {
+            Act::Reauth { at, other } => {
+                let user = self
+                    .world
+                    .peers
+                    .get(if other { DEVICES - 1 - at } else { at })
+                    .ok_or("no such device")?
+                    .user;
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                peer.token = super::token(user);
                 let call = peer.driven.next_call();
                 let provider = peer.provider;
                 peer.driven.drive(vec![CoreInput::Auth {
@@ -2258,7 +2270,9 @@ impl Rooms {
                     choices.push((Act::Stall { at }, 1));
                 }
             }
-            choices.push((Act::Reauth { at }, 1));
+            choices.push((Act::Reauth { at, other: false }, 1));
+            // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
+            choices.push((Act::Reauth { at, other: true }, 0));
             if self.owner(at) {
                 choices.push((Act::Role { at }, 1));
             }

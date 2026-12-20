@@ -79,6 +79,13 @@ impl Asked {
         }
     }
 
+    pub(crate) fn unnumbered(self) -> Self {
+        Self {
+            request: None,
+            ..self
+        }
+    }
+
     pub(crate) const fn call(&self) -> u32 {
         self.call
     }

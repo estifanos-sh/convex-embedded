@@ -181,8 +181,9 @@ Untyped:
 Forward:
   rule: >-
     A replicated mutation the deployment decides (mutations/online.yaml, Deployment) goes as one
-    `embedded:push` `forward` call naming its function, arguments, replica and the outbox mutation id
-    it waits under, sent at its barrier (mutations/online.yaml, Barrier) and answered as a hosted
+    `embedded:push` `forward` call naming its function, arguments, replica, the partition its store
+    stands in and the outbox mutation id it waits under, sent at its barrier (mutations/online.yaml,
+    Barrier), held to the partition guard (sync/auth/switch.yaml, PartitionedLane) and answered as a hosted
     mutation is: the deployment runs it as the application's own call (fields/hosted.yaml, Write),
     holds its value to the return validator and answers its value or its failure, which the receipt
     answers on a resend (storage/outbox.md, Twice); the call's life in the outbox is
@@ -198,6 +199,7 @@ Forward:
       principles.NoLoss,
       principles.Typed,
       mutations/online.Barrier,
+      sync/auth/switch.PartitionedLane,
     ]
 
 Queued:

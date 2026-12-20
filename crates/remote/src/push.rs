@@ -711,6 +711,8 @@ pub(crate) const CAPABILITY_REFUSALS: [&str; 2] = ["capabilityMissing", "capabil
 
 /// docs/spec/sync/push.yaml, Forward
 pub(crate) struct Forward<'a> {
+    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    pub partition: &'a str,
     pub replica: &'a ReplicaId,
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
@@ -726,6 +728,7 @@ impl Forward<'_> {
             .text("replicaId", self.replica.as_str())
             .text("contract", &self.runtime.contract_id)
             .text("mutationId", self.mutation)
+            .text("partition", self.partition)
             .text("functionName", self.function)
             .value("args", Value::Object(self.args));
         if self.root == self.replica {

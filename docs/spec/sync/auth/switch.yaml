@@ -49,13 +49,21 @@ Paused:
 
 PartitionedLane:
   rule: >-
-    A push or an upload names the partition its store stands in, and the deployment files it only
-    when that partition is the caller's identity key (the unauthenticated one for none); any other
-    is answered `unbound`, writing nothing, so nothing is filed under an identity its device's
-    store does not hold, and the lane sends nothing more until the session authenticates again, an
+    A push, an upload or a forwarded call (sync/push.yaml, Forward) names the partition its store
+    stands in, and the deployment files or runs it only when that partition is the caller's
+    identity key (the unauthenticated one for none); any other is answered `unbound`, writing
+    nothing and running no handler, so nothing is filed or run under an identity its device's store
+    does not hold (sync/auth/partitions.yaml, Unpushed), a forwarded call keeping its place at its
+    barrier, and the lane sends nothing more until the session authenticates again, an
     identity is accepted in the partition (an answer to a call a token before it ran lands after the
     sign-in began), or the session opens a socket anew, or its store leaves the partition.
-  from: [mutations/admission.Bound, sync/auth/partitions.Partition, principles.Authorization]
+  from:
+    [
+      mutations/admission.Bound,
+      sync/auth/partitions.Partition,
+      sync/auth/partitions.Unpushed,
+      principles.Authorization,
+    ]
 
 Refreshed:
   rule: >-

@@ -194,6 +194,8 @@ pub enum Answered {
         request: SessionRequestSeqNumber,
         sent: bool,
     },
+    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    Unbound,
     Done,
 }
 
@@ -1452,6 +1454,7 @@ impl RemoteDriver {
         self.rows.reconnected(&self.pulls.scope);
         self.pushes.rebind();
         self.uploads.rebind();
+        self.hosted.rebind(&mut self.session);
         if offline {
             self.retry();
         }
@@ -1589,6 +1592,7 @@ impl RemoteDriver {
         }
         self.pushes.rebind();
         self.uploads.rebind();
+        self.hosted.rebind(&mut self.session);
         let lanes = self
             .session
             .ops
@@ -1630,7 +1634,9 @@ impl RemoteDriver {
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
         let replica = crate::push::ReplicaId::held(replica)?;
+        let partition = session.store.partition()?;
         let args = crate::push::Forward {
+            partition: &partition,
             replica: &replica,
             root: &session.root()?,
             runtime: &session.config.runtime,
@@ -2146,6 +2152,7 @@ impl RemoteDriver {
         if accepted {
             self.pushes.rebind();
             self.uploads.rebind();
+            self.hosted.rebind(&mut self.session);
         }
         if accepted
             && let Identity::Paused { held } | Identity::Unaccepted { held } =

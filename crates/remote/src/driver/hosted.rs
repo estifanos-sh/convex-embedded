@@ -25,7 +25,14 @@ pub(crate) struct Hosted {
     /// docs/spec/sync/remote.yaml, Called
     landing: Vec<(u64, Timestamp, FunctionResult)>,
     /// docs/spec/sync/push.yaml, Forward
-    forwards: BTreeSet<u64>,
+    forwards: BTreeMap<u64, Forward>,
+}
+
+/// docs/spec/sync/push.yaml, Forward
+enum Forward {
+    Sent,
+    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    Unbound,
 }
 
 impl Hosted {
@@ -109,7 +116,21 @@ impl Hosted {
 
     /// docs/spec/sync/remote.yaml, Called
     pub(crate) fn forwarded(&mut self, call: u64) {
-        self.forwards.insert(call);
+        self.forwards.insert(call, Forward::Sent);
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    pub(crate) fn rebind(&mut self, session: &mut Session) {
+        self.forwards.retain(|call, forward| match forward {
+            Forward::Sent => true,
+            Forward::Unbound => {
+                session.effects.push(Effect::Answer {
+                    call: *call,
+                    answer: Ok(Answered::Unbound),
+                });
+                false
+            }
+        });
     }
 
     /// docs/spec/sync/push.yaml, Forward
@@ -120,7 +141,7 @@ impl Hosted {
         let Some(Waiter::Mutation { call }) = session.ops.waiting(request) else {
             return;
         };
-        if !self.forwards.remove(&call) {
+        if self.forwards.remove(&call).is_none() {
             return;
         }
         let Some((limit, _)) = session.lost.take() else {
@@ -142,7 +163,10 @@ impl Hosted {
         result: FunctionResult,
         ts: Option<Timestamp>,
     ) {
-        self.forwards.remove(&call);
+        if self.forwards.remove(&call).is_some() && unbound(&result) {
+            self.forwards.insert(call, Forward::Unbound);
+            return;
+        }
         match ts {
             Some(ts) if matches!(result, FunctionResult::Value(_)) => {
                 self.landing.push((call, ts, result));
@@ -204,6 +228,7 @@ impl Hosted {
 
     /// docs/spec/sync/remote.yaml, Ended
     pub(crate) fn ended(&mut self, session: &mut Session) {
+        self.rebind(session);
         self.forwards.clear();
         for (call, _, result) in std::mem::take(&mut self.landing) {
             session.effects.push(Effect::Answer {
@@ -219,6 +244,15 @@ impl Hosted {
             });
         }
     }
+}
+
+/// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+fn unbound(result: &FunctionResult) -> bool {
+    let FunctionResult::Value(returned) = result else {
+        return false;
+    };
+    matches!(returned.value(), Ok(value::Value::Object(answer))
+        if answer.get("unbound") == Some(&value::Value::Boolean(true)))
 }
 
 /// docs/spec/sync/remote.yaml, Called

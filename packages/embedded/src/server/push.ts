@@ -38,6 +38,7 @@ import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { PartitionedLane } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type {
   Reserve,
   Bind,
@@ -102,6 +103,8 @@ const pushRequestValidator = () =>
       replicaId: v.string(),
       /** docs/spec/storage/outbox.md, Twice */
       mutationId: v.string(),
+      /** {@link PartitionedLane} */
+      partition: v.string(),
       replicaRoot: v.optional(v.string()),
       contract: contractValidator(),
       functionName: v.string(),
@@ -245,17 +248,20 @@ export class Push {
       );
   }
 
-  /** {@link Forward} */
+  /** {@link Forward}, {@link PartitionedLane} */
   private async forward(
     ctx: Ctx,
     request: Extract<Request, { kind: "forward" }>,
-  ): Promise<Forwarded> {
+  ): Promise<Forwarded | { unbound: true }> {
     if (
       ReplicaId.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot ?? request.replicaId) === undefined
     )
       throw replicaRefused();
     wireContractId(request.contract);
+    const identity = (await Principal.open(ctx))?.key;
+    if (request.partition !== (identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY))
+      return { unbound: true };
     const { functionName } = request;
     ensureReplicated(this.installation.manifest, functionName, "mutation");
     const authored = recordOf(request.args) ?? {};
