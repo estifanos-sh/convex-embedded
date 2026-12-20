@@ -1,4 +1,5 @@
 import type { Behind, Tabs } from "../../../../../docs/spec/sync/upgrade.yaml";
+import { compare } from "../../lib/compare";
 
 /** {@link Behind} {@link Tabs} */
 export class Release {
@@ -9,17 +10,30 @@ export class Release {
 
   static decode(input: unknown): Release | undefined {
     if (typeof input !== "string") return undefined;
-    const [version = ""] = input.split("+", 1);
-    const dash = version.indexOf("-");
-    const core = (dash < 0 ? version : version.slice(0, dash)).split(".");
-    const parts = core.map((part) => (/^(0|[1-9][0-9]*)$/.test(part) ? Number(part) : undefined));
-    const [major, minor, patch] = parts;
-    if (parts.length !== 3 || major === undefined || minor === undefined || patch === undefined)
+    const plus = input.indexOf("+");
+    const version = plus < 0 ? input : input.slice(0, plus);
+    if (
+      plus >= 0 &&
+      !input
+        .slice(plus + 1)
+        .split(".")
+        .every(identifier)
+    )
       return undefined;
-    return new Release(
-      [major, minor, patch],
-      dash < 0 ? undefined : version.slice(dash + 1).split("."),
-    );
+    const dash = version.indexOf("-");
+    const pre = dash < 0 ? undefined : version.slice(dash + 1).split(".");
+    if (
+      pre?.some(
+        (part) => !identifier(part) || (/^[0-9]+$/.test(part) && numeric(part) === undefined),
+      )
+    )
+      return undefined;
+    const [major, minor, patch, ...rest] = (dash < 0 ? version : version.slice(0, dash))
+      .split(".")
+      .map(numeric);
+    if (major === undefined || minor === undefined || patch === undefined || rest.length > 0)
+      return undefined;
+    return new Release([major, minor, patch], pre);
   }
 
   /** {@link Behind} */
@@ -39,10 +53,8 @@ export class Release {
       const right = other.pre[index];
       if (left === undefined || right === undefined)
         return left === right ? 0 : left === undefined ? -1 : 1;
-      const numbers = [left, right].map((part) =>
-        /^(0|[1-9][0-9]*)$/.test(part) ? Number(part) : undefined,
-      );
-      const [a, b] = numbers;
+      const a = numeric(left);
+      const b = numeric(right);
       const order =
         a !== undefined && b !== undefined
           ? Math.sign(a - b)
@@ -50,12 +62,18 @@ export class Release {
             ? -1
             : b !== undefined
               ? 1
-              : left < right
-                ? -1
-                : left > right
-                  ? 1
-                  : 0;
+              : compare(left, right);
       if (order !== 0) return order;
     }
   }
+}
+
+function identifier(part: string): boolean {
+  return /^[0-9A-Za-z-]+$/.test(part);
+}
+
+function numeric(part: string): number | undefined {
+  return /^(0|[1-9][0-9]*)$/.test(part) && Number.isSafeInteger(Number(part))
+    ? Number(part)
+    : undefined;
 }

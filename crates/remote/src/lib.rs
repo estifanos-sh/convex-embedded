@@ -29,7 +29,7 @@ pub use driver::{
     Input, KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Lent, Operations,
     RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription, Route,
 };
-pub use error::{Behind, Halt, RemoteError, RemoteExit};
+pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};
 pub use push::{Hosted, RuntimeWireIdentity};
 pub use sync::AuthenticationToken;
 pub use tick::{

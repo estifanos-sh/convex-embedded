@@ -13,7 +13,7 @@ pub enum RemoteError {
     DeploymentMismatch {
         message: String,
         data: Option<Box<value::Value>>,
-        behind: Behind,
+        said: Said,
     },
     /// docs/spec/sync/link.yaml, Failed
     #[error("remote deployment mismatch: {0}")]
@@ -67,11 +67,11 @@ impl RemoteError {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    pub(crate) const fn mismatch(message: String, behind: Behind) -> Self {
+    pub(crate) const fn mismatch(message: String, said: Said) -> Self {
         Self::DeploymentMismatch {
             message,
             data: None,
-            behind,
+            said,
         }
     }
 
@@ -143,7 +143,7 @@ pub enum Halt {
     Terminal,
     Reset,
     /// docs/spec/sync/replication.yaml, Mismatch
-    Mismatch(Behind),
+    Mismatch(Said),
 }
 
 /// docs/spec/sync/upgrade.yaml, Behind
@@ -154,12 +154,19 @@ pub enum Behind {
     Neither,
 }
 
+/// docs/spec/sync/upgrade.yaml, Behind
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    Envelope(Behind),
+    Refusal,
+}
+
 impl Halt {
     #[must_use]
     pub fn of(error: &RemoteError) -> Self {
         match error {
             RemoteError::Epoch => Self::Reset,
-            RemoteError::DeploymentMismatch { behind, .. } => Self::Mismatch(*behind),
+            RemoteError::DeploymentMismatch { said, .. } => Self::Mismatch(*said),
             RemoteError::Exited(exit) => exit.ending,
             RemoteError::Transport(_)
             | RemoteError::Auth(_)

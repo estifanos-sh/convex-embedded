@@ -7,7 +7,7 @@ use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, 
 use remote::push::RejectionCode;
 use remote::{
     Behind, Halt, RemoteConfig, RemoteError, RemoteMutationOutcome, RemoteMutationSettlement,
-    RemoteWork, TickEvent,
+    RemoteWork, Said, TickEvent,
 };
 use storage::Queued;
 use value::{Entropy, Time};
@@ -659,7 +659,7 @@ impl Core {
                     }
                 }
                 Halt::Transient => self.replication.fail(failure),
-                Halt::Mismatch(behind) => self.mismatch(failure, behind),
+                Halt::Mismatch(said) => self.mismatch(failure, said),
                 Halt::Terminal if self.replication.terminal.is_none() => self.end(failure),
                 Halt::Terminal => {}
             }
@@ -712,8 +712,8 @@ impl Core {
         }
         let ending = Halt::of(&error);
         let failure = Failure::from(error);
-        if let Halt::Mismatch(behind) = ending {
-            self.mismatch(failure, behind);
+        if let Halt::Mismatch(said) = ending {
+            self.mismatch(failure, said);
         } else if ending == Halt::Terminal {
             if self.replication.terminal.is_none() {
                 self.end(failure);
@@ -737,10 +737,11 @@ impl Core {
     }
 
     /// docs/spec/sync/replication.yaml, Mismatch, Unaccepted
-    fn mismatch(&mut self, failure: Failure, behind: Behind) {
-        let behind = match (&self.replication.wire, behind) {
-            (Lane::Held { behind: said, .. }, Behind::Neither) => *said,
-            (_, behind) => behind,
+    fn mismatch(&mut self, failure: Failure, said: Said) {
+        let behind = match (&self.replication.wire, said) {
+            (_, Said::Envelope(behind)) => behind,
+            (Lane::Held { behind, .. }, Said::Refusal) => *behind,
+            (Lane::Current, Said::Refusal) => Behind::Neither,
         };
         if !matches!(&self.replication.wire, Lane::Held { failure: held, behind: was } if *held == failure && *was == behind)
         {

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use storage::{CURRENT_WIRE_CONTRACT_ID, Epoch, WIRE_ENDPOINT_PULL};
 
-use crate::error::Behind;
+use crate::error::{Behind, Said};
 use crate::release::RELEASE;
 use uuid::Uuid;
 
@@ -66,7 +66,7 @@ pub(crate) fn parse_identity_response(
             format!(
                 "embedded:pull identity contract mismatch: expected one of {expected_contract_ids:?}, received {received}"
             ),
-            Behind::Neither,
+            Said::Refusal,
         ));
     };
     let identity_key = answer
@@ -1297,7 +1297,7 @@ fn held(wire: Option<&str>, behind: Behind) -> RemoteError {
             "{WIRE_ENDPOINT_PULL} contract names the deployment's wire {}, not this build's {CURRENT_WIRE_CONTRACT_ID}",
             wire.unwrap_or("(none)")
         ),
-        behind,
+        Said::Envelope(behind),
     )
 }
 
@@ -1309,16 +1309,19 @@ fn unanswered(result: &FunctionResult) -> RemoteError {
     let (message, ..) = failure_parts(result);
     RemoteError::mismatch(
         format!("{WIRE_ENDPOINT_PULL} answers no envelope: {message}"),
-        Behind::Deployment,
+        Said::Envelope(Behind::Deployment),
     )
 }
 
 /// docs/spec/sync/upgrade.yaml, Behind
 fn behind(deployment: Option<&str>) -> Behind {
-    let Some(deployment) = deployment.and_then(Release::decode) else {
+    let Some(deployment) = deployment else {
         return Behind::Deployment;
     };
-    match Release::decode(RELEASE).map(|device| deployment.order(&device)) {
+    let order = Release::decode(deployment)
+        .zip(Release::decode(RELEASE))
+        .map(|(deployment, device)| deployment.order(&device));
+    match order {
         Some(std::cmp::Ordering::Greater) => Behind::Device,
         Some(std::cmp::Ordering::Less) => Behind::Deployment,
         Some(std::cmp::Ordering::Equal) | None => Behind::Neither,
@@ -1333,12 +1336,23 @@ struct Release<'a> {
 
 impl<'a> Release<'a> {
     fn decode(text: &'a str) -> Option<Self> {
-        let text = text.split_once('+').map_or(text, |(version, _)| version);
-        let (core, pre) = match text.split_once('-') {
-            Some((core, pre)) => (core, Some(pre)),
-            None => (text, None),
+        let (version, build) = text
+            .split_once('+')
+            .map_or((text, None), |(version, build)| (version, Some(build)));
+        if build.is_some_and(|build| !build.split('.').all(identifier)) {
+            return None;
+        }
+        let (core, pre) = version
+            .split_once('-')
+            .map_or((version, None), |(core, pre)| (core, Some(pre)));
+        let valid = |part: &str| {
+            identifier(part)
+                && (!part.bytes().all(|byte| byte.is_ascii_digit()) || numeric(part).is_some())
         };
-        let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+        if pre.is_some_and(|pre| !pre.split('.').all(valid)) {
+            return None;
+        }
+        let mut parts = core.split('.').map(numeric);
         let release = Self {
             core: [parts.next()??, parts.next()??, parts.next()??],
             pre,
@@ -1361,11 +1375,11 @@ impl<'a> Release<'a> {
                             (None, None) => return std::cmp::Ordering::Equal,
                             (None, Some(_)) => return std::cmp::Ordering::Less,
                             (Some(_), None) => return std::cmp::Ordering::Greater,
-                            (Some(a), Some(b)) => match (a.parse::<u64>(), b.parse::<u64>()) {
-                                (Ok(a), Ok(b)) => a.cmp(&b),
-                                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
-                                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-                                (Err(_), Err(_)) => a.cmp(b),
+                            (Some(a), Some(b)) => match (numeric(a), numeric(b)) {
+                                (Some(a), Some(b)) => a.cmp(&b),
+                                (Some(_), None) => std::cmp::Ordering::Less,
+                                (None, Some(_)) => std::cmp::Ordering::Greater,
+                                (None, None) => a.cmp(b),
                             },
                         };
                         if order.is_ne() {
@@ -1375,6 +1389,22 @@ impl<'a> Release<'a> {
                 }
             })
     }
+}
+
+/// docs/spec/sync/upgrade.yaml, Behind
+fn identifier(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// docs/spec/sync/upgrade.yaml, Behind
+fn numeric(part: &str) -> Option<u64> {
+    let digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    (digits && (part == "0" || !part.starts_with('0')))
+        .then(|| part.parse().ok())
+        .flatten()
 }
 
 /// docs/spec/sync/replication.yaml, Mismatch
@@ -1391,7 +1421,7 @@ fn unspoken(result: &FunctionResult) -> Option<RemoteError> {
         .then(|| {
             RemoteError::mismatch(
                 format!("{WIRE_ENDPOINT_PULL} identity is not one this build speaks: {message}"),
-                Behind::Neither,
+                Said::Refusal,
             )
         })
 }
@@ -1473,7 +1503,7 @@ pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult
                         .unwrap_or(&error.message)
                 ),
                 data: Some(Box::new(error.data.clone())),
-                behind: Behind::Neither,
+                said: Said::Refusal,
             },
             _ => RemoteError::Protocol(format!(
                 "{function_name} failed: {} data={:?}",

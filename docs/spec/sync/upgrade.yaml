@@ -112,9 +112,11 @@ Behind:
     deployment's code; `deploy` when it is earlier, or the deployment answers no envelope or one
     naming no release, a build before it, so the deployment takes the device's; and `rebuild` when
     the two name one release, two builds of one version made from different sources, which only
-    building both again from one source ends. Releases compare as semantic versions, a
-    pre-release before its release. A hold met by a refusal alone, with no envelope answer to
-    compare, keeps what the envelope last said, `rebuild` until it has said anything.
+    building both again from one source ends. Releases compare as semantic versions, parsed
+    strictly, a pre-release before its release; a release that is no semantic version, which no
+    build of ours writes, orders against none and says `rebuild`. Every envelope answer says anew,
+    `rebuild` included; only a hold met by a refusal alone, with no envelope answer to compare,
+    keeps what the envelope last said, `rebuild` until it has said anything.
   from: [Envelope, Held, principles.Explicit]
   source:
     - name: Semantic Versioning 2.0.0
