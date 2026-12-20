@@ -22,9 +22,10 @@ Seated:
     so a nested call applies no view and a record's field is viewed once however many nested calls
     read it; from then on the run's reads apply no view either, and it forgets the value it holds
     of each field a nested call answers it wrote, reading the row instead. A field held as chunks
-    reads its row, no head crossing into the run (fields/log.yaml, Prepared), so a seat of it is
-    its handler's own write, and the push's hold folds the field on the value the run's stale read
-    took, never on what a seat wrote (fields/log.yaml, Hold). No
+    reads its row, no head crossing into the run (fields/log.yaml, Prepared): a seat of it stands in
+    the run's memory, read back by the run and its nested calls, and is never patched into the row,
+    which only the settle writes a held value into, the push logging the record's ops and
+    correction (fields/log.yaml, Hold). No
     verdict stores such a seat, and it is the shared run's, not the record's: a later record of
     the run finding its row holding it seats nothing, and the run stores it back once, after its
     last record or before a record the field no longer stands at that value for, where its row

@@ -904,132 +904,46 @@ Born:
 
 Hold:
   rule: >-
-    A push crosses the component boundary once: the application's push endpoint calls the
-    component's push once, handing it the call's records and a handle of its run, and the push
-    takes the records in their order, each in a nested step of its own whose throw rolls back that
-    record alone with every effect its handler made. A step reads every field the record names on
-    the push's stale snapshot alone (Behind), its `S`, and prepares the record on it, the state the
-    call's earlier records left it in folded after it (Prepared): a record its held fields refuse
-    (a check, a restored pair, its commands) is refused there unrun, in every held field it names,
-    and kept as a `rejected` revision (principles.NoLoss). A record that passes is run through the
-    handle on its held fields' merged values, `render(S + ops)` of the call's records up to it,
-    which its handler reads as the argument it declared and from the rows it names, so a record
-    runs only on the value the deployment merged and no check of its argument follows
-    (`lean/Embedded/Snapshot.lean`, `handed_merged`). The run reads and writes the application's
-    rows in the push's transaction, as a plain Convex handler does, and a component call its
-    handler makes (a view or walk of a field the call does not name, a lookup of an id it meets, a
-    revision) is the handler's own, as a nested query a plain handler makes is. The run answers
-    each held field's digest and the value where it is not the merged argument, and the step
-    judges the record by what its handler left (Prepared; fields/merge.yaml, Merged, Head, Turn),
-    its receipt written from the verdicts and effects the run's data yields, never from a read of
-    the row.
-    The push then folds every held field its run's records logged in its transaction, as a settle
-    would, whether or not its runs write the row, on its stale snapshot over a draft whose writes
-    its own transaction makes (`chunks.drafted`), and answers each fold for the next step, or the
-    push endpoint after the last, to write into its row. The fold starts from the row as the run's stale read took it while the field's
-    control stands at the version the push's view saw, and from the row as the transaction holds it once a fold moved the
-    control past it. Where no run of the call wrote the row and it holds other than what the call
-    knows it holds, or else what its records left, an outside write moved it past the push's
-    view: the fold adopts it before the records and applies the adoption's ordered ops again after
-    them, so the push's effect stands before that write, as its stale snapshot places it (Adopted).
-    It runs the
-    settle's fold of the field's rows at or below its snapshot (Control), and when that fold reaches
-    the log's end there and stops at no row not yet shown (Slice), it applies the call's own records
-    after them, which no other transaction can read before the call commits (Born). It folds them on
-    the value the push judged them on, never on what the call's own runs left in the row
-    since (a seat, a stored render: mutations/nested.yaml, Seated), which is no outside write, so
-    adopts none of it, and which the fold's value replaces: an unstarted field starts from that
-    value, the one each of its rows' seed digests, for a start from the row a seat moved would key
-    another first state than the device's (fields/merge.yaml, Born) and flip every record keyed on
-    it (Settled). Where one holds
-    an op whose outcome hangs on the order rows fold in (a move, a hang, an item's set, a mark, any
-    keyed op but a count field's difference), that fold reads the field's log to its end on the
-    push's stale snapshot, so the call's records fold after every row that snapshot holds, in
-    commit order (fields/merge.yaml, Last), and a push that logged such an op past that snapshot
-    wrote the row, which orders the two (fields/merge.yaml, Versioned). The cursor stays
-    at the last row at or below the snapshot, so a row committed after the snapshot stays ahead of
-    it for its wake (Woken); the call's own rows reach the fold in its arguments and are never
-    logged, the log writing the rows of only the fields the fold left, and counting the folded
-    records' counters as logged (Behind). The adoption a row's view derived past the window's log is
-    logged by the fold before it folds (Adopted). The fold runs a page of rows a query, a row's
-    held fields together, past the first only while the room left holds one more as costly as the
-    costliest before it, and only while what its drafts write, beside what the push holds back for
-    them, fits what the transaction has left past its log: past that, the fields it left keep their
-    records logged for the settle, which room decides, never a record's verdict
-    (`lean/Embedded/Snapshot.lean`, `room_never_flips`); a field whose row a record of the run
-    deleted keeps its log alike. A fold that does not reach the log's end (its rows past one slice,
-    a row of another writer the fold would flip, a row held apart by its settle's narrowing) is
-    found as the step prepares the record, before it runs, and the call ends before the record,
-    answered `held` unrun where it is the call's first. A fold that would flip a record of the
-    call, or that holds a record of the call in one held field of a row and leaves it in another,
-    throws, so a row's held fields hold a record all or none (fields/merge.yaml, Cut), and its step
-    rolls back, failing the record as a throw of its handler does (mutations/replay.yaml, Runs): the settle folds those rows in transactions of its own, which
-    narrow, flip or wedge typed as any settle's fold (Wedged). The push measures each row it answers
-    as the run left it, every held field at the value it folds beside every column the run's
-    records wrote, so a step's checks are those of the row it leaves, a plain write of a later
-    record among its steps: where every record writing the row reaches the row its run left, the
-    fold reaches each in turn and flips none (`judged_holds`), and its ops render, on the state the
-    fold reaches before it, the value its run wrote (fields/merge.yaml, Merged, Head). A row past a
-    document's bytes throws `EMBEDDED_INADMISSIBLE` `limitExceeded`, as Convex refuses a mutation
-    that writes too much, and so does a push whose writes and the log's marks it writes first
-    would leave the transaction less than what it writes after them, each write counted as Convex
-    counts it (runtime/limits/transactions.yaml, Replay), rolled back whole, since a first state
-    writes only what its adoption changed (Named) and so fits wherever the call's records do. While
-    the row's settle narrows a failed fold or has failed whole, its control says so, and a push
-    folds none of its own records into a held field of that row, logging them for the settle, until
-    a fold of the row passes. A write by a nested call of a record is the record's own
-    (mutations/nested.yaml, Seated), so it is measured alike. As the call's first, a record whose
-    run is answered `held` is answered so unrun, its counter unspent and no
-    receipt written: the call ends, and the answer names the row of the greatest backlog, the key
-    `B`, `(ts, seq)`, of that row's log's last chunk row on the call's snapshot (its control's
-    `through` where it holds none), and the backlog `b`, the rows past each control's `through` of
-    every row the record holds, counted to one past a slice a row. The device keeps the record and,
-    by sync/push.yaml, Serial, every record after it unsent in its outbox, and watches the key
-    `(row, B)` (Owed); once it is answered the record goes again stating `b`, and a resend whose
-    backlog is not smaller than `b` is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` and kept as a
-    `rejected` revision (principles.NoLoss), so the rounds end within `b` resends under any load:
-    each round's backlog is only what other writers logged since the last, and a row written
-    faster than its settle folds refuses the record, a refusal plain Convex does not make, which the
-    common case (a backlog within one slice and no narrowing) never takes. The device holds the
-    wait in memory: a driver restarted sends the record at once and is answered `held` afresh.
-    Each step answers its record's folds that entered a version, and each field it left whose rows hold
-    an ordered op under the fresh entry the row takes (fields/merge.yaml, Versioned): its version,
-    and its folded value only where the fold shows it, its digest differing from what the row holds (the value the run's stale
-    read took, or what a seat left there, mutations/nested.yaml, Seated), so a value the row holds
-    already crosses no call. The component writes no application row, so record `k`'s folds are
-    patched into their rows at the start of step `k + 1`, in the same call, and the last record's
-    by the push endpoint as the push returns: a row is patched once a record that folded it, by
-    one writer, the step that follows its fold, the endpoint standing for the step after the
-    last: the value
-    where shown, the version entry where entered, from the row as its stale read took it, which
-    holds the entries no handler writes, and every other held field its records left back to what
-    the row held before the run; the push writes the control, so the row is a render of the control
-    (fields/merge.yaml, Versioned). The settle of each field the push logged and did not fold is
-    woken (Woken). The fold's reads are on the stale snapshot and join no read set: the push's
-    transaction reads the writer's admission row, which it writes, and each control a fold patches,
-    by its id, so two pushes folding one field conflict on its control and on its row, as two plain
-    patches of one row do, and a push that folds nothing of a row meets it only where its run wrote
-    it or it left the row's ordered ops logged (fields/merge.yaml, Versioned). The fold reads each
-    control alone, never in its row's range: a fold of a sibling field patches only its own
-    control. The push answers no field's chunks: its answer stamps and refuses
-    (fields/merge.yaml, Answered), the device's own record shows pending, as authored, until the
-    field's chunks read answers the transition holding it, and the row renders it there with its
-    other fields (fields/merge.yaml, Holds, Cut), so the hold reads no chunk, map or status range
-    for an answer. The run hashes each row's value once and hands that digest with the field, which
-    the fold takes as that value's digest, its seed where it starts the field, never hashing the
-    value again (principles.Cost).
+    A push appends. The push endpoint runs the record's handler itself, in the push's own
+    transaction, as the application's mutation runs: every read the handler makes of a row,
+    an identity, a membership or any table is the deployment's committed state inside that
+    transaction, which joins its read set, so a mutation checks access again (principles.Authorization)
+    and conflicts with a later write of what it read exactly as plain Convex's run of it does. A held
+    field is the one thing it reads as authored: each declared argument of a held field is handed the
+    value its device sent, the device's own render of the field when it wrote (its fold of the log
+    it held, its own earlier records after it), as a Convex mutation runs on the arguments its client
+    sent, and a read of the field from its row reads what the row renders, the record's own writes
+    seated in the run (mutations/nested.yaml, Seated). It replaces the rule that a record ran on the
+    value the deployment merged, `render(S + ops)` of the call's records (`handed_merged`): that rule
+    made every push read the field's state `S` and fold it in its transaction, which cost each push a
+    view and a fold that grew with the field, and conflicted every two pushes of one field on its fold
+    and control, a conflict plain Convex's mutations of the field's other columns never meet; the
+    merge belongs to the field, which the settle folds, and a record the merge leaves invalid is
+    refused there (Settled). The push judges what the handler left of each held field by the digests
+    its device sent (Prepared) and inserts each held field's log row: the record's ops as keyed on the
+    device's view, its writer, counter and seed, the view's frontier, and, where the handler left
+    another value, that value as the record's correction. Its transaction writes nothing else of the
+    component but its writer's own admission and receipt, which only that writer's calls write, one
+    at a time (sync/push.yaml, Serial), and the wake of the row's settle (Woken): no chunk, head,
+    fold, control or rendered document, and no held value into the application's row. Every other
+    document of the component it reads (the writer's dictionary, the stamp, the lineage of an id it
+    meets) it reads on its stale snapshot, outside its read set (Snapshot). So two pushes into one
+    field write disjoint documents and meet only where their handlers read and write one row's plain
+    columns, as plain Convex's mutations do (sync/push.yaml, Clean), and what a push spends is its
+    handler's work and its records' ops, never the field's size or the rows other writers logged
+    (principles.Cost). The verdict of each held field (applied, merged, refused) is the settle's,
+    which the device learns from the field's feed (Deferred); the push answers the record's other
+    effects at once. A push writes a held field of a row a record of the call inserted as that
+    record's value, its log row starting the field (Born).
   from:
     [
       Deferred,
-      Control,
+      Snapshot,
       Born,
-      Slice,
       Woken,
       Settled,
-      fields/merge.Versioned,
-      fields/merge.Last,
-      fields/merge.Merged,
-      fields/merge.Head,
+      principles.Convex,
+      principles.Authorization,
       principles.Cost,
       principles.Deterministic,
     ]
@@ -1645,6 +1559,11 @@ Seeded:
 
 Control:
   rule: >-
+    No push reads or writes a row's control or any document a fold writes (Hold), so folds meet
+    only each other, and the sequencer makes them serial: one owner at a time, each fold handing the
+    next link in its own commit and every other job exiting without a write (Exit), the control's
+    OCC standing only behind that order, never in front of a push. The internal-failure gate counts
+    any attempt a settle loses (sync/push.yaml, Clean).
     Folds of a row are serialized by OCC on the row's control document, one an application row with
     collaborative fields, of the field log or held (`rowControls`), which every fold of the row reads and every fold that folds
     writes, with the cut it folded the row's fields through (`through`, Slice) and the fields a step
@@ -1764,109 +1683,46 @@ Exit:
 
 Behind:
   rule: >-
-    A push's check reads its field's `S` with `useStaleSnapshot` alone, inside the step that
-    prepares the record (Hold): the control, the chunks the call's ops and its writer's own unfolded rows reach, every
-    chunk when the row's value is not the control's, the dictionary entry of each writer index the
-    call's ops name (sync/peers.yaml, Indexed), and the writer's admission row, whose `logged` names
-    the newest counter that writer's calls logged, which each call's log writes. The push reads that
-    row again in its transaction, which it writes, and stands on `S` only where its stale snapshot
-    is the transaction's own (Snapshot), which holds the writer's last call's rows and the head
-    they folded into, and every chunk and dictionary entry the device keyed against; any other
-    snapshot ends the call before the record (`unsnapshot`). A field unstarted there is judged on
-    the digest of the value the row held as the run read it, the seed the device's records name,
-    and a record keyed on a seed the field moved off runs at head (Unlanded).
-    The counters suffice because every call that changes `S`
-    for its writer logs a row, and so raises `logged` past every counter that writer logged before:
-    a change that writes `S` for a writer without logging breaks this rule. A reset clears the
-    counters with what they count (sync/reset.md), so the check also reads the state's stamp and
-    epoch on its snapshot, and the log reads them again beside the counter, rolling the call back
-    whole when either moved, but for the state's first stamp, whose epoch continues the state a
-    snapshot before it read (sync/reset.md, Adopted), so a deployment's first push, which stamps
-    it, is not rolled back for its own stamp. A call naming the commit of its writer's
-    last call answered since its driver opened trusts no snapshot older than it, which its log
-    would roll back whole; a call naming none is judged by the counters and the stamp alone. The
-    check reads the writer's markers and admission once a call, and the fields of one row
-    together: each document of a field's control, adoption log, dictionary, kept state and log
-    names its row's hosted id, and the check reads each of those once a row, in one range from the
-    first to the last field of the row it reads (the controls and the adoption logs of those
-    fields, the writer's dictionary entries, kept states and unfolded rows of them), so a record
-    naming any number of a row's fields reads its row's documents in a constant number of ranges,
-    a field the transaction wrote since read alone, and the check holds no document of a field of the row it does not read, which
-    another writer's push or settle folds: two pushes writing different fields of one row meet in
-    the component on none of its documents, only on the row where both write it, as Convex's runs
-    of them do. The push builds `S` from the check's snapshot,
-    which answers only the reads the check made: each document it read, and each read that found
-    none or read a range, by its key; a field whose control the check found none of holds no
-    chunk, map or dictionary entry. A read of `S` past them (a correction's chunks, a chunk, index
-    chunk or keyed chunk a fold reaches once a correction or a refusal moved `S` from the state the
-    check applied the call's ops to) reads its chunks with `useStaleSnapshot` on a control at `S`'s
-    version, once a call: every `S` the call opens or builds again on the field at that version
-    reads the call's copy of it (principles.Cost), and any other read, or a chunk read once the
-    control moved there, reads `S` whole and
-    judges the call again: its device sends it again with its check reading every chunk, once,
-    and a call so read that still reaches a chunk none of its reads holds failed untyped
-    (sync/push.yaml, Untyped), its records ending as their stubs, never sent whole again. No read
-    of a snapshot answers a document it never read as absent. A hosted run reads the hosted
-    writer's `S` the same way, every chunk, its stale read and its write standing `S` through one
-    function, and a read its snapshot never made is an invariant there; it trusts that snapshot
-    when its `hosted:{field}` counter is the transaction's and its control is the one the row's
-    value renders, or the one the row's entry names; otherwise it reads `S` in its transaction.
+    A push reads no state of a held field: no control, chunk, fold, adoption log or unfolded row,
+    on its snapshot or in its transaction (Hold, Prepared). What it reads of the component it reads
+    on its stale snapshot, outside its read set: the writer's admission row, whose `logged` names the
+    newest counter that writer's calls logged and which the push reads again in its transaction,
+    where it writes it, the writer's dictionary entry, and the state's stamp and epoch, which the
+    log reads again beside the counter, rolling the call back whole when either moved (sync/reset.md),
+    but for the state's first stamp, whose epoch continues the state a snapshot before it read
+    (sync/reset.md, Adopted). The settle reads `S`, every chunk a fold reaches, in its own serial
+    transaction (Control), so no read of `S` is ever stale against a fold.
   from: [Snapshot, Exit, runtime/meta.Stale, principles.NoLoss]
 
 Prepared:
   rule: >-
-    A push prepares each record of a held field with `render(S)` and `render(S + ops)`, the write
-    that applies it as authored. Its handler runs with the arguments its device sent, each declared
-    argument handed `render(S + ops)` in its place (Hold), and reads the field from its row as the
-    run read it, or as a record of its call before it left it, as Convex's run reads its own write
-    (Snapshot). The push judges what the handler
-    left by `render(S + ops)`'s digest, and by the digest of its unminted form where the record
-    added a list item or tree node: each item `render(S)` does not hold written new, without the
-    `_id` the record's ops minted it, and a new node's parent by its index, as a handler's run,
-    which never saw those ids, writes them (fields/kinds.yaml, Diff), so a record that appends an
-    object is applied as authored and its item keeps the id its device minted, never corrected to
-    the same value under another id and logged twice; and where the handler wrote neither, by
-    `render(S + ops)` naming by its hosted id each row the record names by the id its device
-    minted that the call found (fields/lineage.yaml, Respelled). It answers the value only where
-    the handler wrote one apart from all of them, and that it kept what it read where it wrote none and
-    `render(S + ops)` is not `render(S)`. A field a restore's own patch wrote last is judged as
-    `render(S + ops)` whatever it holds: the restore's write is its record's ops, which apply as
-    authored over what landed since, past an earlier record's correction too, and the value is never
-    answered as a correction (mutations/revisions.yaml, Patch). A record whose handler kept what it read writes nothing to the field, as Convex
-    writes nothing to a field its handler leaves: it is logged as sent with its ops retracted, which
-    no fold applies and no fold flips, so its effect is the identity, no other writer's write is
-    reverted, and a later record that names what it minted applies with that part no work
-    (fields/conflicts.yaml, Retracted); `S` stands as the record found it for the call's later
-    records, and its answer is `replaced` with no correction, on which its device takes the record
-    out of its view in the turn the rows it wrote are released (sync/pages.yaml, Applied), by the
-    one decision that releases them (sync/pages.yaml, Quiet), whatever the scope, so a row it wrote
-    moves from its device's write to the deployment's answer whole; its store keeps it answered
-    retracted, so a reopen between the answer and that release takes it out at the reopened
-    session's first release, never at a fold (`lean/Embedded/Kept.lean`). Each verdict of a
-    push's held records is answered in the one commit that settles the push and takes it from the
-    outbox (storage/durability.md, Atomicity): a store that no longer queues the push, which a
-    reopen reads as its records answered (Removed), holds each record retracted, refused or
-    answered as its verdict says, and a kill between commits leaves none answered other than as
-    the deployment ran it. A commit that fails leaves the push queued and its records unanswered,
-    and ends the driver: the next resumes the held state from the store, as it holds them, and
-    settles the push again as if it never ran (storage/durability.md, Cached). That commit renders only the views its verdicts moved, a refused record's, which
-    leaves it there; every other view the call moved renders once, at its answer, so a call of many
-    pushes to one field renders the field once, not once a push (principles.Cost). A handler
-    reads every held field as its row holds it, the row the render of the field's control
-    (fields/merge.yaml, Versioned), never the writer's rows an earlier call logged and no fold
-    folded yet nor the call's own held writes, which the row holds only once the next step, or the
-    push endpoint after the last, patches the folds a step answers (Hold): a record's declared argument is handed `render(S + ops)`, and one
-    whose handler reads the row otherwise is judged by what it left. A handler that takes the field's value as an undeclared argument
-    (`note: v.string()`, not `e.text()` or `e.list()`) writes that value whole: run at head, its
-    write is not `render(S + ops)` once another write landed before it, so the record is answered
-    `replaced` with the handler's write as its correction (fields/merge.yaml, Turn) and kept as a
-    `replaced` revision (mutations/revisions.yaml). This is a named difference: until that answer
-    arrives its device shows the record re-keyed over the head it landed (`worldhello` where
-    another device's `hello` landed first), then swaps to the answer (`world`), the one place a
-    device's view of a held field swaps a value it showed (principles.yaml, Deterministic).
-    Declaring the argument removes it: a declared argument is handed `render(S + ops)` (Hold),
-    which the handler writes as authored.
-  from: [Behind, fields/merge.Turn, fields/conflicts.Retracted, principles.Convex, principles.Cost]
+    A held field's record goes with what its device knows of its write: its ops, keyed on its view,
+    the digest of the value the view rendered before them (`render(V)`) and the value its declared
+    argument was handed, `render(V + ops)`, with its digest. The push hands that value to the
+    handler (Hold) and judges what the handler left by those digests alone, reading no state of the
+    field: a handler that left `render(V + ops)`, or its unminted form where the record added a list
+    item or tree node (fields/kinds.yaml, Diff), applies the ops as authored; one that kept what it
+    read, `render(V)`, writes nothing to the field, as Convex writes nothing to a field its handler
+    leaves, its ops logged retracted (fields/conflicts.yaml, Retracted) and its answer `replaced`
+    with no correction; and one that wrote another value logs that value as its correction, a
+    whole-value write keyed on the device's view, which the settle diffs against that view and folds
+    in the record's place (fields/merge.yaml, Turn), the record answered `replaced` with the handler's
+    write. A handler that takes the field's value as an undeclared argument writes that value whole
+    and is judged so. The device sends the digests, never the deployment's state: a device that
+    sends ops that do not render the value it sent fools only its own record, which the settle,
+    folding the ops on the view's frontier, finds and refuses `EMBEDDED_REJECTED` (Settled). Each
+    verdict the push decides is answered in the one commit that settles the push and takes it from
+    the outbox (storage/durability.md, Atomicity); the field's own verdict, merged or refused, comes
+    with its feed.
+  from:
+    [
+      Hold,
+      Behind,
+      fields/merge.Turn,
+      fields/conflicts.Retracted,
+      principles.Convex,
+      principles.Cost,
+    ]
 
 Applied:
   rule: >-
@@ -1914,7 +1770,15 @@ Woken:
 Settled:
   rule: >-
     A settle folds what a push admitted, writing state and rendering the row in one transaction,
-    once no key of the field is moving (Split): a fold's limits meet only its own rows' pages. A
+    once no key of the field is moving (Split): a fold's limits meet only its own rows' pages. It is
+    the only writer of a held field's state and of its value in the row (Hold), and it judges each
+    record again on the merged value, where the push judged it as authored: the record's ops must
+    render, on its view's frontier, the value its device sent (Prepared), and the field's merged value
+    must hold every rule the field's declaration and Convex hold it to (its validator's shape, the
+    field and document bounds, a sealed field's envelope: fields/kinds.yaml, runtime/limits/fields.yaml,
+    fields/sealed.yaml). A record that fails one is refused as a failed fold refuses it, flipped with
+    the rule's code (`EMBEDDED_REJECTED`, or `EMBEDDED_INADMISSIBLE` `limitExceeded` for a bound) and
+    kept on its device as a `rejected` revision (principles.NoLoss); nothing it wrote vanishes. A
     row's held fields fold in its one fold, each through the cut its walk reached (Slice), in the
     transaction that folds its field-log fields, and the row is written once; a record a held
     field's fold would flip rolls that fold back whole, so the slice narrows, and the flip the
@@ -2029,12 +1893,11 @@ Collected:
     only where that snapshot is its transaction's own (Snapshot), and on an older one stands until
     the next settle of one of its fields, so no pass starts on a row inserted past that snapshot; it
     passes over a row a record before it in the push wrote, which stands or whose delete started the
-    pass. A field held as chunks is collected by the settle that finds its row gone, which deletes
-    the rows its log still holds unflipped, with no marker: each was applied before the delete, a
-    push that held the row in its transaction committing before it and a deferred one folding
-    before the outside write its view did not see (fields/sequencer.yaml, Lag), so its write goes
-    with the row as a Convex write committed before a delete does, its answer stands, and its
-    device's wait ends on the delete.
+    pass. A held field is collected by the settle that finds its row gone, which deletes the log
+    rows no settle folded, with no marker: a push appends its rows without holding the row (Hold),
+    so each was logged before or after the delete, and both are answered by the delete, its write
+    going with the row as a Convex write committed before a delete does, and its device's wait ending
+    on the delete; the pass reads none of them in a push's transaction, so a collection meets no push.
   from: [Settled, principles.Cost, principles.Deterministic]
 
 Dead:

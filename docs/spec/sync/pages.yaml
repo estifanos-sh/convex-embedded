@@ -17,6 +17,25 @@ Nested:
     caller's; one already on the stack is refused `EMBEDDED_DEFINITION`.
   from: [Transport, principles.Typed]
 
+Rerun:
+  rule: >-
+    One change costs the deployment at most what plain Convex's rerun of each query it touches
+    costs, once for every device holding the same read, and never grows with the pages, rows or
+    fields a device holds that the change did not touch. A watch's arguments name its span, bounds
+    and followed fields alone, never what the device holds of it, so the device subscribes a page
+    once and Convex runs it again only when a document or range its run read changes, one run a
+    change, its answer the run's whole result at that snapshot as a Convex query's is: no second run
+    to hold the read again, and no subscription added or removed for a change. A keystroke into a
+    held field changes no page: the push writes the field's log row and no row (fields/log.yaml,
+    Hold), so it reruns only the field's follow, a per-row subscription whose arguments name the
+    version the device folded through and which answers every unfolded log row past it, the
+    writer's own among them, so another device shows the keystroke after one run of one query; the
+    follow is subscribed again only when a settle's fold moves that version, once a settle, never
+    once a keystroke. The settle's render of the row reruns the pages that read the row, once a
+    settle, as one plain Convex write of the row would.
+  from: [Stateless, principles.Convex, principles.Cost]
+  checked: [converge, touched, listed]
+
 Watch:
   rule: >-
     A page's open is its subscription until the page first changes: its arguments name nothing the
@@ -72,8 +91,10 @@ Watch:
     than any change handed (fields/log.yaml, Reread; fields/feeds.yaml, Unrevoked) is read again
     with its fingerprint left out of those the watch names. So a change reruns
     only the watches whose reads it wrote, once for every device holding the same rows, and costs
-    the rows it changed.
-  from: [Stateless, principles.Deterministic, principles.Events, principles.Cost]
+    the rows it changed. A watch whose arguments name what the device holds of the page (its
+    fingerprints, its part's hash) is subscribed again for every change and runs twice for it; it
+    gives way to a watch naming its span alone, run once a change (Rerun).
+  from: [Stateless, Rerun, principles.Deterministic, principles.Events, principles.Cost]
   checked: [touched, listed, edited, gap]
 
 Rewritten:
@@ -695,7 +716,9 @@ Cost:
     writes no page on the deployment; a page that never changes costs only that. Its first change
     costs the open's whole run before those two (Watch), and one more `rows` run where the change
     moved its span.
-  from: [Stateless, principles.Cost, principles.Events, Applied, errors/codes.Inadmissible]
+    The second run, the watch held again, is the cost Rerun removes: a change costs one run of each
+    watch whose read it touched, as it costs plain Convex one rerun of each such query.
+  from: [Stateless, Rerun, principles.Cost, principles.Events, Applied, errors/codes.Inadmissible]
 
 Reduced:
   rule: >-
