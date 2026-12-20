@@ -27,7 +27,7 @@ import type { Boundary, Measured, Minted, QueryRow, Start } from "./query";
 import { Bounds, type Keyring } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
-import type { Seat } from "./batch";
+import type { Root, Seat } from "./batch";
 import { Folds } from "./folds";
 import { digest } from "../component/chunked/version";
 import { Field } from "../component/chunked/field";
@@ -147,7 +147,10 @@ export class Capture implements HostedWriter {
   /** {@link Rooted} */
   readonly #admitted = new Map<GenericId<string>, string>();
   /** {@link Rooted} */
-  readonly #roots = new Map<string, Promise<"keyed" | "keyless" | "unrooted">>();
+  readonly #roots = new Map<
+    string,
+    { table: string; row: string; rooted: Root["rooted"] | Promise<Root["rooted"]> }
+  >();
   readonly #snapshot = new Set<string>();
   readonly lineages: Lineages;
   readonly reads: Reads | undefined;
@@ -362,17 +365,34 @@ export class Capture implements HostedWriter {
   /** {@link Rooted} */
   async keyless(table: string, id: GenericId<string>): Promise<boolean> {
     if (this.installation.placements.keyed[table] === undefined) return false;
-    if (!this.ledger.inserted(id)) {
-      const key = memberKey(table, id);
-      const asked =
-        this.#roots.get(key) ??
-        this.#ask.runQuery(this.installation.component.keyrings.rooted, { table, row: id });
-      this.#roots.set(key, asked);
-      return (await asked) === "keyless";
-    }
+    if (!this.ledger.inserted(id)) return (await this.#rooting(table, id)) === "keyless";
     const admitted = await this.stated(table, id, this.#inserted.get(id));
     if (admitted) this.#admitted.set(id, table);
     return admitted;
+  }
+
+  /** {@link Rooted} */
+  async #rooting(table: string, row: string): Promise<Root["rooted"]> {
+    const key = memberKey(table, row);
+    const held = this.#roots.get(key);
+    if (held !== undefined) return await held.rooted;
+    const asked = this.#ask.runQuery(this.installation.component.keyrings.rooted, { table, row });
+    this.#roots.set(key, { table, row, rooted: asked });
+    const rooted = await asked;
+    this.#roots.set(key, { table, row, rooted });
+    return rooted;
+  }
+
+  /** {@link Rooted} */
+  rooting(roots: readonly Root[]): void {
+    for (const root of roots) this.#roots.set(memberKey(root.table, root.row), root);
+  }
+
+  /** {@link Rooted} */
+  get roots(): Root[] {
+    return [...this.#roots.values()].flatMap(({ table, row, rooted }) =>
+      typeof rooted === "string" ? [{ table, row, rooted }] : [],
+    );
   }
 
   /** {@link Rooted} */
@@ -401,11 +421,7 @@ export class Capture implements HostedWriter {
     for (const [id, table] of this.#admitted) {
       const lineage = this.lineages.insertion(table, id) ?? id;
       const stands =
-        (await this.stated(table, id)) &&
-        (await this.#ask.runQuery(this.installation.component.keyrings.rooted, {
-          table,
-          row: lineage,
-        })) !== "keyed";
+        (await this.stated(table, id)) && (await this.#rooting(table, lineage)) !== "keyed";
       if (!stands)
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",

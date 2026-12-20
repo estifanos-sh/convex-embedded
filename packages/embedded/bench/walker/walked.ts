@@ -513,6 +513,7 @@ export class Walked {
         steps: [{ module: new Transport("notes:edit").module, handle: "function://walked" }],
         places: Paged.encode([]),
         rows: Paged.encode([]),
+        audiences: [],
       };
       const stepping = {
         ...ctx,
@@ -531,6 +532,7 @@ export class Walked {
             written: [],
             named: [],
             numbers: [],
+            roots: [],
             unmetered: Meter.UNREAD,
             contexts: 0,
             dropped: [],

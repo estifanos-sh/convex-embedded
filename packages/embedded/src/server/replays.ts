@@ -374,6 +374,7 @@ export class Replays {
       undefined,
       opened,
     );
+    run.capture.rooting(step.roots);
     const heldStep = step.held !== undefined;
     if (heldStep) run.capture.defer();
     const taken = new Map(step.minted.map(({ id, lineage }) => [id, lineage]));
@@ -688,6 +689,7 @@ export class Replays {
       ),
       named: capture.lineages.learned(replay.named, took),
       numbers: capture.lineages.numbers,
+      roots: capture.roots,
       unmetered: run.unmetered,
       contexts: opened.count,
       dropped,

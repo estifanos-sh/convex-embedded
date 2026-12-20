@@ -55,7 +55,7 @@ import { stamp, Author } from "./sequenced/author";
 import { Uploads } from "./uploads";
 import type { pushedValidator } from "./pushed";
 import { Row } from "../sequence/fold/row";
-import type { HandedRow, HeldAnswer } from "../server/batch";
+import type { HandedRow, HeldAnswer, Root } from "../server/batch";
 import {
   type CrossAnswer,
   type CrossingArgs,
@@ -94,7 +94,7 @@ import type {
   Ranked,
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
-import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Line, Room, Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -450,6 +450,8 @@ export class Cross {
   readonly #woken = new Map<string, string>();
   readonly #named = new Map<string, Named>();
   #numbers: { table: string; number: number }[] = [];
+  /** {@link Rooted} */
+  #roots: Root[] = [];
   #unmetered: Read = Meter.UNREAD;
   readonly #holds = new Set<string>();
   readonly #minted = new Map<string, string>();
@@ -534,6 +536,7 @@ export class Cross {
       }
       this.#admitted = { kind: "viewed", admissions: new Admissions(this.ctx, undefined, viewed) };
     }
+    await this.#rooting(args.audiences);
     for (let at = 0; !this.#cut && at < args.records.length; at += 1) {
       const step = await this.#record(at);
       if (step === "end") break;
@@ -738,6 +741,7 @@ export class Cross {
       woken: [...this.#woken].map(([field, job]) => ({ field, job })),
       named: [...this.#named.values()],
       numbers: this.#numbers,
+      roots: this.#roots,
       unmetered: this.#unmetered,
       ...(args.held === undefined
         ? {}
@@ -782,6 +786,15 @@ export class Cross {
     this.#contexts += 1 + ran.contexts;
     this.#costliest = Math.max(this.#costliest, 1 + ran.contexts);
     return { kind: "ran", ran };
+  }
+
+  /** {@link Rooted} */
+  async #rooting(rows: readonly { table: string; row: string }[]): Promise<void> {
+    const keyrings = new Keyrings(this.ctx);
+    const roots: Root[] = [];
+    for (const { table, row } of rows)
+      roots.push({ table, row, rooted: await keyrings.rooted(table, row) });
+    this.#roots = roots;
   }
 
   /** {@link Hold}, {@link RunsLaw} */
@@ -830,6 +843,7 @@ export class Cross {
     this.#unmetered = Meter.more(this.#unmetered, ran.unmetered);
     for (const pair of ran.named) this.#named.set(`${pair.table}\u0000${pair.id}`, pair);
     this.#numbers = ran.numbers;
+    this.#roots = ran.roots;
     for (const row of ran.written) this.#written.set(key(row), row);
     for (const { table, id, localId } of new Inserts(pushed.inserts).taken(
       ran.push.effects?.inserts ?? "",
@@ -902,6 +916,7 @@ export class Cross {
       await roomed(this.#room, record, framed);
       // docs/spec/sync/keys.yaml, Borne
       for (const root of record.roots ?? []) await new Keyrings(ctx).append(ctx, root, true);
+      if ((record.roots ?? []).length > 0) await this.#rooting(this.#roots);
       for (const { principal, table, row } of record.admits ?? [])
         await new Keyrings(ctx).admit(ctx, principal, table, row);
     }
@@ -1067,6 +1082,7 @@ export class Cross {
       answered += 1;
       // docs/spec/sync/keys.yaml, Borne
       for (const root of roots ?? []) await new Keyrings(this.ctx).append(this.ctx, root, true);
+      if ((roots ?? []).length > 0) await this.#rooting(this.#roots);
       if (Outcome.cuts(told.outcome, { kind: "pushed" })) {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
         break;

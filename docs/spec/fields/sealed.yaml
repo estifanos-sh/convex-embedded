@@ -299,7 +299,11 @@ Rooted:
     against a keyed row. A row a device inserts is never unrooted once it lands: its root rides
     with the insert's push (sync/keys.yaml, Borne). A row the checking transaction inserted itself
     is decided by its `e.keyed` field alone, read from the write it holds; a field it does not hold
-    states keyed. The outermost transaction checks that row again as it commits, a row a nested call
+    states keyed. A push reads the roots of the audience row of each row its records name
+    once, in its one component call, before any record runs, and hands every record's run those
+    roots and the ones the runs before it read: a run asks only for a row it was not handed, and the
+    push reads its roots again past each root it appends (principles.Cost; mutations/replay.yaml,
+    Admitted). The outermost transaction checks that row again as it commits, a row a nested call
     admitted included, and is refused
     `EMBEDDED_INVALID_ARGUMENT` unless the row still stands, its field still states keyless, and no
     root names its lineage keyed. Every write naming a sealed field or its audience field, an

@@ -66,7 +66,7 @@ import type {
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Opened, Image } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Opened, Image, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
 
 /**
@@ -654,6 +654,15 @@ export const handedRowValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), row: v.any() });
 export type HandedRow = Infer<ReturnType<typeof handedRowValidator>>;
 
+/** {@link Rooted} */
+export const rootValidator = () =>
+  v.object({
+    table: v.string(),
+    row: v.string(),
+    rooted: v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted")),
+  });
+export type Root = Infer<ReturnType<typeof rootValidator>>;
+
 /** {@link Hold} */
 export const stepValidator = () =>
   v.object({
@@ -681,6 +690,7 @@ export const stepValidator = () =>
     patch: patchValidator(),
     /** {@link SeatedLaw} */
     last: v.optional(v.literal(true)),
+    roots: v.array(rootValidator()),
   });
 export type Step = Infer<ReturnType<typeof stepValidator>>;
 
@@ -698,6 +708,7 @@ export const steppedValidator = () =>
     written: leftValidator().written,
     named: leftValidator().named,
     numbers: leftValidator().numbers,
+    roots: v.array(rootValidator()),
     unmetered: readValidator(),
     contexts: v.number(),
     dropped: v.array(droppedValidator()),
@@ -756,6 +767,8 @@ export const crossingValidator = () =>
     steps: v.array(v.object({ module: v.string(), handle: v.string() })),
     places: pagedValidator(placeValidator()),
     rows: pagedValidator(handedRowValidator()),
+    /** {@link Rooted} */
+    audiences: v.array(v.object({ table: v.string(), row: v.string() })),
     /** {@link Reasked} */
     caps: v.optional(v.literal(true)),
   });

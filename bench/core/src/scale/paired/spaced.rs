@@ -119,9 +119,9 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
     ("passes", [0, 0, 0], [0, 0, 1], "fields/log.yaml, Collected"),
     (
         "keyrings",
-        [0, 0, 2],
+        [0, 0, 3],
         [0, 0, 0],
-        "sync/peers.yaml, Room; sync/keys.yaml, Held",
+        "sync/peers.yaml, Room; sync/keys.yaml, Held; fields/sealed.yaml, Rooted",
     ),
     (
         "entries",

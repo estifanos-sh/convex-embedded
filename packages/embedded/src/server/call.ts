@@ -110,6 +110,7 @@ export class Call {
     const { kind: _kind, records: _records, held: _held, ...rest } = request;
     const records: Crossed[] = [];
     for (const pushed of request.records) records.push(await this.#record(pushed));
+    const handed = await this.#handed(records);
     const args: CrossingArgs = {
       ...rest,
       ...(this.#identity === undefined ? {} : { identity: this.#identity }),
@@ -118,7 +119,8 @@ export class Call {
       records,
       steps: await Call.#steps(records),
       places: Paged.encode(await this.#places(records)),
-      rows: Paged.encode(await this.#handed(records)),
+      rows: Paged.encode(handed),
+      audiences: this.#audiences(handed),
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
     };
     const crossed = await ctx.runMutation(this.installation.component.fields.push, args);
@@ -254,6 +256,20 @@ export class Call {
       if (row !== undefined) out.push({ table, rowId, row });
     }
     return out;
+  }
+
+  /** {@link Rooted} */
+  #audiences(rows: readonly HandedRow[]): { table: string; row: string }[] {
+    const { sealed, placements } = this.installation;
+    const named = new Map<string, { table: string; row: string }>();
+    for (const { table, row } of rows)
+      for (const field of sealed.get(table) ?? []) {
+        const audience: unknown = Reflect.get(Object(row), field.audience);
+        if (typeof audience !== "string" || placements.keyed[field.table] === undefined) continue;
+        const id = this.ctx.db.normalizeId(field.table, audience);
+        if (id !== null) named.set(`${field.table}\u0000${id}`, { table: field.table, row: id });
+      }
+    return [...named.values()];
   }
 
   async #read(table: string, rowId: string): Promise<void> {
