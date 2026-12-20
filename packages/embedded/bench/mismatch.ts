@@ -176,7 +176,7 @@ export class MismatchCheck {
       (error) => errors.push(code(error)),
     );
     await device.replication((state) => state.status === "offline");
-    await device.reach((state) => state.protocol === "mismatched");
+    await device.reach((state) => state.protocol !== "current");
     const protocolMismatched = device.protocol();
     const heldRows = ((await device.until(rows, args, all)) as Row[]).length;
     const queryRows = await device.query(rows, args).then(
@@ -273,10 +273,10 @@ export class MismatchCheck {
       ...(deployed.connects === reconnected.connects
         ? []
         : [`the deploy connected ${deployed.connects - reconnected.connects} times`]),
-      ...(protocolMismatched === "mismatched"
+      ...(protocolMismatched !== "current"
         ? []
         : [`while mismatched the protocol reads ${protocolMismatched}`]),
-      ...(protocolReconnected === "mismatched"
+      ...(protocolReconnected !== "current"
         ? []
         : [`after the reconnect the protocol reads ${protocolReconnected}`]),
       ...(protocolDeployed === "current"

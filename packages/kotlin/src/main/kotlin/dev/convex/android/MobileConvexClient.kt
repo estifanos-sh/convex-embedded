@@ -117,7 +117,12 @@ class MobileConvexClient(
                             state = next
                             connection.onConnectionStateChange(next)
                         }
-                        val protocolNext = if (status.mismatched) ProtocolState.MISMATCHED else ProtocolState.CURRENT
+                        val protocolNext = when (status.upgrade) {
+                            dev.convex.embedded.wire.Upgrade.Current -> ProtocolState.CURRENT
+                            dev.convex.embedded.wire.Upgrade.Update -> ProtocolState.UPDATE
+                            dev.convex.embedded.wire.Upgrade.Deploy -> ProtocolState.DEPLOY
+                            dev.convex.embedded.wire.Upgrade.Rebuild -> ProtocolState.REBUILD
+                        }
                         if (protocolNext != protocolState) {
                             protocolState = protocolNext
                             connection.onProtocolChange(protocolNext)

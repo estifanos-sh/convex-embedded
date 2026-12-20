@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Paused, Stand, TickEvent};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Paused, Stand, TickEvent, Upgrade};
 use storage::EmbeddedStore;
 use value::{Object, Value};
 
@@ -2105,8 +2105,8 @@ fn waited(pack: &str, dir: &Path, fault: Fault) -> Result<Waited, String> {
 /// What a fresh store's client signed in as `a` was handed while a deployment of another contract
 /// stood, and once a deploy of the device's contract answered its identity read.
 struct Stranded {
-    /// Whether the status read `mismatched` before the deploy.
-    mismatched: bool,
+    /// Whether the status named a hold before the deploy.
+    held: bool,
     /// The `onChange` reports before the deploy, then after it.
     reported: (Vec<bool>, Vec<bool>),
     /// What the watch made as the provider, then the one made as no provider, answered before the
@@ -2166,44 +2166,43 @@ fn stranded(pack: &str, dir: &Path) -> Result<Stranded, String> {
     inputs.extend(start(&mut driven, &root)?);
     driven.drive(inputs)?;
     deployment.settle(&mut driven)?;
-    let mismatched = driven
-        .heard
-        .iter()
-        .flatten()
-        .any(|effect| matches!(effect, CoreEffect::Status { status } if status.mismatched));
+    let held = driven.heard.iter().flatten().any(
+        |effect| matches!(effect, CoreEffect::Status { status } if status.upgrade != Upgrade::Current),
+    );
     let before = reports(&mut driven, provider);
     let answers = (answered(&driven, 1), answered(&driven, 2));
     deployment.deploy(&mut driven)?;
     let after = reports(&mut driven, provider);
     Ok(Stranded {
-        mismatched,
+        held,
         reported: (before, after),
         answered: answers,
         deployed: answered(&driven, 1),
     })
 }
 
-/// E10: [`stranded`], each wait ended by the mismatch, and by the deploy after it.
+/// E10: [`stranded`], no wait ended by the hold, each by the deploy after it
+/// (docs/spec/sync/replication.yaml, Unaccepted).
 fn unstranded(pack: &str, dir: &Path) -> Result<bool, String> {
     let stranded = stranded(pack, dir)?;
     let (before, after) = &stranded.reported;
     let ended = u64::from(!before.is_empty()) + u64::from(stranded.answered.0 != "nothing");
-    let held = stranded.mismatched
-        && before.as_slice() == [true]
-        && stranded.answered == ("offline", "value")
-        && after.is_empty()
+    let held = stranded.held
+        && before.is_empty()
+        && stranded.answered == ("nothing", "value")
+        && after.as_slice() == [true]
         && stranded.deployed == "value";
     println!(
         "{}",
         super::gate(
             "E10",
             "a fresh store signed in as `a` meets a deployment of another contract, then a deploy",
-            "waits ended by the mismatch: the token's report, then the provider's watch",
+            "waits the hold ended: the token's report, then the provider's watch (= 0)",
             (1, 1),
             (ended, ended),
             &format!(
-                "= 2, mismatched {} (= true), reported {before:?} before the deploy (= [true]) and {after:?} after (= []), the provider's watch answered {} and the other {} (= offline, value), the provider's watch after the deploy {} (= value)",
-                stranded.mismatched, stranded.answered.0, stranded.answered.1, stranded.deployed
+                "= 0, held {} (= true), reported {before:?} before the deploy (= []) and {after:?} after (= [true]), the provider's watch answered {} and the other {} (= nothing, value), the provider's watch after the deploy {} (= value)",
+                stranded.held, stranded.answered.0, stranded.answered.1, stranded.deployed
             ),
             held
         )

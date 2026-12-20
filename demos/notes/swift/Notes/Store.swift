@@ -485,7 +485,7 @@ final class Connection {
         guard let states = client?.watchProtocol().values else { return }
         for await state in states {
           guard let self else { return }
-          self.report { $0.outdated = state == .mismatched }
+          self.report { $0.outdated = state != .current }
         }
       },
       Task { [weak self, weak client] in

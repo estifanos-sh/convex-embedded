@@ -55,7 +55,7 @@ deployment:
   from the same wire contract, which the package version decides. Until the package is released,
   any version may change it. A device whose contract differs from the deployment's reads as
   offline: replication reports `offline` with no failure and `client.protocol()` reports
-  `"mismatched"` (below), every replicated query answers from the store, the deployment's own queries, mutations and actions keep running, and
+  which side is behind (below), every replicated query answers from the store, the deployment's own queries, mutations and actions keep running, and
   committed writes stay queued, counted in `inflightMutations`. The socket stays open, so the deploy
   (or rollback) that brings the deployment back to the device's contract attaches it with no
   reload, as does a build of the deployment's contract opening the store
@@ -77,18 +77,21 @@ hosted queries and mutations keep working throughout (`docs/spec/sync/reset.md`)
 ## Asking users to update
 
 A device on a build the deployment no longer speaks reads as offline, which looks like a lost
-connection. `client.protocol()` says which it is: `"mismatched"` while the deployment is of
-another wire contract, `"current"` otherwise, and `client.subscribeToProtocol(fn)` calls `fn`
-with each change, as `subscribeToConnectionState` does. The notes demo shows the prompt in its
+connection. `client.protocol()` says which it is and which side is behind: `"current"` while the
+two speak one contract; otherwise `"update"` when the deployment's release is newer, so this device
+needs the new build, `"deploy"` when the device's is newer (or the deployment predates the
+envelope), so the deployment needs a deploy, and `"rebuild"` when both name one release but were
+built from different sources. Releases compare by the package version. `client.subscribeToProtocol(fn)`
+calls `fn` with each change, as `subscribeToConnectionState` does. The notes demo shows the prompt in its
 sync badge:
 
 <!-- sample: demos/notes/lib/stance.ts -->
 
 ```ts
-if (this.client.protocol() === "mismatched") return { kind: "outdated", links };
+if (this.client.protocol() !== "current") return { kind: "outdated", links };
 ```
 
-The badge reads "Update to keep syncing" while it is `"mismatched"`, and goes back to its usual
+The badge reads "Update to keep syncing" while it is not `"current"`, and goes back to its usual
 label once a deploy, a rollback or an update brings the two to one contract
 (`docs/spec/sync/status.yaml, Protocol`). Swift publishes it as `watchProtocol()` and Kotlin as
 `protocolFlow`.

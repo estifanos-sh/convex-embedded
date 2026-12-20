@@ -165,7 +165,7 @@ export class EpochsCheck {
       (error) => errors.page.push(code(error)),
     );
     await a.replication((state) => state.status === "offline");
-    await a.reach((state) => state.protocol === "mismatched");
+    await a.reach((state) => state.protocol !== "current");
     const replication = record(record(a.state())?.replication);
     const replicationCode =
       text(record(replication?.error)?.code) ?? text(replication?.status) ?? "none";

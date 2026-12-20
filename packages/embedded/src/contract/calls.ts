@@ -452,6 +452,8 @@ export const BINDING_DECLARATION = {
     },
     // docs/spec/runtime/calls.yaml, Phase
     ReplicationPhase: { values: ["unopened", "online", "offline", "error", "closed"] },
+    // docs/spec/sync/upgrade.yaml, Behind
+    Upgrade: { values: ["current", "update", "deploy", "rebuild"] },
     // docs/spec/runtime/calls.yaml, Status
     Status: {
       fields: {
@@ -466,7 +468,7 @@ export const BINDING_DECLARATION = {
         connectionRetries: "u32",
         inflightMutations: "u32",
         inflightActions: "u32",
-        mismatched: "bool",
+        upgrade: "Upgrade",
         ended: "Failure?",
         paused: "Paused?",
       },

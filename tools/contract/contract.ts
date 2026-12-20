@@ -31,6 +31,7 @@ export const FILES = {
   "sealed.ts": "packages/embedded/src/lib/sealed.ts",
   "wire.ts": "packages/embedded/src/contract/generated.ts",
   "contract.rs": "crates/storage/src/contract.rs",
+  "release.rs": "crates/remote/src/release.rs",
   "browser.ts": "packages/embedded/src/browser/coordinator/contract.ts",
   "native.ts": "packages/embedded/src/native/contract.ts",
   "storage.ts": "packages/embedded/src/storage/contract.ts",
@@ -175,6 +176,9 @@ const render = (
   const { surface, requests } = data;
   const endpoints = surface.endpoints;
   const { wire, link, storage, host, browser, runtime } = ids;
+  const release = JSON.stringify(
+    JSON.parse(readFileSync(join(root, "packages/embedded/package.json"), "utf8")).version,
+  );
   const component = join(root, FILES["component.ts"]);
   const outputs: Record<string, string> = {};
   for (const [path, text] of Object.entries(rust)) outputs[join(root, path)] = text;
@@ -197,6 +201,7 @@ const render = (
   outputs[join(root, FILES["wire.ts"])] =
     `${HEADER}export const CURRENT_WIRE_CONTRACT_ID = ${wire} as const;\n` +
     `export const CURRENT_LINK_CONTRACT_ID = ${link} as const;\n` +
+    `export const RELEASE = ${release};\n` +
     `export const WIRE_REASON_CHARS = ${requests.reasonChars};\n` +
     `export const WIRE_SURFACE = ${JSON.stringify(surface, null, 2)} as const;\n` +
     "export const WIRE_ERROR_PROTOCOL_MISMATCH = WIRE_SURFACE.errors[0];\n" +
@@ -225,6 +230,9 @@ const render = (
     `export const CURRENT_WIRE_CONTRACT_ID = ${wire} as const;\n`;
   outputs[join(root, FILES["storage.ts"])] =
     `${HEADER}export const CURRENT_STORAGE_BINDING_CONTRACT_ID = ${storage} as const;\n`;
+  // docs/spec/sync/upgrade.yaml, Behind
+  outputs[join(root, FILES["release.rs"])] =
+    `${HEADER}pub(crate) const RELEASE: &str = ${release};\n`;
   outputs[join(root, FILES["runtime.rs"])] =
     `${HEADER}pub const CURRENT_RUNTIME_CONTRACT_ID: &str =\n    ${runtime};\n`;
   outputs[join(root, FILES["runtime.ts"])] =

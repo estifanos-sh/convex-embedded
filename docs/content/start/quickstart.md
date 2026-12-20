@@ -321,7 +321,7 @@ while sync waits to sign in, and `client.failure()` says when sync stopped for g
     const session = this.session.get();
     const links = session.kind === "open" ? session.links : 0;
     const unsent = connection.inflightMutations;
-    if (this.client.protocol() === "mismatched") return { kind: "outdated", links };
+    if (this.client.protocol() !== "current") return { kind: "outdated", links };
     const failure = this.client.failure();
     if (failure !== null) return { kind: "stopped", unsent, links, code: failure.code };
     if (away(connection)) return { kind: "offline", unsent, links };

@@ -53,10 +53,12 @@ public struct ConnectionState: Equatable, Hashable, Sendable {
   public let inflightActions: Int
 }
 
-/// docs/spec/sync/status.yaml, Protocol
+/// docs/spec/sync/status.yaml, Protocol; docs/spec/sync/upgrade.yaml, Behind
 public enum ProtocolState: Equatable, Hashable, Sendable {
   case current
-  case mismatched
+  case update
+  case deploy
+  case rebuild
 }
 
 /// docs/spec/sync/status.yaml, Paused

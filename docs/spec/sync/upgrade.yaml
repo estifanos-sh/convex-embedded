@@ -18,7 +18,8 @@ Envelope:
   rule: >-
     The envelope is what every version reads, frozen as the outbox is (storage/outbox.md, Frozen):
     for `wire`, the standing `embedded:pull` read `{ kind: "contract" }`, whose answer names the
-    deployment's build by lane, `{ contracts: { wire, link } }`, and is never a refusal; for `link`,
+    deployment's build by lane and its release, `{ contracts: { wire, link }, release }`, and is
+    never a refusal; for `link`,
     the handshake's offers (sync/peers.yaml, Gated, Frozen); for `browser`, a coordination frame's
     contract (runtime/tabs.yaml, Build). Every byte past the envelope belongs to its lane and moves
     with it. The answer is an open record read by name: a later version adds a key (a lane split
@@ -79,10 +80,27 @@ Held:
 Shown:
   rule: >-
     The hold is one typed state of the client's status, never an error: replication reports
-    `offline` with no failure, and `protocol` reports `mismatched` beside it, so an application that
-    wants to can ask its user to update and one that does not keeps working as offline
-    (sync/status.yaml, Protocol). A device that never updates stays in it for good, its writes kept.
-  from: [Held, sync/status.Protocol, principles.Explicit, principles.Typed]
+    `offline` with no failure, and `protocol` reports which side takes new code beside it (Behind),
+    so an application that wants to can ask its user to update and one that does not keeps working
+    as offline (sync/status.yaml, Protocol). A device that never updates stays in it for good, its
+    writes kept.
+  from: [Held, Behind, sync/status.Protocol, principles.Explicit, principles.Typed]
+
+Behind:
+  rule: >-
+    A hold names which side is behind by release, the package version each build was made from:
+    `update` when the envelope's `release` is later than the device's, so the device takes the
+    deployment's code; `deploy` when it is earlier, or the deployment answers no envelope or one
+    naming no release, a build before it, so the deployment takes the device's; and `rebuild` when
+    the two name one release, two builds of one version made from different sources, which only
+    building both again from one source ends. Releases compare as semantic versions, a
+    pre-release before its release. A hold met by a refusal alone, with no envelope answer to
+    compare, keeps what the envelope last said, `rebuild` until it has said anything.
+  from: [Envelope, Held, principles.Explicit]
+  source:
+    - name: Semantic Versioning 2.0.0
+      what: the precedence two releases compare by
+      url: https://semver.org/spec/v2.0.0.html
 
 Taken:
   rule: >-

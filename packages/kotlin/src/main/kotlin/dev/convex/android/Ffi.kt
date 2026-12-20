@@ -29,8 +29,8 @@ data class ConnectionState(
     val inflightActions: Long,
 )
 
-/// docs/spec/sync/status.yaml, Protocol
-enum class ProtocolState { CURRENT, MISMATCHED }
+/// docs/spec/sync/status.yaml, Protocol; docs/spec/sync/upgrade.yaml, Behind
+enum class ProtocolState { CURRENT, UPDATE, DEPLOY, REBUILD }
 
 /// docs/spec/runtime/kotlin.yaml, Socket
 internal interface ConnectionStateSubscriber : WebSocketStateSubscriber {

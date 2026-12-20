@@ -3,11 +3,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Status};
+use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Status, Upgrade};
 use remote::push::RejectionCode;
 use remote::{
-    Halt, RemoteConfig, RemoteError, RemoteMutationOutcome, RemoteMutationSettlement, RemoteWork,
-    TickEvent,
+    Behind, Halt, RemoteConfig, RemoteError, RemoteMutationOutcome, RemoteMutationSettlement,
+    RemoteWork, TickEvent,
 };
 use storage::Queued;
 use value::{Entropy, Time};
@@ -22,7 +22,7 @@ enum Lane {
     #[default]
     Current,
     /// docs/spec/sync/replication.yaml, Mismatch
-    Held { failure: Failure },
+    Held { failure: Failure, behind: Behind },
 }
 
 #[derive(Default)]
@@ -145,6 +145,25 @@ impl Replication {
     /// docs/spec/sync/replication.yaml, Unaccepted
     pub(crate) const fn mismatched(&self) -> bool {
         matches!(self.wire, Lane::Held { .. })
+    }
+
+    /// docs/spec/sync/upgrade.yaml, Behind
+    const fn upgrade(&self) -> Upgrade {
+        match self.wire {
+            Lane::Current => Upgrade::Current,
+            Lane::Held {
+                behind: Behind::Device,
+                ..
+            } => Upgrade::Update,
+            Lane::Held {
+                behind: Behind::Deployment,
+                ..
+            } => Upgrade::Deploy,
+            Lane::Held {
+                behind: Behind::Neither,
+                ..
+            } => Upgrade::Rebuild,
+        }
     }
 
     /// docs/spec/sync/status.yaml, Paused
@@ -631,7 +650,7 @@ impl Core {
                     }
                 }
                 Halt::Transient => self.replication.fail(failure),
-                Halt::Mismatch => self.mismatch(failure),
+                Halt::Mismatch(behind) => self.mismatch(failure, behind),
                 Halt::Terminal if self.replication.terminal.is_none() => self.end(failure),
                 Halt::Terminal => {}
             }
@@ -684,8 +703,8 @@ impl Core {
         }
         let ending = Halt::of(&error);
         let failure = Failure::from(error);
-        if ending == Halt::Mismatch {
-            self.mismatch(failure);
+        if let Halt::Mismatch(behind) = ending {
+            self.mismatch(failure, behind);
         } else if ending == Halt::Terminal {
             if self.replication.terminal.is_none() {
                 self.end(failure);
@@ -709,9 +728,14 @@ impl Core {
     }
 
     /// docs/spec/sync/replication.yaml, Mismatch, Unaccepted
-    fn mismatch(&mut self, failure: Failure) {
-        if !matches!(&self.replication.wire, Lane::Held { failure: held } if *held == failure) {
-            self.replication.wire = Lane::Held { failure };
+    fn mismatch(&mut self, failure: Failure, behind: Behind) {
+        let behind = match (&self.replication.wire, behind) {
+            (Lane::Held { behind: said, .. }, Behind::Neither) => *said,
+            (_, behind) => behind,
+        };
+        if !matches!(&self.replication.wire, Lane::Held { failure: held, behind: was } if *held == failure && *was == behind)
+        {
+            self.replication.wire = Lane::Held { failure, behind };
             self.hosted.stir();
         }
     }
@@ -839,7 +863,11 @@ impl Core {
             connection_retries: retries.max(u32::from(!online)),
             inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
             inflight_actions: u32::try_from(actions).unwrap_or(u32::MAX),
-            mismatched: !closed && replication.mismatched(),
+            upgrade: if closed {
+                Upgrade::Current
+            } else {
+                replication.upgrade()
+            },
             ended: replication.failed(closed),
             paused: replication.paused().filter(|_| live && !closed && !reopen),
         };

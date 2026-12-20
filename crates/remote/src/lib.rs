@@ -14,6 +14,7 @@ pub mod page;
 mod protocol;
 pub mod pull;
 pub mod push;
+mod release;
 pub mod stack;
 mod store;
 pub mod sync;
@@ -28,7 +29,7 @@ pub use driver::{
     Input, KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Lent, Operations,
     RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription, Route,
 };
-pub use error::{Halt, RemoteError, RemoteExit};
+pub use error::{Behind, Halt, RemoteError, RemoteExit};
 pub use push::{Hosted, RuntimeWireIdentity};
 pub use sync::AuthenticationToken;
 pub use tick::{

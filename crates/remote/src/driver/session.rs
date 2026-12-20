@@ -4,6 +4,9 @@ use crate::store::Access::Partition;
 use std::collections::BTreeMap;
 
 use storage::{CURRENT_WIRE_CONTRACT_ID, Epoch, WIRE_ENDPOINT_PULL};
+
+use crate::error::Behind;
+use crate::release::RELEASE;
 use uuid::Uuid;
 
 use super::{
@@ -59,9 +62,12 @@ pub(crate) fn parse_identity_response(
         .map(str::to_owned);
     let Some(contract_id) = accepted_contract else {
         let received = received.map_or_else(|| "missing".to_owned(), ToString::to_string);
-        return Err(RemoteError::mismatch(format!(
-            "embedded:pull identity contract mismatch: expected one of {expected_contract_ids:?}, received {received}"
-        )));
+        return Err(RemoteError::mismatch(
+            format!(
+                "embedded:pull identity contract mismatch: expected one of {expected_contract_ids:?}, received {received}"
+            ),
+            Behind::Neither,
+        ));
     };
     let identity_key = answer
         .get("identityKey")
@@ -1203,7 +1209,7 @@ impl Session {
     pub(crate) fn contract_refused(&self) -> Option<RemoteError> {
         let result = self.base.latest_results().get(&self.contract?)?;
         let FunctionResult::Value(value) = result else {
-            return contract_failure(WIRE_ENDPOINT_PULL, result);
+            return contract_failure(WIRE_ENDPOINT_PULL, result).map(|_| unanswered(result));
         };
         let value = match value.value() {
             Ok(value) => value,
@@ -1216,7 +1222,10 @@ impl Session {
         if wire == Some(self.config.runtime.contract_id.as_str()) {
             return None;
         }
-        Some(held(wire))
+        Some(held(
+            wire,
+            behind(value.get("release").and_then(Value::as_str)),
+        ))
     }
 
     /// docs/spec/sync/replication.yaml, Mismatch
@@ -1281,11 +1290,90 @@ impl Session {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn held(wire: Option<&str>) -> RemoteError {
-    RemoteError::mismatch(format!(
-        "{WIRE_ENDPOINT_PULL} contract names the deployment's wire {}, not this build's {CURRENT_WIRE_CONTRACT_ID}",
-        wire.unwrap_or("(none)")
-    ))
+fn held(wire: Option<&str>, behind: Behind) -> RemoteError {
+    RemoteError::mismatch(
+        format!(
+            "{WIRE_ENDPOINT_PULL} contract names the deployment's wire {}, not this build's {CURRENT_WIRE_CONTRACT_ID}",
+            wire.unwrap_or("(none)")
+        ),
+        behind,
+    )
+}
+
+/// docs/spec/sync/upgrade.yaml, Behind
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unanswered(result: &FunctionResult) -> RemoteError {
+    let (message, ..) = failure_parts(result);
+    RemoteError::mismatch(
+        format!("{WIRE_ENDPOINT_PULL} answers no envelope: {message}"),
+        Behind::Deployment,
+    )
+}
+
+/// docs/spec/sync/upgrade.yaml, Behind
+fn behind(deployment: Option<&str>) -> Behind {
+    let Some(deployment) = deployment.and_then(Release::decode) else {
+        return Behind::Deployment;
+    };
+    match Release::decode(RELEASE).map(|device| deployment.order(&device)) {
+        Some(std::cmp::Ordering::Greater) => Behind::Device,
+        Some(std::cmp::Ordering::Less) => Behind::Deployment,
+        Some(std::cmp::Ordering::Equal) | None => Behind::Neither,
+    }
+}
+
+/// docs/spec/sync/upgrade.yaml, Behind
+struct Release<'a> {
+    core: [u64; 3],
+    pre: Option<&'a str>,
+}
+
+impl<'a> Release<'a> {
+    fn decode(text: &'a str) -> Option<Self> {
+        let text = text.split_once('+').map_or(text, |(version, _)| version);
+        let (core, pre) = match text.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (text, None),
+        };
+        let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+        let release = Self {
+            core: [parts.next()??, parts.next()??, parts.next()??],
+            pre,
+        };
+        parts.next().is_none().then_some(release)
+    }
+
+    fn order(&self, other: &Self) -> std::cmp::Ordering {
+        self.core
+            .cmp(&other.core)
+            .then_with(|| match (self.pre, other.pre) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (Some(left), Some(right)) => {
+                    let mut left = left.split('.');
+                    let mut right = right.split('.');
+                    loop {
+                        let order = match (left.next(), right.next()) {
+                            (None, None) => return std::cmp::Ordering::Equal,
+                            (None, Some(_)) => return std::cmp::Ordering::Less,
+                            (Some(_), None) => return std::cmp::Ordering::Greater,
+                            (Some(a), Some(b)) => match (a.parse::<u64>(), b.parse::<u64>()) {
+                                (Ok(a), Ok(b)) => a.cmp(&b),
+                                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                                (Err(_), Err(_)) => a.cmp(b),
+                            },
+                        };
+                        if order.is_ne() {
+                            return order;
+                        }
+                    }
+                }
+            })
+    }
 }
 
 /// docs/spec/sync/replication.yaml, Mismatch
@@ -1300,9 +1388,10 @@ fn unspoken(result: &FunctionResult) -> Option<RemoteError> {
         .iter()
         .any(|shape| message.contains(shape))
         .then(|| {
-            RemoteError::mismatch(format!(
-                "{WIRE_ENDPOINT_PULL} identity is not one this build speaks: {message}"
-            ))
+            RemoteError::mismatch(
+                format!("{WIRE_ENDPOINT_PULL} identity is not one this build speaks: {message}"),
+                Behind::Neither,
+            )
         })
 }
 
@@ -1383,6 +1472,7 @@ pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult
                         .unwrap_or(&error.message)
                 ),
                 data: Some(Box::new(error.data.clone())),
+                behind: Behind::Neither,
             },
             _ => RemoteError::Protocol(format!(
                 "{function_name} failed: {} data={:?}",

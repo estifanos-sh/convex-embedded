@@ -22,7 +22,7 @@ Convex's members, and a few of its own:
 | `watchQuery(ref, args)`                               | Convex's `Watch`: `onUpdate(callback)` returns an unsubscriber, `localQueryResult()` reads                                                      |
 | `prewarmQuery({ query, args })`                       | holds a query until its first answer                                                                                                            |
 | `connectionState()`, `subscribeToConnectionState(fn)` | Convex's `ConnectionState` (below)                                                                                                              |
-| `protocol()`, `subscribeToProtocol(fn)`               | `"mismatched"` while the deployment is of another wire contract, else `"current"` ([updates](/guide/updates#asking-users-to-update))            |
+| `protocol()`, `subscribeToProtocol(fn)`               | `"current"`, or the side behind another wire contract: `"update"`, `"deploy"` or `"rebuild"` ([updates](/guide/updates#asking-users-to-update)) |
 | `failure()`, `subscribeToFailure(fn)`                 | the `{ code, message }` replication stopped by, else `null` (below)                                                                             |
 | `paused()`, `subscribeToPaused(fn)`                   | `"token"` while sync waits on a sign-in token, `"identity"` while the deployment has yet to accept it, else `null`                              |
 | `peers()`, `subscribeToPeers(fn)`                     | the rooms this device is seated in and how far each member's edits have reached it ([peers](/features/peers)), `undefined` until first reported |

@@ -309,7 +309,13 @@ private actor Opener {
                 state = next
                 connection.onConnectionStateChange(state: next)
               }
-              let protocolNext: ProtocolState = status.mismatched ? .mismatched : .current
+              let protocolNext: ProtocolState =
+                switch status.upgrade {
+                case .current: .current
+                case .update: .update
+                case .deploy: .deploy
+                case .rebuild: .rebuild
+                }
               if protocolNext != protocolState {
                 protocolState = protocolNext
                 connection.onProtocolChange(state: protocolNext)

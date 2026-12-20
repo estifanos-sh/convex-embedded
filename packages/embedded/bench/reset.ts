@@ -695,7 +695,7 @@ export class ResetCheck {
       taps: { sent: deployedSent.tap },
     });
     await deployed.open(true);
-    await deployed.reach((state) => state.protocol === "mismatched");
+    await deployed.reach((state) => state.protocol !== "current");
     await deployed.speaks(null);
     const redeployed = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, reset: false });

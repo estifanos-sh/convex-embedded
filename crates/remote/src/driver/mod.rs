@@ -1596,7 +1596,8 @@ impl RemoteDriver {
         self.hosted.ended(&mut self.session);
         let sent = self.session.ops.keyrings();
         self.keyrings.ended(sent);
-        let mismatched = matches!(&ended, Err(exit) if exit.ending == crate::Halt::Mismatch);
+        let mismatched =
+            matches!(&ended, Err(exit) if matches!(exit.ending, crate::Halt::Mismatch(_)));
         self.session.ops.mismatched |= mismatched;
         if ended.is_err() && !mismatched {
             // docs/spec/sync/remote.yaml, Ended

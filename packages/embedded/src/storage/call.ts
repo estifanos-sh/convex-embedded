@@ -437,6 +437,7 @@ export interface Tick {
   pending?: Backlog;
 }
 export type ReplicationPhase = "unopened" | "online" | "offline" | "error" | "closed";
+export type Upgrade = "current" | "update" | "deploy" | "rebuild";
 export interface Status {
   phase: ReplicationPhase;
   queued: boolean;
@@ -449,7 +450,7 @@ export interface Status {
   connectionRetries: number;
   inflightMutations: number;
   inflightActions: number;
-  mismatched: boolean;
+  upgrade: Upgrade;
   ended?: Failure;
   paused?: Paused;
 }
@@ -1849,6 +1850,18 @@ function readReplicationPhase(input: Reader): ReplicationPhase {
       return "closed";
   }
 }
+function readUpgrade(input: Reader): Upgrade {
+  switch (input.tag(4)) {
+    case 0:
+      return "current";
+    case 1:
+      return "update";
+    case 2:
+      return "deploy";
+    default:
+      return "rebuild";
+  }
+}
 function readStatus(input: Reader): Status {
   const $phase = readReplicationPhase(input);
   const $queued = input.bool();
@@ -1861,7 +1874,7 @@ function readStatus(input: Reader): Status {
   const $connectionRetries = input.u32();
   const $inflightMutations = input.u32();
   const $inflightActions = input.u32();
-  const $mismatched = input.bool();
+  const $upgrade = readUpgrade(input);
   const $ended = input.bool() ? readFailure(input) : undefined;
   const $paused = input.bool() ? readPaused(input) : undefined;
   const result: Status = {
@@ -1874,7 +1887,7 @@ function readStatus(input: Reader): Status {
     connectionRetries: $connectionRetries,
     inflightMutations: $inflightMutations,
     inflightActions: $inflightActions,
-    mismatched: $mismatched,
+    upgrade: $upgrade,
   };
   if ($failure !== undefined) result.failure = $failure;
   if ($timeOfOldestInflightRequest !== undefined)

@@ -2991,6 +2991,45 @@ impl ReplicationPhase {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upgrade {
+    Current,
+    Update,
+    Deploy,
+    Rebuild,
+}
+
+impl Upgrade {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u64(match self {
+            Self::Current => 0,
+            Self::Update => 1,
+            Self::Deploy => 2,
+            Self::Rebuild => 3,
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(4)? {
+            0 => Self::Current,
+            1 => Self::Update,
+            2 => Self::Deploy,
+            _ => Self::Rebuild,
+        })
+    }
+
+    /// The value's declared spelling.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Update => "update",
+            Self::Deploy => "deploy",
+            Self::Rebuild => "rebuild",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[expect(clippy::struct_excessive_bools, reason = "a declared record's flags")]
 pub struct Status {
@@ -3005,7 +3044,7 @@ pub struct Status {
     pub connection_retries: u32,
     pub inflight_mutations: u32,
     pub inflight_actions: u32,
-    pub mismatched: bool,
+    pub upgrade: Upgrade,
     pub ended: Option<Failure>,
     pub paused: Option<Paused>,
 }
@@ -3030,7 +3069,7 @@ impl Status {
         out.u32(self.connection_retries);
         out.u32(self.inflight_mutations);
         out.u32(self.inflight_actions);
-        out.bool(self.mismatched);
+        self.upgrade.encode(out);
         out.option(self.ended.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
@@ -3052,7 +3091,7 @@ impl Status {
             connection_retries: input.u32()?,
             inflight_mutations: input.u32()?,
             inflight_actions: input.u32()?,
-            mismatched: input.bool()?,
+            upgrade: Upgrade::decode(input)?,
             ended: input.option(&mut |input| Failure::decode(input))?,
             paused: input.option(&mut |input| Paused::decode(input))?,
         })
@@ -7103,6 +7142,13 @@ impl ReplicationPhase {
     }
 }
 
+impl Upgrade {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.tag(4)?;
+        Ok(())
+    }
+}
+
 impl Status {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         ReplicationPhase::skip(input)?;
@@ -7120,7 +7166,7 @@ impl Status {
         input.u32()?;
         input.u32()?;
         input.u32()?;
-        input.bool()?;
+        Upgrade::skip(input)?;
         if input.bool()? {
             Failure::skip(input)?;
         }

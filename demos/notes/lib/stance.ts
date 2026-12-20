@@ -8,8 +8,10 @@ import { Signal } from "./signal.ts";
 export interface Reports {
   connectionState(): ConnectionState;
   subscribeToConnectionState(cb: (state: ConnectionState) => void): () => void;
-  protocol(): "current" | "mismatched";
-  subscribeToProtocol(cb: (protocol: "current" | "mismatched") => void): () => void;
+  protocol(): "current" | "update" | "deploy" | "rebuild";
+  subscribeToProtocol(
+    cb: (protocol: "current" | "update" | "deploy" | "rebuild") => void,
+  ): () => void;
   failure(): EmbeddedConnectionError | null;
   subscribeToFailure(cb: (failure: EmbeddedConnectionError | null) => void): () => void;
   paused(): PausedState;
@@ -81,7 +83,7 @@ export class Status {
     const session = this.session.get();
     const links = session.kind === "open" ? session.links : 0;
     const unsent = connection.inflightMutations;
-    if (this.client.protocol() === "mismatched") return { kind: "outdated", links };
+    if (this.client.protocol() !== "current") return { kind: "outdated", links };
     const failure = this.client.failure();
     if (failure !== null) return { kind: "stopped", unsent, links, code: failure.code };
     if (away(connection)) return { kind: "offline", unsent, links };

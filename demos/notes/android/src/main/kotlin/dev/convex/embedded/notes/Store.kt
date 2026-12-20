@@ -429,7 +429,7 @@ class Connection(
                 }
                 val unsent = conn.inflightMutations.toInt()
                 when {
-                    protocol == ProtocolState.MISMATCHED -> SyncState.Outdated(unsent, peers)
+                    protocol != ProtocolState.CURRENT -> SyncState.Outdated(unsent, peers)
                     failure != null -> SyncState.Stopped(failure, unsent, peers)
                     // Offline, a token cannot refresh: the missing link is the cause, ahead of the sign-in wait.
                     !conn.isWebSocketConnected && (conn.hasEverConnected || conn.connectionRetries > 0) ->

@@ -10,6 +10,7 @@ import {
 export {
   CURRENT_LINK_CONTRACT_ID,
   CURRENT_WIRE_CONTRACT_ID,
+  RELEASE,
   type WireContractId,
 } from "./generated";
 

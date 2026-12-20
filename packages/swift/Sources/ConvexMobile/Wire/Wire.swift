@@ -905,6 +905,13 @@ extension Wire {
     case closed = "closed"
   }
 
+  enum Upgrade: String {
+    case current = "current"
+    case update = "update"
+    case deploy = "deploy"
+    case rebuild = "rebuild"
+  }
+
   struct Status {
     var phase: ReplicationPhase
     var queued: Bool
@@ -917,11 +924,11 @@ extension Wire {
     var connectionRetries: UInt32
     var inflightMutations: UInt32
     var inflightActions: UInt32
-    var mismatched: Bool
+    var upgrade: Upgrade
     var ended: Failure?
     var paused: Paused?
 
-    init(phase: ReplicationPhase, queued: Bool, failure: Failure? = nil, isWebSocketConnected: Bool, hasInflightRequests: Bool, timeOfOldestInflightRequest: Double? = nil, hasEverConnected: Bool, connectionCount: UInt32, connectionRetries: UInt32, inflightMutations: UInt32, inflightActions: UInt32, mismatched: Bool, ended: Failure? = nil, paused: Paused? = nil) {
+    init(phase: ReplicationPhase, queued: Bool, failure: Failure? = nil, isWebSocketConnected: Bool, hasInflightRequests: Bool, timeOfOldestInflightRequest: Double? = nil, hasEverConnected: Bool, connectionCount: UInt32, connectionRetries: UInt32, inflightMutations: UInt32, inflightActions: UInt32, upgrade: Upgrade, ended: Failure? = nil, paused: Paused? = nil) {
       self.phase = phase
       self.queued = queued
       self.failure = failure
@@ -933,7 +940,7 @@ extension Wire {
       self.connectionRetries = connectionRetries
       self.inflightMutations = inflightMutations
       self.inflightActions = inflightActions
-      self.mismatched = mismatched
+      self.upgrade = upgrade
       self.ended = ended
       self.paused = paused
     }
@@ -2664,6 +2671,24 @@ extension Wire {
     }
   }
 
+  static func writeUpgrade(_ out: Writer, _ value: Upgrade) throws {
+    switch value {
+      case .current: out.u32(0)
+      case .update: out.u32(1)
+      case .deploy: out.u32(2)
+      case .rebuild: out.u32(3)
+    }
+  }
+
+  static func readUpgrade(_ input: Reader) throws -> Upgrade {
+    switch try input.tag(4) {
+      case 0: return .current
+      case 1: return .update
+      case 2: return .deploy
+      default: return .rebuild
+    }
+  }
+
   static func writeStatus(_ out: Writer, _ value: Status) throws {
     try Wire.writeReplicationPhase(out, value.phase)
     out.bool(value.queued)
@@ -2676,7 +2701,7 @@ extension Wire {
     out.u32(value.connectionRetries)
     out.u32(value.inflightMutations)
     out.u32(value.inflightActions)
-    out.bool(value.mismatched)
+    try Wire.writeUpgrade(out, value.upgrade)
     try out.option(value.ended) { o0 in try Wire.writeFailure(out, o0) }
     try out.option(value.paused) { o0 in try Wire.writePaused(out, o0) }
   }
@@ -2693,10 +2718,10 @@ extension Wire {
     let f_connectionRetries = try input.u32()
     let f_inflightMutations = try input.u32()
     let f_inflightActions = try input.u32()
-    let f_mismatched = try input.bool()
+    let f_upgrade = try Wire.readUpgrade(input)
     let f_ended = try input.option { try Wire.readFailure(input) }
     let f_paused = try input.option { try Wire.readPaused(input) }
-    return Status(phase: f_phase, queued: f_queued, failure: f_failure, isWebSocketConnected: f_isWebSocketConnected, hasInflightRequests: f_hasInflightRequests, timeOfOldestInflightRequest: f_timeOfOldestInflightRequest, hasEverConnected: f_hasEverConnected, connectionCount: f_connectionCount, connectionRetries: f_connectionRetries, inflightMutations: f_inflightMutations, inflightActions: f_inflightActions, mismatched: f_mismatched, ended: f_ended, paused: f_paused)
+    return Status(phase: f_phase, queued: f_queued, failure: f_failure, isWebSocketConnected: f_isWebSocketConnected, hasInflightRequests: f_hasInflightRequests, timeOfOldestInflightRequest: f_timeOfOldestInflightRequest, hasEverConnected: f_hasEverConnected, connectionCount: f_connectionCount, connectionRetries: f_connectionRetries, inflightMutations: f_inflightMutations, inflightActions: f_inflightActions, upgrade: f_upgrade, ended: f_ended, paused: f_paused)
   }
 
   static func writeUpload(_ out: Writer, _ value: Upload) throws {
