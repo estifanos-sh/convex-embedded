@@ -156,8 +156,12 @@ async function level(ctx: MutationCtx, page: PageId, parent: BlockId | undefined
   };
 }
 
+/** Convex's longest array (docs.convex.dev/production/state/limits), so an order row's longest. */
+const ITEMS = 8192;
+
 /** `ids` with `id` placed after `after`, or first when `after` is null. */
 function placed(ids: readonly BlockId[], id: BlockId, after: BlockId | null): BlockId[] {
+  if (ids.length >= ITEMS) throw new ConvexError({ code: "FULL", id });
   const at = after === null ? 0 : ids.indexOf(after) + 1;
   if (at === 0 && after !== null) throw moved(after);
   return [...ids.slice(0, at), id, ...ids.slice(at)];

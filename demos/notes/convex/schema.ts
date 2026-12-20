@@ -167,7 +167,8 @@ const schema = defineEmbeddedSchema({
     // `parent`'s own parent, as its block's `parent` holds it: an edit under `parent` walks up
     // through these rows, never reading a block a keystroke writes.
     above: v.optional(v.id("blocks")),
-    // docs/spec/fields/kinds.yaml, Normalized
+    // docs/spec/fields/kinds.yaml, Normalized: at most Convex's 8,192 items an array, past which
+    // `blocks.ts` refuses a block as `FULL`.
     blocks: e.list(v.id("blocks")),
   }).index("by_page_and_parent", ["page", "parent"]),
   // A stored file on a page, found by the token its block names, whose props hold its name: its
