@@ -21,15 +21,16 @@ use temporal_rs::{
 use self::held::{Held, held, wrap};
 use self::record::{Record, calendar_of, range};
 use crate::engine::state;
+use crate::native::class::Class;
 use crate::native::{Call, Fault};
-use crate::sys::{JSClassID, JSContext, JSValue};
+use crate::sys::{JSContext, JSValue};
 
 pub(crate) use self::ops::{call, iso};
 
 /// docs/spec/runtime/engine.yaml, Held
 #[derive(Default)]
 pub(crate) struct State {
-    pub(super) class: JSClassID,
+    class: Class<Held>,
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal; docs/spec/runtime/intl.yaml, Untouched

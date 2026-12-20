@@ -117,6 +117,7 @@ pub(crate) struct Module {
     pub(crate) entries: &'static [Entry],
 }
 
+mod class;
 mod clock;
 pub(crate) mod context;
 mod crypto;

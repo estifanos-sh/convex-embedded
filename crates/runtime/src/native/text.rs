@@ -1,12 +1,10 @@
 //! docs/spec/runtime/engine.yaml, Texts, Held
 
-use std::ffi::c_void;
-use std::ptr;
-
 use encoding_rs::{CoderResult, Decoder, DecoderResult, Encoding};
 
+use crate::native::class::Class;
 use crate::native::{Call, Entry, Fault, entry};
-use crate::sys::{self, JSClassDef, JSClassID, JSRuntime, JSValue};
+use crate::sys::{self, JSValue};
 
 /// docs/spec/runtime/engine.yaml, Texts
 const MALFORMED: &str = "The encoded data is not valid";
@@ -26,7 +24,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
 /// docs/spec/runtime/engine.yaml, Held
 #[derive(Default)]
 pub(crate) struct State {
-    class: JSClassID,
+    class: Class<Stream>,
 }
 
 /// docs/spec/runtime/engine.yaml, Held
@@ -101,29 +99,23 @@ fn decoder(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         return Err(invalid(&label));
     };
     let fatal = call.boolean(1);
-    let class = class(call)?;
-    // SAFETY: docs/spec/runtime/engine.yaml, Held
-    let object = unsafe { sys::JS_NewObjectClass(call.ctx, class) };
-    if object.is_exception() {
-        return Err(Fault::Thrown);
-    }
-    let held = Box::into_raw(Box::new(Stream { decoder, fatal }));
-    // SAFETY: docs/spec/runtime/engine.yaml, Held
-    unsafe { sys::JS_SetOpaque(object, held.cast::<c_void>()) };
-    Ok(object)
+    let ctx = call.ctx;
+    call.state()
+        .natives
+        .text
+        .class
+        .wrap(ctx, c"TextDecoderResource", Stream { decoder, fatal })
 }
 
 /// docs/spec/runtime/engine.yaml, Texts
 fn stream(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let bytes = call.bytes(0)?;
-    let class = class(call)?;
-    // SAFETY: docs/spec/runtime/engine.yaml, Held
-    let held = unsafe { sys::JS_GetOpaque(call.arg(1), class) };
-    if held.is_null() {
+    let object = call.arg(1);
+    let Some(mut held) = call.state().natives.text.class.held(object) else {
         return Err(Fault::kind("not a TextDecoder resource"));
-    }
+    };
     // SAFETY: docs/spec/runtime/engine.yaml, Held
-    let held = unsafe { &mut *held.cast::<Stream>() };
+    let held = unsafe { held.as_mut() };
     let last = !call.boolean(2);
     let text = run(&mut held.decoder, held.fatal, bytes, last)?;
     Ok(call.string(&text))
@@ -254,50 +246,4 @@ fn invalid(label: &str) -> Fault {
     Fault::Error(format!(
         "The encoding label provided ('{label}') is invalid."
     ))
-}
-
-/// docs/spec/runtime/engine.yaml, Held
-fn class(call: &mut Call<'_>) -> Result<JSClassID, Fault> {
-    let ctx = call.ctx;
-    let state = &mut call.state().natives.text;
-    if state.class != 0 {
-        return Ok(state.class);
-    }
-    let definition = JSClassDef {
-        class_name: c"TextDecoderResource".as_ptr(),
-        finalizer: Some(finalize),
-        gc_mark: ptr::null(),
-        call: ptr::null(),
-        exotic: ptr::null(),
-    };
-    let mut class = 0;
-    // SAFETY: docs/spec/runtime/engine.yaml, Held
-    let registered = unsafe {
-        let runtime = sys::JS_GetRuntime(ctx);
-        sys::JS_NewClassID(runtime, &raw mut class);
-        sys::JS_NewClass(runtime, class, &raw const definition)
-    };
-    if registered != 0 {
-        return Err(unregistered());
-    }
-    state.class = class;
-    Ok(class)
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unregistered() -> Fault {
-    Fault::Error("the engine could not register the TextDecoder class".to_owned())
-}
-
-unsafe extern "C" fn finalize(_: *mut JSRuntime, value: JSValue) {
-    let mut class = 0;
-    // SAFETY: docs/spec/runtime/engine.yaml, Held
-    unsafe {
-        let held = sys::JS_GetAnyOpaque(value, &raw mut class);
-        if !held.is_null() {
-            drop(Box::from_raw(held.cast::<Stream>()));
-        }
-    }
 }

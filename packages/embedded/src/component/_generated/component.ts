@@ -1099,6 +1099,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           answers: Array<{
+            at?: bigint;
             bare?: Array<
               Array<{ digest: string; field: string; own?: number }>
             >;
