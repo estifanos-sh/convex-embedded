@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { parseSync, type ExportExportName, type ParseResult } from "oxc-parser";
 import type { Evaluated, Reached, Spelled } from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Bundled } from "../../../../docs/spec/errors/unsupported.yaml";
 
 /** {@link Reached} {@link Spelled} */
 export class Lexical {
@@ -21,6 +22,8 @@ export class Lexical {
   readonly stars: readonly string[];
   /** {@link Spelled} */
   readonly references: ReadonlyArray<readonly string[]>;
+  /** {@link Bundled} */
+  readonly refused: readonly string[];
 
   private constructor(
     readonly source: string,
@@ -81,6 +84,7 @@ export class Lexical {
     this.star = star;
     this.stars = stars;
     this.references = references(module, program);
+    this.refused = refused(module, program);
   }
 
   /** {@link Reached} */
@@ -92,6 +96,8 @@ export class Lexical {
 }
 
 const GENERATED_API = /(?:^|\/)_generated\/api(?:\.[cm]?[jt]s)?$/;
+/** {@link Bundled} */
+const SESSION = ["public", "getSession"];
 /** {@link Spelled} */
 const TYPE_KEYS = new Set([
   "returnType",
@@ -210,6 +216,74 @@ function references(
   };
   visit(program);
   return found;
+}
+
+/** {@link Bundled} */
+function refused(
+  { staticImports }: ParseResult["module"],
+  program: ParseResult["program"],
+): string[] {
+  const handles = new Set<string>();
+  const components = new Set<string>();
+  for (const { entries, moduleRequest } of staticImports)
+    for (const { importName, isType, localName } of entries) {
+      if (isType) continue;
+      if (moduleRequest.value === "convex/server" && importName.name === "createFunctionHandle")
+        handles.add(localName.value);
+      if (GENERATED_API.test(moduleRequest.value) && importName.name === "components")
+        components.add(localName.value);
+    }
+  const found = new Set<string>();
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child);
+      return;
+    }
+    if (typeof node !== "object" || node === null) return;
+    const type: unknown = Reflect.get(node, "type");
+    if (typeof type === "string" && TYPE_DECLARATIONS.has(type)) return;
+    if (type === "Identifier" && handles.has(String(Reflect.get(node, "name"))))
+      found.add("createFunctionHandle");
+    if (type === "MemberExpression" && Reflect.get(node, "computed") !== true) {
+      if (identifier(Reflect.get(node, "property")) === "vectorSearch") found.add("vectorSearch");
+      const path = chain(node);
+      if (path !== undefined && components.has(path[0] ?? "")) {
+        const [, mount, ...rest] = path;
+        const answered =
+          mount === "embedded" ||
+          (mount === "auth" && rest.every((segment, at) => segment === SESSION[at]));
+        if (mount !== undefined && !answered) found.add(`components.${mount}`);
+        return;
+      }
+    }
+    const keyed =
+      (type === "Property" || type === "PropertyDefinition" || type === "MethodDefinition") &&
+      Reflect.get(node, "computed") !== true;
+    for (const [key, child] of Object.entries(node)) {
+      if (TYPE_KEYS.has(key) || (keyed && key === "key")) continue;
+      visit(child);
+    }
+  };
+  visit(program);
+  return [...found].sort();
+}
+
+/** {@link Bundled} */
+function chain(outer: object): string[] | undefined {
+  const path: string[] = [];
+  let at: unknown = outer;
+  while (typeof at === "object" && at !== null && Reflect.get(at, "type") === "MemberExpression") {
+    if (Reflect.get(at, "computed") === true) return undefined;
+    const property = identifier(Reflect.get(at, "property"));
+    if (property === undefined) return undefined;
+    path.unshift(property);
+    at = Reflect.get(at, "object");
+  }
+  const root =
+    typeof at === "object" && at !== null && Reflect.get(at, "type") === "Identifier"
+      ? identifier(at)
+      : undefined;
+  return root === undefined ? undefined : [root, ...path];
 }
 
 function identifier(node: unknown): string | undefined {

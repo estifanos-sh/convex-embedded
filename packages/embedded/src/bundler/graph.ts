@@ -5,6 +5,7 @@ import { Lexical } from "./lexical";
 import { Project } from "./project";
 import type { Resolver } from "./resolver";
 import type { Evaluated, Reached, Spelled } from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Bundled } from "../../../../docs/spec/errors/unsupported.yaml";
 
 /** {@link Evaluated} */
 export type FunctionPlacement = "replicated" | "remote";
@@ -53,10 +54,17 @@ export class ModuleGraph {
     return source;
   }
 
-  /** {@link Reached} {@link Spelled} */
+  /** {@link Reached} {@link Spelled} {@link Bundled} */
   async visit(entry: string): Promise<void> {
     const closure = new Map<string, boolean>();
     await this.walk(entry, entry, closure, true);
+    for (const [file, own] of closure) {
+      const refused = own && !Project.codegen(file) ? this.source(file).refused : [];
+      if (refused.length > 0)
+        throw new EmbeddedDefinitionError(
+          `device function ${this.project.relative(entry)} reaches ${this.project.relative(file)}, which uses ${refused.join(", ")}: a device answers no function handle, vector search or component but the embedded one and Convex Auth's getSession, so move that call to a function the deployment runs`,
+        );
+    }
     this.reach.set(
       entry,
       [...closure].flatMap(([file, own]) =>
