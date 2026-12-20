@@ -1,5 +1,6 @@
-# Principles: the eleven every design question is decided by, in order (AGENTS.md, Principles); every
-# spec rule follows from them or from other rules, so a `from: []` outside this file is a gap.
+# Principles: the eleven every design question is decided by, in order (AGENTS.md, Principles): nine
+# roots (`from: []`) and two corollaries, Explicit and Usage; every spec rule follows from them or
+# from other rules, so a `from: []` outside this file is a gap.
 
 Convex:
   rule: >-
@@ -48,13 +49,15 @@ Events:
 
 Deterministic:
   rule: >-
-    Online an answer is the deployment's copy, loading until it lands; offline the store is the
-    device's whole truth; a page appears whole and a list is the in-order prefix of loaded pages.
+    A replicated function's answer online is the deployment's copy, loading until it lands, and
+    offline the store is the device's whole truth; a device-local (`local.*`) function reads the
+    store, and `ctx.vectorSearch` searches the rows the device holds (search/vector.yaml, Surface);
+    a page appears whole and a list is the in-order prefix of loaded pages.
     Nothing renders a stand-in that later swaps but the closed list the spec allows: an explicit
     `optimisticUpdate`'s rollback (mutations/optimistic.yaml, Plain), the offline-to-online
     reconnect (queries/watches.yaml, Reconnected) and a collaborative write's correction
     (fields/merge.yaml, Turn). A field held only as a manifest is waited for online and refused
-    `EMBEDDED_UNHELD` offline. Every answer is the deployment's at a version or the handler's own
+    `EMBEDDED_UNHELD` offline. Every replicated answer is the deployment's at a version or the handler's own
     run over that version and the device's pending writes: the device runs a query exactly when it
     holds every row the run reads (an automatic, exact optimistic update), and otherwise the query
     keeps the deployment's last answer until its next one lands, online or offline
@@ -64,7 +67,8 @@ Deterministic:
 
 NoLoss:
   rule: >-
-    A write is applied, or refused with a typed code and kept on its device as a `rejected`
+    A write committed durably (storage/durability.md, Commit) is, while the host keeps that storage
+    and its key, applied, or refused with a typed code and kept on its device as a `rejected`
     revision; never vanished, silently partial, or retried forever. Every deferred effect is
     transactional: a refusal or rollback undoes only its own unit's delta and never drops deferred
     work queued before or beside it.
@@ -83,17 +87,21 @@ Authorization:
 Cost:
   rule: >-
     Every path costs what it reads, writes or returns times a logarithmic factor; a quadratic is a
-    bug, and a value keeps one representation inside the system.
+    bug, and a live value keeps one representation inside the system; a frozen persistence surface
+    (NoCompat) and a derived index projection (a vector index's `int8` codes) are not second
+    representations.
   from: []
 
 Typed:
   rule: >-
-    Every visible failure is a typed lexicon code; problems are found by reading the paths, by
+    Every visible failure is a typed lexicon code. Untrusted or external input (arguments, peer
+    frames, deployment answers) fails only its call, link or session; a store instance ends only on an
+    event storage/end.md lists (Events, Failed). Problems are found by reading the paths, by
     cross-model review and by one seeded whole-system oracle, whose growth sweep is the quadratic
     gate: an operation whose counted work a unit grows more than twofold when one size axis grows
     tenfold, from at least 100 and past every fixed format bound (a chunk or block) so that a step
     across a bound is no red and a constant base hides no quadratic, is red. Size is reported,
-    never gated.
+    never gated. The domain gates (`--race gates`) cover the faults the oracle cannot drive.
   from: []
 
 NoCompat:
@@ -116,6 +124,8 @@ Explicit:
     savepoints, never a per-call shadow), a call valid only after another is a state or a
     typestate, a consumer requiring a prerequisite receives it from the state that holds it, never
     by reading an unset slot, and a derived value is derived, never stored beside its source.
+    Every hold, cache or wait belongs to the state variant whose exit drops it; no transition
+    leaves a hold of an ended phase alive.
     Protocol state whose invariant spans a push, a reconnect or a restart is persisted in the store
     or re-derived from it on open, never held only in memory. A state changes only on its owner's
     thread, queue or actor, and an invalid combination that can be written down is a bug whether

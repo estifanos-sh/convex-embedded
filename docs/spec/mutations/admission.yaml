@@ -71,7 +71,8 @@ Bound:
 
 Partitioned:
   rule: >-
-    A push names the partition its store stands in until it names an answer of the replica (`acked`
+    A push is held to the partition guard (sync/auth/switch.yaml, PartitionedLane): it names the
+    partition its store stands in until it names an answer of the replica (`acked`
     at 0 or more), which only an admitted record earns and only a fence lets it name (sync/push.yaml,
     Durable), and from then on the replica's admission row binds the identity (Bound), a call that
     asks no answer too, so it seals no writer for another identity (sync/reclaim.yaml, Sealed); one
@@ -80,15 +81,22 @@ Partitioned:
     records too, and takes no pin and seals nothing, so no root is bound to an identity, or to signed
     out, its device's records were not written under. A carried batch names its pusher's partition,
     which is its author's (Carried).
-  from: [Bound, sync/push.Durable, sync/auth/partitions.Partition]
+  from: [Bound, sync/push.Durable, sync/auth/partitions.Partition, sync/auth/switch.PartitionedLane]
 
 Unbound:
   rule: >-
     An `unbound` answer settles nothing on the device: the record and every one after it stay
-    queued, no reset follows, and the replica's push lane sends nothing more until the session
-    authenticates again or opens a socket anew, or its store leaves the partition, whose identity
-    then pushes them.
-  from: [Bound, sync/auth/switch.Ends, principles.NoLoss, principles.Events]
+    queued, no reset follows, and the replica's push lane stops as the partition guard says
+    (sync/auth/switch.yaml, PartitionedLane), the identity of the partition its store leaves for
+    then pushing them.
+  from:
+    [
+      Bound,
+      sync/auth/switch.PartitionedLane,
+      sync/auth/switch.Ends,
+      principles.NoLoss,
+      principles.Events,
+    ]
 
 Based:
   rule: >-

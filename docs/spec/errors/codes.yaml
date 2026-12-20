@@ -3,8 +3,10 @@
 
 Typed:
   rule: >-
-    A device error is an `EmbeddedError` with its `EmbeddedErrorCode`; a deployment error a
-    `ConvexError` whose data carries the code, which Convex forwards where it redacts others.
+    A device error is an `EmbeddedError` with its `EmbeddedErrorCode`, and where one code has
+    several causes a `refusal` that names why it was answered; a deployment error a `ConvexError`
+    whose data carries the code and the `refusal`, as `EmbeddedError.refusal` and `data.refusal`
+    name it alike, which Convex forwards where it redacts others.
   from: [principles.Typed]
 
 Forged:
@@ -50,8 +52,7 @@ Bridged:
 Inadmissible:
   rule: >-
     A run past a bound, on either side, is `EMBEDDED_INADMISSIBLE` with a `refusal` from the shared
-    `ADMISSION_CODES`, named alike in `EmbeddedError.refusal` and `data.refusal` (a field that names
-    why its code was answered, `full` under Storage); a bound Convex
+    `ADMISSION_CODES`; a bound Convex
     imposes (a document's or value's, a transaction's, the execution limit) is `limitExceeded` in
     Convex's text, and the run writes nothing.
   from: [Typed, principles.OnePath]

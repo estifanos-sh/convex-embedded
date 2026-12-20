@@ -9,8 +9,8 @@ reference to the relevant specification. Match the surrounding comment density.
 A local-first runtime for Convex applications: plain Convex queries, mutations, pagination and
 file storage run on a device's own durable store (browser, Node, Bun, iOS, Android) and replicate
 with a Convex deployment. What the code must do is [`docs/spec`](docs/spec/index.md), one
-derivation graph: the principles are its roots (`from: []` in `docs/spec/principles.yaml`), every
-spec rule derives from them (a `from: []` outside the principles is a gap to re-root or delete), and
+derivation graph: nine of the eleven principles are its roots (`from: []` in
+`docs/spec/principles.yaml`; Explicit and Usage are corollaries), every spec rule derives from them (a `from: []` outside the principles is a gap to re-root or delete), and
 some rules carry a `machine` that Lean checks. How code is written is `docs/engineering`, outside
 the graph. Patterns and procedures are skills (`.agents/skills`, linked for
 Claude Code under `.claude/skills`); load the ones your task touches:
@@ -115,21 +115,24 @@ service or credential, or shared infrastructure goes to the owner.
    less `authRefreshTokenLeewaySeconds` after the deployment confirmed it. The peer transport keeps the two its protocols impose:
    QUIC's own timers (RFC 9000, RFC 9002) and the relay socket's reconnect on Convex's backoff
    (`docs/spec/principles.yaml`, Events).
-4. **Reads are deterministic.** Online, an answer is the deployment's copy, loading (`undefined`)
-   until it lands; offline, the store is the device's whole truth. A page appears whole and a list
-   is the in-order prefix of loaded pages. Nothing renders a stand-in that later swaps but the
+4. **Reads are deterministic.** A replicated function's answer online is the deployment's copy,
+   loading (`undefined`) until it lands, and offline the store is the device's whole truth; a
+   device-local (`local.*`) function reads the store, and `ctx.vectorSearch` searches the rows the
+   device holds (`docs/spec/search/vector.yaml`, Surface). A page appears whole and a list is the
+   in-order prefix of loaded pages. Nothing renders a stand-in that later swaps but the
    closed list the spec allows: an explicit `optimisticUpdate`'s rollback
    (`docs/spec/mutations/optimistic.yaml`, Plain), the offline-to-online reconnect
    (`docs/spec/queries/watches.yaml`, Reconnected) and a collaborative write's correction
    (`docs/spec/fields/merge.yaml`, Turn). A field held only as a manifest is waited for online and
-   refused `EMBEDDED_UNHELD` offline. Every answer is the deployment's at a version or the
-   handler's own run over that version and the device's pending writes: the device runs a query
+   refused `EMBEDDED_UNHELD` offline. Every replicated answer is the deployment's at a version or
+   the handler's own run over that version and the device's pending writes: the device runs a query
    exactly when it holds every row the run reads (an automatic, exact optimistic update), and
    otherwise the query keeps the deployment's last answer until its next one lands, online or
    offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A device-authored or peer-placed
    image never satisfies a deployment settlement, release or authoritative-read barrier.
-5. **No write is lost.** A write is applied, or refused with a typed code and kept on its device
-   as a `rejected` revision; never vanished, silently partial, or retried forever. Every deferred
+5. **No write is lost.** A write committed durably (`docs/spec/storage/durability.md`, Commit) is,
+   while the host keeps that storage and its key, applied, or refused with a typed code and kept on
+   its device as a `rejected` revision; never vanished, silently partial, or retried forever. Every deferred
    effect is transactional: a refusal or rollback undoes only its own unit's delta and never drops
    deferred work queued before or beside it.
 6. **Authorization is the application's code.** A mutation checks access again. Outside an
@@ -139,14 +142,18 @@ service or credential, or shared infrastructure goes to the owner.
    whatever its queries return (`docs/spec/fields/sealed.yaml`, Audience), and confidentiality
    fails closed: an audience without a verified keyless root is keyed.
 7. **Cost is what is touched.** Every path costs what it reads, writes or returns times a
-   logarithmic factor; a quadratic is a bug. A value keeps one representation inside the system.
-8. **Typed and measured.** Every visible failure is a typed lexicon code. Problems are found by
+   logarithmic factor; a quadratic is a bug. A live value keeps one representation inside the system; a frozen
+   persistence surface (principle 9) and a derived index projection (a vector index's `int8`
+   codes) are not second representations.
+8. **Typed and measured.** Every visible failure is a typed lexicon code. Untrusted or external
+   input (arguments, peer frames, deployment answers) fails only its call, link or session; a store
+   instance ends only on an event `docs/spec/storage/end.md` lists (Events, Failed). Problems are found by
    reading the paths, by cross-model review and by one seeded whole-system oracle
    (`node packages/embedded/bench/run.ts --race oracle`); no example suites. Its growth sweep is the
    quadratic gate: an operation whose counted work a unit grows more than twofold when one size axis
    grows tenfold, from at least 100 and past every fixed format bound (a chunk or block) so that a
    step across a bound is no red and a constant base hides no quadratic, is red. Size is reported,
-   never gated.
+   never gated. The domain gates (`--race gates`) cover the faults the oracle cannot drive.
 9. **Nothing ships for compatibility before release.** A protocol or layout change rotates its
    contract and deletes the old path; no aliases or translation paths. The three frozen surfaces
    are the only ones read across versions: the outbox (`docs/spec/storage/outbox.md`, Frozen), the
@@ -166,7 +173,8 @@ service or credential, or shared infrastructure goes to the owner.
     staged writes belong to the transaction and its savepoints, never a per-call shadow); a call
     valid only after another is a state or a typestate; a consumer requiring a prerequisite
     receives it from the state that holds it, never by reading an unset slot; a derived value is
-    derived, never stored beside its source. Protocol state whose invariant spans a push, a
+    derived, never stored beside its source. Every hold, cache or wait belongs to the state variant
+    whose exit drops it; no transition leaves a hold of an ended phase alive. Protocol state whose invariant spans a push, a
     reconnect or a restart is persisted in the store or re-derived from it on open, never held only
     in memory. A state changes only on its owner's thread, queue or actor. An invalid combination
     that can be written down is a bug whether or not any path reaches it.

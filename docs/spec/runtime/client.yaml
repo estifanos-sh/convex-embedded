@@ -214,9 +214,8 @@ Erased:
 
 Sides:
   rule: >-
-    The device's connection is two independent states: the local runtime's (opening, ready, or
-    `failed` holding the error the open failed with or the failure that ended the open store,
-    sync/status.yaml, Hosts) and replication's as the core derives it
+    The device's connection is two independent states: the local runtime's (sync/status.yaml,
+    LocalState) and replication's as the core derives it
     (sync/status.yaml, States), so local reads and writes go on while replication is offline or in a
     recoverable error. A failure carries a code for recovery decisions and a message for diagnosis
     only. Applications read Convex's `ConnectionState`, written whenever one of its facts moves, built
@@ -228,6 +227,7 @@ Sides:
   from:
     [
       sync/status.Convex,
+      sync/status.LocalState,
       sync/status.States,
       sync/status.Facts,
       sync/status.Inflight,
@@ -236,7 +236,7 @@ Sides:
 
 Persisted:
   rule: >-
-    The local runtime's `ready` state carries `persisted`, whether the host keeps the store until the
+    The local runtime's `ready` state (sync/status.yaml, LocalState) carries `persisted`, whether the host keeps the store until the
     application or the user removes it. A store in a host's files (Node, Bun, React Native, and the
     Swift and Kotlin clients on iOS and Android, sync/status.yaml, Hosts) is persisted. A browser
     store is persisted while the origin's storage is: the page reads
@@ -246,7 +246,7 @@ Persisted:
     request is never waited on before `ready`, since a browser may hold it on a permission prompt;
     an absent or refused API answers false. A store the browser evicted is no local fact
     (storage/opfs.md, Evicted).
-  from: [Sides, principles.Events, principles.Explicit]
+  from: [Sides, sync/status.LocalState, principles.Events, principles.Explicit]
 
 Reports:
   rule: >-

@@ -23,14 +23,11 @@ Reserve:
 
 Partitioned:
   rule: >-
-    `upload` and `uploaded` name the partition the store stands in, and the deployment reserves and
-    binds only when it is the caller's identity key (the unauthenticated one for none); otherwise
-    it answers `unbound`, writing nothing, as a push naming another partition is answered
-    (mutations/admission.yaml, Partitioned), so no upload is filed under an identity its device's
-    store does not hold. An `unbound` answer lets the upload's claim go, keeps its receipt, and the
-    lane sends nothing more until the session authenticates again or opens a socket anew, or its
-    store leaves the partition (mutations/admission.yaml, Unbound).
-  from: [Reserve, Bind, mutations/admission.Partitioned, principles.Authorization]
+    `upload` and `uploaded` are held to the partition guard (sync/auth/switch.yaml,
+    PartitionedLane), as a push is (mutations/admission.yaml, Partitioned): the deployment reserves
+    and binds only under the caller's identity key. An `unbound` answer lets the upload's claim go
+    and keeps its receipt (mutations/admission.yaml, Unbound).
+  from: [Reserve, Bind, sync/auth/switch.PartitionedLane, principles.Authorization]
 
 One:
   rule: >-

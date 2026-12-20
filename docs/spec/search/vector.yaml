@@ -5,7 +5,7 @@
 Surface:
   rule: >-
     `ctx.vectorSearch(table, index, { vector, limit, filter })` exists in actions alone and answers
-    `{ _id, _score }` rows. As convex-js, it refuses a `vector` that is not a non-empty array and
+    `{ _id, _score }` rows from the rows the device holds, online or off. As convex-js, it refuses a `vector` that is not a non-empty array and
     calls any `filter` given; as Convex's runtime, a table or index that is no string, an element
     that is not a finite number and a `limit` that is no `u32` are refused
     `EMBEDDED_INVALID_ARGUMENT`, an element beyond `f32`'s range narrows to an infinity, and

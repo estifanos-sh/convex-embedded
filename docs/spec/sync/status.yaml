@@ -65,30 +65,25 @@ Hosts:
     `protocolFlow`) and the failure replication ended by (`watchFailure`, a `ClientError` of
     `EmbeddedError` or nil; `failureFlow`, a `ClientException.EmbeddedException` or null), each the
     current value first and then each change, as the core's `status` reports them. Every client
-    publishes the local runtime's state, the current value first and then each change: the
-    TypeScript client's connection state's `local`, which its adapters read (Convex), Swift's
-    `watchLocalState` and Kotlin's `localStateFlow` (runtime/client.yaml, Sides, Persisted). It
-    reads `idle` until a call opens the store, `unopened` while that open is asked, `ready` with
-    `persisted` once it answers, `failed` with the error the open failed with or with the failure
-    that ended the open store, and `closed` once a close the client asked for fences it. The store
-    ends for its host when the host's own turn or call into the core fails, the event that refuses
-    everything waiting on the core (storage/end.md, Unknown), or when the core tells it `ended`, a
-    reopen it made under the host having failed (runtime/calls.yaml, Ended); those events alone
-    report `failed`, a reopen that succeeds (storage/end.md, Reopen) reporting nothing, and
-    replication's `terminal` end leaving the local state as it was. A `failed`
-    state stands until a later open reports `unopened`, so no `ready` replaces it, and nothing is
-    reported after a close the client asked for.
-  from:
-    [
-      Facts,
-      Inflight,
-      Protocol,
-      Failed,
-      runtime/client.Sides,
-      runtime/client.Persisted,
-      runtime/calls.Ended,
-      principles.Events,
-    ]
+    publishes the local runtime's state (LocalState): the TypeScript client's connection state's
+    `local`, which its adapters read (Convex), Swift's `watchLocalState` and Kotlin's
+    `localStateFlow`.
+  from: [Facts, Inflight, Protocol, Failed, LocalState, runtime/client.Sides, principles.Events]
+
+LocalState:
+  rule: >-
+    The local runtime's state, the current value first and then each change, reads `idle` until a
+    call opens the store, `unopened` while that open is asked, `ready` with `persisted`
+    (runtime/client.yaml, Persisted) once it answers, `failed` with the error the open failed with
+    or with the failure that ended the open store, and `closed` once a close the client asked for
+    fences it. The store ends for its host when the host's own turn or call into the core fails, the
+    event that refuses everything waiting on the core (storage/end.md, Unknown), or when the core
+    tells it `ended`, a reopen it made under the host having failed (runtime/calls.yaml, Ended);
+    those events alone report `failed`, a reopen that succeeds (storage/end.md, Reopen) reporting
+    nothing, and replication's `terminal` end leaving the local state as it was. A `failed` state
+    stands until a later open reports `unopened`, so no `ready` replaces it, and nothing is reported
+    after a close the client asked for.
+  from: [runtime/calls.Ended, principles.Events]
 
 Paused:
   rule: >-

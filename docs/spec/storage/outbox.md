@@ -11,7 +11,7 @@ The outbox is one of Principle 9's three frozen surfaces, with sealed data (`doc
 to what it holds is a new version, and no layout, engine, wire, pack or contract change can make it
 unreadable.
 One module of the store crate reads and writes the format, and it reads nothing of the store.
-A queued call has two forms, two values and not one value kept twice. The call here is the form
+A queued call has two forms. The call here is the form
 bound for the deployment, frozen once laid (Coded), which an emptying carries and a later version
 replays (Reconcile, Replay). The store's queued push is the device's form, which the store keeps
 changing until the call settles: its rows by their device ids, each image whole with the names of
@@ -29,8 +29,7 @@ copy or frame whose tag does not hold reads as one whose checksum fails: a copy 
 longer holds therefore holds no file: the store beside it is foreign under that key too
 (storage/cipher.md, Foreign) and is emptied, and the outbox opens empty, its bytes written over as
 it grows. The key never returns, since the slot that lost it is filled before the open reads a
-byte, so a store whose key is lost loses its unsent writes with it, as a wiped device does, the one
-loss of a write by design; keeping them sealed would hold bytes no key opens in the four files the
+byte, so a store whose key is lost loses its unsent writes with it, as a wiped device does; keeping them sealed would hold bytes no key opens in the four files the
 new outbox writes. A file of format 6, 7, 8 or 9 an open finds current is read as it lies until the
 store opened; it is then synced and written again as format 10 by a compaction: one of 6 or 7 under
 a newly drawn id, the compaction first moving every kept run, sealed, to the other kept file, and

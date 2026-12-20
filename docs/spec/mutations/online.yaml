@@ -68,26 +68,12 @@ Offline:
     sent before a close that took its answer runs once: the deployment answers its resend from its
     receipt (storage/outbox.md, Twice). Reach decides one thing only, when a
     mutation waiting on an unreached field (runtime/kernel.yaml, Loaded) stops waiting for the
-    field and waits for the deployment. The deployment is out of reach while the host reports its network down, whatever
-    the attempts counted, and once an attempt of the session failed since it last answered and no
-    socket is open: the first failed dial, or a dial unanswered until Convex's inactivity close,
-    ends the wait, though watches still read an `unopened` session connected (queries/watches.yaml,
-    Connected). The host reports how each socket ended as a fact: the deployment's close frame, its
-    code and reason, or a failure on the device. A socket the deployment answered and then closed
-    with its reason, as it closes one whose mutation failed its retries, is no failed attempt: the
-    dial after it decides, as Convex's client sends a mutation once its socket opens again, though
-    watches read the store meanwhile; nor is the restart an `AuthError` makes on any socket, which
-    the deployment answered, as Convex's client stops and restarts its socket to authenticate
-    again (sync/remote.yaml, Tokens); nor is any socket the host's network took, whose reach the
-    network decides. Every other end of an answered socket is one, after the attempts that failed
-    in a row before it answered: the client closing it on a protocol failure or Convex's inactivity
-    close, a frame it could not send, a socket failure on the device, or a close naming no reason.
-    No event of a socket that stays answered moves that count, so its end after any length of
-    health counts on the attempts before it.
+    field and waits for the deployment (sync/driver.yaml, Reach says when it is out of reach).
   from:
     [
       Deployment,
       Barrier,
+      sync/driver.Reach,
       principles.Deterministic,
       principles.Events,
       principles.Convex,
