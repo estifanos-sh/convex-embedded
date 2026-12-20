@@ -38,19 +38,25 @@ impl Tape {
     }
 }
 
-/// A failure's class: its check and what it found with every number erased, so one defect met at
-/// another page, block or device is one class.
+/// A failure's class: its check and what it found with every word holding a digit erased (a
+/// count, an id, a key), so one defect met at another page, block or device is one class.
 fn class(check: &str, found: &str) -> String {
     let mut erased = String::with_capacity(found.len());
-    for char in found.chars() {
-        if char.is_ascii_digit() {
-            if !erased.ends_with('#') {
-                erased.push('#');
-            }
-        } else {
-            erased.push(char);
+    let mut word = String::new();
+    for char in found.chars().chain([' ']) {
+        if char.is_alphanumeric() || matches!(char, '|' | '-' | '_') {
+            word.push(char);
+            continue;
         }
+        erased.push_str(if word.chars().any(|c| c.is_ascii_digit()) {
+            "#"
+        } else {
+            &word
+        });
+        word.clear();
+        erased.push(char);
     }
+    erased.pop();
     format!("{check} | {erased}")
 }
 

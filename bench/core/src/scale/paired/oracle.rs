@@ -44,12 +44,16 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 15 kinds, and `quiet`: 31 actions.
+/// One step. Per device: 19 kinds, and `quiet`: 39 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
     /// `pages:create` in the space, its view opened at once as the demo's editor opens it.
     Page {
+        at: usize,
+    },
+    /// `pages:create` in the space, its view left closed, as a page made from a list or a link.
+    Draft {
         at: usize,
     },
     /// The page view of `page` opened.
@@ -79,6 +83,21 @@ pub(super) enum Act {
     },
     /// A keystroke at the end of `block` (`blocks:type`).
     Type {
+        at: usize,
+        block: usize,
+    },
+    /// Enter before `block`'s last character (`blocks:split`): the new block seeded with it.
+    Break {
+        at: usize,
+        block: usize,
+    },
+    /// `block`'s whole text replaced with another, as a paste over a selection (`blocks:type`).
+    Retype {
+        at: usize,
+        block: usize,
+    },
+    /// `block`'s whole text deleted (`blocks:type` of "").
+    Clear {
         at: usize,
         block: usize,
     },
@@ -145,11 +164,13 @@ pub(super) struct Rooms {
     space: Value,
     pages: Vec<Page>,
     blocks: Vec<Block>,
-    /// Calls that have not settled, each `(device, call, what it was)`.
-    pending: Vec<(usize, u32, String)>,
+    /// Calls that have not settled, each `(device, call, what it was, excused)`.
+    pending: Vec<(usize, u32, String, bool)>,
     /// Every check that failed, its name and what it found.
     failed: Vec<(&'static str, String)>,
     watches: u32,
+    /// The block keys handed out: a call that has not settled still holds its key.
+    keys: usize,
 }
 
 impl Rooms {
@@ -184,6 +205,7 @@ impl Rooms {
             pending: Vec::new(),
             failed: Vec::new(),
             watches: WATCHES,
+            keys: 0,
         };
         for at in 0..DEVICES {
             rooms.view(at, 0)?;
@@ -197,8 +219,16 @@ impl Rooms {
     }
 
     /// Starts `name` on device `at` and hands the core nothing more: the call settles now, as a
-    /// device run does, or once the turns it waits for are taken.
-    fn call(&mut self, at: usize, name: &str, args: &Value) -> Result<Option<Value>, String> {
+    /// device run does, or once the turns it waits for are taken. `excused` when the world already
+    /// took its target away (a block removed, a page trashed), so the handler's own error is
+    /// Convex's answer.
+    fn call(
+        &mut self,
+        at: usize,
+        name: &str,
+        args: &Value,
+        excused: bool,
+    ) -> Result<Option<Value>, String> {
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
         peer.driven.drive(vec![CoreInput::Call {
@@ -206,18 +236,22 @@ impl Rooms {
             request: request(CallKind::Mutation, name, args),
         }])?;
         if let Some(answer) = peer.driven.settled(call) {
-            return Ok(self.answered(at, name, answer));
+            return Ok(self.answered(at, name, answer, excused));
         }
-        self.pending.push((at, call, name.to_owned()));
+        self.pending.push((at, call, name.to_owned(), excused));
         Ok(None)
     }
 
-    fn answered(&mut self, at: usize, name: &str, answer: CoreAnswer) -> Option<Value> {
+    fn answered(
+        &mut self,
+        at: usize,
+        name: &str,
+        answer: CoreAnswer,
+        excused: bool,
+    ) -> Option<Value> {
         match answer {
             CoreAnswer::Returned { value } => Value::decode(&value).ok(),
-            // The handler's own `ConvexError` (a block another device removed first) is Convex's
-            // answer; a typed Embedded code or a failed call is the device's.
-            CoreAnswer::Threw { failure } if failure.code.is_none() => None,
+            CoreAnswer::Threw { failure } if excused && failure.code.is_none() => None,
             CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => {
                 self.failed.push((
                     "written",
@@ -235,15 +269,15 @@ impl Rooms {
 
     /// The calls that settled since the last step.
     fn collect(&mut self) {
-        for (at, call, name) in std::mem::take(&mut self.pending) {
+        for (at, call, name, excused) in std::mem::take(&mut self.pending) {
             let settled = self
                 .world
                 .peers
                 .get_mut(at)
                 .and_then(|peer| peer.driven.settled(call));
             match settled {
-                Some(answer) => drop(self.answered(at, &name, answer)),
-                None => self.pending.push((at, call, name)),
+                Some(answer) => drop(self.answered(at, &name, answer, excused)),
+                None => self.pending.push((at, call, name, excused)),
             }
         }
     }
@@ -349,7 +383,7 @@ impl Rooms {
     fn act(&mut self, act: &Act) -> Result<(), String> {
         let space = self.space.clone();
         match *act {
-            Act::Page { at } => {
+            Act::Page { at } | Act::Draft { at } => {
                 let made = self.call(
                     at,
                     "pages:create",
@@ -359,6 +393,7 @@ impl Rooms {
                         ("after", Value::Null),
                         ("title", Value::String(String::new())),
                     ]),
+                    false,
                 )?;
                 if let Some(id) = made {
                     self.pages.push(Page {
@@ -367,17 +402,18 @@ impl Rooms {
                         title: [String::new(), String::new()],
                         trashed: false,
                     });
-                    self.view(at, self.pages.len() - 1)?;
+                    if matches!(act, Act::Page { .. }) {
+                        self.view(at, self.pages.len() - 1)?;
+                    }
                 }
             }
             Act::Open { at, page } => self.view(at, page)?,
             Act::Close { at, page } => self.unview(at, page)?,
             Act::Title { at, page } => {
-                let Some((id, base)) = self
-                    .pages
-                    .get(page)
-                    .and_then(|made| Some((made.id.clone(), made.title.get(at)?.clone())))
-                else {
+                let Some((id, base)) = self.named(at, page).and_then(|id| {
+                    let base = self.pages.get(page)?.title.get(at)?.clone();
+                    Some((id, base))
+                }) else {
                     return Ok(());
                 };
                 let typed = format!("{base}t");
@@ -390,25 +426,27 @@ impl Rooms {
                         ("title", Value::String(typed.clone())),
                         ("base", Value::String(base)),
                     ]),
+                    self.trashed(page),
                 )?;
                 if let Some(title) = self.pages.get_mut(page).and_then(|p| p.title.get_mut(at)) {
                     *title = typed;
                 }
             }
             Act::Trash { at, page } => {
-                let Some(id) = self.pages.get(page).map(|made| made.id.clone()) else {
+                let Some(id) = self.named(at, page) else {
                     return Ok(());
                 };
-                self.call(at, "pages:trash", &object(&[("id", id)]))?;
+                let excused = self.trashed(page);
+                self.call(at, "pages:trash", &object(&[("id", id)]), excused)?;
                 if let Some(made) = self.pages.get_mut(page) {
                     made.trashed = true;
                 }
             }
             Act::Block { at, page } => {
-                let Some(id) = self.pages.get(page).map(|made| made.id.clone()) else {
+                let Some(id) = self.named(at, page) else {
                     return Ok(());
                 };
-                let key = format!("oracle-{}", self.blocks.len());
+                let key = self.key();
                 let made = self.call(
                     at,
                     "blocks:insert",
@@ -422,6 +460,7 @@ impl Rooms {
                         ("props", object(&[])),
                         ("text", Value::String(String::new())),
                     ]),
+                    self.trashed(page),
                 )?;
                 if made.is_some() {
                     self.blocks.push(Block {
@@ -433,11 +472,17 @@ impl Rooms {
                     });
                 }
             }
-            Act::Type { at, block } => {
+            Act::Type { at, block } | Act::Retype { at, block } | Act::Clear { at, block } => {
                 let Some((key, base)) = self.typed(at, block) else {
                     return Ok(());
                 };
-                let typed = format!("{base}z");
+                let typed = match act {
+                    Act::Type { .. } => format!("{base}z"),
+                    Act::Retype { .. } if base.starts_with('y') => "z".to_owned(),
+                    Act::Retype { .. } => "y".to_owned(),
+                    _ => String::new(),
+                };
+                let excused = self.away(block);
                 self.call(
                     at,
                     "blocks:type",
@@ -447,18 +492,26 @@ impl Rooms {
                         ("text", Value::String(typed.clone())),
                         ("base", Value::String(base)),
                     ]),
+                    excused,
                 )?;
                 if let Some(text) = self.blocks.get_mut(block).and_then(|b| b.text.get_mut(at)) {
                     *text = typed;
                 }
             }
-            Act::Split { at, block } => {
+            Act::Split { at, block } | Act::Break { at, block } => {
                 let Some((key, base)) = self.typed(at, block) else {
                     return Ok(());
                 };
                 let page = self.blocks.get(block).map_or(0, |made| made.page);
-                let split = format!("oracle-{}", self.blocks.len());
-                let end = u32::try_from(base.encode_utf16().count()).unwrap_or(u32::MAX);
+                let split = self.key();
+                // Enter at the end, or before the last character: the new block seeded with it.
+                let cut = match act {
+                    Act::Break { .. } => base.char_indices().last().map_or(0, |(at, _)| at),
+                    _ => base.len(),
+                };
+                let (head, tail) = (base[..cut].to_owned(), base[cut..].to_owned());
+                let end = u32::try_from(head.encode_utf16().count()).unwrap_or(u32::MAX);
+                let excused = self.away(block);
                 let made = self.call(
                     at,
                     "blocks:split",
@@ -471,12 +524,21 @@ impl Rooms {
                         ("props", object(&[])),
                         ("base", Value::String(base)),
                     ]),
+                    excused,
                 )?;
                 if made.is_some() {
+                    if let Some(text) = self.blocks.get_mut(block).and_then(|b| b.text.get_mut(at))
+                    {
+                        *text = head;
+                    }
+                    let mut text = [String::new(), String::new()];
+                    if let Some(shown) = text.get_mut(at) {
+                        *shown = tail;
+                    }
                     self.blocks.push(Block {
                         page,
                         key: split,
-                        text: [String::new(), String::new()],
+                        text,
                         removed: false,
                         from: Some(block),
                     });
@@ -486,10 +548,12 @@ impl Rooms {
                 let Some(key) = self.blocks.get(block).map(|made| made.key.clone()) else {
                     return Ok(());
                 };
+                let excused = self.away(block);
                 self.call(
                     at,
                     "blocks:remove",
                     &object(&[("blocks", Value::Array(vec![Value::String(key)]))]),
+                    excused,
                 )?;
                 if let Some(made) = self.blocks.get_mut(block) {
                     made.removed = true;
@@ -607,6 +671,7 @@ impl Rooms {
             choices.push((Act::Crash { at }, 1));
             if self.pages.len() < PAGES {
                 choices.push((Act::Page { at }, 1));
+                choices.push((Act::Draft { at }, 1));
             }
             if self.busy(at) {
                 choices.push((Act::Serve { at }, 4));
@@ -644,8 +709,11 @@ impl Rooms {
                     continue;
                 }
                 choices.push((Act::Type { at, block }, 2));
+                choices.push((Act::Retype { at, block }, 1));
+                choices.push((Act::Clear { at, block }, 1));
                 if self.blocks.len() < BLOCKS {
                     choices.push((Act::Split { at, block }, 1));
+                    choices.push((Act::Break { at, block }, 1));
                 }
                 choices.push((Act::Remove { at, block }, 1));
             }
@@ -746,6 +814,39 @@ impl Rooms {
             }
         }
         Ok(())
+    }
+
+    /// A block key no call took before.
+    fn key(&mut self) -> String {
+        self.keys += 1;
+        format!("oracle-{}", self.keys)
+    }
+
+    /// The id device `at`'s editor names page `page` by: the one its view shows, as the demo's
+    /// editor takes it from the query it renders (the hosted id once the page landed), else the
+    /// one its create answered.
+    fn named(&self, at: usize, page: usize) -> Option<Value> {
+        if let Some(Value::Object(shown)) = self.shown(at, page, false)
+            && let Some(Value::Object(row)) = shown.get("page")
+            && let Some(id @ Value::String(_)) = row.get("_id")
+        {
+            return Some(id.clone());
+        }
+        self.pages.get(page).map(|made| made.id.clone())
+    }
+
+    /// Whether page `page` was trashed.
+    fn trashed(&self, page: usize) -> bool {
+        self.pages.get(page).is_some_and(|made| made.trashed)
+    }
+
+    /// Whether block `block` is gone, or its page trashed.
+    fn away(&self, block: usize) -> bool {
+        self.gone(block)
+            || self
+                .blocks
+                .get(block)
+                .is_some_and(|made| self.trashed(made.page))
     }
 
     /// Whether block `block`, or one it was split from, was removed.

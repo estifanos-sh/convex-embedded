@@ -52,7 +52,7 @@
   },
   {
     "side": "oracle",
-    "class": "kept | device # shows block block-# the deployment does not hold",
+    "class": "kept | device # shows block # the deployment does not hold",
     "steps": [
       {
         "op": "remove",
@@ -79,5 +79,177 @@
     ],
     "owner": "unrouted",
     "cause": "a block removed by the co-member while this device split and typed into it, both refused: once quiet the device still shows the block (principles.Deterministic: online, an answer is the deployment's)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:type:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "moved",
+        "at": 0
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 2
+      }
+    ],
+    "owner": "unrouted",
+    "cause": "a block this device split off and has not pushed is not found by its own next keystroke, once the co-member's keystroke in the split block landed and this device took the moved queries (principles.NoLoss)"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "block",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "retype",
+        "at": 1,
+        "block": 2
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "trash",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "title",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 2
+      },
+      {
+        "op": "draft",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "unrouted",
+    "cause": "a page created after two writes its device makes to a trashed page and a block of it born offline never reaches the deployment (principles.NoLoss)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "split",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 3
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 5
+      }
+    ],
+    "owner": "unrouted",
+    "cause": "once quiet after a relaunch, a split of the block the co-member split off is refused MOVED by the device's own run: its seen stamp or order row parts from the block's (principles.Deterministic)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD blocks.content of # is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "remove",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      }
+    ],
+    "owner": "unrouted",
+    "cause": "online, a keystroke in a block both members removed, which this device still shows, is refused EMBEDDED_UNHELD instead of waiting for the field (principles.Deterministic)"
   }
 ]
