@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Stand};
 use serde::{Deserialize, Serialize};
 use value::Value;
 
@@ -753,6 +753,10 @@ impl Rooms {
         let call = peer.driven.next_call();
         let mut asked = request(CallKind::Mutation, name, args);
         asked.landed = landed;
+        // docs/spec/runtime/kernel.yaml, Gated
+        asked.stand = Stand::Provider {
+            provider: peer.provider,
+        };
         peer.driven.drive(vec![CoreInput::Call {
             call,
             request: asked,
