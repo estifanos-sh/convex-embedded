@@ -254,7 +254,7 @@ export class StoredCheck {
     const ns = FILES.map(({ n }) => n);
     if (JSON.stringify(there.map(({ n }) => n)) !== JSON.stringify(ns))
       failures.push(`landed: the deployment holds rows ${JSON.stringify(there)}`);
-    if (JSON.stringify(here) !== JSON.stringify(there))
+    if (!StoredCheck.#same(here, there, "attachments"))
       failures.push(`landed: the device holds ${JSON.stringify(here)}`);
     for (const row of there)
       if (row.sha256 !== digest(row.n) || row.size !== held(row.n).length)
@@ -412,9 +412,9 @@ export class StoredCheck {
     })) as number[];
     if (nestedCopies.some((count) => count !== 1))
       failures.push(`nested: the deployment stores copies ${JSON.stringify(nestedCopies)}`);
-    const values = (rows: Folder[]) => JSON.stringify(rows.filter(({ n }) => n < NORMALIZED));
+    const values = (rows: Folder[]) => rows.filter(({ n }) => n < NORMALIZED);
     const nestedHere = (await device.query(folders, { run })) as Folder[];
-    if (values(nestedHere) !== values(nestedThere))
+    if (!StoredCheck.#same(values(nestedHere), values(nestedThere), "folders"))
       failures.push(`nested: the device holds ${JSON.stringify(nestedHere)}`);
 
     // Each answer the device's run gave, offline and then online, against the deployment's replay
@@ -467,22 +467,23 @@ export class StoredCheck {
     const settledThere = ((await hosted.query(folders, { run })) as Folder[])
       .find((row) => row.n === NORMALIZED + 1)
       ?.held.map(({ value }) => (value === "null" ? null : value));
-    const settledWanted = (stranded: string | null) => [
+    // The device names the row it minted by that id, whichever spelling asks ({@link First}).
+    const settledWanted = (stranded: string | null, row: string | null) => [
       null,
       hostedFile,
       hostedFile,
       null,
       stranded,
-      hostedRow,
-      hostedRow,
+      row,
+      row,
       null,
       null,
     ];
     if (
       JSON.stringify(settled.slice(0, -1)) !==
-        JSON.stringify(settledWanted(pendingThere[2] ?? null)) ||
+        JSON.stringify(settledWanted(pendingThere[2] ?? null, pending[3] ?? null)) ||
       JSON.stringify(settledThere?.slice(0, -1)) !==
-        JSON.stringify(settledWanted(pendingThere[2] ?? null))
+        JSON.stringify(settledWanted(pendingThere[2] ?? null, hostedRow))
     )
       failures.push(
         `normalize: online the device answers ${JSON.stringify(settled)}, the deployment ${JSON.stringify(settledThere ?? null)}`,
@@ -1035,6 +1036,28 @@ export class StoredCheck {
       writeFileSync(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /**
+   * Whether the device's rows are the deployment's, each `_id` the deployment's or the id this
+   * device minted the row under, which it reads for the store's life ({@link First}).
+   */
+  static #same(
+    this: void,
+    here: readonly object[],
+    there: readonly object[],
+    table: string,
+  ): boolean {
+    return (
+      here.length === there.length &&
+      here.every((row, at) => {
+        const theirs = there[at];
+        if (theirs === undefined) return false;
+        const mine = String(Reflect.get(row, "_id"));
+        if (mine !== Reflect.get(theirs, "_id") && Minted.owner(mine) !== table) return false;
+        return JSON.stringify({ ...row, _id: "" }) === JSON.stringify({ ...theirs, _id: "" });
+      })
+    );
   }
 
   /** The SHA-256 of the file `fileSalted` stores of `bytes` bytes salted `salt`. */

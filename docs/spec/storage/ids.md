@@ -133,8 +133,8 @@ names it, whatever its table.
 `normalizeId` answers a minted spelling of a replicated table as written, or as the id its row is
 filed under, whether or not the row exists, for a minted spelling is a lineage every store files its
 row under (First); a minted spelling of `_storage` or `_scheduled_functions` only if this run
-minted it, else `null`; and a hosted id unless its table number, or the table another number
-names, says another table. Existence is never checked.
+minted it, else `null`; and a hosted id, as the id its row is filed under (First), unless its table
+number, or the table another number names, says another table. Existence is never checked.
 
 ## Spelled
 
