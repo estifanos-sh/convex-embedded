@@ -3,7 +3,7 @@
 
 Shape:
   rule: >-
-    The library's public API is convex-mobile's Android client (`dev.convex.android`), its names,
+    The library's public API is convex-mobile's Android client (`sh.estifanos.convex.embedded`), its names,
     signatures and types spelled as the official SDK spells them, its generated bindings' among
     them (`WebSocketState.CONNECTING`, `NoPointer`, `SubscriptionHandle`, `ClientException`,
     `MobileConvexClientInterface`, `AuthProvider`, `AuthState`, `ConvexClientWithAuth`, the
@@ -71,11 +71,11 @@ Store:
 
 Packed:
   rule: >-
-    The Gradle plugin `dev.convex.embedded` is a precompiled script plugin in an included build,
+    The Gradle plugin `sh.estifanos.convex.embedded` is a precompiled script plugin in an included build,
     the shape Android's own recipes give build logic that registers a generated source with the
     Android Gradle plugin's variant API, which a script applied with `apply(from)` cannot reach: an
-    application includes that build in its settings (`pluginManagement { includeBuild(...) }`) and
-    applies the plugin to its app module. Its
+    application applies the plugin to its app module (from a checkout it first includes that build
+    in its settings, `pluginManagement { includeBuild(...) }`). Its
     `packConvexEmbedded<Variant>`, one task a variant, runs `platform.mjs` from the application's
     installation of the package, which finds the application by the rule the Vite and Metro
     adapters follow, bundles the device functions and compiles them with the packer the package
@@ -93,6 +93,17 @@ Packed:
     - name: android/gradle-recipes
       what: a precompiled plugin adding a generated source folder (`addGeneratedSourceFolder`)
       url: https://github.com/android/gradle-recipes
+
+Published:
+  rule: >-
+    The library and the plugin release to Maven Central together, in lockstep with the npm package:
+    group `sh.estifanos.convex.embedded`, the library as artifact `android` and the plugin under its
+    id, each at the version of `packages/embedded/package.json`, which both builds read, and each
+    carrying `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` under `META-INF`. The AAR keeps `META-INF/LICENSE` and `NOTICE`, which Android's packaging drops unless told to keep them. The
+    library's AAR holds the JNI libraries `node tools/build.ts mobile android` writes, so an app
+    builds no core. Test doubles (`FakeFfiClient`) are test sources and never in an artifact. A
+    release is signed when a signing key is given.
+  from: [Shape, Packed]
 
 Located:
   rule: >-

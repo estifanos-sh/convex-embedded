@@ -6,7 +6,7 @@ Shape:
     The library is convex-swift's `ConvexMobile`: `ConvexClient`, `ConvexClientWithAuth`,
     `AuthProvider`, `AuthState`, `ConvexEncodable` and the decoding wrappers keep the SDK's names,
     signatures and documentation (`ConvexMobile.swift`, `Encoding.swift` and `Decoding.swift` are
-    the SDK's, Apache License 2.0, per `NOTICE`), and the types the SDK takes from its UniFFI module
+    the SDK's, Apache License 2.0, per the root `NOTICE`), and the types the SDK takes from its UniFFI module
     (`MobileConvexClientProtocol`, `ClientError`, `WebSocketState`, `QuerySubscriber`,
     `SubscriptionHandle`, `AuthTokenProvider`) are declared in `Client.swift` with the same names
     and shapes, spelled as the SDK spells them, so code written against convex-swift compiles

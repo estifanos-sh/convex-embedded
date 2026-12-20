@@ -1869,9 +1869,9 @@ const JNI_SYMBOLS = [
     "transferAppend",
     "jsonRead",
     "close",
-  ].map((name) => `Java_dev_convex_embedded_host_Native_${name}`),
+  ].map((name) => `Java_sh_estifanos_convex_embedded_host_Native_${name}`),
   ...["attach", "settle", "slotted", "failure", "exportFile", "fileImport", "fileFill"].map(
-    (name) => `Java_dev_convex_embedded_rn_Native_${name}`,
+    (name) => `Java_sh_estifanos_convex_embedded_rn_Native_${name}`,
   ),
 ];
 // The C the Android module (`android/CMakeLists.txt`) links against: its row and value builders,
@@ -2242,41 +2242,39 @@ const placeSources = (source: string, destination: string): void => {
 const SWIFT = join(ROOT, "packages/swift");
 
 const ANDROID_TRIPLES = Object.values(ANDROID_TARGETS);
-const SWIFT_NOTICE = "packages/swift/NOTICE";
-const KOTLIN_NOTICE = "packages/kotlin/NOTICE";
 
-/** What each artifact statically links (`tools/notices.ts`): its crates, per target, and the files the Convex SDKs wrote. */
+/** What each artifact statically links (`tools/notices.ts`): its crates, per target. */
 const SWIFT_SHIPMENT: Shipment = {
   linked: [{ crate: "host", targets: IOS_TRIPLES }],
-  derived: [SWIFT_NOTICE],
+};
+const KOTLIN = join(ROOT, "packages/kotlin");
+const KOTLIN_SHIPMENT: Shipment = {
+  linked: [{ crate: "host", targets: ANDROID_TRIPLES }],
 };
 const PACKAGE_NAME = "@estifanos-sh/convex-embedded";
 const PLATFORM_SHIPMENTS: Record<string, Shipment> = {
-  embedded: { linked: [{ crate: "node", targets: ["wasm32-wasip1"] }], derived: [] },
+  embedded: { linked: [{ crate: "node", targets: ["wasm32-wasip1"] }] },
   "darwin-arm64": {
     linked: [
       { crate: "node", targets: ["aarch64-apple-darwin"] },
       { crate: "runtime", targets: ["aarch64-apple-darwin"] },
     ],
-    derived: [],
   },
   "linux-x64-gnu": {
     linked: [{ crate: "runtime", targets: ["x86_64-unknown-linux-gnu"] }],
-    derived: [],
   },
   "react-native": {
     linked: [{ crate: "host", targets: [...IOS_TRIPLES, ...ANDROID_TRIPLES] }],
-    derived: [SWIFT_NOTICE, KOTLIN_NOTICE],
   },
 };
 
 /**
- * The license files an artifact carries, written into `directory`: the license, the Apache
- * License 2.0 the notices cite, and the notices for what `shipment` links.
+ * The license files an artifact carries, written into `directory`: the license, the NOTICE that
+ * names the files derived from the Convex SDKs, and the notices for what `shipment` links.
  */
 const noticed = (directory: string, heading: string, shipment: Shipment): void => {
   copyFileSync(join(ROOT, "LICENSE"), join(directory, "LICENSE"));
-  copyFileSync(join(ROOT, "LICENSE-APACHE-2.0"), join(directory, "LICENSE-APACHE-2.0"));
+  copyFileSync(join(ROOT, "NOTICE"), join(directory, "NOTICE"));
   writeFileSync(
     join(directory, "THIRD_PARTY_NOTICES"),
     new Notices(ROOT).render(heading, shipment),
@@ -2332,7 +2330,6 @@ const swiftRelease = (version: string | undefined, dir: string | undefined): voi
     copyFileSync(join(SWIFT, "Plugins", file), at);
   }
   noticed(tree, "the Swift package", SWIFT_SHIPMENT);
-  copyFileSync(join(SWIFT, "NOTICE"), join(tree, "NOTICE"));
   console.log(`checksum ${checksum}`);
   built(tree);
   built(zip);
@@ -2656,7 +2653,8 @@ const built = (artifact: string): void => {
 /**
  * Every package published beside `PACKAGE` at its version, each carrying its license and the
  * notices for what it links: they publish in lockstep, and the main package names its platform
- * packages at that exact version.
+ * packages at that exact version. The Android library and the Gradle plugin read the version from
+ * `PACKAGE`'s manifest themselves and take their notices from here.
  */
 const lockstep = (): string => {
   const field = /^ {2}"version": "([^"]+)",$/m;
@@ -2676,6 +2674,15 @@ const lockstep = (): string => {
     );
   }
   noticed(PACKAGE, PACKAGE_NAME, PLATFORM_SHIPMENTS.embedded);
+  // Gradle packs `src/main/resources` into the library's and the plugin's jars.
+  for (const [directory, heading, shipment] of [
+    [KOTLIN, "the Android library", KOTLIN_SHIPMENT],
+    [join(KOTLIN, "plugin"), "the Gradle plugin", { linked: [] }],
+  ] as const) {
+    const meta = join(directory, "src/main/resources/META-INF");
+    mkdirSync(meta, { recursive: true });
+    noticed(meta, `sh.estifanos.convex.embedded: ${heading}`, shipment);
+  }
   return PLATFORMS;
 };
 

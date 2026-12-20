@@ -2,7 +2,7 @@
   "name": "embedded",
   "version": "0.0.0",
   "private": true,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "prepare": "vp config"

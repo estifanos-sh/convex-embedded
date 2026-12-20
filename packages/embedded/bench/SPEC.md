@@ -505,7 +505,7 @@ alternating across 10, 100 and 1,000 subscribers, at most one per type. Swift, o
 
 Kotlin, with `JAVA_HOME` and `ANDROID_HOME` set as for `node tools/build.ts hosts`:
 `gradle -p packages/kotlin testDebugUnitTest --tests '*AppliedBench*' -i`
-(`packages/kotlin/src/test/kotlin/dev/convex/android/AppliedBench.kt`). Each prints its counts and
+(`packages/kotlin/src/test/kotlin/sh/estifanos/convex/embedded/AppliedBench.kt`). Each prints its counts and
 fails a row past its bound.
 
 ### The publish gates

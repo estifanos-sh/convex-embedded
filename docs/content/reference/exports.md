@@ -29,4 +29,4 @@ pack compiler) on Linux x86-64 with glibc ([Node and Bun](../platform/node.md)).
 | `/_generated/component.js`, `/bundler`                                                                                         | read by Convex's code generator and the adapters; not for applications                                                                                                                                                                                                                                                                                                                                           |
 
 The iOS and Android clients are the Swift package `ConvexMobile` and the Android library
-`dev.convex.android` ([iOS](../platform/ios.md), [Android](../platform/android.md)).
+`sh.estifanos.convex.embedded` ([iOS](../platform/ios.md), [Android](../platform/android.md)).

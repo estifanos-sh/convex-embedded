@@ -21,9 +21,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import dev.convex.android.ConvexClientWithAuth
-import dev.convex.android.Session
-import dev.convex.android.SessionState
+import sh.estifanos.convex.embedded.ConvexClientWithAuth
+import sh.estifanos.convex.embedded.Session
+import sh.estifanos.convex.embedded.SessionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job

@@ -16,13 +16,9 @@ export interface Linked {
   readonly targets: readonly string[];
 }
 
-/**
- * What one artifact ships: the crates it is linked from, and the repository files that say which
- * of its sources the Convex SDKs wrote (Apache-2.0).
- */
+/** What one artifact ships: the crates it is linked from. */
 export interface Shipment {
   readonly linked: readonly Linked[];
-  readonly derived: readonly string[];
 }
 
 interface Crate {
@@ -87,12 +83,12 @@ export class Notices {
         }
       }
     }
-    const apache = this.normal(this.read("LICENSE-APACHE-2.0"));
+    const apache = this.terms(this.read("LICENSE"));
     const sections = [
       `${RULE}\nTHIRD-PARTY NOTICES: ${heading}\n${RULE}\n\n` +
-        "Convex Embedded is released under the MIT License (LICENSE). It includes, links or is\n" +
-        "derived from the software below, each under the license named with it. The Apache\n" +
-        "License 2.0 text is LICENSE-APACHE-2.0, beside this file.",
+        "Convex Embedded is released under the Apache License 2.0 (LICENSE). It includes or links\n" +
+        "the software below, each under the license named with it; the files it derives from the\n" +
+        "Convex SDKs are in NOTICE.",
     ];
     if (engine.has("runtime")) sections.push(this.quickjs());
     if (engine.has("icu")) sections.push(this.icu());
@@ -105,16 +101,16 @@ export class Notices {
           this.files("tools/notices/llvm"),
         ),
       );
-    sections.push(
-      this.titled(
-        "The Rust standard library (core, alloc, std), statically linked",
-        "Licensed under the Apache License 2.0 (LICENSE-APACHE-2.0) or the MIT license, at your\n" +
-          `option.\n\n${this.read("tools/notices/rust/LICENSE-MIT")}`,
-      ),
-    );
-    for (const file of shipment.derived)
-      sections.push(this.titled(`Derived from the Convex SDKs: ${file}`, this.read(file).trim()));
-    sections.push(this.crates(crates, apache));
+    if (targets.size > 0)
+      sections.push(
+        this.titled(
+          "The Rust standard library (core, alloc, std), statically linked",
+          "Licensed under the Apache License 2.0 (LICENSE) or the MIT license, at your\n" +
+            `option.\n\n${this.read("tools/notices/rust/LICENSE-MIT")}`,
+        ),
+      );
+    if (targets.size > 0) sections.push(this.crates(crates, apache));
+    else sections.push("This artifact includes no third-party software beyond the files above.");
     return `${sections.join("\n\n")}\n`;
   }
 
@@ -124,6 +120,11 @@ export class Notices {
 
   private normal(value: string): string {
     return value.replace(/\s+/g, " ").trim();
+  }
+
+  /** An Apache License 2.0 text's terms, which the appendix's copyright line does not change. */
+  private terms(value: string): string {
+    return this.normal(value.split("END OF TERMS AND CONDITIONS")[0] ?? "");
   }
 
   private titled(title: string, body: string): string {
@@ -169,7 +170,7 @@ export class Notices {
       if (files.length === 0) bare.push(label);
       for (const name of files) {
         const body = readFileSync(join(crate.directory, name), "utf8").trim();
-        const shown = this.normal(body) === apache ? "" : body;
+        const shown = this.terms(body) === apache ? "" : body;
         const digest = createHash("sha256").update(shown).digest("hex");
         const entry = texts.get(digest) ?? { text: shown, names: new Set<string>() };
         entry.names.add(label);
@@ -181,7 +182,7 @@ export class Notices {
       .map(({ text: body, names }) => {
         const crateList = [...names].sort().join("\n");
         return body === ""
-          ? `${crateList}\n\nLicensed under the Apache License, Version 2.0 (LICENSE-APACHE-2.0).`
+          ? `${crateList}\n\nLicensed under the Apache License, Version 2.0 (LICENSE).`
           : `${crateList}\n\n${body}`;
       });
     return this.titled(

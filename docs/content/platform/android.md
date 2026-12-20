@@ -3,7 +3,7 @@ title: Android (Kotlin)
 description: The Convex Android client's API over the device's own store, for native Android apps.
 ---
 
-The Android library in `packages/kotlin` (package `dev.convex.android`, minimum SDK 26) is Convex's
+The Android library in `packages/kotlin` (package `sh.estifanos.convex.embedded`, minimum SDK 26) is Convex's
 Android client with its calls over the device's store, plus `flush()`, `clear()` and `close()`,
 `ServerError.code` and `ServerError.refusal` for a failure that carries an error code,
 `ClientException.EmbeddedException`, and `EmbeddedStore`, which `MobileConvexClient` takes as its
@@ -11,20 +11,29 @@ Android client with its calls over the device's store, plus `flush()`, `clear()`
 online or offline, and every other function on the deployment. An empty deployment URL makes a
 device-only client, whose deployment calls fail `EMBEDDED_OFFLINE`.
 
-Neither the library nor the Gradle plugin is in the npm package: work from a checkout of the
-repository. Build the core once with `node tools/build.ts mobile android`, which writes the JNI
-libraries under `packages/platforms/react-native/native/android`, then include `packages/kotlin` in the app's
-`settings.gradle.kts` as a composite build and depend on it from the app module, as the notes
-demo does. The library declares no group or version, so the build substitutes it by name:
+The library and the Gradle plugin are in Maven Central, at the version of the npm package
+`@estifanos-sh/convex-embedded` (they release together), not in the npm package. The library's AAR holds the
+JNI libraries, so an app adds the dependency and builds nothing else:
+
+```kotlin
+// settings.gradle.kts
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+
+// app/build.gradle.kts
+dependencies { implementation("sh.estifanos.convex.embedded:android:0.0.19") }
+```
+
+To work from a checkout of the repository instead, as the notes demo does, build the core once with
+`node tools/build.ts mobile android`, which writes the JNI libraries under
+`packages/platforms/react-native/native/android`, then include `packages/kotlin` in the app's
+`settings.gradle.kts` as a composite build. The build substitutes the library by name:
 
 ```kotlin
 // settings.gradle.kts
 includeBuild("<path to packages/kotlin>") {
-    dependencySubstitution { substitute(module("dev.convex:android")).using(project(":")) }
+    dependencySubstitution { substitute(module("sh.estifanos.convex.embedded:android")).using(project(":")) }
 }
-
-// app/build.gradle.kts
-dependencies { implementation("dev.convex:android:0.0.0") }
 ```
 
 ```kotlin
@@ -40,17 +49,15 @@ the device keeps each user's rows and writes apart, as the [client](../guide/cli
 describes.
 
 The application's functions reach the app as a pack the build compiles, through the Gradle plugin
-`dev.convex.embedded` in `packages/kotlin/plugin`. Include its build in the app's
-`settings.gradle.kts` and apply it to the app module beside the Android plugin:
+`sh.estifanos.convex.embedded` (`packages/kotlin/plugin`). Apply it to the app module beside the Android
+plugin, at the library's version; from a checkout, include its build in the app's
+`settings.gradle.kts` instead (`pluginManagement { includeBuild("<path to packages/kotlin>/plugin") }`):
 
 ```kotlin
-// settings.gradle.kts
-pluginManagement { includeBuild("<path to packages/kotlin>/plugin") }
-
 // app/build.gradle.kts
 plugins {
     id("com.android.application")
-    id("dev.convex.embedded")
+    id("sh.estifanos.convex.embedded") version "0.0.19"
 }
 ```
 

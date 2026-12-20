@@ -47,14 +47,15 @@ export const FILES = {
   "domain.rs": "crates/value/src/domain.rs",
   "domain.ts": "packages/embedded/src/lib/domain.ts",
   "digests.txt": "crates/value/src/digests.txt",
-  "Wire.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt",
-  "Limits.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Limits.kt",
-  "Contract.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Contract.kt",
+  "Wire.kt": "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/wire/Wire.kt",
+  "Limits.kt": "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/wire/Limits.kt",
+  "Contract.kt": "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/wire/Contract.kt",
   "Wire.swift": "packages/swift/Sources/ConvexMobile/Wire/Wire.swift",
   "Limits.swift": "packages/swift/Sources/ConvexMobile/Wire/Limits.swift",
   "Contract.swift": "packages/swift/Sources/ConvexMobile/Wire/Contract.swift",
   "ErrorCode.swift": "packages/swift/Sources/ConvexMobile/ErrorCode.swift",
-  "ErrorCode.kt": "packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt",
+  "ErrorCode.kt":
+    "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/EmbeddedErrorCode.kt",
 } as const;
 
 type Ids = Record<(typeof NAMES)[number], string>;

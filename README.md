@@ -69,6 +69,7 @@ own rules in [`docs/engineering`](docs/engineering/shape.yaml).
 
 ## License
 
-MIT, as in [`LICENSE`](LICENSE). Every package and release carries a `THIRD_PARTY_NOTICES` file for
-what it links (QuickJS-ng, ICU, the Rust crates) and `LICENSE-APACHE-2.0` for the files derived
-from the Convex SDKs, which `node tools/build.ts version` writes beside its `LICENSE`.
+Apache License 2.0, as in [`LICENSE`](LICENSE), Copyright Estifanos, LLC. [`NOTICE`](NOTICE) names the
+files derived from the Convex Swift and Android SDKs. Every package and release carries `LICENSE`,
+`NOTICE` and a `THIRD_PARTY_NOTICES` file for what it links (QuickJS-ng, ICU, the Rust crates), which
+`node tools/build.ts version` writes.

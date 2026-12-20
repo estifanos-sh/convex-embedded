@@ -1,7 +1,7 @@
 plugins {
     id("com.android.application") version "9.4.1"
     id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21"
-    id("dev.convex.embedded")
+    id("sh.estifanos.convex.embedded")
 }
 
 // The host comparison's Kotlin side (`packages/embedded/bench/native/diagnose.ts android --hosts`):
@@ -40,7 +40,7 @@ convexEmbedded {
 }
 
 dependencies {
-    implementation("dev.convex:android:0.0.0")
+    implementation("sh.estifanos.convex.embedded:android:0.0.19")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("androidx.activity:activity-ktx:1.13.0")

@@ -4,7 +4,7 @@ description = "The relay an operator runs for a deployment: iroh-relay 1.7.0 adm
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.102"
-license = "MIT"
+license = "Apache-2.0"
 repository = "https://github.com/estifanos-sh/convex-embedded"
 publish = false
 

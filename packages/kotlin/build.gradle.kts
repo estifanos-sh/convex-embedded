@@ -1,11 +1,25 @@
+import org.gradle.api.publish.PublishingExtension
+import org.gradle.api.publish.maven.MavenPublication
+
 plugins {
     id("com.android.library") version "9.5.3"
     id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21"
+    `maven-publish`
+    signing
 }
 
+description = "Convex Embedded for Android: the Convex Android client's API over the device's own store"
+
 android {
-    namespace = "dev.convex.android"
+    namespace = "sh.estifanos.convex.embedded"
     compileSdk = 37
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+            withJavadocJar()
+        }
+    }
 
     defaultConfig {
         minSdk = 26
@@ -32,6 +46,9 @@ android {
         jniLibs {
             useLegacyPackaging = false
         }
+        resources {
+            excludes -= setOf("/META-INF/LICENSE", "/META-INF/NOTICE")
+        }
     }
 }
 
@@ -42,3 +59,15 @@ dependencies {
     implementation("com.google.android.gms:play-services-auth-blockstore:16.4.0")
     testImplementation("junit:junit:4.13.2")
 }
+
+// docs/spec/runtime/kotlin.yaml, Published
+afterEvaluate {
+    extensions.configure<PublishingExtension> {
+        publications.register<MavenPublication>("release") {
+            from(components["release"])
+            artifactId = "android"
+        }
+    }
+}
+
+apply(from = "publishing.gradle.kts")

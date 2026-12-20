@@ -28,7 +28,7 @@ use crate::{Answer, Host, Once, Performer, Settled, Turn};
 
 /// docs/spec/runtime/host.yaml, Shim
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_admit<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_admit<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     bridge: JString<'local>,
@@ -54,7 +54,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_admit<'local>(
 
 /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/host.yaml, Opened
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_storeSlot<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_storeSlot<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -71,7 +71,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_storeSlot<'local>(
 
 /// docs/spec/sync/driver.yaml, Early; docs/spec/runtime/host.yaml, Shim
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_dial<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_dial<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     deployment: JString<'local>,
@@ -95,7 +95,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_dial<'local>(
 
 /// docs/spec/runtime/host.yaml, Shim
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_jsonRead<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_jsonRead<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     text: JString<'local>,
@@ -228,7 +228,7 @@ fn settle_into<T: Send + 'static>(
 
 /// docs/spec/runtime/host.yaml, Opened, Direct
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_open<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_open<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -305,7 +305,7 @@ fn direct_bytes<'buffer>(
 
 /// docs/spec/runtime/host.yaml, Numbered, Direct
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_post<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_post<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -350,7 +350,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_post<'local>(
 
 /// docs/spec/runtime/host.yaml, Numbered, Direct
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_give<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_give<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -370,7 +370,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_give<'local>(
 
 /// docs/spec/runtime/host.yaml, Framed
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_frame<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_frame<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -399,7 +399,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_frame<'local>(
 
 /// docs/spec/runtime/host.yaml, Chunked
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_rn_Native_exportFile<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_rn_Native_exportFile<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -424,7 +424,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_exportFile<'local>(
 
 /// docs/spec/runtime/host.yaml, Chunked
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_rn_Native_fileImport<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_rn_Native_fileImport<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -471,7 +471,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_fileImport<'local>(
 
 /// docs/spec/runtime/host.yaml, Chunked
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_rn_Native_fileFill<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_rn_Native_fileFill<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -557,7 +557,7 @@ fn direct_with<'local>(
 /// docs/spec/runtime/host.yaml, Placed, Direct
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_map<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_map<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     root: JString<'local>,
@@ -627,7 +627,7 @@ fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<crate::Pla
 
 /// docs/spec/runtime/host.yaml, Chunked, Direct
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_transferChunk<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_transferChunk<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -687,7 +687,7 @@ fn refill<'local>(
 
 /// docs/spec/runtime/host.yaml, Chunked, Direct
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_transferAppend<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_transferAppend<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -708,7 +708,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_transferAppend<'loca
 
 /// docs/spec/runtime/host.yaml, Closed, Direct
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_close<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_close<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -723,7 +723,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_close<'local>(
 
 /// docs/spec/runtime/host.yaml, Attached
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_rn_Native_attach<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_rn_Native_attach<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     platform: JObject<'local>,
@@ -744,7 +744,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_attach<'local>(
 
 /// docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/calls.yaml, Coded
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_rn_Native_failure<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_rn_Native_failure<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     code: JString<'local>,
@@ -769,7 +769,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_failure<'local>(
 
 /// docs/spec/runtime/host.yaml, Attached
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_rn_Native_settle<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_rn_Native_settle<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     token: jlong,
@@ -787,7 +787,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_settle<'local>(
 
 /// docs/spec/runtime/host.yaml, Attached, Wiped
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_rn_Native_slotted<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_rn_Native_slotted<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     token: jlong,

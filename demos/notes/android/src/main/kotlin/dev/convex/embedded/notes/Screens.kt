@@ -72,7 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.convex.android.EmbeddedErrorCode
+import sh.estifanos.convex.embedded.EmbeddedErrorCode
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -4,9 +4,9 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
 import android.provider.Settings
-import dev.convex.android.ExportedSpan
-import dev.convex.android.SpanBuilder
-import dev.convex.android.SpanExporter
+import sh.estifanos.convex.embedded.ExportedSpan
+import sh.estifanos.convex.embedded.SpanBuilder
+import sh.estifanos.convex.embedded.SpanExporter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors

@@ -23,7 +23,7 @@ dependencyResolutionManagement {
 
 includeBuild("../../../packages/kotlin") {
     dependencySubstitution {
-        substitute(module("dev.convex:android")).using(project(":"))
+        substitute(module("sh.estifanos.convex.embedded:android")).using(project(":"))
     }
 }
 

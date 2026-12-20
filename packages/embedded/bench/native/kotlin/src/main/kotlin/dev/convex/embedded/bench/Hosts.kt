@@ -5,9 +5,9 @@ import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
-import dev.convex.android.ConvexClient
-import dev.convex.android.EmbeddedStore
-import dev.convex.android.MobileConvexClient
+import sh.estifanos.convex.embedded.ConvexClient
+import sh.estifanos.convex.embedded.EmbeddedStore
+import sh.estifanos.convex.embedded.MobileConvexClient
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope

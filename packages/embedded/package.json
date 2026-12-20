@@ -13,7 +13,8 @@
   "bugs": {
     "url": "https://github.com/estifanos-sh/convex-embedded/issues"
   },
-  "license": "MIT",
+  "license": "Apache-2.0",
+  "author": "Estifanos, LLC",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/estifanos-sh/convex-embedded.git"
@@ -92,7 +93,7 @@
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES",
-    "LICENSE-APACHE-2.0"
+    "NOTICE"
   ],
   "type": "module",
   "exports": {

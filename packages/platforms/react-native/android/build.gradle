@@ -17,11 +17,11 @@ apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "org.jetbrains.kotlin.plugin.serialization"
 apply plugin: "com.facebook.react"
 
-group = "dev.convex"
+group = "sh.estifanos.convex.embedded"
 version = "0.0.0"
 
 android {
-  namespace "dev.convex.embedded.rn"
+  namespace "sh.estifanos.convex.embedded.rn"
   compileSdk safeExtGet("compileSdkVersion", 36)
 
   defaultConfig {
@@ -62,7 +62,7 @@ android {
 react {
   jsRootDir = file("../")
   libraryName = "ConvexEmbeddedSpecs"
-  codegenJavaPackageName = "dev.convex.embedded.rn"
+  codegenJavaPackageName = "sh.estifanos.convex.embedded.rn"
 }
 
 // The Android library's dependencies at the versions it names (`packages/kotlin/build.gradle.kts`),

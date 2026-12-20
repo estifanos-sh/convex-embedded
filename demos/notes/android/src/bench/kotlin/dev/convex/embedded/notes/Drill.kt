@@ -6,7 +6,7 @@ import android.util.Log
 import android.view.Choreographer
 import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.ui.text.TextRange
-import dev.convex.android.SessionState
+import sh.estifanos.convex.embedded.SessionState
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException

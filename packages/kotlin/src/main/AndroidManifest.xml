@@ -6,7 +6,7 @@
 
     <application>
         <provider
-            android:name="dev.convex.android.EmbeddedContextProvider"
+            android:name="sh.estifanos.convex.embedded.EmbeddedContextProvider"
             android:authorities="${applicationId}.convex-embedded-context"
             android:exported="false"
             android:initOrder="100" />

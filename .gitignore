@@ -31,10 +31,10 @@ dist-ssr
 /packages/platforms/react-native/icu/
 /packages/platforms/*/pack
 /packages/platforms/*/LICENSE
-/packages/platforms/*/LICENSE-APACHE-2.0
+/packages/platforms/*/NOTICE
 /packages/platforms/*/THIRD_PARTY_NOTICES
 /packages/embedded/LICENSE
-/packages/embedded/LICENSE-APACHE-2.0
+/packages/embedded/NOTICE
 /packages/embedded/THIRD_PARTY_NOTICES
 # `pnpm pack` copies the root README.md into the package for the tarball only.
 /packages/embedded/README.md
@@ -95,3 +95,6 @@ packages/embedded/.hegel/
 /demos/notes/native/ios/
 /demos/notes/native/android/
 **/_embedded/*.key
+# `node tools/build.ts version` writes the Android library's and the Gradle plugin's license and notices here.
+/packages/kotlin/src/main/resources/META-INF/
+/packages/kotlin/plugin/src/main/resources/META-INF/

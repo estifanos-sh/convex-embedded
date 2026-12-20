@@ -12,7 +12,7 @@ import androidx.credentials.SignalUnknownCredentialRequest
 import androidx.credentials.exceptions.CreateCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.publickeycredential.SignalCredentialStateException
-import dev.convex.android.AuthProvider
+import sh.estifanos.convex.embedded.AuthProvider
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL

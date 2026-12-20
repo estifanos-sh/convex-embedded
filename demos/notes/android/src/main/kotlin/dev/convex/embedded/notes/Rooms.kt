@@ -56,8 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.convex.android.EmbeddedErrorCode
-import dev.convex.android.PeerMember
+import sh.estifanos.convex.embedded.EmbeddedErrorCode
+import sh.estifanos.convex.embedded.PeerMember
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted

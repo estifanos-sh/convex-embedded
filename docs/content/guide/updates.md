@@ -26,11 +26,11 @@ without a key installs its pack unverified, trusting the platform's delivery: th
 the app's code signature, a signed APK or bundle (`docs/spec/runtime/pack/signature.yaml`, Signed,
 Verify, Refused, Unsigned).
 
-| Build                          | The key                                                                         |
-| ------------------------------ | ------------------------------------------------------------------------------- |
-| Vite, Metro and the unplugin   | `pack: { signingKey }`, the PKCS #8 PEM text, read from an environment variable |
-| Xcode (`PackConvexEmbedded`)   | a path to the PEM file in `CONVEX_EMBEDDED_SIGNING_KEY_FILE`                    |
-| Gradle (`dev.convex.embedded`) | `convexEmbedded { signingKeyFile.set(file("signing.pem")) }`                    |
+| Build                                   | The key                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------- |
+| Vite, Metro and the unplugin            | `pack: { signingKey }`, the PKCS #8 PEM text, read from an environment variable |
+| Xcode (`PackConvexEmbedded`)            | a path to the PEM file in `CONVEX_EMBEDDED_SIGNING_KEY_FILE`                    |
+| Gradle (`sh.estifanos.convex.embedded`) | `convexEmbedded { signingKeyFile.set(file("signing.pem")) }`                    |
 
 ```ts
 convexEmbedded({ pack: { signingKey: process.env.CONVEX_EMBEDDED_SIGNING_KEY } });

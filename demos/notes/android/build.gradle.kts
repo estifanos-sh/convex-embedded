@@ -5,7 +5,7 @@ plugins {
     id("com.android.application") version "9.5.3"
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
     id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21"
-    id("dev.convex.embedded")
+    id("sh.estifanos.convex.embedded")
 }
 
 // The deployment the app replicates with: `-PdeploymentUrl=...`, else the repository's
@@ -96,7 +96,7 @@ convexEmbedded {
 }
 
 dependencies {
-    implementation("dev.convex:android:0.0.0")
+    implementation("sh.estifanos.convex.embedded:android:0.0.19")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))

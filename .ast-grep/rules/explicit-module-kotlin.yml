@@ -10,8 +10,8 @@ files:
   - demos/notes/android/**/*.kt
   - packages/platforms/react-native/**/*.kt
 ignores:
-  - packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt
-  - packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/**
+  - packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/EmbeddedErrorCode.kt
+  - packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/wire/**
 rule:
   kind: property_declaration
   has: { kind: binding_pattern_kind, regex: "^var$" }

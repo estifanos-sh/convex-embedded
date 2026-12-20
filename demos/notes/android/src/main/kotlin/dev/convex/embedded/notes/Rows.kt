@@ -1,6 +1,6 @@
 package dev.convex.embedded.notes
 
-import dev.convex.android.Float64
+import sh.estifanos.convex.embedded.Float64
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable

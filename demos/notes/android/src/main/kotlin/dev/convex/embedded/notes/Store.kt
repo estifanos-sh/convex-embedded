@@ -1,16 +1,16 @@
 package dev.convex.embedded.notes
 
 import android.os.SystemClock
-import dev.convex.android.ClientException
-import dev.convex.android.ConvexClient
-import dev.convex.android.ConvexError
-import dev.convex.android.EmbeddedErrorCode
-import dev.convex.android.InternalError
-import dev.convex.android.ProtocolState
-import dev.convex.android.ServerError
-import dev.convex.android.SessionState
-import dev.convex.android.toError
-import dev.convex.embedded.wire.Paused
+import sh.estifanos.convex.embedded.ClientException
+import sh.estifanos.convex.embedded.ConvexClient
+import sh.estifanos.convex.embedded.ConvexError
+import sh.estifanos.convex.embedded.EmbeddedErrorCode
+import sh.estifanos.convex.embedded.InternalError
+import sh.estifanos.convex.embedded.ProtocolState
+import sh.estifanos.convex.embedded.ServerError
+import sh.estifanos.convex.embedded.SessionState
+import sh.estifanos.convex.embedded.toError
+import sh.estifanos.convex.embedded.wire.Paused
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow

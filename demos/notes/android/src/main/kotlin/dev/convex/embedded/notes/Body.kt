@@ -8,9 +8,9 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.TextRange
-import dev.convex.android.ConvexClient
-import dev.convex.android.EmbeddedErrorCode
-import dev.convex.android.OptimisticLocalStore
+import sh.estifanos.convex.embedded.ConvexClient
+import sh.estifanos.convex.embedded.EmbeddedErrorCode
+import sh.estifanos.convex.embedded.OptimisticLocalStore
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope

@@ -30,7 +30,7 @@ fn released(env: &mut Env<'_>, hands: &[(Global<JObject<'static>>, Release)]) {
 
 /// docs/spec/queries/watches.yaml, Taken
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_holdOpen<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdOpen<'local>(
     _env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jlong {
@@ -38,7 +38,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_holdOpen<'local>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_holdClose<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdClose<'local>(
     _env: EnvUnowned<'local>,
     _class: JClass<'local>,
     hold: jlong,
@@ -47,7 +47,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_holdClose<'local>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_holdMake<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdMake<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     hold: jlong,
@@ -66,7 +66,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_holdMake<'local>(
 
 /// docs/spec/mutations/optimistic.yaml, Plain
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_holdHeld<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdHeld<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     hold: jlong,
@@ -82,7 +82,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_holdHeld<'local>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_holdUnmake<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdUnmake<'local>(
     _env: EnvUnowned<'local>,
     _class: JClass<'local>,
     hold: jlong,
@@ -91,7 +91,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_holdUnmake<'local>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_holdLand<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdLand<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     hold: jlong,
@@ -127,7 +127,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_holdLand<'local>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_holdRelease<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdRelease<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     hold: jlong,
@@ -139,7 +139,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_holdRelease<'local>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_holdClear<'local>(
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdClear<'local>(
     _env: EnvUnowned<'local>,
     _class: JClass<'local>,
     hold: jlong,

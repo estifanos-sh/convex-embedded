@@ -70,7 +70,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.google.zxing.qrcode.encoder.Encoder
-import dev.convex.android.ClientException
+import sh.estifanos.convex.embedded.ClientException
 
 @get:DrawableRes
 val Icon.drawable: Int

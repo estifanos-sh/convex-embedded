@@ -2,7 +2,7 @@
   "name": "@estifanos-sh/convex-embedded-demo-notes-native",
   "version": "0.0.0",
   "private": true,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "main": "index.ts",
   "scripts": {
     "eas-build-pre-install": "node ../../../tools/build.ts mobile eas",

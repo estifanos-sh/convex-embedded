@@ -75,7 +75,7 @@ loop.
 | `cem_failure`                                                                                                                | a failure's code and text as a returned buffer                                                                     |
 | `cem_tally`, `cem_gate`                                                                                                      | the diagnostics build's counters of the crossings into the core, and its gate on socket frames                     |
 | `CemPerformer`                                                                                                               | the performer table: `perform`, `app` and `release`                                                                |
-| `Java_dev_convex_embedded_host_Native_*`                                                                                     | the JNI entry points                                                                                               |
+| `Java_sh_estifanos_convex_embedded_host_Native_*`                                                                            | the JNI entry points                                                                                               |
 | `cem_android_*`                                                                                                              | the React Native Android platform bridge                                                                           |
 
 Every platform admits the library before it opens a store: it hands `cem_admit` (or JNI's

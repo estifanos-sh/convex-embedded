@@ -2,7 +2,7 @@
   "name": "@estifanos-sh/convex-embedded-demo-notes-web",
   "version": "0.0.0",
   "private": true,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "dependencies": {
     "@base-ui/react": "catalog:",
