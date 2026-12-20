@@ -330,7 +330,7 @@ private final class AuthSession<T>: @unchecked Sendable {
 }
 
 /// docs/spec/runtime/swift.yaml, Shape
-public class ConvexClientWithAuth<T>: ConvexClient {
+public class ConvexClientWithAuth<T>: ConvexClient, @unchecked Sendable {
   private let authProvider: any AuthProvider<T>
   private let authSession = AuthSession<T>()
 
