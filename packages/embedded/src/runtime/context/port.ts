@@ -71,6 +71,8 @@ export const Op = {
   open: 37,
   // docs/spec/runtime/shim.yaml, Asked; docs/spec/fields/sealed.yaml, Opened
   opened: 38,
+  // docs/spec/runtime/shim.yaml, Asked; docs/spec/runtime/dispatch.yaml, Fetched
+  fileChunk: 39,
 } as const;
 
 /** {@link Asked} */
@@ -89,6 +91,8 @@ export const Effect = {
   fileStore: 5,
   // docs/spec/runtime/shim.yaml, Asked
   fileGet: 6,
+  // docs/spec/runtime/shim.yaml, Asked; docs/spec/runtime/dispatch.yaml, Fetched
+  fileChunk: 7,
 } as const;
 
 /** {@link Asked} */

@@ -1,6 +1,11 @@
+import type { ReadableByteStreamController } from "web-streams-polyfill";
+
+import { streams } from "../chunks";
+import { Blob } from "../globals/blobs/blob";
 import { required } from "./expression";
 import { Effect, Op, type Port } from "./port";
 import type { Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Fetched } from "../../../../../docs/spec/runtime/dispatch.yaml";
 
 /** {@link Surfaced} */
 export class Storage {
@@ -51,11 +56,25 @@ export class StorageWriter extends Storage {
   }
 
   async store(blob: unknown, options?: { sha256?: string }): Promise<unknown> {
-    return await this.port.write(Op.fileStore, await StorageWriter.stored(blob, options));
+    return await this.file("fileStore", await StorageWriter.stored(blob, options));
   }
 
   async get(storageId: unknown): Promise<Blob | null> {
-    return StorageWriter.blob(await this.port.read(Op.fileGet, { storageId }));
+    return this.blob(storageId, await this.file("fileGet", { storageId }));
+  }
+
+  /** {@link Fetched} */
+  async chunk(storageId: unknown, index: number): Promise<unknown> {
+    return await this.file("fileChunk", { storageId, index });
+  }
+
+  protected async file(
+    name: "fileStore" | "fileGet" | "fileChunk",
+    argument: unknown,
+  ): Promise<unknown> {
+    return name === "fileStore"
+      ? await this.port.write(Op.fileStore, argument)
+      : await this.port.read(Op[name], argument);
   }
 
   /** {@link Surfaced} */
@@ -71,23 +90,47 @@ export class StorageWriter extends Storage {
     return { bytes: await blob.arrayBuffer(), contentType: blob.type, sha256: options?.sha256 };
   }
 
-  /** {@link Surfaced} */
-  protected static blob(answer: unknown): Blob | null {
-    if (typeof answer !== "object" || answer === null || !("bytes" in answer)) return null;
-    const { bytes } = answer;
-    const contentType = "contentType" in answer ? answer.contentType : null;
-    if (!(bytes instanceof ArrayBuffer)) return null;
-    return new Blob([bytes], { type: typeof contentType === "string" ? contentType : "" });
+  /** {@link Fetched} */
+  protected blob(storageId: unknown, answer: unknown): Blob | null {
+    if (typeof answer !== "object" || answer === null) return null;
+    const size: unknown = Reflect.get(answer, "size");
+    const chunk: unknown = Reflect.get(answer, "chunk");
+    if (typeof size !== "number" || typeof chunk !== "number" || chunk <= 0) return null;
+    const contentType: unknown = Reflect.get(answer, "contentType");
+    const source = new Chunks(this, storageId, Math.ceil(size / chunk));
+    const stream = new (streams().ReadableStream)<Uint8Array>(source);
+    return Blob.fromStream(stream, size, typeof contentType === "string" ? contentType : "");
+  }
+}
+
+/** {@link Fetched} */
+class Chunks {
+  readonly type = "bytes";
+  #next = 0;
+
+  constructor(
+    private readonly storage: StorageWriter,
+    private readonly storageId: unknown,
+    private readonly count: number,
+  ) {}
+
+  async pull(controller: ReadableByteStreamController): Promise<void> {
+    if (this.#next === this.count) return controller.close();
+    const bytes = await this.storage.chunk(this.storageId, this.#next);
+    this.#next += 1;
+    if (!(bytes instanceof ArrayBuffer)) {
+      return controller.error(new Error("The file's bytes are no longer stored."));
+    }
+    controller.enqueue(new Uint8Array(bytes));
   }
 }
 
 /** {@link Surfaced} */
 export class ActionStorage extends StorageWriter {
-  override async store(blob: unknown, options?: { sha256?: string }): Promise<unknown> {
-    return await this.port.effect(Effect.fileStore, await StorageWriter.stored(blob, options));
-  }
-
-  override async get(storageId: unknown): Promise<Blob | null> {
-    return StorageWriter.blob(await this.port.effect(Effect.fileGet, { storageId }));
+  protected override async file(
+    name: "fileStore" | "fileGet" | "fileChunk",
+    argument: unknown,
+  ): Promise<unknown> {
+    return await this.port.effect(Effect[name], argument);
   }
 }

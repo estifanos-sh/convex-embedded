@@ -44,17 +44,22 @@ export class Serde {
 
   /** {@link Keyed} */
   static buffer(this: void, value: unknown): Uint8Array {
+    return Serde.view(value).slice();
+  }
+
+  /** {@link Keyed} */
+  static view(this: void, value: unknown): Uint8Array {
     if (ArrayBuffer.isView(value)) {
       if (Serde.resizable(value.buffer)) {
         Serde.fail("serde_v8 error: can't create slice from resizable ArrayBuffer");
       }
       if (!(value.buffer instanceof ArrayBuffer)) return Serde.expected("buffer", value);
-      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     }
     if (value instanceof ArrayBuffer) {
       if (Serde.resizable(value))
         Serde.fail("serde_v8 error: can't create slice from resizable ArrayBuffer");
-      return new Uint8Array(value).slice();
+      return new Uint8Array(value);
     }
     return Serde.expected("buffer", value);
   }

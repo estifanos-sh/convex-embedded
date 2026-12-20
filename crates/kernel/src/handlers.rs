@@ -2252,6 +2252,10 @@ impl Handlers {
                 cx.step(|cx| Self::get_effect(cx, argument))
                     .map_err(Rejected::from),
             ),
+            7 => Performed::Now(
+                cx.step(|cx| Self::chunk_effect(cx, argument))
+                    .map_err(Rejected::from),
+            ),
             op => Performed::Now(Err(
                 fault("EMBEDDED_INVARIANT", &format!("no effect {op}")).into()
             )),
@@ -2524,6 +2528,26 @@ impl Handlers {
 
     /// docs/spec/runtime/kernel.yaml, Awaited
     fn get_effect(cx: &mut Context<'_>, argument: &Value) -> Result<Value, Fault> {
+        match Self::stored_file(cx, argument)? {
+            Some(metadata) => session::file_blob(cx.store, &metadata),
+            None => Ok(Value::Null),
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Fetched
+    fn chunk_effect(cx: &mut Context<'_>, argument: &Value) -> Result<Value, Fault> {
+        let index = session::chunk_index(argument)?;
+        match Self::stored_file(cx, argument)? {
+            Some(metadata) => session::file_chunk(cx.store, &metadata, index),
+            None => Ok(Value::Null),
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    fn stored_file(
+        cx: &mut Context<'_>,
+        argument: &Value,
+    ) -> Result<Option<storage::FileMetadata>, Fault> {
         let named = text(argument, "storageId").unwrap_or("");
         let local = match value::RowId::decode(named) {
             Some(id) => cx
@@ -2534,10 +2558,7 @@ impl Handlers {
                 .into_id(),
             None => named.to_owned(),
         };
-        let Some(metadata) = cx.store.file().read(&local).map_err(authored)? else {
-            return Ok(Value::Null);
-        };
-        session::file_bytes(cx.store, &metadata)
+        cx.store.file().read(&local).map_err(authored)
     }
 }
 

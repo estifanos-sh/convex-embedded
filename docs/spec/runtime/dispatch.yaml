@@ -68,12 +68,15 @@ Fetched:
   rule: >-
     `ctx.storage.store` in a mutation mints the file's id and joins it to what the run's commit
     stores, so a mutation that throws stores nothing (files/storage.yaml, Stored); `ctx.storage.get`
-    answers `{ bytes, contentType }`, a file the run stored from the bytes it holds and any other
-    from the store, its bytes counted once a transaction as Convex counts a download, `null` where
-    the store holds none. A file's `file://` URL is written once, named by its digest, through a
-    sibling renamed over it when whole (files/reads.yaml, Local). The commit stores the files the
+    answers `{ size, contentType, chunk }`, a file the run stored from the bytes it holds and any
+    other from the store, its bytes counted once a transaction as Convex counts a download, `null`
+    where the store holds none, and the shim hands it on as Convex's `getBlob` does, a blob of that
+    size over a stream (`Blob.fromStream`) whose each pull reads the file's next `chunk` bytes
+    through the port, so a run holds the file's bytes only as it reads them. A file's `file://`
+    URL is written once, named by its digest, through a sibling renamed over it when whole
+    (files/reads.yaml, Local). The commit stores the files the
     run kept and deletes the stored files it did not store itself.
-  from: [files/storage.Stored, files/reads.Local, principles.Convex]
+  from: [files/storage.Stored, files/reads.Local, principles.Convex, principles.Cost]
 
 Streamed:
   rule: >-

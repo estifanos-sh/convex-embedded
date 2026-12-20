@@ -16,6 +16,9 @@ scoped! { File }
 
 pub const CHUNK_ROOM: usize = crate::arena::ROOM;
 
+/// docs/spec/runtime/dispatch.yaml, Fetched
+pub const CHUNK_BYTES: usize = crate::arena::CHUNK;
+
 impl File<'_> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
         self.store.snapshot(|txn| {

@@ -226,8 +226,9 @@ Keyed:
     `crypto` and `crypto.subtle` act as Convex's ops (`isolate/src/ops/subtle_crypto`): each reads
     its arguments in order as serde_v8 reads them, with its loose conversions and its texts, every
     failure the plain `Error` Convex's `InvalidArgument` surfaces as; checks the key against the
-    algorithm and its usages as Convex's checks do; and computes through `__native.crypto`.
-    `CryptoKey` constructs nothing, and a key's material is held where only the shim reads it, its
+    algorithm and its usages as Convex's checks do; and computes through `__native.crypto`, which
+    reads a key's bytes as a copy it keeps and `digest`'s data in place, as serde_v8 borrows a
+    buffer for the call. `CryptoKey` constructs nothing, and a key's material is held where only the shim reads it, its
     `type`, `extractable`, `algorithm` and `usages` read-only permanent own properties.
     `getRandomValues` and `randomUUID` draw from the run's seeded generator, while cryptographic
     randomness (a generated key, a signature's nonce or salt, an encapsulation) is refused outside an action where

@@ -152,7 +152,7 @@ export class Subtle {
   digest(algorithm: unknown, data: unknown): ArrayBuffer {
     const name = Subtle.named(algorithm);
     const hash = DIGESTS[name] ?? unrecognized(name);
-    return this.native.digest(hash, Serde.buffer(data));
+    return this.native.digest(hash, Serde.view(data));
   }
 
   private keyAlgorithm(value: unknown, generate: boolean): KeyAlgorithm {

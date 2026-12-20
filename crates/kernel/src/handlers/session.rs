@@ -91,6 +91,7 @@ pub(crate) mod op {
     pub(crate) const KEYS: u32 = 36;
     pub(crate) const OPEN: u32 = 37;
     pub(crate) const OPENED: u32 = 38;
+    pub(crate) const FILE_CHUNK: u32 = 39;
 }
 
 /// docs/spec/runtime/dispatch.yaml, Unpacked
@@ -509,6 +510,7 @@ impl<'a, 'e> Session<'a, 'e> {
             op::REVISION => self.revision(argument)?,
             op::FILE_STORE => self.file_store(argument)?,
             op::FILE_GET => self.file_get(argument)?,
+            op::FILE_CHUNK => self.file_chunk(argument)?,
             op::KEYS => self.keys(argument)?,
             op::OPEN => self.open(argument)?,
             op::OPENED => self.opened(argument)?,
@@ -1931,7 +1933,7 @@ impl<'a, 'e> Session<'a, 'e> {
             if self.state.effects.deletes.contains(storage_id) {
                 return Ok(Value::Null);
             }
-            return Ok(blob(bytes.clone(), metadata.content_type.clone()));
+            return Ok(blob(bytes.len() as u64, metadata.content_type.clone()));
         }
         let Some(metadata) = self.file_metadata_of(storage_id)? else {
             return Ok(Value::Null);
@@ -1941,7 +1943,27 @@ impl<'a, 'e> Session<'a, 'e> {
             self.state.meter.fetched(size).map_err(authored)?;
             self.state.fetched.insert(metadata.storage_id.clone());
         }
-        file_bytes(self.env.store, &metadata)
+        file_blob(self.env.store, &metadata)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Fetched
+    #[inline(never)]
+    fn file_chunk(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let storage_id = text(argument, "storageId").unwrap_or("");
+        let index = chunk_index(argument)?;
+        if let Some((_, bytes)) = self.state.effects.files.get(storage_id) {
+            if self.state.effects.deletes.contains(storage_id) {
+                return Ok(Value::Null);
+            }
+            let from = index.saturating_mul(storage::CHUNK_BYTES);
+            return Ok(bytes.get(from..).map_or(Value::Null, |rest| {
+                Value::Bytes(rest[..rest.len().min(storage::CHUNK_BYTES)].to_vec())
+            }));
+        }
+        let Some(metadata) = self.file_metadata_of(storage_id)? else {
+            return Ok(Value::Null);
+        };
+        file_chunk(self.env.store, &metadata, index)
     }
 
     /// docs/spec/files/storage.yaml, Url
@@ -1989,9 +2011,10 @@ impl Port for Session<'_, '_> {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Fetched
-fn blob(bytes: Vec<u8>, content_type: Option<String>) -> Value {
+fn blob(size: u64, content_type: Option<String>) -> Value {
     let mut out = Object::new();
-    out.insert("bytes", Value::Bytes(bytes));
+    out.insert("size", Value::Float64(size as f64));
+    out.insert("chunk", Value::Float64(storage::CHUNK_BYTES as f64));
     out.insert(
         "contentType",
         content_type.map_or(Value::Null, Value::String),
@@ -2000,29 +2023,53 @@ fn blob(bytes: Vec<u8>, content_type: Option<String>) -> Value {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Fetched
-pub(crate) fn file_bytes(
+pub(crate) fn file_blob(
     store: &storage::Step<'_>,
     metadata: &storage::FileMetadata,
+) -> Result<Value, Fault> {
+    Ok(
+        match store.file().body(&metadata.sha256).map_err(authored)? {
+            Some(body) => blob(body.size, metadata.content_type.clone()),
+            None => Value::Null,
+        },
+    )
+}
+
+/// docs/spec/runtime/dispatch.yaml, Fetched
+pub(crate) fn file_chunk(
+    store: &storage::Step<'_>,
+    metadata: &storage::FileMetadata,
+    index: usize,
 ) -> Result<Value, Fault> {
     let Some(body) = store.file().body(&metadata.sha256).map_err(authored)? else {
         return Ok(Value::Null);
     };
-    let mut bytes = Vec::with_capacity(usize::try_from(body.size).unwrap_or(0));
-    let chunks = body
-        .size
-        .div_ceil(u64::try_from(body.chunk.max(1)).unwrap_or(1));
-    for index in 0..chunks {
-        let index = u32::try_from(index)
-            .map_err(|_| fault("EMBEDDED_INVARIANT", "a file of too many chunks"))?;
-        if !store
+    let Ok(index) = u32::try_from(index) else {
+        return Ok(Value::Null);
+    };
+    let mut bytes = Vec::with_capacity(body.chunk);
+    Ok(
+        if store
             .file()
             .read_chunk(body.content, index, &mut bytes, &mut |_, _| {})
             .map_err(authored)?
         {
-            return Ok(Value::Null);
-        }
+            Value::Bytes(bytes)
+        } else {
+            Value::Null
+        },
+    )
+}
+
+/// docs/spec/runtime/dispatch.yaml, Fetched
+pub(crate) fn chunk_index(argument: &Value) -> Result<usize, Fault> {
+    match argument.get("index") {
+        Some(Value::Float64(index)) if index.fract() == 0.0 && *index >= 0.0 => Ok(*index as usize),
+        _ => Err(fault(
+            "EMBEDDED_INVARIANT",
+            "a file chunk read names no chunk",
+        )),
     }
-    Ok(blob(bytes, metadata.content_type.clone()))
 }
 
 /// docs/spec/runtime/dispatch.yaml, Fetched; docs/spec/files/reads.yaml, Local
