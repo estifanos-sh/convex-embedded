@@ -9,8 +9,6 @@ use storage::room::UnitLanded;
 
 /// docs/spec/sync/peers.yaml, Released
 pub(super) const ROOM_REJECTED: u8 = 3;
-/// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Carried
-pub(super) const ROOM_PAIRED: u8 = 4;
 
 /// docs/spec/sync/peers.yaml, Keyrings
 pub type Told = (u32, Vec<Tip>, bool);
@@ -28,7 +26,6 @@ pub const KEYS: u64 = 9;
 pub(super) const UNDECIDED: u64 = 10;
 pub(super) const REJECTED: u64 = 11;
 pub(super) const CHAIN: u64 = 12;
-pub(super) const PAIRED: u64 = 13;
 pub(super) const HOLDS: u64 = 14;
 pub(super) const LANE: u64 = 15;
 pub(super) const CARRIED: u64 = 16;
@@ -204,18 +201,6 @@ impl Wired {
                 out.u32(*turn);
                 out.raw(signature);
             }
-            Message::Paired {
-                author,
-                turn,
-                pairs,
-                signature,
-            } => {
-                out.u64(PAIRED);
-                author_encode(out, *author);
-                out.u32(*turn);
-                storage::room::places_write(out, pairs);
-                out.raw(signature);
-            }
             Message::Holds { author, turn } => {
                 out.u64(HOLDS);
                 author_encode(out, *author);
@@ -294,12 +279,6 @@ impl Wired {
             }),
             CHAIN => Self::Message(Message::Chain {
                 headers: input.list(&mut |input| signed_decode(input, room))?,
-            }),
-            PAIRED => Self::Message(Message::Paired {
-                author: author_decode(&mut input)?,
-                turn: input.u32()?,
-                pairs: storage::room::places_read(&mut input)?,
-                signature: input.array::<64>()?,
             }),
             HOLDS => Self::Message(Message::Holds {
                 author: author_decode(&mut input)?,

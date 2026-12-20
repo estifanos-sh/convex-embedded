@@ -77,21 +77,6 @@ by the id every member files it under, and an index on the field finds the row b
 hold. A hosted id that reaches the device out of band, from a hosted answer or an argument, whose
 row the store holds under no mapping, is recorded in `[Refs]` (Unnamed) until a landing files it.
 
-## Carried
-
-A frame's value may name a minted id of a row the frame does not insert, one its author's earlier
-or same run inserted and the member never places (a row outside the room's audience among them),
-so no page's unit landing and no resolve of the member's own ever names its pair (sync/pages.yaml,
-Echo). The member holds the value as the author's run wrote it (Reached), its row recorded as
-naming the id (Unnamed), and the pair travels with the room: in the turn the author's own
-deployment accepts the record, the author's device sends, signed by its device key as a `rejected`
-is (sync/peers.yaml, Released), the pair of each such id its frame's values name, read from the
-mapping its settlement filed (Settled), and no pair of a row the frame inserts, which Echo files. A
-member takes the pairs only under that signature and files each as a lineage pair (Named), which
-rewrites in the same commit exactly the rows recorded as naming the id and their index entries
-(Unnamed); until the pairs arrive a read by the hosted id misses the row, the device's offline
-answer, and never a stand-in.
-
 ## Renamed
 
 A row a carried call inserts again under an id minted now (storage/outbox.md, Replay) keeps the id

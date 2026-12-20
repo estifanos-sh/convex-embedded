@@ -593,15 +593,9 @@ impl Rooms {
         store: &storage::Step<'_>,
         principal: Principal,
         (mutation_id, rejected): (&str, bool),
-        mapped: &[remote::link::room::Place],
         framed: Option<&[String]>,
     ) -> Result<Moved, StorageError> {
-        self.decided(
-            store,
-            principal,
-            Some((mutation_id, rejected, mapped)),
-            framed,
-        )
+        self.decided(store, principal, Some((mutation_id, rejected)), framed)
     }
 
     /// docs/spec/sync/peers.yaml, Released, Carried
@@ -617,7 +611,7 @@ impl Rooms {
         &mut self,
         store: &storage::Step<'_>,
         principal: Principal,
-        settlement: Option<(&str, bool, &[remote::link::room::Place])>,
+        settlement: Option<(&str, bool)>,
         framed: Option<&[String]>,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
@@ -633,9 +627,12 @@ impl Rooms {
                 moved.join(
                     stream
                         .lend_in(event, |stream, order| {
-                            if let Some((mutation, rejected, _)) = settlement {
+                            if let Some((mutation, rejected)) = settlement {
                                 order.room.answered(&principal.writer, principal.counter);
                                 order.room.claims_mut().settle(mutation, rejected);
+                                if !rejected {
+                                    return;
+                                }
                             }
                             let Some(seed) = seed else {
                                 return;
@@ -645,21 +642,9 @@ impl Rooms {
                             else {
                                 return;
                             };
-                            let (author, turn, digest) =
-                                (header.author, header.turn, header.digest);
-                            if let Some((_, false, mapped)) = settlement {
-                                let pairs =
-                                    remote::link::room::carried(order, (author, turn), mapped);
-                                if pairs.is_empty() {
-                                    return;
-                                }
-                                let signature = seed
-                                    .said(&remote::link::room::paired_statement(&digest, &pairs));
-                                stream.pairing(order, None, (author, turn), pairs, signature);
-                            } else {
-                                let signature = seed.said(&remote::link::room::statement(&digest));
-                                stream.deciding(order, None, (author, turn), signature);
-                            }
+                            let signature =
+                                seed.said(&remote::link::room::statement(&header.digest));
+                            stream.deciding(order, None, (header.author, header.turn), signature);
                             order.room.answered(&principal.writer, principal.counter);
                         })?
                         .1,

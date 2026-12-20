@@ -114,7 +114,7 @@ pub struct Draft<'a> {
     pub(super) kept: BTreeSet<(Author, u32)>,
     pub(super) told: Told<'a>,
     pub(super) counts: Counts,
-    /// docs/spec/storage/ids.md, Carried
+    /// docs/spec/storage/ids.md, First
     pub(super) renamed: storage::Paired,
     vectors: BTreeMap<(u32, Author), u32>,
     replaced: BTreeSet<u32>,

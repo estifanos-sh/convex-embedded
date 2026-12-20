@@ -1,6 +1,6 @@
 //! docs/spec/sync/peers.yaml, Room
 
-use super::wired::{ROOM_PAIRED, ROOM_REJECTED, author_decode, author_encode};
+use super::wired::{ROOM_REJECTED, author_decode, author_encode};
 use super::{
     Author, Digest, Domain, Hasher, Head, Header, Key, Proof, Reader, Records, Refusal, Tip, Writer,
 };
@@ -156,13 +156,6 @@ pub enum Message {
         turn: u32,
         signature: [u8; 64],
     },
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Carried
-    Paired {
-        author: Author,
-        turn: u32,
-        pairs: Vec<Place>,
-        signature: [u8; 64],
-    },
     /// docs/spec/sync/peers.yaml, Released
     Holds { author: Author, turn: u32 },
     /// docs/spec/sync/peers.yaml, Carried
@@ -180,17 +173,5 @@ pub fn statement(digest: &[u8; 32]) -> Vec<u8> {
     let mut out = Writer::with_capacity(33);
     out.byte(ROOM_REJECTED);
     out.raw(digest);
-    out.finish()
-}
-
-/// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Carried
-#[must_use]
-pub fn paired_statement(digest: &[u8; 32], pairs: &[Place]) -> Vec<u8> {
-    let mut ordered: Vec<Place> = pairs.to_vec();
-    ordered.sort_unstable_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    let mut out = Writer::with_capacity(33 + pairs.len() * 96);
-    out.byte(ROOM_PAIRED);
-    out.raw(digest);
-    storage::room::places_write(&mut out, &ordered);
     out.finish()
 }

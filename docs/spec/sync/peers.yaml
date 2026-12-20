@@ -606,20 +606,13 @@ Released:
     for its field (the fingerprint of the row with the cell is the deployment's, sync/pages.yaml,
     Applied), each field released alone, or the author's verdict frame names the record `rejected`,
     which takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). An
-    author sends a verdict frame only for a record rejected, or one accepted whose frame's values
-    name a minted id of a row the frame does not insert, a `paired` carrying each such id's pair
-    (storage/ids.md, Carried): an accepted record naming none has none, the deployment's answer
-    releasing its cells, and the hosted id of a row its run inserted is asked of the deployment
-    (Placed). A
+    author sends a verdict frame only for a record rejected: an accepted record has none, the
+    deployment's answer releasing its cells, and every row its values name lands under the lineage
+    the frame names it by (storage/ids.md, First). A
     `rejected` is its author's alone: signed by its device key (domain `sync/session-frame` under an
     empty frame, then the record's author and turn), or carrying another frame the author signed at
     the record's turn (Signed), and an end takes one only so, refusing the link that brings another
-    `identity`, so no member can take back what another wrote; a `paired` is its author's alike,
-    signed by its device key under the room verdict's tag for pairs, then the frame's digest and
-    its pairs in table and minted id order, and a member takes one only so, from a device key the
-    room's logs seat under the frame's author's account, files its pairs (storage/ids.md, Carried)
-    and answers `Holds` as for a `rejected`; the hosted id of a row the run inserted is asked of
-    the deployment, whose answer alone files it (sync/pages.yaml, Echo). On a room stream (Room) the author's device sends the record's
+    `identity`, so no member can take back what another wrote. On a room stream (Room) the author's device sends the record's
     frame's `rejected` in the turn its own deployment's answer rejects the record, its frame leaving
     that device's room order then, and keeps it beside the frame in the store, so a reopen decides
     the frame again: the frame's author and turn, signed, under that same domain, as the room
@@ -634,8 +627,7 @@ Released:
     author's account, decides the record's frame in the turn the answer lands and signs and sends
     its `rejected` as the author's own device would. A verdict goes round the tree once as it is heard and is then kept by no end in memory,
     only as what the end decided of the frame it holds: the frame's record marked rejected with its
-    author's signature, or the hosted id its map holds of each row the run inserted, which only its
-    own deployment's answer filed. A `rejected` stays past its frame's prune (Forked), as the
+    author's signature. A `rejected` stays past its frame's prune (Forked), as the
     frame's author, turn and signature alone, until every device the room's logs seat, the
     frame's author and the end aside, holds it: one it heard the verdict from, or one that said it
     holds it. An end that takes a verdict a link brought, holds it already, or let its frame go and

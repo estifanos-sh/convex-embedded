@@ -311,11 +311,10 @@ impl Bench {
         principal: remote::link::room::Principal,
         mutation_id: &str,
         rejected: bool,
-        mapped: &[remote::link::room::Place],
     ) {
         let rooms = &mut self.rooms;
         let moved = crate::broken::stepped(store, |step| {
-            rooms.settled(step, principal, (mutation_id, rejected), mapped, None)
+            rooms.settled(step, principal, (mutation_id, rejected), None)
         })
         .expect("settle room frame");
         self.moved.join(moved);

@@ -32,12 +32,10 @@ mod types;
 mod wired;
 
 pub use self::bytes::Packet;
-pub use self::messages::carried;
 pub use self::reading::{Delta, Draft};
 pub use self::traffic::{Framer, Ours, Stood, frames};
 pub use self::types::{
-    Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, paired_statement,
-    statement,
+    Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
 };
 pub use self::wired::{KEYS, Told, Unit, body, digest, landed, units};
 pub use storage::room::Record;

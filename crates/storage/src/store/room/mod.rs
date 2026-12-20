@@ -29,8 +29,7 @@ pub use self::presence::Presence;
 #[cfg(feature = "counters")]
 pub use self::presence::{JUDGED, STOOD};
 pub use self::records::{
-    DELETED, Fact, Keep, Kept, PROVED, Place, Restored, Stored, Verdict, digest, places_read,
-    places_write,
+    DELETED, Fact, Keep, Kept, PROVED, Place, Restored, Stored, Verdict, digest,
 };
 pub use self::render::{
     Change, Framed, Placed, Render, Rendered, RowState, Shown, Tables, projected,

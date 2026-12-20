@@ -16,58 +16,28 @@ pub const PROVED: u8 = 1;
 /// docs/spec/sync/peers.yaml, Superseded
 pub type Place = (String, String, String);
 
-/// docs/spec/storage/ids.md, Carried
-pub fn places_write(out: &mut Writer, pairs: &[Place]) {
-    out.count(pairs.len());
-    for (table, minted, hosted) in pairs {
-        out.str(table);
-        out.str(minted);
-        out.str(hosted);
-    }
-}
-
-/// docs/spec/storage/ids.md, Carried
-pub fn places_read(input: &mut Reader<'_>) -> Result<Vec<Place>, Refusal> {
-    input.list(&mut |input| Ok((input.str()?, input.str()?, input.str()?)))
-}
-
-/// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Carried
+/// docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Rejected([u8; 64]),
-    Paired(Vec<Place>, [u8; 64]),
 }
 
 impl Verdict {
     const REJECTED: u64 = 0;
-    const PAIRED: u64 = 1;
 
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Writer::with_capacity(66);
-        match self {
-            Self::Rejected(signature) => {
-                out.u64(Self::REJECTED);
-                out.raw(signature);
-            }
-            Self::Paired(pairs, signature) => {
-                out.u64(Self::PAIRED);
-                out.raw(signature);
-                places_write(&mut out, pairs);
-            }
-        }
+        let Self::Rejected(signature) = self;
+        out.u64(Self::REJECTED);
+        out.raw(signature);
         out.finish()
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let tag = input.tag(Self::PAIRED + 1)?;
-        let signature = input.array::<64>()?;
-        let verdict = if tag == Self::REJECTED {
-            Self::Rejected(signature)
-        } else {
-            Self::Paired(places_read(&mut input)?, signature)
-        };
+        input.tag(Self::REJECTED + 1)?;
+        let verdict = Self::Rejected(input.array::<64>()?);
         input.finish()?;
         Ok(verdict)
     }
@@ -353,7 +323,6 @@ impl Order<'_, '_> {
                         self.room.reject(key.0, key.1);
                     }
                 }
-                Some(Verdict::Paired(..)) => verdicts.push(key),
                 None => {}
             }
         }

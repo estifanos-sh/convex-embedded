@@ -93,13 +93,7 @@ enum RoomWork {
     Down,
     Land(Vec<u8>),
     Landed(String, String),
-    Settled(
-        remote::link::room::Principal,
-        String,
-        bool,
-        Vec<remote::link::room::Place>,
-        Vec<String>,
-    ),
+    Settled(remote::link::room::Principal, String, bool, Vec<String>),
     Refused(remote::link::room::Principal),
 }
 
@@ -109,13 +103,9 @@ impl RoomWork {
             Self::Down => rooms.down(store),
             Self::Land(units) => rooms.land(store, units),
             Self::Landed(table, row) => rooms.landed(store, table, row),
-            Self::Settled(principal, mutation, rejected, mapped, framed) => rooms.settled(
-                store,
-                *principal,
-                (mutation, *rejected),
-                mapped,
-                Some(framed),
-            ),
+            Self::Settled(principal, mutation, rejected, framed) => {
+                rooms.settled(store, *principal, (mutation, *rejected), Some(framed))
+            }
             Self::Refused(principal) => rooms.refused(store, *principal),
         }
     }
@@ -391,7 +381,6 @@ impl Peers {
                     principal,
                     settlement.mutation_id.clone(),
                     rejected,
-                    settlement.mapped.clone(),
                     settlement.rooms.clone(),
                 ),
             );

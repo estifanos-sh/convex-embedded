@@ -56,8 +56,8 @@ impl Order<'_, '_> {
         self.filed(&paired)
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, Carried
-    pub fn filed(&mut self, pairs: &[RemoteIdMap]) -> Paired {
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    fn filed(&mut self, pairs: &[RemoteIdMap]) -> Paired {
         let rows = self.facts.paired(pairs);
         for pair in pairs {
             if let Some(unit) = self
