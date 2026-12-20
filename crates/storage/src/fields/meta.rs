@@ -536,7 +536,9 @@ impl Deferred {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let time = f64::from_bits(reader.u64()?);
-        let mutation_id = String::from_utf8_lossy(reader.rest()).into_owned();
+        let mutation_id = std::str::from_utf8(reader.rest())
+            .map_err(|_| reader.refusal_at(reader.at(), "a mutation id in UTF-8"))?
+            .to_owned();
         Ok(Self { mutation_id, time })
     }
 }

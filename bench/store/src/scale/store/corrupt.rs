@@ -12,6 +12,58 @@ use storage::{EmbeddedStore, Rejection, RemoteRowTarget, RemoteSettlementOutcome
 
 use super::{NOTES, applied, io, note, notes, put, settle, upload};
 
+/// The search index the `Headless` flaw damages.
+const SEARCH: &str = "search";
+
+/// The notes table with a search index over a `title` field.
+fn searched() -> storage::StoreSchema {
+    let mut schema = notes();
+    let mut table = (*schema.tables[0]).clone();
+    table.search_indexes.push(storage::IndexDef {
+        name: SEARCH.to_owned(),
+        fields: vec!["title".to_owned()],
+        columns: None,
+    });
+    schema.tables = vec![Arc::new(table)];
+    schema
+}
+
+/// A pushed insert of a row titled `needle`.
+fn titled(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
+    store.run().start(storage::RunStart {
+        device: false,
+        args: Some(storage::Value::Object(value::Object::new())),
+        call: None,
+        push: Some(storage::RunPush {
+            mutation_id: "titled".to_owned(),
+            function: "notes:put".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: None,
+            declared: Vec::new(),
+        }),
+    })?;
+    let mut row = value::Object::new();
+    row.insert("title", storage::Value::String("needle".to_owned()));
+    store.run().write(
+        &storage::RunWrite::Insert {
+            table: NOTES.to_owned(),
+            id: note(at),
+            root: true,
+        },
+        super::ROOM,
+        &storage::Value::Object(row).encode(),
+    )?;
+    store.run().finish(storage::RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: storage::RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
 /// The room whose kept frame the `Room` flaw damages.
 const AUDIENCE: &str = "corrupt";
 
@@ -54,6 +106,20 @@ pub enum Flaw {
     /// A forward record beside a call that is not forwarded (docs/spec/storage/outbox.md,
     /// Forwarded), met as a carry reads it.
     Forwarded,
+    /// A document an index entry names whose record is gone.
+    Unbodied,
+    /// A search index's postings whose heads are gone.
+    Headless,
+    /// A file body whose runs cover fewer chunks than its size.
+    Runs,
+    /// The store's count of sends, a number past its range.
+    Unsent,
+    /// The count of queued pushes, negative.
+    Uncounted,
+    /// A push's frames record keyed by no mutation id, met as a room restores.
+    Unkeyed,
+    /// A push's frame whose header its codec refuses, met as the push settles.
+    Unheadered,
 }
 
 impl Flaw {
@@ -77,6 +143,13 @@ impl Flaw {
             Self::Hosted => "hosted",
             Self::Noted => "noted",
             Self::Forwarded => "forwarded",
+            Self::Unbodied => "unbodied",
+            Self::Headless => "headless",
+            Self::Runs => "runs",
+            Self::Unsent => "unsent",
+            Self::Uncounted => "uncounted",
+            Self::Unkeyed => "unkeyed",
+            Self::Unheadered => "unheadered",
         }
     }
 }
@@ -283,7 +356,14 @@ pub(super) fn damage(
         | Flaw::Misidentified
         | Flaw::Hosted
         | Flaw::Noted
-        | Flaw::Forwarded => {}
+        | Flaw::Forwarded
+        | Flaw::Unbodied
+        | Flaw::Headless
+        | Flaw::Runs
+        | Flaw::Unsent
+        | Flaw::Uncounted
+        | Flaw::Unkeyed
+        | Flaw::Unheadered => {}
     }
     Ok(path)
 }
@@ -395,7 +475,7 @@ fn meet(
         }
         Flaw::Sends => {
             store.migration().prepare(&notes())?;
-            store.unnumbered()?;
+            store.unnumbered(b"x")?;
             store.step(&mut |_| store.replica().sends().map(drop)).err()
         }
         Flaw::Replica => {
@@ -438,6 +518,72 @@ fn meet(
             store
                 .step(&mut |_| store.outbox().carry(&[]).map(drop))
                 .err()
+        }
+        Flaw::Unbodied => {
+            store.migration().prepare(&notes())?;
+            store.unbodied(NOTES, &note(0))?;
+            let spec = storage::ReadSpec {
+                table: NOTES.to_owned(),
+                index: None,
+                bounds: None,
+                order: storage::Order::Asc,
+                page_size: None,
+                resume_after_key: None,
+            };
+            store
+                .step(&mut |_| store.doc().page().read(&spec).map(drop))
+                .err()
+        }
+        Flaw::Headless => {
+            store.migration().prepare(&searched())?;
+            titled(store, 1 << 20)?;
+            store.unheaded(NOTES, SEARCH)?;
+            let spec = storage::SearchSpec {
+                table: NOTES.to_owned(),
+                index: SEARCH.to_owned(),
+                query: "needle".to_owned(),
+                ..storage::SearchSpec::default()
+            };
+            store
+                .step(&mut |_| store.doc().search().read(&spec, 0).map(drop))
+                .err()
+        }
+        Flaw::Runs => {
+            store.unrun(content)?;
+            let mut out = vec![0; storage::CHUNK_ROOM];
+            store
+                .step(&mut |_| {
+                    store
+                        .file()
+                        .read_chunk(content, 1, &mut out, &mut |_, _| {})
+                        .map(drop)
+                })
+                .err()
+        }
+        Flaw::Unsent => {
+            store.migration().prepare(&notes())?;
+            store.unnumbered(b"-1")?;
+            store.step(&mut |_| store.replica().sends().map(drop)).err()
+        }
+        Flaw::Uncounted => {
+            store.migration().prepare(&notes())?;
+            store.uncounted()?;
+            store
+                .step(&mut |_| store.remote().pending().read().map(drop))
+                .err()
+        }
+        Flaw::Unkeyed => {
+            store.migration().prepare(&notes())?;
+            store.unframed(&[0xff], &[])?;
+            let mut stream = room(store);
+            store.step(&mut |_| stream.restore().map(drop)).err()
+        }
+        Flaw::Unheadered => {
+            store.migration().prepare(&notes())?;
+            let at = 1 << 20;
+            let seq = put(store, "unheadered", at)?;
+            store.unframed(b"unheadered", &[0xff; 3])?;
+            store.step(&mut |_| applied(store, "unheadered", seq)).err()
         }
         Flaw::Frame | Flaw::Tail | Flaw::Format | Flaw::Mixed => None,
     })

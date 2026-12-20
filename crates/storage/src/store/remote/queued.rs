@@ -438,9 +438,9 @@ impl Txn<'_> {
         drop(identity);
         let mut framed = Vec::with_capacity(records.len());
         for record in records {
-            let Ok(mutation_id) = String::from_utf8(record.record_key) else {
-                continue;
-            };
+            let mutation_id = String::from_utf8(record.record_key).map_err(|_| {
+                StorageError::corrupt("a push's frames", "its mutation id is not UTF-8".to_owned())
+            })?;
             if let crate::types::Origin::PushFrames(frames) =
                 crate::types::Origin::decode(record.kind, &record.payload)?
             {

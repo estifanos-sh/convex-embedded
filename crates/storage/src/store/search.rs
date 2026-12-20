@@ -413,9 +413,9 @@ fn merged(
         }
         #[cfg(feature = "counters")]
         crate::SEARCHED[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (head, id) = search
-            .named(number)?
-            .ok_or_else(|| broken("a posting has no head", &number.to_string()))?;
+        let (head, id) = search.named(number)?.ok_or_else(|| {
+            StorageError::corrupt("a search posting", format!("posting {number} has no head"))
+        })?;
         let mut score: Option<f32> = None;
         for (at, frequency) in frequencies {
             if let Some((_, weight)) = scored.get(at) {

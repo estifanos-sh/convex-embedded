@@ -58,7 +58,8 @@ impl Keys<'_> {
                 held = Values::new(bytes).int();
             }
         })?;
-        Ok(usize::try_from(held?).unwrap_or(0))
+        usize::try_from(held?)
+            .map_err(|_| StorageError::corrupt("a count", "a stored count is negative".to_owned()))
     }
 
     fn shift(&mut self, key: Vec<u8>, delta: i64) -> Result<(), StorageError> {
@@ -79,6 +80,14 @@ impl Keys<'_> {
         let held = self.count_held(&key);
         self.done(key.into());
         held
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub(crate) fn uncount(&mut self, identity: &str) -> Result<(), StorageError> {
+        let key = self.count_key(identity, Count::Envelopes)?;
+        self.write_record(key, &|record| record.int(-1));
+        Ok(())
     }
 
     pub(crate) fn count_add(

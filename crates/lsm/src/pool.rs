@@ -37,7 +37,7 @@ impl PoolIo {
                         "it holds a file this engine did not write",
                     ));
                 }
-                Ok(Self::named(header))
+                Self::named(header)
             })
             .collect::<Result<Vec<_>, Error>>()?;
         let mut held: Vec<&str> = names.iter().flatten().map(String::as_str).collect();
@@ -67,18 +67,26 @@ impl PoolIo {
         header
     }
 
-    fn named(header: &[u8]) -> Option<String> {
+    fn named(header: &[u8]) -> Result<Option<String>, Error> {
+        let Some((name, end, checksum)) = Self::framed(header) else {
+            return Ok(None);
+        };
+        if header.get(..end).map(crate::checksum::of) != Some(checksum) {
+            return Ok(None);
+        }
+        String::from_utf8(name.to_vec())
+            .map(Some)
+            .map_err(|_| Error::corrupt("pool slot", "its whole header names no UTF-8 name"))
+    }
+
+    fn framed(header: &[u8]) -> Option<(&[u8], usize, u32)> {
         let magic = u32::from_le_bytes(*header.first_chunk()?);
         if magic != MAGIC {
             return None;
         }
         let (name, rest) = take(header.get(4..)?).ok()?;
         let end = header.subslice_range(rest)?.start;
-        let checksum = u32::from_le_bytes(*rest.first_chunk()?);
-        if crate::checksum::of(header.get(..end)?) != checksum {
-            return None;
-        }
-        String::from_utf8(name.to_vec()).ok()
+        Some((name, end, u32::from_le_bytes(*rest.first_chunk()?)))
     }
 }
 

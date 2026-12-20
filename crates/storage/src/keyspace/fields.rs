@@ -113,13 +113,18 @@ impl Keys<'_> {
         let key = self
             .place(Table::FieldRows, place)?
             .fixed(&ordinal.to_be_bytes());
-        let landed = self
-            .read(key)?
-            .and_then(|held| {
-                held.first_chunk::<8>()
-                    .map(|landed| u64::from_be_bytes(*landed))
-            })
-            .unwrap_or(0);
+        let landed = match self.read(key)? {
+            Some(held) => held
+                .first_chunk::<8>()
+                .map(|landed| u64::from_be_bytes(*landed))
+                .ok_or_else(|| {
+                    StorageError::corrupt(
+                        "a field row",
+                        "its landed counter is not 8 bytes".to_owned(),
+                    )
+                })?,
+            None => 0,
+        };
         self.field_row_file(place, ordinal, landed, logged)
     }
 

@@ -158,7 +158,10 @@ impl Txn<'_> {
         }
         self.driver.keys(&mut |keys| {
             let mut content = keys.content_read(sha256)?.ok_or_else(|| {
-                StorageError::Invariant("a file holds bytes the store does not".to_owned())
+                StorageError::corrupt(
+                    "a file hold",
+                    "a file holds bytes the store does not".to_owned(),
+                )
             })?;
             content.holders += 1;
             keys.content_write(sha256, content);
@@ -318,7 +321,10 @@ impl Txn<'_> {
         if u64::from(copied) < body.size.div_ceil(CHUNK as u64) {
             let len = Arenas::chunk(body.size, copied);
             let at = body.runs.at(copied).ok_or_else(|| {
-                StorageError::Invariant("a file body names fewer records than its size".to_owned())
+                StorageError::corrupt(
+                    "a file body",
+                    "it names fewer records than its size".to_owned(),
+                )
             })?;
             let mut appended = None;
             arenas

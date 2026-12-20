@@ -577,9 +577,8 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             for pushed in &frames {
-                let Ok(header) = sequence::room::Header::decode(&pushed.header, [0; 32]) else {
-                    continue;
-                };
+                let header = sequence::room::Header::decode(&pushed.header, [0; 32])
+                    .map_err(|refusal| StorageError::unread("a pushed frame's header", &refusal))?;
                 let author =
                     (u64::from(header.author.account) << 32) | u64::from(header.author.device);
                 keys.room_answered(&identity, &pushed.room, (author, header.turn))?;

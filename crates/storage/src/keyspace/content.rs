@@ -86,11 +86,11 @@ impl Body {
                     .ok_or_else(|| invalid("a file body's runs"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            arena,
-            size,
-            runs: Runs::new(runs),
-        })
+        let runs = Runs::new(runs);
+        if u64::from(runs.count()) != size.div_ceil(crate::arena::CHUNK as u64) {
+            return Err(invalid("a file body's runs"));
+        }
+        Ok(Self { arena, size, runs })
     }
 }
 

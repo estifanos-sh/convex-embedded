@@ -1030,13 +1030,23 @@ impl Documents<'_, '_> {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
-    pub(crate) fn malform(&mut self, id: &str, value: &[u8]) -> Result<(), StorageError> {
+    pub(crate) fn remake(
+        &mut self,
+        id: &str,
+        edit: &mut dyn FnMut(Option<Vec<u8>>) -> Option<Vec<u8>>,
+    ) -> Result<(), StorageError> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
         let row = self.row_key(&prefix, id);
         self.keys.done(prefix.into());
-        self.keys.write(row, value.to_vec());
+        let mut held = None;
+        self.keys
+            .read_with(row.clone(), &mut |value| held = Some(value.to_vec()))?;
+        match edit(held) {
+            Some(value) => self.keys.write(row, value),
+            None => self.keys.delete(row),
+        }
         Ok(())
     }
 
@@ -1659,7 +1669,10 @@ impl Documents<'_, '_> {
 #[optimize(size)]
 #[inline(never)]
 fn missing(id: &str) -> StorageError {
-    StorageError::Invariant(format!("an index entry names a missing document {id}"))
+    StorageError::corrupt(
+        "an index entry",
+        format!("an index entry names a missing document {id}"),
+    )
 }
 
 fn width(path: Path, columns: usize) -> usize {

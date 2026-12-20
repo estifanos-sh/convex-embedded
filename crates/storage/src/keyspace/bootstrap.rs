@@ -169,8 +169,8 @@ impl Keys<'_> {
         std::str::from_utf8(&bytes)
             .ok()
             .and_then(|text| text.parse::<i64>().ok())
+            .and_then(|sends| u32::try_from(sends).ok())
             .ok_or_else(|| unnumbered(SENT_KEY))
-            .map(|sends| u32::try_from(sends).unwrap_or_default())
     }
 
     /// docs/spec/storage/durability.md, Marker

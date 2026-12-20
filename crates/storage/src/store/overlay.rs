@@ -67,8 +67,9 @@ impl Txn<'_> {
     ) -> Result<Vec<Option<crate::room::RowState>>, StorageError> {
         let mut states = Vec::with_capacity(rows.len());
         for (table, row) in rows {
-            let Some(filing) =
-                value::RowId::decode(row).and_then(|id| self.id_resolve(table, id).ok())
+            let Some(filing) = value::RowId::decode(row)
+                .map(|id| self.id_resolve(table, id))
+                .transpose()?
             else {
                 states.push(None);
                 continue;
@@ -466,9 +467,7 @@ impl Txn<'_> {
             else {
                 continue;
             };
-            let Some((table, id)) = origin_row(&record.record_key) else {
-                continue;
-            };
+            let (table, id) = origin_row(&record.record_key)?;
             if !standing.switched {
                 continue;
             }
@@ -493,11 +492,12 @@ impl Txn<'_> {
     }
 }
 
-fn origin_row(key: &[u8]) -> Option<(String, String)> {
+fn origin_row(key: &[u8]) -> Result<(String, String), StorageError> {
     let mut reader = value::Reader::new(key);
-    let table = reader.str().ok()?;
-    let id = reader.str().ok()?;
-    Some((table, id))
+    let unread = |refusal| StorageError::unread("a projection's key", &refusal);
+    let table = reader.str().map_err(unread)?;
+    let id = reader.str().map_err(unread)?;
+    Ok((table, id))
 }
 
 /// docs/spec/mutations/admission.yaml, Empty

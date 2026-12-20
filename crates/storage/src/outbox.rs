@@ -4840,8 +4840,9 @@ impl Outbox {
             }
         }
         if size != file.size {
-            return Err(StorageError::Invariant(
-                "a kept file's bytes are not its size".to_owned(),
+            return Err(StorageError::corrupt(
+                "a kept file",
+                "its bytes are not its size".to_owned(),
             ));
         }
         self.filled[into] = writer.end();

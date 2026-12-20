@@ -356,7 +356,45 @@ impl EmbeddedStore {
     pub fn malformed(&self, table: &str, id: &str, value: &[u8]) -> Result<(), StorageError> {
         let txn = self.lock();
         let table = txn.store().runtime(table)?;
-        txn.documents(&table, |documents| documents.malform(id, value))
+        txn.documents(&table, |documents| {
+            documents.remake(id, &mut |_| Some(value.to_vec()))
+        })
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unbodied(&self, table: &str, id: &str) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let table = txn.store().runtime(table)?;
+        txn.documents(&table, |documents| documents.remake(id, &mut |_| None))
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unheaded(&self, table: &str, index: &str) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let table = txn.store().runtime(table)?;
+        txn.documents(&table, |documents| {
+            documents.search(index, &mut |search| {
+                if let Some(search) = search {
+                    search.unhead();
+                }
+                Ok(())
+            })
+        })
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unrun(&self, content: u64) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.driver.keys(&mut |keys| {
+            if let Some(mut body) = keys.body_read(content)? {
+                body.size += crate::arena::CHUNK as u64;
+                keys.body_write(content, &body);
+            }
+            Ok(())
+        })
     }
 
     /// docs/spec/storage/end.md, Corrupt
@@ -382,11 +420,37 @@ impl EmbeddedStore {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
-    pub fn unnumbered(&self) -> Result<(), StorageError> {
+    pub fn unnumbered(&self, sends: &[u8]) -> Result<(), StorageError> {
         let txn = self.lock();
         txn.driver.keys(&mut |keys| {
-            keys.bootstrap_write(crate::keyspace::bootstrap::SENT_KEY, b"x");
+            keys.bootstrap_write(crate::keyspace::bootstrap::SENT_KEY, sends);
             Ok(())
+        })
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn uncounted(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let identity = txn.identity_key.read();
+        txn.driver.keys(&mut |keys| keys.uncount(&identity))
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unframed(&self, mutation_id: &[u8], header: &[u8]) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.origin_record_put(
+                mutation_id,
+                &crate::types::Origin::PushFrames(vec![crate::room::Pushed {
+                    room: "room".to_owned(),
+                    header: header.to_vec(),
+                    signature: [0; 64],
+                    claims: Vec::new(),
+                    arrivals: Vec::new(),
+                }]),
+            )
         })
     }
 

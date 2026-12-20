@@ -332,8 +332,9 @@ impl Txn<'_> {
                     Ok(at) => {
                         if let Some(held) = units.get_mut(at)
                             && crate::room::UnitLanded::decode(&held.1)
-                                .ok()
-                                .is_none_or(|kept| kept.ts <= landing.ts)
+                                .map_err(|refusal| StorageError::unread("a landed unit", &refusal))?
+                                .ts
+                                <= landing.ts
                         {
                             held.1 = landing.encode();
                             moved = true;
