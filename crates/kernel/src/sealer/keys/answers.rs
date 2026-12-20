@@ -3,7 +3,7 @@
 use super::{
     Audience, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient,
     KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Ring, Rooted, Sent, Signed, StorageError,
-    Successor, Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte,
+    Successor, Tended, Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte,
     kind_named, number, placed, refused, sender_of, unordered, unrootable, walk,
 };
 
@@ -94,9 +94,9 @@ impl Keys {
             let audience = self
                 .audiences
                 .entry(name.clone())
-                .or_insert_with(Audience::new);
+                .or_insert_with(Tended::kept);
             if audience.root() == Some(rooting.root) {
-                *audience = Audience::new();
+                **audience = Audience::new();
                 audience.found = Found::Refused;
             } else if audience.root().is_none() {
                 audience.found = Found::Refused;

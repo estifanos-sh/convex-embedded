@@ -4,7 +4,7 @@ use super::chain;
 use super::{
     Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holder, Holdings,
     KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name, Op,
-    Recipient, Resolve, Ring, Seated, Successor, eras, ordinal, room, wrap_of,
+    Recipient, Resolve, Ring, Seated, Successor, Tended, eras, ordinal, room, wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -84,7 +84,10 @@ impl Keys {
             audience.ring = ring;
             audience.found = Found::Rooted(root);
             if current {
-                self.audiences.insert(name.clone(), audience);
+                self.audiences
+                    .entry(name.clone())
+                    .or_insert_with(Tended::kept)
+                    .audience = audience;
             } else if let Some(held) = self.audiences.get_mut(name) {
                 held.next = Successor::Held(Box::new(audience));
             }
@@ -211,7 +214,7 @@ impl Keys {
                 continue;
             };
             // docs/spec/sync/sealer.yaml, Needed
-            if !self.needs.contains_key(name) {
+            if !held.needed() {
                 continue;
             }
             if !self.trusted(name, log, &own, &|_, row| Some(row.to_owned())) {
@@ -727,7 +730,10 @@ impl Keys {
             next,
             prior,
             ..
-        }) = self.audiences.get_mut(name)
+        }) = self
+            .audiences
+            .get_mut(name)
+            .map(|tended| &mut tended.audience)
         else {
             return false;
         };
@@ -945,7 +951,7 @@ impl Keys {
         let Some(next) = audience.next.take() else {
             return;
         };
-        let prior = std::mem::replace(audience, *next);
+        let prior = std::mem::replace(&mut audience.audience, *next);
         audience.prior = Some(Box::new(prior));
         self.counted.succeeded += 1;
         if let (Some(root), Some(length)) = (

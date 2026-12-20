@@ -1,9 +1,9 @@
 //! docs/spec/sync/keys.yaml, Sender, Trusted
 
 use super::{
-    Audience, BTreeSet, Bound, Digest, Entropy, Found, HANDLE, Hex, KEY_ID, Key, KeyringDeleted,
-    KeyringSender, Keys, Log, Name, Place, Resolve, Sender, Unopened, Wrapped, audience_name,
-    pending, removed_since, sender_of,
+    BTreeSet, Bound, Digest, Entropy, Found, HANDLE, Hex, KEY_ID, Key, KeyringDeleted,
+    KeyringSender, Keys, Log, Name, Place, Resolve, Sender, Tended, Unopened, Wrapped,
+    audience_name, pending, removed_since, sender_of,
 };
 
 impl Keys {
@@ -146,7 +146,7 @@ impl Keys {
     pub(super) fn via<'v>(&'v self, root: &'v Digest) -> impl Iterator<Item = Vec<Digest>> + 'v {
         let own = self.account.as_ref().map(|account| account.root);
         let chains = self.audiences.values().flat_map(|audience| {
-            std::iter::successors(Some(audience), |held| held.prior.as_deref())
+            std::iter::successors(Some(&audience.audience), |held| held.prior.as_deref())
         });
         chains.filter_map(move |audience| {
             let own = own?;
@@ -324,7 +324,7 @@ impl Keys {
             });
         }
         self.need(&name);
-        let row = self.audiences.entry(name).or_insert_with(Audience::new);
+        let row = self.audiences.entry(name).or_insert_with(Tended::kept);
         let Some((held, at)) = row.era(at) else {
             return Err(Unopened::Forged);
         };

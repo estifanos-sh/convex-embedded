@@ -7,8 +7,7 @@ use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
 use super::{
-    Audience, Found, Generation, Keys, Need, Ringed, args, bytes_of, encoded, fixed, read, text,
-    wrap_of,
+    Found, Generation, Keys, Ringed, Tended, args, bytes_of, encoded, fixed, read, text, wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Invited
@@ -771,7 +770,7 @@ impl Keys {
         let audience = self
             .audiences
             .entry(name.clone())
-            .or_insert_with(Audience::new);
+            .or_insert_with(Tended::kept);
         // docs/spec/sync/keys.yaml, Invited
         if audience
             .ring
@@ -1062,6 +1061,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn owe_anchors(&mut self, own: &Digest) {
+        let mut anchored = Vec::new();
         for (name, audience) in &*self.audiences {
             let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
                 continue;
@@ -1072,12 +1072,15 @@ impl Keys {
                     .members()
                     .any(|member| member.kind == Kind::Account && member.key == *own);
             if log.key().is_none() && member && self.anchors.insert(name.clone()) {
-                self.needs.entry(name.clone()).or_insert(Need::Asked);
+                anchored.push(name.clone());
                 self.unkept.anchors.push(KeyringAudience {
                     table: name.0.clone(),
                     row: name.1.clone(),
                 });
             }
+        }
+        for name in &anchored {
+            self.need(name);
         }
     }
 

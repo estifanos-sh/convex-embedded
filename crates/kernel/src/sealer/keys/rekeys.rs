@@ -562,7 +562,7 @@ impl Keys {
             .audiences
             .iter()
             // docs/spec/sync/sealer.yaml, Needed
-            .filter(|(name, _)| self.needs.contains_key(*name))
+            .filter(|(_, audience)| audience.needed())
             .filter(|(_, audience)| {
                 let (Some(log), Some(named), Some(wrap)) = (
                     &audience.ring.log,

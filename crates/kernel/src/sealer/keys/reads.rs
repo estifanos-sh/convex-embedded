@@ -2,8 +2,8 @@
 
 use super::{
     Audience, BTreeMap, BTreeSet, Digest, ENTRIES, FIND, Found, HANDLE, Hex, KEY_ID, KeyringUnsent,
-    Keys, Log, Need, Object, PAGE, RECIPIENTS, Ring, SENDERS, Signed, StorageError, Value, WRAP,
-    Wrapped, Wraps, args, fixed, float, ordinal, read, refused, roots_of, text,
+    Keys, Log, Need, Object, PAGE, RECIPIENTS, Ring, SENDERS, Signed, StorageError, Tended, Value,
+    WRAP, Wrapped, Wraps, args, fixed, float, ordinal, read, refused, roots_of, text,
 };
 
 impl Keys {
@@ -90,8 +90,8 @@ impl Keys {
 
     /// docs/spec/sync/sealer.yaml, Asked, Needed
     fn audience_reads(&self, reads: &mut BTreeMap<String, remote::KeyringRead>) {
-        let needed = self.audiences.iter().filter(|(name, audience)| {
-            self.needs.contains_key(*name)
+        let needed = self.audiences.iter().filter(|(_, audience)| {
+            audience.needed()
                 || audience
                     .root()
                     .is_some_and(|root| self.signing.contains_key(&root))
@@ -123,49 +123,50 @@ impl Keys {
     pub(crate) fn met(&mut self, table: &str, row: &str) -> bool {
         let name = (table.to_owned(), row.to_owned());
         let met = !self.audiences.contains_key(&name);
-        if met {
-            self.audiences.insert(name.clone(), Audience::new());
-        }
         self.need(&name) || met
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
     pub(super) fn need(&mut self, name: &(String, String)) -> bool {
-        if self.needs.contains_key(name) {
+        if self.audiences.get(name).is_some_and(Tended::needed) {
             return false;
         }
-        self.needs.insert(name.clone(), Need::Asked);
+        self.audiences
+            .entry(name.clone())
+            .or_insert_with(Tended::kept)
+            .need = Need::Asked;
         true
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
     pub(super) fn needed(&mut self, name: &(String, String)) -> Option<&Audience> {
+        let held = self.audiences.contains_key(name);
         self.need(name);
-        if !self.audiences.contains_key(name) {
-            self.audiences.insert(name.clone(), Audience::new());
-            return None;
-        }
-        self.audiences.get(name)
+        self.audiences
+            .get(name)
+            .filter(|_| held)
+            .map(|seated| &seated.audience)
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
     pub(super) fn current(&self, name: &(String, String)) -> bool {
-        self.needs.get(name) == Some(&Need::Read)
+        self.audiences
+            .get(name)
+            .is_some_and(|seated| seated.need == Need::Read)
             || self
                 .audiences
                 .get(name)
-                .and_then(Audience::root)
+                .and_then(|held| held.root())
                 .is_some_and(|root| self.signing.contains_key(&root))
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
     pub(super) fn answered_in_session(&mut self, root: &Digest) {
-        if let Some(need) = self
-            .roots
-            .get(root)
-            .and_then(|name| self.needs.get_mut(name))
+        if let Some(name) = self.roots.get(root)
+            && self.audiences.get(name).is_some_and(Tended::needed)
+            && let Some(seated) = self.audiences.get_mut(name)
         {
-            *need = Need::Read;
+            seated.need = Need::Read;
         }
     }
 
@@ -657,7 +658,9 @@ impl Keys {
         let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
         let audience = match kind {
             "find" => rest.split_once(':').and_then(|(table, row)| {
-                self.audiences.get_mut(&(table.to_owned(), row.to_owned()))
+                self.audiences
+                    .get_mut(&(table.to_owned(), row.to_owned()))
+                    .map(|tended| &mut tended.audience)
             }),
             "entries" | "wrap" | "senders" | "recipients" => {
                 let Some(root) = fixed::<32>(rest.split(':').next().unwrap_or("")) else {

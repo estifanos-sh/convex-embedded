@@ -8,8 +8,8 @@ use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Generation, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap,
     Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Ringed, Rooted, Signed,
-    Successor, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed, kind_byte,
-    kind_name, owing, rescuer, text,
+    Successor, Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed,
+    kind_byte, kind_name, owing, rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -58,7 +58,7 @@ impl Keys {
             append.carried = Some(carrier.clone());
             bore = true;
         }
-        if let Some(root) = self.audiences.get(name).and_then(Audience::root)
+        if let Some(root) = self.audiences.get(name).and_then(|held| held.root())
             && bore
         {
             self.borne.insert(root, carrier.clone());
@@ -339,7 +339,7 @@ impl Keys {
         let held = self
             .audiences
             .entry(name.clone())
-            .or_insert_with(Audience::new);
+            .or_insert_with(Tended::kept);
         // docs/spec/sync/keys.yaml, Succeeded
         let audience = if held.ring.root().is_some_and(|held| held != root) {
             if held
@@ -445,7 +445,7 @@ impl Keys {
             let audience = self
                 .audiences
                 .entry(name.clone())
-                .or_insert_with(Audience::new);
+                .or_insert_with(Tended::kept);
             // docs/spec/sync/keys.yaml, Rooted; docs/spec/fields/sealed.yaml, Unkeyed
             if audience.found == Found::Asked && unfiled {
                 audience.found = Found::Unrooted;

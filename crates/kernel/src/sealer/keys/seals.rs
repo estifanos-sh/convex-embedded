@@ -2,7 +2,7 @@
 
 use super::{
     Audience, Bound, Digest, Entropy, HANDLE, Hex, Holder, KEY_ID, Key, KeyringSender,
-    KeyringUnsent, Keys, Name, Place, Resolve, Sender, Unopened, audience_name, encoded,
+    KeyringUnsent, Keys, Name, Place, Resolve, Sender, Tended, Unopened, audience_name, encoded,
 };
 
 impl Keys {
@@ -58,7 +58,7 @@ impl Keys {
         let held = self
             .audiences
             .entry(name.clone())
-            .or_insert_with(Audience::new);
+            .or_insert_with(Tended::kept);
         if let Some(suite) = held.ring.unsuited() {
             return Err(Unopened::Unsuited(suite));
         }

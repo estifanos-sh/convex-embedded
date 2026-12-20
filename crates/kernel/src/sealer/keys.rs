@@ -719,8 +719,47 @@ type Grantee = (Digest, [u8; 32]);
 /// docs/spec/sync/sealer.yaml, Needed
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Need {
+    Kept,
     Asked,
     Read,
+}
+
+/// docs/spec/sync/sealer.yaml, Needed
+struct Tended {
+    need: Need,
+    audience: Audience,
+}
+
+impl Tended {
+    const fn new(audience: Audience) -> Self {
+        Self {
+            need: Need::Kept,
+            audience,
+        }
+    }
+
+    fn kept() -> Self {
+        Self::new(Audience::new())
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
+    fn needed(&self) -> bool {
+        self.need != Need::Kept
+    }
+}
+
+impl std::ops::Deref for Tended {
+    type Target = Audience;
+
+    fn deref(&self) -> &Audience {
+        &self.audience
+    }
+}
+
+impl std::ops::DerefMut for Tended {
+    fn deref_mut(&mut self) -> &mut Audience {
+        &mut self.audience
+    }
 }
 
 /// docs/spec/sync/keys.yaml, Rooted
@@ -1058,7 +1097,7 @@ pub(crate) struct Keys {
     account: Tracked<Option<Account>>,
     /// docs/spec/sync/keys.yaml, Trusted
     found: Tracked<Option<Vec<Digest>>>,
-    audiences: Tracked<BTreeMap<(String, String), Audience>>,
+    audiences: Tracked<BTreeMap<(String, String), Tended>>,
     /// docs/spec/sync/keys.yaml, Trusted
     users: Tracked<BTreeMap<String, Option<Vec<Digest>>>>,
     /// docs/spec/sync/keys.yaml, Added
@@ -1091,8 +1130,6 @@ pub(crate) struct Keys {
     membership: BTreeMap<Digest, BTreeSet<(String, String)>>,
     behind: BTreeSet<(String, String)>,
     wanted: BTreeSet<(String, String)>,
-    /// docs/spec/sync/sealer.yaml, Needed
-    needs: Tracked<BTreeMap<(String, String), Need>>,
     /// docs/spec/fields/sealed.yaml, Served
     handles: BTreeMap<[u8; HANDLE], BTreeSet<(String, String)>>,
     /// docs/spec/sync/sealer.yaml, Holdings
@@ -1446,7 +1483,6 @@ impl Keys {
             self.account.owed(),
             self.found.owed(),
             self.audiences.owed(),
-            self.needs.owed(),
             self.users.owed(),
             self.pins.owed(),
             self.signing.owed(),
@@ -1497,7 +1533,6 @@ impl Keys {
             membership: BTreeMap::new(),
             behind: BTreeSet::new(),
             wanted: BTreeSet::new(),
-            needs: Tracked::new(BTreeMap::new()),
             handles: BTreeMap::new(),
             touched: BTreeSet::new(),
             appends: Vec::new(),

@@ -1,8 +1,8 @@
 //! docs/spec/sync/sealer.yaml, Counted
 
 use super::{
-    Audience, BTreeMap, Code, Digest, Entropy, Entry, Failure, Hex, KeyringEntry, KeyringsHeld,
-    Keys, Log, Moved, Object, Op, Owed, Read, Share, Unopened, Value, Wanted, bytes_of, eras,
+    BTreeMap, Code, Digest, Entropy, Entry, Failure, Hex, KeyringEntry, KeyringsHeld, Keys, Log,
+    Moved, Object, Op, Owed, Read, Share, Unopened, Value, Wanted, bytes_of, eras,
 };
 use storage::EmbeddedStore;
 
@@ -512,7 +512,7 @@ impl Bench {
     pub fn sealing_root(&self, audience: (&str, &str)) -> (Option<[u8; 32]>, u64) {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         (
-            self.keys.audiences.get(&name).and_then(Audience::root),
+            self.keys.audiences.get(&name).and_then(|held| held.root()),
             self.keys.counted.succeeded,
         )
     }
