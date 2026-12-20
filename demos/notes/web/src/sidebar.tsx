@@ -279,7 +279,9 @@ function Spaces(props: Routed): ReactElement {
             ),
           )
         )}
-        <More status={status} onMore={() => loadMore(SPACES)} />
+        <SidebarMenuItem>
+          <More status={status} onMore={() => loadMore(SPACES)} />
+        </SidebarMenuItem>
       </SidebarMenu>
     </SidebarGroup>
   );

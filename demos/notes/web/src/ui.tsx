@@ -1,6 +1,13 @@
 import { ShieldCheck, TriangleAlert } from "lucide-react";
 import type { PaginationStatus } from "convex/react";
-import { Component, useEffect, useRef, type ReactElement, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -43,8 +50,9 @@ export function Loading(props: { label?: string }): ReactElement {
  * and the indicator while that page loads.
  */
 export function More(props: { status: PaginationStatus; onMore: () => void }): ReactElement | null {
-  const { status, onMore } = props;
+  const { status } = props;
   const mark = useRef<HTMLDivElement>(null);
+  const onMore = useEffectEvent(props.onMore);
   useEffect(() => {
     const node = mark.current;
     if (node === null || status !== "CanLoadMore") return;
@@ -53,7 +61,7 @@ export function More(props: { status: PaginationStatus; onMore: () => void }): R
     });
     seen.observe(node);
     return () => seen.disconnect();
-  }, [status, onMore]);
+  }, [status]);
   if (status === "LoadingMore") return <Loading />;
   if (status !== "CanLoadMore") return null;
   return <div ref={mark} aria-hidden className="h-px" />;
