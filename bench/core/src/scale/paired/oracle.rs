@@ -35,7 +35,7 @@
 //! the deployment refusing both, the world settled between the two alone: **local**, each shows
 //! every block the other made out of the deployment's reach.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -2270,17 +2270,11 @@ use value::Object;
 /// made by the ids it minted (`table|hex`), the deployment by hosted ones, until final-ids
 /// (T-01a27736) makes them one.
 fn renamed(value: &Value) -> Vec<u8> {
-    fn walk(value: &Value, seen: &mut Vec<String>) -> Value {
+    fn walk(value: &Value, seen: &mut BTreeMap<String, usize>) -> Value {
         match value {
             Value::String(text) if id(text) => {
-                let at = seen
-                    .iter()
-                    .position(|held| held == text)
-                    .unwrap_or_else(|| {
-                        seen.push(text.clone());
-                        seen.len() - 1
-                    });
-                Value::String(format!("#{at}"))
+                let next = seen.len();
+                Value::String(format!("#{}", *seen.entry(text.clone()).or_insert(next)))
             }
             Value::Array(items) => {
                 Value::Array(items.iter().map(|item| walk(item, seen)).collect())
@@ -2295,20 +2289,17 @@ fn renamed(value: &Value) -> Vec<u8> {
             other => other.clone(),
         }
     }
+    /// A device's minted id (`table|hex`) or a hosted one as Convex spells it
+    /// (docs/spec/storage/ids.md, Spelled).
     fn id(text: &str) -> bool {
         match text.split_once('|') {
             Some((table, hex)) => {
                 !table.is_empty() && !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
             }
-            None => {
-                text.len() >= 31
-                    && text
-                        .chars()
-                        .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
-            }
+            None => value::Hosted::decode(text).is_some(),
         }
     }
-    walk(value, &mut Vec::new()).encode()
+    walk(value, &mut BTreeMap::new()).encode()
 }
 
 /// The link and stream an inbox input travels on: a frame or a stream's opening its channel, a
