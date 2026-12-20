@@ -298,6 +298,11 @@ type Json = Record<string, any>;
 
 const SKIP = new Set(["id", "span", "docs", "links", "crate_id", "has_body", "visibility"]);
 
+// The cfg predicates that select by the machine rustdoc runs on: an item guarded by one is absent
+// from the documentation on every other, so the surface leaves it out, and an identity derives
+// from the contract alone (docs/spec/sync/contracts.yaml, Linked).
+const MACHINE = /name: "(?:unix|windows|target_[a-z_]+)"/;
+
 // A `#[cfg]` is kept as a debug-printed `CfgTrace` string whose nodes carry `file:line:col` spans.
 const SOURCE_SPAN = /,? ?(?:span: )?[\w./-]+\.rs:\d+:\d+: \d+:\d+ \(#\d+\)/g;
 
@@ -375,7 +380,19 @@ export class Rustdoc {
 
   visible(key: string): boolean {
     const item = this.#index[key];
-    return item !== undefined && (this.#private || item.visibility === "public");
+    return (
+      item !== undefined &&
+      (this.#private || item.visibility === "public") &&
+      !Rustdoc.machine(item)
+    );
+  }
+
+  /** Whether a `#[cfg]` of the item selects it by the machine, so rustdoc shows it on some alone. */
+  private static machine(item: Json): boolean {
+    return (item.attrs as unknown[]).some((attr) => {
+      const text = JSON.stringify(attr);
+      return text.includes("CfgTrace") && MACHINE.test(text.replaceAll('\\"', '"'));
+    });
   }
 
   impls(keys: unknown[]): unknown[] {
@@ -385,6 +402,7 @@ export class Rustdoc {
       if (impl === undefined || impl === null || impl.is_synthetic || impl.blanket_impl !== null) {
         continue;
       }
+      if (Rustdoc.machine(this.#index[String(key)])) continue;
       found.push(
         impl.trait === null
           ? { generics: this.clean(impl.generics), items: this.items(impl.items) }
