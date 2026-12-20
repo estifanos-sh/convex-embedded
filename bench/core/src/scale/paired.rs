@@ -1114,6 +1114,17 @@ fn names(peer: &Peer, audience: &str, user: &str, held: i64) -> bool {
         })
 }
 
+/// The units the deployment holds in the reserved field of `table`'s rows, of the row `id` alone
+/// when named (docs/spec/runtime/schema.yaml, Versioned; docs/spec/sync/peers.yaml, Ranked).
+fn unit_count(socket: &mut Socket, table: &str, id: Option<&str>) -> Result<usize, String> {
+    Ok(socket
+        .rows(table)?
+        .iter()
+        .filter(|row| id.is_none_or(|id| row["_id"].as_str() == Some(id)))
+        .map(|row| row["embedded"]["units"].as_array().map_or(0, Vec::len))
+        .sum())
+}
+
 fn shows(peer: &Peer) -> String {
     peer.shown().map_or_else(
         || "loading".to_owned(),
@@ -1480,7 +1491,8 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     let heard = world.socket.heard.take().unwrap_or_default();
     let (framed, rejected) = pushes(&heard, false);
     let records = world.socket.documents("roomRecords")?;
-    let units = world.socket.documents("roomUnits")?;
+    let units = unit_count(&mut world.socket, "vaults", None)?
+        + unit_count(&mut world.socket, "secrets", None)?;
     let failed: Vec<String> = world.socket.failed[failed_before..].to_vec();
     let deployed = world.deployed(&vault)?;
     let agree = world.peers.iter().all(|peer| both(peer, &written));
@@ -1516,7 +1528,8 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             .and_then(|()| world.settle()),
         None => Err("the deployment holds no secret 2".to_owned()),
     };
-    let units_after = world.socket.documents("roomUnits")?;
+    let units_after = unit_count(&mut world.socket, "vaults", None)?
+        + unit_count(&mut world.socket, "secrets", None)?;
     let traced: Vec<String> = world
         .peers
         .iter()
@@ -1536,12 +1549,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             world.peers.get(1).map_or_else(String::new, shows),
         ),
     );
-    let units_before = world
-        .socket
-        .rows("roomUnits")?
-        .iter()
-        .filter(|unit| unit["table"] == "vaults")
-        .count();
+    let units_before = unit_count(&mut world.socket, "vaults", vault.as_str())?;
     let renamed = match &vault {
         Value::String(id) => world
             .socket
@@ -1550,12 +1558,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             .and_then(|()| world.settle()),
         _ => Err("the vault's id is no string".to_owned()),
     };
-    let audienced = world
-        .socket
-        .rows("roomUnits")?
-        .iter()
-        .filter(|unit| unit["table"] == "vaults")
-        .count();
+    let audienced = unit_count(&mut world.socket, "vaults", vault.as_str())?;
     let traced: Vec<String> = world
         .peers
         .iter()
