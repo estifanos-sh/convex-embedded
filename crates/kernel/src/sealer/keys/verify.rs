@@ -4,7 +4,7 @@ use super::chain;
 use super::{
     Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holder, Holdings,
     KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name, Op,
-    Recipient, Resolve, Ring, Seated, Successor, Tended, eras, ordinal, room, wrap_of,
+    Recipient, Resolve, Ring, Seated, Signed, Successor, Tended, eras, ordinal, room, wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -184,11 +184,21 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn resend(&mut self, unsent: Vec<(KeyringUnsent, Option<Vec<u8>>)>) -> bool {
-        let moved = !unsent.is_empty();
+        let mut moved = false;
         for (unsent, bytes) in unsent {
             match bytes {
-                Some(bytes) => self.send(&unsent, bytes),
-                None => self.unkept.sent.push(unsent),
+                // docs/spec/sync/keys.yaml, Borne
+                Some(_) if matches!(self.signing.get(&unsent.root), Some(Signed::Asked(_))) => {
+                    self.resending.push(unsent);
+                }
+                Some(bytes) => {
+                    self.send(&unsent, bytes);
+                    moved = true;
+                }
+                None => {
+                    self.unkept.sent.push(unsent);
+                    moved = true;
+                }
             }
         }
         self.released();

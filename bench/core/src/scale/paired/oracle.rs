@@ -27,7 +27,8 @@
 //! and at `quiet`, both devices online and the world settled: **settled**, every call a device not
 //! stalled made has settled; **lost**, the deployment holds every
 //! page and block either device made and still holds, and every reaction called; **twice**, no
-//! reaction more than was called (docs/spec/storage/outbox.md, Twice); **retired**, no forwarded
+//! reaction more than was called (docs/spec/storage/outbox.md, Twice); **keyed**, the deployment
+//! holds a keyring of every private space (docs/spec/sync/keys.yaml, Borne); **retired**, no forwarded
 //! call's receipt its writer acknowledged; **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them; **answered**, each view of a room page
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
@@ -2452,6 +2453,26 @@ impl Rooms {
                 "lost",
                 format!("the deployment holds {held} untrashed pages of the {made} made"),
             ));
+        }
+        // docs/spec/sync/keys.yaml, Borne
+        let keyrings = self.world.socket.rows("keyrings")?;
+        for space in self.world.socket.rows("spaces")? {
+            if space["kind"] != "private" {
+                continue;
+            }
+            let ringed = keyrings.iter().any(|ring| {
+                ring["table"] == "spaces"
+                    && (ring["row"] == space["_id"] || ring["row"] == space["embedded"]["lineage"])
+            });
+            if !ringed {
+                self.failed.push((
+                    "keyed",
+                    format!(
+                        "the deployment holds no keyring of private space {}",
+                        space["_id"]
+                    ),
+                ));
+            }
         }
         let blocks = self.world.socket.rows("blocks")?;
         // docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Twice

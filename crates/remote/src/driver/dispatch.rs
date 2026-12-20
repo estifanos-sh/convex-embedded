@@ -1725,7 +1725,7 @@ impl PushLane {
             return Limit {
                 records: carries,
                 through: failed.through(),
-                below: None,
+                below: self.shared,
                 asked: None,
             };
         }
