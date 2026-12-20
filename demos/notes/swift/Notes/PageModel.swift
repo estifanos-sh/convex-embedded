@@ -18,8 +18,9 @@ final class PageModel {
   let selection = Selection()
   var failure: Failure?
   /// The page's newest revision across its row and its blocks' rows (`rev:newest`), held while the
-  /// page is: a write the deployment refused is never refused through its call, only kept as a
-  /// `rejected` revision of the row it wrote (docs/spec/runtime/client.yaml).
+  /// page is: a write whose device run returned resolves on the device, so the deployment's later
+  /// refusal of it is kept as a `rejected` revision of the row it wrote, never thrown through its
+  /// call (docs/spec/mutations/settlement.yaml, Local).
   let newest: Live<Revision?>
   /// The page's write the deployment refused, while it needs you: its newest revision, while that
   /// is a `rejected` one (demos/notes/lib/refused.ts). A restore or a save of the page lands a

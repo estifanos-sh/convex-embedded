@@ -70,8 +70,9 @@ final class Workspace {
   /// The pages the path shows, each closed once no route names it: a page opened again offline
   /// reads what the store holds (docs/spec/sync/pages.yaml, Held).
   private var opened: [PageID: PageModel] = [:]
-  /// Each recent page's newest revision (`rev:newest`): a write the deployment refused is never
-  /// refused through its call, only kept as a `rejected` revision (docs/spec/runtime/client.yaml).
+  /// Each recent page's newest revision (`rev:newest`): a write whose device run returned resolves
+  /// on the device, so the deployment's later refusal of it is kept as a `rejected` revision, never
+  /// thrown through its call (docs/spec/mutations/settlement.yaml, Local).
   private var newest: [PageID: Live<Revision?>] = [:]
   /// A recent page whose write the deployment refused, while it needs you: its newest revision,
   /// while that is a `rejected` one (demos/notes/lib/refused.ts).
