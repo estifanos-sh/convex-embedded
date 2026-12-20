@@ -24,15 +24,15 @@ interface Digest {
   Hex: { encode(bytes: Uint8Array): string };
 }
 
-interface Hashes {
-  hashDocument: (value: unknown, omitted: readonly string[]) => string;
-  fingerprint: (
+interface Prints {
+  plain(value: unknown, omitted: readonly string[]): string;
+  member(
     table: string,
     rowId: string,
     plain: string,
     merge: readonly Record<string, unknown>[],
     files: readonly (readonly [string, string | null])[],
-  ) => Uint8Array;
+  ): Uint8Array;
 }
 
 interface Fixture {
@@ -123,17 +123,17 @@ if (process.argv[3] === "answered" && process.argv[4] !== undefined) {
 }
 
 if (process.argv[3] !== undefined) {
-  const { hashDocument, fingerprint } = await load<Hashes>("src/lib/hash.ts");
+  const prints = new (await load<{ Prints: new () => Prints }>("src/lib/prints.ts")).Prints();
   const fixture: Fixture = JSON.parse(readFileSync(process.argv[3], "utf8"));
   const { change, files } = fixture;
   const fields: Record<string, unknown> = Object.fromEntries(
     Object.entries(change.fields).map(([name, value]) => [name, jsonToConvex(value)]),
   );
   fields._id = change.rowId;
-  const plain = hashDocument(fields, []);
+  const plain = prints.plain(fields, []);
   const digests = new Map(files.map(({ storageId, file }) => [storageId, file?.sha256 ?? null]));
   const named = change.files.map((id) => [id, digests.get(id) ?? null] as const);
-  const print = fingerprint(change.table, change.rowId, plain, [], named);
+  const print = prints.member(change.table, change.rowId, plain, [], named);
   process.stdout.write(`ROW ${plain} ${Hex.encode(print)}\n`);
   process.exit(0);
 }

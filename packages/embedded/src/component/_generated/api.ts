@@ -118,7 +118,6 @@ import type * as sequenced_route from "../sequenced/route.js";
 import type * as sequenced_same from "../sequenced/same.js";
 import type * as sequenced_seat from "../sequenced/seat.js";
 import type * as sequenced_secret from "../sequenced/secret.js";
-import type * as sequenced_sown from "../sequenced/sown.js";
 import type * as sequenced_stepper from "../sequenced/stepper.js";
 import type * as sequenced_tail from "../sequenced/tail.js";
 import type * as sequenced_taken from "../sequenced/taken.js";
@@ -253,7 +252,6 @@ const fullApi: ApiFromModules<{
   "sequenced/same": typeof sequenced_same;
   "sequenced/seat": typeof sequenced_seat;
   "sequenced/secret": typeof sequenced_secret;
-  "sequenced/sown": typeof sequenced_sown;
   "sequenced/stepper": typeof sequenced_stepper;
   "sequenced/tail": typeof sequenced_tail;
   "sequenced/taken": typeof sequenced_taken;

@@ -201,7 +201,6 @@ Parted:
     parts it from the chunk below, so a record placing a key beside a large entry neither decodes
     its value nor reads its name twice.
   from: [Paged, principles.Convex, principles.Cost, principles.OnePath]
-  checked: [raw]
   source:
     - name: Convex value order
       what: >-
@@ -583,7 +582,6 @@ Faithful:
     it merges, and the removal stands (fields/merge.yaml, Merged), a no-op diff as writing "abc"
     over a read of "abc" is.
   from: [Reads, Removed, fields/merge.Merged]
-  checked: [removed]
 
 Stated:
   rule: >-
@@ -662,7 +660,6 @@ Raw:
     and the field folds again from it. No value Convex accepts in the row wedges the field or is
     overwritten.
   from: [Adopted, Bounded, principles.Convex, principles.NoLoss, errors/codes.Settled]
-  checked: [raw]
 
 Spent:
   rule: >-
@@ -820,7 +817,6 @@ Removed:
       principles.Convex,
       principles.NoLoss,
     ]
-  checked: [removed]
 
 Hosted:
   rule: >-
@@ -930,7 +926,6 @@ Bounded:
     measure, `packages/embedded/src/component/chunked/log.ts`), so a row the device admits is one
     the deployment's log inserts.
   from: [principles.OnePath, principles.Convex, runtime/limits/fields.Fits, Parted]
-  checked: [seeds, behind-limit]
 
 Feed:
   rule: >-
@@ -1264,41 +1259,6 @@ Listed:
       principles.Cost,
     ]
 
-Sown:
-  rule: >-
-    A text's seed is its pages read at the root's state and spelled as the engine's snapshot
-    (fields/merge.yaml, Seed): each run a chain under its anchor and side, a dead run its positions
-    alone, the stretches the state shows, the text of those, each shown run's writer, counter and
-    rise, and each shown scalar's last mark of a key with its stamp, writer, counter and index. Its
-    header is the root's: its frontier each writer's highest folded counter, the state's own save
-    where `folded` names another, the counters the state holds past that spent, and no stamp (Root).
-    It is the bytes the fold of the log to the root's cursor encodes, written nowhere, and every row
-    logged past the root stands on it as logged: a field whose own kind is `text` or `rich` is
-    offered it, and any other field rows, so a seed is one slot's and no part orders slots. A seed
-    is read in parts, each its own read at the header's state: it answers nothing for a field no
-    longer live and `diverged` where the header's cursor names no log row, as the feed does
-    (sync/drift.yaml, Diverged), and `again` where the floor index holds the root past the floor the
-    header read, for a bury that raises the floor makes a deleted scalar dead and the state can no
-    longer tell what it shows (Dead); otherwise it ranges the slot's pages by key from the first page
-    the part before it did not spell, and stops before the page that passes the allowance it is
-    handed, what one read may return (runtime/limits/transactions.yaml, Query), its first page
-    exempt, as Tail's first row is, so each part moves past at least one page, a page that holds no
-    position of the state among them. That key alone is the cursor: a page keeps its key for life
-    and a split files what it moves between that key and the next (Split), so every position of
-    the state already spelled stays below it and every one not yet spelled at or past it. A part reads no root document but by the floor index and no
-    application row, so a fold reruns it only by writing a page in its range.
-  from:
-    [
-      fields/merge.Seed,
-      Root,
-      Paged,
-      Split,
-      Dead,
-      Listed,
-      sync/drift.Diverged,
-      runtime/limits/transactions.Query,
-    ]
-
 Wedged:
   rule: >-
     A settle failure no record's premise explains is a bug. The settle's shell runs the fold in a
@@ -1434,7 +1394,6 @@ Unrendered:
       principles.NoLoss,
       principles.Cost,
     ]
-  checked: [paged]
 
 Followed:
   rule: >-

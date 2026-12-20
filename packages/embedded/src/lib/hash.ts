@@ -1,11 +1,8 @@
 import { record } from "./record";
-import { Value } from "../client/value";
 
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
-import { Prints } from "./prints";
 import { Writer } from "./writer";
-import type { Fingerprint } from "../../../../docs/spec/sync/pages.yaml";
 import type { Canonical, Revision } from "../../../../docs/spec/runtime/value.yaml";
 
 /** {@link Canonical} */
@@ -29,27 +26,6 @@ export function revisionAddress(row: {
     deleted: row.deleted,
     value,
   }).slice(0, 32);
-}
-
-/** {@link Canonical} */
-export function hashDocument(value: unknown, omittedFields: Iterable<string> = []): string {
-  return new Prints().plain(value, [...omittedFields]);
-}
-
-/** {@link Fingerprint} */
-export function fingerprint(
-  table: string,
-  rowId: string,
-  plainHash: string,
-  merge: readonly Record<string, unknown>[],
-  files: readonly (readonly [string, string | null])[],
-): Uint8Array {
-  return new Prints().member(table, rowId, plainHash, merge, files);
-}
-
-export function canonicalJson(value: unknown): string {
-  // docs/spec/runtime/value.yaml, Canonical
-  return canonicalText(Value.convexJson(value));
 }
 
 /** {@link Canonical} */
