@@ -1526,15 +1526,7 @@ impl Sealer {
         };
         let asking = self.online;
         let Some(keys) = self.held.keys_mut() else {
-            return Err(match self.unloaded(store) {
-                Ok(()) => Unsealed {
-                    failure: Box::new(unheld(
-                        "this device holds no key of the signed-in user's account",
-                    )),
-                    loading: true,
-                },
-                Err(failure) => failure.into(),
-            });
+            return Err(self.unkeyed(store));
         };
         let plain = keys
             .open(
@@ -1600,15 +1592,7 @@ impl Sealer {
     ) -> Result<bool, Unsealed> {
         let asking = self.online;
         let Some(keys) = self.held.keys_mut() else {
-            return Err(match self.unloaded(store) {
-                Ok(()) => Unsealed {
-                    failure: Box::new(unheld(
-                        "this device holds no key of the signed-in user's account",
-                    )),
-                    loading: true,
-                },
-                Err(failure) => failure.into(),
-            });
+            return Err(self.unkeyed(store));
         };
         let resolved = resolved(store, keys, audience).map_err(Failure::from)?;
         keys.keyless(
@@ -1868,15 +1852,7 @@ impl Sealer {
         let row = self.audience_row(store, entropy, (table, field), (&audience, row))?;
         let asking = self.online;
         let Some(keys) = self.held.keys_mut() else {
-            return Err(match self.unloaded(store) {
-                Ok(()) => Unsealed {
-                    failure: Box::new(unheld(
-                        "this device holds no key of the signed-in user's account",
-                    )),
-                    loading: true,
-                },
-                Err(failure) => failure.into(),
-            });
+            return Err(self.unkeyed(store));
         };
         let resolved = resolved(store, keys, &audience).map_err(Failure::from)?;
         // docs/spec/fields/sealed.yaml, Audience, Image
@@ -1970,15 +1946,7 @@ impl Sealer {
         }
         let asking = self.online;
         let Some(keys) = self.held.keys_mut() else {
-            return Err(match self.unloaded(store) {
-                Ok(()) => Unsealed {
-                    failure: Box::new(unheld(
-                        "this device holds no key of the signed-in user's account",
-                    )),
-                    loading: true,
-                },
-                Err(failure) => failure.into(),
-            });
+            return Err(self.unkeyed(store));
         };
         let mut moved = Vec::with_capacity(declared.len());
         for (field, audience, from, to, envelope) in declared {
@@ -2436,6 +2404,22 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Stood
     fn answerable(&self) -> bool {
         self.online || self.keying
+    }
+
+    /// docs/spec/sync/keys.yaml, Unlocked
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn unkeyed(&self, store: &EmbeddedStore) -> Unsealed {
+        match self.unloaded(store) {
+            Ok(()) => Unsealed {
+                failure: Box::new(unheld(
+                    "this device holds no key of the signed-in user's account",
+                )),
+                loading: true,
+            },
+            Err(failure) => failure.into(),
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked; docs/spec/sync/sealer.yaml, Stood

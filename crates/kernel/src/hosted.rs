@@ -568,19 +568,7 @@ impl Core {
         for asked in std::mem::take(&mut self.hosted.waiting).into_values() {
             #[cfg(feature = "counters")]
             self.hosted.visit();
-            if !open {
-                self.refuse(asked.call);
-                continue;
-            }
-            if matches!(deployed, Deployed::None) {
-                self.outbox
-                    .settle((&self.store, &mut self.broken), asked.call, undeployed());
-                continue;
-            }
-            if matches!(deployed, Deployed::Refused) {
-                let refusal = self.refusal();
-                self.outbox
-                    .settle((&self.store, &mut self.broken), asked.call, refusal);
+            if self.unsent(open, deployed, asked.call) {
                 continue;
             }
             let Some(asked) = self.map_args(asked, Parked::Action) else {
@@ -799,23 +787,27 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
+    fn unsent(&mut self, open: bool, deployed: Deployed, call: u32) -> bool {
+        if !open {
+            self.refuse(call);
+            return true;
+        }
+        let answer = match deployed {
+            Deployed::None => undeployed(),
+            Deployed::Refused => self.refusal(),
+            Deployed::Reachable | Deployed::Unreachable => return false,
+        };
+        self.outbox
+            .settle((&self.store, &mut self.broken), call, answer);
+        true
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Sessioned
     fn send_mutations(&mut self, open: bool, deployed: Deployed) {
         for asked in std::mem::take(&mut self.hosted.mutations) {
             #[cfg(feature = "counters")]
             self.hosted.visit();
-            if !open {
-                self.refuse(asked.call);
-                continue;
-            }
-            if matches!(deployed, Deployed::None) {
-                self.outbox
-                    .settle((&self.store, &mut self.broken), asked.call, undeployed());
-                continue;
-            }
-            if matches!(deployed, Deployed::Refused) {
-                let refusal = self.refusal();
-                self.outbox
-                    .settle((&self.store, &mut self.broken), asked.call, refusal);
+            if self.unsent(open, deployed, asked.call) {
                 continue;
             }
             let running = matches!(&self.client, ClientState::Active(client) if client.running());
