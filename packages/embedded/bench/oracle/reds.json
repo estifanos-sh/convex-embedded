@@ -730,5 +730,61 @@
     "entropy": 132,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a retired writer is sealed only once none of its records is queued, one a push barrier holds back included (docs/spec/sync/reclaim.yaml, Sealed): read past the barrier, a power cut's retired writer is sealed under a split waiting behind a forwarded call, whose held records then stand under another writer than the batch's, and replication ends"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device # asked alice be editor, the deployment holds Some(\"owner\"), and its Members sheet shows Some(Null)",
+    "steps": [
+      {
+        "op": "role",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "role",
+        "at": 0
+      },
+      {
+        "op": "role",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "f4296504's card: a refused write keeps its revision on its device (crates/storage/src/store/revision.rs, rev_list_indexed; docs/spec/mutations/revisions.yaml, Archive): reverted, Bob's role change of Alice, made offline as an owner his Members sheet still lists while Alice demotes him, is refused and his sheet's members:refused shows nothing"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:split: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 2
+      }
+    ],
+    "entropy": 239,
+    "owner": "typed-failures (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "Enter in a sample block once the deployment is out of both devices' reach is refused EMBEDDED_UNHELD for want of the audience's answer, as the keystroke above"
   }
 ]

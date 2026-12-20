@@ -30,9 +30,10 @@
 //! call's receipt its writer acknowledged; **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them; **answered**, each view of a room page
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
-//! the deployment does not hold. At `gather`, both devices' networks up and the deployment refusing
-//! both, the world settled between the two alone: **local**, each shows every block the other
-//! made out of the deployment's reach.
+//! the deployment does not hold; **refused**, a device whose role change the deployment refused
+//! shows it on its Members sheet (`members:refused`). At `gather`, both devices' networks up and
+//! the deployment refusing both, the world settled between the two alone: **local**, each shows
+//! every block the other made out of the deployment's reach.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -63,7 +64,7 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 29 kinds, Alice's `sample` and `react`, `quiet` and `gather`: 62 actions.
+/// One step. Per device: 30 kinds, Alice's `sample` and `react`, `quiet` and `gather`: 64 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -101,6 +102,12 @@ pub(super) enum Act {
     Comment {
         at: usize,
         page: usize,
+    },
+    /// The co-member's role in the room flipped between owner and editor from device `at`'s
+    /// Members sheet (`members:update`), which the deployment refuses unless `at` is its owner
+    /// when the write lands.
+    Role {
+        at: usize,
     },
     /// `pages:trash` of `page`.
     Trash {
@@ -233,7 +240,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 33;
+    pub(super) const KINDS: usize = 34;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -271,6 +278,7 @@ impl Act {
             Self::Comment { .. } => 30,
             Self::Withhold { .. } => 31,
             Self::React { .. } => 32,
+            Self::Role { .. } => 33,
         }
     }
 }
@@ -315,6 +323,10 @@ enum Then {
     Pasted,
     /// A comment's keystroke, held by **written** alone.
     Commented,
+    /// The co-member's room role asked to be `role`.
+    Role {
+        role: &'static str,
+    },
 }
 
 /// A page the history made, the id its call returned, and each device's view of it.
@@ -403,6 +415,12 @@ pub(super) struct Rooms {
     /// held before the first, and the reactions called since, each once as it is called, since a
     /// relaunch keeps a call that has not settled (docs/spec/mutations/online.yaml, Offline).
     reacted: std::collections::BTreeMap<String, (i64, u32)>,
+    /// Each device's Members sheet: its `members:refused` watch, `members:list` the id after it.
+    sheets: [u32; DEVICES],
+    /// The role each device's newest change since the last quiet asked for its co-member, who
+    /// only it changes: once quiet, a role the deployment holds otherwise is a change it refused,
+    /// which its sheet must show (docs/spec/mutations/revisions.yaml, Archive, Own).
+    asked: [Option<&'static str>; DEVICES],
 }
 
 impl Rooms {
@@ -495,9 +513,12 @@ impl Rooms {
             failed: Vec::new(),
             watches: WATCHES,
             keys: 0,
+            sheets: [0; DEVICES],
+            asked: [None, None],
         };
         for at in 0..DEVICES {
             rooms.view(at, 0)?;
+            rooms.sheet(at)?;
         }
         rooms.world.settle()?;
         Ok(rooms)
@@ -710,6 +731,7 @@ impl Rooms {
     }
 
     /// What device `at`'s call made, once it returned `value`.
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of call's success")]
     fn made(&mut self, at: usize, then: Then, value: Value) -> Result<(), String> {
         match then {
             Then::Page { view, space, alone } => {
@@ -805,6 +827,11 @@ impl Rooms {
                     made.removed = true;
                 }
             }
+            Then::Role { role } => {
+                if let Some(asked) = self.asked.get_mut(at) {
+                    *asked = Some(role);
+                }
+            }
             Then::Seated | Then::Pasted | Then::Commented => {}
         }
         Ok(())
@@ -869,6 +896,64 @@ impl Rooms {
             self.seating.push((at, blocks + 1, space));
         }
         Ok(())
+    }
+
+    /// Device `at`'s Members sheet of the room, held throughout: its list and its
+    /// `members:refused` card.
+    fn sheet(&mut self, at: usize) -> Result<(), String> {
+        let watch = self.watches;
+        self.watches += 2;
+        if let Some(sheet) = self.sheets.get_mut(at) {
+            *sheet = watch;
+        }
+        let at_space = [("space", self.space.clone())];
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        peer.driven.drive(vec![
+            CoreInput::Watch {
+                watch,
+                provider,
+                request: request(CallKind::Query, "members:refused", &object(&at_space)),
+                hosted: true,
+            },
+            CoreInput::Watch {
+                watch: watch + 1,
+                provider,
+                request: request(
+                    CallKind::Query,
+                    "members:list",
+                    &super::paginated(&at_space),
+                ),
+                hosted: true,
+            },
+        ])
+    }
+
+    /// The member row device `at`'s Members sheet lists for device `of`, by the id `at` names it,
+    /// and its role.
+    fn listed_member(&self, at: usize, of: usize) -> Option<(Value, String)> {
+        let user = self.world.peers.get(of)?.user;
+        let Some(CoreAnswer::Returned { value }) = self.answer(at, self.sheets.get(at)? + 1) else {
+            return None;
+        };
+        let list = Value::decode(value).ok()?;
+        let row = list
+            .get("page")?
+            .as_array()?
+            .iter()
+            .find(|row| row.get("user").and_then(Value::as_str) == Some(user))?;
+        Some((
+            row.get("_id")?.clone(),
+            row.get("role")?.as_str()?.to_owned(),
+        ))
+    }
+
+    /// Whether device `at`'s Members sheet lists it an owner of the room, as the sheet offers a
+    /// role change only then: its own run then applies the change, so a refusal is a revision
+    /// it keeps.
+    fn owner(&self, at: usize) -> bool {
+        self.listed_member(at, at)
+            .is_some_and(|(_, role)| role == "owner")
     }
 
     /// The demo's seat (`spaces.ts`, `seat`): each view whose `spaces:get` answered its device
@@ -1148,6 +1233,23 @@ impl Rooms {
                     ]),
                     false,
                     Then::Space,
+                )?;
+            }
+            Act::Role { at } => {
+                // The sheet offers the co-member the role they do not hold, to an owner alone.
+                let Some((id, held)) = self
+                    .listed_member(at, (at + 1) % DEVICES)
+                    .filter(|_| self.owner(at))
+                else {
+                    return Ok(());
+                };
+                let role = if held == "owner" { "editor" } else { "owner" };
+                self.call(
+                    at,
+                    "members:update",
+                    &object(&[("id", id), ("role", Value::String(role.to_owned()))]),
+                    false,
+                    Then::Role { role },
                 )?;
             }
             Act::Open { at, page } => self.view(at, page)?,
@@ -1447,6 +1549,7 @@ impl Rooms {
                     self.pages[page].views[at] = None;
                     self.view(at, page)?;
                 }
+                self.sheet(at)?;
             }
             Act::Quiet => {
                 for at in 0..DEVICES {
@@ -1470,6 +1573,7 @@ impl Rooms {
                 }
                 self.quiet()?;
                 self.episodes = [BTreeSet::new(), BTreeSet::new()];
+                self.asked = [None, None];
                 for made in self
                     .blocks
                     .iter_mut()
@@ -1647,6 +1751,9 @@ impl Rooms {
                 }
             }
             choices.push((Act::Reauth { at }, 1));
+            if self.owner(at) {
+                choices.push((Act::Role { at }, 1));
+            }
             for (page, made) in self.pages.iter().enumerate() {
                 if !self.member(at, page) {
                     continue;
@@ -1711,6 +1818,45 @@ impl Rooms {
                     "settled",
                     format!("device {at} {name} never settled once the world is quiet"),
                 ));
+            }
+        }
+        for at in 0..DEVICES {
+            if self.stalled(at) {
+                continue;
+            }
+            if let Some(asked) = self.asked.get(at).copied().flatten() {
+                let co = (at + 1) % DEVICES;
+                let user = self.world.peers.get(co).ok_or("no such device")?.user;
+                let room = super::spaced::json(&self.space);
+                let held = self
+                    .world
+                    .socket
+                    .rows("members")?
+                    .into_iter()
+                    .find(|row| {
+                        Some(row["space"].clone()) == room && row["user"].as_str() == Some(user)
+                    })
+                    .and_then(|row| row["role"].as_str().map(str::to_owned));
+                let card = self
+                    .sheets
+                    .get(at)
+                    .and_then(|sheet| self.answer(at, *sheet))
+                    .and_then(|answer| match answer {
+                        CoreAnswer::Returned { value } => Value::decode(value).ok(),
+                        _ => None,
+                    });
+                let kept = card
+                    .as_ref()
+                    .and_then(|card| card.get("revision"))
+                    .and_then(super::purged::rejected);
+                if held.as_deref() != Some(asked) && kept.is_none() {
+                    self.failed.push((
+                        "refused",
+                        format!(
+                            "device {at} asked {user} be {asked}, the deployment holds {held:?}, and its Members sheet shows {card:?}"
+                        ),
+                    ));
+                }
             }
         }
         // A device answers its own local ids, which the deployment's rows do not carry, and the

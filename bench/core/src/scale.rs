@@ -13,8 +13,6 @@
 //!   answers `limitExceeded` with Convex's text and writes nothing (`exhausted.rs`).
 //! - `paired <pack> <socket> [dir]`: two principals' devices sharing one room end to end, over
 //!   the same deployment and links played in process (`paired.rs`).
-//! - `demoted <notes pack> <socket> [dir]`: a role change the deployment refuses, made offline by
-//!   a member it had demoted, shows on the notes demo's Members sheet (`paired/demoted.rs`).
 //! - `purged <notes pack> <socket> [dir]`: a refused purge of the notes demo's page keeps its
 //!   `rejected` revision on its device (`paired/purged.rs`).
 //! - `created <notes pack> <socket> [dir]`: a new page of the notes demo resolves on its device
@@ -165,7 +163,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("exhausted") => exhausted::run(&args[1..]),
         Some("paired") => paired::run(&args[1..]),
         Some("spaced") => paired::spaced::run(&args[1..]),
-        Some("demoted") => paired::demoted::run(&args[1..]),
         Some("purged") => paired::purged::run(&args[1..]),
         Some("created") => paired::created::run(&args[1..]),
         Some("followed") => paired::followed::run(&args[1..]),
@@ -183,7 +180,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | urls | auth | sign | keystrokes | bounded | exhausted | paired | spaced | demoted | purged | created | followed | oracle | answers | pushed | queried | answered | searched | watched | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | layouts | urls | auth | sign | keystrokes | bounded | exhausted | paired | spaced | purged | created | followed | oracle | answers | pushed | queried | answered | searched | watched | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }
