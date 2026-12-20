@@ -1123,8 +1123,14 @@ impl Rooms {
                     self.refuse(at, false)?;
                     self.sent(at);
                 }
-                self.world.settle()?;
-                self.collect()?;
+                loop {
+                    self.world.settle()?;
+                    let opened = self.watches;
+                    self.collect()?;
+                    if self.watches == opened {
+                        break;
+                    }
+                }
                 self.quiet()?;
                 self.episodes = [BTreeSet::new(), BTreeSet::new()];
                 for made in self

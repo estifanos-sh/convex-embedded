@@ -352,25 +352,6 @@
   },
   {
     "side": "oracle",
-    "class": "online | device # shows no page # once the world is quiet",
-    "steps": [
-      {
-        "op": "relaunch",
-        "at": 1
-      },
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "coordinator (T-01a291cd-debc)",
-    "cause": "a page made on a core relaunched a moment before, its view opened as the demo's (space, page, blocks, outline): once quiet its pages:get has answered nothing, still loading (principles.Deterministic)"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
     "steps": [
       {
