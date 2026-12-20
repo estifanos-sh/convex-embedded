@@ -121,7 +121,7 @@ export class Run {
       ctx.db,
       false,
       undefined,
-      replayed === undefined && joining === undefined ? new Views(ctx, installation) : undefined,
+      replayed === undefined && joining === undefined ? new Views(installation) : undefined,
     );
     if (replay !== undefined) this.capture.lineages.hand(replay.named, replay.numbers);
     if (this.source !== undefined)

@@ -56,7 +56,6 @@ export interface Reads {
   markers(writer: string): Promise<Doc<"chunkMarkers">[]>;
   marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null>;
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
-  hostedField(table: string, after: string | undefined): Promise<string | undefined>;
   admission(writer: string): Promise<Doc<"admissions"> | null>;
   /** docs/spec/sync/reset.md, Ids */
   floor(): Promise<number>;

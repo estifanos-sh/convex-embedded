@@ -293,16 +293,6 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  async hostedField(table: string, after: string | undefined): Promise<string | undefined> {
-    const row = await this.ctx.db
-      .query("chunkRows")
-      .withIndex("by_hosted", (q) =>
-        after === undefined ? q.eq("hosted", table) : q.eq("hosted", table).gt("field", after),
-      )
-      .first();
-    return row?.field;
-  }
-
   admission(writer: string): Promise<Doc<"admissions"> | null> {
     return this.ctx.db
       .query("admissions")

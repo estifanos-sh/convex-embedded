@@ -263,7 +263,6 @@ export class Mutation {
     }
     const asked = held.map(({ table, rowId, field, ref, value, kind, row }) => {
       const entry = entryOf(row, field);
-      const seen = capture.views?.seen(ref);
       return {
         field: ref,
         table,
@@ -274,7 +273,6 @@ export class Mutation {
         rest: Folds.rest(row, field),
         ...(entry === undefined ? {} : { entry }),
         written: value ?? emptyValue(kind) ?? null,
-        ...(seen === undefined ? {} : { seen }),
       };
     });
     return { held, asked };

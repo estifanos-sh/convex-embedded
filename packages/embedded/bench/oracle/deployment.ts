@@ -10,15 +10,7 @@
  */
 import { type GenericDocument, getFunctionName, makeFunctionReference } from "convex/server";
 
-import {
-  bodies,
-  drafted,
-  hosted,
-  hostedState,
-  kept,
-  status,
-  view,
-} from "../../src/component/chunks";
+import { bodies, drafted, hosted, kept, status, view } from "../../src/component/chunks";
 import { Heads } from "../../src/component/chunked/heads";
 import { Unpushed } from "../../src/component/chunked/unpushed";
 import { Room } from "../../src/component/room";
@@ -205,7 +197,6 @@ export class Deployment {
       ["chunks:drafted", drafted],
       ["chunks:hosted", hosted],
       ["chunks:status", status],
-      ["chunks:hostedState", hostedState],
     ] as const)
       this.#handlers.set(name, registered(registration));
     const pull: unknown = Reflect.construct(Pull, [this.installation]);

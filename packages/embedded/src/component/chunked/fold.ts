@@ -247,10 +247,6 @@ export class Folder {
   async #mark(row: Doc<"chunkRows">, flipped: readonly Flipped[]): Promise<void> {
     if (flipped.length === 0) return;
     this.#flips += flipped.length;
-    if (row.hosted !== undefined) {
-      console.log("embedded-flipped", row.field, JSON.stringify(flipped));
-      return;
-    }
     await this.store.insert("chunkMarkers", {
       writer: row.writer,
       field: row.field,

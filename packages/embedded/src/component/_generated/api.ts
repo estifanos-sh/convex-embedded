@@ -31,7 +31,6 @@ import type * as chunked_log from "../chunked/log.js";
 import type * as chunked_own from "../chunked/own.js";
 import type * as chunked_part from "../chunked/part.js";
 import type * as chunked_parts from "../chunked/parts.js";
-import type * as chunked_pass from "../chunked/pass.js";
 import type * as chunked_patched from "../chunked/patched.js";
 import type * as chunked_push from "../chunked/push.js";
 import type * as chunked_reads from "../chunked/reads.js";
@@ -165,7 +164,6 @@ const fullApi: ApiFromModules<{
   "chunked/own": typeof chunked_own;
   "chunked/part": typeof chunked_part;
   "chunked/parts": typeof chunked_parts;
-  "chunked/pass": typeof chunked_pass;
   "chunked/patched": typeof chunked_patched;
   "chunked/push": typeof chunked_push;
   "chunked/reads": typeof chunked_reads;

@@ -37,13 +37,9 @@ export class Lines {
   }
 
   /** {@link Cursor} */
-  static key(
-    this: void,
-    row: Pick<Doc<"chunkRows">, "ts" | "seq" | "hosted">,
-    counter: number,
-  ): Past {
+  static key(this: void, row: Pick<Doc<"chunkRows">, "ts">, counter: number): Past {
     const ts = typeof row.ts === "bigint" ? row.ts : OWN;
-    return row.hosted === undefined ? { ts, seq: counter + 1 } : { ts, seq: row.seq };
+    return { ts, seq: counter + 1 };
   }
 
   async *walk(table: string, rowId: string, past: Past, snapshot: bigint): AsyncGenerator<Line> {

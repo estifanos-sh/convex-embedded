@@ -835,31 +835,20 @@ Removed:
 Hosted:
   rule: >-
     A run no device made writes its collaborative values whole into its rows, each a row under the
-    deployment's writer at head compiled from what the run's reads of the field rendered: the
-    hosted writer's `S`, the adopted row with that writer's own unfolded rows below the counter its
-    read stood on and no other writer's, read on a stale snapshot that joins no read set, so a
-    mutation or a scheduled chain reads the hosted writes committed before it, as Convex's does,
-    while a query renders a row the run's transaction left logged at the fold
-    (fields/sequencer.yaml, Lag). Its counter is one past what is
-    shown and one past the row before it, so no two of its rows share a dot, and a write that
-    leaves `S` as it stands logs no row. It is compiled on a stale snapshot as a push reads
-    (Snapshot), so a fold it overlaps conflicts
-    it only by the row (Control). The compile answers the snapshot it read, and one older than the
-    run's own, which Convex may choose (runtime/meta.yaml, Stale), would miss a row and a
-    deployment dot committed past it, so the run then compiles in its transaction, the same
-    compile, where a fold committing over what it read conflicts it. What an adopt needs is
-    compiled there first, at the count before it, and the run's transaction logs both rows, or with
-    no ops shows the digest alone (Adopted). Besides what it compiles from, its transaction reads its
-    dot, so two compiled at one count conflict; a dot the log already holds there, which no compile
-    reaches, for each counts past what its snapshot shows (Shown), and only a call naming one field
-    twice would, refuses the run `EMBEDDED_INVARIANT` and logs nothing (fields/ids.yaml, Deployed);
-    and it reads the log past its snapshot, so it commits over no
-    row it did not compile from. Its stamp is
-    its snapshot's, so a row stamped past it was pushed past that snapshot: the row commits before
-    this one and meets the log read, or this one logs first. A settle past the first of those
-    commits may already have moved a seed past this stamp over the other's row, and then this row
-    undercuts that seed, which no fold of it starts from (Listed); a seed that took a row at or
-    below its snapshot is one its row is folded as naming. An insert starts no field and writes no component document. A
+    deployment's writer at head compiled in the run's own transaction from the field as the run read
+    it from its row. A held field's hosted row is folded in the transaction that logs it or the run
+    is refused (below), so the row already holds every hosted write committed before the run, as
+    Convex's next mutation reads the last one's, and the run reads it there with no read of the
+    field's documents: a row with no version entry for the field, which is a field not started or one
+    whose start left its value as it stood and so wrote nothing (fields/merge.yaml, Versioned),
+    reads as its kind renders the row's value from that value's first state, which is what that
+    start renders (Reseeded), a text as the row holds it.
+    Its counter is one past the row before it, so no two of its rows share a dot, and a write that
+    leaves the field as it stands logs no row. What an adopt needs is compiled there first, at the
+    count before it, and the run's transaction folds both rows, or with no ops shows the digest
+    alone (Adopted). Its transaction reads its dot, so two compiled at one count conflict, and a
+    call naming one field twice refuses the run `EMBEDDED_INVARIANT` and logs nothing
+    (fields/ids.yaml, Deployed). An insert starts no field and writes no component document. A
     patch of a field not started that held a value or writes one starts it in its own transaction
     from what the row held before the handler wrote, the deployment's first row as Seeded's, and
     logs its row past it: a device that paged the row before the patch opens on that first row and
@@ -875,8 +864,7 @@ Hosted:
     is that first state, its items' `_id`s those the start stamps, so its write keeps every item it
     kept. A fold that cannot take the run's row refuses the run `EMBEDDED_INVARIANT`, as Convex refuses a mutation it cannot commit: nothing is logged. A started held field's row is folded in the run's
     transaction the same way, after the field's rows at or below its snapshot, and the run stores
-    the folded value and its version entry in the row, so a device's record after the run reads the run's write in the row, as Convex's next mutation reads the last one's (Reads). A fold that does not take the run's row refuses the run the same way. A run compiled on a stale snapshot that holds the field not
-    started compiles in its transaction where a settle started it since. So a device's records
+    the folded value and its version entry in the row, so a device's record after the run reads the run's write in the row, as Convex's next mutation reads the last one's (Reads). A fold that does not take the run's row refuses the run the same way. So a device's records
     keyed on that seed apply, and nothing is adopted twice. A first value that is the kind's empty value compiles no row,
     and a device holding it lands on the empty log with no open (Unlanded). A removal of a field
     that held no value starts nothing (Removed). A plain write of a field not started, which no
@@ -890,7 +878,7 @@ Hosted:
     A plain write that moves a row a device inserted before the device's first later record of a
     log-kind field leaves the field bare on a value its seed does not render (Born), so that
     record runs at head and the device lets the field go.
-  from: [Whole, Cursor, Hold, runtime/meta.Stale]
+  from: [Whole, Cursor, Hold]
 
 Dot:
   rule: >-
@@ -1675,13 +1663,3 @@ Follow:
     (fields/merge.yaml, Holds; `follow_row`; sync/driver.yaml, Follow). The follow is asked only
     for rows a held query returned (fields/disclosure.yaml, Capability).
   from: [fields/merge.Holds, fields/merge.Floor, sync/driver.Follow, principles.OnePath]
-
-Passed:
-  rule: >-
-    A hosted run schedules one wake for each table it logged hosted rows into, whatever the
-    number of its rows or fields. The wake lists the table's fields that hold an unfolded hosted
-    row on a stale snapshot, one `first()` of the `by_hosted` index a field by skip scan, so it
-    reads a document a field and never the rows of one, and it wakes the folds of at most the
-    transaction line's fields a job (runtime/limits/transactions.yaml, Line), then itself for the
-    rest.
-  from: [Hosted, runtime/limits/transactions.Line, principles.Cost]

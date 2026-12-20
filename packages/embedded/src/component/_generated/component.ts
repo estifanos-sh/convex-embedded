@@ -226,7 +226,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             name: string;
             rest: number;
             rowId: string;
-            seen?: number;
             table: string;
             value: any;
             written: any;
@@ -254,13 +253,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 row: { index: number; records: ArrayBuffer; writer: string };
               }
           >,
-        Name
-      >;
-      hostedView: FunctionReference<
-        "query",
-        "internal",
-        { fields: Array<{ field: string; kind: any; value: any }> },
-        Array<{ counter: number; value?: any }>,
         Name
       >;
       kept: FunctionReference<
@@ -379,20 +371,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           status: null | { counter: number; through?: number };
         },
-        Name
-      >;
-      tabled: FunctionReference<
-        "query",
-        "internal",
-        { after?: string; limit: number; table: string },
-        Array<string>,
-        Name
-      >;
-      unfolded: FunctionReference<
-        "query",
-        "internal",
-        { fields: Array<string> },
-        Array<boolean>,
         Name
       >;
     };
@@ -714,7 +692,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             name: string;
             rest: number;
             rowId: string;
-            seen?: number;
             table: string;
             value: any;
             written: any;

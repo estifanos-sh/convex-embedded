@@ -172,10 +172,6 @@ export class Recorded implements Reads {
     return this.#one(this.held.counters, await this.reads.hosted(field), asked("hosted", field));
   }
 
-  hostedField(table: string, after: string | undefined): Promise<string | undefined> {
-    return this.reads.hostedField(table, after);
-  }
-
   async admission(writer: string): Promise<Doc<"admissions"> | null> {
     const doc = await this.reads.admission(writer);
     return this.#one(this.held.admissions, doc, asked("admission", writer));

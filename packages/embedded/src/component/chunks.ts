@@ -1,6 +1,5 @@
-import { ConvexError, type Infer, v, type Value } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 
-import { internal } from "./_generated/api";
 import { EmbeddedInvariantError, hostedError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
@@ -9,8 +8,7 @@ import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
 import { type Answer, Folder } from "./chunked/fold";
-import { Host, type Viewed } from "./chunked/hosted";
-import { Tabled } from "./chunked/pass";
+import { Host } from "./chunked/hosted";
 import { Log } from "./chunked/log";
 import { type Snap, snapValidator } from "./chunked/snapshot";
 import { ConvexReads } from "./chunked/reads";
@@ -18,7 +16,6 @@ import { ConvexStore, stored } from "./chunked/store";
 import { Draft } from "./chunked/draft";
 import { Frames } from "./frames";
 import { ensureKind, kindValidator } from "./chunked/kind";
-import type { Kind } from "../sequence/schema";
 import { Folds } from "./chunked/folds";
 import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
@@ -54,7 +51,6 @@ import type {
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Unnamed, Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
@@ -478,23 +474,6 @@ export type HostedField =
   | "unchanged"
   | { folded: Held; row: { writer: string; index: number; records: ArrayBuffer } };
 
-const fieldsArgs = () => ({
-  fields: v.array(v.object({ field: v.string(), kind: kindValidator(), value: v.any() })),
-});
-
-const eachField =
-  <T>(read: (reads: ConvexReads, field: string, kind: Kind, value: Value) => Promise<T>) =>
-  async (
-    ctx: QueryCtx,
-    { fields }: { fields: Infer<ReturnType<typeof fieldsArgs>["fields"]> },
-  ): Promise<T[]> => {
-    const reads = new ConvexReads(ctx);
-    const out: T[] = [];
-    for (const { field, kind, value } of fields)
-      out.push(await read(reads, field, ensureKind(kind), value));
-    return out;
-  };
-
 /** {@link Hold} */
 export const hostingFieldValidator = () =>
   v.object({
@@ -507,7 +486,6 @@ export const hostingFieldValidator = () =>
     rest: v.number(),
     entry: v.optional(versionValidator()),
     written: v.any(),
-    seen: v.optional(v.number()),
   });
 
 export const hostedFieldValidator = () =>
@@ -525,15 +503,10 @@ export const hostedFields = async (
   fields: readonly Infer<ReturnType<typeof hostingFieldValidator>>[],
 ): Promise<HostedField[]> => {
   if (fields.length === 0) return [];
-  const snaps: Snap[] = await ctx.runQuery(
-    internal.chunks.hostedState,
-    { fields: fields.map(({ field, kind, value }) => ({ field, kind, value })) },
-    { useStaleSnapshot: true },
-  );
   const out: HostedField[] = [];
-  for (const [at, { rest, ...args }] of fields.entries()) {
+  for (const { rest, ...args } of fields) {
     const hosted = { ...args, kind: ensureKind(args.kind) };
-    const written = await new Host(new ConvexStore(ctx)).write(hosted, snaps[at]);
+    const written = await new Host(new ConvexStore(ctx)).write(hosted);
     if (typeof written === "string") {
       out.push(written);
       continue;
@@ -589,31 +562,6 @@ export const hosted = mutation({
   },
 });
 
-/** {@link Write} */
-export const hostedView = query({
-  get args() {
-    return fieldsArgs();
-  },
-  get returns() {
-    return v.array(v.object({ counter: v.number(), value: v.optional(v.any()) }));
-  },
-  handler: eachField<Viewed>(Host.view),
-});
-
-/** {@link Unnamed} */
-export const unfolded = query({
-  get args() {
-    return { fields: v.array(v.string()) };
-  },
-  get returns() {
-    return v.array(v.boolean());
-  },
-  handler: async (ctx, { fields }): Promise<boolean[]> => {
-    const reads = new ConvexReads(ctx);
-    return await Promise.all(fields.map(async (field) => await Host.unfolded(reads, field)));
-  },
-});
-
 /** {@link Patch} */
 export const kept = query({
   get args() {
@@ -634,27 +582,6 @@ export const kept = query({
     const folds = Folds.reached(past, at, head.version);
     return folds?.map(({ records }) => stored(records)) ?? null;
   },
-});
-
-export const hostedState = internalQuery({
-  get args() {
-    return fieldsArgs();
-  },
-  get returns() {
-    return v.array(snapValidator());
-  },
-  handler: eachField<Snap>(Host.read),
-});
-
-export const tabled = query({
-  get args() {
-    return { table: v.string(), after: v.optional(v.string()), limit: v.number() };
-  },
-  get returns() {
-    return v.array(v.string());
-  },
-  handler: (ctx, args) =>
-    new Tabled(new ConvexReads(ctx)).fields(args.table, args.after, args.limit),
 });
 
 const answered = () =>

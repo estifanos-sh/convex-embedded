@@ -1193,7 +1193,11 @@ export class Capture implements HostedWriter {
   /** {@link Hold} */
   fenced(): { table: string; rowId: string }[] {
     return [...this.ledger.rows()].flatMap(({ table, id, changed, inserted }) =>
-      changed && !inserted && this.installation.mergeFields.has(table)
+      changed &&
+      !inserted &&
+      [...(this.installation.kinds.get(table) ?? [])].some(
+        ([, kind]) => HeldKind.decode(kind) === undefined,
+      )
         ? [{ table, rowId: id }]
         : [],
     );

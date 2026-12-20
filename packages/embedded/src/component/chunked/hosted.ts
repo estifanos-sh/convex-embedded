@@ -6,16 +6,13 @@ import type { Hold, Hosted as HostedLaw, Reseeded } from "../../../../../docs/sp
 import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
-import type { Doc } from "../server";
-import { Own } from "./own";
 import { Authors } from "./authors";
 import { Field, PENDING } from "./field";
 import type { Owned } from "./fold";
 import { Records } from "./records";
-import { Recorded } from "./recorded";
-import { type Snap, Snapshot } from "./snapshot";
-import { type Reads, type Store, stored } from "./store";
-import { type Version, sameVersion, digest } from "./version";
+import { Snapshot } from "./snapshot";
+import { type Store, stored } from "./store";
+import type { Version } from "./version";
 
 export interface Hosted {
   readonly field: string;
@@ -26,106 +23,44 @@ export interface Hosted {
   readonly value: Value;
   readonly entry?: Version;
   readonly written: Value;
-  readonly seen?: number;
-}
-
-export interface Viewed {
-  readonly counter: number;
-  readonly value?: Value;
 }
 
 export class Host {
   constructor(private readonly store: Store) {}
 
-  static async read(
-    this: void,
-    reads: Reads,
-    field: string,
-    kind: Kind,
-    value: Value,
-  ): Promise<Snap> {
-    const recorded = new Recorded(reads);
-    await recorded.hosted(field);
-    await Host.#stand(recorded, field, kind, value);
-    return recorded.snap;
-  }
-
-  /** docs/spec/fields/hosted.yaml, Unnamed */
-  static async unfolded(this: void, reads: Reads, field: string): Promise<boolean> {
-    await reads.head(field);
-    return (await reads.status(field, new Authors(field).hosted.hex)) !== null;
-  }
-
-  /** {@link HostedLaw} */
-  static async view(
-    this: void,
-    reads: Reads,
-    field: string,
-    kind: Kind,
-    value: Value,
-  ): Promise<Viewed> {
-    const counter = (await reads.hosted(field))?.counter ?? 0;
-    if (
-      (await reads.own(field, new Authors(field).hosted.hex)).length === 0 &&
-      (kind.kind === "text" || (await reads.head(field)) !== null)
-    )
-      return { counter };
-    const stood = await Host.#stand(reads, field, kind, value);
-    return stood.rows === 0 && stood.started
-      ? { counter }
-      : { counter, value: await stood.field.render() };
-  }
-
-  /** {@link HostedLaw} */
-  static async #stand(
-    this: void,
-    reads: Reads,
-    field: string,
-    kind: Kind,
-    value: Value,
-    seen = Number.POSITIVE_INFINITY,
-  ): Promise<{
-    readonly field: Field;
-    readonly started: boolean;
-    readonly own: number;
-    readonly rows: number;
-  }> {
-    const stored = await Field.open(reads, field, kind, { kind: "value", value });
+  /** {@link HostedLaw} {@link Reseeded} */
+  static async fresh(this: void, field: string, kind: Kind, value: Value): Promise<Value> {
+    const reads = new Snapshot(Snapshot.born(field, new Authors(field).hosted.hex, 0n));
     const place = { field, table: "", rowId: "", name: "" };
-    const seed = digest(value);
-    const opened =
-      stored ?? Field.seeded(reads, Field.first(place, kind, value, seed), kind, value);
-    const writer = new Authors(field).hosted.hex;
-    const own = (await reads.name(field, writer))?.index ?? PENDING;
+    const opened = Field.seeded(reads, Field.first(place, kind, value), kind, value);
     await opened.adopted(value);
     await opened.lay();
-    let rows = 0;
-    for (const row of await reads.own(field, writer)) {
-      const decoded = Records.decode(row.records, row.writer);
-      if (decoded.last >= seen || (stored === undefined && row.seed !== seed)) continue;
-      if (stored !== undefined && Own.replaced(opened, row)) continue;
-      rows += 1;
-      for (const record of decoded.records) {
-        const ops = Records.folded(record);
-        await opened.need(ops, own);
-        await opened.apply(ops, own, await opened.judge(ops, own));
-      }
-    }
-    await opened.all();
-    return { field: opened, started: stored !== undefined, own, rows };
+    return await opened.spliced(value);
   }
 
   /** {@link HostedLaw} {@link Hold}, {@link Counter} {@link Concurrency} */
-  async write(hosted: Hosted, snap?: Snap): Promise<"unchanged" | Owned> {
+  async write(hosted: Hosted): Promise<"unchanged" | Owned> {
+    if (equalValues(hosted.value, hosted.written)) return "unchanged";
     const counter = await this.store.hosted(hosted.field);
-    const stale = snap === undefined ? undefined : new Snapshot(snap);
-    const trusted = stale !== undefined && (await this.#trusts(stale, hosted, counter));
-    const reads = trusted ? stale : this.store;
-    const stood = await Host.#stand(reads, hosted.field, hosted.kind, hosted.value, hosted.seen);
-    if (stood.rows === 0 && equalValues(hosted.value, hosted.written)) return "unchanged";
-    const { field, own, started } = stood;
+    const opened = await Field.open(this.store, hosted.field, hosted.kind, {
+      kind: "value",
+      value: hosted.value,
+    });
+    const place = { field: hosted.field, table: "", rowId: "", name: "" };
+    const field =
+      opened ??
+      Field.seeded(
+        this.store,
+        Field.first(place, hosted.kind, hosted.value),
+        hosted.kind,
+        hosted.value,
+      );
+    await field.adopted(hosted.value);
+    await field.lay();
+    await field.all();
     const hoster = new Authors(hosted.field).hosted;
     const writer = hoster.hex;
+    const own = (await this.store.name(hosted.field, writer))?.index ?? PENDING;
     const next = { next: counter?.counter ?? 0 };
     const ops = Field.spell(field.diff(hosted.written, Author.device(own), hoster.tie, next), own);
     if (ops.length === 0) return "unchanged";
@@ -135,26 +70,8 @@ export class Host {
       await this.store.insert("chunkHosted", { field: hosted.field, counter: moved });
     else await this.store.patch("chunkHosted", counter._id, { counter: moved });
     const records = stored(new Records([{ counter: at, record: at, ops }]).encode(writer));
-    return started
+    return opened !== undefined
       ? { writer, records, pair: { control: field.control.version } }
       : { writer, records, seed: field.control.seed };
-  }
-
-  /** {@link HostedLaw} */
-  async #trusts(
-    stale: Snapshot,
-    hosted: Hosted,
-    counter: Doc<"chunkHosted"> | null,
-  ): Promise<boolean> {
-    if (((await stale.hosted(hosted.field))?.counter ?? 0) !== (counter?.counter ?? 0))
-      return false;
-    const control = await stale.head(hosted.field);
-    if (control === null)
-      return hosted.entry === undefined && (await this.store.head(hosted.field)) === null;
-    if (digest(hosted.value) === control.digest) return true;
-    return (
-      sameVersion(hosted.entry, control.row) &&
-      sameVersion((await this.store.head(hosted.field))?.version, control.version)
-    );
   }
 }

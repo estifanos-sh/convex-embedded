@@ -1266,20 +1266,20 @@ export class System {
     this.#change((model) => model.adopt());
     const before = this.#row;
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
-      const shown = await Host.view(queried(ctx), FIELD, this.#shape, before.value);
-      if (shown.value !== undefined) return { value: shown.value, seen: shown.counter };
       if (
         (await Field.open(queried(ctx), FIELD, this.#shape, {
           kind: "value",
           value: before.value,
         })) === undefined
       )
-        return { value: before.value, seen: shown.counter };
+        return this.#shape.kind === "text"
+          ? before.value
+          : await Host.fresh(FIELD, this.#shape, before.value);
       const opened = await this.#open(ctx, before.value);
       await opened.all();
-      return { value: await opened.render(), seen: shown.counter };
+      return await opened.render();
     });
-    const view = viewed.value;
+    const view = viewed;
     const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
     const version = Math.max(this.#born, this.#store.now - stale);
     this.#store.op = "hosted";
@@ -1293,7 +1293,6 @@ export class System {
           rest: 0,
           ...(before.entry === undefined ? {} : { entry: before.entry }),
           written: next,
-          ...(viewed.seen === undefined ? {} : { seen: viewed.seen }),
         }),
     );
     const resolved = this.#model.ids(intent);

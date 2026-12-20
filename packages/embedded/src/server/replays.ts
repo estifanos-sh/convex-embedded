@@ -361,7 +361,6 @@ export class Replays {
     opened: Opened,
   ): Promise<Ran> {
     const { installation } = this.mutation;
-    const { component } = installation;
     const { pushed, identity } = step;
     const replay: Rerun = {
       ...step,
@@ -472,30 +471,20 @@ export class Replays {
     );
     const entries = await author.entries();
     const unheld: typeof entries = [];
-    const kept: typeof entries = [];
     for (const entry of entries) {
       const { table, rowId, field, ref, kind, value, inserted } = entry;
       if (HeldKind.decode(kind) === undefined || holding.has(ref)) continue;
       const stood = capture.stood(table, rowId)?.get(field);
-      if (stood !== undefined && equalValues(value, stood)) {
-        kept.push(entry);
-        continue;
-      }
+      if (stood !== undefined && equalValues(value, stood)) continue;
       const found = inserted ? null : await capture.base(table, rowId);
       // docs/spec/mutations/revisions.yaml, Patch
       if (found !== null && capture.restored(table, rowId, field)) {
         capture.ledger.write(table, rowId, field, fieldValue(found, field) ?? null);
         continue;
       }
-      (found !== null && equalValues(value, fieldValue(found, field)) ? kept : unheld).push(entry);
+      if (found === null || !equalValues(value, fieldValue(found, field))) unheld.push(entry);
     }
     const headed = unheld.some(({ inserted }) => !inserted);
-    if (kept.length > 0) {
-      const lagging = await ctx.runQuery(component.chunks.unfolded, {
-        fields: kept.map(({ ref }) => ref),
-      });
-      unheld.push(...kept.filter((_, at) => lagging[at] === true));
-    }
     const holds = replay.holds;
     if (holds !== undefined && unheld.some(({ ref }) => holds.has(ref))) throw Overtaken.encode(0);
     const starts = entries.filter(
