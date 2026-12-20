@@ -212,9 +212,10 @@ impl Txn<'_> {
         let id = self.rev_local_id(&rev_id)?;
         self.doc_before(REVISIONS, &id)?
             .and_then(|row| match row.get("value") {
-                Some(value::Value::Bytes(bytes)) => {
-                    Some(value::Value::decode(bytes).map_err(crate::data::refused))
-                }
+                Some(value::Value::Bytes(bytes)) => Some(
+                    value::Value::decode(bytes)
+                        .map_err(|refusal| StorageError::unread("a revision's value", &refusal)),
+                ),
                 _ => None,
             })
             .transpose()
@@ -277,12 +278,17 @@ impl Txn<'_> {
         };
         let text = |name: &str| {
             let field = value::Entries::new(row.bytes())
-                .map_err(crate::data::refused)?
+                .map_err(|refusal| {
+                    StorageError::undecoded("a pulled revision", refusal.to_string())
+                })?
                 .find(|(held, _)| *held == name)
                 .map(|(_, field)| value::Value::decode(field));
             match field {
                 Some(Ok(value::Value::String(text))) => Ok(text),
-                _ => Err(super::json_decode(name)),
+                _ => Err(StorageError::undecoded(
+                    "a pulled revision",
+                    name.to_owned(),
+                )),
             }
         };
         let rev_id = text("revId")?;
@@ -293,7 +299,7 @@ impl Txn<'_> {
         let named = value::Value::String(row_id).encode();
         let bytes = row
             .patched(&mut [("rowId", Some(&named))])
-            .map_err(crate::data::refused)?;
+            .map_err(|refusal| StorageError::undecoded("a pulled revision", refusal.to_string()))?;
         let owned = record.to_mut();
         owned.row = Some(value::Shared::new(bytes));
         owned.local_document_id = Some(id);

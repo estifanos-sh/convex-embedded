@@ -102,6 +102,8 @@ impl RemoteError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
+            // docs/spec/storage/end.md, Failed
+            Self::Storage(storage::StorageError::Decode { .. }) => "EMBEDDED_REPLICATION",
             Self::Storage(error) => error.code(),
             Self::DeploymentMismatch { .. } | Self::Foreign(_) => "EMBEDDED_PROTOCOL_MISMATCH",
             Self::Closed => "EMBEDDED_CLOSED",

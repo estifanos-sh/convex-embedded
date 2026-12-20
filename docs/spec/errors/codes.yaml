@@ -60,7 +60,8 @@ Argument:
   rule: >-
     `EMBEDDED_INVALID_ARGUMENT` is input the API refuses by its form (a missing document, another
     table's id, a written system field, a value its validator or kind refuses, an `_id` its base
-    lacks), in Convex's text where Convex documents one.
+    lacks, bytes a host or a run hands the store that do not decode (storage/end.md, Failed)), in
+    Convex's text where Convex documents one.
   from: [Typed, principles.Convex]
 
 Handle:
@@ -159,7 +160,8 @@ Storage:
     is freed. A commit whose write the disk refused answers it at its call once the outbox has cut
     what the write laid (storage/outbox.md, Withdrawn). A refusal no retry clears takes the code
     whose meaning it has: a Keychain access group the entitlements do not grant is the client's
-    option refused, `Argument`.
+    option refused, `Argument`; input that does not decode takes its boundary's code and a store
+    record that does not decode ends the store, `Store` (storage/end.md, Failed, Corrupt).
   from: [Typed, principles.NoLoss]
 
 Runtime:

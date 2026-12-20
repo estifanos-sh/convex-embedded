@@ -186,7 +186,9 @@ impl Txn<'_> {
                 let mut row = match Value::read(&mut Reader::new(document.bytes)) {
                     Ok(Value::Object(row)) => row,
                     Ok(_) => return Err(held(&def.name)),
-                    Err(refusal) => return Err(crate::data::refused(refusal)),
+                    Err(refusal) => {
+                        return Err(StorageError::unread("a stored document", &refusal));
+                    }
                 };
                 let id = row.remove("_id");
                 row.remove("_creationTime");

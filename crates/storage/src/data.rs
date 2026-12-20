@@ -17,12 +17,22 @@ pub(crate) type Fields = value::Object;
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-pub(crate) fn refused(refusal: value::Refusal) -> StorageError {
-    StorageError::Decode {
-        expected: "a stored document",
-        index: refusal.at,
-        got: refusal.expected.to_owned(),
-    }
+fn unread(refusal: Refusal) -> StorageError {
+    StorageError::unread("a stored document", &refusal)
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unpulled(refusal: Refusal) -> StorageError {
+    StorageError::undecoded("a pulled row", refusal.to_string())
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unbatched(refusal: Refusal) -> StorageError {
+    StorageError::undecoded("a batch's document", refusal.to_string())
 }
 
 #[cold]
@@ -96,7 +106,7 @@ impl Data {
             return Ok((None, data));
         }
         let mut input = Reader::new(data);
-        let number = input.u64().map_err(refused)?;
+        let number = input.u64().map_err(unread)?;
         Ok((Some(number), input.rest()))
     }
 
@@ -169,7 +179,7 @@ impl Data {
         bytes: &[u8],
     ) -> Result<usize, StorageError> {
         rows.push(self.shape.names(), id, creation_time, bytes, &[])
-            .map_err(refused)
+            .map_err(unread)
     }
 
     pub(crate) fn object(
@@ -179,12 +189,12 @@ impl Data {
         bytes: &[u8],
         set: &[(String, Value)],
     ) -> Result<(Vec<u8>, usize), StorageError> {
-        let stored = self.shape.fields(bytes).map_err(refused)?;
+        let stored = self.shape.fields(bytes).map_err(unread)?;
         let set: Vec<(&str, &Value)> = set
             .iter()
             .map(|(name, value)| (name.as_str(), value))
             .collect();
-        Self::object_of(stored, self.shape.names().len(), id, creation_time, &set)
+        Self::object_of(stored, self.shape.names().len(), id, creation_time, &set).map_err(unread)
     }
 
     pub(crate) fn object_in(
@@ -193,13 +203,13 @@ impl Data {
         document: &[u8],
         set: &[(String, Value)],
     ) -> Result<(Vec<u8>, usize), StorageError> {
-        let fields = Entries::new(document).map_err(refused)?;
+        let fields = Entries::new(document).map_err(unbatched)?;
         let set: Vec<(&str, &Value)> = set
             .iter()
             .map(|(name, value)| (name.as_str(), value))
             .collect();
         let width = fields.size_hint().1.unwrap_or_default();
-        Self::object_of(fields, width, id, creation_time, &set)
+        Self::object_of(fields, width, id, creation_time, &set).map_err(unbatched)
     }
 
     fn object_of<'f>(
@@ -208,7 +218,7 @@ impl Data {
         id: &str,
         creation_time: f64,
         set: &[(&str, &Value)],
-    ) -> Result<(Vec<u8>, usize), StorageError> {
+    ) -> Result<(Vec<u8>, usize), Refusal> {
         enum Held<'a> {
             Stored(&'a [u8]),
             Set(&'a Value),
@@ -219,7 +229,7 @@ impl Data {
         let mut size = 2;
         for (name, value) in stored {
             if !set.iter().any(|(given, _)| *given == name) {
-                size += name.len() + 1 + Value::measure(value).map_err(refused)?;
+                size += name.len() + 1 + Value::measure(value)?;
                 fields.push((name, Held::Stored(value)));
             }
         }
@@ -258,13 +268,13 @@ impl Data {
     }
 
     pub(crate) fn fits(&self, document: &[u8]) -> Result<(), StorageError> {
-        let mut fields = Entries::new(document).map_err(refused)?;
-        self.cols(&mut fields, &mut Vec::new())
+        let mut fields = Entries::new(document).map_err(unbatched)?;
+        self.cols(&mut fields, &mut Vec::new()).map_err(unbatched)
     }
 
     pub(crate) fn keyed(&self, mut doc: Doc, document: &[u8]) -> Result<Doc, StorageError> {
-        let mut fields = Entries::new(document).map_err(refused)?;
-        self.cols(&mut fields, &mut doc.bytes)?;
+        let mut fields = Entries::new(document).map_err(unbatched)?;
+        self.cols(&mut fields, &mut doc.bytes).map_err(unbatched)?;
         Ok(doc)
     }
 
@@ -279,7 +289,7 @@ impl Data {
         out.raw(&creation_time.to_bits().to_be_bytes());
         self.shape
             .write_encoded(document, skip, &mut out)
-            .map_err(refused)?;
+            .map_err(unbatched)?;
         let bytes = out.finish();
         let stored = bytes.len();
         Ok(Doc {
@@ -293,7 +303,8 @@ impl Data {
         let (number, data) = self.split(value)?;
         let mut bytes = Vec::with_capacity(8 + 17 * self.columns.len());
         bytes.extend_from_slice(value.get(..8).unwrap_or_default());
-        self.cols(&mut self.entries(data)?, &mut bytes)?;
+        self.cols(&mut self.entries(data)?, &mut bytes)
+            .map_err(unread)?;
         Ok(Doc {
             bytes,
             stored: 8,
@@ -305,7 +316,7 @@ impl Data {
         &self,
         fields: &mut dyn Iterator<Item = (&str, &[u8])>,
         out: &mut Vec<u8>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<(), Refusal> {
         let slots = out.len();
         out.resize(slots + 8 * self.columns.len(), 0);
         for (name, value) in fields {
@@ -334,25 +345,21 @@ impl Data {
         Ok(())
     }
 
-    pub(crate) fn key(
-        value: &[u8],
-        out: &mut Vec<u8>,
-        ids: Option<&str>,
-    ) -> Result<(), StorageError> {
+    pub(crate) fn key(value: &[u8], out: &mut Vec<u8>, ids: Option<&str>) -> Result<(), Refusal> {
         let mut input = Reader::new(value);
-        let column = match input.byte().map_err(refused)? {
+        let column = match input.byte()? {
             Tag::NULL => ColValue::Null,
             Tag::FALSE => ColValue::Bool(false),
             Tag::TRUE => ColValue::Bool(true),
-            Tag::INT64 => ColValue::Integer(input.i64().map_err(refused)?),
-            Tag::FLOAT64 => ColValue::Real(input.f64().map_err(refused)?),
+            Tag::INT64 => ColValue::Integer(input.i64()?),
+            Tag::FLOAT64 => ColValue::Real(input.f64()?),
             Tag::COMMIT_TS => ColValue::PendingCommitTs,
             Tag::STRING => {
-                ColValue::write_text_in(out, input.slice().map_err(refused)?, ids);
+                ColValue::write_text_in(out, input.slice()?, ids);
                 return Ok(());
             }
             Tag::ID => {
-                let id = Minted::read(&mut input).map_err(refused)?;
+                let id = Minted::read(&mut input)?;
                 if ids == Some(id.table) {
                     ColValue::write_minted(out, &id.bits);
                 } else {
@@ -360,7 +367,7 @@ impl Data {
                 }
                 return Ok(());
             }
-            _ => ColValue::Compound(Value::decode(value).map_err(refused)?),
+            _ => ColValue::Compound(Value::decode(value)?),
         };
         column.write_key_in(out, ids);
         Ok(())
@@ -370,15 +377,13 @@ impl Data {
         path.split_once('.').map_or(path, |(head, _)| head)
     }
 
-    pub(crate) fn at<'v>(path: &str, value: &'v [u8]) -> Result<Option<&'v [u8]>, StorageError> {
+    pub(crate) fn at<'v>(path: &str, value: &'v [u8]) -> Result<Option<&'v [u8]>, Refusal> {
         let mut held = value;
         for segment in path.split('.').skip(1) {
             if held.first() != Some(&Tag::OBJECT) {
                 return Ok(None);
             }
-            let found = Entries::new(held)
-                .map_err(refused)?
-                .find(|(name, _)| *name == segment);
+            let found = Entries::new(held)?.find(|(name, _)| *name == segment);
             let Some((_, inner)) = found else {
                 return Ok(None);
             };
@@ -399,11 +404,11 @@ impl Data {
     }
 
     pub(crate) fn entries<'a>(&'a self, data: &'a [u8]) -> Result<value::Fields<'a>, StorageError> {
-        self.shape.fields(data).map_err(refused)
+        self.shape.fields(data).map_err(unread)
     }
 
     pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Fields, StorageError> {
-        self.shape.decode(bytes).map_err(refused)
+        self.shape.decode(bytes).map_err(unread)
     }
 
     pub(crate) fn pick(
@@ -413,10 +418,10 @@ impl Data {
     ) -> Result<(Fields, usize), StorageError> {
         let mut picked = Fields::new();
         let mut size = 2;
-        for (name, value) in self.shape.fields(bytes).map_err(refused)? {
-            size += name.len() + 1 + Value::measure(value).map_err(refused)?;
+        for (name, value) in self.shape.fields(bytes).map_err(unread)? {
+            size += name.len() + 1 + Value::measure(value).map_err(unread)?;
             if names.contains(&name) {
-                picked.insert(name, Value::decode(value).map_err(refused)?);
+                picked.insert(name, Value::decode(value).map_err(unread)?);
             }
         }
         Ok((picked, size))
@@ -436,7 +441,7 @@ impl Data {
         let set = if rest.is_empty() {
             value
         } else {
-            let mut object = match held.map(Value::decode).transpose().map_err(refused)? {
+            let mut object = match held.map(Value::decode).transpose().map_err(unread)? {
                 Some(Value::Object(object)) => object,
                 _ if value.is_none() => return Ok(None),
                 _ => Fields::new(),
@@ -516,11 +521,11 @@ pub(crate) fn put_paths(
             at
         } else {
             let held = value::Entries::new(row.bytes())
-                .map_err(refused)?
+                .map_err(unpulled)?
                 .find(|(name, _)| *name == top)
                 .map(|(_, held)| Value::decode(held))
                 .transpose()
-                .map_err(refused)?;
+                .map_err(unpulled)?;
             tops.push((top, held));
             tops.len() - 1
         };
@@ -549,7 +554,7 @@ pub(crate) fn put_paths(
         .iter()
         .map(|(top, value)| (*top, value.as_deref()))
         .collect::<Vec<_>>();
-    let bytes = row.patched(&mut patch).map_err(refused)?;
+    let bytes = row.patched(&mut patch).map_err(unpulled)?;
     Ok(Some(value::Shared::new(bytes)))
 }
 

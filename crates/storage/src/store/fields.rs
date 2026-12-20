@@ -227,12 +227,13 @@ fn paged(row: &value::Shared, path: &str) -> Result<Option<Value>, StorageError>
         .split_once('.')
         .map_or((path, None), |(top, rest)| (top, Some(rest)));
     let Some((_, bytes)) = value::Entries::new(row.bytes())
-        .map_err(crate::data::refused)?
+        .map_err(|refusal| StorageError::undecoded("a pulled row", refusal.to_string()))?
         .find(|(name, _)| *name == top)
     else {
         return Ok(None);
     };
-    let value = Value::decode(bytes).map_err(crate::data::refused)?;
+    let value = Value::decode(bytes)
+        .map_err(|refusal| StorageError::undecoded("a pulled row", refusal.to_string()))?;
     Ok(match (rest, value) {
         (None, value) => Some(value),
         (Some(rest), Value::Object(inner)) => at_path(&inner, rest).cloned(),
@@ -1007,8 +1008,9 @@ impl Txn<'_> {
             let Some(fields) = by_row.remove(&(write.table.as_str(), write.id.as_str())) else {
                 continue;
             };
-            let mut document = Value::decode(&write.data)
-                .map_err(|refusal| StorageError::undecoded("a batch's document", &refusal))?;
+            let mut document = Value::decode(&write.data).map_err(|refusal| {
+                StorageError::undecoded("a batch's document", refusal.to_string())
+            })?;
             if let Value::Object(object) = &mut document {
                 for (field, value) in fields {
                     put_path(object, field, stays(value.clone()));

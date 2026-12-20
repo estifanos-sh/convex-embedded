@@ -141,13 +141,11 @@ fn rev_snapshot(state: &RevState) -> Result<Fields, StorageError> {
     }
     match Value::decode(&state.snapshot) {
         Ok(Value::Object(root)) => Ok(root),
-        Ok(_) => Err(StorageError::Invariant(
-            "a rev snapshot must be an object".to_owned(),
-        )),
-        Err(refusal) => Err(StorageError::corrupt(
+        Ok(_) => Err(StorageError::corrupt(
             "a rev snapshot",
-            refusal.expected.to_owned(),
+            "no object".to_owned(),
         )),
+        Err(refusal) => Err(StorageError::unread("a rev snapshot", &refusal)),
     }
 }
 

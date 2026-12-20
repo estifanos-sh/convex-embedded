@@ -29,7 +29,7 @@ impl Txn<'_> {
         Value::minted(bytes, &mut |id| {
             found.push((id.table.to_owned(), id.text()));
         })
-        .map_err(crate::data::refused)?;
+        .map_err(|refusal| StorageError::undecoded("a batch's document", refusal.to_string()))?;
         Ok(self.settling(found))
     }
 
@@ -72,7 +72,9 @@ impl Txn<'_> {
             let mut found = self.minted_in(&write.data)?;
             if write.table == super::revision::REVISIONS
                 && let Some(Value::Bytes(bytes)) = Value::decode(&write.data)
-                    .map_err(crate::data::refused)?
+                    .map_err(|refusal| {
+                        StorageError::undecoded("a batch's document", refusal.to_string())
+                    })?
                     .get("value")
             {
                 found.extend(self.minted_in(bytes)?);
@@ -87,10 +89,14 @@ impl Txn<'_> {
                 }
             }
             if !renamed.is_empty() {
-                let mut value = Value::decode(&write.data).map_err(crate::data::refused)?;
+                let unbatched = |refusal: value::Refusal| {
+                    StorageError::undecoded("a batch's document", refusal.to_string())
+                };
+                let mut value = Value::decode(&write.data).map_err(unbatched)?;
                 held_renamed(&write.table, &mut value, &|value| {
                     value.rename(&|text| renamed.get(text).cloned())
-                })?;
+                })
+                .map_err(unbatched)?;
                 write.data = std::borrow::Cow::Owned(value.encode());
             }
         }
@@ -429,7 +435,9 @@ impl Txn<'_> {
         rename: &dyn Fn(&mut Value) -> bool,
     ) -> Result<bool, StorageError> {
         let mut fields = Value::Object(runtime.layout.data.decode(doc.data())?);
-        if !held_renamed(&runtime.def.name, &mut fields, rename)? {
+        if !held_renamed(&runtime.def.name, &mut fields, rename)
+            .map_err(|refusal| StorageError::unread("a revision's value", &refusal))?
+        {
             return Ok(false);
         }
         self.rows_write(
@@ -454,12 +462,12 @@ fn held_renamed(
     table: &str,
     fields: &mut Value,
     rename: &dyn Fn(&mut Value) -> bool,
-) -> Result<bool, StorageError> {
+) -> Result<bool, value::Refusal> {
     let mut changed = rename(fields);
     if table == super::revision::REVISIONS
         && let Some(Value::Bytes(bytes)) = fields.get_mut("value")
     {
-        let mut held = Value::decode(bytes).map_err(crate::data::refused)?;
+        let mut held = Value::decode(bytes)?;
         if rename(&mut held) {
             *bytes = held.encode();
             changed = true;

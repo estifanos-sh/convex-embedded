@@ -4,8 +4,8 @@ use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
     DocWrite, FxHashSet, MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    OriginCursor, OriginRecord, RowChangeOp, RowHead, StorageError, TablePlacement, Txn,
-    json_decode, millis, origin_disposition_decode, push_decode, record_mutation,
+    OriginCursor, OriginRecord, RowChangeOp, RowHead, StorageError, TablePlacement, Txn, millis,
+    origin_disposition_decode, push_decode, record_mutation,
 };
 use crate::types::{CommitSource, Origin, WriteBatch};
 use std::borrow::Cow;
@@ -333,7 +333,10 @@ impl Txn<'_> {
                     ..
                 } => {
                     if !matches!(value, Value::Object(_)) {
-                        return Err(json_decode("push after-image value"));
+                        return Err(StorageError::corrupt(
+                            "a push's after-image",
+                            "no object".to_owned(),
+                        ));
                     }
                     let data = value.encode();
                     if table.layout.data.fits(&data).is_err() {

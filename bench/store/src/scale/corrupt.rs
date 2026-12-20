@@ -1,7 +1,8 @@
 //! `corrupt`: a segment block flipped after open, rot in a frame of the outbox with frames after
-//! it, a torn tail, an arena record and a document whose stored value its codec refuses, each with
-//! `n` and `10n` calls queued and as many applied (docs/spec/storage/end.md, Corrupt and Torn;
-//! docs/spec/storage/outbox.md, Rot).
+//! it, a torn tail, an arena record, and store records their codec refuses (a document's stored
+//! value, a document's fields past its creation time, a kept room frame, a revision snapshot that
+//! is no object), each with `n` and `10n` calls queued and as many applied
+//! (docs/spec/storage/end.md, Corrupt and Torn; docs/spec/storage/outbox.md, Rot).
 use std::path::Path;
 
 use super::store::{Flaw, Recovery, corrupt as probe};
@@ -23,56 +24,102 @@ fn equal(
     pass
 }
 
+/// Each flaw: the calls queued, the flaw, its name, what the call that met it answers, the opens
+/// to serve again, whether the store opened emptied, and whether damage again refuses the open. A
+/// flipped block is met only by a read the block cache does not serve: at 8 calls the segment is
+/// one data block, which the open decodes and keeps, so the block row starts at 80, whose segment
+/// spans blocks the open has not read.
+type Case = (
+    usize,
+    Flaw,
+    &'static str,
+    Option<&'static str>,
+    u64,
+    bool,
+    bool,
+);
+
+const CASES: [Case; 8] = [
+    (8, Flaw::Frame, "frame", None, 1, true, true),
+    (8, Flaw::Tail, "tail", None, 1, false, false),
+    (
+        8,
+        Flaw::Arena,
+        "arena",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Record,
+        "record",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Fields,
+        "fields",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Room,
+        "room",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Snapshot,
+        "snapshot",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        80,
+        Flaw::Block,
+        "block",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+];
+
 pub fn run(dir: &Path) -> Result<bool, String> {
     let mut pass = true;
-    // A flipped block is met only by a read the block cache does not serve: at 8 calls the
-    // segment is one data block, which the open decodes and keeps, so the block row starts at 80,
-    // whose segment spans blocks the open has not read.
-    for (n, flaw, name, answered, opens, emptied, refused) in [
-        (8, Flaw::Frame, "frame", None, 1, true, true),
-        (8, Flaw::Tail, "tail", None, 1, false, false),
-        (
-            8,
-            Flaw::Arena,
-            "arena",
-            Some("EMBEDDED_STORE_ENDED"),
-            2,
-            true,
-            true,
-        ),
-        (
-            8,
-            Flaw::Record,
-            "record",
-            Some("EMBEDDED_STORE_ENDED"),
-            2,
-            true,
-            true,
-        ),
-        (
-            80,
-            Flaw::Block,
-            "block",
-            Some("EMBEDDED_STORE_ENDED"),
-            2,
-            true,
-            true,
-        ),
-    ] {
+    for (n, flaw, name, answered, opens, emptied, refused) in CASES {
         let run = |n: usize| -> Result<Recovery, String> {
             probe(dir, n, flaw).map_err(|error| format!("corrupt {name}: {error}"))
         };
         let (small, large) = (run(n)?, run(10 * n)?);
         let item = "D5";
         let size = n as u64;
-        let met = small.answered == answered && large.answered == answered;
+        let ends = answered.is_some();
+        let met = small.answered == answered
+            && large.answered == answered
+            && small.ended == ends
+            && large.ended == ends;
         println!(
             "{}",
             super::gate(
                 item,
                 &format!(
-                    "corrupt {name}: the call that met it answered {}",
-                    answered.unwrap_or("nothing")
+                    "corrupt {name}: the call that met it answered {}{}",
+                    answered.unwrap_or("nothing"),
+                    if ends { " and ended the instance" } else { "" }
                 ),
                 "calls",
                 (size, 10 * size),

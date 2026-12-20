@@ -125,7 +125,7 @@ impl Txn<'_> {
             let row = row
                 .map(|row| row.patched(&mut [("_id", Some(&id))]))
                 .transpose()
-                .map_err(crate::data::refused)?;
+                .map_err(|refusal| StorageError::undecoded("a pulled row", refusal.to_string()))?;
             self.origin_write(
                 OriginKind::RemoteProjection,
                 &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),

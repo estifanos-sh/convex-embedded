@@ -238,10 +238,9 @@ impl Containers {
         {
             self.slotted(slot, index);
         }
-        let mut edits = self
-            .rows
-            .framed(rows, writer.tie())
-            .map_err(|refusal| StorageError::undecoded("a room frame's held rows", &refusal))?;
+        let mut edits = self.rows.framed(rows, writer.tie()).map_err(|refusal| {
+            StorageError::undecoded("a room frame's held rows", refusal.to_string())
+        })?;
         let named = self.member_index(member)?;
         let mut unframing = std::mem::take(&mut self.rows);
         let unframed =

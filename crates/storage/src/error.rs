@@ -55,6 +55,7 @@ pub enum StorageError {
         lacks: &'static str,
     },
 
+    /// docs/spec/storage/end.md, Failed; docs/spec/errors/codes.yaml, Argument
     Decode {
         expected: &'static str,
         index: usize,
@@ -142,7 +143,9 @@ impl StorageError {
             Self::Inadmissible(..) | Self::Exceeded(_) | Self::Engine(lsm::Error::Limit { .. }) => {
                 "EMBEDDED_INADMISSIBLE"
             }
-            Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
+            Self::InvalidArgument(_) | Self::Convex(_) | Self::Decode { .. } => {
+                "EMBEDDED_INVALID_ARGUMENT"
+            }
             // docs/spec/storage/migration.md, Failure
             Self::Rejected(_) => "EMBEDDED_DEFINITION",
             Self::Unheld(_) => "EMBEDDED_UNHELD",
@@ -206,7 +209,7 @@ impl StorageError {
         Self::Engine(lsm::Error::Corrupt { what, detail })
     }
 
-    /// docs/spec/storage/end.md, Corrupt
+    /// docs/spec/storage/end.md, Corrupt, Failed
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -215,15 +218,16 @@ impl StorageError {
         Self::corrupt(what, refusal.to_string())
     }
 
+    /// docs/spec/storage/end.md, Failed
     #[cold]
     #[optimize(size)]
     #[inline(never)]
     #[must_use]
-    pub(crate) fn undecoded(what: &'static str, refusal: &value::Refusal) -> Self {
+    pub(crate) fn undecoded(what: &'static str, got: String) -> Self {
         Self::Decode {
             expected: what,
             index: 0,
-            got: refusal.to_string(),
+            got,
         }
     }
 

@@ -6,8 +6,7 @@ use crate::keyspace::record::{Record, Values};
 use crate::push::{Image, Push};
 use crate::store::{
     MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, ORIGIN_FLAGS_NONE, OriginCursor,
-    OriginKind, OriginRecord, StorageError, Txn, json_decode, origin_key, push_decode,
-    record_mutation,
+    OriginKind, OriginRecord, StorageError, Txn, origin_key, push_decode, record_mutation,
 };
 use crate::types::{Origin, OriginDisposition};
 
@@ -37,7 +36,10 @@ impl QueuePolicyCursor {
         let origin = OriginCursor::read(&mut values)?;
         let association_offset = values
             .opt_int()?
-            .map(|offset| usize::try_from(offset).map_err(|_| json_decode("associationOffset")))
+            .map(|offset| {
+                usize::try_from(offset)
+                    .map_err(|_| StorageError::corrupt("a queue policy cursor", offset.to_string()))
+            })
             .transpose()?;
         values.end()?;
         Ok(Self {
@@ -170,7 +172,11 @@ impl Txn<'_> {
         let mut reader = value::Reader::new(marker);
         let mut parts = Vec::new();
         while !reader.rest().is_empty() {
-            parts.push(reader.text().map_err(crate::data::refused)?);
+            parts.push(
+                reader
+                    .text()
+                    .map_err(|refusal| StorageError::unread("a queue policy marker", &refusal))?,
+            );
         }
         let bound = self.driver.generation();
         self.driver.generation_write(generation);
@@ -508,14 +514,20 @@ impl Txn<'_> {
 fn threshold_decode(record: &OriginRecord) -> Result<i64, StorageError> {
     match Origin::decode(record.kind, &record.payload)? {
         Origin::Threshold(commit_seq) => Ok(commit_seq),
-        _ => Err(json_decode("candidate queue policy threshold")),
+        _ => Err(StorageError::corrupt(
+            "a queue policy threshold",
+            "another origin kind".to_owned(),
+        )),
     }
 }
 
 fn envelope_decode(record: &OriginRecord) -> Result<Push, StorageError> {
     match Origin::decode(record.kind, &record.payload)? {
         Origin::PushEnvelope(envelope) => push_decode(record_mutation(record)?, &envelope),
-        _ => Err(json_decode("push envelope")),
+        _ => Err(StorageError::corrupt(
+            "a push envelope",
+            "another origin kind".to_owned(),
+        )),
     }
 }
 

@@ -33,13 +33,6 @@ fn judged(by: usize) {
 #[cfg(not(feature = "counters"))]
 const fn judged(_: usize) {}
 
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn undecoded() -> StorageError {
-    StorageError::IncompatibleStore("a kept room frame does not decode".to_owned())
-}
-
 pub(super) fn ranked(room: &Room, author: Author, turn: u32, op: u32) -> Option<Rank> {
     room.header(author, turn).map(|(header, _)| header.rank(op))
 }
@@ -49,11 +42,13 @@ impl Facts<'_, '_> {
     #[must_use]
     pub fn landed(&self, table: &str, row: &str, unit: &str) -> Option<UnitLanded> {
         let entry = self.landing(table, row, unit)?;
-        let landed = UnitLanded::decode(&entry).ok();
-        if landed.is_none() {
-            self.fail(undecoded());
+        match UnitLanded::decode(&entry) {
+            Ok(landed) => Some(landed),
+            Err(refusal) => {
+                self.fail(StorageError::unread("a kept room landing", &refusal));
+                None
+            }
         }
-        landed
     }
 
     /// docs/spec/sync/peers.yaml, Departed

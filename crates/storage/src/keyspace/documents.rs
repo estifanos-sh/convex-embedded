@@ -1030,13 +1030,13 @@ impl Documents<'_, '_> {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
-    pub(crate) fn malform(&mut self, id: &str) -> Result<(), StorageError> {
+    pub(crate) fn malform(&mut self, id: &str, value: &[u8]) -> Result<(), StorageError> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
         let row = self.row_key(&prefix, id);
         self.keys.done(prefix.into());
-        self.keys.write(row, vec![0; 3]);
+        self.keys.write(row, value.to_vec());
         Ok(())
     }
 

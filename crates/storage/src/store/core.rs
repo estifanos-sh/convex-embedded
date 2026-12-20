@@ -356,10 +356,47 @@ impl EmbeddedStore {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
-    pub fn malformed(&self, table: &str, id: &str) -> Result<(), StorageError> {
+    pub fn malformed(&self, table: &str, id: &str, value: &[u8]) -> Result<(), StorageError> {
         let txn = self.lock();
         let table = txn.store().runtime(table)?;
-        txn.documents(&table, |documents| documents.malform(id))
+        txn.documents(&table, |documents| documents.malform(id, value))
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unsnapshotted(&self, table: &str, id: &str) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let identity = txn.identity_key.read();
+        let state = crate::types::RevState {
+            key: crate::types::RevKey {
+                rev_id: "main".to_owned(),
+                row: crate::types::RowKey {
+                    table: table.to_owned(),
+                    document_id: id.to_owned(),
+                },
+            },
+            snapshot: value::Value::Int64(3).encode(),
+            lifecycle: crate::types::RevLifecycle::Current,
+            updated_time: 0,
+        };
+        txn.driver
+            .keys(&mut |keys| keys.rev_write(&identity, &state, 0))
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn misframed(&self, room: &str) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let identity = txn.identity_key.read();
+        let kept = super::room::Kept {
+            author: 1,
+            turn: 0,
+            frame: Some(vec![0xff; 3]),
+            verdict: None,
+            owed: false,
+        };
+        txn.driver
+            .keys(&mut |keys| keys.room_frame_write(&identity, room, &kept))
     }
 
     /// docs/spec/storage/end.md, Sync

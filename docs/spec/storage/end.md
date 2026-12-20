@@ -23,8 +23,8 @@ cutover moved the store, the refusal stands and no pack serves, for none may mig
 
 A tag (storage/cipher.md, Tamper) or structure failure the engine raises at any time (a segment block a read or a merge
 meets, an arena record, a replay the open refuses (Torn)), or a record of the store's own that its
-codec refuses (storage/layout.md, Emptied), which the step that read it ends, ends the instance as an
-unreadable store does at open:
+codec refuses or that decodes to what its reader cannot take (storage/layout.md, Emptied), which the
+step that read it ends, ends the instance as an unreadable store does at open:
 that call answers `EMBEDDED_STORE_ENDED`, and the core's reopen deletes the store's files
 first, its outbox kept and replayed (storage/outbox.md, Recovery); its unreadable bytes keep
 nothing else (storage/outbox.md, Kept). The calls in flight and those
@@ -42,9 +42,16 @@ a file OPFS or the file system refuses) is no damage: that call fails `EMBEDDED_
 (errors/codes.yaml, Storage), nothing is emptied, cut or written in its place, the instance serves
 on, and the next call that needs those bytes reads them again, as the outbox leaves a range it
 cannot read where it lies and goes on (storage/outbox.md, Damaged). Only bytes read whole that a tag,
-a structure check or a store record's codec refuses are Corrupt. A decode of what the store is handed
-(a host's input, the deployment's frames, a peer's rows) or of the outbox's own frames (storage/outbox.md,
-Damaged) is no damage of the store: that call fails `EMBEDDED_STORAGE` and the instance serves on.
+a structure check or a store record's codec refuses are Corrupt: every decode of bytes the store wrote
+(a document, a field's rows, a revision and its snapshot, an origin record, a kept room frame or
+landing, a migration's marker) fails through the one decode of a store record, which ends the
+instance (Corrupt). A decode of input the store is handed is no damage of the store and no storage
+failure: that call fails with its boundary's code, writes nothing, and the instance serves on. A
+host's argument or a run's or a commit's document answers `EMBEDDED_INVALID_ARGUMENT`
+(errors/codes.yaml, Argument); a frame or row the deployment sent fails replication
+`EMBEDDED_REPLICATION` (sync/link.yaml, Failed); a peer's frame is refused at its link
+`EMBEDDED_PEER_REFUSED` (errors/codes.yaml, PeerRefused). The outbox's own frames keep their
+handling (storage/outbox.md, Damaged).
 
 A store step remembers the first failure the engine, arena or outbox hands it. Even if its work
 catches the failure and returns success, each later keyspace commit in the step rolls back and

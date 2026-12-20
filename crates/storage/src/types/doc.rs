@@ -455,14 +455,14 @@ impl DocWrite<'_> {
         now_ms: i64,
     ) -> Result<Self, StorageError> {
         let created = value::Entries::new(row)
-            .map_err(crate::data::refused)?
+            .map_err(unbatched)?
             .find(|(name, _)| *name == "_creationTime")
             .and_then(|(_, created)| match value::Value::decode(created) {
                 Ok(value::Value::Float64(time)) => Some(time),
                 _ => None,
             });
         let data = value::Entries::patched(row, &mut [("_creationTime", None), ("_id", None)])
-            .map_err(crate::data::refused)?;
+            .map_err(unbatched)?;
         Ok(Self {
             creation_time: created.unwrap_or_else(|| crate::clock::float(now_ms)),
             data: Cow::Owned(data),
@@ -918,4 +918,11 @@ fn unparsed(error: &str) -> StorageError {
     StorageError::InvalidArgument(format!(
         "Invalid JSON in a table's document validator: {error}"
     ))
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unbatched(refusal: value::Refusal) -> StorageError {
+    StorageError::undecoded("a batch's document", refusal.to_string())
 }

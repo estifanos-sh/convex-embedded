@@ -1,10 +1,19 @@
 //! Corrupt slots and their recovery.
+#![expect(
+    clippy::arc_with_non_send_sync,
+    reason = "a harness reaches its store on one thread; a room's stream holds it by `Arc`"
+)]
 
 use crate::fixture::fresh;
+use std::collections::BTreeMap;
 use std::path::Path;
-use storage::{EmbeddedStore, StorageError};
+use std::sync::Arc;
+use storage::{EmbeddedStore, Rejection, RemoteRowTarget, RemoteSettlementOutcome, StorageError};
 
-use super::{NOTES, applied, io, note, notes, put, upload};
+use super::{NOTES, applied, io, note, notes, put, settle, upload};
+
+/// The room whose kept frame the `Room` flaw damages.
+const AUDIENCE: &str = "corrupt";
 
 #[derive(Clone, Copy)]
 pub enum Flaw {
@@ -16,10 +25,18 @@ pub enum Flaw {
     Arena,
     /// A document's stored value its codec refuses, under a tag that holds.
     Record,
+    /// A document whose creation time holds but whose fields its codec refuses.
+    Fields,
+    /// A kept room frame its codec refuses.
+    Room,
+    /// A row's revision snapshot that decodes as no object.
+    Snapshot,
 }
 
 pub struct Recovery {
     pub answered: Option<&'static str>,
+    /// Whether the call that met the flaw ended the instance.
+    pub ended: bool,
     pub opens: u64,
     pub held: u64,
     pub applied: u64,
@@ -186,7 +203,7 @@ pub(super) fn damage(
             flip(&file, &mut bytes, target + 4 + lsm::NONCE)?;
         }
         Flaw::Arena => arena(&path)?,
-        Flaw::Block | Flaw::Record => {}
+        Flaw::Block | Flaw::Record | Flaw::Fields | Flaw::Room | Flaw::Snapshot => {}
     }
     Ok(path)
 }
@@ -212,7 +229,7 @@ fn keyed(
 /// Meets `flaw` with the instance open over the damaged image: the error the call that met it
 /// answered, if one did.
 fn meet(
-    store: &EmbeddedStore,
+    store: &Arc<EmbeddedStore>,
     path: &str,
     flaw: Flaw,
     content: u64,
@@ -231,11 +248,76 @@ fn meet(
         Flaw::Arena => chunk(store, content).err(),
         Flaw::Record => {
             store.migration().prepare(&notes())?;
-            store.malformed(NOTES, &note(0))?;
+            store.malformed(NOTES, &note(0), &[0; 3])?;
             store.doc().image(NOTES, &note(0)).err()
+        }
+        Flaw::Fields => {
+            store.migration().prepare(&notes())?;
+            let mut value = 1.5_f64.to_bits().to_be_bytes().to_vec();
+            value.extend([0xff; 3]);
+            store.malformed(NOTES, &note(0), &value)?;
+            store
+                .step(&mut |step| step.doc().image(NOTES, &note(0)).map(drop))
+                .err()
+        }
+        Flaw::Room => {
+            store.migration().prepare(&notes())?;
+            store.misframed(AUDIENCE)?;
+            let mut stream = room(store);
+            store.step(&mut |_| stream.restore().map(drop)).err()
+        }
+        Flaw::Snapshot => {
+            store.migration().prepare(&notes())?;
+            let at = 1 << 20;
+            let seq = put(store, "snapshot", at)?;
+            store.unsnapshotted(NOTES, &note(at))?;
+            store
+                .step(&mut |_| {
+                    settle(
+                        store,
+                        "snapshot",
+                        seq,
+                        RemoteSettlementOutcome::Rejected {
+                            rejection: Rejection::Rejected,
+                            schedules: Vec::new(),
+                            targets: vec![RemoteRowTarget {
+                                table: NOTES,
+                                local_document_id: note(at).into(),
+                                retain: true,
+                            }],
+                            projections: Vec::new(),
+                        },
+                    )
+                })
+                .err()
         }
         Flaw::Frame | Flaw::Tail => None,
     })
+}
+
+/// A stream of the room `AUDIENCE` over `store` with no member, as a reopen seats one before it restores
+/// what the store keeps of the room (docs/spec/storage/durability.md, Savepoint).
+fn room(store: &Arc<EmbeddedStore>) -> remote::link::room::Stream {
+    let rule: remote::link::room::Rule = std::rc::Rc::new(
+        |_: &remote::link::room::Resolve<'_>, _: &str, _: &str, _: Option<&value::Value>| Ok(false),
+    );
+    remote::link::room::Stream::new(
+        (
+            Arc::clone(store),
+            remote::link::room::Scope::Audience {
+                audience: AUDIENCE.to_owned(),
+            },
+        ),
+        [0; 32],
+        [0; 32],
+        sequence::room::Author {
+            account: 1,
+            device: 1,
+        },
+        &[0; 32],
+        &[],
+        (BTreeMap::new(), rule),
+    )
 }
 
 /// The core's close and reopen of an ended instance, played with the instance still held.
@@ -246,6 +328,9 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
         Flaw::Tail => "tail",
         Flaw::Arena => "arena",
         Flaw::Record => "record",
+        Flaw::Fields => "fields",
+        Flaw::Room => "room",
+        Flaw::Snapshot => "snapshot",
     };
     let written = fresh(dir, &format!("scale-corrupt-{label}-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&written)?;
@@ -274,20 +359,18 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
         &format!("scale-corrupt-{label}-{n}-image"),
     )?;
     let mut before = storage::FILES.read();
-    let (mut opens, mut answered) = (1, None);
-    let mut store = open(&path)?;
+    let (mut opens, mut answered, mut ended) = (1, None, false);
+    let mut store = Arc::new(open(&path)?);
     let met = meet(&store, &path, flaw, content)?;
     if let Some(error) = met {
         answered = Some(error.code());
-        if !store.ended() {
-            return Err(StorageError::Invariant(
-                "the damage did not end the instance".to_owned(),
-            ));
-        }
+        ended = store.ended();
+    }
+    if ended {
         store.close_step().ok();
         let ended = store;
         before = storage::FILES.read();
-        store = open(&path)?;
+        store = Arc::new(open(&path)?);
         drop(ended);
         opens += 1;
     }
@@ -321,6 +404,7 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
     drop(store);
     Ok(Recovery {
         answered,
+        ended,
         opens,
         held: carried(&calls, "held"),
         applied: carried(&calls, "done"),

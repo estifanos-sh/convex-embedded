@@ -564,7 +564,16 @@ impl Containers {
                     pages.entry(at).or_default().insert(*id, bytes.as_slice());
                     field.paged.stored(*id);
                 }
-                Doc::Address => field.held_at(at, unaddressed(bytes)?)?,
+                Doc::Address => {
+                    let address = unaddressed(bytes)?;
+                    let declared = field.declared(&address).ok_or_else(|| {
+                        StorageError::corrupt(
+                            "a held address",
+                            "an undeclared container".to_owned(),
+                        )
+                    })?;
+                    field.held_at(at, address, declared)?;
+                }
                 _ => {}
             }
         }

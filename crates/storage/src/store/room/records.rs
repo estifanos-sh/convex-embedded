@@ -138,8 +138,8 @@ impl Stored {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn undecoded() -> StorageError {
-    StorageError::IncompatibleStore("a kept room frame does not decode".to_owned())
+fn unread(refusal: Refusal) -> StorageError {
+    StorageError::unread("a kept room frame", &refusal)
 }
 
 /// docs/spec/sync/peers.yaml, Room
@@ -303,20 +303,24 @@ impl Order<'_, '_> {
             match *kind {
                 DELETED => deleted(entry)?,
                 PROVED => {
-                    let proof = proof_decode(entry, &name).map_err(|_| undecoded())?;
+                    let proof = proof_decode(entry, &name).map_err(unread)?;
                     let author = proof.first.0.author;
                     if !self.room.prove(proof) {
                         proofs.insert(author);
                     }
                 }
-                _ => return Err(undecoded()),
+                _ => {
+                    return Err(StorageError::corrupt(
+                        "a kept room fact",
+                        "an unknown kind".to_owned(),
+                    ));
+                }
             }
         }
         for kept in &stored.frames {
             let key = (unpacked(kept.author), kept.turn);
             if let Some(frame) = &kept.frame {
-                let (header, signature, writes) =
-                    body_decode(frame, &name).map_err(|_| undecoded())?;
+                let (header, signature, writes) = body_decode(frame, &name).map_err(unread)?;
                 match writes {
                     Some(writes) => {
                         let values = writes.iter().map(|write| write.value.clone()).collect();

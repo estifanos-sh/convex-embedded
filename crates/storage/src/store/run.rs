@@ -1451,7 +1451,9 @@ impl Txn<'_> {
         built: &mut Built,
     ) -> Result<Vec<u8>, StorageError> {
         let data = encode_without(&write.data, &[]);
-        if Value::pending(&data).map_err(crate::data::refused)? {
+        if Value::pending(&data)
+            .map_err(|refusal| StorageError::undecoded("a run's document", refusal.to_string()))?
+        {
             built
                 .batch
                 .commit_ts_doc_writes
@@ -1601,7 +1603,9 @@ impl Txn<'_> {
 }
 
 fn decode(value: &[u8], names: &mut Names) -> Result<Object, StorageError> {
-    match Value::decode_with(value, names).map_err(crate::data::refused)? {
+    match Value::decode_with(value, names)
+        .map_err(|refusal| StorageError::undecoded("a run's document", refusal.to_string()))?
+    {
         Value::Object(fields) => Ok(fields),
         _ => Err(not_object()),
     }

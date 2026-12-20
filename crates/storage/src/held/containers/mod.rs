@@ -1052,23 +1052,29 @@ impl Containers {
         if let Some(at) = self.slot(address) {
             return Ok(at);
         }
-        if !itemized(address) {
-            return Err(undeclared());
-        }
+        let declared = self.declared(address).ok_or_else(undeclared)?;
         let at = self.next_slot;
-        self.held_at(at, address.to_vec())?;
+        self.held_at(at, address.to_vec(), declared)?;
         self.unsaved_shapes.insert(at);
         self.unsaved_directories.insert(at);
         Ok(at)
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
-    pub(super) fn held_at(&mut self, at: usize, address: Vec<String>) -> Result<(), StorageError> {
-        let kind = kind_at(&self.kind, &address).map_err(|_| undeclared())?;
-        let content = Content::of(&kind).map_err(crate::fields::engine)?;
-        if !itemized(&address) || !matches!(content, Content::Text | Content::Marks) {
-            return Err(undeclared());
-        }
+    pub(super) fn declared(&self, address: &[String]) -> Option<(Kind, Content)> {
+        let kind = kind_at(&self.kind, address).ok()?;
+        let content = Content::of(&kind).ok()?;
+        (itemized(address) && matches!(content, Content::Text | Content::Marks))
+            .then_some((kind, content))
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    pub(super) fn held_at(
+        &mut self,
+        at: usize,
+        address: Vec<String>,
+        (kind, content): (Kind, Content),
+    ) -> Result<(), StorageError> {
         self.next_slot = self.next_slot.max(at + 1);
         self.slots.insert(address.clone(), at);
         self.containers.insert(
@@ -1589,11 +1595,10 @@ fn reread() -> sequence::Error {
 #[optimize(size)]
 #[inline(never)]
 pub(super) fn undeclared() -> StorageError {
-    StorageError::Decode {
-        expected: "an address the field's kind declares",
-        index: 0,
-        got: "an undeclared container".to_owned(),
-    }
+    StorageError::undecoded(
+        "an address the field's kind declares",
+        "an undeclared container".to_owned(),
+    )
 }
 
 fn ordinal(at: usize) -> Result<u32, StorageError> {

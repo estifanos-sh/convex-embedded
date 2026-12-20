@@ -171,7 +171,7 @@ impl Walk {
         bind: &mut Bind<'_>,
     ) -> Result<Option<value::Shared>, StorageError> {
         let mut changed = Vec::new();
-        for (name, bytes) in value::Entries::new(row.bytes()).map_err(crate::data::refused)? {
+        for (name, bytes) in value::Entries::new(row.bytes()).map_err(unpulled)? {
             let child = self
                 .fields
                 .iter()
@@ -179,7 +179,7 @@ impl Walk {
             if child.is_none() && self.values.is_none() {
                 continue;
             }
-            let mut field = Value::decode(bytes).map_err(crate::data::refused)?;
+            let mut field = Value::decode(bytes).map_err(unpulled)?;
             let mut moved = false;
             if let Some(child) = child {
                 moved |= child.rewrite(&mut field, bind)?;
@@ -198,7 +198,7 @@ impl Walk {
             .iter()
             .map(|(name, bytes)| (*name, Some(bytes.as_slice())))
             .collect::<Vec<_>>();
-        let bytes = row.patched(&mut patch).map_err(crate::data::refused)?;
+        let bytes = row.patched(&mut patch).map_err(unpulled)?;
         Ok(Some(value::Shared::new(bytes)))
     }
 
@@ -238,4 +238,11 @@ impl Walk {
         }
         Ok(changed)
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unpulled(refusal: value::Refusal) -> StorageError {
+    StorageError::undecoded("a pulled row", refusal.to_string())
 }

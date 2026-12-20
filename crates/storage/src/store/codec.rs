@@ -15,9 +15,10 @@ pub(super) fn resolve_pending_commit_ts(
                 "commit timestamp document payload index {index} is out of range"
             ))
         })?;
-        write.data = std::borrow::Cow::Owned(
-            value::Value::resolve(&write.data, timestamp).map_err(crate::data::refused)?,
-        );
+        write.data =
+            std::borrow::Cow::Owned(value::Value::resolve(&write.data, timestamp).map_err(
+                |refusal| StorageError::undecoded("a batch's document", refusal.to_string()),
+            )?);
     }
     if options.mutation_result_commit_ts {
         match &mut options.mutation {
@@ -95,17 +96,6 @@ pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
         key.bytes(part);
     }
     key.finish()
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-pub(super) fn json_decode(got: &str) -> StorageError {
-    StorageError::Decode {
-        expected: "decodable JSON field",
-        index: 0,
-        got: got.to_owned(),
-    }
 }
 
 pub(super) fn push_record(
