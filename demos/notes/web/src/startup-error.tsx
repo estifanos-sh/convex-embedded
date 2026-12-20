@@ -4,15 +4,8 @@ import { Component, useState, type ReactElement } from "react";
 import { client, failures } from "./lib/client";
 import { Details } from "./ui";
 
-type FatalFailure = { message: string; code: string | undefined };
-
-const artifactContractMismatch = /storage artifact (?:binding|wire) contract mismatch at /i;
-
-function startupFailureGuidance(message: string): string | null {
-  return artifactContractMismatch.test(message)
-    ? "Rebuild the browser WASM storage artifact, restart the development build if needed, then reload this page. Deleting local data will not update stale code."
-    : null;
-}
+/** A startup failure: its typed code, and whether the storage artifact is stale (codes.yaml, Runtime). */
+type FatalFailure = { code: string | undefined; stale: boolean };
 
 type DemoErrorBoundaryState = { failure: FatalFailure | null };
 
@@ -33,20 +26,24 @@ export class DemoErrorBoundary extends Component<
 }
 
 function fatalFailure(error: unknown): FatalFailure {
-  return {
-    message: error instanceof Error ? error.message : String(error),
-    code: failures.decode(error).code,
-  };
+  const data = error instanceof EmbeddedError ? error.data : undefined;
+  const reason =
+    typeof data === "object" && data !== null && "reason" in data ? data.reason : undefined;
+  return { code: failures.decode(error).code, stale: reason === "stale" };
 }
 
 function FatalStartupError(props: FatalFailure): ReactElement {
   if (props.code === "EMBEDDED_STORE_INCOMPATIBLE") return <OlderStoreNotice />;
-  const guidance = startupFailureGuidance(props.message);
   return (
     <main className="fatalStartupError" role="alert">
       <h1>This couldn’t start</h1>
       <p>Reload the page to try again.</p>
-      {guidance === null ? null : <p>{guidance}</p>}
+      {props.stale ? (
+        <p>
+          Rebuild the browser WASM storage artifact, restart the development build if needed, then
+          reload this page. Deleting local data will not update stale code.
+        </p>
+      ) : null}
       <Details code={props.code} />
     </main>
   );

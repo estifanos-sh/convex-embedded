@@ -62,6 +62,7 @@ export class Artifact {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
         `storage artifact binding contract mismatch at ${source}: expected ${CURRENT_STORAGE_BINDING_CONTRACT_ID}, got ${String(foundBinding)}`,
+        { data: { reason: "stale" } },
       );
     }
     const contractId = module.contractId;
@@ -76,6 +77,7 @@ export class Artifact {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
         `storage artifact wire contract mismatch at ${source}: expected ${CURRENT_WIRE_CONTRACT_ID}, got ${String(foundWire)}`,
+        { data: { reason: "stale" } },
       );
     }
     const Store = module.Store;

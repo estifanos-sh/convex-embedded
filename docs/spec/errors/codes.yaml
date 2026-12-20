@@ -155,8 +155,10 @@ Storage:
 Runtime:
   rule: >-
     `EMBEDDED_RUNTIME` is every failure of the device's own runtime, a tab of another application
-    version among them.
-  from: [Typed]
+    version among them, with `data.reason` `stale` where the storage artifact it loaded speaks
+    another binding or wire contract than the package (runtime/port.yaml, Loaded), which only a
+    rebuilt artifact ends.
+  from: [Typed, runtime/port.Loaded]
 
 Mismatch:
   rule: >-
