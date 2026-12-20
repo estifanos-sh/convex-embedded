@@ -318,3 +318,28 @@ Call:
     transitions:
       Unnumbered: { Cancel: Abandoned, Refuse: Refused, Number: Numbered }
       Abandoned: { Cancel: Abandoned }
+
+Shut:
+  rule: >-
+    The current file of calls' header states whether its outbox was shut: open from the first write
+    after an open until a close, which, once its last sync has landed, writes it closed at the
+    file's length, the copies ordered apart, and syncs it; the first write after an open that read it
+    closed writes it open first, ordered before that write. An open that reads it closed in both
+    copies at the file's length, nothing past its last frame to cut, skips the rewrite
+    (storage/outbox.md, Rewritten): no byte the file holds then rests on a sync that failed. Any
+    other open rewrites, the one rule deciding it with no clock and no probe.
+  from:
+    [storage/outbox.Rewritten, storage/outbox.Order, Handle, principles.Events, principles.Explicit]
+  machine:
+    states:
+      Open: {}
+      Closed: { holds: { length: u32 } }
+    inputs: { Write: {}, Close: {} }
+    transitions:
+      Open: { Write: Open, Close: Closed }
+      Closed: { Write: Open, Close: Closed }
+  lean:
+    - Embedded.Shut.shut_safe
+    - Embedded.Shut.length_holds
+    - Embedded.Shut.lost_rewrites
+    - Embedded.Shut.clean_skips

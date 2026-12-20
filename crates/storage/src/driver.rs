@@ -919,15 +919,23 @@ impl Driver {
                     .phase
                     == lsm::Phase::Closed;
                 if closed {
+                    self.shut()?;
                     self.moved(Event::Close);
                 }
                 Ok(closed)
             }
             lsm::Phase::Closed => {
+                self.shut()?;
                 self.moved(Event::Close);
                 Ok(true)
             }
         }
+    }
+
+    /// docs/spec/storage/lifecycle.yaml, Shut
+    fn shut(&self) -> Result<(), StorageError> {
+        let shut = self.outbox.lock().shut();
+        shut.map_err(|error| self.outbox_failed(error))
     }
 
     pub(crate) fn committing(&self) -> bool {
@@ -1601,6 +1609,59 @@ pub fn committed(path: &str, commits: usize, full: bool) -> Result<Committed, St
     driver.fence(false)?;
     since(&before, &mut counted.fence);
     Ok(counted)
+}
+
+/// docs/spec/storage/lifecycle.yaml, Shut
+#[cfg(feature = "counters")]
+pub struct Reopened {
+    pub written: u64,
+    pub syncs: u64,
+    pub size: u64,
+}
+
+/// docs/spec/storage/lifecycle.yaml, Shut
+#[cfg(feature = "counters")]
+pub fn shut(path: &str, calls: usize, closed: bool) -> Result<(), StorageError> {
+    let title = value::Value::String("t".repeat(1024));
+    let driver = Driver::open(path, &lsm::bench_key())?;
+    for at in 0..calls.div_ceil(100) {
+        if at == 0 {
+            driver.begin_setup()?;
+        } else {
+            driver.begin()?;
+        }
+        for call in at * 100..calls.min(at * 100 + 100) {
+            let mut args = value::Object::new();
+            args.insert("title", title.clone());
+            driver.outbox_stage(Frame::call(
+                format!("call{call:08}"),
+                "probe".to_owned(),
+                "probe:write",
+                &value::Value::Object(args),
+                &[],
+                &[],
+                None,
+            ))?;
+        }
+        driver.commit()?;
+    }
+    driver.fence(false)?;
+    while closed && !driver.close_step(true)? {}
+    Ok(())
+}
+
+/// docs/spec/storage/lifecycle.yaml, Shut
+#[cfg(feature = "counters")]
+pub fn reopened(path: &str) -> Result<Reopened, StorageError> {
+    let before = crate::FILES.read()[lsm::counted::Class::Outbox as usize];
+    let driver = Driver::open(path, &lsm::bench_key())?;
+    let done = crate::FILES.read()[lsm::counted::Class::Outbox as usize].since(before);
+    let size = driver.outbox.lock().log().0.size().map_err(engine)?;
+    Ok(Reopened {
+        written: done.bytes,
+        syncs: done.syncs,
+        size,
+    })
 }
 
 #[cfg(feature = "counters")]

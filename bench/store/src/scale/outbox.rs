@@ -50,6 +50,10 @@
 //! - F60: `2n` and `16n` rows deleted, then rows committed while a handed fence is out: no clear
 //!   begins until it returns, whose merge would run without the live tombstones
 //!   (`storage/maintenance.md`, Fenced). Runs with F3.
+//! - F62: `n` and `10n` calls, then a clean close or an end with none: the open after a clean
+//!   close writes and syncs none of the outbox, and one after an end with none writes its current
+//!   file once and syncs it (`storage/lifecycle.yaml`, Shut). Alone as `reopened`, timing both
+//!   at 10k and 100k calls.
 //! - F61: `n` and `10n` calls, one header copy torn, then a power cut at each write of the open's
 //!   rewrite on a disk whose write in flight fails every sector it touches: none leaves the
 //!   current file without a header copy that holds (`Rewritten`). Runs with F27.
@@ -441,6 +445,61 @@ fn unclosed(n: usize) -> Result<bool, String> {
         "close cut short by a full disk: fenced, then closed",
         (held(n)?, held(10 * n)?),
     ))
+}
+
+/// docs/spec/storage/lifecycle.yaml, Shut: the open after a clean close writes and syncs none
+/// of the outbox; the open after an end with no close writes its current file once and syncs it.
+/// `rounds` > 0 times both, interleaved, at `n` and `10n` calls of a KiB.
+fn reopened(n: usize, rounds: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness").join("reopened");
+    let run = |calls: usize, closed: bool| -> Result<(storage::Reopened, u128), String> {
+        let fail = |error: storage::StorageError| error.to_string();
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let path = dir.join("store").to_string_lossy().into_owned();
+        storage::shut(&path, calls, closed).map_err(fail)?;
+        let began = std::time::Instant::now();
+        let reopened = storage::reopened(&path).map_err(fail)?;
+        Ok((reopened, began.elapsed().as_nanos()))
+    };
+    let (closed, closed_large) = (run(n, true)?.0, run(10 * n, true)?.0);
+    let (ended, ended_large) = (run(n, false)?.0, run(10 * n, false)?.0);
+    let mut pass = super::none(
+        "F62",
+        "reopen after a clean close: outbox bytes written",
+        "bytes",
+        n as u64,
+        closed.written,
+        closed_large.written,
+    );
+    pass &= super::none(
+        "F62",
+        "reopen after a clean close: outbox syncs",
+        "syncs",
+        n as u64,
+        closed.syncs,
+        closed_large.syncs,
+    );
+    pass &= each(
+        "F62",
+        "reopen after an end with no close: the current file written once and synced",
+        (
+            ended.written > ended.size / 2 && ended.syncs == 1,
+            ended_large.written > ended_large.size / 2 && ended_large.syncs == 1,
+        ),
+    );
+    for _ in 0..rounds {
+        for calls in [n, 10 * n] {
+            let ((closed, closed_nanos), (ended, ended_nanos)) =
+                (run(calls, true)?, run(calls, false)?);
+            println!(
+                "reopened: {calls} calls, file {} bytes: closed open {closed_nanos} ns, {} bytes written, {} syncs; unclosed open {ended_nanos} ns, {} bytes written, {} syncs",
+                closed.size, closed.written, closed.syncs, ended.written, ended.syncs
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    Ok(pass)
 }
 
 fn filled(n: usize) -> Result<bool, String> {
@@ -1982,6 +2041,8 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("relocated") => Some(relocated(10)),
         Some("faulted") => Some(faulted(3)),
         Some("unclosed") => Some(unclosed(10)),
+        Some("reopened") => Some(reopened(10_000, 7)),
+        Some("held") => Some(cut_held(&std::env::temp_dir().join("device-harness"), n)),
         Some("named") => Some(named(&std::env::temp_dir().join("device-harness"), 10)),
         Some("corrupt") => Some(super::corrupt::run(
             &std::env::temp_dir().join("device-harness"),
@@ -1990,16 +2051,6 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     if let Some(alone) = alone {
         return match alone {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(error) => {
-                eprintln!("outbox: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    if args.first().map(String::as_str) == Some("held") {
-        return match cut_held(&std::env::temp_dir().join("device-harness"), n) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(error) => {
@@ -2035,6 +2086,7 @@ pub fn run(args: &[String]) -> ExitCode {
         withdrawn(n),
         filled(n),
         unclosed(n),
+        reopened(100, 0),
         store(n),
         carry(10),
         elsewhere(10),

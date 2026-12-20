@@ -60,7 +60,7 @@ store leaves them.
 
 ## Version
 
-This version writes format 10 and reads 6, 7, 8, 9 and 10 (1 to 5 were never released), 6 being 7 with
+This version writes format 11 and reads 6, 7, 8, 9, 10 and 11 (1 to 5 were never released), 6 being 7 with
 no call naming a receipt: big-endian integers,
 checksums the low 32 bits of XXH64 seed 0; a file of calls is a 36-byte header at byte 0, the same
 header again at byte 16384, zeros between, then frames from byte 16420; a kept file is frames alone,
@@ -489,10 +489,15 @@ the first; where only the second held, the first and an order before anything el
 frames and the second. So no write reaches a copy that held, or a sector it lies in (the second's
 is the first frame's), before the other is written and ordered, and a power cut leaves one holding
 (Current) even on a disk whose write in flight fails every sector it touches; a frame written again
-over the bytes it held reads as it did on a disk that writes a sector whole. An open after a clean
-close rewrites them too: no event tells it the last sync before it held, a launch after a crash
-included, so every open costs one write and one sync of the current file beside the read of it, the
-file a compaction keeps near twice its live bytes (Compact).
+over the bytes it held reads as it did on a disk that writes a sector whole. A clean close is the
+one event that tells an open the last sync held: once its last sync landed, the close writes the
+header shut at the file's length, the copies ordered apart, and syncs it, and the first write after
+an open that read it shut writes it open first, ordered before that write (storage/lifecycle.yaml,
+Shut). An open that reads it shut in both copies at the file's length, nothing past its last frame
+to cut, writes and syncs nothing: no byte the file holds then rests on a sync that failed
+(`lean/Embedded/Shut.lean`, `shut_safe`). Every other open, after a crash, an end with no close or a
+close that failed, rewrites, costing one write and one sync of the current file beside the read of
+it, the file a compaction keeps near twice its live bytes (Compact).
 
 ## Invariant
 

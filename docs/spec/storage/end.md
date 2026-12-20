@@ -69,8 +69,8 @@ store whose first manifest its open publishes never committed, and replays nothi
 
 Restored watches publish on from the ended instance's commit sequence, and a held settlement waits for
 their publications. A commit of the device's store held across a reopen answers as the reopened store
-holds it: the reopen reads back every frame the log holds, an unfenced tail included, writes them
-again and syncs them before it opens (storage/outbox.md, Rewritten), so a failed sync or a panic
+holds it: the reopen reads back every frame the log holds, an unfenced tail included, writes them again and
+syncs them before it opens unless a clean close shut the file (storage/outbox.md, Rewritten), so a failed sync or a panic
 loses none, and the commit answers as it was only once that sync made it durable. A corrupt end empties the store,
 keeping only the outbox's calls (Corrupt). A held commit of the device's store whose push the outbox
 replays (storage/outbox.md, Reconcile) answers as that replay settles: as the device answered it once

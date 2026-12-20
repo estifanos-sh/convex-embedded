@@ -14,7 +14,9 @@ use crate::json;
 use crate::push::Image;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 10;
+const VERSION: u8 = 11;
+/// docs/spec/storage/outbox.md, Version
+const PAIRED: u8 = 10;
 /// docs/spec/storage/outbox.md, Version
 const RECORDED: u8 = 9;
 /// docs/spec/storage/outbox.md, Version
@@ -53,13 +55,15 @@ const HEADER: usize = 36;
 /// docs/spec/storage/outbox.md, Version
 const SEALED_HEADER: usize = HEADER + 16 + NONCE + TAG;
 /// docs/spec/storage/outbox.md, Version
+const SHUT_HEADER: usize = SEALED_HEADER + 8;
+/// docs/spec/storage/outbox.md, Version
 pub(crate) const COPY: usize = 16 * 1024;
 /// docs/spec/storage/outbox.md, Version
 #[cfg_attr(
     not(feature = "counters"),
     expect(unreachable_pub, reason = "the bench alone reads it")
 )]
-pub const FRAMES: usize = COPY + SEALED_HEADER;
+pub const FRAMES: usize = COPY + SHUT_HEADER;
 /// docs/spec/storage/outbox.md, Frame
 const HEAD: usize = 4 + NONCE;
 /// docs/spec/storage/outbox.md, Frame
@@ -156,6 +160,29 @@ pub(crate) fn names(path: &str) -> [String; 4] {
 /// docs/spec/storage/outbox.md, Version, Key
 const fn seals(version: u8) -> bool {
     version >= SEALED
+}
+
+/// docs/spec/storage/outbox.md, Version; docs/spec/storage/lifecycle.yaml, Shut
+const fn shuts(version: u8) -> bool {
+    version >= VERSION
+}
+
+/// docs/spec/storage/outbox.md, Version
+const fn headed(version: u8) -> usize {
+    if shuts(version) {
+        SHUT_HEADER
+    } else if seals(version) {
+        SEALED_HEADER
+    } else {
+        HEADER
+    }
+}
+
+/// docs/spec/storage/lifecycle.yaml, Shut
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shut {
+    Open,
+    Closed { end: u64 },
 }
 
 fn checksum(bytes: &[u8]) -> u32 {
@@ -1272,20 +1299,16 @@ struct Header {
     sum: u32,
     /// docs/spec/storage/outbox.md, Left
     left: bool,
+    shut: Shut,
     id: [u8; 16],
     /// docs/spec/storage/outbox.md, Current
-    bytes: [u8; SEALED_HEADER],
+    bytes: [u8; SHUT_HEADER],
 }
 
 impl Header {
     /// docs/spec/storage/outbox.md, Version
     const fn frames(&self) -> u64 {
-        (COPY
-            + if seals(self.version) {
-                SEALED_HEADER
-            } else {
-                HEADER
-            }) as u64
+        (COPY + self.size()) as u64
     }
 
     /// docs/spec/storage/outbox.md, Version
@@ -1295,11 +1318,16 @@ impl Header {
         epoch: u64,
         (region, sum): (u64, u32),
         left: bool,
+        shut: Shut,
     ) -> Self {
-        let mut bytes = [0u8; SEALED_HEADER];
+        let mut bytes = [0u8; SHUT_HEADER];
         bytes[..8].copy_from_slice(MAGIC);
         bytes[8] = VERSION;
         bytes[9] = u8::from(left);
+        if let Shut::Closed { end } = shut {
+            bytes[10] = 1;
+            bytes[SEALED_HEADER..].copy_from_slice(&end.to_be_bytes());
+        }
         bytes[12..20].copy_from_slice(&epoch.to_be_bytes());
         bytes[20..28].copy_from_slice(&region.to_be_bytes());
         bytes[28..32].copy_from_slice(&sum.to_be_bytes());
@@ -1308,41 +1336,64 @@ impl Header {
         bytes[HEADER..HEADER + 16].copy_from_slice(&id);
         let nonce = cipher.nonce();
         bytes[HEADER + 16..HEADER + 16 + NONCE].copy_from_slice(&nonce);
-        let tag = cipher.seal(&Self::data(&id, &bytes), &nonce, &mut []);
-        bytes[HEADER + 16 + NONCE..].copy_from_slice(&tag);
+        let tag = cipher.seal(&Self::data(VERSION, &id, &bytes), &nonce, &mut []);
+        bytes[HEADER + 16 + NONCE..SEALED_HEADER].copy_from_slice(&tag);
         Self {
             version: VERSION,
             epoch,
             region,
             sum,
             left,
+            shut,
             id,
             bytes,
         }
     }
 
-    fn data(id: &[u8; 16], bytes: &[u8]) -> Data {
-        Data::new(Kind::Outbox, id, &[&[0], &bytes[8..HEADER]])
+    fn data(version: u8, id: &[u8; 16], bytes: &[u8]) -> Data {
+        let shut = if shuts(version) {
+            &bytes[SEALED_HEADER..SHUT_HEADER]
+        } else {
+            &[]
+        };
+        Data::new(Kind::Outbox, id, &[&[0], &bytes[8..HEADER], shut])
     }
 
     const fn size(&self) -> usize {
-        if seals(self.version) {
-            SEALED_HEADER
-        } else {
-            HEADER
-        }
+        headed(self.version)
     }
 
     fn write(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
-        file.write(0, &self.bytes)?;
-        file.write(COPY as u64, &self.bytes)
+        let bytes = &self.bytes[..self.size()];
+        file.write(0, bytes)?;
+        file.write(COPY as u64, bytes)
+    }
+
+    /// docs/spec/storage/outbox.md, Current; docs/spec/storage/lifecycle.yaml, Shut
+    fn lay(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
+        let bytes = &self.bytes[..self.size()];
+        file.write(0, bytes)?;
+        file.order()?;
+        file.write(COPY as u64, bytes)?;
+        file.order()
+    }
+
+    /// docs/spec/storage/lifecycle.yaml, Shut
+    fn twin(&self, file: &dyn lsm::File) -> bool {
+        let bytes = &self.bytes[..self.size()];
+        [0, COPY as u64].iter().all(|&at| {
+            let mut head = [0; SHUT_HEADER];
+            let head = &mut head[..bytes.len()];
+            file.read(at, head).is_ok_and(|read| read == bytes.len()) && head == bytes
+        })
     }
 
     /// docs/spec/storage/outbox.md, Compact
     fn whole(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
-        let mut bytes = vec![0; COPY + self.bytes.len()];
-        bytes[..self.bytes.len()].copy_from_slice(&self.bytes);
-        bytes[COPY..].copy_from_slice(&self.bytes);
+        let header = &self.bytes[..self.size()];
+        let mut bytes = vec![0; COPY + header.len()];
+        bytes[..header.len()].copy_from_slice(header);
+        bytes[COPY..].copy_from_slice(header);
         file.write(0, &bytes)
     }
 
@@ -1350,7 +1401,7 @@ impl Header {
     fn read(file: &dyn lsm::File, cipher: &Cipher) -> Result<Headed, StorageError> {
         let mut unread = false;
         for (at, holding) in [(0, Held::First), (COPY as u64, Held::Second)] {
-            let mut head = [0; SEALED_HEADER];
+            let mut head = [0; SHUT_HEADER];
             match file.read(at, &mut head) {
                 Ok(read) => {
                     if let Some(header) = Self::decode(&head[..read], cipher)? {
@@ -1380,33 +1431,44 @@ impl Header {
         }
         let version = head[8];
         if !(version == VERSION
+            || version == PAIRED
             || version == RECORDED
             || version == SEALED
             || SUMMED.contains(&version))
             || head[9] > u8::from(seals(version))
-            || head[10..12] != [0, 0]
+            || head[10] > u8::from(shuts(version))
+            || head[11] != 0
         {
             return Err(unreadable(&format!(
                 "version {version} is not one this build reads"
             )));
         }
-        let mut copy = [0u8; SEALED_HEADER];
+        let mut copy = [0u8; SHUT_HEADER];
         let mut id = [0u8; 16];
+        let mut shut = Shut::Open;
         if seals(version) {
-            let Some(sealed) = bytes.get(..SEALED_HEADER) else {
+            let size = headed(version);
+            let Some(sealed) = bytes.get(..size) else {
                 return Ok(None);
             };
-            copy.copy_from_slice(sealed);
+            copy[..size].copy_from_slice(sealed);
             id.copy_from_slice(&sealed[HEADER..HEADER + 16]);
             let mut nonce = [0u8; NONCE];
             nonce.copy_from_slice(&sealed[HEADER + 16..HEADER + 16 + NONCE]);
             if !cipher.open(
-                &Self::data(&id, sealed),
+                &Self::data(version, &id, sealed),
                 &nonce,
                 &mut [],
-                &sealed[HEADER + 16 + NONCE..],
+                &sealed[HEADER + 16 + NONCE..SEALED_HEADER],
             ) {
                 return Ok(None);
+            }
+            if head[10] == 1 {
+                let mut end = [0u8; 8];
+                end.copy_from_slice(&sealed[SEALED_HEADER..SHUT_HEADER]);
+                shut = Shut::Closed {
+                    end: u64::from_be_bytes(end),
+                };
             }
         } else {
             copy[..HEADER].copy_from_slice(head);
@@ -1417,6 +1479,7 @@ impl Header {
             region: long(20),
             sum: word(28),
             left: head[9] == 1,
+            shut,
             id,
             bytes: copy,
         }))
@@ -2774,6 +2837,8 @@ pub(crate) struct Outbox {
     current: usize,
     epoch: u64,
     end: u64,
+    /// docs/spec/storage/lifecycle.yaml, Shut
+    shut: Shut,
     /// docs/spec/storage/outbox.md, Reserve
     held: u64,
     index: Index,
@@ -3172,7 +3237,7 @@ impl Outbox {
                     epoch: outbox.epoch,
                 };
             } else {
-                outbox.reopen(&header, holding, scanned.last)?;
+                outbox.reopen(&header, holding, scanned.last, size)?;
                 if !header.left && left {
                     outbox.renew = Renew::Mark;
                 }
@@ -3255,6 +3320,7 @@ impl Outbox {
             current: 0,
             epoch: 0,
             end: 0,
+            shut: Shut::Open,
             held: 0,
             index: Index::default(),
             filled,
@@ -3365,12 +3431,65 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Left
     fn mark(&mut self, left: bool) -> Result<(), StorageError> {
-        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, left);
+        let header = Header::new(
+            &self.cipher,
+            self.id,
+            self.epoch,
+            self.region,
+            left,
+            Shut::Open,
+        );
         let file = self.files[self.current].as_ref();
         header.write(file).and_then(|()| file.sync()).map_err(io)?;
+        self.shut = Shut::Open;
         if !left {
             self.other = Other::Plain;
         }
+        Ok(())
+    }
+
+    /// docs/spec/storage/lifecycle.yaml, Shut
+    fn opened(&mut self) -> Result<(), StorageError> {
+        if self.shut == Shut::Open {
+            return Ok(());
+        }
+        let header = Header::new(
+            &self.cipher,
+            self.id,
+            self.epoch,
+            self.region,
+            self.other.left(),
+            Shut::Open,
+        );
+        header
+            .lay(self.files[self.current].as_ref())
+            .map_err(|_| indeterminate())?;
+        self.shut = Shut::Open;
+        Ok(())
+    }
+
+    /// docs/spec/storage/lifecycle.yaml, Shut
+    pub(crate) fn shut(&mut self) -> Result<(), StorageError> {
+        if self.end == 0 || self.version != VERSION || self.shut != Shut::Open {
+            return Ok(());
+        }
+        self.sync()?;
+        let file = self.files[self.current].as_ref();
+        let end = file.size().map_err(|_| indeterminate())?;
+        let shut = Shut::Closed { end };
+        let header = Header::new(
+            &self.cipher,
+            self.id,
+            self.epoch,
+            self.region,
+            self.other.left(),
+            shut,
+        );
+        header
+            .lay(file)
+            .and_then(|()| file.sync())
+            .map_err(|_| indeterminate())?;
+        self.shut = shut;
         Ok(())
     }
 
@@ -3396,6 +3515,7 @@ impl Outbox {
     }
 
     fn rejoined(&mut self, rejoin: &Rejoin) -> Result<(), StorageError> {
+        self.opened()?;
         let source = (Arc::clone(&self.files[rejoin.file]), rejoin.form.clone());
         let file = Arc::clone(&self.files[self.current]);
         let mut writer = Writer::new(
@@ -3569,27 +3689,30 @@ impl Outbox {
     }
 
     const fn begin(&self) -> u64 {
-        (COPY
-            + if seals(self.version) {
-                SEALED_HEADER
-            } else {
-                HEADER
-            }) as u64
+        (COPY + headed(self.version)) as u64
     }
 
-    /// docs/spec/storage/outbox.md, Rewritten, Order
+    /// docs/spec/storage/lifecycle.yaml, Shut; docs/spec/storage/outbox.md, Rewritten, Order
     fn reopen(
         &mut self,
         header: &Header,
         holding: Held,
         last: Option<u64>,
+        size: u64,
     ) -> Result<(), StorageError> {
         let file = Arc::clone(&self.files[self.current]);
-        if holding == Held::Second {
-            repaired(file.as_ref(), header)?;
+        if last.is_none()
+            && header.shut == (Shut::Closed { end: size })
+            && header.twin(file.as_ref())
+        {
+            self.shut = header.shut;
+        } else {
+            if holding == Held::Second {
+                repaired(file.as_ref(), header)?;
+            }
+            self.cut(last)?;
+            written_again(file.as_ref(), header, self.end, holding)?;
         }
-        self.cut(last)?;
-        written_again(file.as_ref(), header, self.end, holding)?;
         self.durability = Durability::Synced;
         Ok(())
     }
@@ -3769,6 +3892,7 @@ impl Outbox {
         if self.version != VERSION {
             return Err(unupgraded());
         }
+        self.opened()?;
         if self.end == 0 {
             self.start()?;
         } else if self.naming.is_none() {
@@ -4126,9 +4250,10 @@ impl Outbox {
             self.epoch,
             self.region,
             self.other.left(),
+            Shut::Open,
         );
         let mut bytes = vec![0; FRAMES + 2 * RESERVE];
-        bytes[..SEALED_HEADER].copy_from_slice(&header.bytes);
+        bytes[..SHUT_HEADER].copy_from_slice(&header.bytes);
         bytes[COPY..FRAMES].copy_from_slice(&header.bytes);
         let file = &self.files[self.current];
         file.truncate(0).map_err(io)?;
@@ -4151,6 +4276,7 @@ impl Outbox {
         if !self.reserving() {
             return Ok(0);
         }
+        self.opened()?;
         self.files[self.current]
             .write(self.held, &vec![0; RESERVE])
             .map_err(io)?;
@@ -4293,6 +4419,7 @@ impl Outbox {
             epoch,
             (length, sum),
             self.other.left(),
+            Shut::Open,
         );
         header.whole(file.as_ref()).map_err(io)?;
         Ok(Some((length, sum)))
@@ -4532,6 +4659,7 @@ impl Outbox {
             self.index.rows.shed();
         }
         self.current = 1 - self.current;
+        self.shut = Shut::Open;
         if self.other.earlier() {
             self.other = Other::Plain;
         }
