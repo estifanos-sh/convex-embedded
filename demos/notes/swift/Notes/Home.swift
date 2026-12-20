@@ -359,83 +359,405 @@ struct SpaceScreen: View {
   let workspace: Workspace
   let space: SpaceModel
   @State private var ending: SpaceModel?
+  @State private var refused: String?
+  #if DRILL
+  @Environment(\.rendered) private var rendered
+  #endif
 
   var body: some View {
-    List {
-      Section {
-        content
-      } footer: {
-        if space.kind == .private {
-          Footer("Sealed. These pages open only on members' own devices.")
+    content
+      .background(Theme.backgroundPrimary)
+      .navigationTitle(space.name)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("Share", systemImage: "person.2") { workspace.sheet = .share(space.id) }
         }
-      }
-      if let failure = workspace.failure {
-        Section { FailureRow(failure: failure) { workspace.failure = nil } }
-      }
-    }
-    .grouped()
-    .navigationTitle(space.name)
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
-        Button("Share", systemImage: "person.2") { workspace.sheet = .share(space.id) }
-      }
-      ToolbarItem(placement: .topBarTrailing) {
-        Menu("More", systemImage: Icon.more.symbol) {
-          Button(space.ending, systemImage: space.endingIcon.symbol, role: .destructive) { ending = space }
+        ToolbarItem(placement: .topBarTrailing) {
+          Menu("More", systemImage: Icon.more.symbol) {
+            Button(space.ending, systemImage: space.endingIcon.symbol, role: .destructive) { ending = space }
+          }
         }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) { WriteButton(workspace: workspace, space: space) }
       }
-      ToolbarSpacer(.flexible, placement: .bottomBar)
-      ToolbarItem(placement: .bottomBar) { WriteButton(workspace: workspace, space: space) }
-    }
-    .endingSpace(workspace, asking: $ending)
+      .endingSpace(workspace, asking: $ending)
+      .alert("This page can't go to Trash", isPresented: Binding(get: { refused != nil }, set: { if !$0 { refused = nil } })) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(refused ?? "")
+      }
   }
 
+  /// The tree once its first page answered; its states before that are a short list of their own.
   @ViewBuilder private var content: some View {
     let top = space.level(nil)
     if let failed = top.failed {
-      if let kind = SealedState.of(failed, lock: workspace.lock) {
-        SealedState(kind: kind)
-      } else {
-        FailureRow(failure: failed) { space.reopen() }
+      List {
+        Section {
+          if let kind = SealedState.of(failed, lock: workspace.lock) {
+            SealedState(kind: kind)
+          } else {
+            FailureRow(failure: failed) { space.reopen() }
+          }
+        }
       }
+      .grouped()
     } else if top.status == .loadingFirstPage {
-      ProgressView().frame(maxWidth: .infinity)
+      ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
       let items = space.tree
-      if items.isEmpty {
-        ContentUnavailableView {
-          Label("No pages yet", systemImage: Icon.page.symbol)
-        } description: {
-          Text(space.editable ? "New page starts one, and everyone in the space sees it." : "Pages appear here once a member writes one.")
+      PageTree(
+        workspace: workspace, space: space, items: items, expanded: space.expanded,
+        pinned: workspace.pinned, failure: workspace.failure, refused: $refused,
+        footer: space.kind == .private ? "Sealed. These pages open only on members' own devices." : nil
+      )
+      #if DRILL
+      .environment(\.rendered, rendered)
+      #endif
+      .ignoresSafeArea()
+      .overlay {
+        if items.isEmpty {
+          ContentUnavailableView {
+            Label("No pages yet", systemImage: Icon.page.symbol)
+          } description: {
+            Text(space.editable ? "New page starts one, and everyone in the space sees it." : "Pages appear here once a member writes one.")
+          }
         }
       }
-      ForEach(items) { item in
-        TreeLine(workspace: workspace, space: space, item: item)
-      }
-      .onMove { from, to in
-        guard let source = from.first, case .page(let moved) = items[source] else { return }
-        let rows = items.compactMap { item -> TreeRow? in
-          if case .page(let row) = item { row } else { nil }
-        }
-        guard let last = rows.last else { return }
-        let (target, place): (TreeRow, Drop) =
-          if to < items.count, case .page(let row) = items[to] { (row, .before) } else { (last, .after) }
-        Task { await workspace.move(moved.id, onto: target, place) }
-      }
-      .moveDisabled(!space.editable)
     }
   }
 }
 
-/// One row of a space's page tree: a page indented a step a level, its disclosure showing the
-/// level under it, or the row that reads a level's next page. Every item is this one row shape, so
-/// the list counts its rows from the row's type instead of building each of its items on every
-/// update, as a `switch` between row shapes makes it do.
-private struct TreeLine: View {
+/// A space's page tree as UIKit lays a long list: a table of fixed-height rows keyed by each line's
+/// stable id, so a page landing inserts its rows and the table's cost is the rows that changed, with
+/// the table's own separators, swipe actions, menus and drag reorder.
+private struct PageTree: UIViewRepresentable {
   let workspace: Workspace
   let space: SpaceModel
+  let items: [TreeItem]
+  let expanded: Set<PageID>
+  let pinned: Set<PageID>
+  let failure: Failure?
+  @Binding var refused: String?
+  let footer: String?
+  #if DRILL
+  @Environment(\.rendered) private var rendered
+  #endif
+
+  func makeCoordinator() -> Lines { Lines() }
+
+  func makeUIView(context: Context) -> UITableView {
+    context.coordinator.open(self)
+  }
+
+  func updateUIView(_ view: UITableView, context: Context) {
+    context.coordinator.show(self)
+  }
+
+  /// What the line that closes the list shows, which alone lays it again.
+  enum End: Equatable {
+    case ahead
+    case failed
+    case read
+  }
+
+  /// The table's sections: the tree's lines, then a failure to dismiss when there is one.
+  private static let pages = 0
+  private static let failed = 1
+
+  @MainActor
+  final class Lines: NSObject, UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate, UITableViewDropDelegate {
+    private var tree: PageTree?
+    private weak var view: UITableView?
+    /// The lines the table shows, in order.
+    private var lines: [TreeItem] = []
+    private var opened: Set<PageID> = []
+    private var end: End?
+    private var failure: Failure?
+
+    func open(_ tree: PageTree) -> UITableView {
+      self.tree = tree
+      let view = UITableView(frame: .zero, style: .insetGrouped)
+      self.view = view
+      view.backgroundColor = .clear
+      view.dataSource = self
+      view.delegate = self
+      view.dragDelegate = self
+      view.dropDelegate = self
+      view.dragInteractionEnabled = true
+      view.estimatedRowHeight = 0
+      view.estimatedSectionHeaderHeight = 0
+      view.estimatedSectionFooterHeight = 0
+      view.sectionHeaderTopPadding = 0
+      view.register(UITableViewCell.self, forCellReuseIdentifier: Self.reuse)
+      measure(view)
+      view.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { [weak self] (view: UITableView, _) in
+        self?.measure(view)
+        view.reloadData()
+      }
+      lines = tree.items
+      opened = tree.expanded
+      failure = tree.failure
+      end = Self.end(tree)
+      return view
+    }
+
+    /// One height for every line, a page's line as a cell lays it at the reader's text size, so the
+    /// table never measures or estimates a row it does not show.
+    private func measure(_ view: UITableView) {
+      let cell = UITableViewCell()
+      cell.traitOverrides.preferredContentSizeCategory = view.traitCollection.preferredContentSizeCategory
+      cell.contentConfiguration = UIHostingConfiguration { TreePage(title: "Ag", depth: 0, open: false) {} }
+      let width = view.bounds.width > 0 ? view.bounds.width : view.window?.bounds.width ?? 390
+      let fitted = cell.systemLayoutSizeFitting(
+        CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+        withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+      view.rowHeight = max(44, fitted.height.rounded(.up))
+    }
+
+    private static let reuse = "line"
+
+    private static func end(_ tree: PageTree) -> End {
+      let top = tree.space.level(nil)
+      return top.failed != nil ? .failed : top.more ? .ahead : .read
+    }
+
+    /// Changes the table from the lines it shows to the tree's: the lines both share at their start
+    /// and end stay, the span between is replaced, and a staying line is laid again only when its
+    /// own line, its disclosure or the list's end changed. A landing page appends its lines, so
+    /// what it costs is its own rows.
+    func show(_ tree: PageTree) {
+      self.tree = tree
+      guard let view else { return }
+      let next = tree.items
+      let end = Self.end(tree)
+      var changed: [Int] = []
+      func stays(_ old: TreeItem, _ new: TreeItem, at index: Int) -> Bool {
+        guard old.id == new.id else { return false }
+        if old != new {
+          changed.append(index)
+        } else if case .page(let row) = new, opened.contains(row.id) != tree.expanded.contains(row.id) {
+          changed.append(index)
+        } else if case .more(_, let depth) = new, depth == 0, end != self.end {
+          changed.append(index)
+        }
+        return true
+      }
+      var head = 0
+      while head < lines.count, head < next.count, stays(lines[head], next[head], at: head) { head += 1 }
+      var tail = 0
+      while tail < lines.count - head, tail < next.count - head,
+        stays(lines[lines.count - 1 - tail], next[next.count - 1 - tail], at: next.count - 1 - tail)
+      {
+        tail += 1
+      }
+      let removed = (head..<(lines.count - tail)).map { IndexPath(row: $0, section: PageTree.pages) }
+      let inserted = (head..<(next.count - tail)).map { IndexPath(row: $0, section: PageTree.pages) }
+      let failures = (failure != nil, tree.failure != nil)
+      let refail = failure != nil && tree.failure != nil && failure != tree.failure
+      lines = next
+      opened = tree.expanded
+      failure = tree.failure
+      self.end = end
+      if !removed.isEmpty || !inserted.isEmpty || failures.0 != failures.1 {
+        UIView.performWithoutAnimation {
+          view.performBatchUpdates {
+            view.deleteRows(at: removed, with: .none)
+            view.insertRows(at: inserted, with: .none)
+            if failures.0, !failures.1 { view.deleteSections([PageTree.failed], with: .none) }
+            if !failures.0, failures.1 { view.insertSections([PageTree.failed], with: .none) }
+          }
+        }
+      }
+      var laid = changed.map { IndexPath(row: $0, section: PageTree.pages) }
+      if refail { laid.append(IndexPath(row: 0, section: PageTree.failed)) }
+      if !laid.isEmpty { view.reconfigureRows(at: laid) }
+      readOn(view)
+    }
+
+    /// The line that closes the list reads on as it shows, and one still showing once a page
+    /// landed reads the next.
+    private func readOn(_ view: UITableView) {
+      guard let tree, case .more(nil, 0)? = lines.last else { return }
+      let path = IndexPath(row: lines.count - 1, section: PageTree.pages)
+      let top = tree.space.level(nil)
+      if top.status == .canLoadMore, view.indexPathsForVisibleRows?.contains(path) == true { top.loadMore() }
+    }
+
+    func numberOfSections(in view: UITableView) -> Int {
+      failure == nil ? 1 : 2
+    }
+
+    func tableView(_ view: UITableView, numberOfRowsInSection section: Int) -> Int {
+      section == PageTree.pages ? lines.count : 1
+    }
+
+    func tableView(_ view: UITableView, titleForFooterInSection section: Int) -> String? {
+      section == PageTree.pages ? tree?.footer : nil
+    }
+
+    func tableView(_ view: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
+      let cell = view.dequeueReusableCell(withIdentifier: Self.reuse, for: path)
+      guard let tree else { return cell }
+      if path.section == PageTree.failed {
+        let workspace = tree.workspace
+        cell.contentConfiguration = UIHostingConfiguration {
+          if let failure = tree.failure { FailureRow(failure: failure) { workspace.failure = nil } }
+        }
+        return cell
+      }
+      let item = lines[path.row]
+      let open = if case .page(let row) = item { tree.expanded.contains(row.id) } else { false }
+      #if DRILL
+      let rendered = tree.rendered
+      #endif
+      cell.contentConfiguration = UIHostingConfiguration {
+        TreeLine(space: tree.space, item: item, open: open)
+        #if DRILL
+          .environment(\.rendered, rendered)
+        #endif
+      }
+      return cell
+    }
+
+    func tableView(_ view: UITableView, willDisplay cell: UITableViewCell, forRowAt path: IndexPath) {
+      if path.section == PageTree.pages, path.row == lines.count - 1 { readOn(view) }
+    }
+
+    private func line(at path: IndexPath) -> TreeItem? {
+      path.section == PageTree.pages && path.row < lines.count ? lines[path.row] : nil
+    }
+
+    private func page(at path: IndexPath) -> TreeRow? {
+      if case .page(let row)? = line(at: path) { row } else { nil }
+    }
+
+    func tableView(_ view: UITableView, shouldHighlightRowAt path: IndexPath) -> Bool {
+      guard let tree, let item = line(at: path) else { return false }
+      if case .more(let parent, let depth) = item {
+        return depth > 0 && tree.space.level(parent).status == .canLoadMore
+      }
+      return true
+    }
+
+    func tableView(_ view: UITableView, didSelectRowAt path: IndexPath) {
+      view.deselectRow(at: path, animated: true)
+      guard let tree, let item = line(at: path) else { return }
+      switch item {
+      case .page(let row): tree.workspace.push(.page(row.id, tree.space.id))
+      case .more(let parent, let depth): if depth > 0 { tree.space.level(parent).loadMore() }
+      }
+    }
+
+    func tableView(_ view: UITableView, trailingSwipeActionsConfigurationForRowAt path: IndexPath) -> UISwipeActionsConfiguration? {
+      guard let tree, let row = page(at: path) else { return nil }
+      let page = row.id
+      let trash = UIContextualAction(style: .normal, title: "Move to Trash") { [weak self] _, _, done in
+        self?.trash(page)
+        done(true)
+      }
+      trash.image = UIImage(systemName: Icon.trash.symbol)
+      trash.backgroundColor = .systemRed
+      let favorite = tree.pinned.contains(page)
+      let pin = UIContextualAction(style: .normal, title: favorite ? "Remove from Favorites" : "Add to Favorites") { _, _, done in
+        Task { await tree.workspace.toggleFavorite(page) }
+        done(true)
+      }
+      pin.image = UIImage(systemName: favorite ? Icon.favorited.symbol : Icon.favorite.symbol)
+      pin.backgroundColor = .systemOrange
+      return UISwipeActionsConfiguration(actions: [trash, pin])
+    }
+
+    func tableView(_ view: UITableView, contextMenuConfigurationForRowAt path: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+      guard let tree, let row = page(at: path) else { return nil }
+      let page = row.id
+      return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
+        var actions: [UIMenuElement] = []
+        if tree.space.editable {
+          actions.append(UIAction(title: "New page inside", image: UIImage(systemName: Icon.new.symbol)) { _ in
+            Task { await tree.workspace.create(in: tree.space, under: page) }
+          })
+        }
+        let favorite = tree.pinned.contains(page)
+        actions.append(UIAction(
+          title: favorite ? "Remove from Favorites" : "Add to Favorites",
+          image: UIImage(systemName: favorite ? Icon.favorited.symbol : Icon.favorite.symbol)
+        ) { _ in Task { await tree.workspace.toggleFavorite(page) } })
+        if tree.space.editable, row.depth > 0 {
+          actions.append(UIAction(title: "Move to top level", image: UIImage(systemName: "arrow.up.left")) { _ in
+            Task { await tree.workspace.lift(page) }
+          })
+        }
+        let trash = UIAction(title: "Move to Trash", image: UIImage(systemName: Icon.trash.symbol), attributes: .destructive) { _ in
+          self?.trash(page)
+        }
+        return UIMenu(children: [UIMenu(options: .displayInline, children: actions), trash])
+      })
+    }
+
+    private func trash(_ page: PageID) {
+      guard let tree else { return }
+      if let why = tree.space.trashRefusal(page) {
+        tree.refused = why
+      } else {
+        Task { await tree.workspace.trash(page) }
+      }
+    }
+
+    func tableView(_ view: UITableView, canMoveRowAt path: IndexPath) -> Bool {
+      guard let tree, page(at: path) != nil else { return false }
+      return tree.space.editable
+    }
+
+    func tableView(
+      _ view: UITableView, targetIndexPathForMoveFromRowAt source: IndexPath, toProposedIndexPath proposed: IndexPath
+    ) -> IndexPath {
+      let pages = lines.count - (lines.last.map { if case .more(nil, 0) = $0 { 1 } else { 0 } } ?? 0)
+      guard proposed.section == PageTree.pages else { return IndexPath(row: max(0, pages - 1), section: PageTree.pages) }
+      return IndexPath(row: min(proposed.row, max(0, pages - 1)), section: PageTree.pages)
+    }
+
+    /// A drop puts the page before the page it landed above, or after the last page when it landed
+    /// at the end, as the list's own move did; the tree's next answer lays the lines again.
+    func tableView(_ view: UITableView, moveRowAt source: IndexPath, to destination: IndexPath) {
+      guard let tree, case .page(let moved) = lines[source.row] else { return }
+      lines.insert(lines.remove(at: source.row), at: destination.row)
+      let rows = lines.compactMap { item -> TreeRow? in
+        if case .page(let row) = item, row.id != moved.id { row } else { nil }
+      }
+      guard let last = rows.last else { return }
+      let next = lines[(destination.row + 1)...].lazy.compactMap { item -> TreeRow? in
+        if case .page(let row) = item { row } else { nil }
+      }.first
+      let (target, place): (TreeRow, Drop) = if let next { (next, .before) } else { (last, .after) }
+      Task { await tree.workspace.move(moved.id, onto: target, place) }
+    }
+
+    func tableView(_ view: UITableView, itemsForBeginning session: UIDragSession, at path: IndexPath) -> [UIDragItem] {
+      guard self.tableView(view, canMoveRowAt: path) else { return [] }
+      let dragged = UIDragItem(itemProvider: NSItemProvider())
+      dragged.localObject = path
+      return [dragged]
+    }
+
+    func tableView(
+      _ view: UITableView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath path: IndexPath?
+    ) -> UITableViewDropProposal {
+      guard session.localDragSession != nil, view.hasActiveDrag else { return UITableViewDropProposal(operation: .forbidden) }
+      return UITableViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+    }
+
+    func tableView(_ view: UITableView, performDropWith coordinator: UITableViewDropCoordinator) {}
+  }
+}
+
+/// One line of a space's page tree: a page indented a step a level with its disclosure, or the line
+/// that reads a level's next page.
+private struct TreeLine: View {
+  let space: SpaceModel
   let item: TreeItem
+  let open: Bool
   #if DRILL
   @Environment(\.rendered) private var rendered
   #endif
@@ -444,99 +766,54 @@ private struct TreeLine: View {
     #if DRILL
     let _ = rendered?.count("tree")
     #endif
-    let row: TreeRow? = if case .page(let row) = item { row } else { nil }
-    let favorite = row.map { workspace.pinned.contains($0.id) } ?? false
-    Button(action: activate) { label }
-      .buttonStyle(.plain)
-      .disabled(waiting)
-      .moveDisabled(row == nil || !space.editable)
-      .swipeActions(edge: .leading) {
-        if let page = row?.id {
-          Button(
-            favorite ? "Remove from Favorites" : "Add to Favorites",
-            systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
-          ) {
-            Task { await workspace.toggleFavorite(page) }
-          }
-          .labelStyle(.iconOnly)
-          .tint(.orange)
-        }
-      }
-      .trashable(workspace: workspace, space: space, page: row?.id) {
-        if let row {
-          let page = row.id
-          if space.editable {
-            Button("New page inside", systemImage: Icon.new.symbol) {
-              Task { await workspace.create(in: space, under: page) }
-            }
-          }
-          Button(
-            favorite ? "Remove from Favorites" : "Add to Favorites",
-            systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
-          ) {
-            Task { await workspace.toggleFavorite(page) }
-          }
-          if space.editable, row.depth > 0 {
-            Button("Move to top level", systemImage: "arrow.up.left") {
-              Task { await workspace.lift(page) }
-            }
-          }
-        }
-      }
-  }
-
-  /// A level inside the tree ends above its parent's next sibling, where no scroll reaches an end,
-  /// so its row is a button that waits while the level can't read on.
-  private var waiting: Bool {
-    guard case .more(let parent, let depth) = item, depth > 0 else { return false }
-    return space.level(parent).status != .canLoadMore
-  }
-
-  private func activate() {
-    switch item {
-    case .page(let row): workspace.push(.page(row.id, space.id))
-    case .more(let parent, let depth): if depth > 0 { space.level(parent).loadMore() }
-    }
-  }
-
-  @ViewBuilder private var label: some View {
     switch item {
     case .page(let row):
       let page = row.id
-      let open = space.expanded.contains(page)
-      HStack(spacing: Theme.spaceSm) {
-        Button {
-          withAnimation(.snappy) {
-            if open { space.expanded.remove(page) } else { space.expanded.insert(page) }
-          }
-        } label: {
-          Image(systemName: "chevron.right")
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(Theme.contentSecondary)
-            .rotationEffect(.degrees(open ? 90 : 0))
-            .frame(width: 20, height: 28)
-            .contentShape(.rect)
+      TreePage(title: row.row.label, depth: row.depth, open: open) {
+        withAnimation(.snappy) {
+          if open { space.expanded.remove(page) } else { space.expanded.insert(page) }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(open ? "Collapse" : "Expand")
-        Text(row.row.label).foregroundStyle(Theme.contentPrimary).lineLimit(1)
-        Spacer(minLength: 0)
-        Chevron()
       }
-      .padding(.leading, CGFloat(row.depth) * Theme.layoutIndent)
-      .contentShape(.rect)
     case .more(let parent, let depth):
       // The top level closes the list, so it reads on as its end appears.
       if depth == 0 {
         Further(space.level(parent))
       } else {
         Text("More pages")
-          .foregroundStyle(Theme.contentSecondary)
+          .foregroundStyle(space.level(parent).status == .canLoadMore ? Theme.contentSecondary : Theme.contentTertiary)
           .padding(.leading, CGFloat(depth) * Theme.layoutIndent + 28)
           .frame(maxWidth: .infinity, alignment: .leading)
           .contentShape(.rect)
       }
     }
+  }
+}
+
+/// A page's line in the tree: its disclosure, its title on one line, indented a step a level.
+private struct TreePage: View {
+  let title: String
+  let depth: Int
+  let open: Bool
+  let toggle: () -> Void
+
+  var body: some View {
+    HStack(spacing: Theme.spaceSm) {
+      Button(action: toggle) {
+        Image(systemName: "chevron.right")
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(Theme.contentSecondary)
+          .rotationEffect(.degrees(open ? 90 : 0))
+          .frame(width: 20, height: 28)
+          .contentShape(.rect)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(open ? "Collapse" : "Expand")
+      Text(title).foregroundStyle(Theme.contentPrimary).lineLimit(1)
+      Spacer(minLength: 0)
+      Chevron()
+    }
+    .padding(.leading, CGFloat(depth) * Theme.layoutIndent)
+    .contentShape(.rect)
   }
 }
 
