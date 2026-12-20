@@ -1156,6 +1156,27 @@ const childrenScrolled = async (
 };
 
 /**
+ * The sidebar: every space's top level, held at once, until each shows its first page's title,
+ * which opens only under the space's key, read from its verified log (docs/spec/sync/keys.yaml,
+ * Rooted). Until then its answer loads (docs/spec/fields/sealed.yaml, Unkeyed), so a space that
+ * answers before it is counted unopened.
+ */
+const opening = (cold: Device, ids: string[], size: number) =>
+  timed(`spaces ${size} sidebar`, () =>
+    Promise.all(
+      ids.map(async (id, at) => {
+        const held = await cold.hold(`pages-${at}`, "pages:children", {
+          space: id,
+          parent: null,
+          paginationOpts: { numItems: PAGE, cursor: null },
+        });
+        const opened = await cold.until(`pages-${at}`, note(0));
+        return { ms: held.ms + opened.ms, unopened: opened.answers > 0 };
+      }),
+    ),
+  );
+
+/**
  * One user in `size` private spaces of --fill pages each: a cold device listing them and every
  * space's top level, each answered with its titles opened, then reopening warm.
  */
@@ -1173,9 +1194,14 @@ const spacesAxis = async (size: number): Promise<void> => {
   const cold = device();
   const start = await cold.start();
   await linked(cold);
-  const listed = await timed(`spaces ${size} list`, () =>
-    cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: PAGE, cursor: null } }),
-  );
+  // The join: the list, then every space's top level. The list's window pays for the spaces its
+  // first page shows, so the sidebar's per-space work is counted over the whole join.
+  const { listed, sidebar } = await timed(`spaces ${size} join`, async () => ({
+    listed: await timed(`spaces ${size} list`, () =>
+      cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: PAGE, cursor: null } }),
+    ),
+    sidebar: await opening(cold, ids, size),
+  }));
   report(
     {
       axis: "spaces",
@@ -1186,35 +1212,18 @@ const spacesAxis = async (size: number): Promise<void> => {
     },
     `spaces ${size} list`,
   );
-  // The sidebar: every space's top level, held at once, until each shows its first page's title,
-  // which opens only under the space's key, read from its verified log (docs/spec/sync/keys.yaml,
-  // Rooted). Until then its answer loads (docs/spec/fields/sealed.yaml, Unkeyed), so an answer
-  // before it is red.
-  const sidebar = await timed(`spaces ${size} sidebar`, () =>
-    Promise.all(
-      ids.map(async (id, at) => {
-        const held = await cold.hold(`pages-${at}`, "pages:children", {
-          space: id,
-          parent: null,
-          paginationOpts: { numItems: PAGE, cursor: null },
-        });
-        const opened = await cold.until(`pages-${at}`, note(0));
-        return { ms: held.ms + opened.ms, unopened: opened.answers > 0 };
-      }),
-    ),
-  );
   const unopened = sidebar.filter((one) => one.unopened).length;
   report(
     {
       axis: "spaces",
       size,
-      operation: "sidebar: every space's top level answered, titles opened",
+      operation: "join: the list and every space's top level, titles opened",
       ms: spread([Math.max(...sidebar.map((one) => one.ms))]),
       ...(unopened === 0
         ? {}
         : { red: `${unopened} spaces answered their top level before its titles opened` }),
     },
-    `spaces ${size} sidebar`,
+    `spaces ${size} join`,
     size,
   );
   report({
