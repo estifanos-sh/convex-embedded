@@ -11,6 +11,13 @@ The outbox is one of Principle 9's three frozen surfaces, with sealed data (`doc
 to what it holds is a new version, and no layout, engine, wire, pack or contract change can make it
 unreadable.
 One module of the store crate reads and writes the format, and it reads nothing of the store.
+A queued call has two forms, two values and not one value kept twice. The call here is the form
+bound for the deployment, frozen once laid (Coded), which an emptying carries and a later version
+replays (Reconcile, Replay). The store's queued push is the device's form, which the store keeps
+changing until the call settles: its rows by their device ids, each image whole with the names of
+its collaborative fields, and a collaborative value folded after the commit shown in its image.
+Dispatch, settle and the revision archive read the store's form at a point read, never the call
+here, which only an open, a carry or a compaction reads (Index).
 
 ## Key
 
@@ -187,6 +194,9 @@ image of a row the call inserts, or of a row the store holds no base of, is whol
 `2`, so k writes of one d-byte row hold its d bytes once and each write what it changed. A
 compaction or a rejoin lays every live call coded, one of an earlier kind read whole first, its
 images rebuilt from the bases it stood on; a coded call no rename reaches is copied as it lies.
+A coded call holds what its commit sent and nothing the store learns after: the hosted id of each
+row its commit had one mapped for, plain fields without collaborative values, and kind `2` images
+against their bases; the device's form of the same call is the store's (Frozen).
 
 ## Batch
 
