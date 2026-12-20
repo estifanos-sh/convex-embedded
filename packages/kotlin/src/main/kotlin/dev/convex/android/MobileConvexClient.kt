@@ -14,6 +14,7 @@ import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
 import dev.convex.embedded.wire.KeysReport
 import dev.convex.embedded.wire.Paused
+import dev.convex.embedded.wire.Status
 import dev.convex.embedded.wire.Value
 import dev.convex.embedded.wire.WireException
 import dev.convex.embedded.wire.WireFailure
@@ -93,54 +94,9 @@ class MobileConvexClient(
             throw internal(error.failure)
         }
         webSocketStateSubscriber?.let { subscriber ->
-            var connected = false
-            var state: ConnectionState? = null
-            var protocolState = ProtocolState.CURRENT
-            var ended: Failure? = null
-            var paused: Paused? = null
-            val connection = subscriber as? ConnectionStateSubscriber
+            val observed = Observed(subscriber)
             withContext(opened.host) {
-                opened.onStatus = { status ->
-                    if (connection != null) {
-                        val next = ConnectionState(
-                            hasInflightRequests = status.hasInflightRequests,
-                            isWebSocketConnected = status.isWebSocketConnected,
-                            timeOfOldestInflightRequest = status.timeOfOldestInflightRequest
-                                ?.let { java.time.Instant.ofEpochMilli(it.toLong()) },
-                            hasEverConnected = status.hasEverConnected,
-                            connectionCount = status.connectionCount,
-                            connectionRetries = status.connectionRetries,
-                            inflightMutations = status.inflightMutations,
-                            inflightActions = status.inflightActions,
-                        )
-                        if (next != state) {
-                            state = next
-                            connection.onConnectionStateChange(next)
-                        }
-                        val protocolNext = when (status.upgrade) {
-                            dev.convex.embedded.wire.Upgrade.Current -> ProtocolState.CURRENT
-                            dev.convex.embedded.wire.Upgrade.Update -> ProtocolState.UPDATE
-                            dev.convex.embedded.wire.Upgrade.Deploy -> ProtocolState.DEPLOY
-                            dev.convex.embedded.wire.Upgrade.Rebuild -> ProtocolState.REBUILD
-                        }
-                        if (protocolNext != protocolState) {
-                            protocolState = protocolNext
-                            connection.onProtocolChange(protocolNext)
-                        }
-                        if (status.ended != ended) {
-                            ended = status.ended
-                            connection.onFailureChange(status.ended?.let { coded(it.code ?: "EMBEDDED_REPLICATION", it.message, it.refusal) })
-                        }
-                        if (status.paused != paused) {
-                            paused = status.paused
-                            connection.onPausedChange(status.paused)
-                        }
-                    }
-                    if (status.isWebSocketConnected != connected) {
-                        connected = status.isWebSocketConnected
-                        subscriber.onStateChange(if (connected) WebSocketState.CONNECTED else WebSocketState.CONNECTING)
-                    }
-                }
+                opened.onStatus = observed::report
             }
         }
         val monitor = deployment?.let {
@@ -184,7 +140,7 @@ class MobileConvexClient(
             val watch = device.watch(Watcher(subscriber)) { id ->
                 CoreInput.Watch(
                     watch = id,
-                    provider = device.identity.current,
+                    provider = device.identity.current ?: 0,
                     request = device.request(CallKind.Query, name, request, null),
                     hosted = device.deployment != null,
                 )
@@ -394,6 +350,59 @@ class MobileConvexClient(
         data class Data(val json: String) : Held
 
         data class Error(val message: String, val data: String?, val code: String? = null, val refusal: String? = null) : Held
+    }
+
+    /// docs/spec/sync/status.yaml, Hosts
+    private class Observed(private val subscriber: WebSocketStateSubscriber) {
+        private val connection = subscriber as? ConnectionStateSubscriber
+        private var connected = false
+        private var shown: ConnectionState? = null
+        private var protocolState = ProtocolState.CURRENT
+        private var failure: Failure? = null
+        private var paused: Paused? = null
+
+        /// docs/spec/sync/status.yaml, Hosts
+        fun report(status: Status) {
+            if (connection != null) {
+                val next = ConnectionState(
+                    hasInflightRequests = status.hasInflightRequests,
+                    isWebSocketConnected = status.isWebSocketConnected,
+                    timeOfOldestInflightRequest = status.timeOfOldestInflightRequest
+                        ?.let { java.time.Instant.ofEpochMilli(it.toLong()) },
+                    hasEverConnected = status.hasEverConnected,
+                    connectionCount = status.connectionCount,
+                    connectionRetries = status.connectionRetries,
+                    inflightMutations = status.inflightMutations,
+                    inflightActions = status.inflightActions,
+                )
+                if (next != shown) {
+                    shown = next
+                    connection.onConnectionStateChange(next)
+                }
+                val protocolNext = when (status.upgrade) {
+                    dev.convex.embedded.wire.Upgrade.Current -> ProtocolState.CURRENT
+                    dev.convex.embedded.wire.Upgrade.Update -> ProtocolState.UPDATE
+                    dev.convex.embedded.wire.Upgrade.Deploy -> ProtocolState.DEPLOY
+                    dev.convex.embedded.wire.Upgrade.Rebuild -> ProtocolState.REBUILD
+                }
+                if (protocolNext != protocolState) {
+                    protocolState = protocolNext
+                    connection.onProtocolChange(protocolNext)
+                }
+                if (status.ended != failure) {
+                    failure = status.ended
+                    connection.onFailureChange(status.ended?.let { coded(it.code ?: "EMBEDDED_REPLICATION", it.message, it.refusal) })
+                }
+                if (status.paused != paused) {
+                    paused = status.paused
+                    connection.onPausedChange(status.paused)
+                }
+            }
+            if (status.isWebSocketConnected != connected) {
+                connected = status.isWebSocketConnected
+                subscriber.onStateChange(if (connected) WebSocketState.CONNECTED else WebSocketState.CONNECTING)
+            }
+        }
     }
 
     private companion object {

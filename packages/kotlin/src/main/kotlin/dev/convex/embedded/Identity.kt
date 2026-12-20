@@ -17,10 +17,10 @@ internal class Identity(private val device: Device) {
   private var source: TokenSource? = null
 
   /// docs/spec/runtime/kotlin.yaml, Signed; docs/spec/runtime/calls.yaml, Providers
-  var current = 0L
+  var current: Long? = null
     private set
 
-  val stand: Stand get() = if (current == 0L) Stand.Any else Stand.Provider(current)
+  val stand: Stand get() = current?.let { Stand.Provider(it) } ?: Stand.Any
 
   fun arrived(answer: CoreAnswer) {
     current = when (answer) {
@@ -32,7 +32,7 @@ internal class Identity(private val device: Device) {
   suspend fun install(source: TokenSource?) {
     device.ask {
       this.source = source
-      CoreInput.Auth(it, provider = current, source = source != null, fresh = true)
+      CoreInput.Auth(it, provider = current ?: 0, source = source != null, fresh = true)
     }
   }
 

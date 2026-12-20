@@ -71,6 +71,15 @@ type State =
   | { kind: "fenced"; done: Promise<void>; requests: number[] }
   | { kind: "closed"; error: unknown };
 
+/** {@link Coordinated} */
+type Reply = { kind: "owed"; settled: PromiseWithResolvers<void> } | { kind: "answered" };
+
+/** {@link Leave} */
+type Part =
+  | { kind: "held" }
+  | { kind: "released"; term: Term }
+  | { kind: "left"; term: Term; done: PromiseWithResolvers<void> };
+
 type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
 
 declare const self: WorkerGlobalLike | undefined;
@@ -92,7 +101,7 @@ export class Coordinator {
   /** {@link Coordinated} */
   private held = false;
   /** {@link Coordinated} */
-  private reply: PromiseWithResolvers<void> | undefined = Promise.withResolvers<void>();
+  private reply: Reply = { kind: "owed", settled: Promise.withResolvers<void>() };
   private readonly lease = Promise.withResolvers<void>();
   /** {@link Compiled} */
   private readonly program = Promise.withResolvers<ProgramImage | undefined>();
@@ -109,9 +118,8 @@ export class Coordinator {
   private inbox: Peer | undefined;
   /** {@link Leased} */
   private readonly queued = new AbortController();
-  /** {@link Coordinated} */
-  private released: Term | undefined;
-  private parting: { term: Term; done: PromiseWithResolvers<void> } | undefined;
+  /** {@link Leave} */
+  private parted: Part = { kind: "held" };
 
   /** {@link Entered} */
   static open(
@@ -211,7 +219,7 @@ export class Coordinator {
       sessions: 0,
       observers: { peers: 0, keys: 0 },
     };
-    this.reply?.promise.catch(() => undefined);
+    if (this.reply.kind === "owed") this.reply.settled.promise.catch(() => undefined);
     for (const held of init.carried ?? []) {
       if (held.request.op === "install") this.install = held;
       this.pending.set(held.request.id, held);
@@ -220,7 +228,7 @@ export class Coordinator {
 
   /** {@link Coordinated} */
   async start(): Promise<void> {
-    const answered = this.reply?.promise;
+    const answered = this.reply.kind === "owed" ? this.reply.settled.promise : undefined;
     try {
       this.control = this.listen(channelName(this.scope, "control"));
       this.inbox = this.listen(this.pair(this.workerId));
@@ -723,18 +731,18 @@ export class Coordinator {
 
   private started(localConfigured: boolean): void {
     const { reply } = this;
-    if (reply === undefined) return;
-    this.reply = undefined;
-    reply.resolve();
+    if (reply.kind === "answered") return;
+    this.reply = { kind: "answered" };
+    reply.settled.resolve();
     this.post({ id: this.init.id, op: "result", result: localConfigured });
   }
 
   private fail(error: unknown): void {
     const { reply } = this;
-    if (reply !== undefined) {
-      this.reply = undefined;
+    if (reply.kind === "owed") {
+      this.reply = { kind: "answered" };
       this.post({ error: serializeError(error), id: this.init.id, op: "result" });
-      reply.reject(error);
+      reply.settled.reject(error);
     }
     this.settleAll(error);
     void this.shutdown();
@@ -803,19 +811,24 @@ export class Coordinator {
   private part(state: State): Promise<void> {
     if (state.kind !== "follower" && state.kind !== "asked") return Promise.resolve();
     const { term } = state;
-    if (this.released !== undefined && sameTerm(this.released, term)) return Promise.resolve();
+    const { parted } = this;
+    if (parted.kind === "released" && sameTerm(parted.term, term)) return Promise.resolve();
     const done = Promise.withResolvers<void>();
-    this.parting = { done, term };
+    this.parted = { kind: "left", done, term };
     const ended: Message = { op: "ended", term, workerId: this.workerId };
     if (state.kind === "follower") this.inbox?.send(ended);
     else this.knock(ended);
     return Promise.race([done.promise, this.hold(term.leaderId, () => undefined)]);
   }
 
+  /** {@link Leave} */
   private release(term: Term): void {
-    this.released = term;
-    if (this.parting !== undefined && sameTerm(term, this.parting.term))
-      this.parting.done.resolve();
+    const { parted } = this;
+    if (parted.kind === "left") {
+      if (!sameTerm(term, parted.term)) return;
+      parted.done.resolve();
+    }
+    this.parted = { kind: "released", term };
   }
 
   /** {@link Leave} */

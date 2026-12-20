@@ -42,7 +42,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
       return try await device.on {
         let watch = try device.watch(Watcher(subscriber)) {
           .watch(
-            watch: $0, provider: device.provider,
+            watch: $0, provider: device.provider ?? 0,
             request: device.request(.query, name, encoded, landed: nil),
             hosted: device.deployment != nil)
         }
@@ -296,47 +296,8 @@ private actor Opener {
         throw MobileConvexClient.failure(error)
       }
       if let subscriber {
-        var connected = false
-        var state: ConnectionState?
-        var protocolState = ProtocolState.current
-        var failure: ClientError?
-        let connection = subscriber as? ConnectionStateSubscriber
-        device.run {
-          device.onStatus = { status in
-            if let connection {
-              let next = ConnectionState(status)
-              if next != state {
-                state = next
-                connection.onConnectionStateChange(state: next)
-              }
-              let protocolNext: ProtocolState =
-                switch status.upgrade {
-                case .current: .current
-                case .update: .update
-                case .deploy: .deploy
-                case .rebuild: .rebuild
-                }
-              if protocolNext != protocolState {
-                protocolState = protocolNext
-                connection.onProtocolChange(state: protocolNext)
-              }
-              switch status.paused {
-              case .token: connection.onPausedChange(.token)
-              case .identity: connection.onPausedChange(.identity)
-              case nil: connection.onPausedChange(nil)
-              }
-              let failureNext = status.ended.map(MobileConvexClient.internalError)
-              if failureNext != failure {
-                failure = failureNext
-                connection.onFailureChange(failure: failureNext)
-              }
-            }
-            if status.isWebSocketConnected != connected {
-              connected = status.isWebSocketConnected
-              subscriber.onStateChange(state: connected ? .connected : .connecting)
-            }
-          }
-        }
+        let observed = Observed(subscriber)
+        device.run { device.onStatus = { observed.report($0) } }
       }
       return device
     }
@@ -450,6 +411,63 @@ private final class Watcher: Follower {
     let json = publication.json(node, capacity: spelled)
     spelled = json.utf8.count
     return { [subscriber] in subscriber.onUpdate(value: json) }
+  }
+}
+
+/// docs/spec/sync/status.yaml, Hosts
+private final class Observed {
+  private let subscriber: WebSocketStateSubscriber
+  private let connection: ConnectionStateSubscriber?
+  private var connected = false
+  private var state: ConnectionState?
+  private var protocolState = ProtocolState.current
+  private var paused: Paused?
+  private var failure: ClientError?
+
+  init(_ subscriber: WebSocketStateSubscriber) {
+    self.subscriber = subscriber
+    connection = subscriber as? ConnectionStateSubscriber
+  }
+
+  /// docs/spec/sync/status.yaml, Hosts
+  func report(_ status: Wire.Status) {
+    if let connection {
+      let next = ConnectionState(status)
+      if next != state {
+        state = next
+        connection.onConnectionStateChange(state: next)
+      }
+      let protocolNext: ProtocolState =
+        switch status.upgrade {
+        case .current: .current
+        case .update: .update
+        case .deploy: .deploy
+        case .rebuild: .rebuild
+        }
+      if protocolNext != protocolState {
+        protocolState = protocolNext
+        connection.onProtocolChange(state: protocolNext)
+      }
+      let pausedNext: Paused? =
+        switch status.paused {
+        case .token: .token
+        case .identity: .identity
+        case nil: nil
+        }
+      if pausedNext != paused {
+        paused = pausedNext
+        connection.onPausedChange(pausedNext)
+      }
+      let failureNext = status.ended.map(MobileConvexClient.internalError)
+      if failureNext != failure {
+        failure = failureNext
+        connection.onFailureChange(failure: failureNext)
+      }
+    }
+    if status.isWebSocketConnected != connected {
+      connected = status.isWebSocketConnected
+      subscriber.onStateChange(state: connected ? .connected : .connecting)
+    }
   }
 }
 

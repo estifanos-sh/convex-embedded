@@ -125,7 +125,8 @@ fn key(provider: u32, request: &CallRequest) -> Digest {
 
 #[derive(Default)]
 pub(crate) struct Fan {
-    by_subscriber: BTreeMap<u32, u32>,
+    /// docs/spec/runtime/kernel.yaml, Subscribed
+    subscribers: BTreeMap<u32, Subscribed>,
     by_key: BTreeMap<Digest, u32>,
     /// docs/spec/runtime/kernel.yaml, Boxed
     shared: BTreeMap<u32, Box<Shared>>,
@@ -133,13 +134,18 @@ pub(crate) struct Fan {
     /// docs/spec/runtime/kernel.yaml, Subscribed
     early: BTreeMap<(u32, u32), (CallRequest, bool)>,
     early_of: BTreeMap<u32, u32>,
-    /// docs/spec/runtime/kernel.yaml, Subscribed
-    clients: BTreeMap<u32, u32>,
     by_client: BTreeSet<(u32, u32)>,
     /// docs/spec/queries/watches.yaml, Urls
     leased: BTreeMap<(u32, String), u32>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     moved: Vec<(u32, Leases)>,
+}
+
+/// docs/spec/runtime/kernel.yaml, Subscribed
+#[derive(Clone, Copy)]
+struct Subscribed {
+    client: u32,
+    watch: u32,
 }
 
 fn lease(
@@ -177,14 +183,14 @@ impl Fan {
         request: &CallRequest,
         hosted: bool,
     ) -> Joined {
-        if self.by_subscriber.contains_key(&subscriber) {
+        if self.subscribers.contains_key(&subscriber) {
             return Joined::Held;
         }
-        self.clients.insert(subscriber, client);
         self.by_client.insert((client, subscriber));
         let key = key(provider, request);
         if let Some(&watch) = self.by_key.get(&key) {
-            self.by_subscriber.insert(subscriber, watch);
+            self.subscribers
+                .insert(subscriber, Subscribed { client, watch });
             let Some(shared) = self.shared.get_mut(&watch) else {
                 return Joined::Held;
             };
@@ -210,7 +216,8 @@ impl Fan {
         }
         self.next = self.next.wrapping_add(1) & !FIRST;
         let watch = self.next;
-        self.by_subscriber.insert(subscriber, watch);
+        self.subscribers
+            .insert(subscriber, Subscribed { client, watch });
         self.by_key.insert(key, watch);
         self.shared.insert(
             watch,
@@ -279,19 +286,14 @@ impl Fan {
         if let Some(provider) = self.early_of.remove(&subscriber) {
             self.early.remove(&(provider, subscriber));
         }
-        let client = self.clients.remove(&subscriber);
-        if let Some(client) = client {
-            self.by_client.remove(&(client, subscriber));
-        }
-        let Some(watch) = self.by_subscriber.remove(&subscriber) else {
+        let Some(Subscribed { client, watch }) = self.subscribers.remove(&subscriber) else {
             return Left::Unknown;
         };
+        self.by_client.remove(&(client, subscriber));
         let Some(shared) = self.shared.get_mut(&watch) else {
             return Left::Unknown;
         };
-        if let Some(client) = client
-            && let Some(shown) = shared.clients.get_mut(&client)
-        {
+        if let Some(shown) = shared.clients.get_mut(&client) {
             shown.subscribers -= 1;
             if shown.subscribers == 0 {
                 shared.clients.remove(&client);
@@ -338,14 +340,16 @@ impl Fan {
 
     /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn held(&self, subscriber: u32) -> Option<(u32, i64, CoreAnswer)> {
-        let watch = *self.by_subscriber.get(&subscriber)?;
+        let watch = self.subscribers.get(&subscriber)?.watch;
         let (at, last) = self.shared.get(&watch)?.last.as_ref()?;
         Some((watch, *at, last.answer()))
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn client(&self, subscriber: u32) -> u32 {
-        self.clients.get(&subscriber).copied().unwrap_or(0)
+        self.subscribers
+            .get(&subscriber)
+            .map_or_default(|subscribed| subscribed.client)
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed
@@ -354,7 +358,8 @@ impl Fan {
             .get(&watch)
             .into_iter()
             .flat_map(|shared| shared.subscribers.keys())
-            .filter_map(|subscriber| self.clients.get(subscriber).copied())
+            .filter_map(|subscriber| self.subscribers.get(subscriber))
+            .map(|subscribed| subscribed.client)
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
@@ -364,12 +369,14 @@ impl Fan {
 
     #[cfg(feature = "counters")]
     pub(crate) fn watch_of(&self, subscriber: u32) -> Option<u32> {
-        self.by_subscriber.get(&subscriber).copied()
+        self.subscribers
+            .get(&subscriber)
+            .map(|subscribed| subscribed.watch)
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn forget(&mut self, subscriber: u32) -> Option<(u32, i64)> {
-        let watch = *self.by_subscriber.get(&subscriber)?;
+        let watch = self.subscribers.get(&subscriber)?.watch;
         let (at, _) = self.shared.get_mut(&watch)?.last.take()?;
         Some((watch, at))
     }
@@ -400,9 +407,8 @@ impl Fan {
 
     /// docs/spec/queries/watches.yaml, Urls
     pub(crate) fn owe(&mut self, subscriber: u32) -> Option<u32> {
-        let client = self.clients.get(&subscriber)?;
-        let watch = self.by_subscriber.get(&subscriber)?;
-        let shown = self.shared.get_mut(watch)?.clients.get_mut(client)?;
+        let Subscribed { client, watch } = *self.subscribers.get(&subscriber)?;
+        let shown = self.shared.get_mut(&watch)?.clients.get_mut(&client)?;
         if !shown
             .owed
             .iter()
@@ -416,10 +422,7 @@ impl Fan {
 
     /// docs/spec/queries/watches.yaml, Urls
     pub(crate) fn told(&mut self, subscriber: u32, through: Option<u32>) {
-        let (Some(&client), Some(&watch)) = (
-            self.clients.get(&subscriber),
-            self.by_subscriber.get(&subscriber),
-        ) else {
+        let Some(&Subscribed { client, watch }) = self.subscribers.get(&subscriber) else {
             return;
         };
         let Some(shown) = self
@@ -677,7 +680,7 @@ impl Bench {
                             host.hold(client, leases.held);
                             host.release(client, leases.released);
                         }
-                        if let Some(&watch) = fan.by_subscriber.get(&next) {
+                        if let Some(&Subscribed { watch, .. }) = fan.subscribers.get(&next) {
                             let viewed = answers
                                 .get(&watch)
                                 .map_or(Viewed::Empty, |files| Viewed::Value(files.clone()));

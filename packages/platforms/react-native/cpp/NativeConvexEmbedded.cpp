@@ -44,15 +44,16 @@ struct Unsettled {
 /// docs/spec/runtime/native.yaml, Named, Confined
 struct Stores {
   std::mutex mutex;
-  std::map<uint32_t, uint64_t> open;
+  /// docs/spec/runtime/native.yaml, Leaked
+  std::optional<std::map<uint32_t, uint64_t>> open{std::in_place};
   uint32_t named = 0;
-  bool ended = false;
 
   /// docs/spec/runtime/native.yaml, Named
   uint64_t find(uint32_t id) {
     std::lock_guard<std::mutex> guard(mutex);
-    auto found = open.find(id);
-    return found == open.end() ? 0 : found->second;
+    if (!open) return 0;
+    auto found = open->find(id);
+    return found == open->end() ? 0 : found->second;
   }
 };
 
@@ -375,9 +376,9 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
     uint32_t id = 0;
     {
       std::lock_guard<std::mutex> guard(opening->stores->mutex);
-      if (!opening->stores->ended) {
+      if (opening->stores->open) {
         id = ++opening->stores->named;
-        opening->stores->open.emplace(id, handle);
+        opening->stores->open->emplace(id, handle);
         kept = true;
       }
     }
@@ -389,11 +390,11 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
       } catch (const std::exception &error) {
         failure = failed(error.what());
         std::lock_guard<std::mutex> guard(opening->stores->mutex);
-        opening->stores->open.erase(id);
+        if (opening->stores->open) opening->stores->open->erase(id);
       } catch (...) {
         failure = failed("the module failed");
         std::lock_guard<std::mutex> guard(opening->stores->mutex);
-        opening->stores->open.erase(id);
+        if (opening->stores->open) opening->stores->open->erase(id);
       }
     }
     if (!failure.empty()) {
@@ -522,13 +523,13 @@ NativeConvexEmbedded::~NativeConvexEmbedded() {
   }
   pending_->states.clear();
 
-  std::map<uint32_t, uint64_t> open;
+  std::optional<std::map<uint32_t, uint64_t>> open;
   {
     std::lock_guard<std::mutex> guard(stores_->mutex);
-    stores_->ended = true;
     open.swap(stores_->open);
   }
-  for (const auto &[id, handle] : open) {
+  if (!open) return;
+  for (const auto &[id, handle] : *open) {
     withdraw(*platform_, handle);
     cem_close(handle, nullptr, discarded);
   }
@@ -746,10 +747,12 @@ jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
       uint64_t store = 0;
       {
         std::lock_guard<std::mutex> guard(stores_->mutex);
-        auto found = stores_->open.find(id);
-        if (found != stores_->open.end()) {
-          store = found->second;
-          stores_->open.erase(found);
+        if (stores_->open) {
+          auto found = stores_->open->find(id);
+          if (found != stores_->open->end()) {
+            store = found->second;
+            stores_->open->erase(found);
+          }
         }
       }
       Withdrawn withdrawn = withdraw(*platform_, store);

@@ -73,7 +73,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   private var key: String?
   private var cache: String?
   /// docs/spec/runtime/swift.yaml, Authed
-  private(set) var provider: UInt32 = 0
+  private(set) var provider: UInt32?
   private let group: String?
   private let store: String
   private lazy var platform = Platform(owner: self, group: group, store: store)
@@ -415,13 +415,13 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       landed: kind == .mutation ? landed : nil)
   }
 
-  var stand: Wire.Stand { provider == 0 ? .any : .provider(provider: provider) }
+  var stand: Wire.Stand { provider.map { .provider(provider: $0) } ?? .any }
 
   /// docs/spec/runtime/swift.yaml, Authed
   func install(_ source: TokenSource?) async throws {
     _ = try await ask { call in
       self.source = source
-      return .auth(call: call, provider: self.provider, source: source != nil, fresh: true)
+      return .auth(call: call, provider: self.provider ?? 0, source: source != nil, fresh: true)
     }
   }
 
