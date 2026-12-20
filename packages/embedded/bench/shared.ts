@@ -10,6 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Members, Placed, Return, Scope } from "../../../docs/spec/sync/peers.yaml";
+import type { Requested } from "../../../docs/spec/sync/seal.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const signIn = makeFunctionReference<"mutation">("accounts:signInWithUsernamePassword");
@@ -78,11 +79,13 @@ function token(answer: unknown): Tokens {
 /**
  * The `shared` product check: two devices of one principal, each on the addon in this process,
  * each with a {@link Session} open, write one sheet's plain name (`structured:rename`), each write
- * the name with one more mark ({@link Members}). Before the sessions open, A approves B's device
- * request (`_embedded/keys:unlock`), so the account's keyring names both ({@link Scope}). A frame carries a record's documents, not its
+ * the name with one more mark ({@link Members}). Both sessions open, then A approves B's device
+ * request (`_embedded/keys:unlock`), so the account's keyring names both ({@link Scope}): a locked
+ * device shows its request only once its public rides its directory row, which it lists only while
+ * a session is open ({@link Requested}). A frame carries a record's documents, not its
  * collaborative fields' log, so the name is a plain field.
  *
- * 1. `link`: both sessions open; timed until each reports a link, found by DNS-SD and dialed.
+ * 1. `link`: timed until each session reports a link, found by DNS-SD and dialed.
  * 2. `peer`: device B's socket to the deployment is cut; A types `operations` keystrokes, each
  *    awaited until B's own run of `structured:snapshot` shows it: B can only hold it through A's frames,
  *    placed in B's store ({@link Placed}). Counted per keystroke: the messages and bytes each end
@@ -186,6 +189,14 @@ export class SharedCheck {
 
     stage = "approve";
     console.error(`shared: ${stage}`);
+    const opened = this.plain
+      ? []
+      : await bounded(
+          `${stage}: open`,
+          Promise.all([Session.open(a.embedded), Session.open(b.embedded)]),
+        );
+    if (opened === undefined) throw new Error(`shared: ${failures.join("; ")}`);
+    const sessions = opened;
     if (!this.plain) {
       const requested = (answer: unknown): unknown => record(answer)?.request;
       const pending = await bounded(
@@ -200,14 +211,6 @@ export class SharedCheck {
     stage = "link";
     console.error(`shared: ${stage}`);
     const linking = performance.now();
-    const opened = this.plain
-      ? []
-      : await bounded(
-          "link: open",
-          Promise.all([Session.open(a.embedded), Session.open(b.embedded)]),
-        );
-    if (opened === undefined) throw new Error(`shared: ${failures.join("; ")}`);
-    const sessions = opened;
     const states = await bounded("link", Promise.all(sessions.map(linked)));
     const link = {
       ms: performance.now() - linking,
