@@ -339,28 +339,10 @@ impl Draft<'_> {
         (author, turn): (Author, u32),
         signature: [u8; 64],
     ) {
-        if author == order.room.me() {
-            return;
-        }
-        let Some((header, _)) = order.room.header(author, turn) else {
-            if self.told.contains_key(&(author, turn)) {
-                self.told_by(order, link, author, turn);
-                self.acknowledge(link, author, turn);
-            } else if order.room.past(author, turn) {
-                self.acknowledge(link, author, turn);
-            } else {
-                self.counts.dropped += 1;
-            }
+        let Some(digest) = self.received(order, link, (author, turn)) else {
             return;
         };
-        let said = statement(&header.digest);
-        let vouched = self
-            .members
-            .devices(author.account)
-            .any(|key| seal::said_by(key, &said, &signature));
-        if !vouched {
-            self.counts.forged += 1;
-            self.part(link);
+        if !self.vouched(link, author, &statement(&digest), &signature) {
             return;
         }
         self.deciding(order, Some(link), (author, turn), signature);
@@ -376,8 +358,25 @@ impl Draft<'_> {
         pairs: Vec<Place>,
         signature: [u8; 64],
     ) {
-        if author == order.room.me() {
+        let Some(digest) = self.received(order, link, (author, turn)) else {
             return;
+        };
+        if !self.vouched(link, author, &paired_statement(&digest, &pairs), &signature) {
+            return;
+        }
+        self.pairing(order, Some(link), (author, turn), pairs, signature);
+        self.acknowledge(link, author, turn);
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    fn received(
+        &mut self,
+        order: &Order<'_, '_>,
+        link: u32,
+        (author, turn): (Author, u32),
+    ) -> Option<[u8; 32]> {
+        if author == order.room.me() {
+            return None;
         }
         let Some((header, _)) = order.room.header(author, turn) else {
             if self.told.contains_key(&(author, turn)) {
@@ -388,20 +387,22 @@ impl Draft<'_> {
             } else {
                 self.counts.dropped += 1;
             }
-            return;
+            return None;
         };
-        let said = paired_statement(&header.digest, &pairs);
+        Some(header.digest)
+    }
+
+    /// docs/spec/sync/peers.yaml, Signed
+    fn vouched(&mut self, link: u32, author: Author, said: &[u8], signature: &[u8; 64]) -> bool {
         let vouched = self
             .members
             .devices(author.account)
-            .any(|key| seal::said_by(key, &said, &signature));
+            .any(|key| seal::said_by(key, said, signature));
         if !vouched {
             self.counts.forged += 1;
             self.part(link);
-            return;
         }
-        self.pairing(order, Some(link), (author, turn), pairs, signature);
-        self.acknowledge(link, author, turn);
+        vouched
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -429,6 +430,25 @@ impl Stream {
 }
 
 impl Draft<'_> {
+    /// docs/spec/sync/peers.yaml, Released
+    fn decided(
+        &mut self,
+        order: &Order<'_, '_>,
+        from: Option<u32>,
+        (author, turn): (Author, u32),
+    ) -> bool {
+        let new =
+            !self.told.contains_key(&(author, turn)) && order.room.header(author, turn).is_some();
+        if new {
+            self.counts.verdicts += 1;
+            self.told.insert((author, turn), BTreeSet::new());
+        }
+        if let Some(from) = from {
+            self.told_by(order, from, author, turn);
+        }
+        new
+    }
+
     pub fn deciding(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -436,16 +456,8 @@ impl Draft<'_> {
         (author, turn): (Author, u32),
         signature: [u8; 64],
     ) -> bool {
-        if self.told.contains_key(&(author, turn)) || order.room.header(author, turn).is_none() {
-            if let Some(from) = from {
-                self.told_by(order, from, author, turn);
-            }
+        if !self.decided(order, from, (author, turn)) {
             return false;
-        }
-        self.counts.verdicts += 1;
-        self.told.insert((author, turn), BTreeSet::new());
-        if let Some(from) = from {
-            self.told_by(order, from, author, turn);
         }
         order.room.reject(author, turn);
         order.facts.keep(&Keep {
@@ -473,16 +485,8 @@ impl Draft<'_> {
         pairs: Vec<Place>,
         signature: [u8; 64],
     ) -> bool {
-        if self.told.contains_key(&(author, turn)) || order.room.header(author, turn).is_none() {
-            if let Some(from) = from {
-                self.told_by(order, from, author, turn);
-            }
+        if !self.decided(order, from, (author, turn)) {
             return false;
-        }
-        self.counts.verdicts += 1;
-        self.told.insert((author, turn), BTreeSet::new());
-        if let Some(from) = from {
-            self.told_by(order, from, author, turn);
         }
         let maps: Vec<storage::RemoteIdMap> = pairs
             .iter()

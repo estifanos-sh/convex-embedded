@@ -155,37 +155,16 @@ impl SyncClient {
     ) -> SubscriberId {
         let path = self.interned(path);
         let key = (self.interned(path.canonical()), args.clone());
-        if let Some((id, query)) = self
+        if let Some(shared) = self
             .keys
             .get(&key)
-            .and_then(|id| Some((*id, self.queries.get_mut(id)?)))
+            .copied()
+            .and_then(|id| self.share(SubscriberId(id, 0)))
         {
-            query.subscribers += 1;
-            query.issued += 1;
-            let subscriber = SubscriberId(id, query.issued);
-            self.results.subscribers.insert(subscriber);
-            return subscriber;
+            return shared;
         }
-        let id = self.next_query_id;
-        self.next_query_id += 1;
-        let add = QuerySetModification::Add(Query {
-            query_id: id,
-            udf_path: path.clone(),
-            args: args.clone(),
-        });
-        self.modify(add);
-        self.keys.insert(key, id);
-        self.queries.insert(
-            id,
-            LocalQuery {
-                path,
-                args,
-                subscribers: 1,
-                issued: 0,
-            },
-        );
-        let subscriber = SubscriberId(id, 0);
-        self.results.subscribers.insert(subscriber);
+        let subscriber = self.read_serialized(path, args);
+        self.keys.insert(key, subscriber.0);
         subscriber
     }
 
