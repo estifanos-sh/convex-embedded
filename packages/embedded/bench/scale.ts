@@ -13,8 +13,11 @@
 //   --pages 800,8000        pages in one space
 //   --blocks 400,4000       blocks on one page, scrolled 64 a page
 //   --history 1000,10000    edits of one block, and a body of 64 KiB beside it
-//   --spaces 10,100,1000    spaces of one user, 10 pages each; at each size the deployment's
+//   --spaces 10,100,1000    spaces of one user, --fill pages each; at each size the deployment's
 //                           page of spaces:list is red when refused, its ranges a space reported
+//   --fill 10               pages in each space of the spaces axis
+//   --bulk                  seed all but the last --samples pages of an axis through the internal
+//                           `samples:filled`, many to a transaction, rather than a create a call
 //   --devices 5,50          devices holding one space while another writes
 //   --web 300,3000          pages in a space the web demo shows, scrolls and adds to
 //   --samples 50            creates, keystrokes and remote changes measured a size
@@ -37,7 +40,7 @@ import { LogTail } from "./logtail.ts";
 import { exec } from "./p2p/host.ts";
 import { Passkey, type Tokens } from "./p2p/passkey.ts";
 import { Functions, type Window } from "./runner/functions.ts";
-import { MUTATIONS, SCROLL, Web } from "./scale/web.ts";
+import { MUTATIONS, PAGED, SCROLL, Web } from "./scale/web.ts";
 import { record, text } from "../src/lib/record.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -54,6 +57,8 @@ const { values } = parseArgs({
     blocks: { type: "string", default: "400,4000" },
     history: { type: "string", default: "1000,10000" },
     spaces: { type: "string", default: "10,100,1000" },
+    fill: { type: "string", default: "10" },
+    bulk: { type: "boolean", default: false },
     devices: { type: "string", default: "5,50" },
     web: { type: "string", default: "300,3000" },
     samples: { type: "string", default: "50" },
@@ -388,6 +393,29 @@ const named = async (
   }
 };
 
+/** Pages one `samples:filled` transaction writes, three rows and their revisions each. */
+const FILLED = 1000;
+
+/**
+ * `count` top-level pages at the end of `space` through the internal `samples:filled`, called as
+ * the deployment's admin through Convex's HTTP API.
+ */
+const fill = async (space: string, count: number, from = 0): Promise<void> => {
+  for (let at = from; at < from + count; at += FILLED) {
+    const answer = await fetch(`${backend.url}/api/mutation`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Convex ${backend.key}` },
+      body: JSON.stringify({
+        path: "samples:filled",
+        args: { space, from: at, count: Math.min(FILLED, from + count - at) },
+        format: "json",
+      }),
+    });
+    const body = record(await answer.json());
+    if (body?.status !== "success") throw new Error(`samples:filled: ${JSON.stringify(body)}`);
+  }
+};
+
 /** `count` pages in `space` through `pages:create`, a hosted call each: their ids and times. */
 const seedPages = async (
   space: string,
@@ -430,7 +458,9 @@ const memory = async (at: Device): Promise<number> =>
 const pagesAxis = async (size: number): Promise<void> => {
   const owner = await writing();
   const id = await space(owner, `Pages ${size}`);
-  const seeded = await timed(`pages ${size} seed`, () => seedPages(id, size));
+  const filled = values.bulk ? Math.max(0, size - SAMPLES) : 0;
+  await fill(id, filled);
+  const seeded = await timed(`pages ${size} seed`, () => seedPages(id, size - filled, filled));
   report(
     { axis: "pages", size, operation: "seed pages:create (hosted)", ms: spread(seeded.ms) },
     `pages ${size} seed`,
@@ -915,7 +945,10 @@ const pageRanges = async (size: number): Promise<void> => {
   });
 };
 
-/** One user in `size` spaces of 10 pages each: a cold device listing them and every space's pages. */
+/**
+ * One user in `size` spaces of --fill pages each: a cold device listing them and every space's top
+ * level, then reopening warm.
+ */
 const spacesAxis = async (size: number): Promise<void> => {
   const owner = await writing();
   const ids: string[] = [];
@@ -923,7 +956,8 @@ const spacesAxis = async (size: number): Promise<void> => {
     for (let at = 0; at < size; at++) {
       const id = await space(owner, `Team ${size}-${at}`);
       ids.push(id);
-      await seedPages(id, 10);
+      if (values.bulk) await fill(id, Number(values.fill));
+      else await seedPages(id, Number(values.fill));
     }
     await owner.ask("idle");
   });
@@ -972,6 +1006,24 @@ const spacesAxis = async (size: number): Promise<void> => {
     operation: "device memory MiB",
     counted: { rss: await memory(cold) },
   });
+  await cold.ask("close");
+  const warm = await timed(`spaces ${size} warm`, async () => {
+    const start = await cold.start();
+    const list = await cold.hold("spaces", "spaces:list", {
+      paginationOpts: { numItems: LIST, cursor: null },
+    });
+    return { start, list };
+  });
+  report(
+    {
+      axis: "spaces",
+      size,
+      operation: "warm reopen: spaces:list first answer",
+      ms: spread([warm.list.ms]),
+      counted: { open: Math.round(warm.start.ms) },
+    },
+    `spaces ${size} warm`,
+  );
   await cold.end();
 };
 
@@ -1039,8 +1091,9 @@ const SCROLLER = `document.querySelector(".max-w-3xl.flex-col").parentElement`;
 const SIDEBAR = `document.querySelector('[data-sidebar="content"]')`;
 
 /**
- * One space of `size` pages in the web demo: its list shown on a reload, scrolled top to bottom
- * and back (the list and the sidebar's tree), a remote retitle landing, and New page pressed.
+ * One space of `size` pages in the web demo: its list shown on a reload, paged by scrolling to its
+ * end, scrolled top to bottom and back (the list and the sidebar's tree), a remote retitle
+ * landing, and New page pressed.
  */
 const webAxis = async (size: number): Promise<void> => {
   if (browsing === undefined) {
@@ -1079,6 +1132,15 @@ const webAxis = async (size: number): Promise<void> => {
     size,
     operation: "reload: every row of the space list rendered (ms since navigation)",
     ms: spread(shown),
+  });
+  const pages = Math.min(5, Math.ceil(rows / LIST) - 1);
+  const paged = await web.eval<{ ms: number[]; rows: number }>(PAGED(SCROLLER, ROWS, pages));
+  report({
+    axis: "web",
+    size,
+    operation: `scroll to the list's end: next ${LIST} rows rendered`,
+    ms: spread(paged.ms),
+    counted: { pages: paged.ms.length, rows: paged.rows },
   });
   for (const [what, scroller, step] of [
     ["list", SCROLLER, 600],

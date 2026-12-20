@@ -147,6 +147,35 @@ export const SCROLL = (scroller: string, step: number): string => `new Promise((
  * Counts the DOM mutations from now until `condition` holds (a remote change landing, a keystroke's
  * render): what the page re-rendered for it, and the ms it took.
  */
+/**
+ * Scrolls the element `scroller` to its end `pages` times, each time waiting until the count
+ * `rows` grows, as the list reads its next page once its end scrolls into view
+ * (`demos/notes/web/src/ui.tsx`, `More`): each page's time from the end shown to its rows rendered,
+ * and the rows rendered at the last.
+ */
+export const PAGED = (
+  scroller: string,
+  rows: string,
+  pages: number,
+): string => `new Promise((resolve) => {
+  const el = ${scroller};
+  const ms = [];
+  const next = () => {
+    const before = ${rows};
+    if (ms.length >= ${pages}) return resolve({ ms, rows: before });
+    el.scrollTop = el.scrollHeight;
+    const began = performance.now();
+    const check = () => {
+      if (${rows} > before) {
+        ms.push(performance.now() - began);
+        requestAnimationFrame(next);
+      } else requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  };
+  next();
+})`;
+
 export const MUTATIONS = (condition: string): string => `new Promise((resolve) => {
   let records = 0;
   const began = performance.now();

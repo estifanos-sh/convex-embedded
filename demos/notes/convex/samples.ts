@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import { replicated, revisions, type MutationCtx } from "./_embedded/samples";
 import type { Role } from "./lib/access";
 import { attachmentPath } from "./lib/attachments";
-import { copied, plainRich } from "./lib/blocks";
+import { copied, plainRich, plainText } from "./lib/blocks";
 import { between } from "./lib/order";
 import { save } from "./lib/saved";
 import { read as readTime } from "./time";
@@ -437,6 +437,40 @@ async function written(ctx: MutationCtx & Opener, id: BlockId, content: Rich): P
       ...copied(block, content),
     });
 }
+
+/**
+ * `count` top-level pages after the last of `space`, titled `Note <n>` from `from`, each with the
+ * rows `pages.create` writes beside it: the scale harness's bulk seed, `count` sized by its caller
+ * to stay inside Convex's per-transaction write limits.
+ */
+export const filled = replicated.internalMutation({
+  args: { space: v.id("spaces"), from: v.number(), count: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { space, from, count }) => {
+    const last = await ctx.db
+      .query("pages")
+      .withIndex("by_space_and_parent_and_trashedAt_and_order", (q) =>
+        q.eq("space", space).eq("parent", undefined).eq("trashedAt", undefined),
+      )
+      .order("desc")
+      .first();
+    let order = last?.order ?? null;
+    for (let at = from; at < from + count; at++) {
+      order = between(order, null);
+      const title = await ctx.open([`Note ${at} ${"lorem ipsum ".repeat(3)}`], ([typed]) => typed);
+      const page = await ctx.db.insert("pages", {
+        space,
+        order,
+        title,
+        text: plainText(title) ?? "",
+        updatedAt: readTime(),
+      });
+      await ctx.db.insert("meta", { space, page, tags: [] });
+      await ctx.db.insert("orders", { space, page, blocks: [] });
+    }
+    return null;
+  },
+});
 
 /**
  * Ada locking `page`: a device that edited it offline, unaware, has its edit refused
