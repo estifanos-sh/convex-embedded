@@ -468,12 +468,14 @@ class MobileConvexClient(
                         held.code != null -> coded(held.code, held.message, held.refusal)
                         else -> ClientException.ServerException(held.message)
                     }
-                is Held.Data -> ClientException.InternalException("a thrown call held data")
+                is Held.Data -> coded("EMBEDDED_INVARIANT", "a thrown call held data")
             }
 
+        /** docs/spec/errors/codes.yaml, Bridged */
         fun internal(failure: Failure): ClientException =
-            failure.code?.let { coded(it, failure.message, failure.refusal) } ?: ClientException.InternalException(failure.message)
+            coded(failure.code ?: "EMBEDDED_INVARIANT", failure.message, failure.refusal)
 
+        /** docs/spec/errors/codes.yaml, Bridged */
         fun failure(error: Exception): ClientException =
             when (error) {
                 is ClientException -> error
@@ -481,7 +483,8 @@ class MobileConvexClient(
                 is WireFailure -> internal(error.failure)
                 is WireException -> coded("EMBEDDED_INVALID_ARGUMENT", error.message ?: "invalid value")
                 is IllegalStateException -> internal(StoreFailure.bridge(error.message ?: "the native call failed").failure)
-                else -> ClientException.InternalException(error.message ?: error.javaClass.simpleName)
+                is java.io.IOException -> coded("EMBEDDED_STORAGE", error.message ?: error.javaClass.simpleName)
+                else -> coded("EMBEDDED_INVARIANT", error.message ?: error.javaClass.simpleName)
             }
     }
 }

@@ -230,16 +230,20 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     failure.code.map { coded($0, failure.message, failure.refusal) } ?? .ServerError(msg: failure.message)
   }
 
+  /// docs/spec/errors/codes.yaml, Bridged
   fileprivate static func internalError(_ failure: Wire.Failure) -> ClientError {
-    failure.code.map { coded($0, failure.message, failure.refusal) } ?? .InternalError(msg: failure.message)
+    coded(failure.code ?? "EMBEDDED_INVARIANT", failure.message, failure.refusal)
   }
 
+  /// docs/spec/errors/codes.yaml, Bridged
   fileprivate static func failure(_ error: Error) -> ClientError {
     switch error {
     case let error as ClientError: return error
     case let error as Wire.Refused: return internalError(error.failure)
     case let error as Wire.Malformed: return coded("EMBEDDED_INVALID_ARGUMENT", error.message)
-    default: return .InternalError(msg: error.localizedDescription)
+    case let error as CocoaError where error.isFileError: return coded("EMBEDDED_STORAGE", error.localizedDescription)
+    case let error as POSIXError: return coded("EMBEDDED_STORAGE", error.localizedDescription)
+    default: return coded("EMBEDDED_INVARIANT", error.localizedDescription)
     }
   }
 }
