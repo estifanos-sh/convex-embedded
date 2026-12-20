@@ -94,6 +94,8 @@ pub(crate) struct State {
     rejected: Vec<Unhandled>,
     /// docs/spec/errors/codes.yaml, Forged
     coded: Vec<Coded>,
+    /// docs/spec/runtime/shim.yaml, Timed
+    timers: FxHashMap<RunId, FxHashMap<u64, JSValue>>,
     pub(crate) natives: Natives,
     /// docs/spec/runtime/engine.yaml, Memory
     heap: NonNull<region::Heap>,
@@ -260,6 +262,48 @@ pub(crate) fn state<'a>(ctx: *mut JSContext) -> &'a mut State {
 }
 
 impl State {
+    /// docs/spec/runtime/shim.yaml, Timed
+    pub(crate) fn hold(&mut self, ctx: *mut JSContext, id: f64, task: JSValue) {
+        let run = self.segment.run;
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let task = unsafe { sys::JS_DupValue(ctx, task) };
+        if let Some(previous) = self
+            .timers
+            .entry(run)
+            .or_default()
+            .insert(id.to_bits(), task)
+        {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(ctx, previous) };
+        }
+    }
+
+    /// docs/spec/runtime/shim.yaml, Timed
+    pub(crate) fn held(&self, ctx: *mut JSContext, id: f64) -> JSValue {
+        self.timers
+            .get(&self.segment.run)
+            .and_then(|timers| timers.get(&id.to_bits()))
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            .map_or(JSValue::UNDEFINED, |task| unsafe {
+                sys::JS_DupValue(ctx, *task)
+            })
+    }
+
+    /// docs/spec/runtime/shim.yaml, Timed
+    pub(crate) fn release(&mut self, ctx: *mut JSContext, id: f64) {
+        let run = self.segment.run;
+        let Some(timers) = self.timers.get_mut(&run) else {
+            return;
+        };
+        if let Some(task) = timers.remove(&id.to_bits()) {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(ctx, task) };
+        }
+        if timers.is_empty() {
+            self.timers.remove(&run);
+        }
+    }
+
     /// docs/spec/runtime/engine.yaml, Memory
     fn refusal(&mut self) {
         // SAFETY: docs/spec/runtime/engine.yaml, Memory, Freed
@@ -443,6 +487,7 @@ impl Engine {
             deferred: Vec::new(),
             rejected: Vec::new(),
             coded: Vec::new(),
+            timers: FxHashMap::default(),
             natives: Natives::open(entries, chunks),
             heap: NonNull::from(&*heap),
         })));
@@ -548,7 +593,7 @@ impl Engine {
     fn load(&mut self, entry: &str) -> Result<(), ScriptError> {
         let loaded = self.warm(entry);
         self.forget_rejections(RunId(0));
-        self.forget_coded(RunId(0));
+        self.forget(RunId(0));
         loaded
     }
 
@@ -1018,7 +1063,7 @@ impl Engine {
         match ended {
             Some(Failed::Rejected(reason)) => self.threw(run, reason),
             Some(Failed::Ended(Abort { code, message })) => {
-                self.forget_coded(run);
+                self.forget(run);
                 if let Some(port) = self.port() {
                     port.finish(
                         run,
@@ -1038,13 +1083,13 @@ impl Engine {
                 }
             }
             Some(Failed::Exceeded(message)) => {
-                self.forget_coded(run);
+                self.forget(run);
                 if let Some(port) = self.port() {
                     port.finish(run, Outcome::Exceeded(message));
                 }
             }
             None => {
-                self.forget_coded(run);
+                self.forget(run);
                 if let Some(port) = self.port() {
                     port.finish(run, Outcome::Exceeded(budget::MESSAGE));
                 }
@@ -1055,7 +1100,7 @@ impl Engine {
     }
 
     fn failed(&mut self, run: RunId, message: &str) {
-        self.forget_coded(run);
+        self.forget(run);
         if let Some(port) = self.port() {
             port.finish(
                 run,
@@ -1097,7 +1142,7 @@ impl Engine {
             .map(|unencodable| self.invalid(value, unencodable));
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, value) };
-        self.forget_coded(run);
+        self.forget(run);
         if let Some(port) = self.port() {
             match &refused {
                 None => port.finish(run, Outcome::Returned(&encoder.out)),
@@ -1213,7 +1258,7 @@ impl Engine {
                             && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) })
             })
             .map(|at| state(ctx).coded.swap_remove(at));
-        self.forget_coded(run);
+        self.forget(run);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
             sys::JS_FreeValue(ctx, code);
@@ -1269,12 +1314,16 @@ impl Engine {
         state(ctx).handled(ctx, promise);
     }
 
-    /// docs/spec/errors/codes.yaml, Forged
-    fn forget_coded(&mut self, run: RunId) {
+    /// docs/spec/errors/codes.yaml, Forged; docs/spec/runtime/shim.yaml, Timed
+    fn forget(&mut self, run: RunId) {
         let ctx = self.ctx();
         for coded in state(ctx).coded.extract_if(.., |coded| coded.run == run) {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { coded.free(ctx) };
+        }
+        for (_, task) in state(ctx).timers.remove(&run).into_iter().flatten() {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(ctx, task) };
         }
     }
 
@@ -1395,6 +1444,9 @@ impl Drop for Engine {
             }
             for coded in state.coded.drain(..) {
                 coded.free(ctx);
+            }
+            for (_, task) in state.timers.drain().flat_map(|(_, timers)| timers) {
+                sys::JS_FreeValue(ctx, task);
             }
             for (_, failed) in state.failed.drain() {
                 if let Failed::Rejected(reason) = failed {

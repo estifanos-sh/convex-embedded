@@ -61,6 +61,12 @@ export interface NativeRun {
   unsupported(message: string): never;
   /** {@link Cloned} */
   proxy(value: unknown): boolean;
+  /** {@link Timed} */
+  hold(id: number, task: () => void): void;
+  /** {@link Timed} */
+  held(id: number): (() => void) | undefined;
+  /** {@link Timed} */
+  release(id: number): void;
 }
 
 /** {@link Continued} */

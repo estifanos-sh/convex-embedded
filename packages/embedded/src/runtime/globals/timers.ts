@@ -5,8 +5,6 @@ import type { Timed } from "../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Timed} */
 export class Timers {
-  /** {@link Timed} */
-  private readonly active = new Map<unknown, () => void>();
   private next = 1;
   /** {@link Timed} */
   private readonly date = Date;
@@ -25,12 +23,17 @@ export class Timers {
       setInterval: (handler: unknown, timeoutMs: unknown, ...args: unknown[]): number =>
         this.start("setInterval", handler, timeoutMs, args, true, undefined),
       clearTimeout: (id: unknown): void => {
-        this.active.delete(id);
+        this.clear(id);
       },
       clearInterval: (id: unknown): void => {
-        this.active.delete(id);
+        this.clear(id);
       },
     });
+  }
+
+  /** {@link Timed} */
+  private clear(id: unknown): void {
+    if (typeof id === "number") this.globals.engine.natives.run.release(id);
   }
 
   private start(
@@ -45,19 +48,27 @@ export class Timers {
     const id = previous ?? this.next++;
     let delay = timeoutMs ? Number(timeoutMs) : 0;
     if (delay < 0) delay = 0;
+    const run = this.globals.engine.natives.run;
     const task = (): void => {
-      if (typeof handler !== "function") throw new TypeError("handler is not a function");
-      Reflect.apply(handler, undefined, args);
-      if (!this.active.has(id)) return;
-      if (repeat) {
-        this.start(name, handler, delay, args, true, id);
-      } else {
-        this.active.delete(id);
+      if (!repeat) run.release(id);
+      try {
+        if (typeof handler !== "function") throw new TypeError("handler is not a function");
+        Reflect.apply(handler, undefined, args);
+      } catch (error) {
+        run.release(id);
+        throw error;
       }
+      if (repeat && run.held(id) !== undefined) this.start(name, handler, delay, args, true, id);
     };
     const now = new this.date().getTime();
-    this.active.set(id, task);
-    void this.sleep(name, delay, now).then(() => this.active.get(id)?.());
+    run.hold(id, task);
+    void this.sleep(name, delay, now).then(
+      () => run.held(id)?.(),
+      (error: unknown) => {
+        run.release(id);
+        throw error;
+      },
+    );
     return id;
   }
 

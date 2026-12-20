@@ -11,6 +11,9 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"fail", 1, end),
     entry(c"unsupported", 1, unsupported),
     entry(c"proxy", 1, proxy),
+    entry(c"hold", 2, hold),
+    entry(c"held", 1, held),
+    entry(c"release", 1, release),
 ];
 
 #[expect(
@@ -63,6 +66,29 @@ fn unsupported(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe { sys::JS_Throw(call.ctx, error) };
     Err(Fault::Thrown)
+}
+
+/// docs/spec/runtime/shim.yaml, Timed
+fn hold(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+    let id = call.number(0)?;
+    let (ctx, task) = (call.ctx, call.arg(1));
+    call.state().hold(ctx, id, task);
+    Ok(JSValue::UNDEFINED)
+}
+
+/// docs/spec/runtime/shim.yaml, Timed
+fn held(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+    let id = call.number(0)?;
+    let ctx = call.ctx;
+    Ok(call.state().held(ctx, id))
+}
+
+/// docs/spec/runtime/shim.yaml, Timed
+fn release(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+    let id = call.number(0)?;
+    let ctx = call.ctx;
+    call.state().release(ctx, id);
+    Ok(JSValue::UNDEFINED)
 }
 
 /// docs/spec/runtime/engine.yaml, Ended

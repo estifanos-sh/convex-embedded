@@ -261,10 +261,11 @@ Timed:
     `performance.now()` and `timeOrigin` read the engine's clock at Convex's 0.1 ms precision, which
     holds a query's `now()` at its start and advances a mutation's and an action's, and a bare
     `Date` reads the run's wall clock. A timer sleeps through the port's `sleep` effect until the
-    wall-clock time it wakes at, whole milliseconds past now, and runs its handler unless cleared,
-    clearing releasing the handler at once;
-    ids count up and are never reused, and a query's or a mutation's sleep rejects, failing it as
-    Convex's does.
+    wall-clock time it wakes at, whole milliseconds past now, and runs its handler unless cleared.
+    The engine holds the handler for its run alone, as each Convex run is its own isolate: it is
+    released when a one-shot timer fires, a handler throws, the run clears it, its sleep is
+    refused, or the run ends, and a run clears only its own timers; ids count up and are never
+    reused, and a query's or a mutation's sleep rejects, failing it as Convex's does.
   from: [Defined, runtime/handlers.Action, runtime/globals.Drawn, principles.Deterministic]
 
 Strong:
