@@ -132,6 +132,10 @@ class Title(
 @Serializable
 data class BlockRow(
     @SerialName("_id") val id: BlockId,
+    /** The block this one is beneath, null at the page's top level. */
+    val parent: BlockId? = null,
+    /** Whether a block is beneath this one, so its level is read (`pages:blocks` under its id). */
+    val nested: Boolean = false,
     /** The key the block was made under, which every write to it names it by. */
     val key: String,
     val type: String,
@@ -159,9 +163,6 @@ data class BlockRow(
     val line: Boolean
         get() = table == null && type !in setOf("image", "video", "audio", "file", "divider")
 }
-
-@Serializable
-data class OrderRow(val parent: BlockId? = null, val blocks: List<BlockId> = emptyList())
 
 data class Mark(val from: Int, val to: Int, val key: String, val value: JsonElement)
 

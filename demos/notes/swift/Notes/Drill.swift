@@ -347,7 +347,7 @@ final class Drill {
     await page.settle()
     let client = workspace.client
     let all: [String: ConvexEncodable?] = ["numItems": 8.0, "cursor": nil]
-    guard case .array(let rows)? = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"],
+    guard case .array(let rows)? = await answer(client, "pages:blocks", ["id": id, "parent": nil, "paginationOpts": all])?["page"],
       case .string(let key)? = rows.first?["key"], case .object(var props)? = rows.first?["props"]
     else { return log.notice("drill refile refused: the page holds no block") }
     props["textColor"] = .string("red")
@@ -359,7 +359,7 @@ final class Drill {
     await until { page.body.rows[key]?.props["textColor"] == .string("red") }
     page.body.editor?.lead.type("!", at: nil)
     await page.settle()
-    let after = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"]
+    let after = await answer(client, "pages:blocks", ["id": id, "parent": nil, "paginationOpts": all])?["page"]
     guard case .array(let read)? = after, let row = read.first else { return }
     log.notice(
       """
@@ -451,8 +451,7 @@ final class Drill {
   private func hold(_ client: ConvexClient, _ id: PageID) {
     let reads: [(String, [String: ConvexEncodable?])] = [
       ("pages:get", ["id": id]),
-      ("pages:outline", ["id": id]),
-      ("pages:blocks", ["id": id, "paginationOpts": ["numItems": Lists.page, "cursor": nil] as [String: ConvexEncodable?]]),
+      ("pages:blocks", ["id": id, "parent": nil, "paginationOpts": ["numItems": Lists.page, "cursor": nil] as [String: ConvexEncodable?]]),
     ]
     for (name, args) in reads where held["\(name) \(id)"] == nil {
       held["\(name) \(id)"] = client.subscribe(to: name, with: args, yielding: JSON.self)
@@ -526,35 +525,17 @@ final class Drill {
       var shown: [String] = []
       for page in pages {
         guard case .string(let id)? = page["_id"] else { continue }
-        let read = [
-          await first(client, "pages:outline", ["id": id]),
-          await first(client, "pages:blocks", ["id": id, "paginationOpts": all]),
-        ]
-        if let refused = read.compactMap({ result -> Error? in
-          if case .failure(let error)? = result { return error } else { return nil }
-        }).first {
+        let read = await first(client, "pages:blocks", ["id": id, "parent": nil, "paginationOpts": all])
+        if case .failure(let refused)? = read {
           shown.append("\(page["title"]?.shown ?? "") => <refused \(describe(refused))>")
           continue
         }
-        let outline = try? read[0]?.get()
-        let rows = try? read[1]?.get()
-        guard case .array(let orders)? = outline, orders.contains(where: { $0["parent"] == nil }) else {
-          shown.append("\(page["title"]?.shown ?? "") => <no outline>")
-          continue
-        }
-        var texts: [String: String] = [:]
-        if case .array(let blocks)? = rows?["page"] {
-          for block in blocks {
-            if case .string(let key)? = block["_id"], case .string(let text)? = block["content"]?["text"] {
-              texts[key] = block["text"] == .string(text) ? text : "\(text) <text \(block["text"]?.shown ?? "none")>"
-            }
-          }
-        }
         var ordered: [String] = []
-        if case .array(let orders)? = outline,
-          case .array(let ids)? = orders.first(where: { $0["parent"] == nil })?["blocks"]
-        {
-          for case .string(let key) in ids { ordered.append(texts[key] ?? "<missing \(key)>") }
+        if case .array(let blocks)? = (try? read?.get())?["page"] {
+          for block in blocks {
+            guard case .string(let text)? = block["content"]?["text"] else { continue }
+            ordered.append(block["text"] == .string(text) ? text : "\(text) <text \(block["text"]?.shown ?? "none")>")
+          }
         }
         shown.append("\(page["title"]?.shown ?? "") => \(ordered.joined(separator: " / "))")
       }
@@ -585,7 +566,7 @@ final class Drill {
     let client = workspace.client
     // The page's blocks as its editor holds them (`Body`), so both reads answer from the store offline.
     let first = JSON.object(["numItems": .number(Lists.page), "cursor": .null])
-    guard let rows = await answer(client, "pages:blocks", ["id": mine, "paginationOpts": first]),
+    guard let rows = await answer(client, "pages:blocks", ["id": mine, "parent": nil, "paginationOpts": first]),
       case .array(let blocks)? = rows["page"], case .string(let block)? = blocks.first?["key"],
       case .string(var shown)? = blocks.first?["content"]?["text"]
     else { return }
@@ -594,7 +575,7 @@ final class Drill {
     await until { page.loaded || page.unavailable != nil }
     let watcher = Task { @MainActor in
       var seen = 0
-      let read = client.subscribe(to: "pages:blocks", with: ["id": theirs, "paginationOpts": first], yielding: JSON.self)
+      let read = client.subscribe(to: "pages:blocks", with: ["id": theirs, "parent": nil, "paginationOpts": first], yielding: JSON.self)
       for await value in read.replaceError(with: .null).values {
         guard case .array(let rows)? = value["page"], case .string(let text)? = rows.first?["content"]?["text"] else { continue }
         let letters = text.filter(\.isLetter).count

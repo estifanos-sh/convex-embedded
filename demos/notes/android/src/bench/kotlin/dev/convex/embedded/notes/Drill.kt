@@ -203,7 +203,6 @@ object Drill {
     private suspend fun open(workspace: Workspace, title: String) {
         val (space, id) = titled(workspace, title)
         holdRaw(workspace, "pages:get", mapOf("id" to id.raw))
-        holdOutline(workspace, id)
         holdBlocks(workspace, id)
         workspace.go(Route.Page(id, space), replace = true)
         val page = combine(workspace.spaces.state, workspace.space(space).heldFlow()) { _, _ ->
@@ -230,16 +229,8 @@ object Drill {
             workspace.client.subscribe<JsonElement>(name, args).stateIn(workspace.scope, SharingStarted.Eagerly, null)
         }.mapNotNull { it?.getOrNull() }
 
-    private fun holdOutline(workspace: Workspace, id: PageId): Flow<List<OrderRow>> {
-        val args = mapOf("id" to id.raw)
-        return heldOutlines.getOrPut("pages:outline $args") {
-            workspace.client.subscribe<List<OrderRow>>("pages:outline", args)
-                .stateIn(workspace.scope, SharingStarted.Eagerly, null)
-        }.mapNotNull { it?.getOrNull() }
-    }
-
     private fun holdBlocks(workspace: Workspace, id: PageId): StateFlow<Result<PageResult<BlockRow>>?> {
-        val args = mapOf("id" to id.raw, "paginationOpts" to HELD)
+        val args = mapOf("id" to id.raw, "parent" to null, "paginationOpts" to HELD)
         return heldBlocks.getOrPut("pages:blocks $args") {
             workspace.client.subscribe<PageResult<BlockRow>>("pages:blocks", args)
                 .stateIn(workspace.scope, SharingStarted.Eagerly, null)
@@ -301,7 +292,6 @@ object Drill {
             ),
         )
         holdRaw(workspace, "pages:get", mapOf("id" to pageId.raw))
-        holdOutline(workspace, pageId)
         holdBlocks(workspace, pageId)
     }
 
@@ -335,7 +325,7 @@ object Drill {
                 .map { report -> report.rooms.flatMap { room -> room.members.map { "${it.held}/${it.heard}" } }.joinToString(" ") }
                 .distinctUntilChanged()
                 .collect { line ->
-                    val args = mapOf("id" to other.raw, "paginationOpts" to HELD)
+                    val args = mapOf("id" to other.raw, "parent" to null, "paginationOpts" to HELD)
                     val watch = heldBlocks["pages:blocks $args"]?.value?.getOrNull()?.page?.firstOrNull()
                     Log.i(TAG, "drill held $line watch ${watch?.let(::letters) ?: "none"}")
                     workspace.scope.launch {
@@ -489,17 +479,13 @@ object Drill {
                 mapOf("space" to entry.space.id.raw, "paginationOpts" to all),
             ).first().getOrNull()?.page ?: continue
             val shown = pages.map { page ->
-                val outline = client.subscribe<List<OrderRow>>("pages:outline", mapOf("id" to page.id.raw)).first()
                 val blocks = client.subscribe<PageResult<BlockRow>>(
                     "pages:blocks",
-                    mapOf("id" to page.id.raw, "paginationOpts" to all),
+                    mapOf("id" to page.id.raw, "parent" to null, "paginationOpts" to all),
                 ).first()
-                val refused = listOf(outline, blocks).mapNotNull { it.exceptionOrNull() }.firstOrNull()
+                val refused = blocks.exceptionOrNull()
                 if (refused != null) return@map "${page.name} => <refused ${refused.message}>"
-                val order = outline.getOrThrow().firstOrNull { it.parent == null }?.blocks
-                    ?: return@map "${page.name} => <no outline>"
-                val texts = blocks.getOrThrow().page.associate { it.id to it.content.text }
-                "${page.name} => ${order.joinToString(" / ") { texts[it] ?: "<missing ${it.raw}>" }}"
+                "${page.name} => ${blocks.getOrThrow().page.joinToString(" / ") { it.content.text }}"
             }
             Log.i(TAG, "dump ${workspace.name(entry)}: ${shown.sorted().joinToString(" || ")}")
         }
@@ -510,6 +496,5 @@ object Drill {
     private val HELD = mapOf("numItems" to Lists.PAGE, "cursor" to null)
 
     private val heldJson = HashMap<String, StateFlow<Result<JsonElement>?>>()
-    private val heldOutlines = HashMap<String, StateFlow<Result<List<OrderRow>>?>>()
     private val heldBlocks = HashMap<String, StateFlow<Result<PageResult<BlockRow>>?>>()
 }

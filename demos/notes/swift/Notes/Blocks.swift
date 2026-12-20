@@ -45,20 +45,17 @@ struct Rich: Decodable, Equatable {
   }
 }
 
-/// One of a page's block orders as `pages:outline` returns it: the page's top level when it names
-/// no `parent`, else the children of `parent`.
-struct OrderRow: Decodable, Equatable {
-  let parent: String?
-  let blocks: [String]
-}
-
 /// A block row as `pages:blocks` returns it: a class, so the page that read it, the pages'
 /// results and the body's rows share one copy of it. A private block this device cannot open reads
 /// as `lockedText` (docs/spec/fields/sealed.yaml, Delivered).
 final class BlockRow: Decodable, Equatable, Identifiable {
-  private enum CodingKeys: String, CodingKey { case _id, key, type, props, content, table }
+  private enum CodingKeys: String, CodingKey { case _id, parent, nested, key, type, props, content, table }
 
   let _id: String
+  /// The id of the block this one is beneath, nil at the page's top level.
+  let parent: String?
+  /// Whether a block is beneath this one, so its level is read (`pages:blocks` under its id).
+  let nested: Bool
   /// The key the block was made under, which every write to it names it by.
   let key: String
   let type: String
@@ -72,6 +69,8 @@ final class BlockRow: Decodable, Equatable, Identifiable {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     _id = try container.decode(String.self, forKey: ._id)
+    parent = try container.decodeIfPresent(String.self, forKey: .parent)
+    nested = try container.decodeIfPresent(Bool.self, forKey: .nested) ?? false
     key = try container.decode(String.self, forKey: .key)
     type = try container.decode(String.self, forKey: .type)
     table = try container.decodeIfPresent(JSON.self, forKey: .table)
@@ -88,8 +87,8 @@ final class BlockRow: Decodable, Equatable, Identifiable {
 
   static func == (a: BlockRow, b: BlockRow) -> Bool {
     a === b
-      || (a._id == b._id && a.key == b.key && a.type == b.type && a.props == b.props && a.content == b.content
-        && a.table == b.table)
+      || (a._id == b._id && a.parent == b.parent && a.nested == b.nested && a.key == b.key && a.type == b.type
+        && a.props == b.props && a.content == b.content && a.table == b.table)
   }
 }
 
@@ -97,7 +96,7 @@ final class BlockRow: Decodable, Equatable, Identifiable {
 struct Line: Equatable {
   /// The key the block was made under.
   let id: String
-  /// The id the page's orders name the block by.
+  /// The block's id, as its level's rows name it.
   let block: String
   /// The key of the block this one is beneath.
   let parent: String?
@@ -106,8 +105,9 @@ struct Line: Equatable {
   let children: Int
 }
 
-/// A page's body as its rows, read a page at a time and laid out by the page's and each block's
-/// order, and the writes the editor makes to it: each a function of `blocks.ts`, handed to the
+/// A page's body as its rows, read a level at a time as `demos/notes/lib/outline.ts` reads it (the
+/// page's top level, and the level beneath each block whose row is `nested`), each level a page at a
+/// time in its order, and the writes the editor makes to it: each a function of `blocks.ts`, handed to the
 /// client as the editor asks, as `demos/notes/lib/blocks.ts` hands them on web. The client runs a
 /// device's writes in the order they were made and keeps each from its call
 /// (docs/spec/principles.yaml, NoLoss), so a write always meets the text the one before it left. A
@@ -148,10 +148,8 @@ final class Body {
   private var shown = Shown()
   /// The rows by the key each block was made under.
   @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
-  /// The key of each held row, by the id the page's orders name it by.
+  /// The key of each held row, by its id.
   @ObservationIgnored private var keys: [String: String] = [:]
-  /// The pages' rows the last read met: a read looks up only those between the first and last that differ.
-  @ObservationIgnored private var held: [BlockRow] = []
   @ObservationIgnored private(set) var lines: [Line] = []
   @ObservationIgnored private(set) var collapsed: Set<String> = []
   /// Keystrokes still with the client, counted by block.
@@ -163,15 +161,20 @@ final class Body {
   @ObservationIgnored private let client: ConvexClient
   /// Times each keystroke to its commit and weighs each write's arguments, in a Bench build.
   @ObservationIgnored private let perf: Perf?
-  @ObservationIgnored private let outline: Live<[OrderRow]>
-  @ObservationIgnored private let blocks: Pages<BlockRow>
+  /// The levels read, by the id of the block each is beneath, nil for the top level.
+  @ObservationIgnored private var levels: [String?: Level] = [:]
   @ObservationIgnored private var files: [String: (live: Live<String?>, watch: Task<Void, Never>)] = [:]
-  /// The outline's and the pages' answers the rows were last read at.
-  private struct Seen: Equatable {
-    let outline: Int
-    let blocks: Int
+  /// One level: its pages, and what the last read met of them (a read looks up only the rows between
+  /// the first and last that differ, and lays again only when the ids moved other than by a page
+  /// landing at the end of a level still loading).
+  private struct Level {
+    let pages: Pages<BlockRow>
+    var held: [BlockRow] = []
+    var ids: [String] = []
+    var done = false
   }
-  @ObservationIgnored private var readAt: Seen?
+  /// Each level's answers the rows were last read at.
+  @ObservationIgnored private var readAt: [String?: Int]?
   @ObservationIgnored private var transitions: AnyCancellable?
   /// Inputs held back while typing reconcile with the read after their last write
   /// (docs/spec/mutations/settlement.yaml, Answered).
@@ -183,23 +186,24 @@ final class Body {
     self.space = space
     self.page = page
     self.sealed = sealed
-    outline = Live(client, "pages:outline", ["id": page])
-    blocks = Pages(client, "pages:blocks", ["id": page], numItems: Lists.page)
+    levels[nil] = Level(pages: open(nil))
     transitions = client.watchTransitions().sink { [weak self] in
       MainActor.assumeIsolated { self?.transitioned() }
     }
   }
 
-  var readFailed: Failure? { outline.failed ?? blocks.failed }
+  var readFailed: Failure? { levels.values.lazy.compactMap(\.pages.failed).first }
+
+  private func open(_ parent: String?) -> Pages<BlockRow> {
+    Pages(client, "pages:blocks", ["id": page, "parent": parent], numItems: Lists.page)
+  }
 
   func reopen() {
-    outline.reopen()
-    blocks.reopen()
+    for level in levels.values { level.pages.reopen() }
   }
 
   func close() {
-    outline.close()
-    blocks.close()
+    for level in levels.values { level.pages.close() }
     for held in files.values { held.watch.cancel() }
     files.removeAll()
   }
@@ -375,7 +379,7 @@ final class Body {
   /// The keys of the children of the block keyed `key`, in its order.
   func children(of key: String) -> [String] {
     guard let row = rows[key] else { return [] }
-    return (nested[row._id] ?? []).compactMap { keys[$0] }
+    return (levels[row._id]?.ids ?? []).compactMap { keys[$0] }
   }
 
   /// A write's arguments with the space its sealed arguments are sealed to, for the functions
@@ -389,191 +393,199 @@ final class Body {
   }
 
   /// Reads the rows once the transition that moved a read reached every subscription, so the read
-  /// sees the outline and the pages at the same change (docs/spec/runtime/swift.yaml, Handed).
+  /// sees every level at the same change (docs/spec/runtime/swift.yaml, Handed).
   private func transitioned() {
-    let now = Seen(outline: outline.answers, blocks: blocks.answers)
+    let now = levels.mapValues(\.pages.answers)
     guard now != readAt else { return }
     readAt = now
     read()
   }
 
-  /// The rows as they now stand, once both reads and the first page of blocks answered, each later
-  /// page growing them as it lands.
+  /// Opens the level beneath each read block whose row is `nested`, and closes each level whose
+  /// block no longer is: a block still under its optimistic id has no level to read yet. The rows a
+  /// closed level held leave with it, unless another level holds them.
+  private func follow() -> [BlockRow] {
+    var wanted: Set<String?> = [nil]
+    for level in levels.values {
+      for row in level.pages.results where row.nested && !row._id.hasPrefix("optimistic:") { wanted.insert(row._id) }
+    }
+    var left: [BlockRow] = []
+    for (parent, level) in levels where !wanted.contains(parent) {
+      level.pages.close()
+      left += level.held
+      levels[parent] = nil
+    }
+    for parent in wanted where levels[parent] == nil { levels[parent] = Level(pages: open(parent)) }
+    return left
+  }
+
+  /// The rows as they now stand, once the top level's first page answered, each later page of any
+  /// level growing them as it lands.
   private func read() {
-    guard let orders = outline.value, !blocks.broken, blocks.status != .loadingFirstPage else { return }
+    guard let top = levels[nil], top.pages.status != .loadingFirstPage, !levels.values.contains(where: \.pages.broken)
+    else { return }
     let was = head
-    var order = top
-    var reordered: Set<String> = []
-    if outline.answers != outlined {
-      outlined = outline.answers
-      order = []
-      var lists: [String: [String]] = [:]
-      for row in orders {
-        if let parent = row.parent { lists[parent] = row.blocks } else { order = row.blocks }
-      }
-      for (parent, ids) in lists where nested[parent] != ids { reordered.insert(parent) }
-      for parent in nested.keys where lists[parent] == nil { reordered.insert(parent) }
-      nested = lists
-    }
-    if blocks.status == .canLoadMore { blocks.loadMore() }
-    let grew = blocks.status == .exhausted && !whole
-    let results = blocks.results
-    var start = min(blocks.take(), held.count)
-    while start < results.count, start < held.count, results[start] === held[start] { start += 1 }
-    var end = 0
-    while end < results.count - start, end < held.count - start,
-      results[results.count - 1 - end] === held[held.count - 1 - end]
-    {
-      end += 1
-    }
-    var relay = order != top || !reordered.isDisjoint(with: seen)
+    let left = follow()
+    var relay = false
     var moved: Set<String> = []
     var arrived: Set<String> = []
     var added: [String] = []
-    for row in held[start..<(held.count - end)] { keys[row._id] = nil }
-    for row in results[start..<(results.count - end)] {
-      arrived.insert(row.id)
-      keys[row._id] = row.key
-      let was = rows.updateValue(row, forKey: row.id)
-      if was != row { moved.insert(row.id) }
-      if let was, was._id == row._id {
-        if seen.contains(row._id),
-          was.type != row.type || was.props["start"] != row.props["start"]
-        {
+    var departed = left
+    var grown: [String] = []
+    var resumed = false
+    for parent in Array(levels.keys) {
+      guard var level = levels[parent] else { continue }
+      let pages = level.pages
+      if pages.status == .canLoadMore { pages.loadMore() }
+      let results = pages.results
+      let held = level.held
+      var start = min(pages.take(), held.count)
+      while start < results.count, start < held.count, results[start] === held[start] { start += 1 }
+      var end = 0
+      while end < results.count - start, end < held.count - start,
+        results[results.count - 1 - end] === held[held.count - 1 - end]
+      {
+        end += 1
+      }
+      departed += held[start..<(held.count - end)]
+      for row in results[start..<(results.count - end)] {
+        arrived.insert(row.id)
+        keys[row._id] = row.key
+        let was = rows.updateValue(row, forKey: row.id)
+        if was != row { moved.insert(row.id) }
+        if let was, was._id == row._id {
+          if seen.contains(row._id),
+            was.type != row.type || was.props["start"] != row.props["start"] || was.nested != row.nested
+          {
+            relay = true
+          }
+        } else {
+          added.append(row._id)
+        }
+      }
+      level.held.replaceSubrange(start..<(held.count - end), with: results[start..<(results.count - end)])
+      let ids = start < held.count - end || start < results.count - end ? results.map(\._id) : level.ids
+      let done = pages.status == .exhausted
+      if ids != level.ids || done != level.done {
+        if !level.done, ids.starts(with: level.ids) {
+          resumed = true
+          if let parent, ids != level.ids { grown.append(parent) }
+        } else if parent.map(seen.contains) ?? true {
           relay = true
         }
-      } else {
-        added.append(row._id)
-        if holes.contains(row._id) { relay = true }
       }
+      level.ids = ids
+      level.done = done
+      levels[parent] = level
     }
-    for row in held[start..<(held.count - end)] where !arrived.contains(row.id) {
+    // A row a level left stays while another level holds it: a move lands in one level's answer
+    // and leaves the other's in its own. A copy another replaced (its optimistic id) just goes.
+    let gone = departed.filter { rows[$0.id]?._id == $0._id && !arrived.contains($0.id) }
+    let kept = gone.isEmpty ? [] : Set(levels.values.flatMap { $0.held.map(\.id) })
+    for row in departed where rows[row.id]?._id != row._id { keys[row._id] = nil }
+    for row in gone where !kept.contains(row.id) {
       rows[row.id] = nil
+      keys[row._id] = nil
       moved.insert(row.id)
       relay = true
     }
-    held.replaceSubrange(start..<(held.count - end), with: results[start..<(results.count - end)])
+    let grew = !whole && levels.values.allSatisfy(\.done)
     for id in settling where !typing(id) { moved.insert(id) }
     settling.subtract(moved)
-    guard !moved.isEmpty || relay || grew || !loaded else { return }
+    guard !moved.isEmpty || relay || grew || resumed || !loaded else { return }
     if grew { coverage = .whole }
-    top = order
     if relay || !loaded { frames = nil }
     if frames != nil {
-      for id in added {
-        guard let at = owed.removeValue(forKey: id), at < lines.count else { continue }
+      for parent in grown {
+        guard let at = placed[parent], at < lines.count else { continue }
         let line = lines[at]
         lines[at] = Line(
           id: line.id, block: line.block, parent: line.parent, depth: line.depth, number: line.number,
-          children: line.children + 1)
+          children: levels[parent]?.ids.count ?? 0)
         moved.insert(line.id)
       }
     }
-    if frames == nil || !added.isEmpty || grew { lay() }
+    if frames == nil || !added.isEmpty || resumed || grew { lay() }
     if !loaded { coverage = .prefix }
     editor?.answer(moved)
     if head != was || head.map(moved.contains) == true { editor?.lead.render() }
   }
 
-  @ObservationIgnored private var top: [String] = []
-
   /// The page's first top-level block when it is a paragraph: the second line of the lead field,
   /// which the editor's list leaves out.
   var head: String? {
-    guard let first = top.first, let row = row(at: first), row.type == "paragraph" else { return nil }
+    guard let first = levels[nil]?.ids.first, let row = row(at: first), row.type == "paragraph" else { return nil }
     return row.key
   }
-  /// Each block's children, by the outline's rows: ids, as the orders name blocks.
-  @ObservationIgnored private var nested: [String: [String]] = [:]
-  /// The outline answer `nested` was read from.
-  @ObservationIgnored private var outlined = 0
 
-  /// The held row the orders name by `id`.
+  /// The held row named by `id`.
   private func row(at id: String) -> BlockRow? {
     keys[id].flatMap { rows[$0] }
   }
 
   private struct Frame {
-    let ids: [String]
-    /// The key of the block the ids are the children of.
+    /// The id of the block whose level this walks, nil for the top level.
+    let level: String?
+    /// The key of that block.
     let parent: String?
     let depth: Int
     var at = 0
     var number = 0
   }
 
-  /// Where the last walk stopped, at the first block no page held; nil when the next walk starts over.
+  /// Where the last walk stopped, at the end of the first level not every page of which has
+  /// loaded; nil when the next walk starts over.
   @ObservationIgnored private var frames: [Frame]?
   @ObservationIgnored private var seen: Set<String> = []
-  @ObservationIgnored private var holes: Set<String> = []
-  /// The line of each laid block counting a child that no page held yet.
-  @ObservationIgnored private var owed: [String: Int] = [:]
+  /// The line of each laid block, by id.
+  @ObservationIgnored private var placed: [String: Int] = [:]
   /// How many walks started over: lines another walk has not restarted only grow at their end.
   @ObservationIgnored private(set) var walks = 0
 
-  /// The lines the rows spell: each block once, in its parent's order, beneath a toggle only when
-  /// the toggle is open; until every page answered, the order's prefix up to the first block no page
-  /// held (`docs/spec/principles.yaml, Deterministic`), skipping one missing inside the lines shown.
+  /// The lines the levels spell: each block once, in its level's order, beneath a toggle only when
+  /// the toggle is open; until every page answered, the prefix up to the end of the first level
+  /// still loading (`docs/spec/principles.yaml, Deterministic`). A level that grows only at its end
+  /// resumes the walk where it stopped.
   private func lay() {
     let resumed = frames
-    var walk = resumed ?? [Frame(ids: top, parent: nil, depth: 0)]
+    var walk = resumed ?? [Frame(level: nil, parent: nil, depth: 0)]
     var laid: [Line] = []
-    var last: String?
-    var shown: Set<String> = []
     if resumed == nil {
-      last = lines.last { rows[$0.id] != nil }?.id
-      if !whole { shown = Set(lines.map(\.block)) }
       laid.reserveCapacity(rows.count)
       seen.removeAll(keepingCapacity: true)
-      holes.removeAll()
-      owed.removeAll()
+      placed.removeAll(keepingCapacity: true)
       walks += 1
     } else {
       swap(&laid, &lines)
     }
-    var passed = last == nil
-    var missing: Int?
     while let inner = walk.indices.last {
-      guard walk[inner].at < walk[inner].ids.count else {
+      let level = levels[walk[inner].level]
+      let ids = level?.ids ?? []
+      guard walk[inner].at < ids.count else {
+        if level?.done != true { break }
         walk.removeLast()
         continue
       }
-      let id = walk[inner].ids[walk[inner].at]
-      guard let row = row(at: id) else {
-        if !whole, !shown.contains(id) {
-          missing = missing ?? laid.count
-          if passed { break }
-        }
-        holes.insert(id)
-        walk[inner].at += 1
-        continue
-      }
+      let id = ids[walk[inner].at]
       walk[inner].at += 1
-      guard seen.insert(id).inserted else { continue }
-      if row.key == last { passed = true }
+      guard let row = row(at: id), seen.insert(id).inserted else { continue }
       if row.type == "numberedListItem" {
         walk[inner].number = walk[inner].number == 0 ? Int(row.props["start"]?.number ?? 1) : walk[inner].number + 1
       } else {
         walk[inner].number = 0
       }
-      let ids = nested[id] ?? []
-      var children = 0
-      for child in ids {
-        if self.row(at: child) != nil { children += 1 } else { owed[child] = laid.count }
-      }
       let frame = walk[inner]
+      let open = row.nested && !id.hasPrefix("optimistic:")
+      placed[id] = laid.count
       laid.append(
         Line(
-          id: row.key, block: id, parent: frame.parent, depth: frame.depth, number: frame.number, children: children))
-      if !collapsed.contains(row.key) || row.type != "toggleListItem" {
-        walk.append(Frame(ids: ids, parent: row.key, depth: frame.depth + 1))
+          id: row.key, block: id, parent: frame.parent, depth: frame.depth, number: frame.number,
+          children: open ? (levels[id]?.ids.count ?? 0) : 0))
+      if open, !collapsed.contains(row.key) || row.type != "toggleListItem" {
+        walk.append(Frame(level: id, parent: row.key, depth: frame.depth + 1))
       }
     }
     frames = walk
-    if !passed, let missing {
-      laid.removeSubrange(missing...)
-      frames = nil
-    }
     lines = laid
   }
 }

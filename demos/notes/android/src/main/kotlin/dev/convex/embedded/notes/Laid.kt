@@ -11,12 +11,22 @@ import kotlinx.serialization.json.contentOrNull
 /**
  * The optimistic updates of a page's structural block writes, as `demos/notes/lib/laid.ts` lays
  * them for the TypeScript apps (docs/spec/mutations/optimistic.yaml, Plain): each lays its
- * mutation's rows over `pages:outline` and `pages:blocks` as the call is made, so the body reads
- * the block and moves the caret to it before the device's run answers. Every write names its block
- * by the key it was made under; a new block's row stands under an id minted from its key until the
- * run lands the row. A row this device cannot open is left as it is.
+ * mutation's rows over the `pages:blocks` pages of the levels it changes as the call is made, so
+ * the body reads the block and moves the caret to it before the device's run answers. Every write
+ * names its block by the key it was made under; a new block's row stands under an id minted from
+ * its key, at its place in the held page of its level, until the run lands the row with the order
+ * it chose. A row this device cannot open is left as it is.
  */
 object Laid {
+    /** Where in a level a row is placed: first, after the row of an id, or last. */
+    private sealed interface Place {
+        data object First : Place
+
+        data class After(val id: String) : Place
+
+        data object End : Place
+    }
+
     /** `blocks:insert`: a block of `text` under the block keyed `parent` after the one keyed `after`. */
     fun inserted(
         space: SpaceId,
@@ -33,8 +43,8 @@ object Laid {
         if (row(this, page, key) == null && (parent == null || above != null) && (after == null || before != null)) {
             val under = above?.text("_id")
             val block = made(JsonPrimitive(space.raw), page, under, key, type, json(props), text)
-            rows(this, page) { held, last -> if (last) held + block else held }
-            orders(this, page) { within(it, JsonPrimitive(space.raw), page, under, minted(key), before?.text("_id")) }
+            placed(this, page, under, before?.text("_id")?.let { Place.After(it) } ?: Place.First, listOf(block))
+            nest(this, page, under)
         }
     }
 
@@ -55,10 +65,8 @@ object Laid {
             val (head, tail) = cut(content, at, base)
             val parent = source.text("parent")
             val block = made(source["space"] ?: JsonNull, page, parent, key, type, json(props), tail.text)
-            rows(this, page) { held, last ->
-                held.map { if (it.text("_id") == id) written(it, head) else it } + if (last) listOf(block) else emptyList()
-            }
-            orders(this, page) { within(it, source["space"] ?: JsonNull, page, parent, minted(key), id) }
+            rows(this, page) { held -> held.map { if (it.text("_id") == id) written(it, head) else it } }
+            placed(this, page, parent, Place.After(id), listOf(block))
         }
     }
 
@@ -75,29 +83,20 @@ object Laid {
         val into = target?.text("_id")
         if (block != null && taken != null && kept != null && id != null && into != null) {
             val content = joined(kept, taken)
-            rows(this, page) { held, _ ->
-                held.filter { it.text("_id") != id }.map { if (it.text("_id") == into) written(it, content) else it }
+            val left = getAllQueries<JsonElement>("pages:blocks")
+                .filter { it.args.get<String>("id") == page.raw && it.args.get<String>("parent") == id }
+                .flatMap { ((it.value as? JsonObject)?.get("page") as? JsonArray).orEmpty() }
+                .sortedBy { it.text("order").orEmpty() }
+            val gone = left.mapNotNull { it.text("_id") }.toSet()
+            if (left.isNotEmpty()) {
+                val place = if (block.text("parent") == into) Place.After(id) else Place.End
+                placed(this, page, into, place, left.map { replaced(it, "parent", JsonPrimitive(into)) })
             }
-            orders(this, page) { held ->
-                val left = held.firstOrNull { it.text("parent") == id }?.let(::blocks).orEmpty()
-                val rest = held.filter { it.text("parent") != id }
-                val placed = if (left.isNotEmpty() && rest.none { it.text("parent") == into }) {
-                    rest + order(block["space"] ?: JsonNull, page, into, emptyList())
-                } else {
-                    rest
-                }
-                placed.map { order ->
-                    val ids = blocks(order)
-                    when {
-                        order.text("parent") == into -> {
-                            val at = ids.indexOf(id)
-                            replaced(order, "blocks", ids(if (at >= 0) ids.subList(0, at) + left + ids.drop(at + 1) else ids + left))
-                        }
-                        order.text("parent") == block.text("parent") -> replaced(order, "blocks", ids(ids.filter { it != id }))
-                        else -> order
-                    }
-                }
+            rows(this, page) { held ->
+                held.filter { it.text("_id") != id && !(it.text("parent") == id && it.text("_id") in gone) }
+                    .map { if (it.text("_id") == into) written(it, content) else it }
             }
+            if (left.isNotEmpty()) nest(this, page, into)
         }
     }
 
@@ -108,7 +107,7 @@ object Laid {
         val id = block?.text("_id")
         if (current != null && id != null) {
             val content = stripped(current, strip) ?: current
-            rows(this, page) { held, _ ->
+            rows(this, page) { held ->
                 held.map {
                     if (it.text("_id") != id) it
                     else replaced(replaced(written(it, content), "type", JsonPrimitive(type)), "props", json(props))
@@ -135,20 +134,13 @@ object Laid {
 
     private fun JsonElement.text(field: String): String? = ((this as? JsonObject)?.get(field) as? JsonPrimitive)?.contentOrNull
 
-    /**
-     * `page`'s block rows as each `pages:blocks` page holds them, edited by `edit` and laid again;
-     * `last` names the last page loaded, the one no other page continues from, which a new row joins.
-     */
-    private fun rows(store: OptimisticLocalStore, page: PageId, edit: (List<JsonElement>, Boolean) -> List<JsonElement>) {
-        val pages = store.getAllQueries<JsonElement>("pages:blocks").filter {
-            it.args.get<String>("id") == page.raw && (it.value as? JsonObject)?.get("page") is JsonArray
-        }
-        val cursors = pages.mapNotNull { it.args.get<JsonElement>("paginationOpts")?.text("cursor") }.toSet()
-        for (query in pages) {
+    /** `page`'s block rows as each held `pages:blocks` page holds them, edited by `edit` and laid again. */
+    private fun rows(store: OptimisticLocalStore, page: PageId, edit: (List<JsonElement>) -> List<JsonElement>) {
+        for (query in store.getAllQueries<JsonElement>("pages:blocks")) {
+            if (query.args.get<String>("id") != page.raw) continue
             val value = query.value as? JsonObject ?: continue
             val held = value["page"] as? JsonArray ?: continue
-            val last = value.text("continueCursor")?.let { it !in cursors } ?: true
-            store.setQuery<JsonElement>("pages:blocks", query.args, JsonObject(value + ("page" to JsonArray(edit(held, last)))))
+            store.setQuery<JsonElement>("pages:blocks", query.args, JsonObject(value + ("page" to JsonArray(edit(held)))))
         }
     }
 
@@ -162,38 +154,44 @@ object Laid {
         return null
     }
 
-    /** `page`'s orders, edited by `edit` and laid again, when the outline is held. */
-    private fun orders(store: OptimisticLocalStore, page: PageId, edit: (List<JsonElement>) -> List<JsonElement>) {
-        val held = store.getQuery<List<JsonElement>>("pages:outline", mapOf("id" to page.raw)) ?: return
-        store.setQuery<List<JsonElement>>("pages:outline", mapOf("id" to page.raw), edit(held))
-    }
-
-    /** `id` placed after `after` (first when null) in the order of `parent`'s children. */
-    private fun within(held: List<JsonElement>, space: JsonElement, page: PageId, parent: String?, id: String, after: String?): List<JsonElement> {
-        val at = held.indexOfFirst { it.text("parent") == parent }
-        if (at < 0) return held + order(space, page, parent, listOf(id))
-        val list = blocks(held[at])
-        val index = after?.let { list.indexOf(it) + 1 } ?: 0
-        return held.mapIndexed { place, order ->
-            if (place == at) replaced(order, "blocks", ids(list.subList(0, index) + id + list.drop(index))) else order
+    /**
+     * `made` placed at `place` in the level beneath `parent` (the top level when null), in whichever
+     * held page of the level holds that place. Each takes the order of the row before it there: the
+     * run's row, with the order it chose, replaces the copy, and nothing on this device sorts by it.
+     */
+    private fun placed(store: OptimisticLocalStore, page: PageId, parent: String?, place: Place, made: List<JsonElement>) {
+        for (query in store.getAllQueries<JsonElement>("pages:blocks")) {
+            if (query.args.get<String>("id") != page.raw || query.args.get<String>("parent") != parent) continue
+            val value = query.value as? JsonObject ?: continue
+            val held = value["page"] as? JsonArray ?: continue
+            val at = when (place) {
+                Place.First -> if (query.args.get<JsonElement>("paginationOpts")?.text("cursor") == null) 0 else -1
+                is Place.After -> held.indexOfFirst { it.text("_id") == place.id }.let { if (it < 0) -1 else it + 1 }
+                Place.End -> if ((value["isDone"] as? JsonPrimitive)?.contentOrNull == "true") held.size else -1
+            }
+            if (at < 0) continue
+            val order = held.getOrNull(at - 1)?.let { (it as? JsonObject)?.get("order") }
+                ?: held.getOrNull(at)?.let { (it as? JsonObject)?.get("order") }
+                ?: JsonPrimitive("")
+            val laid = held.subList(0, at) + made.map { replaced(it, "order", order) } + held.subList(at, held.size)
+            store.setQuery<JsonElement>("pages:blocks", query.args, JsonObject(value + ("page" to JsonArray(laid))))
+            return
         }
     }
 
-    private fun blocks(order: JsonElement): List<String> =
-        ((order as? JsonObject)?.get("blocks") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-
-    private fun ids(list: List<String>): JsonArray = JsonArray(list.map(::JsonPrimitive))
-
-    private fun order(space: JsonElement, page: PageId, parent: String?, blocks: List<String>): JsonElement =
-        JsonObject(
-            mapOf(
-                "_id" to JsonPrimitive(minted(parent ?: page.raw)),
-                "_creationTime" to JsonPrimitive(0),
-                "space" to space,
-                "page" to JsonPrimitive(page.raw),
-                "blocks" to ids(blocks),
-            ) + (parent?.let { mapOf("parent" to JsonPrimitive(it)) } ?: emptyMap()),
-        )
+    /** The block of `id` has a block beneath it, as the write that gives it one sets. */
+    private fun nest(store: OptimisticLocalStore, page: PageId, id: String?) {
+        if (id == null) return
+        rows(store, page) { held ->
+            held.map {
+                if (it.text("_id") == id && (it as? JsonObject)?.get("nested") != JsonPrimitive(true)) {
+                    replaced(it, "nested", JsonPrimitive(true))
+                } else {
+                    it
+                }
+            }
+        }
+    }
 
     /** A new block's row, as its insert writes it. */
     private fun made(space: JsonElement, page: PageId, parent: String?, key: String, type: String, props: JsonElement, text: String): JsonElement =
@@ -204,6 +202,7 @@ object Laid {
                     "_creationTime" to JsonPrimitive(0),
                     "space" to space,
                     "page" to JsonPrimitive(page.raw),
+                    "order" to JsonPrimitive(""),
                     "key" to JsonPrimitive(key),
                     "type" to JsonPrimitive(type),
                     "props" to props,

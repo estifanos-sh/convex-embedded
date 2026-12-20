@@ -126,8 +126,6 @@ class Body(
     private val _uploads = MutableStateFlow<List<Upload>>(emptyList())
     val uploads: StateFlow<List<Upload>> = _uploads.asStateFlow()
 
-    private var kids: Map<BlockId, List<BlockId>> = emptyMap()
-
     private val running = MutableStateFlow(0)
 
     private val blocks = HashMap<BlockId, Block>()
@@ -136,23 +134,40 @@ class Body(
     private val keyed = HashMap<String, Block>()
     private var copied: List<BlockRow> = emptyList()
 
-    private val outline = client.live<List<OrderRow>>(scope, "pages:outline", mapOf("id" to page.raw))
-    private val pages = client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page.raw), Lists.PAGE) { it.id.raw }
+    /**
+     * One level of the page, read as `demos/notes/lib/outline.ts` reads it: the blocks beneath one
+     * block (the top level's under null), a page at a time in their order, and what the last read
+     * met of them. A read looks up only the rows between the first and last that differ, and lays
+     * again only when the ids moved other than by a page landing at the end of a level still loading.
+     */
+    private class Level(val pages: Pages<BlockRow>) {
+        var taken: List<BlockRow> = emptyList()
+        var ids: List<BlockId> = emptyList()
+        var done = false
+    }
+
+    /** The levels read, by the block each is beneath, null for the top level. */
+    private val levels = LinkedHashMap<BlockId?, Level>().apply { put(null, Level(open(null))) }
+
+    private fun open(parent: BlockId?): Pages<BlockRow> =
+        client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page.raw, "parent" to parent?.raw), Lists.PAGE) {
+            it.id.raw
+        }
 
     /**
-     * The outline's and the pages' answers the rows were last read at. The rows are read again once
-     * the transition that moved either has reached every subscription, so the outline and the
-     * pages are read at the same change (docs/spec/runtime/kotlin.yaml, Transitioned); a state flow
-     * keeps an equal answer, so a new one is a moved read.
+     * Each level's answer the rows were last read at. The rows are read again once the transition
+     * that moved any has reached every subscription, so every level is read at the same change
+     * (docs/spec/runtime/kotlin.yaml, Transitioned); a state flow keeps an equal answer, so a new one
+     * is a moved read.
      */
-    private class Seen(val outline: QueryState<List<OrderRow>>, val pages: PagesState<BlockRow>)
-
-    private var readAt: Seen? = null
+    private var readAt: Map<BlockId?, PagesState<BlockRow>>? = null
     private val transitions = scope.launch {
         client.transitionFlow.collect {
             val last = readAt
-            if (last != null && last.outline === outline.current && last.pages === pages.current) return@collect
-            readAt = Seen(outline.current, pages.current)
+            if (last != null && last.size == levels.size && levels.all { (parent, level) -> last[parent] === level.pages.current }) {
+                return@collect
+            }
+            readAt = levels.mapValues { it.value.pages.current }
             read()
         }
     }
@@ -251,14 +266,12 @@ class Body(
 
     fun reopen() {
         if (_phase.value is BodyPhase.Failed) _phase.value = BodyPhase.Asked
-        outline.reopen()
-        pages.reopen()
+        for (level in levels.values) level.pages.reopen()
     }
 
     fun close() {
         transitions.cancel()
-        outline.close()
-        pages.close()
+        for (level in levels.values) level.pages.close()
     }
 
     suspend fun settle() {
@@ -411,7 +424,6 @@ class Body(
         )
     }
 
-    private var taken: List<BlockRow> = emptyList()
     private val rows = HashMap<BlockId, BlockRow>()
 
     /** A caret waiting for the block a write made under `key` until its row is read. */
@@ -419,32 +431,23 @@ class Body(
 
     private var aim: Aim? = null
 
-    private var top: List<OrderRow>? = null
-    private var order: List<BlockId> = emptyList()
+    fun children(id: BlockId): List<BlockId> = levels[id]?.ids.orEmpty()
 
-    fun children(id: BlockId): List<BlockId> = kids[id].orEmpty()
-
-    private class Frame(val ids: List<BlockId>, val parent: BlockId?, val depth: Int) {
+    /** A level being walked: the blocks beneath `level`, the top level's when null. */
+    private class Frame(val level: BlockId?, val depth: Int) {
         var at = 0
         var number = 0
     }
 
+    /** Where the last walk stopped, at the end of the first level still loading; null to start over. */
     private var frames: ArrayList<Frame>? = null
     private val seen = HashSet<BlockId>()
-    private val holes = HashSet<BlockId>()
 
     private fun syncPhase() {
-        val outlineState = outline.current
-        val pagesState = pages.current
+        val failed = levels.values.firstNotNullOfOrNull { level -> level.pages.current.takeIf { it.broken } }
         when {
-            outlineState is QueryState.Failed ->
-                _phase.value = BodyPhase.Failed(outlineState.failure, outlineState.code)
-            pagesState is PagesState.FailedFirst ->
-                _phase.value = BodyPhase.Failed(pagesState.failure, pagesState.code)
-            pagesState is PagesState.Loaded && pagesState.tail is PagesState.Tail.FailedMore -> {
-                val fail = pagesState.tail
-                _phase.value = BodyPhase.Failed(fail.failure, fail.code)
-            }
+            failed != null ->
+                _phase.value = BodyPhase.Failed(failed.failureOrNull ?: return, failed.codeOrNull)
             loadedState != Loaded.None ->
                 _phase.value = BodyPhase.Ready(_entries.value, loadedState == Loaded.Whole)
             else ->
@@ -452,55 +455,91 @@ class Body(
         }
     }
 
+    /**
+     * Opens the level beneath each read block whose row is `nested`, and closes each level whose
+     * block no longer is: a block still under its optimistic id has no level to read yet. Returns the
+     * rows the closed levels held, which leave with them unless another level holds them.
+     */
+    private fun follow(): ArrayList<BlockRow> {
+        val wanted = HashSet<BlockId?>().apply { add(null) }
+        for (level in levels.values) {
+            for (row in level.pages.results) if (row.nested && !row.id.raw.startsWith("optimistic:")) wanted.add(row.id)
+        }
+        val left = ArrayList<BlockRow>()
+        val closing = levels.keys.filter { it !in wanted }
+        for (parent in closing) {
+            val level = levels.remove(parent) ?: continue
+            level.pages.close()
+            left.addAll(level.taken)
+        }
+        for (parent in wanted) if (parent !in levels) levels[parent] = Level(open(parent))
+        return left
+    }
+
     private fun read() {
-        val outlineState = outline.current
-        val pagesState = pages.current
-        if (outlineState is QueryState.Failed || pagesState.broken) {
+        val top = levels[null]?.pages?.current
+        if (top == null || top is PagesState.LoadingFirst || levels.values.any { it.pages.current.broken }) {
             syncPhase()
             return
         }
-        val orders = outlineState.valueOrNull ?: run {
-            syncPhase()
-            return
-        }
-        if (pagesState is PagesState.LoadingFirst) {
-            syncPhase()
-            return
-        }
-        if (pagesState is PagesState.Loaded && pagesState.tail == PagesState.Tail.CanLoadMore) {
-            pages.loadMore()
-        }
-        val results = pagesState.items
-        var start = 0
-        while (start < results.size && start < taken.size && results[start] === taken[start]) start++
-        var end = 0
-        while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
-        var reshaped = orders !== top
+        val departed = follow()
+        var reshaped = false
         var grown = false
+        var resumed = false
         var aimed: FocusTarget? = null
         val arrived = HashSet<BlockId>()
-        for (at in start until results.size - end) arrived.add(results[at].id)
-        for (at in start until results.size - end) {
-            val row = results[at]
-            val was = rows.put(row.id, row)
-            val waiting = aim
-            if (waiting != null && waiting.key == row.key) {
-                aimed = FocusTarget.BlockAt(row.key, waiting.selection)
-                aim = null
+        for (parent in levels.keys.toList()) {
+            val level = levels[parent] ?: continue
+            val state = level.pages.current
+            if (state is PagesState.Loaded && state.tail == PagesState.Tail.CanLoadMore) level.pages.loadMore()
+            val results = level.pages.current.items
+            val taken = level.taken
+            var start = 0
+            while (start < results.size && start < taken.size && results[start] === taken[start]) start++
+            var end = 0
+            while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
+            for (at in start until results.size - end) {
+                val row = results[at]
+                arrived.add(row.id)
+                val was = rows.put(row.id, row)
+                val waiting = aim
+                if (waiting != null && waiting.key == row.key) {
+                    aimed = FocusTarget.BlockAt(row.key, waiting.selection)
+                    aim = null
+                }
+                if (row.id in seen && was != null &&
+                    (was.type != row.type || was.props["start"] != row.props["start"] || was.nested != row.nested)
+                ) {
+                    reshaped = true
+                }
+                if (was == null) grown = true
+                val block = blocks[row.id] ?: keyed[row.key]?.let { landed(it, row.id) } ?: Block(row.id, row.key).also {
+                    blocks[row.id] = it
+                    keyed[row.key] = it
+                }
+                block.read(row)
             }
-            if (row.id in holes || (row.id in seen && (was == null || was.type != row.type || was.props["start"] != row.props["start"]))) {
-                reshaped = true
+            for (at in start until taken.size - end) departed.add(taken[at])
+            level.taken = results
+            val ids = if (start < taken.size - end || start < results.size - end) results.map { it.id } else level.ids
+            val done = level.pages.current.isExhausted
+            if (ids != level.ids || done != level.done) {
+                if (!level.done && ids.size >= level.ids.size && ids.subList(0, level.ids.size) == level.ids) {
+                    resumed = true
+                } else if (parent == null || parent in seen) {
+                    reshaped = true
+                }
             }
-            if (was == null) grown = true
-            val block = blocks[row.id] ?: keyed[row.key]?.let { landed(it, row.id) } ?: Block(row.id, row.key).also {
-                blocks[row.id] = it
-                keyed[row.key] = it
-            }
-            block.read(row)
+            level.ids = ids
+            level.done = done
         }
-        for (at in start until taken.size - end) {
-            val id = taken[at].id
-            if (id in arrived) continue
+        // A row a level left stays while another level holds it: a move lands in one level's answer
+        // and leaves the other's in its own.
+        val gone = departed.filter { it.id !in arrived }
+        val kept = if (gone.isEmpty()) emptySet() else levels.values.flatMapTo(HashSet()) { level -> level.taken.map { it.id } }
+        for (row in gone) {
+            val id = row.id
+            if (id in kept) continue
             rows.remove(id)
             blocks[id]?.takeIf { it.id == id }?.let {
                 blocks.remove(id)
@@ -510,74 +549,57 @@ class Body(
             }
             reshaped = true
         }
-        taken = results
-        if (orders !== top) {
-            top = orders
-            order = orders.firstOrNull { it.parent == null }?.blocks.orEmpty()
-            kids = orders.mapNotNull { row -> row.parent?.let { it to row.blocks } }.toMap()
-        }
         val first = loadedState == Loaded.None
-        if (pagesState.isExhausted && loadedState != Loaded.Whole) {
+        if (loadedState != Loaded.Whole && levels.values.all { it.done }) {
             loadedState = Loaded.Whole
             grown = true
         }
         if (reshaped || first) frames = null
-        if (frames == null || grown) lay()
+        if (frames == null || grown || resumed) lay()
         if (loadedState == Loaded.None) loadedState = Loaded.Prefix
         syncPhase()
         if (aimed != null) requestFocus(aimed)
     }
 
+    /**
+     * The entries the levels spell: each block once, in its level's order, beneath a block only when
+     * it is not collapsed; until every page answered, the prefix up to the end of the first level
+     * still loading (`docs/spec/principles.yaml, Deterministic`). A level that grows only at its end
+     * resumes the walk where it stopped.
+     */
     private fun lay() {
-        if (top == null) return
-        val whole = loadedState == Loaded.Whole
         val resumed = frames
-        val walk = resumed ?: arrayListOf(Frame(order, null, 0))
+        val walk = resumed ?: arrayListOf(Frame(null, 0))
         val next = ArrayList<Entry>()
-        val last = if (resumed != null) null else _entries.value.lastOrNull { it.id in rows }?.id
-        if (resumed == null) {
-            seen.clear()
-            holes.clear()
-        }
-        var passed = resumed != null || last == null
-        var missing = -1
+        if (resumed == null) seen.clear()
         while (walk.isNotEmpty()) {
             val frame = walk.last()
-            if (frame.at == frame.ids.size) {
+            val level = levels[frame.level]
+            val ids = level?.ids.orEmpty()
+            if (frame.at >= ids.size) {
+                if (level?.done != true) break
                 walk.removeAt(walk.size - 1)
                 continue
             }
-            val id = frame.ids[frame.at]
-            val row = rows[id]
-            if (row == null) {
-                if (!whole) {
-                    if (missing < 0) missing = next.size
-                    if (passed) break
-                    holes.add(id)
-                }
-                frame.at++
-                continue
-            }
+            val id = ids[frame.at]
             frame.at++
+            val row = rows[id] ?: continue
             if (!seen.add(id)) continue
-            if (id == last) passed = true
             frame.number = if (row.type == "numberedListItem") {
                 val customStart = (row.props["start"] as? JsonPrimitive)?.doubleOrNull?.toInt()
                 if (frame.number == 0) customStart ?: 1 else frame.number + 1
             } else {
                 0
             }
-            next.add(Entry(id, row.key, frame.parent, frame.depth, frame.number))
-            if (id !in _collapsed.value) walk.add(Frame(children(id), id, frame.depth + 1))
+            next.add(Entry(id, row.key, frame.level, frame.depth, frame.number))
+            if (row.nested && !id.raw.startsWith("optimistic:") && id !in _collapsed.value) {
+                walk.add(Frame(id, frame.depth + 1))
+            }
         }
         frames = walk
         if (resumed != null) {
             if (next.isNotEmpty()) _entries.value = _entries.value + next
             return
-        }
-        if (!passed && missing >= 0) {
-            next.subList(missing, next.size).clear()
-            frames = null
         }
         if (next != _entries.value) _entries.value = next
     }
