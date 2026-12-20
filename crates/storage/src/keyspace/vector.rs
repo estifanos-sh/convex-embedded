@@ -796,12 +796,10 @@ impl Resident {
     /// docs/spec/storage/layout.md, Vectors
     fn patch(&mut self, ordinal: usize, chunk: Option<&[u8]>) -> bool {
         match (chunk, ordinal.cmp(&self.chunks.len())) {
-            (None, std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => {
-                self.chunks.truncate(ordinal);
-            }
+            (None, _) => self.chunks.truncate(ordinal),
             (Some(chunk), std::cmp::Ordering::Less) => self.chunks[ordinal] = chunk.into(),
             (Some(chunk), std::cmp::Ordering::Equal) => self.chunks.push(chunk.into()),
-            (_, std::cmp::Ordering::Greater) => return false,
+            (Some(_), std::cmp::Ordering::Greater) => return false,
         }
         true
     }

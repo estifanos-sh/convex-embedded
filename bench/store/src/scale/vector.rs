@@ -199,6 +199,36 @@ fn filtered(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
     ))
 }
 
+/// docs/spec/search/vector.yaml, Resident
+fn emptied(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = open(dir, &format!("scale-vector-emptied-{n}"), 64)?;
+    fill(&store, (0, n), 64, &|_| "a")?;
+    search(&store, 64, None)?;
+    store.run().start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })?;
+    for at in 0..32 {
+        let write = RunWrite::Delete {
+            table: ROWS.to_owned(),
+            id: crate::fixture::minted(ROWS, at),
+            root: true,
+        };
+        store.run().write(&write, ROOM, &[])?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    let before = work(&store);
+    search(&store, 64, None)?;
+    Ok(work(&store) - before)
+}
+
 /// docs/spec/search/cost.yaml, Write: what one commit inserting a batch of rows stages, a row.
 fn staged(dir: &Path, dimensions: usize) -> Result<u64, StorageError> {
     let store = open(
@@ -247,7 +277,15 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         small.1,
         large.1,
     );
-    if write && read && scored {
+    let emptied = super::flat(
+        "S19",
+        "vector filter",
+        "engine work a search after a commit empties two chunks",
+        n as u64,
+        emptied(dir, n)?,
+        emptied(dir, 10 * n)?,
+    );
+    if write && read && scored && emptied {
         Ok(())
     } else {
         Err(StorageError::Invariant(
