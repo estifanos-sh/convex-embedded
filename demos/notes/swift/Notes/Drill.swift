@@ -41,6 +41,7 @@ import SwiftUI
 @MainActor
 final class Drill {
   private let log = Logger(subsystem: "dev.convex.embedded.notes", category: "drill")
+  let rendered = Rendered()
 
   func run(_ app: AppModel) async {
     let arguments = ProcessInfo.processInfo.arguments
@@ -127,6 +128,8 @@ final class Drill {
       await accept(String(step.dropFirst("accept:".count)), workspace)
     } else if step.hasPrefix("screen:") {
       await screen(String(step.dropFirst("screen:".count)), workspace)
+    } else if step.hasPrefix("scale.") {
+      await scale(String(step.dropFirst("scale.".count)), app, workspace)
     }
     log.notice("drill \(step, privacy: .public) done")
   }
@@ -659,6 +662,276 @@ final class Drill {
     var transaction = Transaction()
     transaction.disablesAnimations = true
     return withTransaction(transaction, change)
+  }
+}
+/// Counts each body a drill-counted view runs, so `scale.keys` and `scale.remote` report the renders
+/// a keystroke or a remote change costs. The drill owns it and hands it to the views through the
+/// environment; it is no observable, so counting a body never invalidates one.
+@MainActor
+final class Rendered {
+  private(set) var counts: [String: Int] = [:]
+
+  func count(_ name: String) {
+    counts[name, default: 0] += 1
+  }
+
+  func delta(_ before: [String: Int]) -> String {
+    counts.keys.sorted().map { "\($0)=\(counts[$0, default: 0] - before[$0, default: 0])" }.joined(separator: ",")
+  }
+}
+
+extension EnvironmentValues {
+  @Entry var rendered: Rendered?
+}
+
+/// The display's frames, awaited one at a time: each answers its timestamp.
+@MainActor
+private final class Ticker: NSObject {
+  private var link: CADisplayLink?
+  private var waiting: CheckedContinuation<CFTimeInterval, Never>?
+  private(set) var budget = 1.0 / 60
+
+  override init() {
+    super.init()
+    let link = CADisplayLink(target: self, selector: #selector(tick))
+    link.add(to: .main, forMode: .common)
+    self.link = link
+  }
+
+  @objc private func tick(_ link: CADisplayLink) {
+    budget = link.targetTimestamp - link.timestamp
+    waiting?.resume(returning: link.timestamp)
+    waiting = nil
+  }
+
+  func next() async -> CFTimeInterval {
+    await withCheckedContinuation { waiting = $0 }
+  }
+
+  func stop() {
+    link?.invalidate()
+    link = nil
+  }
+}
+
+/// The scale drill (`-drill scale.<step>`), which `.rifts/scale` drives against a seeded account:
+/// `home` logs when the space list first answers after launch, `list:<space>` shows a space and
+/// logs when its pages answer and show, `scroll:<points>` scrolls the visible list to its end and
+/// back at that many points a frame, logging frame times and memory, `create:<space>|<n>` makes
+/// and opens `n` pages as Write does, `open:<space>|<n>` opens `n` of its pages,
+/// `keys:<space>|<n>` types `n` keys into the title of the space's first page and logs the renders
+/// each costs, and `remote:<space>|<n>` logs the renders each of the next `n` answers of the
+/// space's pages costs.
+extension Drill {
+  fileprivate static let scaleLog = Logger(subsystem: "dev.convex.embedded.notes", category: "drill")
+
+  func scale(_ step: String, _ app: AppModel, _ workspace: Workspace) async {
+    let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+    let argument = parts.count > 1 ? parts[1] : ""
+    let pair = argument.split(separator: "|", maxSplits: 1).map(String.init)
+    let count = pair.count > 1 ? Int(pair[1]) ?? 1 : 1
+    let log = Self.scaleLog
+    await until { workspace.spaces.value != nil || workspace.spaces.failed != nil }
+    switch parts[0] {
+    case "home":
+      let answered = Self.sinceLaunch()
+      log.notice("drill scale home answered \(answered, format: .fixed(precision: 1), privacy: .public) spaces \(workspace.spaces.value?.count ?? -1, privacy: .public) failed \(workspace.spaces.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
+      if workspace.spaces.failed != nil, case .failure(let error)? = await first(workspace.client, "spaces:list", [:]) {
+        log.notice("drill scale home refusal \(describe(error), privacy: .public) \(String(describing: error), privacy: .public)")
+      }
+      let ticker = Ticker()
+      _ = await ticker.next()
+      _ = await ticker.next()
+      log.notice("drill scale home shown \(Self.sinceLaunch(), format: .fixed(precision: 1), privacy: .public) mem \(Self.footprint(), privacy: .public)")
+      let models = workspace.ordered
+      await until { models.allSatisfy { $0.pages.value != nil || $0.pages.failed != nil } }
+      _ = await ticker.next()
+      ticker.stop()
+      log.notice("drill scale home counted \(Self.sinceLaunch(), format: .fixed(precision: 1), privacy: .public) failed \(models.count { $0.pages.failed != nil }, privacy: .public) mem \(Self.footprint(), privacy: .public)")
+    case "spaces":
+      // `<prefix>|<n>`: n shared spaces named `<prefix><i>`, made as New space makes one.
+      var made: [Double] = []
+      for index in 0..<count {
+        let start = ContinuousClock.now
+        _ = await workspace.create(.shared, title: "\(pair[0])\(index)")
+        made.append(Self.ms(start))
+      }
+      await until { app.connection.stance.unsent == 0 }
+      let sorted = made.sorted()
+      log.notice("drill scale spaces \(count, privacy: .public) p50 \(sorted.isEmpty ? 0 : sorted[sorted.count / 2], format: .fixed(precision: 1), privacy: .public) max \(sorted.last ?? 0, format: .fixed(precision: 1), privacy: .public) mem \(Self.footprint(), privacy: .public)")
+    case "list":
+      guard let space = workspace.ordered.first(where: { $0.name == argument }) else {
+        return log.notice("drill scale list refused: no space \(argument, privacy: .public)")
+      }
+      let start = ContinuousClock.now
+      still { workspace.show(.space(space.id)) }
+      await until { space.pages.value != nil || space.pages.failed != nil }
+      let answered = Self.ms(start)
+      let ticker = Ticker()
+      _ = await ticker.next()
+      _ = await ticker.next()
+      ticker.stop()
+      log.notice("drill scale list \(argument, privacy: .public) answered \(answered, format: .fixed(precision: 1), privacy: .public) shown \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) rows \(space.tree.rows.count, privacy: .public) failed \(space.pages.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
+    case "scroll":
+      await scroll(CGFloat(Double(argument) ?? 40))
+    case "create":
+      guard let space = workspace.ordered.first(where: { $0.name == pair[0] }) else { return }
+      await until { space.pages.value != nil }
+      for index in 0..<count {
+        let start = ContinuousClock.now
+        do {
+          let made: PageID = try await workspace.client.mutation(
+            "pages:create", with: ["space": space.id, "parent": nil, "after": nil, "title": "Scale \(index)"])
+          let answered = Self.ms(start)
+          let page = workspace.page(made, in: space)
+          still { workspace.show(.page(made, space.id)) }
+          await until { page.loaded || page.unavailable != nil }
+          let opened = Self.ms(start)
+          await until { app.connection.stance.unsent == 0 }
+          log.notice("drill scale create \(index, privacy: .public) answered \(answered, format: .fixed(precision: 1), privacy: .public) opened \(opened, format: .fixed(precision: 1), privacy: .public) settled \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) mem \(Self.footprint(), privacy: .public)")
+        } catch {
+          log.notice("drill scale create \(index, privacy: .public) failed \(describe(error), privacy: .public)")
+        }
+        still { workspace.path = [.space(space.id)] }
+      }
+    case "open":
+      guard let space = workspace.ordered.first(where: { $0.name == pair[0] }) else { return }
+      await until { space.pages.value != nil }
+      let rows = space.tree.rows
+      guard !rows.isEmpty else { return }
+      for index in 0..<count {
+        let row = rows[(index * 7919) % rows.count]
+        let start = ContinuousClock.now
+        let page = workspace.page(row.page, in: space)
+        still { workspace.show(.page(row.page, space.id)) }
+        await until { page.loaded || page.unavailable != nil }
+        log.notice("drill scale open \(index, privacy: .public) loaded \(Self.ms(start), format: .fixed(precision: 1), privacy: .public)")
+        still { workspace.path = [.space(space.id)] }
+      }
+    case "keys":
+      guard let space = workspace.ordered.first(where: { $0.name == pair[0] }) else { return }
+      await until { space.pages.value != nil }
+      guard let first = space.tree.rows.first else { return }
+      let page = workspace.page(first.page, in: space)
+      still { workspace.show(.page(first.page, space.id)) }
+      await until { page.loaded || page.unavailable != nil }
+      await until { app.connection.stance.unsent == 0 }
+      for index in 0..<count {
+        let before = rendered.counts
+        let start = ContinuousClock.now
+        page.type(page.title.draft + "k")
+        await page.title.settle()
+        let answered = space.pages.answers
+        await until { app.connection.stance.unsent == 0 }
+        log.notice("drill scale key \(index, privacy: .public) settled \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) answers \(space.pages.answers - answered, privacy: .public) renders \(self.rendered.delta(before), privacy: .public)")
+      }
+    case "remote":
+      guard let space = workspace.ordered.first(where: { $0.name == pair[0] }) else { return }
+      await until { space.pages.value != nil }
+      log.notice("drill scale remote ready")
+      for index in 0..<count {
+        let before = rendered.counts
+        let answers = space.pages.answers
+        await until { space.pages.answers > answers }
+        let ticker = Ticker()
+        _ = await ticker.next()
+        _ = await ticker.next()
+        ticker.stop()
+        log.notice("drill scale remote \(index, privacy: .public) renders \(self.rendered.delta(before), privacy: .public)")
+      }
+    default:
+      log.notice("drill scale refused: no step \(step, privacy: .public)")
+    }
+  }
+
+  /// Scrolls the largest visible list to its end and back, `speed` points a frame, waiting at the
+  /// end for a page still landing to grow it.
+  private func scroll(_ speed: CGFloat) async {
+    let log = Self.scaleLog
+    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+    var found: [UIScrollView] = []
+    func walk(_ view: UIView) {
+      if let scroller = view as? UIScrollView, scroller.window != nil, !scroller.isHidden, scroller.bounds.height > 200 {
+        found.append(scroller)
+      }
+      view.subviews.forEach(walk)
+    }
+    windows.filter(\.isKeyWindow).forEach(walk)
+    guard let scroller = found.max(by: { $0.contentSize.height < $1.contentSize.height }) else {
+      return log.notice("drill scale scroll refused: no list")
+    }
+    let before = rendered.counts
+    let ticker = Ticker()
+    let top = -scroller.adjustedContentInset.top
+    var offset = top
+    scroller.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+    var last = await ticker.next()
+    var frames: [Double] = []
+    let startMemory = Self.footprint()
+    var peak = startMemory
+    var down = true
+    var waited = 0
+    var turned = 0.0
+    while true {
+      let bottom = scroller.contentSize.height - scroller.bounds.height + scroller.adjustedContentInset.bottom
+      if down {
+        if offset >= bottom {
+          waited += 1
+          if waited > 30 {
+            down = false
+            turned = offset
+          }
+        } else {
+          waited = 0
+          offset = min(offset + speed, bottom)
+        }
+      } else {
+        if offset <= top { break }
+        offset = max(offset - speed, top)
+      }
+      scroller.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+      let now = await ticker.next()
+      frames.append((now - last) * 1000)
+      last = now
+      if frames.count % 30 == 0 { peak = max(peak, Self.footprint()) }
+    }
+    let budget = ticker.budget * 1000
+    ticker.stop()
+    let sorted = frames.sorted()
+    let at = { (fraction: Double) in sorted[min(sorted.count - 1, Int(Double(sorted.count) * fraction))] }
+    let hitches = frames.filter { $0 > budget * 1.5 }
+    let hitched = hitches.reduce(0) { $0 + ($1 - budget) }
+    let seconds = frames.reduce(0, +) / 1000
+    log.notice("drill scale scroll frames \(frames.count, privacy: .public) height \(turned, format: .fixed(precision: 0), privacy: .public) budget \(budget, format: .fixed(precision: 2), privacy: .public) p50 \(at(0.5), format: .fixed(precision: 2), privacy: .public) p99 \(at(0.99), format: .fixed(precision: 2), privacy: .public) max \(sorted.last ?? 0, format: .fixed(precision: 2), privacy: .public) hitches \(hitches.count, privacy: .public) hitchMsPerS \(hitched / max(seconds, 0.001), format: .fixed(precision: 1), privacy: .public) mem \(startMemory, privacy: .public) peak \(peak, privacy: .public) end \(Self.footprint(), privacy: .public) renders \(self.rendered.delta(before), privacy: .public)")
+  }
+
+  fileprivate static func ms(_ start: ContinuousClock.Instant) -> Double {
+    let elapsed = start.duration(to: .now)
+    return Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+  }
+
+  /// Milliseconds since the process started, as the kernel records its start.
+  fileprivate static func sinceLaunch() -> Double {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return -1 }
+    let start = info.kp_proc.p_starttime
+    var now = timeval()
+    gettimeofday(&now, nil)
+    return Double(now.tv_sec - start.tv_sec) * 1000 + Double(now.tv_usec - start.tv_usec) / 1000
+  }
+
+  /// The process's physical footprint in MiB, what iOS kills an app on.
+  fileprivate static func footprint() -> Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    return result == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : -1
   }
 }
 #endif

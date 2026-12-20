@@ -23,6 +23,9 @@ struct NotesApp: App {
     WindowGroup {
       RootScreen(app: app)
         .tint(Theme.accentBase)
+        #if DRILL
+        .environment(\.rendered, drill.rendered)
+        #endif
         .onOpenURL { app.opened($0) }
         .task {
           await app.start()

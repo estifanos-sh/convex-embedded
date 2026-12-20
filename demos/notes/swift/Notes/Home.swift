@@ -153,8 +153,14 @@ private struct SpaceLine: View {
   @Binding var ending: SpaceModel?
   @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 36
   @Environment(\.dynamicTypeSize) private var type
+  #if DRILL
+  @Environment(\.rendered) private var rendered
+  #endif
 
   var body: some View {
+    #if DRILL
+    let _ = rendered?.count("space")
+    #endif
     let large = type.isAccessibilitySize
     Button {
       workspace.show(locked && workspace.lock == .locked ? .devices : .space(space.id))
@@ -432,8 +438,14 @@ private struct TreeLine: View {
   let space: SpaceModel
   let row: Tree.Row
   let nested: Bool
+  #if DRILL
+  @Environment(\.rendered) private var rendered
+  #endif
 
   var body: some View {
+    #if DRILL
+    let _ = rendered?.count("tree")
+    #endif
     let open = !space.collapsed.contains(row.page)
     let favorite = workspace.pinned.contains(row.page)
     Button {
