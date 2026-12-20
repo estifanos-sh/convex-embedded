@@ -2,7 +2,7 @@
 
 use super::{
     Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Entry, KeyringEntry, Keys, Kind, Log,
-    Member, Op, Proposed, Sent,
+    Member, Op, Proposed,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -325,18 +325,8 @@ impl Keys {
         self.counted.reappended += count;
         let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
-            audience.ring.proposed = Some(Proposed {
-                sent: Sent::Out(appended),
-                calls,
-                prev,
-                tip,
-                length,
-                entries: stored,
-                owed: Vec::new(),
-                rekeyed: None,
-                rekeys: false,
-                staging: None,
-            });
+            audience.ring.proposed =
+                Some(Proposed::out(appended, calls, (prev, tip), length, stored));
         }
         self.hold(name);
         Ok(true)

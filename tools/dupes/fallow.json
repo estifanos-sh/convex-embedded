@@ -306,7 +306,7 @@
     "packages/embedded/src/sequence/starts.ts:67-71|packages/embedded/src/sequence/starts.ts:83-87",
     "packages/embedded/src/node/host.ts:47-55|packages/embedded/src/schema/analysis.ts:71-79",
     "packages/embedded/src/sequence/chunk/writers.ts:7-14|packages/embedded/src/sequence/fold/rows.ts:179-186",
-    "packages/embedded/src/component/chunked/log.ts:119-123|packages/embedded/src/server/replays.ts:1043-1047",
+    "packages/embedded/src/component/chunked/log.ts:119-123|packages/embedded/src/server/replays.ts:1046-1050",
     "packages/embedded/src/schema/analysis.ts:321-328|packages/embedded/src/schema/shape.ts:44-52",
     "crates/runtime/gate/convex/intl_list.ts:71-76|crates/runtime/gate/convex/intl_names.ts:149-152",
     "packages/embedded/src/runtime/globals/intl/datetime.ts:418-422|packages/embedded/src/runtime/globals/intl/number.ts:238-242",

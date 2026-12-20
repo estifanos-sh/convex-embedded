@@ -195,6 +195,30 @@ struct Proposed {
     staging: Option<Box<Draft>>,
 }
 
+impl Proposed {
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn out(
+        appended: u64,
+        calls: Vec<Object>,
+        (prev, tip): (Digest, Digest),
+        length: u64,
+        entries: Vec<KeyringEntry>,
+    ) -> Self {
+        Self {
+            sent: Sent::Out(appended),
+            calls,
+            prev,
+            tip,
+            length,
+            entries,
+            owed: Vec::new(),
+            rekeyed: None,
+            rekeys: false,
+            staging: None,
+        }
+    }
+}
+
 /// docs/spec/sync/keys.yaml, Paged
 type Filed = Vec<Digest>;
 

@@ -99,16 +99,8 @@ impl Keys {
         let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                sent: Sent::Out(appended),
-                calls,
-                prev,
-                tip,
-                length,
-                entries: stored,
                 owed: owed.into_iter().collect(),
-                rekeyed: None,
-                rekeys: false,
-                staging: None,
+                ..Proposed::out(appended, calls, (prev, tip), length, stored)
             });
         }
         self.hold(name);
@@ -278,16 +270,8 @@ impl Keys {
         let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                sent: Sent::Out(appended),
-                calls,
-                prev,
-                tip,
-                length,
-                entries: stored,
                 owed: vec![owed],
-                rekeyed: None,
-                rekeys: false,
-                staging: None,
+                ..Proposed::out(appended, calls, (prev, tip), length, stored)
             });
         }
         self.hold(name);

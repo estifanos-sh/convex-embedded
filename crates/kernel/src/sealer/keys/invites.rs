@@ -6,9 +6,7 @@ use storage::{KeyringAudience, KeyringEntry, KeyringJoin, KeyringLink, KeyringMi
 use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
-use super::{
-    Audience, Found, Keys, Proposed, Sent, args, bytes_of, encoded, fixed, read, text, wrap_of,
-};
+use super::{Audience, Found, Keys, Proposed, args, bytes_of, encoded, fixed, read, text, wrap_of};
 
 /// docs/spec/sync/keys.yaml, Invited
 pub(super) const JOIN: &str = "_embedded/keyrings:join";
@@ -568,18 +566,8 @@ impl Keys {
         self.proposals.insert(appended, root);
         let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
-            audience.ring.proposed = Some(Proposed {
-                sent: Sent::Out(appended),
-                calls,
-                prev,
-                tip,
-                length,
-                entries: stored,
-                owed: Vec::new(),
-                rekeyed: None,
-                rekeys: false,
-                staging: None,
-            });
+            audience.ring.proposed =
+                Some(Proposed::out(appended, calls, (prev, tip), length, stored));
         }
         self.hold(name);
         Ok(appended)

@@ -3,7 +3,7 @@
 use super::{
     Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Grantee, Hex, Key, KeyringEntry,
     KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Owed, Proposed,
-    Recipient, Rooted, STAGED, Sent, Successor, Value, Wrap, encoded, kind_byte, marked, text,
+    Recipient, Rooted, STAGED, Successor, Value, Wrap, encoded, kind_byte, marked, text,
 };
 
 impl Keys {
@@ -105,18 +105,7 @@ impl Keys {
         self.proposals.insert(appended, root);
         let calls = self.calls_since(appended);
         if let Some(ring) = self.rings.get_mut(&root) {
-            ring.proposed = Some(Proposed {
-                sent: Sent::Out(appended),
-                calls,
-                prev,
-                tip,
-                length,
-                entries: stored,
-                owed: Vec::new(),
-                rekeyed: None,
-                rekeys: false,
-                staging: None,
-            });
+            ring.proposed = Some(Proposed::out(appended, calls, (prev, tip), length, stored));
         }
         Ok(true)
     }
