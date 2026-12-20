@@ -43,11 +43,13 @@ export const write = mutation({
     if (retiredWriter !== null || retiredKey !== null)
       throw peerRefused("A retired replica, or a key one listed, holds no directory row.");
     for await (const account of ctx.db
-      .query("keyrings")
+      .query("accounts")
       .withIndex("by_user", (q) => q.eq("user", user))) {
       const seated = await ctx.db
         .query("seats")
-        .withIndex("by_keyring_and_member", (q) => q.eq("keyring", account._id).eq("member", key))
+        .withIndex("by_keyring_and_member", (q) =>
+          q.eq("keyring", account.keyring).eq("member", key),
+        )
         .first();
       if (seated?.joined === false)
         throw peerRefused("A device its account's log removed holds no directory row.");

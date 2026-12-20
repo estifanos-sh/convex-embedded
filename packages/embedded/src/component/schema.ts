@@ -565,9 +565,12 @@ export default defineSchema({
     reappended: v.optional(v.number()),
   })
     .index("by_root", ["root"])
-    .index("by_user", ["user"])
     .index("by_row", ["row"])
     .index("by_table_and_row_and_status", ["table", "row", "status.kind"]),
+  /** docs/spec/sync/keys.yaml, Headed */
+  accounts: defineTable({ user: v.string(), root: v.string(), keyring: v.id("keyrings") })
+    .index("by_user", ["user"])
+    .index("by_keyring", ["keyring"]),
   /** {@link Sealer}, {@link Retained}, {@link Staged}, {@link Succeeded} */
   entries: defineTable({
     keyring: v.id("keyrings"),

@@ -208,6 +208,10 @@ export class Reaper {
         left,
       );
     if (left === 0) return 0;
+    for await (const account of db
+      .query("accounts")
+      .withIndex("by_keyring", (q) => q.eq("keyring", keyring)))
+      await db.delete("accounts", account._id);
     await db.delete("keyrings", keyring);
     return left - 1;
   }

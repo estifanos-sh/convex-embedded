@@ -989,7 +989,9 @@ Appended:
     dismisses, keeps that member's seat as `joined: false` and deletes, in the same transaction, the
     directory row listing its key, which a later `Add` lists again (sync/peers.yaml, Admitted).
     Whether a device is a current member is one indexed read of its own seat, never a read of the
-    keyring's seats, so a keyring's cost does not grow with its membership.
+    keyring's seats, so a keyring's cost does not grow with its membership; whether a user is, one
+    indexed read of its accounts' rows and one of the keyring's entries naming each (Headed), never
+    a read of an account's head.
     A root is appended only by its principal: an account's by the user it names, and an audience's
     by a user one of whose account roots it names as its member, and a row's audience roots form
     a chain: a second is admitted only when its second entry `Succeeds` the row's newest keyed root
@@ -1101,9 +1103,13 @@ Headed:
     is `reaped` (Gone). An audience's `members` counts the `Root` and the `Add`s it admitted less
     the `Remove`s of members it held, which a `Key` checks its staged wraps against (Staged).
     `generations` counts the `Key`s the log holds, and a successor's `reappended` the length of the
-    log it succeeds through the newest entry it re-appended (Reappended). Digests and ids are
-    lowercase hex.
-  from: [Appended, Retained, Succeeded, Reappended, Staged, Gone]
+    log it succeeds through the newest entry it re-appended (Reappended). Apart from its head, an
+    account's root keeps one `accounts` row naming its user, its root and its head, written with
+    the head, never changed and deleted with it (Gone), which every read that asks which accounts
+    a user holds or whose log a keyring is reads in place of the head, so an append to an account's
+    log, which writes its head, re-runs no read of another keyring. Digests and ids are lowercase
+    hex.
+  from: [Appended, Retained, Succeeded, Reappended, Staged, Gone, principles.Cost]
 
 Attributed:
   rule: >-

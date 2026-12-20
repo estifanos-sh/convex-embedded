@@ -29,6 +29,7 @@ import type {
   Attributed,
   Borne,
   Generation,
+  Headed,
   Hosted,
   Invited,
   Keyring as Log,
@@ -241,14 +242,14 @@ export class Keyrings {
       (audience
         ? (await named.seat(Hex.encode(first.entry.body.op.member.key))) ===
           Keyrings.#seated(first.entry.body.op.member)
-        : await this.#added(head, first.entry.body.op.member.key))
+        : await this.#added(head._id, first.entry.body.op.member.key))
     )
       return { root: head.root, head: head.head, length: head.length };
     // {@link Approved}
     if (
       first?.entry.body.op.op === "approved" &&
       !audience &&
-      (await this.#added(head, first.entry.body.op.member))
+      (await this.#added(head._id, first.entry.body.op.member))
     )
       return { root: head.root, head: head.head, length: head.length };
     if (run !== undefined && run.count > (run.sealers ?? 0)) await this.#void(ctx, head._id);
@@ -943,11 +944,8 @@ export class Keyrings {
         .withIndex("by_key", (q) => q.eq("key", key))
         .unique();
       if (listed === null) continue;
-      for await (const seated of this.ctx.db
-        .query("seats")
-        .withIndex("by_member_and_joined", (q) => q.eq("member", key).eq("joined", true))) {
-        const account = await this.ctx.db.get("keyrings", seated.keyring);
-        if (account?.user === undefined || !(await named.holds(account.root))) continue;
+      for await (const account of this.#seating(key)) {
+        if (!(await named.holds(account.root))) continue;
         homes.push(listed.relay === undefined ? { key } : { key, relay: listed.relay });
         break;
       }
@@ -963,10 +961,7 @@ export class Keyrings {
   ): Promise<string[]> {
     if (name === undefined) {
       const roots: string[] = [];
-      for await (const head of this.ctx.db
-        .query("keyrings")
-        .withIndex("by_user", (q) => q.eq("user", user ?? principal)))
-        roots.push(head.root);
+      for await (const account of this.#accounts(user ?? principal)) roots.push(account.root);
       return roots;
     }
     const head = await this.#newest(this.ctx, name.table, name.row);
@@ -1083,6 +1078,8 @@ export class Keyrings {
       // docs/spec/fields/sealed.yaml, Audience
       status: name.kind === "row" && !name.keyed ? { kind: "keyless" } : { kind: "staged" },
     });
+    if (name.kind === "account")
+      await ctx.db.insert("accounts", { user: name.user, root, keyring: id });
     const head = await ctx.db.get("keyrings", id);
     if (head === null) throw refused(`keyring ${root} was not written`);
     return head;
@@ -1161,12 +1158,8 @@ export class Keyrings {
     }
     const left = new Set<string>();
     for (const signer of signers)
-      for await (const seat of this.ctx.db
-        .query("seats")
-        .withIndex("by_member_and_joined", (q) => q.eq("member", signer).eq("joined", true))) {
-        const account = await this.ctx.db.get("keyrings", seat.keyring);
+      for await (const account of this.#seating(signer)) {
         if (
-          account?.user !== undefined &&
           !left.has(account.root) &&
           !(await named.holds(account.root)) &&
           (await this.#named(old, account.root, length))
@@ -1256,9 +1249,7 @@ export class Keyrings {
   /** {@link Appended} */
   async #removal(principal: string, head: Head, named: Named): Promise<number | undefined> {
     let removal: number | undefined;
-    for await (const account of this.ctx.db
-      .query("keyrings")
-      .withIndex("by_user", (q) => q.eq("user", principal))) {
+    for await (const account of this.#accounts(principal)) {
       let removed: number | undefined;
       for await (const row of this.ctx.db
         .query("entries")
@@ -1318,9 +1309,7 @@ export class Keyrings {
     if (head.user !== undefined) return head.user === principal ? "member" : undefined;
     const named = new Named(this.ctx, head._id, false);
     let seat: Seat | undefined;
-    for await (const account of this.ctx.db
-      .query("keyrings")
-      .withIndex("by_user", (q) => q.eq("user", principal))) {
+    for await (const account of this.#accounts(principal)) {
       const held = await named.seat(account.root);
       if (held === "member") return held;
       seat ??= held;
@@ -1337,14 +1326,32 @@ export class Keyrings {
     return held;
   }
 
-  async #added(head: Head, member: Uint8Array): Promise<boolean> {
+  async #added(keyring: Id<"keyrings">, member: Uint8Array): Promise<boolean> {
     const seat = await this.ctx.db
       .query("seats")
       .withIndex("by_keyring_and_member", (q) =>
-        q.eq("keyring", head._id).eq("member", Hex.encode(member)),
+        q.eq("keyring", keyring).eq("member", Hex.encode(member)),
       )
       .first();
     return seat?.joined === true;
+  }
+
+  /** {@link Headed} */
+  #accounts(user: string) {
+    return this.ctx.db.query("accounts").withIndex("by_user", (q) => q.eq("user", user));
+  }
+
+  /** {@link Headed} */
+  async *#seating(member: string) {
+    for await (const seat of this.ctx.db
+      .query("seats")
+      .withIndex("by_member_and_joined", (q) => q.eq("member", member).eq("joined", true))) {
+      const account = await this.ctx.db
+        .query("accounts")
+        .withIndex("by_keyring", (q) => q.eq("keyring", seat.keyring))
+        .unique();
+      if (account !== null) yield account;
+    }
   }
 
   /** {@link Attributed} */
@@ -1360,11 +1367,9 @@ export class Keyrings {
       return (await this.#holds(head, device, known, joined)) ? head : undefined;
     if (known.signers.has(device)) return known.signers.get(device);
     let signs: Head | undefined;
-    for await (const account of this.ctx.db
-      .query("keyrings")
-      .withIndex("by_user", (q) => q.eq("user", principal)))
-      if (await this.#added(account, signer)) {
-        signs = account;
+    for await (const account of this.#accounts(principal))
+      if (await this.#added(account.keyring, signer)) {
+        signs = (await this.ctx.db.get("keyrings", account.keyring)) ?? undefined;
         break;
       }
     known.signers.set(device, signs);
@@ -1414,7 +1419,7 @@ export class Keyrings {
         ? head
         : undefined;
     const account = await this.#head(Hex.encode(member.key));
-    return account !== null && (await this.#added(account, signer)) ? account : undefined;
+    return account !== null && (await this.#added(account._id, signer)) ? account : undefined;
   }
 
   /** {@link Anchored} */
