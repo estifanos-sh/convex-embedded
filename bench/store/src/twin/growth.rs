@@ -58,11 +58,18 @@ const AXES: [(Axis, usize); 5] = [
 const CHARACTERS: usize = 5000;
 /// A map's `s` on the items axis, in keys (`growth.ts`, `KEYED`).
 const KEYED: usize = 100;
-/// A text's characters on the writers axis, where `growth.ts` holds it at 20: past a chunk's bound
-/// (`storage::held::BOUND`, 4,096 bytes) at both sizes, so the row's bytes stay flat as writers
-/// grow and a count per unit is the count's own growth. A text under the bound crosses it at the
-/// larger size, and the step reads as growth.
+/// A text's characters while another axis grows (`growth.ts`, `PAST`): past a chunk's bound
+/// (`storage::held::BOUND`, 4,096 bytes) at three bytes each, so a count per unit is the count's own
+/// growth and a step across the bound is not read as growth.
 const PAST: usize = 1500;
+/// What a field of `kind` holds while another axis grows (`growth.ts`, `held`).
+const fn held(kind: Kind) -> usize {
+    match kind {
+        Kind::Text | Kind::Rich => PAST,
+        Kind::Map => KEYED,
+        _ => 400,
+    }
+}
 const KINDS: [Kind; 7] = [
     Kind::Text,
     Kind::List,
@@ -386,14 +393,7 @@ fn history(
 ) -> (History, Vec<Option<&'static str>>) {
     let at = |of: Axis, base: usize| if of == axis { n } else { base };
     let (items, cycles, records, pending, writers) = (
-        at(
-            Axis::Items,
-            if kind == Kind::Text && axis == Axis::Writers {
-                PAST
-            } else {
-                20
-            },
-        ),
+        at(Axis::Items, held(kind)),
         at(Axis::History, 0),
         at(Axis::Records, 1),
         at(Axis::Queued, 0),
