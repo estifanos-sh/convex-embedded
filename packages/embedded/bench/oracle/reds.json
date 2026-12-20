@@ -238,13 +238,6 @@
   },
   {
     "side": "scale",
-    "harness": "core spaced keystroke",
-    "gate": "a keystroke push reads and writes within 1.6x a plain Convex patch of the rows it touches plus the documents the spec names (principles.Cost)",
-    "owner": "scale (T-01a291fc-83d4-74a5-ba79-d3f2adbdb8f1)",
-    "cause": "bar 9.4 read, 5.6 written a keystroke (blocks:type plain 4 and 1, plus three field log bases, three rows and a receipt); measured 28.5/24.5 at depth 1, 20.8/11.7 at 19, 16.3/10.6 at 1000 (815.2 read a push of 50.3 records): roomUnits 4.2 a keystroke at 1000 (room.ts render), fieldLog 2.0 (the rich body's log row and its base), roomRecords 1.0; a rich text's record logs and settles on the field log"
-  },
-  {
-    "side": "scale",
     "harness": "core answered pushes",
     "gate": "core answered pushes an emptied text renders no more views than a text that grows",
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
