@@ -383,6 +383,23 @@ const writing = async (): Promise<Device> => {
   return writer;
 };
 
+/** The link code `linked` last spent, which the writer shows until the device it added rotates it. */
+let spent: string | undefined;
+
+/**
+ * Joins `reader`, started, to the writer's account with the code the writer shows
+ * (docs/spec/sync/keys.yaml, Unlock), as a person adds their second device before using it: a
+ * device the account never added verifies no keyring and so keeps none (Held).
+ */
+const linked = async (reader: Device): Promise<void> => {
+  const owner = await writing();
+  spent = await owner.ask<string>("code", { after: spent });
+  await reader.mutate("_embedded/keys:unlock", { value: spent });
+  await reader.hold("keys", "_embedded/keys:state");
+  await reader.until("keys", '"kind":"unlocked"');
+  await reader.ask("drop", { tag: "keys" });
+};
+
 // ---- seeding ---------------------------------------------------------------------------------
 
 /**
@@ -1000,6 +1017,7 @@ const spacesAxis = async (size: number): Promise<void> => {
   await pageRanges(size);
   const cold = device();
   const start = await cold.start();
+  await linked(cold);
   const listed = await timed(`spaces ${size} list`, () =>
     cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: LIST, cursor: null } }),
   );

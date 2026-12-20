@@ -138,6 +138,22 @@ class Device {
     });
   }
 
+  /**
+   * The account's link code this device shows (docs/spec/sync/keys.yaml, Linked), once it shows
+   * one other than `after`: each device it adds spends a code and the next takes its place.
+   */
+  async code(after: string | undefined): Promise<string> {
+    let code = "";
+    await this.hold("code", "_embedded/keys:state", {}, (answer) => {
+      const link = text(record(answer)?.link);
+      if (link === undefined || link === after) return false;
+      code = link;
+      return true;
+    });
+    this.drop("code");
+    return code;
+  }
+
   /** The `until` waiting on each tag, run on that tag's next answer. */
   private readonly waiting = new Map<string, () => void>();
 
@@ -262,6 +278,8 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return device.until(String(request.tag), String(request.needle));
     case "drop":
       return device.drop(String(request.tag));
+    case "code":
+      return device.code(text(request.after));
     case "release":
       return device.release();
     case "scroll":
