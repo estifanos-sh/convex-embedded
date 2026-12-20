@@ -160,15 +160,15 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   /// docs/spec/storage/owner.yaml, Suspended; docs/spec/runtime/swift.yaml, Leased; docs/spec/search/vector.yaml, Pressure
   private func observe() {
     let center = NotificationCenter.default
-    let background: (Notification) -> Void = { [weak self] _ in
+    let background: @Sendable (Notification) -> Void = { [weak self] _ in
       guard let self else { return }
       self.run { self.leave() }
     }
-    let foreground: (Notification) -> Void = { [weak self] _ in
+    let foreground: @Sendable (Notification) -> Void = { [weak self] _ in
       guard let self else { return }
       self.run { self.resume() }
     }
-    let pressed: (Notification) -> Void = { [weak self] _ in
+    let pressed: @Sendable (Notification) -> Void = { [weak self] _ in
       guard let self else { return }
       self.run { self.give(.pressed) }
     }
