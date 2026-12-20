@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.TextRange
 import dev.convex.android.ConvexClient
 import dev.convex.android.EmbeddedErrorCode
+import dev.convex.android.OptimisticLocalStore
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -162,8 +163,8 @@ class Body(
 
     /**
      * The block the person's keys go to, the body's own, never the focused field's: Enter moves it
-     * to the block it made at once, while focus follows a frame later, so a key the field still
-     * holding focus takes goes here ([routed]). Its offset is its field's selection. Null while the
+     * to the block it made as the body reads that block's laid row ([Laid]), while focus follows a
+     * frame later, so a key the field still holding focus takes goes here ([routed]). Its offset is its field's selection. Null while the
      * title holds the caret, or no block does.
      */
     private var caret: Block? = null
@@ -279,8 +280,8 @@ class Body(
     @Stable
     inner class Block(id: BlockId, val key: String) {
         /**
-         * The block's id: its key's own until the write that made it lands its row ([Split]), then
-         * its row's, which moves once more when the deployment settles it.
+         * The block's id: its optimistic row's until the write that made it lands its row ([Laid]),
+         * then its row's, which moves once more when the deployment settles it.
          */
         var id: BlockId = id
             private set
@@ -418,17 +419,6 @@ class Body(
 
     private var aim: Aim? = null
 
-    /**
-     * A block Enter made, shown after the block it split from (`after`, a key) from the keystroke
-     * that made it: its field takes the keys typed next, each written under its key after the
-     * split, which the device runs first. Its row, once read, is this same block's.
-     */
-    private class Split(val after: String, val block: Block)
-
-    private val splits = LinkedHashMap<String, Split>()
-
-    /** The entries the rows lay out, before each split still to land is placed among them. */
-    private var laid: List<Entry> = emptyList()
     private var top: List<OrderRow>? = null
     private var order: List<BlockId> = emptyList()
 
@@ -502,7 +492,6 @@ class Body(
                 reshaped = true
             }
             if (was == null) grown = true
-            splits.remove(row.key)
             val block = blocks[row.id] ?: keyed[row.key]?.let { landed(it, row.id) } ?: Block(row.id, row.key).also {
                 blocks[row.id] = it
                 keyed[row.key] = it
@@ -545,7 +534,7 @@ class Body(
         val resumed = frames
         val walk = resumed ?: arrayListOf(Frame(order, null, 0))
         val next = ArrayList<Entry>()
-        val last = if (resumed != null) null else laid.lastOrNull { it.id in rows }?.id
+        val last = if (resumed != null) null else _entries.value.lastOrNull { it.id in rows }?.id
         if (resumed == null) {
             seen.clear()
             holes.clear()
@@ -583,52 +572,26 @@ class Body(
         }
         frames = walk
         if (resumed != null) {
-            if (next.isNotEmpty()) laid = laid + next
-            publish()
+            if (next.isNotEmpty()) _entries.value = _entries.value + next
             return
         }
         if (!passed && missing >= 0) {
             next.subList(missing, next.size).clear()
             frames = null
         }
-        laid = next
-        publish()
-    }
-
-    /** The laid entries with each split still to land after the block it split from and that block's children. */
-    private fun publish() {
-        val all = ArrayList(laid)
-        for (split in splits.values) {
-            val anchor = all.indexOfFirst { blocks[it.id]?.key == split.after }
-            if (anchor < 0) continue
-            val from = all[anchor]
-            var at = anchor + 1
-            while (at < all.size && all[at].depth > from.depth) at++
-            val number = if (split.block.type == "numberedListItem") from.number + 1 else 0
-            all.add(at, Entry(split.block.id, split.block.key, from.parent, from.depth, number))
-        }
-        if (all != _entries.value) _entries.value = all
+        if (next != _entries.value) _entries.value = next
     }
 
     /**
-     * The block keyed as `block` is read at `id`: a split's block once its row lands, or any row
-     * whose id the deployment's copy settled (docs/spec/storage/ids.md, Settled). It keeps its
-     * field, its caret and its focus, which name it by its key.
+     * The block keyed as `block` is read at `id`: a block once its optimistic row's write lands its
+     * row, or any row whose id the deployment's copy settled (docs/spec/storage/ids.md, Settled). It
+     * keeps its field, its caret and its focus, which name it by its key.
      */
     private fun landed(block: Block, id: BlockId): Block {
         blocks.remove(block.id)
         blocks[id] = block
         block.landed(id)
         return block
-    }
-
-    /** A split whose block is gone before its row landed: merged away, or its write refused. */
-    private fun unsplit(key: String) {
-        val split = splits.remove(key) ?: return
-        blocks.remove(split.block.id)
-        keyed.remove(key)
-        if (caret === split.block) caret = keyed[split.after]
-        publish()
     }
 
     fun toggleCollapse(id: BlockId) {
@@ -668,12 +631,13 @@ class Body(
         }
         val key = minted()
         aim = Aim(key, TextRange(0))
-        send("blocks:insert", inserted(null, null, key, "paragraph", PARAGRAPH, tail))
+        insert(null, null, key, "paragraph", PARAGRAPH, tail)
     }
 
     /**
      * Enter at `at` of `text`, what `block` shows: an empty list item leaves its list, and anything
-     * else splits there, the new block shown at once with the caret at its start. Whether it split.
+     * else splits there, the new block laid by the write's optimistic update ([Laid]) and the caret
+     * moving to its start once the body reads it. Whether it split.
      */
     private fun enter(block: Block, row: BlockRow, at: Int, text: String): Boolean {
         if (text.isEmpty() && row.type in LISTS) {
@@ -685,13 +649,8 @@ class Body(
         val rest = marks(row.content).filter { it.to > cut }.map { it.copy(from = maxOf(it.from, cut) - cut, to = it.to - cut) }
         val key = minted()
         val tail = text.substring(minOf(at, text.length))
-        val made = Block(BlockId(key), key)
-        made.read(BlockRow(BlockId(key), key, type, sealedProps = Sealed.Open(props), sealedContent = Sealed.Open(BlockRow.Rich(tail, emptyList()))))
-        blocks[made.id] = made
-        keyed[key] = made
-        splits[key] = Split(block.key, made)
-        publish()
-        requestFocus(FocusTarget.BlockAt(made.key, TextRange(0)))
+        val plain = props.mapValues { it.value.plain() }
+        aim = Aim(key, TextRange(0))
         send(
             "blocks:split",
             mapOf(
@@ -700,9 +659,10 @@ class Body(
                 "at" to at.toDouble(),
                 "key" to key,
                 "type" to type,
-                "props" to props.mapValues { it.value.plain() },
+                "props" to plain,
                 "base" to text,
             ),
+            Laid.parted(page, block.key, at, key, type, plain, text),
         )
         if (rest.isNotEmpty()) edit(key, tail, rest)
         return true
@@ -732,8 +692,7 @@ class Body(
             return
         }
         val at = into.field.text.length
-        send("blocks:merge", mapOf("block" to block.key, "into" to into.key))
-        unsplit(block.key)
+        send("blocks:merge", mapOf("block" to block.key, "into" to into.key), Laid.merged(page, block.key, into.key))
         requestFocus(FocusTarget.BlockAt(into.key, TextRange(at)))
     }
 
@@ -819,6 +778,7 @@ class Body(
         send(
             "blocks:convert",
             mapOf("space" to space.raw, "block" to row.key, "type" to type, "props" to next, "strip" to strip),
+            Laid.converted(page, row.key, type, next, strip),
         )
     }
 
@@ -836,7 +796,7 @@ class Body(
                 block.type(block.field.text.toString())
             }
             if (type == "image") return
-            send("blocks:insert", inserted(named(entry(block.id)?.parent), block.key, minted(), "divider", emptyMap(), ""))
+            insert(named(entry(block.id)?.parent), block.key, minted(), "divider", emptyMap(), "")
             requestFocus(FocusTarget.BlockAt(block.key, TextRange(from)))
             return
         }
@@ -851,24 +811,23 @@ class Body(
     /** The key of block `id`, or null for no block: the top of the page, or the start of a parent. */
     private fun named(id: BlockId?): String? = id?.let { blocks[it]?.key }
 
-    private fun inserted(
-        parent: String?,
-        after: String?,
-        key: String,
-        type: String,
-        props: Map<String, Any?>,
-        text: String,
-    ): Map<String, Any?> =
-        mapOf(
-            "space" to space.raw,
-            "page" to page.raw,
-            "parent" to parent,
-            "after" to after,
-            "key" to key,
-            "type" to type,
-            "props" to props,
-            "text" to text,
+    /** `blocks:insert`: a block of `text` made under `key`, under `parent` after `after` (keys). */
+    private fun insert(parent: String?, after: String?, key: String, type: String, props: Map<String, Any?>, text: String) {
+        send(
+            "blocks:insert",
+            mapOf(
+                "space" to space.raw,
+                "page" to page.raw,
+                "parent" to parent,
+                "after" to after,
+                "key" to key,
+                "type" to type,
+                "props" to props,
+                "text" to text,
+            ),
+            Laid.inserted(space, page, parent, after, key, type, props, text),
         )
+    }
 
     fun append(type: String = "paragraph") {
         val currentEntries = _entries.value
@@ -880,7 +839,7 @@ class Body(
         }
         val key = minted()
         aim = Aim(key, TextRange(0))
-        send("blocks:insert", inserted(null, lastBlock?.key, key, type, defaults(type), ""))
+        insert(null, lastBlock?.key, key, type, defaults(type), "")
     }
 
     fun move(id: BlockId, above: Entry?, below: Entry?) {
@@ -939,10 +898,7 @@ class Body(
         var previous = named(start)
         for (row in rows) {
             val marked = marks(row.content)
-            send(
-                "blocks:insert",
-                inserted(parent, previous, row.key, row.type, row.props.mapValues { it.value.plain() }, row.content.text),
-            )
+            insert(parent, previous, row.key, row.type, row.props.mapValues { it.value.plain() }, row.content.text)
             if (marked.isNotEmpty()) edit(row.key, row.content.text, marked)
             previous = row.key
         }
@@ -1051,20 +1007,20 @@ class Body(
     }
 
     /**
-     * Calls `name` now, its failure shown until the next intent answers. A device runs its writes in
-     * the order they are called, and each new block is named by the key its write sends, so the
-     * next keystroke's write lands in the rows this one leaves without waiting for it to answer.
+     * Calls `name` now, its optimistic update `laid` laid before the call first waits, and its
+     * failure shown until the next intent answers. A device runs its writes in the order they are
+     * called, and each new block is named by the key its write sends, so the next keystroke's write
+     * lands in the rows this one leaves without waiting for it to answer.
      */
-    private fun send(name: String, args: Map<String, Any?>) {
+    private fun send(name: String, args: Map<String, Any?>, laid: (OptimisticLocalStore.() -> Unit)? = null) {
         running.update { it + 1 }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             outcome = try {
-                call<JsonElement>(name, args)
+                call<JsonElement>(name, args, laid)
                 Outcome.Answered
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (name == "blocks:split") (args["key"] as? String)?.let { unsplit(it) }
                 Outcome.Refused(explain(error))
             } finally {
                 running.update { it - 1 }
@@ -1073,9 +1029,17 @@ class Body(
         }
     }
 
-    private suspend inline fun <reified T> call(name: String, args: Map<String, Any?>): T {
+    private suspend inline fun <reified T> call(
+        name: String,
+        args: Map<String, Any?>,
+        noinline laid: (OptimisticLocalStore.() -> Unit)? = null,
+    ): T {
         scope.launch(Dispatchers.Default) { Perf.bytes(name, args) }
-        return if (name.startsWith("local/")) client.action<T>(name, args) else client.mutation<T>(name, args)
+        return when {
+            name.startsWith("local/") -> client.action<T>(name, args)
+            laid != null -> client.mutation<T>(name, args, laid)
+            else -> client.mutation<T>(name, args)
+        }
     }
 
     companion object {
