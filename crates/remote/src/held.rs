@@ -1763,6 +1763,23 @@ impl Held {
         ))
     }
 
+    /// docs/spec/fields/held.yaml, Unborn
+    pub(crate) fn unborn(delta: &Delta, fields: &Fields) -> Vec<String> {
+        delta
+            .edits
+            .fields
+            .iter()
+            .filter(|(name, holding)| {
+                let (Some((None, page)), Some(field)) = (holding.answered, fields.get(*name))
+                else {
+                    return false;
+                };
+                !field.holding() && field.foreign(page.digest)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     pub(crate) fn apply(&mut self, delta: Delta) {
         let Delta {
             edits,

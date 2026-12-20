@@ -119,6 +119,8 @@ pub struct Holds {
     trailing: BTreeSet<String>,
     cache: Cache,
     rejected: Vec<Rejected>,
+    /// docs/spec/fields/held.yaml, Unborn
+    unborn: Vec<String>,
     /// docs/spec/fields/sequencer.yaml, Lag
     fallen: BTreeSet<String>,
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -328,6 +330,11 @@ impl Holds {
         self.rejected.push(rejected);
     }
 
+    /// docs/spec/fields/held.yaml, Unborn
+    pub fn unborn(&mut self, names: Vec<String>) {
+        self.unborn = names;
+    }
+
     fn unwrite(&mut self, written: &[(String, i64)]) -> Result<(), StorageError> {
         let mut by: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
         for (name, counter) in written {
@@ -435,14 +442,25 @@ impl Holds {
             .collect()
     }
 
-    fn moved(&mut self, before: &BTreeMap<String, u64>) -> Result<Vec<Moved>, StorageError> {
+    /// docs/spec/fields/held.yaml, Unborn
+    fn moved(
+        &mut self,
+        before: &BTreeMap<String, u64>,
+    ) -> Result<(Vec<Moved>, Vec<String>), StorageError> {
+        let unborn = std::mem::take(&mut self.unborn);
         let mut moved = Vec::new();
+        let mut filed = Vec::new();
         for (name, sequence) in before {
             let (Some(field), Some(place)) = (self.fields.get_mut(name), self.places.get(name))
             else {
                 continue;
             };
-            if field.moved(*sequence)? {
+            if !field.moved(*sequence)? {
+                continue;
+            }
+            if unborn.contains(name) {
+                filed.push(name.clone());
+            } else {
                 moved.push(Moved {
                     field: name.clone(),
                     place: place.clone(),
@@ -451,7 +469,7 @@ impl Holds {
                 });
             }
         }
-        Ok(moved)
+        Ok((moved, filed))
     }
 }
 
@@ -870,11 +888,12 @@ impl Txn<'_> {
         let before = holds.states(names);
         holds.showing(&before)?;
         holds.rejected.clear();
+        holds.unborn.clear();
         let shown = work(&mut holds)?;
         self.held_landed(&mut holds, &before, true)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         let answered = answering(&before, shown);
-        let moved = holds.moved(&answered)?;
+        let (moved, mut filed) = holds.moved(&answered)?;
         if let Pass::Taken { .. } = pass {
             holds.follow(names);
         }
@@ -907,7 +926,6 @@ impl Txn<'_> {
         }
         let committed = &mut written.committed;
         let mut rows: BTreeMap<(String, String), bool> = BTreeMap::new();
-        let mut filed = Vec::new();
         let mut rendered = Vec::new();
         for Moved {
             field,

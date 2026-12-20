@@ -896,6 +896,7 @@ impl Watch {
                     Self::ahead(heard, &transition, plan.ahead.map(|own| (held.writer, own)));
                 let (settled, delta) =
                     held.transition(&mut holds.fields, transition, &paged.values, heard)?;
+                holds.unborn(Held::unborn(&delta, &holds.fields));
                 reject(holds, &settled, None);
                 Ok(((settled, delta), ahead))
             })?;

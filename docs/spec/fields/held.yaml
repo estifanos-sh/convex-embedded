@@ -115,6 +115,17 @@ Moved:
     view is marked stale, so the next answer says it moved.
   from: [fields/log.Unrendered]
 
+Unborn:
+  rule: >-
+    A field holding no record on a log the deployment has not started, whose seed is not the row
+    the deployment's answer carried, waits to be reborn on that row (fields/log.yaml, Unlanded): its
+    fold is the device's old seed with its own folded records on it, which the deployment's row no
+    longer is, as after a power cut the device lost the row's value and the push's answer named only
+    its digest. An answer that leaves a field so does not render it; it marks it stale (Moved), so
+    the row keeps the deployment's value and the field renders once it is reborn. Every other moved
+    field an answer leaves renders.
+  from: [fields/base.Device, fields/log.Unlanded, Moved, principles.Deterministic]
+
 Jumped:
   rule: >-
     A head change that leaves a name of a keyed container apart from the view's base moves the view

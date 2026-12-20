@@ -350,55 +350,6 @@
   },
   {
     "side": "oracle",
-    "class": "online | device # shows block # other than the deployment holds it",
-    "steps": [
-      {
-        "op": "split",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "type",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "break",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "type",
-        "at": 0,
-        "block": 3
-      },
-      {
-        "op": "crash",
-        "at": 0
-      },
-      {
-        "op": "type",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "type",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "storage (T-01a2923c)",
-    "cause": "after a power cut, the block this device broke off and typed into shows its own text once quiet while the deployment holds the co-member's later keystrokes; green with 50b9e394e's deletion of the Pass::Taken gate in Holds::moved (crates/storage/src/store/held.rs) reverted, so that commit's every-pass render shows a stale seed here (principles.Deterministic: online, an answer is the deployment's)"
-  },
-  {
-    "side": "oracle",
     "class": "lost | the deployment holds no block # device # made by blocks:insert amid offline",
     "steps": [
       {
