@@ -1451,7 +1451,7 @@ Unlanded:
     are asked for then, though no record of this device's waits on them. A field a co-member's
     room record places into before that preparation is seeded from the row's value so too,
     subject to the seed-digest check (sync/peers.yaml, Placed), and its chunks asked for from that
-    placement on (sync/peers.yaml, Ranked). A record of a row its own writer inserted, the field holding no answer, waits for none, in whatever call it goes: the field's first state is the seed of the value the insert stored, the one the device seeded from, and each such record goes keyed on it, carrying that value's digest as below (`lean/Embedded/Burst.lean`, `born_applied`); a plain write or another writer's start between the insert and the settle that starts the field moves that seed, and the settle refuses the records keyed on the old one (Settled), each kept as a `rejected` revision (`born_moved`, `later_head`).
+    placement on (sync/peers.yaml, Ranked). A record of a row its own writer inserted, the field holding no answer, waits for none, whether it goes in the call carrying the insert or in a later one, the insert's settlement having filed the row's mapping (storage/ids.md, Settled), so no push of the writer's waits on a read (principles.Convex): the field's first state is the seed of the value the insert stored, the one the device seeded from, and each such record goes keyed on it, carrying that value's digest as below (`lean/Embedded/Burst.lean`, `born_applied`); a plain write or another writer's start between the insert and the settle that starts the field moves that seed, and the settle refuses the records keyed on the old one (Settled), each kept as a `rejected` revision (`born_moved`, `later_head`).
     Each record keyed on the seed carries in its pair the 16 B digest of the value the seed was
     taken from, never an answer's, so a plain write that moved the row before the first answer
     leaves the record naming the value it was keyed on. A push that held a field born in its call
@@ -1581,6 +1581,8 @@ Unlanded:
       fields/merge.Born,
       fields/merge.Turn,
       fields/kinds.Commands,
+      storage/ids.Settled,
+      principles.Convex,
       principles.NoLoss,
       principles.Deterministic,
       principles.Events,

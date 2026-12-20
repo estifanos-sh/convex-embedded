@@ -227,7 +227,8 @@ impl Mints {
             let born = self
                 .born
                 .get(&entry.table)
-                .is_some_and(|rows| rows.contains(&entry.row_id));
+                .is_some_and(|rows| rows.contains(&entry.row_id))
+                || Self::filed(store, &entry.row_id)?;
             let keyed = fields.minted(&entry.held, |holds| {
                 let minted = holds
                     .fields
@@ -249,6 +250,17 @@ impl Mints {
             }
         }
         Ok(true)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded
+    fn filed(store: &storage::Step<'_>, row_id: &str) -> RemoteResult<bool> {
+        Ok(matches!(
+            named(store, row_id)?,
+            Some(Locus::Minted {
+                hosted: Some(_),
+                ..
+            })
+        ))
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked

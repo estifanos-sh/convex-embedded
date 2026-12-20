@@ -496,7 +496,8 @@ Echo:
     so the device names the job by the id it minted until the record's settlement maps it
     (mutations/scheduler.yaml, Mapped). Nor does a push wait on a page: a record a field's landing
     holds back (fields/log.yaml, Unlanded) waits on the field's feed, read to the bound its own
-    write or an `open` holds (fields/log.yaml, Seeded), never to a page's, and a capability the
+    write or an `open` holds (fields/log.yaml, Seeded), never to a page's, save a record of a row
+    the device inserted, which waits for none (fields/log.yaml, Unlanded), and a capability the
     deployment does not take ends that wait. A record
     writing only rows the device files under their hosted ids holds none; one storing a file goes
     only once its upload filed the file under its hosted id (storage/ids.md, Files).
