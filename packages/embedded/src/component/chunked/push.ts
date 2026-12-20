@@ -597,7 +597,10 @@ export class Push {
         if (least === undefined || record.counter < least)
           this.#tables.set(held.table, record.counter);
       }
-      if (holding.head.replaced(held.pair)) throw new ConvexError({ [Transport.REKEY]: true });
+      // docs/spec/fields/log.yaml, Reseeded
+      const gone = !this.#born(holding.place) && this.source.gone(held.field);
+      if (!gone && holding.head.replaced(held.pair))
+        throw new ConvexError({ [Transport.REKEY]: true });
       if (holding.head.restored(held.pair, holding.checked.entry)) {
         const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });
         return await this.#done(record, restored, touched);
@@ -616,13 +619,14 @@ export class Push {
       )
         throw Unpushed.encode({ kind: "held" });
       touched.push(holding);
-      const fielded: Fielded = holding.head.moved(held.pair)
-        ? { kind: "moved" }
-        : {
-            kind: "checked",
-            check: await holding.head.admit(edits),
-            view: "current",
-          };
+      const fielded: Fielded =
+        gone || holding.head.moved(held.pair)
+          ? { kind: "moved" }
+          : {
+              kind: "checked",
+              check: await holding.head.admit(edits),
+              view: "current",
+            };
       const checked = this.#step(record, { kind: "field", fielded });
       const ended = await this.#prepared(record, checked, touched, holding);
       if (ended !== undefined) return ended;

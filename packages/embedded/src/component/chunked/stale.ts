@@ -101,6 +101,10 @@ export class Stale implements Source {
     return { value, digest, ...(entry === undefined ? {} : { entry }), bytes };
   }
 
+  gone(field: string): boolean {
+    return this.#row(field).gone === true;
+  }
+
   async bodies(
     field: string,
     incs: number[],

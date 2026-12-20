@@ -240,7 +240,11 @@ Reseeded:
     replaced, deleting that state's bodies and maps, and folds the rows logged since on it: a row
     keyed against a control version the re-seed replaced (one below `seeded`, or another
     derivation at its counter) folds to nothing, for the outside write committed after it and
-    overwrote what it wrote. A push never logs such a row: it is re-keyed (Flipped). A record keyed
+    overwrote what it wrote. A push never logs such a row: it is re-keyed (Flipped). A row the
+    deployment no longer holds renders no state to key on, and no answer will hand one, so a record
+    writing its held field is never re-keyed: it goes as one let go (Unlanded), carrying no row, and
+    runs at head as plain Convex, where its handler meets the row gone as Convex's does, and the
+    records behind it go. A record keyed
     on a seed is keyed against the first state, counter 0, which every re-seed replaced. The first
     state of the row's value at `seeded` holds every write the deployment applied at or before
     it, so a device's record keyed against a state the re-seed replaced whose push answered it

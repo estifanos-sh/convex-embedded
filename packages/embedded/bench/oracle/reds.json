@@ -201,58 +201,6 @@
   },
   {
     "side": "oracle",
-    "class": "lost | the deployment holds # untrashed pages of the # made",
-    "steps": [
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      },
-      {
-        "op": "block",
-        "at": 1,
-        "page": 1
-      },
-      {
-        "op": "retype",
-        "at": 1,
-        "block": 2
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "trash",
-        "at": 1,
-        "page": 1
-      },
-      {
-        "op": "title",
-        "at": 1,
-        "page": 1
-      },
-      {
-        "op": "type",
-        "at": 1,
-        "block": 2
-      },
-      {
-        "op": "draft",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "typed-failures (T-01a29208-74ac)",
-    "cause": "a page created after two writes its device makes to a trashed page and a block of it born offline never reaches the deployment (principles.NoLoss)"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD blocks.content of # is not held on this device; its state has not been loaded",
     "steps": [
       {
