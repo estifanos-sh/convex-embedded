@@ -1,7 +1,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { parseEnv } = require("node:util");
-const { withDangerousMod, withGradleProperties } = require("expo/config-plugins");
+const {
+  withDangerousMod,
+  withGradleProperties,
+  withPodfileProperties,
+} = require("expo/config-plugins");
 
 const rootEnv = path.resolve(__dirname, "../../../.env.local");
 const env = fs.existsSync(rootEnv) ? parseEnv(fs.readFileSync(rootEnv, "utf8")) : {};
@@ -23,34 +27,36 @@ const mode = process.env.RP_MODE ?? env.RP_MODE ?? "";
  */
 module.exports = ({ config }) => {
   const host = notes ? new URL(notes).host : undefined;
-  return withMinSdk(
-    withLocalCleartext({
-      ...config,
-      ios: {
-        ...config.ios,
-        bundleIdentifier: `${config.ios.bundleIdentifier}${suffix}`,
-        associatedDomains: [
-          `webcredentials:${rp}${mode}`,
-          ...(host === undefined ? [] : [`applinks:${host}`]),
-        ],
-      },
-      android: {
-        ...config.android,
-        package: `${config.android.package}${suffix}`,
-        ...(host === undefined
-          ? {}
-          : {
-              intentFilters: [
-                {
-                  action: "VIEW",
-                  autoVerify: true,
-                  data: [{ scheme: "https", host, pathPrefix: "/join" }],
-                  category: ["BROWSABLE", "DEFAULT"],
-                },
-              ],
-            }),
-      },
-    }),
+  return withDeploymentTarget(
+    withMinSdk(
+      withLocalCleartext({
+        ...config,
+        ios: {
+          ...config.ios,
+          bundleIdentifier: `${config.ios.bundleIdentifier}${suffix}`,
+          associatedDomains: [
+            `webcredentials:${rp}${mode}`,
+            ...(host === undefined ? [] : [`applinks:${host}`]),
+          ],
+        },
+        android: {
+          ...config.android,
+          package: `${config.android.package}${suffix}`,
+          ...(host === undefined
+            ? {}
+            : {
+                intentFilters: [
+                  {
+                    action: "VIEW",
+                    autoVerify: true,
+                    data: [{ scheme: "https", host, pathPrefix: "/join" }],
+                    category: ["BROWSABLE", "DEFAULT"],
+                  },
+                ],
+              }),
+        },
+      }),
+    ),
   );
 };
 
@@ -64,6 +70,16 @@ const withMinSdk = (config) =>
       (item) => !(item.type === "property" && item.key === "android.minSdkVersion"),
     );
     mod.modResults.push({ type: "property", key: "android.minSdkVersion", value: "31" });
+    return mod;
+  });
+
+/**
+ * The iOS version the libraries require (`docs/content/reference/support.md`), which the native
+ * module's podspec declares; Expo reads it from `ios.deploymentTarget` in `Podfile.properties.json`.
+ */
+const withDeploymentTarget = (config) =>
+  withPodfileProperties(config, (mod) => {
+    mod.modResults["ios.deploymentTarget"] = "18.0";
     return mod;
   });
 
