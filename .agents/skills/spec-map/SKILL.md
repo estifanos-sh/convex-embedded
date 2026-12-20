@@ -1,13 +1,14 @@
 ---
 name: spec-map
-description: The map of Convex Embedded's spec, one derivation graph, to the code. The principles (docs/spec/principles.yaml, `from: []`) are its root rules, every spec rule derives from them, and some rules carry a `machine` that Lean checks; docs/engineering is how code is written, outside the graph. Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a rule (docs/spec/fields/merge.yaml, Head), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
+description: The map of Convex Embedded's spec, one derivation graph, to the code. The principles (docs/spec/principles.yaml, the only spec file that may carry `from: []`) are its root rules, every spec rule derives from them, and some rules carry a `machine` that Lean checks; docs/engineering is how code is written, outside the graph. Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a rule (docs/spec/fields/merge.yaml, Head), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
 ---
 
 # Spec map
 
-The spec is one derivation graph. Its roots are the principles (`docs/spec/principles.yaml`, each
-`from: []`); every other spec rule derives from them through its `from` (a `from: []` outside the
-principles is a gap to re-root or delete), and a rule that carries a `machine` is a state machine
+The spec is one derivation graph. Its roots are the principles (`docs/spec/principles.yaml`, the
+only file that may carry `from: []`, and not every principle: Explicit and Usage derive from
+others); every other spec rule derives from them through its `from` (a `from: []` outside that file
+is a gap to re-root or delete), and a rule that carries a `machine` is a state machine
 Lean checks. `docs/engineering` is how code is written and sits outside
 the graph.
 

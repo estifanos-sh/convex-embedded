@@ -328,9 +328,11 @@ Providers:
 
 Scheduler:
   rule: >-
-    `jobs`: The scheduler: the host runs scheduled jobs, of the device's own functions alone with `local`,
-    which a store that replicates sets (its watches then read the deployment's copy); the core leases
-    the next due job in the partition it stands in and hands it out as a `job` effect, one at a time.
+    `jobs`: The scheduler: the host's one input that turns scheduled jobs on, `local` set by a store
+    that replicates (it then runs the device's own functions' jobs alone, and its watches read the
+    deployment's copy). The core leases the next due job in the partition it stands in and runs it
+    in its own engine, one at a time, (runtime/kernel.yaml, Leased); no effect hands a job
+    to the host.
   from: [Table]
 
 Files:

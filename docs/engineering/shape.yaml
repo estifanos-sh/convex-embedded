@@ -9,7 +9,7 @@ Records:
     composition root and passed in, or a method on the class that owns the data. Construction is
     `new`; the one factory is `static open(...)`, for construction doing I/O (Rust: `Type::new`,
     `Type::open`); no `createX`, `buildX`, `bindX` or `makeX`, and `create` is for persisted
-    entities (`revisions.create`, `store.fields().create`).
+    entities (`revisions.create`).
   from: []
 
 Composition:

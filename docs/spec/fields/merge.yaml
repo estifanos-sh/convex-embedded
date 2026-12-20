@@ -61,10 +61,12 @@ Refused:
     A throwing handler settles `rejected` (`EMBEDDED_REJECTED`, with the thrown `ConvexError` data
     or none), and a run past a Convex limit or record bound, or a record whose fold could cross one
     and is refused at its push (fields/log.yaml, Bounded), `EMBEDDED_INADMISSIBLE` `limitExceeded`:
-    either writes only the receipt, spends the record's counter (its writer's admission row
-    `readyThrough` moves to it, so later records are admitted), is archived, and its Head entry
-    carries the failure; data past Convex's document size in the log page is refused
-    `limitExceeded` without it, so no data keeps a record queued.
+    writes no field data and no Head entry: the failure lives on the receipt (mutations/settlement.yaml,
+    Oversized, drops thrown data that would pass Convex's document bounds), the record's counter is
+    spent (its writer's admission row `readyThrough` moves to it, so later records are admitted),
+    and the record is archived. In each live field the record named that its writer may read, the log
+    also takes an empty row at the record's dot with verdict `refused`, so the refusal is readable by
+    (writer, counter).
   from: [Head, principles.NoLoss, principles.Typed]
 
 Row:

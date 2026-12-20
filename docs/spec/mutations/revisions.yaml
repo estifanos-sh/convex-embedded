@@ -97,9 +97,8 @@ Origin:
 
 Sequenced:
   rule: >-
-    A record the sequencer refused (fields/merge.yaml, Refused) names its Head entry's failure, read
-    from the archiving feed entry; any other Head or `none`, a held `replaced` among them, names no
-    code or data.
+    A record the sequencer refused (fields/merge.yaml, Refused) names its failure, read from its
+    receipt; any other Head or `none`, a held `replaced` among them, names no code or data.
   from: [Origin, fields/merge.Refused]
 
 Mutation:
