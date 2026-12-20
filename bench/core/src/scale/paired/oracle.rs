@@ -25,6 +25,7 @@
 //! its page, and its blocks as the deployment holds them; **kept**, no view shows a block the
 //! deployment does not hold.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -248,6 +249,17 @@ struct Block {
     removed: bool,
     /// The block it was split from: a removal of that one, landing first, refuses the split.
     from: Option<usize>,
+    /// The device whose call made it in this history, that call, and what that device met from
+    /// the quiet before the call to the quiet after it: what a **lost** block was lost to.
+    made: Option<Made>,
+}
+
+struct Made {
+    by: usize,
+    call: &'static str,
+    amid: BTreeSet<&'static str>,
+    /// Whether a quiet has passed since the call, closing `amid`.
+    closed: bool,
 }
 
 /// One history's world.
@@ -266,6 +278,9 @@ pub(super) struct Rooms {
     keys: usize,
     /// Alice's sample pages not opened yet, each with its blocks as the deployment wrote them.
     samples: Vec<(Page, Vec<(String, String)>)>,
+    /// What each device met since the last quiet: offline, a reconnect, a stall, a sign-in
+    /// again, a relaunch, a power cut.
+    episodes: [BTreeSet<&'static str>; DEVICES],
 }
 
 impl Rooms {
@@ -293,6 +308,7 @@ impl Rooms {
                 text: [String::new(), String::new()],
                 removed: false,
                 from: None,
+                made: None,
             });
         }
         // Alice's sample pages, the deployment's plain writes no device recorded: the first few,
@@ -340,6 +356,7 @@ impl Rooms {
             pages,
             blocks,
             samples,
+            episodes: [BTreeSet::new(), BTreeSet::new()],
             pending: Vec::new(),
             failed: Vec::new(),
             watches: WATCHES,
@@ -488,6 +505,16 @@ impl Rooms {
                     key,
                     text,
                     removed: false,
+                    made: Some(Made {
+                        by: at,
+                        call: if from.is_some() {
+                            "blocks:split"
+                        } else {
+                            "blocks:insert"
+                        },
+                        amid: self.episodes.get(at).cloned().unwrap_or_default(),
+                        closed: false,
+                    }),
                     from,
                 });
             }
@@ -623,6 +650,18 @@ impl Rooms {
     )]
     fn act(&mut self, act: &Act) -> Result<(), String> {
         let space = self.space.clone();
+        let met = match *act {
+            Act::Network { at, online: false } => Some((at, "offline")),
+            Act::Reconnect { at } => Some((at, "reconnect")),
+            Act::Stall { at } => Some((at, "stall")),
+            Act::Reauth { at } => Some((at, "reauth")),
+            Act::Relaunch { at } => Some((at, "relaunch")),
+            Act::Crash { at } => Some((at, "crash")),
+            _ => None,
+        };
+        if let Some((at, event)) = met {
+            self.met(at, event);
+        }
         match *act {
             Act::Page { at } | Act::Draft { at } => {
                 self.call(
@@ -653,6 +692,7 @@ impl Rooms {
                         text: [text, String::new()],
                         removed: false,
                         from: None,
+                        made: None,
                     });
                 }
                 self.view(at, made)?;
@@ -880,9 +920,33 @@ impl Rooms {
                 self.world.settle()?;
                 self.collect()?;
                 self.quiet()?;
+                self.episodes = [BTreeSet::new(), BTreeSet::new()];
+                for made in self
+                    .blocks
+                    .iter_mut()
+                    .filter_map(|block| block.made.as_mut())
+                {
+                    made.closed = true;
+                }
             }
         }
         self.collect()
+    }
+
+    /// Device `at` met `event`: each block it made since the last quiet was made amid it.
+    fn met(&mut self, at: usize, event: &'static str) {
+        if let Some(episode) = self.episodes.get_mut(at) {
+            episode.insert(event);
+        }
+        for made in self
+            .blocks
+            .iter_mut()
+            .filter_map(|block| block.made.as_mut())
+        {
+            if made.by == at && !made.closed {
+                made.amid.insert(event);
+            }
+        }
     }
 
     /// Block `block`'s key and the text device `at`'s editor shows of it.
@@ -1033,8 +1097,21 @@ impl Rooms {
                     "lost",
                     // The class is the first line; what follows is detail.
                     format!(
-                        "the deployment holds no block {}\n  pushes failed {:?}, traces {:?}, shown {:?}, sent {:?}",
+                        "the deployment holds no block {} {}\n  pushes failed {:?}, traces {:?}, shown {:?}, sent {:?}",
                         made.key,
+                        made.made.as_ref().map_or_else(
+                            || "the world began with".to_owned(),
+                            |by| format!(
+                                "device {} made by {} amid {}",
+                                by.by,
+                                by.call,
+                                if by.amid.is_empty() {
+                                    "nothing".to_owned()
+                                } else {
+                                    by.amid.iter().copied().collect::<Vec<_>>().join(", ")
+                                }
+                            )
+                        ),
                         self.world.socket.failed,
                         self.world.peers.iter().map(|peer| peer.traces.clone()).collect::<Vec<_>>(),
                         (0..DEVICES).map(|at| self.listed(at, block).is_some()).collect::<Vec<_>>(),

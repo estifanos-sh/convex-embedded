@@ -399,7 +399,7 @@
   },
   {
     "side": "oracle",
-    "class": "lost | the deployment holds no block #",
+    "class": "lost | the deployment holds no block # device # made by blocks:insert amid offline",
     "steps": [
       {
         "op": "break",
