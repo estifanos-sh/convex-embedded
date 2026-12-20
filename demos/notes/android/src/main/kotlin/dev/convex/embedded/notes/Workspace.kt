@@ -401,24 +401,6 @@ class Workspace(
         return invite.link
     }
 
-    fun reopen() {
-        spaces.reopen()
-        pins.reopen()
-        recent.reopen()
-        keys.reopen()
-        devices.reopen()
-        models.values.forEach { it.reopen() }
-        opened.value.values.forEach { it.reopen() }
-        joins.values.forEach { it.reopen() }
-        _stack.value.forEach { route ->
-            when (route) {
-                is Route.Search -> route.model.reopen()
-                is Route.Trash -> route.model.reopen()
-                else -> Unit
-            }
-        }
-    }
-
     suspend fun close() {
         services.nfcRequest.value = null
         for (page in opened.value.values) page.close()
@@ -752,11 +734,6 @@ class SearchModel(private val workspace: Workspace) {
         reads().filter(::unread).forEach { it.loadMore() }
     }
 
-    fun reopen() = held.values.filterIsInstance<Held.Shared>().forEach {
-        it.titles.reopen()
-        it.bodies.reopen()
-    }
-
     private fun clearQueries() {
         held.values.forEach(::drop)
         held = emptyMap()
@@ -851,8 +828,6 @@ class TrashModel(private val workspace: Workspace) {
     fun cancelPurge() {
         _confirmPurge.value = null
     }
-
-    fun reopen() = held.values.forEach { it.pages.reopen() }
 
     fun close() {
         watch.cancel()

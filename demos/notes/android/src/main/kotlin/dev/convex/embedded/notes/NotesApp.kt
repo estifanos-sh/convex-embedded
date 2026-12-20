@@ -31,7 +31,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -195,11 +194,6 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
-        viewModelScope.launch {
-            _auth.collectLatest { phase ->
-                if (phase is AuthPhase.SignedIn) connection.onlines.collect { phase.workspace.reopen() }
-            }
-        }
         viewModelScope.launch {
             _localNetwork.first { it == LocalNetwork.Answered }
             try {

@@ -19,9 +19,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -416,13 +413,6 @@ class Connection(
         if (client.connectionStateFlow.value.connectionRetries > 0) SyncState.Offline(0, 0) else SyncState.Dialed(0, 0),
     )
     val state: StateFlow<SyncState> = _state.asStateFlow()
-
-    /** Each time the socket connects. */
-    val onlines: Flow<Unit> = client.connectionStateFlow
-        .map { it.isWebSocketConnected }
-        .distinctUntilChanged()
-        .filter { it }
-        .map {}
 
     init {
         scope.launch {
