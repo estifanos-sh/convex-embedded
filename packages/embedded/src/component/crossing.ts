@@ -1094,8 +1094,10 @@ export class Cross {
       this.#answer({ ...told, rows: [] });
       answered += 1;
       // docs/spec/sync/keys.yaml, Borne
-      for (const root of roots ?? []) await new Keyrings(this.ctx).append(this.ctx, root, true);
-      if ((roots ?? []).length > 0) await this.#rooting(this.#roots);
+      const keyrings = new Keyrings(this.ctx);
+      const unfiled = await keyrings.unfiled(roots ?? []);
+      for (const root of unfiled) await keyrings.append(this.ctx, root, true);
+      if (unfiled.length > 0) await this.#rooting(this.#roots);
       if (Outcome.cuts(told.outcome, { kind: "pushed" })) {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
         break;

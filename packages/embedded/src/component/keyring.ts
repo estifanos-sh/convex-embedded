@@ -27,6 +27,7 @@ import type {
   Appended,
   Approved,
   Attributed,
+  Borne,
   Generation,
   Hosted,
   Invited,
@@ -155,6 +156,23 @@ const SMALL = [
 /** {@link Log}, {@link Strict}, {@link Attributed}, {@link Appended}, {@link Retained}, {@link Approved} */
 export class Keyrings {
   constructor(private readonly ctx: QueryCtx) {}
+
+  /** {@link Borne} */
+  async unfiled(calls: readonly Append[]): Promise<Append[]> {
+    const roots = calls.map((call) => {
+      const [first] = call.entries;
+      if (first === undefined) return call.root;
+      const { entry, digest } = Keyrings.#entry(first);
+      return entry.body.op.op === "root" ? digest : call.root;
+    });
+    const filed = new Set<string>();
+    for (const root of new Set(roots))
+      if (root !== undefined && (await this.#head(root)) !== null) filed.add(root);
+    return calls.filter((_, at) => {
+      const root = roots[at];
+      return root === undefined || !filed.has(root);
+    });
+  }
 
   /** {@link Appended}, {@link Staging}, {@link Paged} */
   async append(

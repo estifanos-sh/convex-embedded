@@ -758,32 +758,6 @@
     "cause": "both devices break a block, then quiet and the deployment out of reach: a device's outline or blocks page lists one block twice"
   },
   {
-    "side": "oracle",
-    "class": "written | device # pages:editTitle:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
-    "steps": [
-      {
-        "op": "space",
-        "at": 0
-      },
-      {
-        "op": "refuse",
-        "at": 0,
-        "refused": true
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "title",
-        "at": 0,
-        "page": 1
-      }
-    ],
-    "entropy": 7,
-    "owner": "typed-failures (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "a private space created while the deployment refuses its device's sockets, then quiet: a title keystroke in its first page is refused NOT_FOUND of the space"
-  },
-  {
     "side": "planted",
     "class": "twice | the deployment counts # reactions to a comment of the # made",
     "steps": [

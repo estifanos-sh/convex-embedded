@@ -1144,7 +1144,10 @@ Borne:
     under its hosted id or its lineage. Signing in, which any user can, roots nothing keyless. A
     peer's carried copy of a record holds no root, so a peer roots no row; when the record's own
     author pushes it afterwards and a receipt of that copy answers it, the component appends the
-    roots that push carries, checked as its replay checks them, while no root names their rows.
+    roots that push carries, checked as its replay checks them, while no root names their rows. A
+    record its own push committed, whose answer a closed socket lost, goes again with its roots
+    (sync/push.yaml, Lost) and is answered from its receipt: the component appends none of the
+    roots it already holds, which that commit appended, so the resend never fails on them.
     The root stays bound to its carrier across a push's answer, a session's end, a retry and a
     reopen, until the carrier's record lands or is refused. Whatever a push's answer holds, and
     when a session ends before it, the call is answered as unanswered and the device reads the
@@ -1155,7 +1158,16 @@ Borne:
     appends no root, and the audience stands refused (Hosted). The calls stay in the keyring store
     as Ordered keeps a root's, never in the outbox (storage/outbox.md, Frozen), and a reopen that
     finds their carrier still unfiled binds them to it again.
-  from: [Ordered, Added, Rooted, fields/sealed.Rooted, principles.Events, principles.NoLoss]
+  from:
+    [
+      Ordered,
+      Added,
+      Rooted,
+      fields/sealed.Rooted,
+      sync/push.Lost,
+      principles.Events,
+      principles.NoLoss,
+    ]
 
 Added:
   rule: >-
