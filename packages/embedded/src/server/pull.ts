@@ -19,7 +19,6 @@ import { Lineage } from "../component/sequenced/lineage";
 import { homeValidator, listedValidator } from "../component/listed";
 import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 import { statusAnswerValidator } from "../component/status";
-import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
 import { followedValidator, startedValidator, unstartedValidator } from "./batch";
 import { entryOf, valueOf } from "./settles";
@@ -234,27 +233,19 @@ export class Pull {
       }
       const principal = await Principal.open(ctx);
       const { name, region, class: deploymentClass } = await ctx.meta.getDeploymentMetadata();
-      const standing = await ctx.runQuery(component.contracts.read, {});
+      const { answered } = args;
       /** {@link Epoch} */
-      const epoch =
-        standing === "current" ? await ctx.runQuery(component.contracts.epoch, {}) : null;
-      const denied =
-        epoch === null || args.answered === undefined
-          ? []
-          : await ctx.runQuery(component.contracts.denied, {
-              writers: [args.answered.writer, ...(args.answered.retired ?? [])].map((writer) =>
-                Hex.encode(writer),
-              ),
-            });
-      const through = args.answered?.through;
-      const diverged =
-        standing === "current" &&
-        args.answered !== undefined &&
-        through !== undefined &&
-        (await ctx.runQuery(component.receipts.below, {
-          writer: args.answered.writer,
-          through,
-        }));
+      const { standing, epoch, denied, diverged } = await ctx.runQuery(
+        component.contracts.identity,
+        answered === undefined
+          ? {}
+          : {
+              answered: {
+                writers: [answered.writer, ...(answered.retired ?? [])],
+                ...(answered.through === undefined ? {} : { through: answered.through }),
+              },
+            },
+      );
       return {
         identity: principal?.identity ?? null,
         ...(principal === undefined ? {} : { identityKey: principal.key }),

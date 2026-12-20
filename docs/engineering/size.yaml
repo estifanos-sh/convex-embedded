@@ -134,9 +134,8 @@ Deployment:
     every file its imports reach; a registration that only schedules a fold or names its rows
     reaches it by reference (`server/settles.ts`), never through `Settle` or `Folds`. The
     component's modules are held to the same bar: the settle of a record whose run wrote no
-    collaborative field (`component/receipts.ts`) bundles neither the merge engine nor the
-    sequencer's store, and a page's `render` sits in `component/rows.ts` beside the `read` it calls
-    first.
+    collaborative field bundles neither the merge engine nor the sequencer's store, and a page's
+    `render` sits in `component/rows.ts` beside the `read` it calls first.
   from: [principles.Cost]
 Analysis:
   rule: >-

@@ -1,15 +1,33 @@
-import { v } from "convex/values";
+import { type Infer, v } from "convex/values";
 
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
+import { Ancestry } from "./sequenced/ancestry";
+import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
 import { Stamp } from "./stamp";
-import { internalMutation, mutation, query } from "./server";
-import type { Rotated } from "../../../../docs/spec/sync/drift.yaml";
+import { Writer } from "../sequence/writer";
+import { internalMutation, mutation, query, type QueryCtx } from "./server";
+import type { Diverged, Rotated } from "../../../../docs/spec/sync/drift.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Denied, Epoch, Folded, Ids, Minted } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
+
+const standingValidator = v.union(
+  v.literal("current"),
+  v.literal("reset"),
+  v.literal("stalled"),
+  v.literal("stale"),
+  v.literal("unsealed"),
+);
+
+/** docs/spec/sync/reset.md, Stamp; {@link Sealed} */
+async function standing(db: QueryCtx["db"]): Promise<Infer<typeof standingValidator>> {
+  const stamped = await new Stamp(db).read();
+  if (stamped === "current") return (await Secret.find(db)) === undefined ? "unsealed" : stamped;
+  return stamped === "reset" && (await Stamp.stalled(db)) ? "stalled" : stamped;
+}
 
 /** docs/spec/sync/reset.md, Stamp; {@link Sealed} */
 export const read = query({
@@ -17,48 +35,46 @@ export const read = query({
     return {};
   },
   get returns() {
-    return v.union(
-      v.literal("current"),
-      v.literal("reset"),
-      v.literal("stalled"),
-      v.literal("stale"),
-      v.literal("unsealed"),
-    );
+    return standingValidator;
   },
-  handler: async (ctx) => {
-    const standing = await new Stamp(ctx.db).read();
-    if (standing === "current")
-      return (await Secret.find(ctx.db)) === undefined ? "unsealed" : standing;
-    return standing === "reset" && (await Stamp.stalled(ctx.db)) ? "stalled" : standing;
-  },
+  handler: async (ctx) => await standing(ctx.db),
 });
 
-/** {@link Epoch} */
-export const epoch = query({
+/** {@link Sealed} {@link Epoch} {@link Denied} {@link Diverged} */
+export const identity = query({
   get args() {
-    return {};
+    return {
+      answered: v.optional(
+        v.object({ writers: v.array(v.bytes()), through: v.optional(v.number()) }),
+      ),
+    };
   },
   get returns() {
-    return v.union(v.object({ id: v.string(), first: v.boolean() }), v.null());
+    return v.object({
+      standing: standingValidator,
+      epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
+      denied: v.array(
+        v.object({ writer: v.string(), field: v.string(), counter: v.number(), code: v.string() }),
+      ),
+      diverged: v.boolean(),
+    });
   },
-  handler: async (ctx) => await new Stamp(ctx.db).epoch(),
-});
-
-/** {@link Denied} */
-export const denied = query({
-  get args() {
-    return { writers: v.array(v.string()) };
-  },
-  get returns() {
-    return v.array(
-      v.object({ writer: v.string(), field: v.string(), counter: v.number(), code: v.string() }),
-    );
-  },
-  handler: async (ctx, { writers }) => {
-    const out = [];
-    for (const writer of new Set(writers))
-      for (const denial of await Reset.denied(ctx.db, writer)) out.push({ writer, ...denial });
-    return out;
+  handler: async (ctx, { answered }) => {
+    const stood = await standing(ctx.db);
+    const epoch = stood === "current" ? await new Stamp(ctx.db).epoch() : null;
+    const hexes = (answered?.writers ?? []).map((writer) => new Writer(new Uint8Array(writer)).hex);
+    const denied = [];
+    if (epoch !== null)
+      for (const writer of new Set(hexes))
+        for (const denial of await Reset.denied(ctx.db, writer)) denied.push({ writer, ...denial });
+    const [newest] = hexes;
+    const through = answered?.through;
+    const diverged =
+      stood === "current" &&
+      newest !== undefined &&
+      through !== undefined &&
+      (!(await Ancestry.filed(ctx.db, newest)) || (await Replicas.below(ctx.db, newest, through)));
+    return { standing: stood, epoch, denied, diverged };
   },
 });
 

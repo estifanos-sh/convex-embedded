@@ -8,7 +8,6 @@ import type { Tested } from "../../../docs/spec/runtime/entries.yaml";
 const modules: Record<string, () => Promise<unknown>> = {
   "./component/_generated/component.js": () => import("./component/_generated/component"),
   "./component/protocol.js": () => import("./component/protocol"),
-  "./component/receipts.js": () => import("./component/receipts"),
   "./component/rev.js": () => import("./component/rev"),
   "./component/fields.js": () => import("./component/fields"),
   "./component/steps.js": () => import("./component/steps"),

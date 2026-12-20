@@ -68,7 +68,6 @@ import type * as pass from "../pass.js";
 import type * as protocol from "../protocol.js";
 import type * as pushed from "../pushed.js";
 import type * as reaper from "../reaper.js";
-import type * as receipts from "../receipts.js";
 import type * as replicaid from "../replicaid.js";
 import type * as replicas from "../replicas.js";
 import type * as replicawriter from "../replicawriter.js";
@@ -204,7 +203,6 @@ const fullApi: ApiFromModules<{
   protocol: typeof protocol;
   pushed: typeof pushed;
   reaper: typeof reaper;
-  receipts: typeof receipts;
   replicaid: typeof replicaid;
   replicas: typeof replicas;
   replicawriter: typeof replicawriter;

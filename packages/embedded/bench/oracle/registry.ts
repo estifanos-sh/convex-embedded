@@ -20,7 +20,6 @@ import * as directory from "../../src/component/directory";
 import * as fields from "../../src/component/fields";
 import * as keyrings from "../../src/component/keyrings";
 import * as protocol from "../../src/component/protocol";
-import * as receipts from "../../src/component/receipts";
 import * as replicas from "../../src/component/replicas";
 import * as rev from "../../src/component/rev";
 import * as rows from "../../src/component/rows";
@@ -143,7 +142,6 @@ export class Registry {
       fields,
       keyrings,
       protocol,
-      receipts,
       replicas,
       rev,
       rows,

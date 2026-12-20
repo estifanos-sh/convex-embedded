@@ -389,18 +389,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     contracts: {
-      denied: FunctionReference<
+      identity: FunctionReference<
         "query",
         "internal",
-        { writers: Array<string> },
-        Array<{ code: string; counter: number; field: string; writer: string }>,
-        Name
-      >;
-      epoch: FunctionReference<
-        "query",
-        "internal",
-        {},
-        { first: boolean; id: string } | null,
+        { answered?: { through?: number; writers: Array<ArrayBuffer> } },
+        {
+          denied: Array<{
+            code: string;
+            counter: number;
+            field: string;
+            writer: string;
+          }>;
+          diverged: boolean;
+          epoch: { first: boolean; id: string } | null;
+          standing: "current" | "reset" | "stalled" | "stale" | "unsealed";
+        },
         Name
       >;
       read: FunctionReference<
@@ -2076,15 +2079,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { storageIds: Array<string> },
         Array<string>,
-        Name
-      >;
-    };
-    receipts: {
-      below: FunctionReference<
-        "query",
-        "internal",
-        { through: number; writer: ArrayBuffer },
-        boolean,
         Name
       >;
     };
