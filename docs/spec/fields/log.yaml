@@ -159,20 +159,22 @@ Shown:
 
 Reads:
   rule: >-
-    A record's run reads a collaborative field its record wrote as its device authored it: the
-    field's declared argument is handed the device's render, `render(V + ops)` (Prepared), and a
-    read of the field from its row reads that value seated in the run (mutations/nested.yaml,
-    Seated). Every other collaborative field reads as its row holds it, the value its last settle
-    rendered, as every plain field reads the deployment's committed state; so a record that reads a
-    field its device's earlier records wrote, and that no settle has rendered yet, reads the row
-    without them, as a Convex mutation reads a document before a concurrent write commits, and
-    where that changes what its handler writes the answer corrects the device by digest
-    (sync/push.yaml, Answered). So a run reads no field's state and no log, and costs what plain
-    Convex's run of it costs. Ids are spelled as the field's render spells them: an item's `_id` the
-    writer and clock that placed it, the same on every replica (fields/kinds.yaml, Opaque), an item
-    the record itself places none (fields/lineage.yaml, Row), and a row's id its lineage, which the
-    run hands its handler hosted (fields/lineage.yaml, Rendered).
-  from: [Rendered, fields/merge.Reads]
+    A run reads a collaborative field as its device's Convex client would: the value every
+    settled write left, plus the writes of its own writer's earlier mutations, as each Convex
+    mutation sees the writes of the ones its client ran before it (principles.Convex). So it reads
+    the field's settled value from the row and renders over it its own writer's unfolded rows, read
+    in its transaction by `["field", "writer", "counter"]` below the record: a range only that
+    writer's earlier calls insert into, one at a time (sync/push.yaml, Serial), and no settle
+    writes, so the read conflicts with nobody and costs at most the writer's own pending records,
+    never the field or the rows others logged. Other writers' unfolded rows are concurrent with the
+    record and merge at the settle (Settled), as two Convex clients' mutations commit in either
+    order. A field the record writes is handed that value with the record's ops applied,
+    `render(V + ops)`, which its device's digest names (Prepared), and a read from the row sees it
+    seated (mutations/nested.yaml, Seated). Ids read as the field's render spells them: an item's
+    `_id` the writer and clock that placed it, the same on every replica (fields/kinds.yaml,
+    Opaque), an item the record itself places none (fields/lineage.yaml, Row), and a row's id its
+    lineage, which the run hands its handler hosted (fields/lineage.yaml, Rendered).
+  from: [Rendered, fields/merge.Reads, principles.Convex]
 
 Snapshot:
   rule: >-
@@ -185,8 +187,7 @@ Snapshot:
     read set that conflicts with no later commit (mutations/commit/timestamps.yaml, Snapshot). A
     stamp or epoch that moved past that snapshot rolls the call back whole before its handler, for
     its device to send again after the reset (sync/reset.md), but for the state's first stamp,
-    whose epoch continues the state before it (sync/reset.md, Adopted). No push reads a field's
-    state: no control, chunk, fold, root, rendered document or log row.
+    whose epoch continues the state before it (sync/reset.md, Adopted). No push reads what a settle or another writer writes of a field: no control, chunk, fold, root, rendered document or other writer's log row; of the log it reads only its own writer's unfolded rows (Reads).
   from:
     [mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written, runtime/meta.Stale]
   source:
@@ -630,8 +631,7 @@ Hold:
     only its writer's own documents (admission, receipt), the log row of each collaborative field
     the record wrote (its ops keyed on the device's view, its writer, counter and seed, the view's
     frontier, its growth bound and any correction, Prepared) and its row's wake (Settled); what it
-    reads it reads as Snapshot says. It writes no collaborative value into a row and reads no
-    field's state: the merge is the field's, folded serially by its settle, and folding it in the
+    reads it reads as Snapshot says. It writes no collaborative value into a row and reads no field state but its own writer's rows (Reads): the merge is the field's, folded serially by its settle, and folding it in the
     push made each push cost a view and a fold that grew with the field and made every two pushes of
     one field conflict on its fold. So what a push spends is its handler's work and its record's
     ops, never the field's size or the rows other writers logged (principles.Cost), and a record's
@@ -1228,7 +1228,7 @@ Prepared:
   rule: >-
     A collaborative field's record goes with its ops, keyed on the device's view, and the digest of
     the value its declared argument was handed, `render(V + ops)`. The push judges what the handler
-    left of the field by digests alone, reading no state of the field: a field left as it was handed
+    left of the field by digests alone, reading nothing more of the field: a field left as it was handed
     (or its unminted form where the record added a list item or tree node, fields/kinds.yaml, Diff)
     applies the ops as authored; one left unwritten, or written back as the run read it, logs its
     ops retracted (fields/conflicts.yaml, Retracted), as Convex writes nothing new for a value

@@ -46,7 +46,7 @@ Serial:
     one session's mutations one at a time in arrival order, so a writer's calls commit in counter
     order, never overlap, and its own documents are written by one transaction at a time; the
     answered rows of a writer are a prefix of its rows. No call waits on a feed, a fold or a settle,
-    and no feed waits on a call: the push reads no field state (fields/log.yaml, Hold), and a feed
+    and no feed waits on a call: the push reads no state a settle writes (fields/log.yaml, Hold), and a feed
     waiting on one of the device's records waits only on that record's call, already on the wire.
   from: [Batch, principles.Events, principles.Cost]
 
