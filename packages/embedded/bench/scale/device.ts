@@ -247,6 +247,32 @@ class Device {
     return { ms: now() - began };
   }
 
+  /**
+   * Calls `name` once for each of `list` at once, then waits for the client to have been in flight
+   * and to report nothing in flight: the push carrying them answered, timed from the first call.
+   */
+  async burst(name: string, list: readonly Args[]): Promise<{ ms: number; local: number }> {
+    const client = this.open;
+    let flown = false;
+    let called = false;
+    const quiet = Promise.withResolvers<void>();
+    const seen = ({ hasInflightRequests }: { hasInflightRequests: boolean }) => {
+      if (hasInflightRequests) flown = true;
+      else if (flown && called) quiet.resolve();
+    };
+    const stop = client.subscribeToConnectionState(seen);
+    const began = now();
+    await Promise.all(
+      list.map((args) => client.mutation(makeFunctionReference<"mutation">(name), args)),
+    );
+    const local = now() - began;
+    called = true;
+    seen(client.connectionState());
+    await quiet.promise;
+    stop();
+    return { ms: now() - began, local };
+  }
+
   memory(): Record<string, number> {
     const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
     return { rss, heapUsed, external, arrayBuffers };
@@ -325,6 +351,8 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return device.answers();
     case "mutate":
       return device.mutate(String(request.name), args);
+    case "burst":
+      return device.burst(String(request.name), Array.isArray(request.list) ? request.list : []);
     case "idle":
       return device.idle();
     case "memory":

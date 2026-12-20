@@ -30,6 +30,7 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -129,6 +130,17 @@ const gates = (measured: readonly Row[]): object[] => {
       });
     }
   }
+  // Robel: a write or a rerun crosses into the Embedded component once; above one is a bug.
+  const above = measured.filter(
+    (row) => row.axis === "crossings" && (row.counted?.embeddedMost ?? 0) > 1,
+  );
+  lines.push({
+    gate: "one Embedded crossing a run",
+    pass: above.length === 0,
+    above: above.map(
+      (row) => `${row.operation} at ${row.size}: ${row.counted?.embeddedCallsPerRun} a run`,
+    ),
+  });
   const red = measured.filter((row) => row.red !== undefined);
   lines.push({
     gate: "enterprise rows",
@@ -244,6 +256,77 @@ export const spent = query({
 });
 `,
 );
+// The controls: `pages:create`, `editTitle` and `pages:list` as plain Convex runs them, the demo's
+// own reads and writes over its own tables in a space no device holds, with no Embedded; and
+// `create` with one component call first (`cross`), a query or a mutation that touches nothing,
+// so a crossing's own cost shows apart from the protocol's.
+writeFileSync(
+  join(demo, "plain.ts"),
+  `import { paginationOptsValidator } from "convex/server";
+import { v } from "convex/values";
+import { components } from "./_generated/api";
+import { mutation, query } from "./_generated/server";
+import { member } from "./lib/access";
+import { between } from "./lib/order";
+
+export const create = mutation({
+  args: {
+    space: v.id("spaces"),
+    title: v.string(),
+    cross: v.optional(v.union(v.literal("query"), v.literal("mutation"))),
+  },
+  handler: async (ctx, { space, title, cross }) => {
+    if (cross === "query")
+      await ctx.runQuery(components.embedded.protocol.sealed, { storageIds: [] });
+    if (cross === "mutation")
+      await ctx.runMutation(components.embedded.protocol.forget, { storageId: "" });
+    const writer = await member(ctx, space, "editor");
+    const first = await ctx.db
+      .query("pages")
+      .withIndex("by_space_and_parent_and_trashedAt_and_order", (q) =>
+        q.eq("space", space).eq("parent", undefined).eq("trashedAt", undefined),
+      )
+      .first();
+    const id = await ctx.db.insert("pages", {
+      space,
+      order: between(null, first?.order ?? null),
+      title,
+      text: title,
+      updatedAt: Date.now(),
+      editedBy: writer.user,
+    });
+    await ctx.db.insert("meta", { space, page: id, tags: [] });
+    await ctx.db.insert("orders", { space, page: id, blocks: [] });
+    return id;
+  },
+});
+
+export const editTitle = mutation({
+  args: { space: v.id("spaces"), id: v.id("pages"), title: v.string() },
+  handler: async (ctx, { space, id, title }) => {
+    const writer = await member(ctx, space, "editor");
+    const page = await ctx.db.get(id);
+    if (page === null || page.space !== space) throw new Error("NOT_FOUND");
+    await ctx.db.patch(id, { title, text: title, updatedAt: Date.now(), editedBy: writer.user });
+    return null;
+  },
+});
+
+export const list = query({
+  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { space, paginationOpts }) => {
+    await member(ctx, space, "viewer");
+    return await ctx.db
+      .query("pages")
+      .withIndex("by_space_and_trashedAt_and_updatedAt", (q) =>
+        q.eq("space", space).eq("trashedAt", undefined),
+      )
+      .order("desc")
+      .paginate(paginationOpts);
+  },
+});
+`,
+);
 // `FRESH_TTL` shortens Convex Auth's access tokens, so `fresh` idles past one's lifetime sooner.
 if (process.env.FRESH_TTL !== undefined) {
   const auth = join(demo, "auth.ts");
@@ -258,6 +341,39 @@ if (process.env.FRESH_TTL !== undefined) {
 writeFileSync(join(project, "convex.json"), JSON.stringify({ functions: relative(project, demo) }));
 const options = { cwd: project, env: backend.env };
 await exec(CONVEX, ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"], options);
+
+/**
+ * Redeploys the demo with the linear bench's call stamps (`linear/convex/calls.ts`) on, or as it
+ * was: on, every module installs them and the pull is wrapped, so each component call a write or
+ * a rerun makes, and each syscall's start and end, is a stamped line of its run's log. The stamps
+ * cost time, so only the `stamped` window runs under them.
+ */
+const unstamped = new Map(
+  readdirSync(demo)
+    .filter(
+      (name) => name.endsWith(".ts") && !/^(schema|convex\.config|auth\.config)\.ts$/.test(name),
+    )
+    .map((name) => [name, readFileSync(join(demo, name), "utf8")] as const),
+);
+const stamped = async (on: boolean): Promise<void> => {
+  const calls = join(ROOT, "packages/embedded/bench/linear/convex/calls.ts");
+  for (const [name, source] of unstamped) {
+    const pulled =
+      name === "embedded.ts"
+        ? source.replace(
+            "export const { push, pull, admit } = embedded;",
+            `export const { push, admit } = embedded;\nexport const pull = Calls.pull(embedded.pull);`,
+          )
+        : source;
+    writeFileSync(
+      join(demo, name),
+      on ? `import { Calls } from ${JSON.stringify(calls)};\nvoid Calls;\n${pulled}` : source,
+    );
+  }
+  for (const flag of ["EMBEDDED_BENCH_STARTS", "EMBEDDED_BENCH_PULLS"])
+    await exec(CONVEX, on ? ["env", "set", flag, "1"] : ["env", "remove", flag], options);
+  await exec(CONVEX, ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"], options);
+};
 mkdirSync(OUT, { recursive: true });
 const logPath = join(OUT, "functions.jsonl");
 const logs = LogTail.open(
@@ -300,7 +416,7 @@ const passkey = new Passkey(passkeyFile, ORIGIN);
 let tokens: Tokens = await passkey.signIn(backend.url, USER);
 
 class Hosted {
-  private client = new ConvexHttpClient(backend.url);
+  private client = new ConvexHttpClient(backend.url, { logger: false });
   private tokens: Tokens;
   constructor(signed: Tokens) {
     this.tokens = signed;
@@ -611,6 +727,279 @@ const seedPages = async (
   return { ids, ms };
 };
 
+/** The 12 creates a person makes in a burst, and the bursts measured a size. */
+const BURST = 12;
+const BURSTS = 10;
+/** Runs measured under the call stamps a size. */
+const STAMPED = 20;
+
+/**
+ * Plain Convex beside the device's numbers on the same deployment and run (`plain.ts`): creates
+ * over a WebSocket answered with the list's rerun, as a device's push is, and over HTTP as the
+ * hosted seed is, with one component query or mutation first; and a title edit reaching a list
+ * another client holds, as `remote title change shown` does.
+ */
+const controls = async (size: number): Promise<void> => {
+  const plainSpace = await space(await writing(), `Plain ${size}`);
+  for (let at = 0; at < size - SAMPLES; at++)
+    await hosted.mutation("plain:create", { space: plainSpace, title: `Seed ${size}-${at}` });
+  // Its own session: Convex Auth spends a refresh token once, and the hosted writer holds the other.
+  let signed = await passkey.signIn(backend.url, USER);
+  const client = new ConvexClient(backend.url);
+  client.setAuth(async ({ forceRefreshToken }) => {
+    if (forceRefreshToken)
+      signed = (await Passkey.refreshed(backend.url, signed.refresh)) ?? signed;
+    return signed.access;
+  });
+  const titles = new Set<string>();
+  const waiting = new Map<string, () => void>();
+  const stop = client.onUpdate(
+    makeFunctionReference<"query">("plain:list"),
+    { space: plainSpace, paginationOpts: { numItems: PAGE, cursor: null } },
+    (answer: { page: { title: string }[] }) => {
+      titles.clear();
+      for (const { title } of answer.page) {
+        titles.add(title);
+        waiting.get(title)?.();
+        waiting.delete(title);
+      }
+    },
+  );
+  const shown = (title: string): Promise<void> =>
+    titles.has(title)
+      ? Promise.resolve()
+      : new Promise((resolve) => waiting.set(title, () => resolve()));
+  const created: string[] = [];
+  const sockets: number[] = [];
+  await timed(`pages ${size} plain create`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const title = `Plain ${size}-${at}`;
+      const began = performance.now();
+      const seen = shown(title);
+      created.push(
+        String(
+          await client.mutation(makeFunctionReference<"mutation">("plain:create"), {
+            space: plainSpace,
+            title,
+          }),
+        ),
+      );
+      await seen;
+      sockets.push(performance.now() - began);
+    }
+  });
+  report(
+    {
+      axis: "pages",
+      size,
+      operation: "plain: create over a WebSocket, shown in its list",
+      ms: spread(sockets),
+    },
+    `pages ${size} plain create`,
+    SAMPLES,
+  );
+  const http: Record<string, number[]> = { none: [], query: [], mutation: [] };
+  for (const cross of ["none", "query", "mutation"] as const)
+    await timed(`pages ${size} plain http ${cross}`, async () => {
+      for (let at = 0; at < SAMPLES; at++) {
+        const began = performance.now();
+        await hosted.mutation("plain:create", {
+          space: plainSpace,
+          title: `Http ${cross} ${size}-${at}`,
+          ...(cross === "none" ? {} : { cross }),
+        });
+        http[cross]?.push(performance.now() - began);
+      }
+    });
+  const bare = spread(http.none ?? []);
+  report(
+    { axis: "pages", size, operation: "plain: create (hosted call)", ms: bare },
+    `pages ${size} plain http none`,
+    SAMPLES,
+  );
+  for (const cross of ["query", "mutation"] as const) {
+    const crossed = spread(http[cross] ?? []);
+    report(
+      {
+        axis: "pages",
+        size,
+        operation: `plain: create after one component ${cross} (hosted call)`,
+        ms: crossed,
+        counted: { crossingP50Ms: Math.round((crossed.p50 - bare.p50) * 10) / 10 },
+      },
+      `pages ${size} plain http ${cross}`,
+      SAMPLES,
+    );
+  }
+  const edits: number[] = [];
+  const changes: number[] = [];
+  await timed(`pages ${size} plain remote`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const title = `Plain moved ${size}-${at}`;
+      const seen = shown(title);
+      const began = performance.now();
+      await hosted.mutation("plain:editTitle", {
+        space: plainSpace,
+        id: created[at % created.length] ?? "",
+        title,
+      });
+      edits.push(performance.now() - began);
+      await seen;
+      changes.push(performance.now() - began);
+    }
+  });
+  report(
+    { axis: "pages", size, operation: "plain: remote title change shown", ms: spread(changes) },
+    `pages ${size} plain remote`,
+    SAMPLES,
+  );
+  report({ axis: "pages", size, operation: "plain: editTitle (hosted call)", ms: spread(edits) });
+  stop();
+  await client.close();
+};
+
+/**
+ * The same writes and rerun under the call stamps, read back from the function log once it
+ * settles: each function's component calls a run, and `pages:editTitle`'s time split by syscall.
+ */
+const stampedRun = async (
+  size: number,
+  id: string,
+  ids: readonly string[],
+  cold: Device,
+  owner: Device,
+): Promise<void> => {
+  await stamped(true);
+  await timed(`pages ${size} stamped`, async () => {
+    for (let at = 0; at < STAMPED; at++) {
+      await hosted.mutation("pages:create", {
+        space: id,
+        parent: null,
+        after: null,
+        title: `Stamped ${size}-${at}`,
+      });
+      const needle = `Stamped moved ${size}-${at}`;
+      const seen = cold.until("pages", needle);
+      await hosted.mutation("pages:editTitle", {
+        space: id,
+        id: ids[(at * 7919) % ids.length] ?? "",
+        title: needle,
+      });
+      await seen;
+      await owner.ask("burst", {
+        name: "pages:create",
+        list: [{ space: id, parent: null, after: null, title: `Stamped pushed ${size}-${at}` }],
+      });
+    }
+  });
+  await stamped(false);
+  stampedSizes.push(size);
+};
+const stampedSizes: number[] = [];
+
+/** The lines that end the syscall a start line began: a component call, an application call, an op. */
+const ENDS = new Set(["embedded-bench-call", "embedded-bench-run", "embedded-bench-op"]);
+
+/** Each stamped line of an event: its first message, the rest, and its time in ms. */
+const stamps = (event: Record<string, unknown>) =>
+  (Array.isArray(event.logLines) ? event.logLines : []).flatMap((line: unknown) => {
+    const held = record(line);
+    const messages = (Array.isArray(held?.messages) ? held.messages : []).map((each: unknown) =>
+      String(each).replaceAll("'", ""),
+    );
+    const [mark, ...rest] = messages;
+    const stamp = Number(held?.timestamp);
+    return mark?.startsWith("embedded-bench-") === true && Number.isFinite(stamp)
+      ? [{ mark, rest, at: stamp > 1e12 ? stamp : stamp * 1000 }]
+      : [];
+  });
+
+/**
+ * A run's wall time split by its stamped lines: each syscall from its start line to its end line
+ * (`db <op>` or `call <target>`), and the JavaScript before each, from the previous syscall's end
+ * or the run's start (`js before <label>`), with the JavaScript after the last as `js after`.
+ */
+const split = (event: Record<string, unknown>): Record<string, number> => {
+  const start = Number(event.executionTimestamp) * 1000;
+  const out: Record<string, number> = {};
+  const add = (label: string, ms: number) => (out[label] = (out[label] ?? 0) + Math.max(0, ms));
+  let free = start;
+  let open: { label: string; at: number } | undefined;
+  for (const { mark, rest, at } of stamps(event)) {
+    if (mark === "embedded-bench-start") {
+      const target = rest[0] ?? "";
+      const label = target.startsWith("1.0/")
+        ? `db ${target.slice(4)}`
+        : `call ${target.replace(/^.*Component\//, "")}`;
+      add(`js before ${label}`, at - free);
+      open = { label, at };
+    } else if (open !== undefined && ENDS.has(mark)) {
+      add(open.label, at - open.at);
+      open = undefined;
+      free = at;
+    }
+  }
+  add("js after", start + Number(event.executionTime) * 1000 - free);
+  return out;
+};
+
+const stampedRows = (events: readonly Record<string, unknown>[]): void => {
+  for (const size of stampedSizes) {
+    const window = windows.find((one) => one.name === `pages ${size} stamped`);
+    if (window === undefined) continue;
+    const inside = events.filter(
+      (event) =>
+        typeof event.timestamp === "number" &&
+        window.first <= event.timestamp &&
+        event.timestamp <= window.last,
+    );
+    const named = new Map<string, Record<string, unknown>[]>();
+    for (const event of inside) {
+      const name = text(event.identifier) ?? "";
+      named.set(name, [...(named.get(name) ?? []), event]);
+    }
+    for (const [name, runs] of named) {
+      const targets = runs.map((event) =>
+        stamps(event).flatMap(({ mark, rest }) => {
+          const target = rest[1];
+          return (mark === "embedded-bench-call" || mark === "embedded-bench-step") &&
+            target?.includes("Component/") === true
+            ? [target]
+            : [];
+        }),
+      );
+      const per = (counts: number[]) =>
+        Math.round((counts.reduce((a, b) => a + b, 0) / runs.length) * 10) / 10;
+      const embedded = targets.map(
+        (each) => each.filter((target) => target.includes("Component/embedded/")).length,
+      );
+      report({
+        axis: "crossings",
+        size,
+        operation: name,
+        counted: {
+          runs: runs.length,
+          componentCallsPerRun: per(targets.map((each) => each.length)),
+          embeddedCallsPerRun: per(embedded),
+          embeddedMost: Math.max(...embedded),
+        },
+      });
+    }
+    const edits = (named.get("pages:editTitle") ?? []).map(split);
+    const labels = new Set(edits.flatMap((each) => Object.keys(each)));
+    const middle = (values: number[]): number =>
+      Math.round((values.sort((a, b) => a - b)[values.length >> 1] ?? 0) * 10) / 10;
+    report({
+      axis: "crossings",
+      size,
+      operation: "pages:editTitle split by syscall (p50 ms a run)",
+      counted: Object.fromEntries(
+        [...labels].map((label) => [label, middle(edits.map((each) => each[label] ?? 0))]),
+      ),
+    });
+  }
+};
+
 // ---- axes ------------------------------------------------------------------------------------
 
 const memory = async (at: Device): Promise<number> =>
@@ -734,6 +1123,52 @@ const pagesAxis = async (size: number): Promise<void> => {
     SAMPLES,
   );
   report({ axis: "pages", size, operation: "create note shown in list", ms: spread(shownAfter) });
+  // A push timed whole, from the device's call to the push answered: one record a push, then
+  // twelve called at once.
+  const single: number[] = [];
+  await timed(`pages ${size} pushed`, async () => {
+    for (let at = 0; at < SAMPLES; at++)
+      single.push(
+        (
+          await owner.ask<{ ms: number }>("burst", {
+            name: "pages:create",
+            list: [{ space: id, parent: null, after: null, title: `Pushed ${size}-${at}` }],
+          })
+        ).ms,
+      );
+  });
+  report(
+    { axis: "pages", size, operation: "create pushed: call to answered", ms: spread(single) },
+    `pages ${size} pushed`,
+    SAMPLES,
+  );
+  const bursts: number[] = [];
+  await timed(`pages ${size} burst`, async () => {
+    for (let at = 0; at < BURSTS; at++)
+      bursts.push(
+        (
+          await owner.ask<{ ms: number }>("burst", {
+            name: "pages:create",
+            list: Array.from({ length: BURST }, (_, k) => ({
+              space: id,
+              parent: null,
+              after: null,
+              title: `Burst ${size}-${at}-${k}`,
+            })),
+          })
+        ).ms,
+      );
+  });
+  report(
+    {
+      axis: "pages",
+      size,
+      operation: `${BURST} creates pushed at once: first call to answered`,
+      ms: spread(bursts),
+    },
+    `pages ${size} burst`,
+    BURSTS * BURST,
+  );
   await owner.ask("release");
   await cold.ask("answers");
 
@@ -762,6 +1197,7 @@ const pagesAxis = async (size: number): Promise<void> => {
   const changes: number[] = [];
   const plainChanges: number[] = [];
   const answered: number[] = [];
+  const edits: number[] = [];
   await timed(`pages ${size} remote`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
       const page = seeded.ids[(at * 7919) % seeded.ids.length] ?? "";
@@ -770,6 +1206,7 @@ const pagesAxis = async (size: number): Promise<void> => {
       const began = performance.now();
       const plainShown = plainUntil(needle);
       await hosted.mutation("pages:editTitle", { space: id, id: page, title: needle });
+      edits.push(performance.now() - began);
       const seen = await shown;
       changes.push(performance.now() - began);
       plainChanges.push((await plainShown) - began);
@@ -795,6 +1232,9 @@ const pagesAxis = async (size: number): Promise<void> => {
     `pages ${size} remote`,
     SAMPLES,
   );
+  report({ axis: "pages", size, operation: "editTitle (hosted call)", ms: spread(edits) });
+  await controls(size);
+  await stampedRun(size, id, seeded.ids, cold, owner);
   await cold.ask("close");
 
   const warm = await timed(`pages ${size} warm`, async () => {
@@ -1658,6 +2098,18 @@ try {
   await new Promise((resolve) => setTimeout(resolve, Functions.SETTLE_MS));
   await logs.close();
   const functions = new Functions(logPath, windows, new Map(), new Map());
+  stampedRows(
+    readFileSync(logPath, "utf8")
+      .split("\n")
+      .flatMap((line) => {
+        try {
+          const event = record(JSON.parse(line));
+          return event?.kind === "Completion" ? [event] : [];
+        } catch {
+          return [];
+        }
+      }),
+  );
   for (const [row, { window, units }] of counting) {
     const found = windows.find((one) => one.name === window);
     if (found === undefined) continue;

@@ -39,7 +39,7 @@ export class Calls {
   /** The records a shared run's transport call carries, logged before it (docs/spec/mutations/replay.yaml, Runs). */
   static readonly RECORDS = "embedded-bench-records";
   static readonly PULLED = "embedded-bench-pulled";
-  /** Only under `EMBEDDED_BENCH_STARTS=1`: a line as each nested call starts and as each document or identity syscall returns, so the runtime's line stamps time a push's segments. */
+  /** Only under `EMBEDDED_BENCH_STARTS=1`: a line as each nested call starts and as each document, query or identity syscall starts and returns, so the runtime's line stamps time a push's segments. */
   static readonly START = "embedded-bench-start";
   static readonly OP = "embedded-bench-op";
   /** A mutation's `db.get` of an application row, with the documents and bytes it added to its
@@ -52,6 +52,8 @@ export class Calls {
     "1.0/replace",
     "1.0/remove",
     "1.0/getUserIdentity",
+    "1.0/queryStreamNext",
+    "1.0/queryPage",
   ]);
   static #absorbing: Absorption | undefined;
   /** The nested calls a mutation has running, whose own reads are its transaction's. */
@@ -470,6 +472,7 @@ export class Calls {
         Calls.#flag("EMBEDDED_BENCH_STARTS") &&
         (await mutating())
       ) {
+        console.log(Calls.START, op, typeof arg === "string" ? arg.length : 0);
         const done: unknown = await Reflect.apply(raw, syscalls, [op, arg]);
         console.log(
           Calls.OP,
