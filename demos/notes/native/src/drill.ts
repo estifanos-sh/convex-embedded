@@ -457,8 +457,11 @@ export class Drill {
     if (typeof resolved !== "string" || !resolved.startsWith("file:")) {
       return device.log(`drill image failed: resolve answered ${String(resolved)}`);
     }
-    const listed = await this.client.query(api.files.list, { page });
-    const entry = listed.find((item) => item.file.token === token);
+    const listed = await this.client.query(api.files.list, {
+      page,
+      paginationOpts: { numItems: 200, cursor: null },
+    });
+    const entry = listed.page.find((item) => item.file.token === token);
     const read = device.bytes(decodeURIComponent(resolved.replace(/^file:(?:\/\/)?/, "")));
     const matched =
       read.byteLength === PIXEL_PNG.byteLength && read.every((byte, at) => byte === PIXEL_PNG[at]);

@@ -22,7 +22,10 @@ final class Together {
 
   /// Nil until the device's first report.
   private(set) var rooms: [PeerRoom]?
-  let members: Live<[MemberRow]>
+  /// The room's members' rows (`members:named`), asked again when the room's members change.
+  private(set) var members: Live<[MemberRow]>?
+  @ObservationIgnored private var asked: [String] = []
+  @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private let space: SpaceModel
   @ObservationIgnored private let user: String
   /// Reads each report of the device's rooms until `close()`.
@@ -31,20 +34,29 @@ final class Together {
   init(workspace: Workspace, space: SpaceModel) {
     self.space = space
     user = workspace.user
-    members = Live(workspace.client, "members:list", ["space": space.id])
+    client = workspace.client
     let client = workspace.client
     watch = Task { [weak self] in
       for await rooms in client.watchPeers().values {
         guard let self else { return }
         if self.rooms != rooms { self.rooms = rooms }
+        self.ask()
       }
     }
+  }
+
+  private func ask() {
+    let users = rooms?.first(where: { $0.audience == space.id.rawValue })?.members.map(\.user) ?? []
+    guard users != asked else { return }
+    asked = users
+    members?.close()
+    members = users.isEmpty ? nil : Live(client, "members:named", ["space": space.id, "users": users.map { $0 as ConvexEncodable? }])
   }
 
   var line: Line? {
     guard let room = rooms?.first(where: { $0.audience == space.id.rawValue }) else { return nil }
     let me = space.row.value?.member.user ?? user
-    let names = Dictionary((members.value ?? []).map { ($0.user, $0.name) }, uniquingKeysWith: { $1 })
+    let names = Dictionary((members?.value ?? []).map { ($0.user, $0.name) }, uniquingKeysWith: { $1 })
     let name = { (member: PeerMember) in names[member.user] ?? "Someone" }
     let others = room.members.filter { $0.user != me }
     let direct = others.filter { $0.via != nil }
@@ -65,7 +77,7 @@ final class Together {
   func close() {
     watch?.cancel()
     watch = nil
-    members.close()
+    members?.close()
   }
 }
 

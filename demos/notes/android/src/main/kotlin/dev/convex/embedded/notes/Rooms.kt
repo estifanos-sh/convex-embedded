@@ -2,6 +2,7 @@ package dev.convex.embedded.notes
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,7 +101,12 @@ private class ShareModel(private val workspace: Workspace, val space: SpaceId) {
         data object VerifyCodes : View
     }
 
-    val members = workspace.client.live<List<MemberRow>>(workspace.scope, "members:list", mapOf("space" to space.raw))
+    val members = workspace.client.pages<MemberRow>(
+        workspace.scope,
+        "members:list",
+        mapOf("space" to space.raw),
+        numItems = SpaceModel.BATCH,
+    ) { it.id.raw }
     val refused = workspace.client.live<RefusedMember?>(workspace.scope, "members:refused", mapOf("space" to space.raw))
 
     val entry: StateFlow<SpaceEntry?> = combine(workspace.spaces.state, workspace.space(space).heldFlow(), ::entryOf)
@@ -264,12 +270,12 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                 )
                             }
                         }
-                        if (membersState is QueryState.Asked) {
+                        if (membersState is PagesState.LoadingFirst) {
                             item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
-                        } else if (membersState.valueOrNull.orEmpty().isNotEmpty()) {
+                        } else if (membersState.items.isNotEmpty()) {
                             item(key = "members-card") {
                                 SectionCard {
-                                    membersState.valueOrNull.orEmpty().forEachIndexed { index, member ->
+                                    membersState.items.forEachIndexed { index, member ->
                                         if (index > 0) {
                                             HorizontalDivider(
                                                 Modifier.padding(start = 68.dp, end = 16.dp),
@@ -310,6 +316,14 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                                 null
                                             },
                                             colors = itemColors,
+                                        )
+                                    }
+                                    val tail = (membersState as? PagesState.Loaded)?.tail
+                                    if (tail != null && tail !is PagesState.Tail.Exhausted) {
+                                        ListItem(
+                                            content = { Text("More members", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                            colors = itemColors,
+                                            modifier = Modifier.clickable { share.members.loadMore() },
                                         )
                                     }
                                 }
@@ -712,11 +726,12 @@ fun Together(workspace: Workspace, space: SpaceId) {
     if (!offline) return
     val rooms by remember(workspace) { workspace.client.peersFlow }.collectAsStateWithLifecycle(initialValue = null)
     val room = rooms?.firstOrNull { it.audience == space.raw } ?: return
-    val members = remember(space) {
+    val users = room.members.map { it.user }
+    val members = remember(space, users) {
         workspace.client.live<List<MemberRow>>(
             workspace.scope,
-            "members:list",
-            mapOf("space" to space.raw),
+            "members:named",
+            mapOf("space" to space.raw, "users" to users),
         )
     }
     DisposableEffect(members) { onDispose { members.close() } }

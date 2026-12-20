@@ -36,14 +36,14 @@ import {
   type Minted,
   type Role,
 } from "../../lib/invites";
-import { spaceTitle } from "../../lib/workspace";
+import { MEMBERS, spaceTitle } from "../../lib/workspace";
 
 import { Group } from "./group";
 import { Verify } from "./keys";
 import { Person } from "./mark";
 import { QrCode } from "./qr-code";
 import { type Failure } from "../../lib/failure";
-import { Banner, Loading, Region, when } from "./ui";
+import { Banner, Loading, More, Region, when } from "./ui";
 import { failures, invites } from "./lib/client";
 
 /**
@@ -76,15 +76,18 @@ export function ShareDialog(props: {
 
 function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const space = useQuery(api.spaces.get, { id: props.space });
-  const members = useQuery(api.members.list, { space: props.space });
+  const members = usePaginatedQuery(
+    api.members.list,
+    { space: props.space },
+    { initialNumItems: MEMBERS },
+  );
   const keys = useQuery(state, {});
   const [verifying, setVerifying] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const report = (error: unknown): void => setFailure(failures.decode(error));
   if (space === undefined) return <Loading />;
   const sealed = space.space.kind === "private";
-  const mine = members?.find((member) => member.user === props.me);
-  const owner = mine?.role === "owner";
+  const owner = space.member.role === "owner";
   const unverified = unverifiedOf(keys);
   if (verifying !== null)
     return (
@@ -115,29 +118,32 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
         </DialogDescription>
       </DialogHeader>
       {failure === null ? null : <Banner failure={failure} />}
-      {members === undefined ? (
+      {members.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
-        <Group
-          label="Members"
-          foot={
-            sealed
-              ? "Editors write pages. Viewers read them. Verify a member in person to be sure their devices are theirs."
-              : "Editors write pages. Viewers read them."
-          }
-          rows={members.map((member) => (
-            <Member
-              key={member._id}
-              member={member}
-              me={member._id === mine?._id}
-              owner={owner}
-              sealed={sealed}
-              unverified={unverified.get(member.user)}
-              onVerify={() => setVerifying(member.name)}
-              onFailure={report}
-            />
-          ))}
-        />
+        <>
+          <Group
+            label="Members"
+            foot={
+              sealed
+                ? "Editors write pages. Viewers read them. Verify a member in person to be sure their devices are theirs."
+                : "Editors write pages. Viewers read them."
+            }
+            rows={members.results.map((member) => (
+              <Member
+                key={member._id}
+                member={member}
+                me={member._id === space.member._id}
+                owner={owner}
+                sealed={sealed}
+                unverified={unverified.get(member.user)}
+                onVerify={() => setVerifying(member.name)}
+                onFailure={report}
+              />
+            ))}
+          />
+          <More status={members.status} onMore={() => members.loadMore(MEMBERS)} />
+        </>
       )}
       {owner ? <Links space={props.space} /> : null}
     </>

@@ -1,3 +1,4 @@
+import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { revisionValidator } from "@estifanos-sh/convex-embedded/values";
 import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
@@ -6,16 +7,37 @@ import { caller, member } from "./lib/access";
 import { memberRow } from "./lib/rows";
 import { roleValidator } from "./schema";
 
-/** Every member of a space, for any member to read. */
+/** A space's members, a page at a time, for any member to read. */
 export const list = replicated.query({
-  args: { space: v.id("spaces") },
-  returns: v.array(memberRow),
-  handler: async (ctx, { space }) => {
+  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(memberRow),
+  handler: async (ctx, { space, paginationOpts }) => {
     await member(ctx, space, "viewer");
     return await ctx.db
       .query("members")
       .withIndex("by_space_and_user", (q) => q.eq("space", space))
-      .collect();
+      .paginate(paginationOpts);
+  },
+});
+
+/**
+ * The members among `users` of a space, each found by its index entry, so the cost is the users
+ * asked for, at most a Convex array's 8,192 (docs.convex.dev/production/state/limits).
+ */
+export const named = replicated.query({
+  args: { space: v.id("spaces"), users: v.array(v.string()) },
+  returns: v.array(memberRow),
+  handler: async (ctx, { space, users }) => {
+    await member(ctx, space, "viewer");
+    const rows = [];
+    for (const user of users) {
+      const row = await ctx.db
+        .query("members")
+        .withIndex("by_space_and_user", (q) => q.eq("space", space).eq("user", user))
+        .unique();
+      if (row !== null) rows.push(row);
+    }
+    return rows;
   },
 });
 
@@ -129,7 +151,7 @@ async function ensureOwnerLeft(
 ): Promise<void> {
   for await (const row of ctx.db
     .query("members")
-    .withIndex("by_space_and_user", (q) => q.eq("space", space)))
-    if (row.role === "owner" && row._id !== leaving) return;
+    .withIndex("by_space_and_role", (q) => q.eq("space", space).eq("role", "owner")))
+    if (row._id !== leaving) return;
   throw new ConvexError({ code: "LAST_OWNER", id: space });
 }

@@ -13,7 +13,7 @@ import { Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Sheet } from "./screens";
-import { spaceTitle } from "../../lib/workspace";
+import { MEMBERS, spaceTitle } from "../../lib/workspace";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Group, Loading, Row, Section } from "./ui";
 import { useNow } from "./when";
@@ -58,7 +58,7 @@ function RoleMenu({ role, onPress, label }: { role: Role; onPress?: () => void; 
 export function ShareSheet({ screen, space }: { screen: string; space: Id<"spaces"> }) {
   const held = useQuery(api.spaces.get, { id: space });
   const name = held === undefined ? undefined : spaceTitle(held);
-  const members = useQuery(api.members.list, { space });
+  const members = usePaginatedQuery(api.members.list, { space }, { initialNumItems: MEMBERS });
   const keys = useQuery(keysState, {});
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
@@ -67,18 +67,22 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const sealed = held?.space.kind === "private";
   const owner = held?.member.role === "owner";
   const unverified = unverifiedOf(keys);
-  const owners = (members ?? []).filter((member) => member.role === "owner").length;
+  // Whether another owner is listed, or may be among those not loaded yet: `members:remove` refuses
+  // the last owner's leaving either way.
+  const others =
+    members.status !== "Exhausted" ||
+    members.results.filter((member) => member.role === "owner").length > 1;
   return (
     <Sheet detents={[1]} done full screen={screen} title={name ?? "Share"}>
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
       <Section title="Members" />
-      {members === undefined ? (
+      {members.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
         <Group inset={44}>
-          {members.map((member) => {
+          {members.results.map((member) => {
             const you = member.user === held?.member.user;
             const verification =
               unverified.get(member.user) === "changed"
@@ -100,7 +104,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
                         run: () => void remove({ id: member._id }).catch(fail),
                       },
                     ])
-                : you && owner && owners > 1
+                : you && owner && others
                   ? () =>
                       menus.show(undefined, [
                         {
@@ -134,6 +138,14 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
               />
             );
           })}
+          {members.status === "Exhausted" ? null : (
+            <Row
+              {...(members.status === "CanLoadMore"
+                ? { onPress: () => members.loadMore(MEMBERS) }
+                : {})}
+              title={members.status === "CanLoadMore" ? "More members" : "Loading…"}
+            />
+          )}
         </Group>
       )}
       {sealed ? (

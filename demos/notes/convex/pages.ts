@@ -6,11 +6,18 @@ import {
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
-import { replicated, type DataModel, type MutationCtx, type QueryCtx } from "./_embedded/pages";
+import {
+  replicated,
+  revisions,
+  type DataModel,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_embedded/pages";
 import { member } from "./lib/access";
 import { plainText } from "./lib/blocks";
 import { blockRow, metaRow, orderRow, pageRow } from "./lib/rows";
 import { between } from "./lib/order";
+import { room } from "./lib/room";
 import { sealedText, sealedTitle } from "./schema";
 import { read as readTime } from "./time";
 import { rebase } from "../lib/title";
@@ -96,9 +103,6 @@ export const edited = replicated.query({
 
 /** The pages of a space's tree under `parent` (the top level when null), in their order. */
 const SIBLINGS = "by_space_and_parent_and_trashedAt_and_order";
-
-/** How many subpages one transaction trashes, restores or deletes before scheduling the rest. */
-const BATCH = 64;
 
 /** A space's pages outside the trash, most recently edited first, a page at a time. */
 export const list = replicated.query({
@@ -416,10 +420,10 @@ export const restore = replicated.mutation({
 });
 
 /**
- * Carries a trash or a restore from a page to its subpages: the next {@link BATCH} of its
- * subpages trashed at `from` (outside the trash when absent) move to `trashedAt` (out of the trash
- * when absent), each carrying it on to its own; the rest follow in another run. A page whose state
- * changed since stops it.
+ * Carries a trash or a restore from a page to its subpages: each subpage trashed at `from` (outside
+ * the trash when absent) moves to `trashedAt` (out of the trash when absent) and carries it on to
+ * its own, as many as the transaction has {@link room} for; the rest follow in another run. A page
+ * whose state changed since stops it.
  */
 export const cascade = replicated.internalMutation({
   args: { id: v.id("pages"), from: v.optional(v.number()), trashedAt: v.optional(v.number()) },
@@ -427,27 +431,28 @@ export const cascade = replicated.internalMutation({
   handler: async (ctx, { id, from, trashedAt }) => {
     const page = await ctx.db.get(id);
     if (page === null || page.trashedAt !== trashedAt) return null;
-    const batch = await ctx.db
+    for await (const child of ctx.db
       .query("pages")
-      .withIndex(SIBLINGS, (q) => q.eq("space", page.space).eq("parent", id).eq("trashedAt", from))
-      .take(BATCH);
-    for (const child of batch) {
+      .withIndex(SIBLINGS, (q) =>
+        q.eq("space", page.space).eq("parent", id).eq("trashedAt", from),
+      )) {
+      if (!(await room(ctx))) {
+        await ctx.scheduler.runAfter(0, internal.pages.cascade, { id, from, trashedAt });
+        return null;
+      }
       await ctx.db.patch(child._id, { trashedAt });
       await ctx.scheduler.runAfter(0, internal.pages.cascade, { id: child._id, from, trashedAt });
     }
-    if (batch.length === BATCH)
-      await ctx.scheduler.runAfter(0, internal.pages.cascade, { id, from, trashedAt });
     return null;
   },
 });
 
-/** Deletes a page's row and its tags; its subpages and content follow ({@link prune}, {@link sweep}). */
+/** Deletes a page's row and its tags; its content and subpages follow ({@link sweep}). */
 async function purged(ctx: MutationCtx, page: Page): Promise<void> {
   for await (const meta of ctx.db.query("meta").withIndex("by_page", (q) => q.eq("page", page._id)))
     await ctx.db.delete(meta._id);
   await ctx.db.delete(page._id);
-  await ctx.scheduler.runAfter(0, internal.pages.sweep, { page: page._id });
-  await ctx.scheduler.runAfter(0, internal.pages.prune, { space: page.space, id: page._id });
+  await ctx.scheduler.runAfter(0, internal.pages.sweep, { space: page.space, page: page._id });
 }
 
 /** Delete forever: a trashed page and its subpages. */
@@ -473,55 +478,72 @@ export const expire = replicated.internalMutation({
   },
 });
 
+const history = revisions("pages");
+
 /**
- * Deletes the next {@link BATCH} subpages of a deleted page, each carrying the deletion on to its
- * own; the rest follow in another run.
+ * Deletes a deleted page's blocks, orders, files, comments, savepoints and their revisions, then
+ * its subpages, each carrying the deletion on to its own, as many rows as the transaction has
+ * {@link room} for; the rest follow in another run.
  */
-export const prune = replicated.internalMutation({
-  args: { space: v.id("spaces"), id: v.id("pages") },
+export const sweep = replicated.internalMutation({
+  args: { space: v.id("spaces"), page: v.id("pages") },
   returns: v.null(),
-  handler: async (ctx, { space, id }) => {
-    const batch = await ctx.db
+  handler: async (ctx, swept) => {
+    const { space, page } = swept;
+    for await (const row of ctx.db.query("blocks").withIndex("by_page", (q) => q.eq("page", page)))
+      if (await room(ctx)) await ctx.db.delete(row._id);
+      else return await later(ctx, swept);
+    for await (const row of ctx.db
+      .query("orders")
+      .withIndex("by_page_and_parent", (q) => q.eq("page", page)))
+      if (await room(ctx)) await ctx.db.delete(row._id);
+      else return await later(ctx, swept);
+    for await (const row of ctx.db.query("files").withIndex("by_page", (q) => q.eq("page", page)))
+      if (await room(ctx)) {
+        await ctx.storage.delete(row.file);
+        await ctx.db.delete(row._id);
+      } else return await later(ctx, swept);
+    for await (const row of ctx.db
+      .query("comments")
+      .withIndex("by_page", (q) => q.eq("page", page)))
+      if (await room(ctx)) await ctx.db.delete(row._id);
+      else return await later(ctx, swept);
+    for await (const row of ctx.db
+      .query("savedBlocks")
+      .withIndex("by_page_and_revId", (q) => q.eq("page", page)))
+      if (await room(ctx)) await ctx.db.delete(row._id);
+      else return await later(ctx, swept);
+    for await (const row of ctx.db
+      .query("savedOrders")
+      .withIndex("by_page_and_revId", (q) => q.eq("page", page)))
+      if (await room(ctx)) await ctx.db.delete(row._id);
+      else return await later(ctx, swept);
+    // The active revision stays: Embedded's own, which `remove` refuses.
+    for (let cursor: string | null = null, done = false; !done;) {
+      const listed = await history.list(ctx, page, { numItems: 1, cursor });
+      for (const revision of listed.page)
+        if (revision.status === "active") continue;
+        else if (await room(ctx)) await history.remove(ctx, page, revision.revId);
+        else return await later(ctx, swept);
+      ({ continueCursor: cursor, isDone: done } = listed);
+    }
+    for await (const child of ctx.db
       .query("pages")
-      .withIndex(SIBLINGS, (q) => q.eq("space", space).eq("parent", id))
-      .take(BATCH);
-    for (const child of batch) await purged(ctx, child);
-    if (batch.length === BATCH)
-      await ctx.scheduler.runAfter(0, internal.pages.prune, { space, id });
+      .withIndex(SIBLINGS, (q) => q.eq("space", space).eq("parent", page)))
+      if (await room(ctx)) await purged(ctx, child);
+      else return await later(ctx, swept);
     return null;
   },
 });
 
-/** Deletes a deleted page's blocks, orders, files, comments and savepoints. */
-export const sweep = replicated.internalMutation({
-  args: { page: v.id("pages") },
-  returns: v.null(),
-  handler: async (ctx, { page }) => {
-    for await (const row of ctx.db.query("blocks").withIndex("by_page", (q) => q.eq("page", page)))
-      await ctx.db.delete(row._id);
-    for await (const row of ctx.db
-      .query("orders")
-      .withIndex("by_page_and_parent", (q) => q.eq("page", page)))
-      await ctx.db.delete(row._id);
-    for await (const row of ctx.db.query("files").withIndex("by_page", (q) => q.eq("page", page))) {
-      await ctx.storage.delete(row.file);
-      await ctx.db.delete(row._id);
-    }
-    for await (const row of ctx.db
-      .query("comments")
-      .withIndex("by_page", (q) => q.eq("page", page)))
-      await ctx.db.delete(row._id);
-    for await (const row of ctx.db
-      .query("savedBlocks")
-      .withIndex("by_page_and_revId", (q) => q.eq("page", page)))
-      await ctx.db.delete(row._id);
-    for await (const row of ctx.db
-      .query("savedOrders")
-      .withIndex("by_page_and_revId", (q) => q.eq("page", page)))
-      await ctx.db.delete(row._id);
-    return null;
-  },
-});
+/** Schedules the rest of a {@link sweep} this transaction had no room for. */
+async function later(
+  ctx: MutationCtx,
+  swept: { space: GenericId<"spaces">; page: PageId },
+): Promise<null> {
+  await ctx.scheduler.runAfter(0, internal.pages.sweep, swept);
+  return null;
+}
 
 /**
  * A page's block orders, whole: its top level (the row without a `parent`) and the children of each

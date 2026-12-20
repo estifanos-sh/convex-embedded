@@ -11,7 +11,7 @@ struct ShareSheet: View {
   let workspace: Workspace
   let space: SpaceModel
   @Environment(\.dismiss) private var dismiss
-  @State private var members: Live<[MemberRow]>?
+  @State private var members: Pages<MemberRow>?
   @State private var links: Pages<InviteRow>?
   /// A role change or removal the deployment refused, kept on this device as a `rejected` revision
   /// of the member's row and never through its call (docs/spec/mutations/revisions.yaml, Origin).
@@ -95,7 +95,7 @@ struct ShareSheet: View {
     .presentationDragIndicator(.visible)
     .onAppear {
       if members == nil {
-        members = Live(workspace.client, "members:list", ["space": space.id])
+        members = Pages(workspace.client, "members:list", ["space": space.id], numItems: SpaceModel.batch)
       }
       if refused == nil {
         refused = Live(workspace.client, "members:refused", ["space": space.id])
@@ -112,14 +112,25 @@ struct ShareSheet: View {
   }
 
   @ViewBuilder private var rows: some View {
-    if let listed = members?.value {
-      let owners = listed.filter { $0.role == .owner }.count
+    if let members, members.status != .loadingFirstPage {
+      let listed = members.results
+      // Another owner may be among the members not loaded yet; `members:remove` refuses the last
+      // owner's leaving either way.
+      let alone = members.status == .exhausted && listed.filter { $0.role == .owner }.count < 2
       ForEach(listed) { member in
         MemberLine(
           workspace: workspace, space: space, member: member,
-          me: member.user == workspace.user, alone: owners < 2,
+          me: member.user == workspace.user, alone: alone,
           unverified: workspace.keys.value?.unverified.first(where: { $0.user == member.user })?.kind
         ) { shown = .verify }
+      }
+      switch members.status {
+      case .canLoadMore, .loadingMore:
+        Button("More members") { members.loadMore() }
+          .disabled(members.status != .canLoadMore)
+          .foregroundStyle(Theme.contentSecondary)
+      case .loadingFirstPage, .exhausted:
+        EmptyView()
       }
     } else if let failure = members?.failed {
       FailureRow(failure: failure) { members?.reopen() }

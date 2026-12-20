@@ -621,8 +621,8 @@ private struct CommentsSheet: View {
 
   @ViewBuilder private var content: some View {
     if let comments = page.comments {
-      let rows = comments.value ?? []
-      if comments.value == nil {
+      let rows = comments.results
+      if comments.status == .loadingFirstPage {
         if let failed = comments.failed {
           if let kind = SealedState.of(failed, lock: workspace.lock) {
             SealedState(kind: kind).padding(Theme.spaceXl).frame(maxHeight: .infinity, alignment: .top)
@@ -635,7 +635,8 @@ private struct CommentsSheet: View {
       } else if rows.isEmpty {
         EmptyState(title: "No comments yet", message: "Say something about this page. Everyone in the space sees it.")
       } else {
-        List(rows) { comment in
+        List {
+          ForEach(rows) { comment in
           HStack(alignment: .top, spacing: Theme.spaceMd) {
             PersonMark(user: comment.author, name: comment.name, size: 28)
             VStack(alignment: .leading, spacing: 2) {
@@ -664,6 +665,15 @@ private struct CommentsSheet: View {
               .labelStyle(.iconOnly)
               .tint(.red)
             }
+          }
+          }
+          switch comments.status {
+          case .canLoadMore, .loadingMore:
+            Button("More comments") { comments.loadMore() }
+              .disabled(comments.status != .canLoadMore)
+              .foregroundStyle(Theme.contentSecondary)
+          case .loadingFirstPage, .exhausted:
+            EmptyView()
           }
         }
         .grouped()

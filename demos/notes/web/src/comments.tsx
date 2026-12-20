@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery } from "convex/react";
 import { ThumbsUp, X } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
@@ -7,10 +7,10 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { Button } from "@/components/ui/button";
 
-import { readable } from "../../lib/workspace";
+import { COMMENTS, readable } from "../../lib/workspace";
 import { Person } from "./mark";
 import { type Failure } from "../../lib/failure";
-import { Banner, Empty, Loading, when } from "./ui";
+import { Banner, Empty, Loading, More, when } from "./ui";
 import { ago } from "../../lib/when";
 import { failures } from "./lib/client";
 
@@ -26,7 +26,11 @@ export function Comments(props: {
   now: number;
   onClose: () => void;
 }): ReactElement {
-  const comments = useQuery(api.comments.list, { page: props.page });
+  const comments = usePaginatedQuery(
+    api.comments.list,
+    { page: props.page },
+    { initialNumItems: COMMENTS },
+  );
   const create = useMutation(api.comments.create);
   const react = useMutation(api.comments.react);
   const drop = useMutation(api.comments.remove);
@@ -64,16 +68,16 @@ export function Comments(props: {
           </Button>
         </header>
         <div className="inspectorScroll">
-          {comments === undefined ? (
+          {comments.status === "LoadingFirstPage" ? (
             <Loading />
-          ) : comments.length === 0 ? (
+          ) : comments.results.length === 0 ? (
             <Empty
               title="No comments yet"
               body="A comment here is seen by everyone in the space."
             />
           ) : (
             <ul className="comments">
-              {comments.map((comment) => (
+              {comments.results.map((comment) => (
                 <li key={comment._id} className="comment">
                   <Person user={comment.author} name={comment.name} size={28} />
                   <div className="commentBody">
@@ -109,6 +113,7 @@ export function Comments(props: {
               ))}
             </ul>
           )}
+          <More status={comments.status} onMore={() => comments.loadMore(COMMENTS)} />
         </div>
         {failure === null ? null : <Banner failure={failure} />}
         <form className="composer" onSubmit={send}>

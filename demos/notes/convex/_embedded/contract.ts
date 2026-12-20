@@ -74,6 +74,7 @@ const entries = {
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     dismiss: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
+    named: { kind: "query", placement: "replicated", visibility: "public" },
     refused: { kind: "query", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     update: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -92,7 +93,6 @@ const entries = {
     lock: { kind: "mutation", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     outline: { kind: "query", placement: "replicated", visibility: "public" },
-    prune: { kind: "mutation", placement: "replicated", visibility: "internal" },
     purge: { kind: "mutation", placement: "replicated", visibility: "public" },
     restore: { kind: "mutation", placement: "replicated", visibility: "public" },
     search: { kind: "query", placement: "replicated", visibility: "public" },
@@ -150,9 +150,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "de4bdc383561bfe7589a32953d4e92869483bffccf2897b470b8cb72a3e6c906";
+export const moduleGraphHash = "d595fa1027ad61f86bff88584167abfb0a4705833ef381e30d59fc1a7184d1b2";
 
-export const schemaHash = "85fd4fe7a87b7f19bc262978af7abdb8cd6e2f253a19c5a1f05314ce3149f43b";
+export const schemaHash = "f318b9a536a8fa7ea26b295457c8b8581e777e5fdffcadd62fa0e78ed0b4af80";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

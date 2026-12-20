@@ -22,8 +22,13 @@ export function Together(props: { space: Id<"spaces"> }): ReactElement | null {
   const away = useSignal(standing.away);
   const rooms = useSyncExternalStore(subscribe, read);
   const space = useQuery(api.spaces.get, { id: props.space });
-  const members = useQuery(api.members.list, { space: props.space });
   const room = rooms?.find((each) => each.audience === props.space);
+  const members = useQuery(
+    api.members.named,
+    room === undefined
+      ? "skip"
+      : { space: props.space, users: room.members.map(({ user }) => user) },
+  );
   if (!away || room === undefined || space === undefined) return null;
   const said = gathered(
     room,

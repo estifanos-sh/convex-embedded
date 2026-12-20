@@ -585,16 +585,21 @@ class Device {
       case "roles": {
         const [spaceName = "", who = "", role = ""] = parts;
         const space = await this.space(spaceName);
-        this.hold("members:list", { space: space.id });
-        const shown = await this.until("members:list", { space: space.id }, (answer) => {
-          const rows = (Array.isArray(answer) ? answer : []).map(record);
-          if (
-            who !== "" &&
-            !rows.some((row) => text(row?.name) === who && text(row?.role) === role)
-          )
-            return undefined;
-          return rows.map((row) => `${text(row?.name) ?? ""}:${text(row?.role) ?? ""}`).sort();
-        });
+        this.hold("members:list", { space: space.id, paginationOpts: LISTED });
+        const shown = await this.until(
+          "members:list",
+          { space: space.id, paginationOpts: LISTED },
+          (answer) => {
+            const page = record(answer)?.page;
+            const rows = (Array.isArray(page) ? page : []).map(record);
+            if (
+              who !== "" &&
+              !rows.some((row) => text(row?.name) === who && text(row?.role) === role)
+            )
+              return undefined;
+            return rows.map((row) => `${text(row?.name) ?? ""}:${text(row?.role) ?? ""}`).sort();
+          },
+        );
         this.print(`roles ${JSON.stringify(shown)}`);
         break;
       }
@@ -602,8 +607,9 @@ class Device {
       case "role": {
         const [spaceName = "", who = "", role = ""] = parts;
         const space = await this.space(spaceName);
-        const rows = await this.answer("members:list", { space: space.id });
-        const row = (Array.isArray(rows) ? rows : [])
+        const rows = await this.answer("members:list", { space: space.id, paginationOpts: LISTED });
+        const page = record(rows)?.page;
+        const row = (Array.isArray(page) ? page : [])
           .map(record)
           .find((one) => text(one?.name) === (who === "self" ? name : who));
         try {

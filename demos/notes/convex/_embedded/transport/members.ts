@@ -11,11 +11,12 @@ const $transports = new Transports($app, "members").register([
   "create",
   "dismiss",
   "list",
+  "named",
   "refused",
   "remove",
   "update",
 ]);
 
-export const { create, dismiss, list, refused, remove, update } = $transports;
+export const { create, dismiss, list, named, refused, remove, update } = $transports;
 
 export const embeddedRun = new Transports($app, "members").runs();

@@ -44,6 +44,7 @@ import type * as lib_access from "../lib/access.js";
 import type * as lib_attachments from "../lib/attachments.js";
 import type * as lib_blocks from "../lib/blocks.js";
 import type * as lib_order from "../lib/order.js";
+import type * as lib_room from "../lib/room.js";
 import type * as lib_rows from "../lib/rows.js";
 import type * as lib_saved from "../lib/saved.js";
 import type * as members from "../members.js";
@@ -101,6 +102,7 @@ const fullApi: ApiFromModules<{
   "lib/attachments": typeof lib_attachments;
   "lib/blocks": typeof lib_blocks;
   "lib/order": typeof lib_order;
+  "lib/room": typeof lib_room;
   "lib/rows": typeof lib_rows;
   "lib/saved": typeof lib_saved;
   members: typeof members;

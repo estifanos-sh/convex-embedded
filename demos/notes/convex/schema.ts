@@ -68,7 +68,8 @@ const schema = defineEmbeddedSchema({
     role: roleValidator,
   })
     .index("by_user", ["user"])
-    .index("by_space_and_user", ["space", "user"]),
+    .index("by_space_and_user", ["space", "user"])
+    .index("by_space_and_role", ["space", "role"]),
   // A space's keyring members, one beside each `members` row a member's device wrote: each row is
   // the keyring's `Add` of its user, which makes the space a room its members' devices edit in
   // together, offline over P2P (docs/spec/sync/peers.yaml, Room). Apart from `members`, which the

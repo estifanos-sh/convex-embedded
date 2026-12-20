@@ -170,7 +170,10 @@ async function home(ctx: MutationCtx, block: Block): Promise<Level> {
   return found;
 }
 
-/** The blocks whose `parent` is `id`, as the deployment holds them. */
+/**
+ * The blocks whose `parent` is `id`, as the deployment holds them: as many as its `orders` row
+ * lists, which a Convex array holds at most 8,192 of (docs.convex.dev/production/state/limits).
+ */
 async function children(ctx: MutationCtx, id: BlockId): Promise<Block[]> {
   const found: Block[] = [];
   for await (const child of ctx.db

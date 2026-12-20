@@ -1,4 +1,5 @@
-import { v } from "convex/values";
+import { paginationOptsValidator, paginationResultValidator } from "convex/server";
+import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/files";
 import { member } from "./lib/access";
@@ -34,10 +35,10 @@ export const resolve = replicated.query({
   },
 });
 
-/** A page's files, whole, each with what `_storage` holds of it and its URL. */
+/** A page's files, a page at a time, each with what `_storage` holds of it and its URL. */
 export const list = replicated.query({
-  args: { page: v.id("pages") },
-  returns: v.array(
+  args: { page: v.id("pages"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(
     v.object({
       file: fileRow,
       stored: v.union(
@@ -53,21 +54,22 @@ export const list = replicated.query({
       url: v.union(v.string(), v.null()),
     }),
   ),
-  handler: async (ctx, { page }) => {
+  handler: async (ctx, { page, paginationOpts }) => {
     const row = await ctx.db.get(page);
-    if (row === null) return [];
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: page });
     await member(ctx, row.space, "viewer");
-    const files = [];
-    for await (const file of ctx.db
+    const files = await ctx.db
       .query("files")
-      .withIndex("by_page", (q) => q.eq("page", page))) {
-      files.push({
+      .withIndex("by_page", (q) => q.eq("page", page))
+      .paginate(paginationOpts);
+    const listed = [];
+    for (const file of files.page)
+      listed.push({
         file,
         stored: await ctx.db.system.get("_storage", file.file),
         url: await ctx.storage.getUrl(file.file),
       });
-    }
-    return files;
+    return { ...files, page: listed };
   },
 });
 

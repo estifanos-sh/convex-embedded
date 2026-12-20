@@ -26,8 +26,11 @@ export function Together({ space: audience, me }: { space: Id<"spaces">; me: str
   const styles = sheets[useScheme()];
   const offline = useSignal(standing.away);
   const rooms = useSyncExternalStore(subscribe, read);
-  const members = useQuery(api.members.list, { space: audience });
   const room = rooms?.find((each) => each.audience === audience);
+  const members = useQuery(
+    api.members.named,
+    room === undefined ? "skip" : { space: audience, users: room.members.map(({ user }) => user) },
+  );
   if (!offline || room === undefined) return null;
   const said = gathered(
     room,

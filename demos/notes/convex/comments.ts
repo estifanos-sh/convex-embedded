@@ -1,3 +1,4 @@
+import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/comments";
@@ -5,18 +6,18 @@ import { caller, member } from "./lib/access";
 import { commentRow } from "./lib/rows";
 import { sealedComment } from "./schema";
 
-/** Every comment on a page, oldest first. */
+/** A page's comments, oldest first, a page at a time. */
 export const list = replicated.query({
-  args: { page: v.id("pages") },
-  returns: v.array(commentRow),
-  handler: async (ctx, { page }) => {
+  args: { page: v.id("pages"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(commentRow),
+  handler: async (ctx, { page, paginationOpts }) => {
     const row = await ctx.db.get(page);
     if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: page });
     await member(ctx, row.space, "viewer");
     return await ctx.db
       .query("comments")
       .withIndex("by_page", (q) => q.eq("page", page))
-      .collect();
+      .paginate(paginationOpts);
   },
 });
 

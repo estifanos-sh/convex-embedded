@@ -42,7 +42,7 @@ sealed interface PagePhase {
 sealed interface PageOverlay {
     data object None : PageOverlay
 
-    data class Comments(val list: Live<List<CommentRow>>, val draft: String = "") : PageOverlay
+    data class Comments(val list: Pages<CommentRow>, val draft: String = "") : PageOverlay
 
     data object Share : PageOverlay
 
@@ -160,7 +160,7 @@ class PageModel(
     val failure: StateFlow<Failure?> = combine(title.failure, body.failure) { titleErr, bodyErr -> titleErr ?: bodyErr }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
-    private var commentsQuery: Live<List<CommentRow>>? = null
+    private var commentsQuery: Pages<CommentRow>? = null
     private val entryWatch = scope.launch { entry.state.collect { syncTitleFromEntry() } }
 
     @OptIn(ExperimentalFoundationApi::class)
@@ -220,11 +220,12 @@ class PageModel(
     }
 
     fun openComments() {
-        val list = commentsQuery ?: client.live<List<CommentRow>>(
+        val list = commentsQuery ?: client.pages<CommentRow>(
             scope,
             "comments:list",
             mapOf("page" to id.raw),
-        ).also { commentsQuery = it }
+            numItems = SpaceModel.BATCH,
+        ) { it.id.raw }.also { commentsQuery = it }
         _overlay.value = PageOverlay.Comments(list)
     }
 

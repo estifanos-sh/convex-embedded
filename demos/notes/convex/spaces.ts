@@ -2,8 +2,9 @@ import { paginationOptsValidator, paginationResultValidator } from "convex/serve
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
-import { replicated, revisions, type QueryCtx } from "./_embedded/spaces";
+import { replicated, type MutationCtx, type QueryCtx } from "./_embedded/spaces";
 import { caller, member, membership, principal } from "./lib/access";
+import { room } from "./lib/room";
 import { memberRow, nameRow, spaceRow } from "./lib/rows";
 import { sealedName } from "./schema";
 
@@ -102,8 +103,6 @@ export const join = replicated.mutation({
   },
 });
 
-const history = revisions("pages");
-
 /**
  * Deletes a space, which only an owner may, at once and for good. Its `readers` go in this call:
  * only a member's own device deletes a keyring's membership (docs/spec/sync/keys.yaml, Added), so
@@ -133,39 +132,36 @@ export const remove = replicated.mutation({
 });
 
 /**
- * A removed space's next page, its tags and its savepoints' revisions, then itself for the rest;
- * `pages.sweep` deletes the page's blocks, orders, files, comments and saved rows. Once no page is
- * left, the space's invite rows.
+ * A removed space's pages, each its tags and its row, as many as the transaction has {@link room}
+ * for, then itself for the rest; `pages.sweep` deletes each page's content and revisions. Once no
+ * page is left, the space's invite rows.
  */
 export const sweep = replicated.internalMutation({
   args: { space: v.id("spaces") },
   returns: v.null(),
   handler: async (ctx, { space }) => {
-    const page = await ctx.db
+    for await (const page of ctx.db
       .query("pages")
-      .withIndex("by_space_and_trashedAt_and_updatedAt", (q) => q.eq("space", space))
-      .first();
-    if (page === null) {
+      .withIndex("by_space_and_trashedAt_and_updatedAt", (q) => q.eq("space", space))) {
+      if (!(await room(ctx))) return await later(ctx, space);
       for await (const row of ctx.db
-        .query("invites")
-        .withIndex("by_space_and_joined", (q) => q.eq("space", space)))
+        .query("meta")
+        .withIndex("by_page", (q) => q.eq("page", page._id)))
         await ctx.db.delete(row._id);
-      return null;
+      await ctx.db.delete(page._id);
+      await ctx.scheduler.runAfter(0, internal.pages.sweep, { space, page: page._id });
     }
     for await (const row of ctx.db
-      .query("meta")
-      .withIndex("by_page", (q) => q.eq("page", page._id)))
-      await ctx.db.delete(row._id);
-    let cursor: string | null = null;
-    for (let done = false; !done;) {
-      const listed = await history.list(ctx, page._id, { numItems: 64, cursor });
-      for (const revision of listed.page)
-        if (revision.status !== "active") await history.remove(ctx, page._id, revision.revId);
-      ({ continueCursor: cursor, isDone: done } = listed);
-    }
-    await ctx.db.delete(page._id);
-    await ctx.scheduler.runAfter(0, internal.pages.sweep, { page: page._id });
-    await ctx.scheduler.runAfter(0, internal.spaces.sweep, { space });
+      .query("invites")
+      .withIndex("by_space_and_joined", (q) => q.eq("space", space)))
+      if (await room(ctx)) await ctx.db.delete(row._id);
+      else return await later(ctx, space);
     return null;
   },
 });
+
+/** Schedules the rest of a {@link sweep} this transaction had no room for. */
+async function later(ctx: MutationCtx, space: GenericId<"spaces">): Promise<null> {
+  await ctx.scheduler.runAfter(0, internal.spaces.sweep, { space });
+  return null;
+}

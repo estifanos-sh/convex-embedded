@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -10,10 +10,10 @@ import { type Failure } from "../../lib/failure";
 import { Sheet } from "./screens";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, type Palette } from "./theme";
-import { Banner, Button, Empty, Field, Footnote, Loading } from "./ui";
+import { Banner, Button, Empty, Field, Footnote, Loading, Row } from "./ui";
 import { useNow } from "./when";
 import { ago } from "../../lib/when";
-import { readable } from "../../lib/workspace";
+import { COMMENTS, readable } from "../../lib/workspace";
 
 /**
  * A page's comments, oldest first, each with its reactions, which add up across devices rather
@@ -30,7 +30,7 @@ export function CommentsSheet({
 }) {
   const styles = sheets[useScheme()];
   const held = useQuery(api.spaces.get, { id: space });
-  const comments = useQuery(api.comments.list, { page });
+  const comments = usePaginatedQuery(api.comments.list, { page }, { initialNumItems: COMMENTS });
   const create = useMutation(api.comments.create);
   const react = useMutation(api.comments.react);
   const remove = useMutation(api.comments.remove);
@@ -66,15 +66,15 @@ export function CommentsSheet({
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
-      {comments === undefined ? (
+      {comments.status === "LoadingFirstPage" ? (
         <Loading />
-      ) : comments.length === 0 ? (
+      ) : comments.results.length === 0 ? (
         <Empty
           body="Say something about this page to the people it’s shared with."
           title="No comments yet"
         />
       ) : (
-        comments.map((comment) => (
+        comments.results.map((comment) => (
           <Pressable
             delayLongPress={350}
             disabled={comment.author !== you && held?.member.role !== "owner"}
@@ -118,6 +118,14 @@ export function CommentsSheet({
           </Pressable>
         ))
       )}
+      {comments.status === "CanLoadMore" || comments.status === "LoadingMore" ? (
+        <Row
+          {...(comments.status === "CanLoadMore"
+            ? { onPress: () => comments.loadMore(COMMENTS) }
+            : {})}
+          title={comments.status === "CanLoadMore" ? "More comments" : "Loading…"}
+        />
+      ) : null}
       {kind === "private" ? (
         <Footnote>Comments here are sealed: only members’ devices can read them.</Footnote>
       ) : null}

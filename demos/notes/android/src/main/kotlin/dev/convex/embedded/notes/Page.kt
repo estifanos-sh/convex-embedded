@@ -967,16 +967,16 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
             )
             Box(Modifier.weight(1f)) {
                 when (val current = commentsState) {
-                    QueryState.Asked -> Waiting()
-                    is QueryState.Failed -> Empty("Comments didn’t load", current.failure)
-                    is QueryState.Ready -> if (current.value.isEmpty()) {
+                    PagesState.LoadingFirst -> Waiting()
+                    is PagesState.FailedFirst -> Empty("Comments didn’t load", current.failure)
+                    is PagesState.Loaded -> if (current.rows.isEmpty()) {
                         Empty("No comments yet", "Leave a note about this page.")
                     } else {
                         LazyColumn(
                             Modifier.fillMaxSize().padding(horizontal = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            items(current.value, key = { it.id.raw }) { comment ->
+                            items(current.rows, key = { it.id.raw }) { comment ->
                                 Row {
                                     PersonMark(comment.author, comment.name, 32.dp)
                                     Spacer(Modifier.width(12.dp))
@@ -1001,6 +1001,11 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
                                             }
                                         }
                                     }
+                                }
+                            }
+                            if (current.tail !is PagesState.Tail.Exhausted) {
+                                item(key = "more") {
+                                    TextButton(onClick = sheet.list::loadMore) { Text("More comments") }
                                 }
                             }
                         }
