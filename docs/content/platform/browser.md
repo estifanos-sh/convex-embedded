@@ -44,8 +44,9 @@ adapter evaluates again whenever it changes, and the device-only functions are t
 Commit them, and never edit them by hand. The adapter reads `convex/_generated`, so the first
 `convex dev --once` comes before the first build.
 
-Its options override what it finds: `schema` (the default export of `convex/schema.ts`), `local`
-(the device-only function directories), `convexDir` and `schemaPath`, and
+Its options override what it finds: `root` (the directory it finds the application from, by
+default Vite's `root`, else the working directory), `schema` (the default export of
+`convex/schema.ts`), `local` (the device-only function directories), `convexDir` and `schemaPath`, and
 `pack.signingKey`, the key the build signs the pack with ([Shipping updates](../guide/updates.md#signing-the-pack)).
 A schema with a sealed field needs that key: without it the build fails `EMBEDDED_DEFINITION`,
 since a device's `local` functions read the plaintext.

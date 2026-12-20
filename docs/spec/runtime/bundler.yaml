@@ -7,8 +7,10 @@ Found:
     (`readProjectConfig`, convex `src/cli/lib/config.ts`): `convex.json`'s `functions`, else
     `convex/`, or `src/convex/` when `package.json` depends on `react-scripts`; its schema is that
     directory's `schema.ts`, evaluated afresh at each open unless handed, and its device-only
-    functions are `local/` beside it when that exists. Each option a configuration names
-    (`convexDir`, `schemaPath`, `local`, `schema`, `pack.signingKey`) overrides what is found, so every host that
+    functions are `local/` beside it when that exists. Its root is the `root` option, else the
+    host's (Vite's `root`, webpack's `context`, Metro's `projectRoot`), else the working directory.
+    Each option a configuration names
+    (`root`, `convexDir`, `schemaPath`, `local`, `schema`, `pack.signingKey`) overrides what is found, so every host that
     shares a `convex.json` builds the same application. A change to the root's `convex.json` or
     `package.json`, or a new `local/`, can move what is found; a local directory inside the
     functions directory, or two that overlap, is refused `EMBEDDED_DEFINITION`.

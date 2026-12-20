@@ -11,11 +11,8 @@ import { convexEmbeddedUnplugin } from "@estifanos-sh/convex-embedded/unplugin";
 
 const notes = fileURLToPath(new URL("..", import.meta.url));
 const signing = process.env.CONVEX_EMBEDDED_SIGNING_KEY_FILE;
-// The plugin resolves its layout from the working directory, as every adapter does.
-process.chdir(notes);
 const plugin = convexEmbeddedUnplugin.bun({
-  convexDir: `${notes}convex`,
-  local: `${notes}local`,
+  root: notes,
   ...(signing === undefined ? {} : { pack: { signingKey: readFileSync(signing, "utf8") } }),
 });
 const compile = process.argv.includes("--compile");

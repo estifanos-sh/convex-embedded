@@ -32,6 +32,8 @@ interface EmitContext {
 
 /** {@link Found} {@link Configured} */
 export interface ConvexEmbeddedPluginOptions extends Layout {
+  /** {@link Found} */
+  root?: string;
   /** {@link Found} {@link Reopened} */
   schema?: EmbeddedSchema;
   /** {@link Compiled} */

@@ -61,7 +61,8 @@ await Bun.build({
 });
 ```
 
-The plugin writes `convex/_embedded/contract.ts` as every adapter does, and adds the store's
+The plugin writes `convex/_embedded/contract.ts` as every adapter does, finding the application
+from its `root` option, by default the working directory, and adds the store's
 worker, that module and each device-only module it names as entrypoints of the binary. It then
 points the program's `new URL("./convex/_embedded/contract.js", import.meta.url)` and the client's
 worker at their places inside the binary, so the client's options do not change; pass
