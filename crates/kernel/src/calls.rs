@@ -23,6 +23,14 @@ pub(crate) enum Gate {
     Offline,
 }
 
+/// docs/spec/runtime/calls.yaml, Took
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    Provider,
+    Loaded,
+    Deployment,
+}
+
 enum Verdict {
     Serve,
     Wait(u32),
@@ -130,6 +138,8 @@ pub(crate) struct Calls {
     landed: bool,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     untaken: BTreeSet<u32>,
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
+    waited: Vec<(u32, Wait)>,
     /// docs/spec/runtime/kernel.yaml, Gated
     arrivals: u64,
     /// docs/spec/runtime/kernel.yaml, Gauged
@@ -153,6 +163,7 @@ impl Calls {
             deferred: BTreeMap::new(),
             landed: false,
             untaken: BTreeSet::new(),
+            waited: Vec::new(),
             arrivals: 0,
             #[cfg(feature = "counters")]
             visits: 0,
@@ -208,6 +219,7 @@ impl Calls {
         outbox: &mut Outbox,
     ) -> Vec<Ready> {
         if let Some(refused) = refused {
+            self.unload();
             for waiting in self
                 .blocked
                 .drain()
@@ -219,6 +231,7 @@ impl Calls {
             }
         }
         if std::mem::take(&mut self.landed) && !self.loading.is_empty() {
+            self.unload();
             let arrived = std::mem::take(&mut self.ready);
             for waiting in std::mem::take(&mut self.loading) {
                 self.arrive(waiting, (store, &mut *broken), outbox);
@@ -230,6 +243,7 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
     pub(crate) fn carry(&mut self) -> Carried {
+        self.unload();
         let mut calls: Vec<Ticket> = self
             .loading
             .drain(..)
@@ -257,19 +271,28 @@ impl Calls {
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     pub(crate) fn took(&mut self, settled: &[u32]) -> u32 {
+        let waited = std::mem::take(&mut self.waited);
         if self.untaken.is_empty() {
             return 0;
         }
-        let settled: BTreeSet<u32> = settled.iter().copied().collect();
-        let loading: BTreeSet<u32> = self.loading.iter().map(|waiting| waiting.call).collect();
-        let (blocked, deferred) = (&self.blocked, &self.deferred);
+        #[cfg(feature = "counters")]
+        {
+            self.visits += u64::try_from(settled.len() + waited.len()).unwrap_or(u64::MAX);
+        }
         let before = self.untaken.len();
-        self.untaken.retain(|call| {
-            !settled.contains(call)
-                && !blocked.places.contains_key(call)
-                && !loading.contains(call)
-                && !deferred.contains_key(call)
-        });
+        for call in settled {
+            self.untaken.remove(call);
+        }
+        for (call, wait) in waited {
+            let waits = match wait {
+                Wait::Provider => self.blocked.places.contains_key(&call),
+                Wait::Loaded => true,
+                Wait::Deployment => self.deferred.contains_key(&call),
+            };
+            if waits {
+                self.untaken.remove(&call);
+            }
+        }
         u32::try_from(before - self.untaken.len()).unwrap_or(u32::MAX)
     }
 
@@ -288,6 +311,19 @@ impl Calls {
             request,
             arrival,
         });
+        self.wait(call, Wait::Loaded);
+    }
+
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
+    fn wait(&mut self, call: u32, wait: Wait) {
+        if self.untaken.contains(&call) {
+            self.waited.push((call, wait));
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
+    fn unload(&mut self) {
+        self.waited.retain(|(_, wait)| *wait != Wait::Loaded);
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
@@ -305,6 +341,7 @@ impl Calls {
                 arrival,
             },
         );
+        self.wait(call, Wait::Deployment);
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
@@ -335,6 +372,9 @@ impl Calls {
             return;
         }
         recalled.sort_unstable_by_key(|waiting| waiting.arrival);
+        for waiting in &recalled {
+            self.wait(waiting.call, Wait::Loaded);
+        }
         let mut loading = VecDeque::from(recalled);
         loading.append(&mut self.loading);
         self.loading = loading;
@@ -475,10 +515,55 @@ impl Calls {
                 partition: self.stands.key.clone(),
                 arrival: waiting.arrival,
             }),
-            Verdict::Wait(provider) => self.blocked.push(provider, waiting),
+            Verdict::Wait(provider) => {
+                let call = waiting.call;
+                self.blocked.push(provider, waiting);
+                self.wait(call, Wait::Provider);
+            }
             Verdict::Left => outbox.settle((store, &mut *broken), waiting.call, CoreAnswer::Left),
             Verdict::Offline => outbox.settle((store, &mut *broken), waiting.call, offline()),
         }
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gauged, Loaded; docs/spec/runtime/calls.yaml, Took
+#[cfg(feature = "counters")]
+pub struct Untaken {
+    calls: Calls,
+    count: u32,
+}
+
+#[cfg(feature = "counters")]
+impl Untaken {
+    #[must_use]
+    pub fn new(count: u32) -> Self {
+        Self {
+            calls: Calls::new(Tenure {
+                key: String::new(),
+                identity: None,
+            }),
+            count,
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged, Loaded; docs/spec/runtime/calls.yaml, Took
+    pub fn took(&mut self) -> u64 {
+        for call in 1..=self.count {
+            let request = CallRequest {
+                kind: CallKind::Mutation,
+                name: "notes:create".to_owned(),
+                args: Vec::new(),
+                stand: Stand::Any,
+                internal: false,
+                replay: None,
+                job: None,
+                landed: None,
+            };
+            self.calls.untaken.insert(call);
+            self.calls.load(call, request, u64::from(call));
+            self.calls.took(&[]);
+        }
+        self.calls.visits
     }
 }
 

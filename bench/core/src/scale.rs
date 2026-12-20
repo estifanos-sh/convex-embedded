@@ -370,6 +370,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rooms") => lines(sealer::rooms()),
         Some("device") => device::run(&args[1..]),
         Some("retained") => device::retained(&args[1..]),
+        Some("waiters") => {
+            if device::waiter_laws(20) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         Some("deleted") => deleted::run(&args[1..]),
         Some("dormant") => dormant::run(&args[1..]),
         Some("unheld") => unheld::run(&args[1..]),

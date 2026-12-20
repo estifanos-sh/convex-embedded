@@ -1406,6 +1406,29 @@ fn watch_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// The entries a hosted abandon and a turn's took examine, per call, as the calls parked on one
+/// offline-minted row and the mutations loading behind an unreached field grow tenfold.
+pub(crate) fn waiter_laws(n: u32) -> bool {
+    let per = |total: u64, calls: u32| total / u64::from(calls).max(1);
+    let abandoned = |calls: u32| per(kernel::Abandoned::new(calls).abandon(), calls);
+    let took = |calls: u32| per(kernel::Untaken::new(calls).took(), calls);
+    super::flat(
+        "D32",
+        "parked calls abandoned",
+        "parked entries examined per action parked and abandoned on one offline-minted row",
+        u64::from(n),
+        abandoned(n),
+        abandoned(10 * n),
+    ) & super::flat(
+        "D33",
+        "loading mutations took",
+        "calls examined by took per mutation a turn loads behind an unreached field",
+        u64::from(n),
+        took(n),
+        took(10 * n),
+    )
+}
+
 /// The hosted calls that wait for a session, as a commit of the device's own meets them.
 fn hosted_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let (small, large) = (queued(pack, dir, n)?, queued(pack, dir, 10 * n)?);
@@ -2032,6 +2055,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             & super::slotted::run(pack, &dir)?
             & exchange_laws(pack, &dir, n)?
             & hosted_laws(pack, &dir, n)?
+            & waiter_laws(n)
             & watch_laws(pack, &dir, 5 * n)?
             & fan_laws(pack, &dir)?
             & super::runs::run(pack, &dir, u64::from(n))?

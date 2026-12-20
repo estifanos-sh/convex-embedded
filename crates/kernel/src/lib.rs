@@ -48,12 +48,16 @@ pub use value::Time;
 #[cfg(unix)]
 pub use crate::handlers::{Placed, mapped, place};
 
+#[cfg(feature = "counters")]
+pub use crate::calls::Untaken;
 use crate::calls::{Calls, Tenure};
 use crate::client::Client;
 #[cfg(feature = "counters")]
 pub use crate::fan::Bench as Fan;
 use crate::files::Urls;
 use crate::handlers::Handlers;
+#[cfg(feature = "counters")]
+pub use crate::hosted::Abandoned;
 use crate::hosted::Hosted;
 use crate::identity::{Identity, Stage};
 use crate::journal::Journal;

@@ -103,61 +103,122 @@ struct Query {
 
 /// docs/spec/runtime/kernel.yaml, Mapped
 #[derive(Default)]
+struct Row {
+    actions: BTreeMap<u32, Asked>,
+    mutations: Vec<Asked>,
+    watches: BTreeSet<u32>,
+}
+
+impl Row {
+    fn is_empty(&self) -> bool {
+        self.actions.is_empty() && self.mutations.is_empty() && self.watches.is_empty()
+    }
+
+    fn parked(self) -> impl Iterator<Item = Parked> {
+        self.actions
+            .into_values()
+            .map(Parked::Action)
+            .chain(self.mutations.into_iter().map(Parked::Mutation))
+            .chain(self.watches.into_iter().map(Parked::Watch))
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Mapped
+#[derive(Default)]
 struct Rows {
-    rows: BTreeMap<(String, String), Vec<Parked>>,
+    parked: BTreeMap<(String, String), Row>,
     /// docs/spec/runtime/kernel.yaml, Mapped
     actions: BTreeMap<u32, (String, String)>,
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    visits: u64,
 }
 
 impl Rows {
     fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.parked.is_empty()
     }
 
     fn park(&mut self, row: (String, String), parked: Parked) {
-        let held = self.rows.entry(row.clone()).or_default();
-        match &parked {
-            Parked::Watch(watch)
-                if held
-                    .iter()
-                    .any(|held| matches!(held, Parked::Watch(other) if other == watch)) =>
-            {
-                return;
-            }
+        let held = self.parked.entry(row.clone()).or_default();
+        #[cfg(feature = "counters")]
+        if matches!(parked, Parked::Watch(_)) {
+            self.visits += 1;
+        }
+        match parked {
             Parked::Action(asked) => {
                 self.actions.insert(asked.call, row);
+                held.actions.insert(asked.call, asked);
             }
-            Parked::Mutation(_) | Parked::Watch(_) => {}
+            Parked::Mutation(asked) => held.mutations.push(asked),
+            Parked::Watch(watch) => {
+                held.watches.insert(watch);
+            }
         }
-        held.push(parked);
     }
 
-    fn take(&mut self, row: &(String, String)) -> Option<Vec<Parked>> {
-        let parked = self.rows.remove(row)?;
-        for parked in &parked {
-            if let Parked::Action(asked) = parked {
-                self.actions.remove(&asked.call);
-            }
+    fn take(&mut self, row: &(String, String)) -> Option<impl Iterator<Item = Parked> + use<>> {
+        let held = self.parked.remove(row)?;
+        for call in held.actions.keys() {
+            self.actions.remove(call);
         }
-        Some(parked)
+        Some(held.parked())
     }
 
     fn drain(&mut self) -> impl Iterator<Item = Parked> + use<> {
         self.actions.clear();
-        std::mem::take(&mut self.rows).into_values().flatten()
+        std::mem::take(&mut self.parked)
+            .into_values()
+            .flat_map(Row::parked)
     }
 
     fn abandon(&mut self, call: u32) {
         let Some(row) = self.actions.remove(&call) else {
             return;
         };
-        let Some(parked) = self.rows.get_mut(&row) else {
+        let Some(held) = self.parked.get_mut(&row) else {
             return;
         };
-        parked.retain(|parked| !matches!(parked, Parked::Action(asked) if asked.call == call));
-        if parked.is_empty() {
-            self.rows.remove(&row);
+        #[cfg(feature = "counters")]
+        {
+            self.visits += 1;
         }
+        held.actions.remove(&call);
+        if held.is_empty() {
+            self.parked.remove(&row);
+        }
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gauged, Mapped
+#[cfg(feature = "counters")]
+pub struct Abandoned {
+    rows: Rows,
+    calls: u32,
+}
+
+#[cfg(feature = "counters")]
+impl Abandoned {
+    #[must_use]
+    pub fn new(calls: u32) -> Self {
+        Self {
+            rows: Rows::default(),
+            calls,
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged, Mapped
+    pub fn abandon(&mut self) -> u64 {
+        let row = ("notes".to_owned(), "minted".to_owned());
+        for call in 1..=self.calls {
+            let asked = Asked::new(call, "actions:echo".to_owned(), Value::Null, None);
+            self.rows.park(row.clone(), Parked::Action(asked));
+            self.rows.park(row.clone(), Parked::Watch(call));
+        }
+        for call in 1..=self.calls {
+            self.rows.abandon(call);
+        }
+        self.rows.visits
     }
 }
 
@@ -277,7 +338,7 @@ impl Hosted {
         }
     }
 
-    fn unpark(&mut self, parked: Vec<Parked>) {
+    fn unpark(&mut self, parked: impl Iterator<Item = Parked>) {
         for parked in parked {
             match parked {
                 Parked::Action(asked) => {
@@ -303,7 +364,7 @@ impl Hosted {
         let start = ("_storage".to_owned(), String::new());
         let files: Vec<(String, String)> = self
             .awaiting
-            .rows
+            .parked
             .range(start..)
             .map(|(file, _)| file)
             .take_while(|(table, _)| table == "_storage")
