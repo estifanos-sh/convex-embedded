@@ -8,7 +8,7 @@ come from systems built for servers: log-structured storage engines, a financial
 compaction pacing, protocol libraries that do no I/O, end-to-end messaging's group keys, and
 Convex's own client and backend. This
 page maps each outside design to the place it shaped, and to what we changed. Only designs the
-code, the laws or the commit history name as a source appear here. For the decisions themselves,
+code, the spec or the commit history name as a source appear here. For the decisions themselves,
 see [design history](/architecture/decisions), whose [history](/architecture/decisions#history) tells
 where the project began.
 

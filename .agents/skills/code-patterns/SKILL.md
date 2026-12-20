@@ -271,7 +271,7 @@ removes it.
    change to one engine port without the other? A shared helper (`compare`) copied in place?
 8. **Cost.** Anything quadratic, or a value translated between shapes no outside party requires?
 9. **Spec.** Does the change move a behaviour `docs/spec` states? Then the rule changes in the
-   same change (the `embedded-laws` skill names the file).
+   same change (the `spec-map` skill names the file).
 10. **Comments.** Each added comment says what code cannot, or it goes.
 
 Flag only what breaks these rules or the change's stated purpose; a style preference is not a

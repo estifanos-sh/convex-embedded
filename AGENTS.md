@@ -8,14 +8,17 @@ reference to the relevant specification. Match the surrounding comment density.
 
 A local-first runtime for Convex applications: plain Convex queries, mutations, pagination and
 file storage run on a device's own durable store (browser, Node, Bun, iOS, Android) and replicate
-with a Convex deployment. What the code must do is [`docs/spec`](docs/spec/index.md); how it is
-written, `docs/engineering`. Patterns and procedures are skills (`.agents/skills`, linked for
+with a Convex deployment. What the code must do is [`docs/spec`](docs/spec/index.md), one
+derivation graph: the principles are its roots (`from: []` in `docs/spec/principles.yaml`), every
+spec rule derives from them (a `from: []` outside the principles is a gap to re-root or delete), and
+some rules carry a `machine` that Lean checks. How code is written is `docs/engineering`, outside
+the graph. Patterns and procedures are skills (`.agents/skills`, linked for
 Claude Code under `.claude/skills`); load the ones your task touches:
 
 | Skill                  | Load it                                                                                                                                                                                                                                                                                     |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `primitives`           | before designing or writing anything in `crates/`, `packages/embedded/src`, `packages/swift` or `packages/kotlin` that keeps state or a phase, renders rows, syncs peers or adds a keyspace, Origin kind, index or table: which primitive to build on, its cost, never a parallel structure |
-| `embedded-laws`        | before changing or reviewing behaviour in `packages/embedded/src` or `crates/`: which spec file governs which code                                                                                                                                                                          |
+| `spec-map`             | before changing or reviewing behaviour in `packages/embedded/src` or `crates/`: which spec file governs which code                                                                                                                                                                          |
 | `code-patterns`        | before writing or reviewing TypeScript in `packages/`, `tools/` or `demos/`: the Shape rules by example, and the review checklist                                                                                                                                                           |
 | `rust-patterns`        | before writing or reviewing Rust in `crates/`: views and `Txn`, generic shells, errors, async, codec, memory; overrides `rust-best-practices`                                                                                                                                               |
 | `cpp-coding-standards` | before writing or reviewing C++ or ObjC++: the C++ Core Guidelines (upstream, verbatim); `cpp-patterns` overrides it                                                                                                                                                                        |
@@ -160,7 +163,7 @@ saved: fix it, never work around it. The skills show each rule in real code.
   `Signal<T>`; lifecycle is `open`/`close`; no module state or side tables.
 - **Decoders, not predicates**: `X.decode(input)` returns the value or `undefined`; no `is*`,
   `normalize*`, `to*`, `from*`. **No casts**: no `any`, `!` or value `as`.
-- **Fewer, more general**: a change to the spec or the laws leaves them fewer and more general,
+- **Fewer, more general**: a change to the spec or `docs/engineering` leaves them fewer and more general,
   never longer for the same behaviour. Rules that are cases of one cause become the one rule that
   says why; examples, histories and numbers the code or another rule states are deleted; a rule
   the code no longer follows is deleted, not kept for history.

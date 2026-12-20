@@ -1,14 +1,20 @@
 ---
-name: embedded-laws
-description: Which of Convex Embedded's spec files (docs/spec/**) and engineering laws (docs/engineering/*.yaml) govern which code, mapped to packages/embedded/src and crates/. Use before changing, reviewing or explaining behaviour there, when a comment cites a rule (docs/spec/fields/merge.yaml, Head), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
+name: spec-map
+description: The map of Convex Embedded's spec, one derivation graph, to the code. The principles (docs/spec/principles.yaml, `from: []`) are its root rules, every spec rule derives from them, and some rules carry a `machine` that Lean checks; docs/engineering is how code is written, outside the graph. Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a rule (docs/spec/fields/merge.yaml, Head), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
 ---
 
-# Embedded laws
+# Spec map
+
+The spec is one derivation graph. Its roots are the principles (`docs/spec/principles.yaml`, each
+`from: []`); every other spec rule derives from them through its `from` (a `from: []` outside the
+principles is a gap to re-root or delete), and a rule that carries a `machine` is a state machine
+Lean checks. `docs/engineering` is how code is written and sits outside
+the graph.
 
 The spec in `docs/spec` is what the device (Rust, `crates/`) and the deployment (TypeScript,
 `packages/embedded/src`) both hold, by the Convex concept an app author knows (`queries/`,
 `mutations/`, `fields/`, `search/`, `files/`, `sync/`, `storage/`, `runtime/`, `errors/`;
-`docs/spec/index.md` maps them); `docs/engineering` holds the code's own rules (`shape.yaml`,
+`docs/spec/index.md` maps them); `docs/engineering` holds how code is written (`shape.yaml`,
 `size.yaml`, `lexicon.yaml`). Read the file the code you touch answers to, not all of them. Each file is
 a title and its rules, each named by an id: in YAML (every file outside `storage/`, but `sync/reset.md`, and two inside it) a key holding its
 `rule`, what it follows `from` (`principles.NoLoss`, `pages.Held`, `fields/log.Deferred`; `[]` for
@@ -24,7 +30,7 @@ Rules:
 - Read the governing rule before changing behaviour. If your change moves what a rule states,
   change the rule in the same change, verbatim where it still holds and tightened where it does
   not. A behaviour no rule states, on a path the spec covers, is a finding.
-- The spec and the laws only shrink for the same behaviour: rules that are special cases of one
+- The spec and `docs/engineering` only shrink for the same behaviour: rules that are special cases of one
   cause become the one rule that says why, and a rule the code does not follow, that no principle
   requires, is deleted, never kept for history. A falsity found is corrected or deleted in the
   change that finds it.
@@ -38,7 +44,7 @@ Rules:
 
 ### Deployment: `packages/embedded/src/component/sequenced/` (the field log)
 
-| Files                                                                                     | Law                                                                                                       |
+| Files                                                                                     | Rules                                                                                                      |
 | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `log.ts`, `field.ts`, `author.ts`, `view.ts`, `compile.ts`                               | `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`, `docs/spec/fields/merge.yaml`             |
 | `fragment.ts`, `placed.ts`, `tree.ts`, `keys.ts`, `ids.ts`, `route.ts`, `cut.ts`         | `docs/spec/fields/log.yaml` (Paged, Intervals, Forced), `docs/spec/fields/conflicts.yaml`                 |
