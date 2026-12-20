@@ -26,10 +26,9 @@ were dropped is never applied: a handler that left it is retracted; a field of a
 earlier record's correction in its run whose ops `S` refuses when they are admitted again at its
 judge is refused with the code that check refuses with, as preparing refuses it
 (`docs/spec/fields/lineage.yaml, Respelled`); its answer names its
-verdicts up to the last that is not applied (`docs/spec/fields/merge.yaml, Verdicts`). A record prepared ahead in a shared
-run that did not run is prepared again from what it was prepared, and a refusal of a record
-prepared ahead of its run is dropped: it is prepared again in its turn, on `S` as the records
-before it left it.
+verdicts up to the last that is not applied (`docs/spec/fields/merge.yaml, Verdicts`). A record that did not run, or whose refusal the call
+drops, is prepared again from its arrival, its call carrying it alone (`docs/spec/sync/push.yaml,
+Batch`).
 
 An event a state does not take changes nothing and does nothing.
 
@@ -86,10 +85,9 @@ inductive View where
   | stale
 deriving DecidableEq, Repr
 
-/-- How preparing a record finds it, before any field: every held field stands at what it was
-prepared ahead; its commands pass the bound; or it is prepared fresh. -/
+/-- How preparing a record finds it, before any field: its commands pass the bound, or it is
+prepared fresh. -/
 inductive Prep where
-  | again
   | over
   | fresh
 deriving DecidableEq, Repr
@@ -148,7 +146,7 @@ inductive Event where
   | ready
   /-- Its handler ran. -/
   | ran
-  /-- It did not run (a handler threw, or the run ended before it). -/
+  /-- It did not run (a handler threw). -/
   | unrun
   /-- Judging reaches one of its held fields. -/
   | wrote (w : Wrote)
@@ -161,7 +159,7 @@ inductive Event where
   | answer
   /-- The call refuses the record: its receipt. -/
   | reject
-  /-- The call drops the refusal of a record prepared ahead of its run. -/
+  /-- The call drops the record's refusal. -/
   | drop
 deriving DecidableEq, Repr
 
@@ -172,8 +170,6 @@ inductive State where
   | begun
   /-- Prepared: its handler is to run. -/
   | prepared
-  /-- Prepared ahead, it did not run: `S` holds its ops. -/
-  | ahead
   /-- Its handler ran; `vs` its fields judged so far. -/
   | executed (vs : List Verdict)
   /-- A correction is minted for its next field. -/
@@ -187,8 +183,6 @@ inductive State where
 deriving DecidableEq, Repr
 
 inductive Effect where
-  /-- `S` stands without the records prepared ahead that did not run. -/
-  | behind
   /-- `S` stands as it did before the record; the call has refused a held record. -/
   | refuse (c : Code) (k : Cause)
   /-- The field's ops, keyed on a seed it is not on, are dropped: `S` stands as it is, and the
@@ -198,8 +192,6 @@ inductive Effect where
   | pend
   /-- The record's prepared values go to its run. -/
   | ready
-  /-- What it was prepared ahead goes to its run again. -/
-  | reuse
   /-- The field's record is logged with its verdict. -/
   | log (v : Verdict)
   /-- A correction from what the handler wrote. -/
@@ -227,14 +219,12 @@ def fielded : Fielded → State × List Effect
     | none => (.begun, [.pend])
 
 def step : State → Event → State × List Effect
-  | .arrived, .prepare .fresh | .ahead, .prepare .fresh => (.begun, [.behind])
-  | .arrived, .prepare .over | .ahead, .prepare .over =>
-    (.refused .inadmissible .commands, [.behind, .refuse .inadmissible .commands])
-  | .ahead, .prepare .again => (.prepared, [.reuse])
+  | .arrived, .prepare .fresh => (.begun, [])
+  | .arrived, .prepare .over => (.refused .inadmissible .commands, [.refuse .inadmissible .commands])
   | .begun, .field f => fielded f
   | .begun, .ready => (.prepared, [.ready])
   | .prepared, .ran => (.executed [], [])
-  | .prepared, .unrun => (.ahead, [])
+  | .prepared, .unrun => (.arrived, [])
   | .executed vs, .wrote .none => (.executed (vs ++ [.applied]), [.log .applied])
   | .executed vs, .wrote .kept => (.executed (vs ++ [.retracted]), [.log .retracted])
   | .executed vs, .wrote .respelled => (.executed (vs ++ [.applied]), [.correct, .log .applied])

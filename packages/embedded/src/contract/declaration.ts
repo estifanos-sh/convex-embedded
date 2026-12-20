@@ -44,14 +44,14 @@ export const WIRE_DECLARATION = {
       },
     },
     push: {
-      batch: {
+      push: {
         fields: [
           "acked",
           "deployment",
           "kind",
           "pending",
           "pins",
-          "records",
+          "record",
           "replicaId",
           "runtime",
         ],
@@ -74,7 +74,7 @@ export const WIRE_DECLARATION = {
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     discriminators: {
       pull: ["identity", "feed", "snapshot", "rows", "open", "rerun", "placed"],
-      push: ["batch", "upload", "uploaded", "open", "close"],
+      push: ["push", "upload", "uploaded", "open", "close"],
     },
   },
   // docs/spec/sync/contracts.yaml, Requests

@@ -481,11 +481,8 @@ impl Socket {
                 let asked = asked.unwrap_or("");
                 if pushed {
                     *self.sent.entry(format!("push {asked}")).or_default() += 1;
-                    let records = frame["args"][0]["request"]["records"]
-                        .as_array()
-                        .map_or(0, Vec::len);
                     *self.sent.entry("pushed records".to_owned()).or_default() +=
-                        u64::try_from(records).unwrap_or(u64::MAX);
+                        u64::from(frame["args"][0]["request"].get("record").is_some());
                 }
                 let keeps = pushed && late.as_ref().is_some_and(|(late, _)| late(asked));
                 *self.sent.entry(kind).or_default() += 1;

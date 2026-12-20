@@ -2,7 +2,7 @@
  * `sweep [kind] [axis]` (`sweep.ts`): the growth sweep, the quadratic gate (AGENTS.md, Principle 7).
  * Each size axis grows from an `s` of at least 100 to `10s` alone, the others held at their base,
  * over the same seeded history built by {@link Growth.history}: the items of the field, the
- * operations already applied (history), the records one push carries, the records a device holds
+ * operations already applied (history), the records a device holds
  * unsent (queued), and the writers the field's dictionary names; and through {@link Carry}, the rows and the fields
  * of a row one record names. Every probed operation's counted work is attributed to its kind
  * (`Versions.metered`: index ranges, point reads, documents read and written, bytes written,
@@ -35,7 +35,7 @@ import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
-export type Axis = "items" | "history" | "records" | "queued" | "writers";
+export type Axis = "items" | "history" | "queued" | "writers";
 
 /** Each axis's `s`; every other axis stands at {@link BASE} while one grows to `10s`. The items
  * start past a chunk's bound (`component/chunked/container.ts`, `BOUND`: 4,096 bytes), a list's
@@ -45,22 +45,20 @@ export type Axis = "items" | "history" | "records" | "queued" | "writers";
 export const AXES: readonly (readonly [Axis, number])[] = [
   ["items", 400],
   ["history", 100],
-  ["records", 100],
   ["queued", 100],
   ["writers", 100],
 ];
-/** {@link Growth.answered}'s records a call, and its order's `s` in blocks: two chunks' worth of
- * ids at `s`. */
+/** {@link Growth.answered}'s records, one a call, and its order's `s` in blocks: two chunks'
+ * worth of ids at `s`. */
 const ANSWERED = 8;
 const ORDER = 200;
 /** {@link Growth.units}'s roomed rows one mutation writes, at `s`. */
 const ROOMED = 100;
 /** {@link Growth.carried}'s rows, and fields of a row, one record names, at `s`. */
 const CARRIED = 100;
-/** {@link Growth.judged}'s chain of records one call carries, at `s`. */
+/** {@link Growth.judged}'s chain of records, one a call, at `s`. */
 const CHAINED = 100;
-/** The transports the records of {@link Growth.answered} run through: each alone, or the module's
- * run of several. */
+/** The transports the records of {@link Growth.answered} run through. */
 const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
 /** A text's `s` on the items axis, in characters. */
 const CHARACTERS = 5000;
@@ -76,7 +74,6 @@ const PAST = 1500;
 const held = (kind: Kind): number => (kind === "text" ? PAST : kind === "map" ? KEYED : 400);
 const BASE: Readonly<Record<Exclude<Axis, "items">, number>> = {
   history: 0,
-  records: 1,
   queued: 0,
   writers: 2,
 };
@@ -343,7 +340,6 @@ export class Growth {
     if (at.history > 0) take({ t: "sync", d: 0 });
     for (let held = 0; held < at.queued; held += 1) write(1);
     for (let round = 0; round < ROUNDS; round += 1) {
-      for (let more = 1; more < at.records; more += 1) write(0);
       write(0, "write");
       take({ t: "push", d: 0, stale: 0 }, "push");
       take({ t: "hosted", pick: neutral(kind, writes++), at: random.next(), stale: 0 }, "hosted");
@@ -500,15 +496,13 @@ export class Growth {
     return judged;
   }
 
-  /** {@link Respelled}, {@link Runs}: a call of {@link ANSWERED} records, each inserting a block
+  /** {@link Respelled}, {@link Runs}: {@link ANSWERED} records, one a call, each inserting a block
    * and placing it in a held order after the block the record before it inserted, by that block's
-   * id (the live `inserts` check's `papers:insert`), over an order of `s` and `10s` blocks, whether
-   * each ran alone or several shared a run. `answered`: the bytes their runs answer, per record. A
-   * run that answers what it wrote whole answers the order whole each record. `args`: the bytes
-   * the call hands their runs per record past the first {@link ANSWERED}, from a call of twice as
-   * many: what each record adds, the order its handler reads crossing once a run, as plain
-   * Convex's mutation reads its row once. A record handed the order as the record before it left
-   * it is handed it whole. */
+   * id (the live `inserts` check's `papers:insert`), over an order of `s` and `10s` blocks.
+   * `answered`: the bytes their runs answer, per record. A run that answers what it wrote whole
+   * answers the order whole each record. `args`: the bytes their calls hand their runs per record
+   * past the first {@link ANSWERED}, from twice as many: what each record adds, the order its
+   * handler reads crossing once a run, as plain Convex's mutation reads its row once. */
   static async answered(
     this: void,
     found: (red: Red) => void,
@@ -551,7 +545,7 @@ export class Growth {
     ] as const) {
       const judged = new Judged([[a, ANSWERED]], [[b, ANSWERED]]);
       print(
-        `growth: deployment list ${axis} ${ORDER} -> ${10 * ORDER} blocks: ${ANSWERED} records in ${small.calls} -> ${big.calls} run(s), ${2 * ANSWERED} in ${smaller.calls} -> ${bigger.calls}; ${what} ${(a / ANSWERED).toFixed(0)} -> ${(b / ANSWERED).toFixed(0)} B a record (${judged.growth.toFixed(2)}x); a call of ${ANSWERED} hands ${small.args} -> ${big.args} B`,
+        `growth: deployment list ${axis} ${ORDER} -> ${10 * ORDER} blocks: ${ANSWERED} records in ${small.calls} -> ${big.calls} run(s), ${2 * ANSWERED} in ${smaller.calls} -> ${bigger.calls}; ${what} ${(a / ANSWERED).toFixed(0)} -> ${(b / ANSWERED).toFixed(0)} B a record (${judged.growth.toFixed(2)}x); their calls hand ${small.args} -> ${big.args} B`,
       );
       if (!judged.red) continue;
       found({
@@ -570,12 +564,10 @@ export class Growth {
     return { pairs: 2, failed: 0 };
   }
 
-  /** {@link Respelled}, {@link Runs}: a call of a chain of {@link CHAINED} and `10x` as many
-   * records, each placing the block it inserts after the one the record before it inserted, by
+  /** {@link Respelled}, {@link Runs}: a chain of {@link CHAINED} and `10x` as many records, one a
+   * call, each placing the block it inserts after the one the record before it inserted, by
    * that block's id, so each record's write respells the one before it and the records past it
-   * stand on its correction. `applies`: the records the call's chunk fields apply, per record; a
-   * judge that replays every record before or after the one it judges applies the chain's length
-   * each record. */
+   * stand on its correction. `applies`: the records the calls' chunk fields apply, per record. */
   static async judged(
     this: void,
     found: (red: Red) => void,
@@ -618,9 +610,8 @@ export class Growth {
     return { pairs: 1, failed: 0 };
   }
 
-  /** docs/spec/fields/log.yaml, Hold: a call of a `jot`, which defers its held write's fold,
-   * then {@link CHAINED} and `10x` as many plain `label`s of its row, each tried with the row as its
-   * run left it. `calls`: the function calls the pushes committed, per record (a trial throws, so
+  /** docs/spec/fields/log.yaml, Hold: a `jot`, which defers its held write's fold, then
+   * {@link CHAINED} and `10x` as many plain `label`s of its row, one record a call. `calls`: the function calls the pushes committed, per record (a trial throws, so
    * it rolls back uncounted); `applies`: the records the chunk fields apply, per record. */
   static async labels(
     this: void,

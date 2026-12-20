@@ -29,14 +29,15 @@ import { Writer } from "../sequence/writer";
 import { emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import {
-  type Batch,
-  type BatchAnswer,
   type CrossAnswer,
   type CrossingArgs,
   encodeAnswer,
   type Final,
   type Granted,
   type HandedRow,
+  type Push,
+  type PushAnswer,
+  type Pushed,
   type RecordAnswer,
 } from "./batch";
 import { Digests } from "./digests";
@@ -75,8 +76,7 @@ import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
 
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
-type Entry = Batch["records"][number];
-type Crossed = CrossingArgs["records"][number];
+type Crossed = NonNullable<CrossingArgs["record"]>;
 
 /** {@link Run}, {@link Hold}, {@link BatchLaw}, {@link Prepared} */
 export class Call {
@@ -88,17 +88,16 @@ export class Call {
 
   constructor(
     private readonly ctx: Ctx,
-    private readonly request: Batch,
+    private readonly request: Push,
     private readonly installation: Installation,
     private readonly contractId: WireContractId,
   ) {
     this.#lineages = new Lineages(ctx, installation);
-    for (const { inserts } of request.records)
-      for (const { table, localId } of Inserts.decode(inserts))
-        this.#inserted.add(Call.#key({ table, rowId: localId }));
+    for (const { table, localId } of Inserts.decode(request.record?.inserts ?? ""))
+      this.#inserted.add(Call.#key({ table, rowId: localId }));
   }
 
-  async run(): Promise<BatchAnswer> {
+  async run(): Promise<PushAnswer> {
     const { ctx, request } = this;
     this.#identity = (await Principal.open(ctx))?.key;
     if (request.held !== undefined) {
@@ -107,18 +106,18 @@ export class Call {
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held writer is not its replica's");
       Call.#members(request.held.members);
     }
-    const { kind: _kind, records: _records, held: _held, ...rest } = request;
-    const records: Crossed[] = [];
-    for (const pushed of request.records) records.push(await this.#record(pushed));
-    const handed = await this.#handed(records);
+    const { kind: _kind, record: pushed, held: _held, ...rest } = request;
+    const record = pushed === undefined ? undefined : await this.#record(pushed);
+    const step = record === undefined ? undefined : await Call.#step(record);
+    const handed = record === undefined ? [] : await this.#handed(record);
     const args: CrossingArgs = {
       ...rest,
       ...(this.#identity === undefined ? {} : { identity: this.#identity }),
       contractId: this.contractId,
       ...(request.held === undefined ? {} : { held: request.held }),
-      records,
-      steps: await Call.#steps(records),
-      places: Paged.encode(await this.#places(records)),
+      ...(record === undefined ? {} : { record }),
+      ...(step === undefined ? {} : { step }),
+      places: Paged.encode(record === undefined ? [] : await this.#places(record)),
       rows: Paged.encode(handed),
       audiences: await this.#audiences(handed, records),
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
@@ -134,7 +133,7 @@ export class Call {
   }
 
   /** {@link RefusedLaw}, {@link Untyped} */
-  async #record(pushed: Entry): Promise<Crossed> {
+  async #record(pushed: Pushed): Promise<Crossed> {
     const { ctx, installation } = this;
     let error = Call.#unrun(pushed, this.#lineages.stray(pushed.fields));
     if (error === undefined)
@@ -154,7 +153,7 @@ export class Call {
   }
 
   /** {@link Borne} */
-  async #borne(pushed: Entry): Promise<NonNullable<Crossed["resent"]> | undefined> {
+  async #borne(pushed: Pushed): Promise<NonNullable<Crossed["resent"]> | undefined> {
     const { ctx, installation, request } = this;
     if (pushed.roots === undefined || request.partition !== undefined) return undefined;
     const principal = await Principal.open(ctx);
@@ -207,7 +206,7 @@ export class Call {
   }
 
   /** {@link FieldRef}, {@link Shared} */
-  async #named(pushed: Entry): Promise<Entry> {
+  async #named(pushed: Pushed): Promise<Pushed> {
     const lineages = this.#lineages;
     const fields = await lineages.bindFields(pushed.fields);
     const sent = pushed.held;
@@ -220,39 +219,31 @@ export class Call {
     return { ...pushed, fields, held };
   }
 
-  static async #steps(this: void, records: readonly Crossed[]): Promise<CrossingArgs["steps"]> {
-    const modules = new Set(
-      records.flatMap(({ pushed, unrun }) =>
-        unrun === undefined ? [new Transport(pushed.functionName).module] : [],
-      ),
-    );
-    const steps: CrossingArgs["steps"] = [];
-    for (const module of modules)
-      steps.push({ module, handle: await createFunctionHandle(new Transport(module).run) });
-    return steps;
+  static async #step(this: void, { pushed, unrun }: Crossed): Promise<string | undefined> {
+    if (unrun !== undefined) return undefined;
+    const { module } = new Transport(pushed.functionName);
+    return await createFunctionHandle(new Transport(module).run);
   }
 
   /** {@link Hold} */
-  async #places(records: readonly Crossed[]): Promise<Place[]> {
+  async #places({ pushed }: Crossed): Promise<Place[]> {
     const { installation } = this;
     const places = new Map<string, Omit<Place, "row">>();
-    for (const { pushed } of records)
-      for (const { field, table, rowId, name } of pushed.held ?? []) {
-        const kind = installation.kinds.get(table)?.get(name);
-        if (HeldKind.decode(kind) === undefined || kind === undefined) continue;
-        places.set(field, { field, table, rowId, name, kind });
-      }
+    for (const { field, table, rowId, name } of pushed.held ?? []) {
+      const kind = installation.kinds.get(table)?.get(name);
+      if (HeldKind.decode(kind) === undefined || kind === undefined) continue;
+      places.set(field, { field, table, rowId, name, kind });
+    }
     for (const { table, rowId } of places.values()) await this.#read(table, rowId);
     const framed = this.#framed([...places.values()]);
     return [...places.values()].map((place) => ({ ...place, row: this.#row(place, framed) }));
   }
 
   /** {@link Snapshot} */
-  async #handed(records: readonly Crossed[]): Promise<HandedRow[]> {
+  async #handed({ pushed }: Crossed): Promise<HandedRow[]> {
     const named = new Map<string, { table: string; rowId: string }>();
-    for (const { pushed } of records)
-      for (const { table, rowId } of [...pushed.fields, ...(pushed.held ?? [])])
-        named.set(Call.#key({ table, rowId }), { table, rowId });
+    for (const { table, rowId } of [...pushed.fields, ...(pushed.held ?? [])])
+      named.set(Call.#key({ table, rowId }), { table, rowId });
     const out: HandedRow[] = [];
     for (const [key, { table, rowId }] of named) {
       await this.#read(table, rowId);
@@ -446,16 +437,15 @@ export class Call {
   }
 
   /** {@link Hosted} */
-  async #answers(crossed: CrossAnswer): Promise<BatchAnswer> {
+  async #answers(crossed: CrossAnswer): Promise<PushAnswer> {
     const { request } = this;
+    const { record } = request;
     const asked = request.asked ?? [];
-    const counters = [...asked, ...request.records].map(({ counter }) => counter);
     const minted = new Map<string, string>();
     const born = new Map<string, { table: string; rowId: string }>();
     for (const [at, { effects }] of crossed.answers.entries()) {
-      const pushed = request.records[at - asked.length];
       const inserts = effects?.inserts ?? "";
-      if (pushed === undefined) {
+      if (at < asked.length || record === undefined) {
         for (const id of Taken.decode(inserts)) {
           if (id === null) continue;
           const table = this.#kinded(id);
@@ -463,7 +453,7 @@ export class Call {
         }
         continue;
       }
-      for (const { id, localId, table } of new Inserts(pushed.inserts).taken(inserts)) {
+      for (const { id, localId, table } of new Inserts(record.inserts).taken(inserts)) {
         minted.set(id, localId);
         if ((this.installation.kinds.get(table)?.size ?? 0) > 0)
           born.set(Call.#key({ table, rowId: id }), { table, rowId: id });
@@ -471,28 +461,28 @@ export class Call {
     }
     const grants = request.carried === true ? [] : this.#grants(crossed.caps, born.values());
     const metrics = await new Meter(this.ctx).metrics();
-    const trace: BatchAnswer["trace"] = {
+    const trace: PushAnswer["trace"] = {
       segments: crossed.segments,
       read: metrics.documentsRead.used,
       written: metrics.documentsWritten.used,
       contexts: crossed.contexts,
     };
     const answers = crossed.answers.map(({ counter: _counter, ...answer }, at) => {
+      const pushed = at < asked.length ? undefined : record;
+      const counter = pushed === undefined ? asked[at]?.counter : pushed.counter;
       if (request.carried === true)
         return encodeAnswer(
           { outcome: answer.outcome, readyThrough: answer.readyThrough, rows: [] },
-          counters[at],
+          counter,
         );
-      const pushed = request.records[at - asked.length];
       const digested =
         pushed === undefined
           ? answer
           : { ...answer, ...this.#digested(pushed, answer, minted, answer.effects?.inserts ?? "") };
-      return encodeAnswer(digested, counters[at]);
+      return encodeAnswer(digested, counter);
     });
     return {
       answers,
-      room: crossed.room,
       ...(crossed.chunks === undefined || request.carried === true
         ? {}
         : { chunks: crossed.chunks }),
@@ -535,7 +525,7 @@ export class Call {
   }
 
   #digested(
-    pushed: Entry,
+    pushed: Pushed,
     answered: Pick<RecordAnswer, "rows" | "same">,
     minted: ReadonlyMap<string, string>,
     effects: string,
@@ -590,7 +580,7 @@ export class Call {
   }
 
   /** {@link RefusedLaw}, {@link Untyped} */
-  static #unrun(this: void, pushed: Entry, stray: string | undefined): Refused | undefined {
+  static #unrun(this: void, pushed: Pushed, stray: string | undefined): Refused | undefined {
     const row =
       stray === undefined
         ? undefined

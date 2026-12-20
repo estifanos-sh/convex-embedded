@@ -74,7 +74,6 @@ export const LIMITS = {
   heldFieldDocumentsWritten: 4,
   heldFieldBytesWritten: 2048,
   recordCommands: 256,
-  pushContexts: 64,
   settleContexts: 2,
   sequencerBatch: 32,
   sequencerRelay: 2000,

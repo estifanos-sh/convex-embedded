@@ -507,46 +507,57 @@ export class Receipts {
   }
 
   /** {@link Retired} {@link Reminted} */
-  static async retire(
+  async retire(retired: number, acked: number): Promise<number> {
+    // {@link Twice}
+    const forwarded = await this.db
+      .query("receipts")
+      .withIndex(FORWARDS, (q) => q.eq("writer", this.writer).gte("ready", -1).lte("ready", acked))
+      .first();
+    if (forwarded !== null) await this.db.delete("receipts", forwarded._id);
+    const first = Receipts.#batched(
+      await this.db
+        .query("receipts")
+        .withIndex(INDEX, (q) => q.eq("writer", this.writer).gt("through", retired))
+        .first(),
+    );
+    if (first === null || first.through > acked) return retired;
+    const page =
+      (first.parts ?? 1) === 1
+        ? [first]
+        : await this.db
+            .query("receipts")
+            .withIndex(INDEX, (q) =>
+              q.eq("writer", this.writer).eq("through", first.through).eq("from", first.from),
+            )
+            .take(first.parts ?? 1);
+    for (const { _id } of page) await this.db.delete("receipts", _id);
+    return first.through;
+  }
+
+  /** {@link Retired} */
+  static async collect(
     this: void,
     ctx: MutationCtx,
     writer: string,
     after: number,
     acked: number,
-    ready: number,
   ): Promise<number | undefined> {
     const meter = new Meter(ctx);
     const line = Meter.plus(Meter.STEP, Meter.LINE);
     // {@link Twice}
     for await (const { _id } of ctx.db
       .query("receipts")
-      .withIndex(FORWARDS, (q) => q.eq("writer", writer).gte("ready", after).lte("ready", acked))) {
+      .withIndex(FORWARDS, (q) => q.eq("writer", writer).gte("ready", -1).lte("ready", acked))) {
       await ctx.db.delete("receipts", _id);
       if ((await meter.shortfall(line)) !== undefined) return after;
     }
-    let stopped: number | undefined;
     for await (const doc of ctx.db
       .query("receipts")
       .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", after).lte("through", acked))) {
       const { _id, through } = Receipts.#batched(doc);
-      if (stopped !== undefined) return stopped - 1;
       await ctx.db.delete("receipts", _id);
-      if ((await meter.shortfall(line)) !== undefined) stopped = through;
+      if ((await meter.shortfall(line)) !== undefined) return through;
     }
-    const left = Receipts.#batched(
-      await ctx.db
-        .query("receipts")
-        .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", acked).lte("through", ready))
-        .first(),
-    );
-    if (left === null || left.from > acked || (left.parts ?? 1) > 1) return undefined;
-    const entries = left.entries.map((entry) => {
-      if (entry.counter > acked || entry.keyed === undefined) return entry;
-      const { keyed: _, ...rest } = entry;
-      return rest;
-    });
-    if (entries.some((entry, at) => entry !== left.entries[at]))
-      await ctx.db.patch("receipts", left._id, { entries });
     return undefined;
   }
 }

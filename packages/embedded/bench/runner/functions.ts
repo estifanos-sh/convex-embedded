@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 
 import { type Json, record, records, text } from "./json.ts";
 import { Table } from "./table.ts";
-import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 
 /** A workload's timed part, in epoch seconds. */
@@ -32,7 +32,7 @@ interface Stats {
 interface Crossings {
   runs: number;
   calls: number;
-  /** The most one run made, a push call's contexts ({@link Room}). */
+  /** The most one run made, a push call's contexts ({@link Started}). */
   most: number;
   /** Each target's calls and the argument bytes they carried. */
   targets: Record<string, [number, number]>;

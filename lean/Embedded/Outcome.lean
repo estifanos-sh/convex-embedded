@@ -125,10 +125,10 @@ inductive Event where
   | deliver (gap : Bool)
   /-- Its answer is lost on the wire: the device holds it sent. -/
   | lose
-  /-- Its call failed untyped: whether it was the call's only record. -/
-  | fail (alone : Bool)
-  /-- Its socket closed before the answer: whether it was the call's only record. -/
-  | close (alone : Bool)
+  /-- Its call, which carries it alone (sync/push.yaml, Batch), failed untyped. -/
+  | fail
+  /-- Its socket closed before the answer. -/
+  | close
   /-- Its store was emptied and the outbox queues it again. -/
   | replay
   /-- Its replica rotated, the record moved to a fresh writer. -/
@@ -203,8 +203,6 @@ inductive Effect where
   /-- It goes as its stub past the argument bound. -/
   | oversize
   | push
-  /-- The calls after a failure carry half as many records. -/
-  | halve
   /-- Replication ends with the stub's failure. -/
   | end_
   | replayed
@@ -276,12 +274,10 @@ def step : State → Event → State × List Effect
   | .wire entry .live, .hold => (.wire entry (.answered .held), [.answer .held])
   | .wire entry (.answered a), .deliver gap => delivered gap entry a
   | .wire entry (.answered _), .lose => (.wire entry .sent, [])
-  | .wire (.stub _) _, .fail _ => (.ended, [.end_])
-  | .wire _ _, .fail true => (.stub .rejected, [.stubbed])
-  | .wire _ _, .fail false => (.queued, [.halve])
-  | .wire (.stub r) _, .close _ => (.stub r, [])
-  | .wire _ _, .close false => (.queued, [.halve])
-  | .wire _ _, .close true => (.queued, [])
+  | .wire (.stub _) _, .fail => (.ended, [.end_])
+  | .wire _ _, .fail => (.stub .rejected, [.stubbed])
+  | .wire (.stub r) _, .close => (.stub r, [])
+  | .wire _ _, .close => (.queued, [])
   | .parked, .pass => (.queued, [.resend])
   | .queued, .replay | .stub _, .replay | .wire _ _, .replay | .forgotten, .replay
   | .ended, .replay | .parked, .replay => (.queued, [.replayed])
@@ -321,20 +317,20 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
         obtain ⟨w, hw⟩ := admitted_wire entry a
         simp only [step, hw, State.final] at h'
         cases h'
-      | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
-      | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
+      | fail => cases entry <;> simp_all [step, State.final]
+      | close => cases entry <;> simp_all [step, State.final]
       | past => cases entry <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | live =>
       cases e with
-      | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
-      | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
+      | fail => cases entry <;> simp_all [step, State.final]
+      | close => cases entry <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | answered a =>
       cases e with
       | deliver gap => exact ⟨entry, a, gap, rfl, rfl⟩
-      | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
-      | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
+      | fail => cases entry <;> simp_all [step, State.final]
+      | close => cases entry <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
 
 /-- An applied record's writes apply in the step that settles it. -/
@@ -387,10 +383,10 @@ theorem resend_answers_first (r : Ran) (entry : Entry) :
 
 /-- A record fails alone at most twice before its replication ends typed: once as itself, its
 stub taking its place, once as its stub. -/
-theorem fail_bounded (w w' : Wire) (alone : Bool) (r' : Refusal) :
-    step (.wire .pushed w) (.fail true) = (.stub .rejected, [.stubbed]) ∧
-      step (.wire (.stub r') w') (.fail alone) = (.ended, [.end_]) := by
-  refine ⟨?_, ?_⟩ <;> cases w <;> cases w' <;> cases alone <;> rfl
+theorem fail_bounded (w w' : Wire) (r' : Refusal) :
+    step (.wire .pushed w) .fail = (.stub .rejected, [.stubbed]) ∧
+      step (.wire (.stub r') w') .fail = (.ended, [.end_]) := by
+  refine ⟨?_, ?_⟩ <;> cases w <;> cases w' <;> rfl
 
 /-- An ended record goes again only when its store replays it or its replica rotates. -/
 theorem ended_rests (e : Event) (h : e ≠ .replay) (h' : e ≠ .rotate) : step .ended e = (.ended, []) := by

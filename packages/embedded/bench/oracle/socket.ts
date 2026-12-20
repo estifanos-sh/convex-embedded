@@ -612,7 +612,7 @@ class Socket {
               ]),
             ),
             sent:
-              length(Reflect.get(Object(request), "records")) +
+              (Reflect.get(Object(request), "record") === undefined ? 0 : 1) +
               length(Reflect.get(Object(request), "asked")),
             answered: length(Reflect.get(Object(value), "answers")),
           },

@@ -13,9 +13,9 @@ use super::session::Session;
 use crate::fields::Spans;
 use crate::json::Json;
 use crate::link::wire::Replica;
-use crate::push::{Batch, Hosted, PushEnvelope, ReplicaId};
+use crate::push::{Hosted, PushCall, PushEnvelope, ReplicaId};
 use crate::sync::{FunctionResult, SerializedArgs};
-use crate::{RemoteResult, RemoteTick, protocol};
+use crate::{RemoteError, RemoteResult, RemoteTick, protocol};
 
 /// docs/spec/sync/peers.yaml, Carried
 #[derive(Clone, Debug, PartialEq)]
@@ -37,21 +37,20 @@ pub struct CarriedAnswer {
 
 /// docs/spec/sync/remote.yaml, Relayed
 struct Decoded {
-    verdicts: Vec<(String, i64)>,
-    room: usize,
+    verdict: Option<(String, i64)>,
     trace: Hosted,
 }
 
+/// docs/spec/sync/push.yaml, Batch
 struct Call {
     author: [u8; 16],
-    sent: Vec<Carry>,
+    sent: Carry,
 }
 
 /// docs/spec/sync/remote.yaml, Relayed
 #[derive(Default)]
 struct Taken {
-    sent: Vec<Carry>,
-    args: Option<SerializedArgs>,
+    sent: Option<(Carry, SerializedArgs)>,
     returned: Vec<Carry>,
 }
 
@@ -59,8 +58,6 @@ struct Taken {
 pub(crate) struct Carries {
     queued: BTreeMap<[u8; 16], VecDeque<Carry>>,
     call: Option<Call>,
-    /// docs/spec/sync/remote.yaml, Relayed
-    room: Option<usize>,
     answers: Vec<CarriedAnswer>,
 }
 
@@ -105,14 +102,10 @@ impl Carries {
         else {
             return Ok(());
         };
-        let most = self
-            .room
-            .unwrap_or(Limits::ARRAY_ITEMS)
-            .clamp(1, Limits::ARRAY_ITEMS);
         let queued = self.queued.entry(author).or_default();
-        let taken = Self::take(session, (&epoch, low), queued, most)?;
+        let taken = Self::take(session, (&epoch, low), queued)?;
         self.returned(&taken.returned);
-        let Some(args) = taken.args else {
+        let Some((sent, args)) = taken.sent else {
             return Ok(());
         };
         // docs/spec/storage/durability.md, Marker
@@ -123,34 +116,34 @@ impl Carries {
             Ok(Some(sends)) => session.effects.push(super::Effect::Mark { sends }),
             Ok(None) => {}
             Err(error) => {
-                self.returned(&taken.sent);
+                self.returned(std::slice::from_ref(&sent));
                 return Err(error);
             }
         }
-        let sent = protocol::push_function()
+        let called = protocol::push_function()
             .and_then(|function| session.mutation_args(Waiter::Carry, function, args));
-        if let Err(error) = sent {
-            self.returned(&taken.sent);
+        if let Err(error) = called {
+            self.returned(std::slice::from_ref(&sent));
             return Err(error);
         }
-        self.call = Some(Call {
-            author,
-            sent: taken.sent,
-        });
+        self.call = Some(Call { author, sent });
         Ok(())
     }
 
-    /// docs/spec/sync/remote.yaml, Relayed
+    /// docs/spec/sync/remote.yaml, Relayed; docs/spec/sync/push.yaml, Batch
     fn take(
         session: &Session,
         (epoch, low): (&storage::Epoch, Option<i64>),
         queued: &mut VecDeque<Carry>,
-        most: usize,
     ) -> RemoteResult<Taken> {
         let mut taken = Taken::default();
-        let Some(replica) = queued.front().map(|first| first.replica) else {
+        let Some(record) = queued
+            .front()
+            .filter(|record| low.is_none_or(|low| low > record.after))
+        else {
             return Ok(taken);
         };
+        let replica = record.replica;
         let (Some(id), Some(origin)) = (
             ReplicaId::decode(replica.id),
             ReplicaId::decode(replica.root),
@@ -160,7 +153,7 @@ impl Carries {
         };
         let partition = session.store.partition()?;
         let runtime = &session.config.runtime;
-        let batch = |records| Batch {
+        let call = |record| PushCall {
             carried: true,
             epoch,
             partition: Some(&partition),
@@ -171,100 +164,71 @@ impl Carries {
             retired: &[],
             held: None,
             asked: None,
-            records,
+            record,
             waited: None,
         };
-        let frame = batch(Vec::new()).measure();
-        let space = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);
-        let mut used = 0;
-        let mut entries: Vec<String> = Vec::new();
-        while entries.len() < most {
-            let Some(record) = queued.front().filter(|record| {
-                record.replica == replica && low.is_none_or(|low| low > record.after)
-            }) else {
-                break;
-            };
-            let bound = session.store.step(Partition, |store| {
-                let mut envelope = PushEnvelope::decode(
-                    &store.fields(),
-                    QueuedPush {
-                        push: record.push.clone(),
-                        reads: Vec::new(),
-                        unfolded: Vec::new(),
-                        frames: record.frames.clone(),
-                        sealed: Vec::new(),
-                    },
-                )?;
-                let bound = bind(store, &mut envelope)?;
-                Ok((envelope, bound))
-            });
-            let Ok((mut envelope, true)) = bound else {
-                taken.returned.extend(queued.drain(..));
-                break;
-            };
-            if envelope.runtime.contract_id != runtime.contract_id {
-                taken.returned.extend(queued.drain(..));
-                break;
-            }
-            envelope.runtime.clone_from(runtime);
-            let entry = envelope.pushed();
-            let bytes = entry.measure();
-            if used + bytes > space {
-                if entries.is_empty() {
-                    taken.returned.extend(queued.drain(..));
-                }
-                break;
-            }
-            let mut text = String::with_capacity(entry.size());
-            entry.write(&mut text);
-            used += bytes;
-            entries.push(text);
-            taken.sent.extend(queued.pop_front());
+        let bound = session.store.step(Partition, |store| {
+            let mut envelope = PushEnvelope::decode(
+                &store.fields(),
+                QueuedPush {
+                    push: record.push.clone(),
+                    reads: Vec::new(),
+                    unfolded: Vec::new(),
+                    frames: record.frames.clone(),
+                    sealed: Vec::new(),
+                },
+            )?;
+            let bound = bind(store, &mut envelope)?;
+            Ok((envelope, bound))
+        });
+        let Ok((mut envelope, true)) = bound else {
+            taken.returned.extend(queued.drain(..));
+            return Ok(taken);
+        };
+        if envelope.runtime.contract_id != runtime.contract_id {
+            taken.returned.extend(queued.drain(..));
+            return Ok(taken);
         }
-        if !entries.is_empty() {
-            let records = entries.iter().map(|entry| Json::Raw(entry)).collect();
-            taken.args = Some(batch(records).args());
+        envelope.runtime.clone_from(runtime);
+        let entry = envelope.pushed();
+        let mut text = String::with_capacity(entry.size());
+        entry.write(&mut text);
+        if call(Some(Json::Raw(&text))).measure() > Limits::FUNCTION_ARGUMENT_BYTES {
+            taken.returned.extend(queued.drain(..));
+            return Ok(taken);
         }
+        let args = call(Some(Json::Raw(&text))).args();
+        taken.sent = queued.pop_front().map(|sent| (sent, args));
         Ok(taken)
     }
 
     /// docs/spec/sync/status.yaml, Hosted
     pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
-        let Some(Call { author, mut sent }) = self.call.take() else {
+        let Some(Call { author, sent }) = self.call.take() else {
             return;
         };
         let answered = match result {
             FunctionResult::Value(value) => Self::decode(value.bytes(), &sent).ok(),
             FunctionResult::ErrorMessage(_) | FunctionResult::ConvexError(_) => None,
         };
-        let Some(Decoded {
-            verdicts,
-            room,
-            trace,
-        }) = answered
-        else {
-            self.room = None;
-            self.returned(&sent);
+        let Some(Decoded { verdict, trace }) = answered else {
+            self.returned(std::slice::from_ref(&sent));
             return;
         };
-        self.room = Some(room);
         tick.hosted.push(trace);
-        let rest = sent.split_off(verdicts.len().min(sent.len()));
-        for (record, (outcome, ready)) in sent.iter().zip(verdicts) {
-            let counter = record.push.counter;
-            let through = u64::try_from(ready).ok();
-            let admitted = through.is_some_and(|through| through >= counter);
-            self.answers.push(CarriedAnswer {
-                replica: author,
-                counter,
-                through,
-                rejected: admitted && matches!(outcome.as_str(), "rejected" | "limitExceeded"),
-            });
-        }
-        let queued = self.queued.entry(author).or_default();
-        for record in rest.into_iter().rev() {
-            queued.push_front(record);
-        }
+        let Some((outcome, ready)) = verdict else {
+            self.queued.entry(author).or_default().push_front(sent);
+            return;
+        };
+        let counter = sent.push.counter;
+        let through = u64::try_from(ready).ok();
+        let admitted = through.is_some_and(|through| through >= counter);
+        self.answers.push(CarriedAnswer {
+            replica: author,
+            counter,
+            through,
+            rejected: admitted && matches!(outcome.as_str(), "rejected" | "limitExceeded"),
+        });
     }
 
     /// docs/spec/sync/remote.yaml, Relayed
@@ -278,31 +242,31 @@ impl Carries {
             }));
     }
 
-    /// docs/spec/sync/push.yaml, Answered
-    fn decode(value: &[u8], sent: &[Carry]) -> RemoteResult<Decoded> {
-        let batch = Spans::exact(value, "carried answer", &["answers", "room", "trace"])?;
-        let room = batch.index("room")?;
-        let trace = Hosted::decode(batch.required("trace")?)?;
-        let answers = batch
-            .array("answers")?
-            .zip(sent)
-            .map(|(answer, record)| {
+    /// docs/spec/sync/push.yaml, Answered, Batch
+    fn decode(value: &[u8], sent: &Carry) -> RemoteResult<Decoded> {
+        let push = Spans::exact(value, "carried answer", &["answers", "trace"])?;
+        let trace = Hosted::decode(push.required("trace")?)?;
+        let mut answers = push.array("answers")?;
+        let verdict = answers
+            .next()
+            .map(|answer| {
                 let answer = Spans::exact(
                     answer,
                     "carried record answer",
                     &["outcome", "readyThrough"],
                 )?;
                 let through = match answer.present("readyThrough") {
-                    None => i64::try_from(record.push.counter).unwrap_or(i64::MAX),
+                    None => i64::try_from(sent.push.counter).unwrap_or(i64::MAX),
                     Some(_) => answer.integer("readyThrough")?,
                 };
-                Ok((answer.string("outcome")?, through))
+                Ok::<_, RemoteError>((answer.string("outcome")?, through))
             })
-            .collect::<RemoteResult<_>>()?;
-        Ok(Decoded {
-            verdicts: answers,
-            room,
-            trace,
-        })
+            .transpose()?;
+        if answers.next().is_some() {
+            return Err(RemoteError::protocol(
+                "embedded:push answered more records than its carried call carried",
+            ));
+        }
+        Ok(Decoded { verdict, trace })
     }
 }

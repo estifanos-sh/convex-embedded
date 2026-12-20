@@ -26,7 +26,7 @@ import {
   joinedValidator,
   type JoinReplay,
   mutationTransportValidator,
-  type Rerun,
+  type Step,
 } from "./batch";
 import { Crossed } from "./crossed";
 import { Capture, memberKey } from "./capture";
@@ -58,7 +58,7 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 
 export interface Replayed {
-  readonly replay: Rerun;
+  readonly replay: Step;
   readonly files: readonly Filed[];
   readonly source: (capture: () => Capture) => Bases;
 }
@@ -111,7 +111,7 @@ export class Run {
             randomSeed: joined.randomSeed,
             inserts: joined.inserts,
           };
-    this.#before = replayed?.replay.unmetered ?? joining?.unmetered ?? Meter.UNREAD;
+    this.#before = joining?.unmetered ?? Meter.UNREAD;
     const replay = replayed?.replay;
     this.source = replayed?.source(() => this.capture);
     this.capture = new Capture(
@@ -123,7 +123,6 @@ export class Run {
       undefined,
       replayed === undefined && joining === undefined ? new Views(installation) : undefined,
     );
-    if (replay !== undefined) this.capture.lineages.hand(replay.named, replay.numbers);
     if (this.source !== undefined)
       this.capture.lineages.expect(
         this.source.rows.map(({ table, rowId }) => ({ table, id: rowId })),
@@ -144,9 +143,7 @@ export class Run {
       ...new Map(
         (pushed?.held ?? []).flatMap(({ table, rowId }) => {
           const row = memberKey(table, rowId);
-          return inserted.has(row) || replay?.written.has(row) === true
-            ? []
-            : [[row, { table, rowId }] as const];
+          return inserted.has(row) ? [] : [[row, { table, rowId }] as const];
         }),
       ).values(),
     ];
@@ -495,7 +492,6 @@ export class Run {
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
           unmetered: handed === undefined ? standing : Meter.budgeted(standing, metrics, handed),
-          ...(this.opened.room === undefined ? {} : { room: this.opened.room }),
           named: this.capture.lineages.given(args),
           numbers: this.capture.lineages.numbers,
           ...(this.#carried ? { carried: true as const } : {}),
@@ -515,8 +511,6 @@ export class Run {
       );
     } catch (error) {
       this.capture.clearMaterialized();
-      const past = Meter.past(error);
-      if (past !== undefined) this.#fail(past);
       throw error;
     }
     const {

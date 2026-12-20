@@ -87,8 +87,6 @@ export interface Prepared {
   /** {@link Respelled} */
   readonly spelled?: string;
   readonly moved?: true;
-  /** {@link RunsLaw} */
-  readonly after?: number;
   readonly left?: true;
   /** {@link Born}, {@link Inserted} */
   readonly born?: true;
@@ -103,6 +101,15 @@ export type Preparation =
   | { readonly kind: "refused" };
 
 type Pushed = Pick<Sent, "counter" | "held">;
+
+/** {@link Unlanded} */
+interface Unjudged {
+  readonly counter: number;
+  readonly ops: readonly Edited[];
+  readonly prepared: Prepared;
+  readonly expected: Value;
+  readonly unkeyed?: true;
+}
 
 interface Held {
   readonly place: Place;
@@ -127,16 +134,7 @@ interface Held {
   readonly logged: Logged[];
   digested?: { readonly value: Value; readonly digest: string };
   /** {@link Unlanded} */
-  readonly pending: {
-    readonly counter: number;
-    readonly record: number;
-    readonly ops: readonly Edited[];
-    readonly prepared: Prepared;
-    readonly expected: Value;
-    readonly unkeyed?: true;
-  }[];
-  /** {@link Respelled} */
-  stage: { kind: "applied"; ahead: number } | { kind: "unapplied" };
+  pending?: Unjudged;
   pair?: Pair;
   /** {@link Hold} */
   base?: {
@@ -145,7 +143,6 @@ interface Held {
     readonly hosted: number;
   };
   moved: boolean;
-  named?: number;
   handed?: number;
   /** {@link Carried} */
   wide?: number;
@@ -157,25 +154,15 @@ const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
 type Line = Entry["rows"][number];
 
-/** {@link Respelled} */
-interface Taken {
-  readonly wrote: Left;
-  readonly next: Value | undefined;
-  readonly respelled: boolean;
-}
-
 export class Push {
   readonly #fields = new Map<string, Held>();
   readonly #edits = new Map<string, Edited[]>();
   readonly #ops = new Map<string, ArrayBuffer[]>();
-  readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
+  #verdicts: { readonly counter: number; readonly held: HeldAnswer[] } | undefined;
   #viewed: { readonly fields: Map<string, Viewed>; readonly writer: Snap } | undefined;
-  readonly #causes = new Map<number, string>();
-  readonly #admits = new Map<number, Admit>();
+  #caused: string | undefined;
+  #admit = new Admit();
   readonly #rows = new Map<string, Set<string>>();
-  readonly #named = new Set<Held>();
-  readonly #dirty = new Set<Held>();
-  readonly #tables = new Map<string, number>();
   readonly #furthered = new Map<string, readonly Doc<"chunkBodies">[]>();
   /** {@link CutLaw} */
   readonly #hosted = new Map<string, (HostedRow & { readonly record: number })[]>();
@@ -184,21 +171,20 @@ export class Push {
     private readonly source: Source,
     private readonly call: HeldCall,
     private readonly places: readonly Place[],
-    held: readonly (readonly HeldField[])[],
+    held: readonly HeldField[],
     private readonly born: ReadonlySet<string> = new Set(),
   ) {
     const own = writerTie(call.writer);
-    for (const entries of held)
-      for (const entry of entries) {
-        const edits = entry.rows.map(({ address, row }) => ({
-          address,
-          ops: Row.decode(new Uint8Array(row), Row.OWN, own).ops,
-        }));
-        this.#edits.set(Push.#key(entry.field, entry.counter), edits);
-        const ops = this.#ops.get(entry.field) ?? [];
-        ops.push(stored(Addressed.encode(edits, own)));
-        this.#ops.set(entry.field, ops);
-      }
+    for (const entry of held) {
+      const edits = entry.rows.map(({ address, row }) => ({
+        address,
+        ops: Row.decode(new Uint8Array(row), Row.OWN, own).ops,
+      }));
+      this.#edits.set(Push.#key(entry.field, entry.counter), edits);
+      const ops = this.#ops.get(entry.field) ?? [];
+      ops.push(stored(Addressed.encode(edits, own)));
+      this.#ops.set(entry.field, ops);
+    }
   }
 
   #hold(holding: Held): void {
@@ -213,7 +199,6 @@ export class Push {
 
   #move(holding: Held): void {
     holding.moved = true;
-    if (holding.named !== undefined) this.#dirty.add(holding);
   }
 
   static #key(this: void, field: string, counter: number): string {
@@ -315,19 +300,14 @@ export class Push {
       row: checked.digest,
       digested: { value: checked.value, digest: checked.digest },
       logged: [],
-      pending: [],
-      stage: { kind: "applied", ahead: 0 },
       moved: true,
     };
   }
 
-  async #rebuild(holding: Held, kept: Held["pending"] = []): Promise<void> {
-    const head = await this.#reopened(holding);
-    for (const { ops } of kept) await Push.#applied(head, ops);
-    holding.head = head;
+  async #rebuild(holding: Held): Promise<void> {
+    holding.head = await this.#reopened(holding);
     holding.shown = undefined;
-    holding.pending.splice(0, holding.pending.length, ...kept);
-    holding.stage = { kind: "applied" as const, ahead: 0 };
+    holding.pending = undefined;
     this.#move(holding);
   }
 
@@ -373,7 +353,6 @@ export class Push {
       const holding = this.#fields.get(row.field);
       if (holding === undefined) continue;
       holding.start = { kind: "step", record };
-      await this.#restore(holding);
       await Push.#folded(holding.head, [row]);
       holding.shown = undefined;
       this.#move(holding);
@@ -427,89 +406,9 @@ export class Push {
     return await head.field.apply(ops, own, await head.field.judge(ops, own));
   }
 
-  async #restore(holding: Held): Promise<void> {
-    if (holding.stage.kind === "applied") return;
-    holding.stage = { kind: "applied" as const, ahead: 0 };
-    const { head } = holding;
-    for (const { ops } of holding.pending) {
-      await head.field.need(ops, head.own);
-      await head.field.apply(ops, head.own, await head.field.judge(ops, head.own));
-    }
-    holding.shown = undefined;
-    this.#move(holding);
-  }
-
-  /** {@link Respelled}, {@link Patch} */
-  async #again(
-    holding: Held,
-    prepared: Held["pending"][number],
-    judged: Taken,
-    spelling: Names,
-    restored: boolean,
-  ): Promise<Taken | { readonly refused: string }> {
-    const { ops, expected } = prepared;
-    if (judged.wrote === "kept") return judged;
-    const refused = Admit.refusal(await holding.head.admit(ops));
-    if (refused !== undefined) {
-      const later = [...holding.pending];
-      await this.#rebuild(holding);
-      holding.pending.push(...later);
-      holding.stage = { kind: "unapplied" };
-      return { refused };
-    }
-    holding.shown = undefined;
-    if (judged.wrote === "other" || restored) return judged;
-    const rendered = await holding.head.render();
-    if (equalValues(spelling.written(rendered), spelling.written(expected))) return judged;
-    if (judged.wrote === "none" && prepared.prepared.unminted !== undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "a record written new moved past its correction");
-    return {
-      wrote: "other",
-      next: judged.next ?? spelling.written(expected),
-      respelled: true,
-    };
-  }
-
-  /** {@link Respelled}, {@link RunsLaw} */
-  static #ran(this: void, pending: Held["pending"], ran: ReadonlySet<number>): Held["pending"] {
-    const end = pending.findIndex(({ record }) => !ran.has(record));
-    return end === -1 ? [...pending] : pending.slice(0, end);
-  }
-
-  async #behind(holding: Held): Promise<void> {
-    const ahead = Push.#ahead(holding);
-    if (ahead > 0)
-      await this.#rebuild(holding, holding.pending.slice(0, holding.pending.length - ahead));
-  }
-
-  #stands(record: Pushed): Prepared[] | undefined {
-    const out: Prepared[] = [];
-    for (const held of record.held ?? []) {
-      const holding = this.#fields.get(held.field);
-      const next =
-        holding === undefined || Push.#ahead(holding) === 0
-          ? undefined
-          : holding.pending[holding.pending.length - Push.#ahead(holding)];
-      if (next?.counter !== held.counter) return undefined;
-      out.push(next.prepared);
-    }
-    return out;
-  }
-
-  #reuse(record: Pushed): void {
-    for (const held of record.held ?? []) {
-      const holding = this.#fields.get(held.field);
-      if (holding === undefined) continue;
-      if (holding.stage.kind === "applied")
-        holding.stage = { kind: "applied", ahead: holding.stage.ahead - 1 };
-      this.#move(holding);
-      holding.pair = held.pair;
-    }
-  }
-
-  #step(record: Pushed, event: Event): Stepped {
-    const stepped = (this.#admits.get(record.counter) ?? new Admit()).step(event);
-    this.#admits.set(record.counter, new Admit(stepped.state));
+  #step(event: Event): Stepped {
+    const stepped = this.#admit.step(event);
+    this.#admit = new Admit(stepped.state);
     return stepped;
   }
 
@@ -547,41 +446,24 @@ export class Push {
     );
   }
 
-  static #ahead(this: void, holding: Held): number {
-    return holding.stage.kind === "applied" ? holding.stage.ahead : 0;
-  }
-
   /** {@link Commands}, {@link Unlanded} */
   async prepare(record: Pushed, hosted: (id: string) => string | undefined): Promise<Preparation> {
     const spelling = new Names(hosted);
-    const again =
-      record.held === undefined || record.held.length === 0 ? undefined : this.#stands(record);
     const prep: Prep =
-      again !== undefined
-        ? "again"
-        : Push.#commands(record, this.#edits) > LIMITS.recordCommands
-          ? "over"
-          : "fresh";
+      Push.#commands(record, this.#edits) > LIMITS.recordCommands ? "over" : "fresh";
     const touched: Held[] = [];
-    const stepped = this.#step(record, { kind: "prepare", prep });
+    const stepped = this.#step({ kind: "prepare", prep });
     const prepared = await this.#prepared(record, stepped, touched);
     if (prepared !== undefined) return prepared;
-    switch (stepped.state.kind) {
-      case "prepared":
-        if (again !== undefined) return { kind: "ready", held: again };
-        throw hostedError("EMBEDDED_INVARIANT", "a held record prepared again unprepared");
-      case "preparation":
-        break;
-      default:
-        throw hostedError("EMBEDDED_INVARIANT", `a held record prepared ${stepped.state.kind}`);
-    }
+    if (stepped.state.kind !== "preparation")
+      throw hostedError("EMBEDDED_INVARIANT", `a held record prepared ${stepped.state.kind}`);
     const out: Prepared[] = [];
-    const pending: [Held, Held["pending"][number]][] = [];
+    const pending: [Held, Unjudged][] = [];
     for (const held of record.held ?? []) {
       const kind = HeldKind.decode(this.source.kind(held.table, held.name));
       const edits = this.#edits.get(Push.#key(held.field, held.counter));
       if (kind === undefined || edits === undefined) {
-        const unheld = this.#step(record, { kind: "field", fielded: { kind: "unheld" } });
+        const unheld = this.#step({ kind: "field", fielded: { kind: "unheld" } });
         return await this.#done(record, unheld, touched);
       }
       let holding = this.#fields.get(held.field);
@@ -589,30 +471,21 @@ export class Push {
         holding = await this.#open(held, kind);
         this.#hold(holding);
       }
-      if (holding.named === undefined || record.counter < holding.named) {
-        holding.named = record.counter;
-        this.#named.add(holding);
-        this.#move(holding);
-        const least = this.#tables.get(held.table);
-        if (least === undefined || record.counter < least)
-          this.#tables.set(held.table, record.counter);
-      }
       // docs/spec/fields/log.yaml, Reseeded
       const gone = !this.#born(holding.place) && this.source.gone(held.field);
       if (!gone && holding.head.replaced(held.pair))
         throw new ConvexError({ [Transport.REKEY]: true });
       if (holding.head.restored(held.pair, holding.checked.entry)) {
-        const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });
+        const restored = this.#step({ kind: "field", fielded: { kind: "restored" } });
         return await this.#done(record, restored, touched);
       }
-      if (holding.pending.length === 0) this.#base(holding);
-      const before = holding.pending.at(-1);
+      if (holding.pending === undefined) this.#base(holding);
       const read = await Push.#render(holding);
       const named = new Unminted(kind, holding.checked.value).written(read);
       if (
         holding.start.kind === "snapshot" &&
         holding.logged.length === 0 &&
-        holding.pending.length === 0 &&
+        holding.pending === undefined &&
         !this.#born(holding.place) &&
         Push.#digest(holding, read) !== holding.row &&
         (named === undefined || digest(named) !== holding.row)
@@ -627,7 +500,7 @@ export class Push {
               check: await holding.head.admit(edits),
               view: "current",
             };
-      const checked = this.#step(record, { kind: "field", fielded });
+      const checked = this.#step({ kind: "field", fielded });
       const ended = await this.#prepared(record, checked, touched, holding);
       if (ended !== undefined) return ended;
       const unkeyed = checked.effects.some((effect) => effect.kind === "unkeyed");
@@ -649,7 +522,6 @@ export class Push {
         ...(unminted === undefined ? {} : { unminted: digest(unminted) }),
         ...(spelled === expected ? {} : { spelled: digest(spelled) }),
         ...(equalValues(read, expected) ? {} : { moved: true as const }),
-        ...(before !== undefined && before.expected === read ? { after: before.record } : {}),
         ...(this.#born(holding.place)
           ? { born: true as const }
           : holding.physical === undefined
@@ -662,7 +534,6 @@ export class Push {
         unkeyed
           ? {
               counter: held.counter,
-              record: record.counter,
               ops: [],
               prepared: values,
               expected,
@@ -670,7 +541,6 @@ export class Push {
             }
           : {
               counter: held.counter,
-              record: record.counter,
               ops: edits,
               prepared: values,
               expected,
@@ -678,10 +548,10 @@ export class Push {
       ]);
       out.push(values);
     }
-    const ready = this.#step(record, { kind: "ready" });
+    const ready = this.#step({ kind: "ready" });
     for (const effect of ready.effects)
       if (effect.kind === "ready")
-        for (const [holding, values] of pending) holding.pending.push(values);
+        for (const [holding, values] of pending) holding.pending = values;
     return { kind: "ready", held: out };
   }
 
@@ -694,15 +564,6 @@ export class Push {
     let ended: Preparation | undefined;
     for (const effect of stepped.effects)
       switch (effect.kind) {
-        case "behind":
-          for (const held of record.held ?? []) {
-            const each = this.#fields.get(held.field);
-            if (each !== undefined) await this.#behind(each);
-          }
-          break;
-        case "reuse":
-          this.#reuse(record);
-          break;
         case "refuse":
           ended = await this.#refuse(
             record,
@@ -760,30 +621,25 @@ export class Push {
     cause: string,
   ): Promise<Preparation> {
     Transport.why("held", "refused", record.counter, code, cause);
-    this.#causes.set(record.counter, cause);
-    for (const holding of new Set(touched)) await this.#rebuild(holding, [...holding.pending]);
+    this.#caused = cause;
+    for (const holding of new Set(touched)) await this.#rebuild(holding);
     return { kind: "refused" };
   }
 
   /** {@link RunsLaw} */
   async unrun(record: Pushed): Promise<void> {
-    this.#step(record, { kind: "unrun" });
+    this.#step({ kind: "unrun" });
     const holdings = new Set(
       (record.held ?? []).flatMap(({ field }) => this.#fields.get(field) ?? []),
     );
-    for (const holding of holdings) {
-      const kept = holding.pending.filter((pending) => pending.record !== record.counter);
-      if (holding.stage.kind === "unapplied")
-        holding.pending.splice(0, holding.pending.length, ...kept);
-      else await this.#rebuild(holding, kept);
-    }
+    for (const holding of holdings) await this.#rebuild(holding);
   }
 
   reject(record: Pushed): { readonly error: Refused; readonly held: readonly HeldAnswer[] } {
-    for (const effect of this.#step(record, { kind: "reject" }).effects)
+    for (const effect of this.#step({ kind: "reject" }).effects)
       switch (effect.kind) {
         case "reject": {
-          const cause = this.#causes.get(record.counter) ?? effect.cause.kind;
+          const cause = this.#caused ?? effect.cause.kind;
           return {
             error: {
               code: "EMBEDDED_REJECTED",
@@ -814,23 +670,18 @@ export class Push {
     record: Pushed,
     written: (place: Place) => Wrote | undefined,
     hosted: (id: string) => string | undefined,
-    ran: ReadonlySet<number> = new Set(),
   ): Promise<HeldAnswer[]> {
     const spelling = new Names(hosted);
-    if (this.#step(record, { kind: "ran" }).state.kind !== "executed")
+    if (this.#step({ kind: "ran" }).state.kind !== "executed")
       throw hostedError("EMBEDDED_INVARIANT", "a held record judged unprepared");
     const answers: HeldAnswer[] = [];
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
       if (holding === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unprepared");
-      if (holding.pending.length <= Push.#ahead(holding))
-        throw hostedError(
-          "EMBEDDED_INVARIANT",
-          "a held record judged before it was prepared again",
-        );
-      const prepared = holding.pending.shift();
+      const prepared = holding.pending;
       if (prepared?.counter !== held.counter)
-        throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
+        throw hostedError("EMBEDDED_INVARIANT", "a held field judged unprepared");
+      holding.pending = undefined;
       const left = written(holding.place);
       const rewritten =
         left?.respelled === undefined ? undefined : spelling.written(prepared.expected);
@@ -855,34 +706,17 @@ export class Push {
           left.written,
           spelling,
         ));
-      const spelled =
+      const respelled =
         !restored &&
         (rewritten !== undefined ||
           (left?.written !== undefined &&
             equalValues(spelling.written(prepared.expected), left.written)));
-      const each = Push.#left(left, spelled, restored);
-      const found: Taken = {
-        wrote: prepared.unkeyed ? Admit.unkeyed(each) : each,
-        next: restored ? undefined : (left?.written ?? rewritten),
-        respelled: spelled,
-      };
-      const judged =
-        holding.stage.kind === "applied"
-          ? found
-          : await this.#again(holding, prepared, found, spelling, restored);
+      const each = Push.#left(left, respelled, restored);
+      const wrote = prepared.unkeyed ? Admit.unkeyed(each) : each;
+      const next = restored ? undefined : (left?.written ?? rewritten);
       const { ops } = prepared;
-      const { next, respelled } =
-        "refused" in judged ? { next: undefined, respelled: false } : judged;
-      const effects = [
-        ...this.#step(
-          record,
-          "refused" in judged
-            ? { kind: "again", code: judged.refused }
-            : { kind: "wrote", wrote: judged.wrote },
-        ).effects,
-      ];
+      const effects = [...this.#step({ kind: "wrote", wrote }).effects];
       let minted: Edited[] | undefined;
-      let kept: Held["pending"] = [];
       while (effects.length > 0) {
         const effect = effects.shift();
         switch (effect?.kind) {
@@ -894,9 +728,6 @@ export class Push {
                 ops: [],
                 retracted: true,
               });
-              kept = Push.#ran(holding.pending, ran);
-              holding.pending.splice(0);
-              holding.stage = { kind: "applied" as const, ahead: 0 };
               answers.push({ verdict: "refused", code: effect.verdict.refused });
               break;
             }
@@ -917,14 +748,7 @@ export class Push {
                   ops,
                   retracted: true,
                 });
-                if (holding.stage.kind === "applied") await this.#rebuild(holding);
-                else {
-                  kept = Push.#ran(holding.pending, ran);
-                  holding.stage = { kind: "applied" as const, ahead: 0 };
-                  holding.pending.splice(0);
-                  holding.shown = undefined;
-                  this.#move(holding);
-                }
+                await this.#rebuild(holding);
                 answers.push({ verdict: "replaced" });
                 break;
               case "replaced":
@@ -946,19 +770,6 @@ export class Push {
             }
             break;
           case "correct": {
-            if (holding.stage.kind === "unapplied") {
-              kept = Push.#ran(holding.pending, ran);
-              holding.stage = { kind: "applied" as const, ahead: 0 };
-              holding.pending.splice(0);
-            } else if (holding.pending.length > 0) {
-              kept = respelled ? Push.#ran(holding.pending, ran) : [];
-              await this.#rebuild(holding);
-              if ((await holding.head.admit(ops)).kind !== "taken")
-                throw hostedError(
-                  "EMBEDDED_INVARIANT",
-                  "a held record admitted once refused again",
-                );
-            }
             holding.shown = undefined;
             if (next === undefined)
               throw hostedError("EMBEDDED_INVARIANT", "a held record corrected unwritten");
@@ -966,25 +777,18 @@ export class Push {
               ? await holding.head.respell(spelling.beside(await holding.head.render()), next)
               : await holding.head.correct(next);
             this.#move(holding);
-            effects.push(...this.#step(record, { kind: "corrected" }).effects);
+            effects.push(...this.#step({ kind: "corrected" }).effects);
             break;
           }
           default:
             throw hostedError("EMBEDDED_INVARIANT", `a held record judged to ${effect?.kind}`);
         }
       }
-      if (kept.length > 0) {
-        holding.pending.splice(0, holding.pending.length, ...kept);
-        holding.stage = { kind: "unapplied" };
-        holding.shown = undefined;
-        this.#move(holding);
-      } else if (holding.pending.length === 0)
-        holding.stage = { kind: "applied" as const, ahead: 0 };
     }
     let verdicts: HeldAnswer[] = [];
-    for (const effect of this.#step(record, { kind: "answer" }).effects)
+    for (const effect of this.#step({ kind: "answer" }).effects)
       if (effect.kind === "answer") verdicts = answers.slice(0, effect.verdicts.length);
-    if (verdicts.length > 0) this.#verdicts.push({ counter: record.counter, held: verdicts });
+    if (verdicts.length > 0) this.#verdicts = { counter: record.counter, held: verdicts };
     return verdicts;
   }
 
@@ -1016,7 +820,6 @@ export class Push {
     const logged: { holding: Held; last: number; row: Line }[] = [];
     let deployed: number | undefined;
     for (const holding of this.#fields.values()) {
-      await this.#restore(holding);
       const last = holding.logged[holding.logged.length - 1];
       if (last === undefined) continue;
       deployed = Math.max(deployed ?? 0, holding.head.counter);
@@ -1131,8 +934,10 @@ export class Push {
   #kept(bare: readonly Held[]): { counter: number; held?: HeldVerdicts; bare?: Bare[][] }[] {
     const kept = new Map<number, { counter: number; held?: HeldVerdicts }>();
     const answered = new Map<number, Bare[]>();
-    for (const { counter, held } of this.#verdicts)
+    if (this.#verdicts !== undefined) {
+      const { counter, held } = this.#verdicts;
       kept.set(counter, { counter, held: Judged.encode(held) });
+    }
     for (const holding of bare) {
       const field: Bare = {
         field: holding.place.field,

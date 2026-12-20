@@ -25,7 +25,6 @@ fn scale(args: &[String]) -> ExitCode {
         Some("driver") => driver::run(&args[1..]),
         Some("edge") => edge::run(),
         Some("counter") => counter::run(&args[1..]),
-        Some("wire") => driver::wire(),
         Some("resident") => driver::resident(),
         Some("read") => stores(args, &|dir| {
             verdict(

@@ -3,13 +3,13 @@ import type { Document } from "../../../../docs/spec/runtime/limits/documents.ya
 import type {
   Predicted,
   Query,
-  Room,
+  Started,
   Declared,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Born } from "../../../../docs/spec/fields/log.yaml";
-/** {@link Declared}, {@link Document}, {@link Query}, {@link Predicted}, {@link Born}, {@link Commands}, {@link Room} */
+/** {@link Declared}, {@link Document}, {@link Query}, {@link Predicted}, {@link Born}, {@link Commands}, {@link Started} */
 export const LIMITS_DECLARATION = {
   // docs/spec/runtime/limits/documents.yaml, Bounds
   documentBytes: 1_048_576,
@@ -96,7 +96,7 @@ export const LIMITS_DECLARATION = {
   heldFieldBytesWritten: 2048,
   // docs/spec/runtime/limits/transactions.yaml, Record
   recordCommands: 256,
-  pushContexts: 64,
+  // docs/spec/runtime/limits/transactions.yaml, Started
   settleContexts: 2,
   // docs/spec/runtime/limits/transactions.yaml, Sequencer
   sequencerBatch: 32,

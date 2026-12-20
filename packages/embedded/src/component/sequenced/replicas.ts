@@ -74,7 +74,6 @@ const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 export class Replicas {
   private constructor(
     private readonly db: MutationCtx["db"],
-    private readonly scheduler: MutationCtx["scheduler"],
     private readonly row: SettledRow | null,
     private readonly writer: Writer,
     private readonly claimed: Claimed,
@@ -103,7 +102,7 @@ export class Replicas {
       claimed.envelope.mutationId !== settled.readyThrough + 1
     )
       return undefined;
-    return new Replicas(this.db, this.scheduler, settled, this.writer, claimed, null, this.owner);
+    return new Replicas(this.db, settled, this.writer, claimed, null, this.owner);
   }
 
   static async row(this: void, db: QueryCtx["db"], hex: string): Promise<Doc<"admissions"> | null> {
@@ -241,20 +240,21 @@ export class Replicas {
           sealed: true,
         });
         // docs/spec/storage/outbox.md, Twice
-        await scheduler.runAfter(0, RETIRE, { writer, after: -1, acked: -1, ready: -1 });
+        await scheduler.runAfter(0, RETIRE, { writer, after: -1, acked: -1 });
         continue;
       }
       if (row.sealed === true || row.root !== root || row.identity !== identity) continue;
       const after = row.acked ?? -1;
       const acked = Math.max(after, row.readyThrough);
       await db.patch("admissions", row._id, { sealed: true, acked });
-      await scheduler.runAfter(0, RETIRE, { writer, after, acked, ready: row.readyThrough });
+      const retired = row.retiredThrough ?? -1;
+      await scheduler.runAfter(0, RETIRE, { writer, after: retired, acked });
     }
   }
 
   /** {@link Held} */
   static #held(this: void, row: Doc<"admissions">): NonNullable<Admission> {
-    const { _id, writer, identity, root, readyThrough, clock, acked, sealed } = row;
+    const { _id, writer, identity, root, readyThrough, clock, acked, retiredThrough, sealed } = row;
     return {
       _id,
       writer,
@@ -263,6 +263,7 @@ export class Replicas {
       ...(identity === undefined ? {} : { identity }),
       ...(root === undefined ? {} : { root }),
       ...(acked === undefined ? {} : { acked }),
+      ...(retiredThrough === undefined ? {} : { retiredThrough }),
       ...(sealed === undefined ? {} : { sealed }),
     };
   }
@@ -365,7 +366,7 @@ export class Replicas {
       !bound || row === null || counter > row.readyThrough
         ? null
         : await owner.receipts(row.writer).find(counter, row.acked);
-    return new Replicas(db, ctx.scheduler, row, writer, claimed, receipt, owner, !bound);
+    return new Replicas(db, row, writer, claimed, receipt, owner, !bound);
   }
 
   /** {@link PushedLaw} */
@@ -497,10 +498,16 @@ export class Replicas {
     const kept = error?.data === undefined ? receipt : Replicas.#bounded(hex, receipt);
     const after = this.row?.acked ?? -1;
     const retires = acked > after;
+    const retired = this.row?.retiredThrough ?? -1;
+    const through =
+      this.row === null
+        ? retired
+        : await this.owner.receipts(hex).retire(retired, Math.max(after, acked));
     const held = {
       readyThrough: counter,
       clock: clock + minted,
       ...(retires ? { acked } : {}),
+      ...(through > retired ? { retiredThrough: through } : {}),
     };
     if (this.row === null) {
       const inserted = {
@@ -518,13 +525,6 @@ export class Replicas {
       this.owner.settle(held);
       this.#settled = { ...this.row, ...held };
     }
-    if (retires)
-      await this.scheduler.runAfter(0, RETIRE, {
-        writer: hex,
-        after,
-        acked,
-        ready: this.row?.readyThrough ?? acked,
-      });
     await this.owner.receipts(hex).file(kept);
     return Replicas.#receipted(kept, counter);
   }

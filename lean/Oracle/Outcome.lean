@@ -17,8 +17,8 @@ The trace: `domain`, `seed`, `n` and `ops`, each `["send", r]`, `["ask", r]`, `[
 `["admit", r, admit]` (`admit` one of `unbound`, `after`, `retired`, `other`, `taken`, `past`, `behind`,
 `sealed`, `next` or a receipt's outcome `merge`, `head`, `none`, `rejected`, `limitExceeded`),
 `["ran", r, run]` (`merge`, `head`, `none`, `threw`, `oversized`, `limit`), `["deliver", r, gap]`,
-`["hold", r]`, `["pass", r]`, `["lose", r]`, `["fail", r, alone]`, `["refused", r, refusal]`
-(`refusal` `rejected` or `limitExceeded`), `["close", r, alone]`,
+`["hold", r]`, `["pass", r]`, `["lose", r]`, `["fail", r]`, `["refused", r, refusal]`
+(`refusal` `rejected` or `limitExceeded`), `["close", r]`,
 `["replay", r]` or `["rotate", r]`.
 -/
 
@@ -88,7 +88,6 @@ def effectJson : Effect → Json
   | .asks => "ask"
   | .oversize => "oversize"
   | .push => "push"
-  | .halve => "halve"
   | .end_ => "end"
   | .replayed => "replay"
   | .renamed => "rename"
@@ -154,8 +153,8 @@ def opJson (r : Nat) : Event → Json
   | .pass => Json.arr #["pass", toJson r]
   | .deliver g => Json.arr #["deliver", toJson r, toJson g]
   | .lose => Json.arr #["lose", toJson r]
-  | .fail alone => Json.arr #["fail", toJson r, toJson alone]
-  | .close alone => Json.arr #["close", toJson r, toJson alone]
+  | .fail => Json.arr #["fail", toJson r]
+  | .close => Json.arr #["close", toJson r]
   | .replay => Json.arr #["replay", toJson r]
   | .rotate => Json.arr #["rotate", toJson r]
 
@@ -175,8 +174,8 @@ def opOf (j : Json) : Except String (Nat × Event) := do
     | "pass" => pure Event.pass
     | "deliver" => do let g ← flag 2; pure (Event.deliver g)
     | "lose" => pure Event.lose
-    | "fail" => do let x ← flag 2; pure (Event.fail x)
-    | "close" => do let x ← flag 2; pure (Event.close x)
+    | "fail" => pure Event.fail
+    | "close" => pure Event.close
     | "replay" => pure Event.replay
     | "rotate" => pure Event.rotate
     | k => throw s!"no op {k}"
@@ -231,8 +230,8 @@ def Gen.any (g : Gen) : Gen × Event :=
   | 4 => let (g, r) := g.pick runs (.wrote .merge); (g, .ran r)
   | 5 => (g, .deliver b)
   | 6 => (g, .lose)
-  | 7 => (g, .fail b)
-  | 8 => (g, .close b)
+  | 7 => (g, .fail)
+  | 8 => (g, .close)
   | 9 => (g, .replay)
   | 10 => (g, .hold)
   | 11 => (g, .pass)
@@ -251,19 +250,19 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
   | .wire _ .sent =>
     if r < 11 then (g, .past)
     else if r < 82 then g.admit
-    else if r < 90 then let (g, a) := g.bool 50; (g, .fail a)
-    else if r < 97 then let (g, a) := g.bool 50; (g, .close a)
+    else if r < 90 then (g, .fail)
+    else if r < 97 then (g, .close)
     else (g, .replay)
   | .wire _ .live =>
     if r < 76 then let (g, x) := g.pick runs (.wrote .merge); (g, .ran x)
     else if r < 88 then (g, .hold)
-    else if r < 94 then let (g, a) := g.bool 50; (g, .fail a)
-    else let (g, a) := g.bool 50; (g, .close a)
+    else if r < 94 then (g, .fail)
+    else (g, .close)
   | .wire _ (.answered _) =>
     if r < 84 then let (g, gap) := g.bool 10; (g, .deliver gap)
     else if r < 92 then (g, .lose)
-    else if r < 96 then let (g, a) := g.bool 50; (g, .close a)
-    else let (g, a) := g.bool 50; (g, .fail a)
+    else if r < 96 then (g, .close)
+    else (g, .fail)
   | .forgotten | .ended => (g, .replay)
   | .parked => if r < 88 then (g, .pass) else if r < 96 then (g, .replay) else (g, .rotate)
   | .applied _ | .refused _ => g.any

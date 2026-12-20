@@ -95,10 +95,9 @@ export class Bases {
   readonly #based = new Map<string, Promise<Based>>();
   /** {@link Patch} */
   readonly #framed = new Map<string, Value | undefined>();
-  readonly #written: ReadonlySet<string>;
   readonly #held: ReadonlyMap<string, { table: string; rowId: string }>;
   readonly #adopted: Compiled[] = [];
-  readonly #tails: Map<string, Handed>;
+  readonly #tails = new Map<string, Handed>();
   readonly #fresh = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
   readonly #rendered = new Map<string, Cut[]>();
@@ -117,7 +116,6 @@ export class Bases {
     private readonly installation: Installation,
     fields: readonly RecordField[],
     held: readonly { table: string; rowId: string }[],
-    written: ReadonlySet<string>,
     private readonly hosting: (table: string, field: string, value: Value) => Promise<Value>,
     private readonly placed: (
       table: string,
@@ -126,12 +124,10 @@ export class Bases {
     ) => { value: Value; ids: Positions[] },
     private readonly named: (pairs: readonly Named[]) => void,
     private readonly row: (table: string, rowId: string) => Promise<GenericDocument | null>,
-    tails: readonly { field: string; tail: Tailed }[],
     private readonly inserting: string[],
     handed: readonly { table: string; rowId: string; row: GenericDocument | null }[],
   ) {
     this.#snapped = new Map(handed.map(({ table, rowId, row }) => [key(table, rowId), row]));
-    this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
       this.#fields.set(at, [...(this.#fields.get(at) ?? []), held]);
@@ -140,7 +136,6 @@ export class Bases {
       const at = key(beside.table, beside.rowId);
       this.#beside.set(at, [...(this.#beside.get(at) ?? []), beside]);
     }
-    this.#written = written;
     this.#held = new Map(held.map(({ table, rowId }) => [key(table, rowId), { table, rowId }]));
   }
 
@@ -283,8 +278,8 @@ export class Bases {
   }
 
   /** {@link Snapshot} */
-  stale(table: string, rowId: string): boolean {
-    return !this.#entered && !this.#written.has(key(table, rowId));
+  get stale(): boolean {
+    return !this.#entered;
   }
 
   names(table: string, rowId: string): boolean {
@@ -302,7 +297,7 @@ export class Bases {
     table: string,
     rowId: string,
   ): Promise<{ row: GenericDocument | null; stale: boolean }> {
-    if (this.stale(table, rowId)) {
+    if (this.stale) {
       const row = this.#snapped.get(key(table, rowId));
       if (row !== undefined && row !== null) return { row, stale: true };
     }

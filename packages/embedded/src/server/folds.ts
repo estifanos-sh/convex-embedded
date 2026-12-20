@@ -12,7 +12,7 @@ import type { Version } from "../component/chunked/version";
 import { DocumentSize } from "../lib/size";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import type { Hold, Slice } from "../../../../docs/spec/fields/log.yaml";
-import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
 
@@ -21,7 +21,7 @@ type Query = GenericQueryCtx<GenericDataModel>;
 const ENTRY: Version = { counter: 0, nonce: "0".repeat(16) };
 
 export class Folds {
-  /** {@link Stale}, {@link Room} */
+  /** {@link Stale}, {@link Started} */
   readonly rows: RegisteredQuery<
     "internal",
     { rows: { table: string; id: string }[]; standing?: true },

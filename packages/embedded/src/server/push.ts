@@ -15,15 +15,15 @@ import { Domain } from "../lib/domain";
 import { hostedError, peerRefused, replicaRefused } from "../lib/error";
 import { record as recordOf } from "../lib/record";
 import {
-  type Batch,
-  type BatchAnswer,
-  batchAnswerValidator,
   contractValidator,
+  decodeSentPush,
   type Forwarded,
   forwardedValidator,
-  decodeSentBatch,
-  type SentBatch,
-  sentBatchValidator,
+  type Push as Pushing,
+  type PushAnswer,
+  pushAnswerValidator,
+  type SentPush,
+  sentPushValidator,
 } from "./batch";
 import type { Installation } from "./installation";
 import { Settles } from "./settles";
@@ -49,7 +49,7 @@ import type {
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
 const pushRequestValidator = () =>
   v.union(
-    sentBatchValidator(),
+    sentPushValidator(),
     v.object({
       kind: v.literal("upload"),
       replicaId: v.string(),
@@ -135,7 +135,7 @@ export class Push {
   readonly mutation: RegisteredMutation<
     "public",
     { request: Request },
-    Promise<BatchAnswer | UploadAnswer | Forwarded | OpenAnswer | null>
+    Promise<PushAnswer | UploadAnswer | Forwarded | OpenAnswer | null>
   >;
 
   constructor(private readonly installation: Installation) {
@@ -145,7 +145,7 @@ export class Push {
       },
       get returns() {
         return v.union(
-          batchAnswerValidator(),
+          pushAnswerValidator(),
           uploadAnswerValidator(),
           forwardedValidator(),
           openAnswerValidator(),
@@ -154,8 +154,8 @@ export class Push {
       },
       handler: async (ctx, { request }) => {
         switch (request.kind) {
-          case "batch":
-            return await this.batch(ctx, request);
+          case "push":
+            return await this.push(ctx, request);
           case "upload":
           case "uploaded":
             return await this.upload(ctx, request);
@@ -177,9 +177,9 @@ export class Push {
   }
 
   /** {@link CarriedLaw} */
-  private async batch(ctx: Ctx, sent: SentBatch): Promise<BatchAnswer> {
+  private async push(ctx: Ctx, sent: SentPush): Promise<PushAnswer> {
     const contractId = wireContractId(sent.contract);
-    const request = decodeSentBatch(sent);
+    const request = decodeSentPush(sent);
     if (
       ReplicaId.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot) === undefined ||
@@ -229,22 +229,21 @@ export class Push {
   }
 
   /** {@link CarriedLaw} */
-  static #carried(this: void, request: Batch): void {
+  static #carried(this: void, request: Pushing): void {
     if (request.acked >= 0 || request.asked !== undefined || request.retired !== undefined)
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        "A carried batch names no `acked` or retired writer and asks no answers.",
+        "A carried push names no `acked` or retired writer and asks no answers.",
       );
+    const { record } = request;
     if (
       request.held !== undefined ||
-      request.records.some(
-        ({ files, uploads, held }) =>
-          files.length > 0 || uploads.length > 0 || (held?.length ?? 0) > 0,
-      )
+      (record !== undefined &&
+        (record.files.length > 0 || record.uploads.length > 0 || (record.held?.length ?? 0) > 0))
     )
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        "A carried batch holds no record with files, uploads or held fields; its author pushes those.",
+        "A carried push holds no record with files, uploads or held fields; its author pushes those.",
       );
   }
 

@@ -105,12 +105,10 @@ pub enum Event {
         gap: bool,
     },
     Lose,
-    Fail {
-        alone: bool,
-    },
-    Close {
-        alone: bool,
-    },
+    /// docs/spec/sync/push.yaml, Untyped
+    Fail,
+    /// docs/spec/sync/push.yaml, Lost
+    Close,
     Replay,
     Rotate,
 }
@@ -176,7 +174,6 @@ pub enum Effect {
     Asks,
     Oversize,
     Push,
-    Halve,
     End,
     Replayed,
     Renamed,
@@ -275,19 +272,16 @@ impl State {
             (Self::Wire(entry, Wire::Answered(_)), Event::Lose) => {
                 (Self::Wire(entry, Wire::Sent), Effects::default())
             }
-            (Self::Wire(Entry::Stub(_), _), Event::Fail { .. }) => {
+            (Self::Wire(Entry::Stub(_), _), Event::Fail) => {
                 (Self::Ended, Effects::one(Effect::End))
             }
-            (Self::Wire(_, _), Event::Fail { alone: true }) => {
+            (Self::Wire(_, _), Event::Fail) => {
                 (Self::Stub(Refusal::Rejected), Effects::one(Effect::Stubbed))
             }
-            (Self::Wire(Entry::Stub(refusal), _), Event::Close { .. }) => {
+            (Self::Wire(Entry::Stub(refusal), _), Event::Close) => {
                 (Self::Stub(refusal), Effects::default())
             }
-            (Self::Wire(_, _), Event::Fail { alone: false } | Event::Close { alone: false }) => {
-                (Self::Queued, Effects::one(Effect::Halve))
-            }
-            (Self::Wire(_, _), Event::Close { alone: true }) => (Self::Queued, Effects::default()),
+            (Self::Wire(_, _), Event::Close) => (Self::Queued, Effects::default()),
             (Self::Parked, Event::Pass) => (Self::Queued, Effects::one(Effect::Resend)),
             (
                 Self::Queued
@@ -319,8 +313,8 @@ impl State {
                 | Event::Pass
                 | Event::Deliver { .. }
                 | Event::Lose
-                | Event::Fail { .. }
-                | Event::Close { .. }
+                | Event::Fail
+                | Event::Close
                 | Event::Replay
                 | Event::Rotate,
             ) => (self, Effects::default()),

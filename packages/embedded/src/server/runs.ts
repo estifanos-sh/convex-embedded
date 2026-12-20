@@ -1,4 +1,4 @@
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { Meter, type Opened } from "../component/meter";
@@ -26,7 +26,6 @@ export class Runs {
     const target = this.replaying.get(step.functionName);
     if (target === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push's step names ${step.functionName} unrun`);
-    await this.#patch(step);
     const opened: Opened = { count: 1, state: { kind: "open" } };
     const guarded = Transport.ctx(
       Meter.guard(this.ctx, target.installation.loads, opened, []),
@@ -40,26 +39,6 @@ export class Runs {
         `Embedded mutation argument ${Transport.FIELD} is reserved.`,
       );
     return await target.replay(guarded, step.functionName, authored, step, opened);
-  }
-
-  async #patch({ patch }: Step): Promise<void> {
-    const { db } = this.ctx;
-    const rows = new Map<
-      string,
-      { table: string; id: string; value: Record<string, Value | undefined> }
-    >();
-    const row = (table: string, id: string) => {
-      const key = `${table}\u0000${id}`;
-      const held = rows.get(key) ?? { table, id, value: {} };
-      rows.set(key, held);
-      return held.value;
-    };
-    for (const { table, rowId, field, value } of patch.rendered) row(table, rowId)[field] = value;
-    for (const { table, id, value } of rows.values()) {
-      const at = db.normalizeId(table, id);
-      if (at === null) continue;
-      await db.patch(table, at, value);
-    }
   }
 
   static async limit(this: void, meter: Meter, error: unknown): Promise<string | undefined> {

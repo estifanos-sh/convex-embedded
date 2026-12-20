@@ -37,7 +37,7 @@ import type {
   Claim,
   Unbound,
 } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type {
   Answered,
@@ -357,62 +357,63 @@ function decodeReads(q: string): { table: string; rowId: string }[] {
 }
 
 /**
- * A device's batch: its replica and the root that replica was first minted as, which a reclaim's
+ * A device's push: its replica and the root that replica was first minted as, which a reclaim's
  * fresh replica keeps and every id prefix it inserts under belongs to, the newest counter whose
- * answer it holds, and its records; a device pushing another replica of its own principal's
- * records marks its batch `carried` ({@link CarriedLaw}); one carrying push 0 of a writer its
- * rotation moved records to states the retired writer's push it took over ({@link Moved}); the
- * current writer's names the writers it retired whose records it no longer holds ({@link Sealed}).
+ * answer it holds, and its one record ({@link Batch}), absent where the call only asks answers;
+ * a device pushing another replica of its own principal's record marks its push `carried`
+ * ({@link CarriedLaw}); one carrying push 0 of a writer its rotation moved records to states the
+ * retired writer's push it took over ({@link Moved}); the current writer's names the writers it
+ * retired whose records it no longer holds ({@link Sealed}).
  */
-const batchValidator = () =>
+const pushValidator = () =>
   v.object({
-    kind: v.literal("batch"),
+    kind: v.literal("push"),
     epoch: epochValidator(),
     partition: v.optional(v.string()),
     replicaId: v.string(),
     replicaRoot: v.string(),
     acked: v.number(),
     /** {@link Moved}: the retired writer's counter this replica's push 0 took over, stated by the
-     * batch carrying push 0 of a writer its rotation moved records to. */
+     * call carrying push 0 of a writer its rotation moved records to. */
     from: v.optional(v.number()),
     /** {@link Sealed}: the writers its store retired none of whose records it holds queued, named
      * by the current writer's calls until one is answered. */
     retired: v.optional(v.array(v.string())),
     held: v.optional(heldCallValidator()),
-    records: v.array(pushedValidator()),
+    record: v.optional(pushedValidator()),
     carried: v.optional(v.literal(true)),
     asked: v.optional(v.array(v.object({ counter: v.number(), seed: v.string() }))),
     /** {@link Hold}: the backlog the last `held` answer of the record of `counter` named,
      * which a resend's backlog must fall below. */
     waited: v.optional(v.object({ counter: v.number(), rows: v.number() })),
   });
-export type Batch = Infer<ReturnType<typeof batchValidator>>;
+export type Push = Infer<ReturnType<typeof pushValidator>>;
 
 /**
- * A batch as its device sends it ({@link EnvelopeLaw}): its wire contract, its root only where it
+ * A push as its device sends it ({@link EnvelopeLaw}): its wire contract, its root only where it
  * is another than the replica, `acked` absent where it holds no answer, `epoch` absent before any
- * reset, and each record a {@link sentValidator}.
+ * reset, and its record a {@link sentValidator}.
  */
-export const sentBatchValidator = () =>
+export const sentPushValidator = () =>
   v.object({
-    ...batchValidator().omit("replicaRoot", "acked", "epoch").fields,
+    ...pushValidator().omit("replicaRoot", "acked", "epoch", "record").fields,
     contract: contractValidator(),
     replicaRoot: v.optional(v.string()),
     acked: v.optional(v.number()),
     epoch: v.optional(v.string()),
-    records: v.array(sentValidator()),
+    record: v.optional(sentValidator()),
   });
-export type SentBatch = Infer<ReturnType<typeof sentBatchValidator>>;
+export type SentPush = Infer<ReturnType<typeof sentPushValidator>>;
 
-/** {@link EnvelopeLaw}: the batch `sent` spells, its records decoded. */
-export function decodeSentBatch(sent: SentBatch): Batch {
-  const { contract: _, ...batch } = sent;
+/** {@link EnvelopeLaw}: the push `sent` spells, its record decoded. */
+export function decodeSentPush(sent: SentPush): Push {
+  const { contract: _, record, ...push } = sent;
   return {
-    ...batch,
+    ...push,
     replicaRoot: sent.replicaRoot ?? sent.replicaId,
     acked: sent.acked ?? -1,
     epoch: sent.epoch ?? null,
-    records: sent.records.map(decodeSent),
+    ...(record === undefined ? {} : { record: decodeSent(record) }),
   };
 }
 
@@ -473,15 +474,9 @@ const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 const leftValidator = () => ({
   written: v.array(rowValidator()),
-  tails: v.array(v.object({ field: v.string(), tail: tailValidator() })),
   woken: v.array(v.object({ field: v.string(), job: v.string() })),
-  born: v.array(v.object({ field: v.string(), kind: v.any() })),
   named: v.array(namedValidator()),
   numbers: v.array(v.object({ table: v.string(), number: v.number() })),
-  unmetered: readValidator(),
-  /** The held fields the record's run wrote at head through the hosted path, which a later record
-   * of its run holding one of them stands past (docs/spec/fields/merge.yaml, Cut). */
-  hosted: v.optional(v.array(v.object({ field: v.string() }))),
 });
 
 /** A held field's chunks as `embedded:pull` answers them once its control started, and as a push
@@ -575,11 +570,10 @@ export const grantedValidator = () =>
   });
 export type Granted = Infer<ReturnType<typeof grantedValidator>>;
 
-/** {@link Batch}, {@link Hosted}, {@link Unbound} */
-export const batchAnswerValidator = () =>
+/** {@link Batch}, {@link Hosted}, {@link Unbound}: the asked counters' answers in order, then the record's. */
+export const pushAnswerValidator = () =>
   v.object({
     answers: v.array(sentAnswerValidator()),
-    room: v.number(),
     /** {@link Paged} */
     chunks: v.optional(pagedValidator(landedValidator())),
     /** {@link Reasked} */
@@ -593,7 +587,7 @@ export const batchAnswerValidator = () =>
       contexts: v.number(),
     }),
   });
-export type BatchAnswer = Infer<ReturnType<typeof batchAnswerValidator>>;
+export type PushAnswer = Infer<ReturnType<typeof pushAnswerValidator>>;
 
 /**
  * What a device's record of a replicated mutation carries to the mutation's transport, the key of
@@ -610,37 +604,13 @@ export const replayValidator = () =>
     from: v.optional(v.number()),
     seq: v.number(),
     pushed: pushedValidator().omit("args"),
-    written: leftValidator().written,
-    /** The held fields the call's records before the record logged, which its hold folds only at
-     * its end: a run writing one through the hosted path ends the call before the record
-     * (docs/spec/fields/merge.yaml, Cut). */
-    holds: v.optional(v.array(v.string())),
-    tails: leftValidator().tails,
-    woken: leftValidator().woken,
-    named: leftValidator().named,
-    numbers: leftValidator().numbers,
-    unmetered: readValidator(),
     held: v.optional(carriedCallValidator()),
-    /** The rows the call's records before it inserted, which hold nothing before the call. */
-    born: v.optional(v.array(rowValidator())),
     /** The record's declared arguments as its call hands them again, `render(S + ops)`, once
      * `fields.push` found them otherwise (`component/chunked/unpushed.ts`). */
     argued: v.optional(v.array(v.object({ argument: v.string(), value: v.any() }))),
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
   });
-
-/**
- * A record's replay as its run reads it: the rows its call's earlier records wrote, by
- * `table\u0000rowId`, the job each field they woke runs ({@link Runs}), and what each held field it
- * does not name reads. A shared run holds one of each for all its records and adds to them as each
- * returns.
- */
-export type Rerun = Omit<Step, "written" | "holds" | "woken"> & {
-  readonly written: ReadonlySet<string>;
-  readonly holds: ReadonlySet<string>;
-  readonly woken: ReadonlyMap<string, string>;
-};
 
 /** {@link SeatedLaw} */
 export const owedValidator = () =>
@@ -686,10 +656,6 @@ export const stepValidator = () =>
     functionName: v.string(),
     args: v.any(),
     rows: v.array(handedRowValidator()),
-    minted: v.array(v.object({ id: v.string(), lineage: v.string() })),
-    left: v.array(
-      v.object({ table: v.string(), rowId: v.string(), name: v.string(), value: v.any() }),
-    ),
     /** The fold's digests of what each held field's record is expected to leave, by the field,
      * so a run that left it answers its digest and the value crosses no call
      * (docs/spec/fields/lineage.yaml, Respelled). */
@@ -703,12 +669,14 @@ export const stepValidator = () =>
     ),
     /** {@link Files} */
     files: v.array(v.union(carriedValidator(), v.null())),
-    patch: patchValidator(),
-    /** {@link SeatedLaw} */
-    last: v.optional(v.literal(true)),
     roots: v.array(rootValidator()),
   });
 export type Step = Infer<ReturnType<typeof stepValidator>>;
+
+/** A held field's value its record's run left in a row the record inserted ({@link Born}). */
+const heldValueValidator = () =>
+  v.object({ table: v.string(), rowId: v.string(), name: v.string(), value: v.any() });
+export type HeldValue = Infer<ReturnType<typeof heldValueValidator>>;
 
 /** {@link Hold} */
 export const steppedValidator = () =>
@@ -732,7 +700,7 @@ export const steppedValidator = () =>
       v.object({
         wrote: v.array(rowValidator()),
         held: v.array(heldLeftValidator()),
-        left: stepValidator().fields.left,
+        left: v.array(heldValueValidator()),
         spelled: v.array(v.object({ id: v.string(), lineage: v.string() })),
         gone: v.array(rowValidator()),
         born: v.array(rowValidator()),
@@ -762,11 +730,11 @@ export type HostedRow = NonNullable<NonNullable<Stepped["held"]>["hosted"]>[numb
 /** {@link Hold} */
 export const crossingValidator = () =>
   v.object({
-    ...batchValidator().omit("kind", "records", "held").fields,
+    ...pushValidator().omit("kind", "record", "held").fields,
     identity: v.optional(v.string()),
     contractId: v.string(),
     held: v.optional(heldCallValidator()),
-    records: v.array(
+    record: v.optional(
       v.object({
         pushed: pushedValidator(),
         /** {@link Borne} */
@@ -780,7 +748,7 @@ export const crossingValidator = () =>
         ),
       }),
     ),
-    steps: v.array(v.object({ module: v.string(), handle: v.string() })),
+    step: v.optional(v.string()),
     places: pagedValidator(placeValidator()),
     rows: pagedValidator(handedRowValidator()),
     /** {@link Rooted} */
@@ -798,7 +766,7 @@ export const finalValidator = () =>
     entered: pagedValidator(enteredValidator()),
     woken: pagedValidator(rowValidator()),
     removed: v.array(v.string()),
-    left: stepValidator().fields.left,
+    left: v.array(heldValueValidator()),
     gone: v.array(rowValidator()),
     born: v.array(rowValidator()),
     /** docs/spec/sync/peers.yaml, Ranked */
@@ -812,7 +780,6 @@ export const crossAnswerValidator = () =>
     answers: v.array(
       v.object({ ...recordAnswerValidator().fields, counter: v.optional(v.number()) }),
     ),
-    room: v.number(),
     chunks: v.optional(pagedValidator(landedValidator())),
     contexts: v.number(),
     segments: v.array(v.object({ name: v.string(), ms: v.number() })),
@@ -871,7 +838,7 @@ export type JoinReplay = Infer<ReturnType<typeof joinReplayValidator>>;
 /**
  * What a replicated mutation's nested call of another carries to the callee's transport: how far
  * its caller has gone, a device's record's replay, the state the nested call's generator starts
- * from, the caller's next draw, and the contexts its push handed the record.
+ * from and the caller's next draw.
  */
 export const joinValidator = () =>
   v.object({
@@ -879,7 +846,6 @@ export const joinValidator = () =>
     replay: v.optional(joinReplayValidator()),
     entropy: v.optional(v.number()),
     unmetered: readValidator(),
-    room: v.optional(v.number()),
     named: v.array(namedValidator()),
     /** The table numbers the caller learned, so the callee's reads of an id find its table at once. */
     numbers: leftValidator().numbers,

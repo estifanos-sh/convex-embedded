@@ -1,7 +1,7 @@
 import type { TransactionMetrics } from "convex/server";
 
 import { LIMITS } from "./limits";
-import type { Convex, Room, Text } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Convex, Text } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** {@link Text} */
 export type Metric = keyof TransactionMetrics;
@@ -113,11 +113,6 @@ export class Limit {
   /** {@link Text} */
   static result(functionName: string, bytes: number): string {
     return `Function ${functionName} return value is too large (actual: ${Limit.#sized(bytes)}, limit: ${Limit.#sized(LIMITS.functionResultBytes)})`;
-  }
-
-  /** {@link Room} */
-  static contexts(this: void): string {
-    return `A push call opens at most ${LIMITS.pushContexts - LIMITS.settleContexts} nested calls past its first record's`;
   }
 
   /** {@link Text} */

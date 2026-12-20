@@ -911,7 +911,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table: string;
                   }>
                 >;
-                records: Array<{
+                record?: {
                   pushed: {
                     args: any;
                     claims?: Array<{
@@ -1130,12 +1130,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       table: string;
                     }>;
                   };
-                }>;
+                };
                 replicaId: string;
                 replicaRoot: string;
                 retired?: Array<string>;
                 rows: Array<Array<{ row: any; rowId: string; table: string }>>;
-                steps: Array<{ handle: string; module: string }>;
+                step?: string;
                 waited?: { counter: number; rows: number };
               }
             | {
@@ -1318,7 +1318,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               woken: Array<Array<{ rowId: string; table: string }>>;
             };
-            room: number;
             segments: Array<{ ms: number; name: string }>;
             unbound?: true;
           }

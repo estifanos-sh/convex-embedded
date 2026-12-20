@@ -875,8 +875,9 @@ export class System {
     }
   }
 
-  /** The device's unsent records in one push call ({@link System.#call}), its view read `stale`
-   * versions back, `contended` where it began beside another's. A call its view or log reads unread is rolled back
+  /** The device's unsent records, one a push call ({@link System.#call}) in order, the first's view
+   * read `stale` versions back, `contended` where it began beside another's; the next goes once a
+   * call answered its record, as the device pipelines them (docs/spec/sync/push.yaml, Batch, Serial). A call its view or log reads unread is rolled back
    * whole and sent again whole, as the device sends it ({@link Push.unread}). Records keyed on
    * an unstarted field's value the row no longer holds wait for the chunk answer: the device lands
    * the field as it stands and keys them again there (docs/spec/fields/log.yaml, Unlanded). A
@@ -905,11 +906,11 @@ export class System {
       device.at = this.#store.now;
       await this.#rekey(d, device.at);
     }
-    const sending = device.records.filter(
+    const sending = device.records.find(
       (record) => record.logged === undefined && record.code === undefined,
     );
-    if (sending.length === 0) return;
-    this.#carried = sending.length;
+    if (sending === undefined) return;
+    this.#carried += 1;
     if (raced !== undefined) await this.#plain(raced.pick, raced.at);
     const before = this.#row;
     const seed = await this.#store.read(
@@ -949,13 +950,13 @@ export class System {
     const calls = this.#deployment.crossed.slice(crossed);
     const pushes = calls.filter((name) => name === Deployment.PUSH).length;
     const tally = contended ? this.#pushed.contended : this.#pushed.uncontended;
-    tally.records += sending.length;
+    tally.records += 1;
     tally.calls += pushes;
-    if (pushes < calls.length || pushes > 2 * sending.length)
+    if (pushes < calls.length || pushes > 2)
       this.#costs.add(
         this.#step,
         "crossed",
-        `push crosses the component: ${calls.length} calls (${calls.join(", ")}) for ${sending.length} record(s), each one ${Deployment.PUSH} and its one rerun allowed`,
+        `push crosses the component: ${calls.length} calls (${calls.join(", ")}) for its record, one ${Deployment.PUSH} and its one rerun allowed`,
       );
     let logged = false;
     const ahead = outcomes.some((outcome) => !("code" in outcome)) ? this.#stood(view) : [];
@@ -1017,7 +1018,7 @@ export class System {
       });
     }
     this.#say(
-      `d${d + 1} pushed ${sending.length}${whole ? " whole" : ""} (checked at v${checked} of v${this.#store.now - 1}): ${outcomes
+      `d${d + 1} pushed #${sending.counter}${whole ? " whole" : ""} (checked at v${checked} of v${this.#store.now - 1}): ${outcomes
         .map((outcome) =>
           "code" in outcome
             ? outcome.code
@@ -1029,6 +1030,7 @@ export class System {
         )
         .join(", ")}`,
     );
+    if (outcomes.length > 0) await this.#push(d, stale);
   }
 
   /** A record as its device sends its held field: its rows by container, its declared whole
@@ -1066,47 +1068,37 @@ export class System {
     return window.writes.slice(from).map((write) => write.intent);
   }
 
-  /** The device's records in one call: each run of them its one `fields.push`, as
-   * `server/runs.ts` makes it, over the row its run read, handed back once when a record's declared
-   * argument is not `render(S + ops)`, its run's last, and cut where a record is refused, a wait helps or the stale
-   * view is not the transaction's own (`component/chunked/unpushed.ts`). */
+  /** The device's one record in one call (docs/spec/sync/push.yaml, Batch): its run's one
+   * `fields.push`, as `server/runs.ts` makes it, over the row its run read, handed back once when
+   * its declared argument is not `render(S + ops)`, and ended where it is refused, a wait helps or
+   * the stale view is not the transaction's own (`component/chunked/unpushed.ts`). */
   async #call(
     ctx: Ctx,
     device: Device,
-    sending: readonly Kept[],
+    record: Kept,
     stale: number,
     whole: boolean,
     seed: string,
   ): Promise<{ outcomes: Outcome[]; view: number }> {
+    const view = ctx.version;
+    if (record.refused) return { outcomes: [{ record, code: "EMBEDDED_REJECTED" }], view };
     const checked = Math.max(this.#born, ctx.version - stale);
-    const outcomes: Outcome[] = [];
     const model = this.#model.copy();
     model.adopt(ctx.version);
     const argued = new Map<number, Value>();
-    const rejects = new Map<number, string>();
-    let reach = Number.POSITIVE_INFINITY;
-    for (let from = 0; from < sending.length;) {
-      const first = sending[from];
-      if (first === undefined) break;
-      const code = first.refused ? "EMBEDDED_REJECTED" : rejects.get(first.counter);
-      if (code !== undefined) {
-        outcomes.push({ record: first, code });
-        from += 1;
-        continue;
-      }
-      const run: Kept[] = [];
-      for (const record of sending.slice(from, from + reach)) {
-        if (record.refused || rejects.has(record.counter)) break;
-        run.push(record);
-      }
-      const trial = model.copy();
+    for (;;)
       try {
-        const passed = await this.#pass(ctx, device, run, trial, checked, whole, seed, argued);
-        outcomes.push(...passed);
-        // As `server/call.ts` answers the record whose handler threw after its call's one run.
-        const thrown = sending[from + passed.length];
-        if (thrown?.refused === true) outcomes.push({ record: thrown, code: "EMBEDDED_REJECTED" });
-        return { outcomes, view: ctx.version };
+        const passed = await this.#pass(
+          ctx,
+          device,
+          record,
+          model.copy(),
+          checked,
+          whole,
+          seed,
+          argued,
+        );
+        return { outcomes: [passed], view };
       } catch (error) {
         const unpush = Unpushed.decode(error);
         if (unpush === undefined) throw error;
@@ -1116,44 +1108,42 @@ export class System {
             if (argued.has(unpush.counter) || value === undefined)
               throw new EmbeddedInvariantError("oracle: a record argued twice");
             argued.set(unpush.counter, value);
-            reach = sending.findIndex(({ counter }) => counter === unpush.counter) - from + 1;
             continue;
           }
           case "refused":
-            rejects.set(
-              unpush.counter,
-              unpush.held.find((answer) => answer.verdict === "refused")?.code ?? unpush.error.code,
-            );
-            continue;
+            return {
+              outcomes: [
+                {
+                  record,
+                  code:
+                    unpush.held.find((answer) => answer.verdict === "refused")?.code ??
+                    unpush.error.code,
+                },
+              ],
+              view,
+            };
           case "held":
-            if (run.length > 1) {
-              reach = 1;
-              continue;
-            }
-            this.#say(`${device.name}'s record #${first.counter} waits: its row narrowed`);
-            return { outcomes, view: ctx.version };
+            this.#say(`${device.name}'s record #${record.counter} waits: its row narrowed`);
+            return { outcomes: [], view };
           case "unsnapshot":
             this.#say(`${device.name}'s call ended: its view not its transaction's snapshot`);
-            return { outcomes, view: ctx.version };
+            return { outcomes: [], view };
         }
       }
-    }
-    return { outcomes, view: ctx.version };
   }
 
-  /** One run of `run`, its records' handlers as their run leaves the field and its one
-   * `fields.push`, whose folds `server/carry.ts` writes into the row: rolled back whole where the
-   * push throws. */
+  /** One run of `record`, its handler as its run leaves the field and its one `fields.push`,
+   * whose folds `server/carry.ts` writes into the row: rolled back whole where the push throws. */
   async #pass(
     ctx: Ctx,
     device: Device,
-    run: readonly Kept[],
+    record: Kept,
     model: Model,
     checked: number,
     whole: boolean,
     seed: string,
     argued: ReadonlyMap<number, Value>,
-  ): Promise<Outcome[]> {
+  ): Promise<Outcome> {
     const tie = writerTie(device.writer);
     const { db } = ctx;
     const app = {
@@ -1182,77 +1172,69 @@ export class System {
     ]);
     const restore = ctx.mark();
     try {
-      const ran: { record: Kept; effect: Intent[]; moved: boolean }[] = [];
       const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, device.writer]);
       const bases = {
         stale: (): boolean => true,
         stood: async (table: string, rowId: string) =>
           checked !== ctx.version ? undefined : await this.#deployment.stood(checked, table, rowId),
       };
-      for (const record of run) {
-        await carry.read([PLACE], bases);
-        const held = System.#held(record, tie);
-        const value = argued.get(record.counter) ?? record.declared;
-        const declared = digest(value);
-        const moved =
-          record.pair.control === undefined &&
-          record.pair.seed !== undefined &&
-          record.pair.seed !== seed;
-        let effect: Intent[] = moved ? [] : [record.intent];
-        let left: Left = { kind: "unwritten" };
-        if (record.handler.kind === "as") left = { kind: "wrote", digest: declared };
-        else if (record.handler.kind === "more") {
-          const { next, intent } = this.#tokens.write(
-            this.history.kind,
-            value,
-            record.handler.pick,
-            record.handler.at,
-          );
-          const resolving = model.copy();
-          if (!moved) resolving.apply(record.intent);
-          effect = [...effect, resolving.ids(intent)];
-          const wrote = digest(next);
-          left = { kind: "wrote", digest: wrote, ...(wrote === declared ? {} : { value: next }) };
-        }
-        for (const intent of effect) model.apply(intent);
-        carry.add({
-          counter: record.counter,
-          ...(argued.has(record.counter) ? { argued: true as const } : {}),
-          declared,
-          wrote: left.kind === "wrote" ? [{ table: PLACE.table, rowId: PLACE.rowId }] : [],
-          held: [{ ...held, left }],
-        });
-        await receipts.file({
-          counter: record.counter,
-          at: ctx.db.vars.commitTs,
-          claim: "",
-          seed: new ArrayBuffer(0),
-          outcome: "merge",
-        });
-        ran.push({ record, effect, moved });
+      await carry.read([PLACE], bases);
+      const held = System.#held(record, tie);
+      const value = argued.get(record.counter) ?? record.declared;
+      const declared = digest(value);
+      const moved =
+        record.pair.control === undefined &&
+        record.pair.seed !== undefined &&
+        record.pair.seed !== seed;
+      let effect: Intent[] = moved ? [] : [record.intent];
+      let left: Left = { kind: "unwritten" };
+      if (record.handler.kind === "as") left = { kind: "wrote", digest: declared };
+      else if (record.handler.kind === "more") {
+        const { next, intent } = this.#tokens.write(
+          this.history.kind,
+          value,
+          record.handler.pick,
+          record.handler.at,
+        );
+        const resolving = model.copy();
+        if (!moved) resolving.apply(record.intent);
+        effect = [...effect, resolving.ids(intent)];
+        const wrote = digest(next);
+        left = { kind: "wrote", digest: wrote, ...(wrote === declared ? {} : { value: next }) };
       }
+      for (const intent of effect) model.apply(intent);
+      carry.add({
+        counter: record.counter,
+        ...(argued.has(record.counter) ? { argued: true as const } : {}),
+        declared,
+        wrote: left.kind === "wrote" ? [{ table: PLACE.table, rowId: PLACE.rowId }] : [],
+        held: [{ ...held, left }],
+      });
+      await receipts.file({
+        counter: record.counter,
+        at: ctx.db.vars.commitTs,
+        claim: "",
+        seed: new ArrayBuffer(0),
+        outcome: "merge",
+      });
       await receipts.close();
       const answer = await this.#deployment.push(ctx, checked, carry.take());
       await carry.enter(answer);
-      return ran.map(({ record, effect, moved }): Outcome => {
-        const verdict = Paged.decode(
-          answer.records.find(({ counter }) => counter === record.counter)?.held ?? [],
-        )[0];
-        if (verdict?.verdict === "refused")
-          return { record, code: verdict.code ?? "EMBEDDED_REJECTED" };
-        const correction =
-          verdict?.verdict === "replaced" && verdict.correction !== undefined
-            ? Addressed.decode(new Uint8Array(verdict.correction), tie)
-            : undefined;
-        const retracted = verdict?.verdict === "replaced" && verdict.correction === undefined;
-        return {
-          record,
-          effect: retracted ? [] : effect,
-          ...(correction === undefined ? {} : { correction }),
-          ...(retracted ? { retracted: true as const } : {}),
-          ...(moved ? { moved: true as const } : {}),
-        };
-      });
+      const verdict = Paged.decode(answer.record?.held ?? [])[0];
+      if (verdict?.verdict === "refused")
+        return { record, code: verdict.code ?? "EMBEDDED_REJECTED" };
+      const correction =
+        verdict?.verdict === "replaced" && verdict.correction !== undefined
+          ? Addressed.decode(new Uint8Array(verdict.correction), tie)
+          : undefined;
+      const retracted = verdict?.verdict === "replaced" && verdict.correction === undefined;
+      return {
+        record,
+        effect: retracted ? [] : effect,
+        ...(correction === undefined ? {} : { correction }),
+        ...(retracted ? { retracted: true as const } : {}),
+        ...(moved ? { moved: true as const } : {}),
+      };
     } catch (error) {
       restore();
       this.#taken();

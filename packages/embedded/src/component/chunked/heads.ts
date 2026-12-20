@@ -15,9 +15,9 @@ import {
   type HeldField,
   heldFieldValidator,
   landedValidator,
+  type HeldValue,
   type HostedRow,
   type Pushed,
-  type Step,
   type Wrote,
 } from "../../server/batch";
 import { hostedError } from "../../lib/error";
@@ -118,7 +118,7 @@ export class Heads {
     ctx: MutationCtx,
     private readonly call: HeldCall & { identity?: string },
     places: readonly Place[],
-    held: readonly (readonly HeldField[])[],
+    held: readonly HeldField[],
     private readonly born: ReadonlySet<string>,
     room: Room,
   ) {
@@ -234,7 +234,7 @@ export class Heads {
   }
 
   /** {@link Born} */
-  left(leaving: Step["left"], local: (id: string) => string | undefined): void {
+  left(leaving: readonly HeldValue[], local: (id: string) => string | undefined): void {
     for (const { table, rowId, name, value } of leaving) {
       if (!this.born.has(`${table}\u0000${rowId}`)) continue;
       const field = this.#at.get(`${table}\u0000${local(rowId) ?? rowId}\u0000${name}`);

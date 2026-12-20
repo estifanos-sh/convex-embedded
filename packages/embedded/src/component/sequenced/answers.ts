@@ -176,6 +176,7 @@ export const admissionRowValidator = () =>
     readyThrough: v.number(),
     clock: v.number(),
     acked: v.optional(v.number()),
+    retiredThrough: v.optional(v.number()),
     sealed: v.optional(v.literal(true)),
   });
 export type Admission = Infer<ReturnType<typeof admissionValidator>>;

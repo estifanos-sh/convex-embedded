@@ -248,7 +248,6 @@ pub struct Call {
     pub writer: Writer,
     pub records: Vec<(String, i64, Vec<Edited>)>,
     pub pairs: Vec<(String, Pair)>,
-    pub runs: Vec<usize>,
     pub forget: Vec<u64>,
     pub fence: bool,
     /// docs/spec/sync/link.yaml, Called
@@ -580,7 +579,6 @@ fn mark(dirty: &mut Option<BTreeSet<String>>, name: &str) {
 pub struct Counts {
     pub calls: u64,
     pub fenced: u64,
-    pub runs: u64,
     pub records: u64,
     /// docs/spec/sync/link.yaml, Counted
     pub walked: u64,
@@ -763,13 +761,7 @@ impl Held {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/reclaim.yaml, Wait
-    pub fn keys(
-        &mut self,
-        fields: &mut Fields,
-        name: &str,
-        push: Option<u64>,
-        born: bool,
-    ) -> Out<bool> {
+    pub fn keys(&mut self, fields: &mut Fields, name: &str, push: Option<u64>) -> Out<bool> {
         self.hold(name);
         let held = field(fields, name)?;
         let holding = self
@@ -788,7 +780,6 @@ impl Held {
             });
         let keyed = match holding.answered {
             _ if holding.refused || decided => true,
-            None if born => true,
             Some(_) if !held.seeded() => true,
             Some((None, page)) if Self::agrees(holding) || holding.chunked > holding.paged => {
                 if held.origin() == Some(page.digest) {
@@ -1188,21 +1179,15 @@ impl Held {
             .copied()
             .collect();
         let whole = self.whole;
-        let mut call = Call {
-            writer,
-            records,
-            pairs,
-            runs: Vec::new(),
-            forget,
-            fence,
-            whole,
-        };
-        // docs/spec/sync/link.yaml, Called
-        if !call.records.is_empty() {
-            call.runs.push(call.records.len());
-        }
         Ok(Prepared {
-            call,
+            call: Call {
+                writer,
+                records,
+                pairs,
+                forget,
+                fence,
+                whole,
+            },
             flight: Flight {
                 records: chosen,
                 verdicted: 0,
@@ -1218,7 +1203,6 @@ impl Held {
         self.counts.calls += 1;
         self.counts.fenced += u64::from(call.fence);
         self.counts.records += call.records.len() as u64;
-        self.counts.runs += call.runs.len() as u64;
         self.whole = false;
         self.flight = Some(flight);
         self.flown = call.writer;

@@ -120,9 +120,9 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 17] = [
     ),
     (
         "receipts",
-        [0, 0, 0],
-        [0, 0, 1],
-        "mutations/admission.yaml, Resend",
+        [0, 0, 2],
+        [0, 0, 2],
+        "mutations/admission.yaml, Resend, Retired",
     ),
     ("contracts", [0, 0, 1], [0, 0, 0], "sync/reset.md, Pushed"),
     ("fieldFences", [0, 0, 0], [0, 0, 1], "fields/log.yaml, Hold"),

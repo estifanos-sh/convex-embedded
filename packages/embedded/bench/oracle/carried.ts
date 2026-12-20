@@ -20,6 +20,7 @@ import {
 import { Unpushed } from "../../src/component/chunked/unpushed";
 import { digest } from "../../src/component/chunked/version";
 import { heldAnswerValidator } from "../../src/component/sequenced/answers";
+import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
 import { decodeValue } from "../../src/runtime/context/values";
 import { Embedded } from "../../src/schema/embedded";
@@ -45,7 +46,8 @@ export const headsValidator = () =>
     places: pagedValidator(placeValidator()),
     born: pagedValidator(rowValidator()),
     spelled: pagedValidator(v.object({ id: v.string(), lineage: v.string() })),
-    records: v.array(
+    /** The call's one record (docs/spec/sync/push.yaml, Batch), absent where it carries none. */
+    record: v.optional(
       v.object({
         counter: v.number(),
         argued: v.optional(v.literal(true)),
@@ -61,7 +63,7 @@ export type HeadsArgs = Infer<ReturnType<typeof headsValidator>>;
 
 export const headsAnsweredValidator = () =>
   v.object({
-    records: v.array(
+    record: v.optional(
       v.object({ counter: v.number(), held: pagedValidator(heldAnswerValidator()) }),
     ),
     ...headsAnswerValidator().fields,
@@ -69,7 +71,7 @@ export const headsAnsweredValidator = () =>
 export type HeadsAnswer = Infer<ReturnType<typeof headsAnsweredValidator>>;
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "scheduler">;
-type Sent = HeadsArgs["records"][number];
+type Sent = NonNullable<HeadsArgs["record"]>;
 type Pushed = Omit<Sent, "wrote" | "held"> & {
   readonly wrote: readonly { table: string; rowId: string }[];
   readonly held: readonly Sent["held"][number][number][];
@@ -83,7 +85,7 @@ export class Carried {
   readonly #born = new Map<string, Row>();
   readonly #gone = new Set<string>();
   readonly #spelled = new Map<string, string>();
-  readonly #records: Sent[] = [];
+  #record: Sent | undefined;
   readonly #left = new Map<string, { table: string; rowId: string; name: string; value: Value }>();
   readonly #forget: string[];
   readonly #owed = new Map<string, Owed>();
@@ -100,7 +102,7 @@ export class Carried {
   }
 
   get carried(): boolean {
-    return this.#records.length > 0 || this.#forget.length > 0;
+    return this.#record !== undefined || this.#forget.length > 0;
   }
 
   /** docs/spec/fields/log.yaml, Snapshot, Born */
@@ -157,16 +159,20 @@ export class Carried {
       const place = this.#places.get(field)?.place ?? { field, table, rowId, name, kind };
       this.#places.set(field, { place, left: left.kind });
     }
-    this.#records.push({
+    if (this.#record !== undefined)
+      throw new EmbeddedInvariantError("oracle: a call carries one record");
+    this.#record = {
       ...pushed,
       wrote: Paged.encode(pushed.wrote),
       held: Paged.encode(pushed.held),
-    });
+    };
   }
 
   take(): HeadsArgs {
     const places = [...this.#places.values()];
     const framed = this.#framed(places.map(({ place }) => place));
+    const record = this.#record;
+    this.#record = undefined;
     return {
       writer: this.call.writer,
       forget: this.#forget.splice(0),
@@ -177,7 +183,7 @@ export class Carried {
       ),
       born: Paged.encode([...this.#born.values()]),
       spelled: Paged.encode([...this.#spelled].map(([id, lineage]) => ({ id, lineage }))),
-      records: this.#records.splice(0),
+      ...(record === undefined ? {} : { record }),
     };
   }
 

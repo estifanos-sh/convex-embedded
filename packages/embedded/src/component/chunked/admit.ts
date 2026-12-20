@@ -14,7 +14,7 @@ export type Check =
 export type View = "current" | "stale";
 
 /** {@link Commands} */
-export type Prep = "again" | "over" | "fresh";
+export type Prep = "over" | "fresh";
 
 /** {@link Versioned} {@link Unlanded} */
 export type Fielded =
@@ -39,12 +39,12 @@ export type Event =
   | { readonly kind: "ready" | "ran" | "corrected" | "unrun" | "answer" | "reject" | "drop" };
 
 export type State =
-  | { readonly kind: "arrived" | "preparation" | "prepared" | "ahead" }
+  | { readonly kind: "arrived" | "preparation" | "prepared" }
   | { readonly kind: "executed" | "correction" | "judged"; readonly verdicts: readonly Verdict[] }
   | { readonly kind: "refused" | "rejected"; readonly code: string; readonly cause: Cause };
 
 export type Effect =
-  | { readonly kind: "behind" | "pend" | "ready" | "reuse" | "unkeyed" }
+  | { readonly kind: "pend" | "ready" | "unkeyed" }
   | { readonly kind: "refuse" | "reject"; readonly code: string; readonly cause: Cause }
   | { readonly kind: "log"; readonly verdict: Verdict }
   | { readonly kind: "correct" }
@@ -108,14 +108,7 @@ export class Admit {
       case "arrived":
         switch (event.kind) {
           case "prepare":
-            return Admit.#prepared(event.prep, false);
-          default:
-            return this.#same();
-        }
-      case "ahead":
-        switch (event.kind) {
-          case "prepare":
-            return Admit.#prepared(event.prep, true);
+            return Admit.#prepared(event.prep);
           default:
             return this.#same();
         }
@@ -133,7 +126,7 @@ export class Admit {
           case "ran":
             return Admit.#to({ kind: "executed", verdicts: [] });
           case "unrun":
-            return Admit.#to({ kind: "ahead" });
+            return Admit.#to({ kind: "arrived" });
           default:
             return this.#same();
         }
@@ -186,22 +179,14 @@ export class Admit {
   }
 
   /** {@link Prepared} {@link Commands} */
-  static #prepared(this: void, prep: Prep, ahead: boolean): Stepped {
+  static #prepared(this: void, prep: Prep): Stepped {
     switch (prep) {
-      case "again":
-        return ahead
-          ? Admit.#to({ kind: "prepared" }, { kind: "reuse" })
-          : { state: { kind: "arrived" }, effects: [] };
       case "over": {
         const refused = { code: INADMISSIBLE, cause: { kind: "commands" } } as const;
-        return Admit.#to(
-          { kind: "refused", ...refused },
-          { kind: "behind" },
-          { kind: "refuse", ...refused },
-        );
+        return Admit.#to({ kind: "refused", ...refused }, { kind: "refuse", ...refused });
       }
       case "fresh":
-        return Admit.#to({ kind: "preparation" }, { kind: "behind" });
+        return Admit.#to({ kind: "preparation" });
       default:
         return Admit.#never(prep);
     }

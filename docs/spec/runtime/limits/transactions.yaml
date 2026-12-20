@@ -315,30 +315,6 @@ Execution:
       what: the execution time limit
       url: https://docs.convex.dev/production/state/limits
 
-Ahead:
-  rule: >-
-    A push's read-ahead reads its record's `B`, the call carrying one record (sync/push.yaml,
-    Batch): each `B` counted, never timed, by the bytes its read answers, the writer's records it
-    folds past its cursor and those it folds anew, at rates fitted on the local backend's
-    execution, against Convex's 1 s execution limit as that record's own run spends it, so a
-    read-ahead past a limit refuses its record on its receipt (sync/push.yaml, Refused), never
-    failing the call untyped.
-  from: [Line, sync/push.Batch, sync/push.Refused, principles.Events, principles.Cost]
-
-Whole:
-  rule: >-
-    What the deployment's run takes back from a component call and hands its record's run, a
-    push's read-ahead, is sized as Convex sizes a function's arguments and
-    result (`getConvexSize`) against the whole of each limit: an answer stops before the item that
-    would carry it past Convex's, its caller asking again from there, and a record's run's
-    arguments carry its read-ahead's rows in order up to the row that would carry them past
-    Convex's, the run reading the rest of its `B` itself as it reads a row no read-ahead read.
-  from: [Convex, principles.OnePath]
-  source:
-    - name: Convex limits
-      what: the function argument and return value size limits
-      url: https://docs.convex.dev/production/state/limits
-
 Declared:
   rule: >-
     Every bound the device and the deployment both enforce: the one declaration of them.

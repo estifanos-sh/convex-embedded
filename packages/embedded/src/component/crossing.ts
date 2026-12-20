@@ -6,10 +6,7 @@ import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
-import { DocumentSize } from "../lib/size";
-import type { Usage } from "../lib/limit";
 import { Writer } from "../sequence/writer";
 import { decodeNamed } from "../sequence/room/scope";
 import type { Kind } from "../sequence/schema";
@@ -21,7 +18,6 @@ import { Secret } from "./sequenced/secret";
 import { Pass } from "./pass";
 import { Heads } from "./chunked/heads";
 import type { Prepared } from "./chunked/push";
-import { digest } from "./chunked/version";
 import { Unpushed } from "./chunked/unpushed";
 import { Controls } from "./sequenced/controls";
 import { ensureKind } from "./chunked/kind";
@@ -39,12 +35,12 @@ import { type Cut, applyCuts, cutValidator } from "./sequenced/cut";
 import { Field } from "./sequenced/field";
 import { Fences } from "./sequenced/fences";
 import { Insertions } from "./sequenced/insertions";
-import { Judged, LETTER } from "./sequenced/judged";
+import { Judged } from "./sequenced/judged";
 import { Handed } from "./sequenced/handed";
-import { Lineage, type Named } from "./sequenced/lineage";
+import { Lineage } from "./sequenced/lineage";
 import { closedRow, logBorn, logPast, logPrior, ORIGIN as ROOT, pastOrder } from "./sequenced/log";
 import { Outcome } from "./outcome";
-import { Meter, type Read } from "./meter";
+import { Meter } from "./meter";
 import { Spent } from "./spent";
 import { Admissions, type Settled as SettledRow } from "./sequenced/admissions";
 import { Replicas } from "./sequenced/replicas";
@@ -56,7 +52,7 @@ import { stamp, Author } from "./sequenced/author";
 import { Uploads } from "./uploads";
 import type { pushedValidator } from "./pushed";
 import { Row } from "../sequence/fold/row";
-import type { HandedRow, HeldAnswer, Root } from "../server/batch";
+import type { HandedRow, HeldAnswer, HeldValue, Root } from "../server/batch";
 import {
   type CrossAnswer,
   type CrossingArgs,
@@ -71,7 +67,6 @@ import {
 } from "../server/batch";
 import { Crossed } from "../server/crossed";
 import { Inserts } from "../server/inserts";
-import { Overtaken } from "../server/overtaken";
 import { Runs } from "../server/runs";
 import { Transport } from "../server/transport";
 import type {
@@ -102,7 +97,7 @@ import type {
 import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
-import type { Line, Room, Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 const loggedAnswerValidator = () =>
   v.object({
@@ -404,9 +399,9 @@ type Ran = Stepped;
 /** {@link RunsLaw} */
 type Run =
   | { readonly kind: "ran"; readonly ran: Ran }
-  | { readonly kind: "refused"; readonly error: Refused }
-  | { readonly kind: "overtaken" };
+  | { readonly kind: "refused"; readonly error: Refused };
 type Answer = CrossAnswer["answers"][number];
+type Entry = NonNullable<CrossingArgs["record"]>;
 /** {@link Admitted} {@link Resend} {@link Born} */
 type Admitted =
   | { readonly kind: "unread" }
@@ -414,7 +409,6 @@ type Admitted =
   | { readonly kind: "viewed"; readonly admissions: Admissions };
 type Owed = Stepped["owed"][number];
 type Render = Patch["rendered"][number];
-type Left = Step["left"][number];
 
 /** {@link Hold} */
 interface Unflushed {
@@ -426,7 +420,7 @@ interface Unflushed {
 const key = ({ table, rowId }: { table: string; rowId: string }): string =>
   `${table}\u0000${rowId}`;
 
-/** {@link Hold}, {@link Admitted}, {@link Held}, {@link RunsLaw}, {@link Line}, {@link Room}, {@link Sealed}, {@link Resend}, {@link Reasked} */
+/** {@link Hold}, {@link Admitted}, {@link Held}, {@link RunsLaw}, {@link Line}, {@link Sealed}, {@link Resend}, {@link Reasked} */
 export class Cross {
   readonly #spent = new Spent();
   readonly #meter: Meter;
@@ -438,28 +432,11 @@ export class Cross {
   /** {@link Hold} */
   readonly #fences: Fences;
   readonly #answers: Answer[] = [];
-  readonly #result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
   /** {@link Admitted}, {@link Resend} */
   #admitted: Admitted = { kind: "unread" };
   #reclaimed: number | undefined;
-  #unbounded = false;
-  #cut = false;
-  #contexts = 0;
-  #costliest = 0;
-  #most: Partial<Usage> = {};
-  #ran: Usage | undefined;
-  /** {@link Snapshot} */
-  readonly #written = new Map<string, { table: string; rowId: string }>();
   /** {@link Snapshot} */
   readonly #snapped: ReadonlyMap<string, HandedRow>;
-  readonly #tails = new Map<string, Handed>();
-  readonly #woken = new Map<string, string>();
-  readonly #named = new Map<string, Named>();
-  #numbers: { table: string; number: number }[] = [];
-  /** {@link Rooted} */
-  #roots: Root[] = [];
-  #unmetered: Read = Meter.UNREAD;
-  readonly #holds = new Set<string>();
   readonly #minted = new Map<string, string>();
   /** {@link Born} */
   readonly #inserted = new Set<string>();
@@ -467,21 +444,20 @@ export class Cross {
   readonly #born = new Map<string, Kind>();
   readonly #landed: Landed[] = [];
   readonly #bare = new Map<string, Landed>();
-  readonly #pending: Unflushed[] = [];
   /** {@link Hold} */
   readonly #owed = new Map<string, Owed>();
-  #rendered: Render[] = [];
+  readonly #rendered: Render[] = [];
   #heads: Heads | undefined;
   /** {@link Hold} */
-  readonly #left = new Map<string, Left>();
-  /** {@link Hold} */
-  readonly #shown = new Map<string, string>();
+  readonly #left = new Map<string, HeldValue>();
   readonly #gone = new Map<string, { table: string; rowId: string }>();
   /** {@link Collected} */
   readonly #dropped = new Map<string, Dropped>();
   readonly #bornRows = new Map<string, { table: string; rowId: string }>();
   readonly #spelled = new Map<string, string>();
   readonly #removed = new Set<string>();
+  /** {@link Rooted} */
+  #roots: Root[] = [];
 
   constructor(
     private readonly ctx: MutationCtx,
@@ -499,18 +475,21 @@ export class Cross {
 
   async run(): Promise<CrossAnswer> {
     const { args } = this;
+    const { record } = args;
     const partition = args.identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     if (
       (args.partition === undefined ? args.acked < 0 : args.partition !== partition) ||
       !(await this.#admit())
     )
       return await this.#unbind();
-    for (const { pushed } of args.records)
-      if (this.#through === undefined || pushed.counter > this.#through)
-        for (const { table, localId } of Inserts.decode(pushed.inserts))
-          this.#inserted.add(key({ table, rowId: localId }));
+    if (
+      record !== undefined &&
+      (this.#through === undefined || record.pushed.counter > this.#through)
+    )
+      for (const { table, localId } of Inserts.decode(record.pushed.inserts))
+        this.#inserted.add(key({ table, rowId: localId }));
     const { held } = args;
-    if (held !== undefined)
+    if (held !== undefined && record !== undefined)
       this.#heads = new Heads(
         this.ctx,
         {
@@ -518,33 +497,32 @@ export class Cross {
           ...(args.identity === undefined ? {} : { identity: args.identity }),
         },
         Paged.decode(args.places),
-        args.records.map(({ pushed }) => pushed.held ?? []),
+        record.pushed.held ?? [],
         this.#inserted,
         this.#room,
       );
     if (
       this.#admitted.kind === "unread" &&
-      (args.records.length > 0 || args.partition === undefined)
+      (record !== undefined || args.partition === undefined)
     ) {
       let viewed;
       try {
         viewed =
-          args.records.length === 0
+          record === undefined
             ? await Replicas.named(this.ctx.db, args.replicaId)
             : this.#heads === undefined
               ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
               : await this.#heads.view();
       } catch (error) {
         if (Unpushed.decode(error)?.kind !== "unsnapshot") throw error;
-        this.#end();
-        return await this.#finish();
+        return await this.#finish(undefined);
       }
       if (
         args.partition === undefined &&
         !(await Replicas.binds(this.ctx.db, viewed, args.replicaRoot, args.identity))
       )
         return await this.#unbind();
-      if (args.records.length > 0)
+      if (record !== undefined)
         this.#admitted = {
           kind: "viewed",
           admissions: new Admissions(this.ctx, undefined, viewed),
@@ -557,12 +535,7 @@ export class Cross {
         retired: args.retired ?? [],
       });
     await this.#rooting(args.audiences);
-    for (let at = 0; !this.#cut && at < args.records.length; at += 1) {
-      const step = await this.#record(at);
-      if (step === "end") break;
-      at += step;
-    }
-    return await this.#finish();
+    return await this.#finish(record === undefined ? undefined : await this.#record(record));
   }
 
   /** {@link Admitted}, {@link Bound} */
@@ -581,10 +554,6 @@ export class Cross {
     if (!bound) return false;
     this.#admitted = { kind: "asked", admissions: new Admissions(this.ctx, admission) };
     for (const told of answers) {
-      if (this.#answers.length > 0 && this.#over) {
-        this.#cut = true;
-        break;
-      }
       this.#answer({ ...told, rows: [] });
       if (Outcome.cuts(told.outcome, { kind: "asked" }))
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
@@ -594,9 +563,10 @@ export class Cross {
 
   /** {@link Bound} */
   async #unbind(): Promise<CrossAnswer> {
-    for (const _ of [...(this.args.asked ?? []), ...this.args.records])
+    const { asked = [], record } = this.args;
+    for (const _ of [...asked, ...(record === undefined ? [] : [record])])
       this.#answer(Cross.#unbound());
-    return { ...(await this.#finish()), unbound: true };
+    return { ...(await this.#finish(undefined)), unbound: true };
   }
 
   /** {@link Admitted} */
@@ -613,47 +583,24 @@ export class Cross {
       : this.#admitted.admissions.admission?.readyThrough;
   }
 
-  /** {@link Whole} */
-  get #over(): boolean {
-    return this.#result.bytes + this.#result.largest > LIMITS.functionResultBytes;
-  }
-
-  /** {@link Budget} */
-  async #record(at: number): Promise<number | "end"> {
-    const entry = this.args.records[at];
-    if (entry === undefined) return "end";
-    const { pushed } = entry;
-    if (this.#unbounded) {
-      this.#answer(Cross.#unbound());
-      return 0;
-    }
+  /** {@link RunsLaw} */
+  async #record({ pushed, unrun, resent }: Entry): Promise<Unflushed | undefined> {
     if (this.#reclaimed !== undefined) {
       this.#answer({
         outcome: Outcome.told({ kind: "after" }),
         readyThrough: this.#reclaimed,
         rows: [],
       });
-      return 0;
+      return undefined;
     }
-    const metrics = await this.#meter.metrics();
-    const used = Meter.usage(metrics);
-    if (this.#ran !== undefined) this.#most = Meter.most(this.#most, this.#ran, used);
-    this.#ran = used;
-    const births = Math.ceil((this.#born.size + pushed.fields.length) / LIMITS.arrayItems);
-    const room = LIMITS.pushContexts - this.#contexts - LIMITS.settleContexts - births;
-    if (at > 0 && (this.#over || room < 1 || room < this.#costliest)) return this.#end();
-    if (this.#through !== undefined && pushed.counter <= this.#through)
-      return await this.#resent(at);
-    if (entry.unrun !== undefined) {
-      await this.#refuse(pushed, entry.unrun.error, entry.unrun.gone);
-      return 0;
+    if (this.#through !== undefined && pushed.counter <= this.#through) {
+      await this.#resent(pushed, resent ?? []);
+      return undefined;
     }
-    if (
-      at > 0 &&
-      Meter.short(metrics, Meter.plus(Meter.plus(Meter.LINE, Meter.SETTLE), this.#most)) !==
-        undefined
-    )
-      return this.#end();
+    if (unrun !== undefined) {
+      await this.#refuse(pushed, unrun.error, unrun.gone);
+      return undefined;
+    }
     let prepared: readonly Prepared[] = [];
     const heads = this.#heads;
     if (heads !== undefined && (pushed.held ?? []).length > 0) {
@@ -663,25 +610,23 @@ export class Cross {
         preparation = await heads.prepare(pushed, this.#hosted);
       } catch (error) {
         const unpush = Unpushed.decode(error);
-        if (unpush?.kind === "held")
-          return this.#answers.length === 0 && at === 0 ? await this.#wait(pushed) : this.#end();
-        if (unpush?.kind === "unsnapshot") return this.#end();
+        if (unpush?.kind === "held" && this.#answers.length === 0) await this.#wait(pushed);
+        if (unpush?.kind === "held" || unpush?.kind === "unsnapshot") return undefined;
         throw error;
       }
       this.#spent.add("prepare", preparing);
       if (preparation.kind === "refused") {
         const { error, held } = heads.reject(pushed);
         await this.#refuse(pushed, error, [], held);
-        return 0;
+        return undefined;
       }
       prepared = preparation.held;
     }
-    const stepped = await this.#step(at, pushed, prepared);
-    if (stepped.kind !== "ran") {
+    const stepped = await this.#step(pushed, prepared);
+    if (stepped.kind === "refused") {
       if (heads !== undefined && (pushed.held ?? []).length > 0) await heads.unrun(pushed);
-      if (stepped.kind === "overtaken") return this.#end();
       await this.#refuse(pushed, stepped.error, []);
-      return 0;
+      return undefined;
     }
     const { ran } = stepped;
     this.#learn(ran, pushed);
@@ -695,54 +640,26 @@ export class Cross {
       await heads.hosted(ran.held.hosted, pushed.counter, (id) => this.#minted.get(id));
     if (heads !== undefined && ran.held !== undefined)
       for (const { field, table, rowId, name, left } of ran.held.held) {
-        const row = key({ table, rowId });
-        const seat = `${row}\u0000${name}`;
-        if (left.kind === "removed" || this.#bornRows.has(row)) continue;
+        if (left.kind === "removed" || this.#bornRows.has(key({ table, rowId }))) continue;
         const value = await heads.shown(field, this.#hosted);
-        const shown = digest(value);
-        const holds =
-          left.kind === "wrote"
-            ? left.digest
-            : (this.#shown.get(seat) ?? digest(recordOf(this.#snapped.get(row)?.row)?.[name]));
-        this.#shown.set(seat, shown);
-        if (holds === shown && !this.#last(at)) this.#written.set(row, { table, rowId });
-        else this.#patched({ table, rowId, field: name, value });
+        this.#rendered.push({ table, rowId, field: name, value });
       }
-    this.#pending.push({ pushed, ran, verdicts });
-    if (ran.push.rendering) await this.#flush(false);
-    return 0;
-  }
-
-  /** {@link Room} */
-  #end(): "end" {
-    this.#cut = true;
-    return "end";
+    return { pushed, ran, verdicts };
   }
 
   /** {@link Respelled} */
   readonly #hosted = (id: string): string | undefined => this.#spelled.get(id);
 
   /** {@link Hold} */
-  async #step(at: number, pushed: Sent, prepared: readonly Prepared[]): Promise<Run> {
+  async #step(pushed: Sent, prepared: readonly Prepared[]): Promise<Run> {
     const { args, ctx } = this;
-    const module = new Transport(pushed.functionName).module;
-    const handle = args.steps.find((step) => step.module === module)?.handle;
+    const handle = args.step;
     if (handle === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push names ${pushed.functionName} unstepped`);
     const { args: authored, ...rest } = pushed;
     const named = new Set(
       [...pushed.fields, ...(pushed.held ?? [])].map(({ table, rowId }) => key({ table, rowId })),
     );
-    const hosted = new Map([...this.#minted].map(([id, lineage]) => [lineage, id] as const));
-    const naming = new Set(
-      [...pushed.fields, ...(pushed.held ?? [])].map(({ table, rowId }) =>
-        key({ table, rowId: hosted.get(rowId) ?? rowId }),
-      ),
-    );
-    const refs = new Set([
-      ...pushed.fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)),
-      ...(pushed.held ?? []).map(({ field }) => field),
-    ]);
     const request: Step = {
       replicaId: args.replicaId,
       replicaRoot: args.replicaRoot,
@@ -758,27 +675,14 @@ export class Cross {
       args: authored,
       rows: [...named].flatMap((at) => {
         const row = this.#snapped.get(at);
-        return row === undefined || this.#written.has(at) ? [] : [row];
+        return row === undefined ? [] : [row];
       }),
-      written: [...this.#written].flatMap(([at, row]) => (named.has(at) ? [row] : [])),
-      holds: [...this.#holds],
-      tails: [...this.#tails].flatMap(([field, tail]) =>
-        refs.has(field) ? [{ field, tail: tail.wire }] : [],
-      ),
-      woken: [...this.#woken].map(([field, job]) => ({ field, job })),
-      named: [...this.#named.values()],
-      numbers: this.#numbers,
-      roots: this.#roots,
-      unmetered: this.#unmetered,
       ...(args.held === undefined
         ? {}
         : { held: { writer: args.held.writer, forget: [], whole: args.held.whole } }),
-      born: [...this.#bornRows.values()],
       argued: prepared.flatMap(({ argument, expected }) =>
         argument === undefined ? [] : [{ argument, value: expected ?? null }],
       ),
-      minted: [...this.#minted].map(([id, lineage]) => ({ id, lineage })),
-      left: [...this.#left.values()].filter((leaving) => naming.has(key(leaving))),
       expected: (pushed.held ?? []).flatMap(({ field }, index) => {
         const head = prepared[index];
         return head === undefined
@@ -793,8 +697,7 @@ export class Cross {
             ];
       }),
       files: await this.#files(pushed),
-      patch: this.#patch(),
-      ...(this.#last(at) ? { last: true as const } : {}),
+      roots: this.#roots,
     };
     const stepping = this.#spent.now();
     let answered: unknown;
@@ -805,14 +708,10 @@ export class Cross {
         { transactionLimits: await this.#meter.residual(Meter.plus(Meter.LINE, Meter.SETTLE)) },
       );
     } catch (error) {
-      this.#rendered.unshift(...request.patch.rendered);
-      return await this.#failed(error, at);
+      return await this.#failed(error);
     }
     this.#spent.add("step", stepping);
-    const ran = Crossed.decode(steppedValidator(), answered);
-    this.#contexts += 1 + ran.contexts;
-    this.#costliest = Math.max(this.#costliest, 1 + ran.contexts);
-    return { kind: "ran", ran };
+    return { kind: "ran", ran: Crossed.decode(steppedValidator(), answered) };
   }
 
   /** {@link Rooted} */
@@ -824,33 +723,16 @@ export class Cross {
     this.#roots = roots;
   }
 
-  /** {@link Hold}, {@link RunsLaw} */
-  async #failed(error: unknown, at: number): Promise<Run> {
+  /** {@link Hold}, {@link RunsLaw}, {@link Budget} */
+  async #failed(error: unknown): Promise<Run> {
     if (Cross.#passes(error)) throw error;
-    if (Overtaken.decode(error) !== undefined) {
-      if (at === 0) throw hostedError("EMBEDDED_INVARIANT", "a call's first record overtaken");
-      return { kind: "overtaken" };
-    }
     const limit = await Runs.limit(this.#meter, error);
-    if (limit !== undefined && at > 0) return { kind: "overtaken" };
     return { kind: "refused", error: await Runs.refusal(this.ctx, error, limit) };
   }
 
   static #passes(this: void, error: unknown): boolean {
     const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
     return data?.[Transport.REKEY] === true || Unpushed.decode(error) !== undefined;
-  }
-
-  /** {@link SeatedLaw} */
-  #last(at: number): boolean {
-    return at + 1 === this.args.records.length;
-  }
-
-  /** {@link Hold} */
-  #patch(): Patch {
-    const rendered = this.#rendered;
-    this.#rendered = [];
-    return { rendered };
   }
 
   async #files(pushed: Sent): Promise<Step["files"]> {
@@ -867,28 +749,15 @@ export class Cross {
   }
 
   #learn(ran: Ran, pushed: Sent): void {
-    this.#unmetered = Meter.more(this.#unmetered, ran.unmetered);
-    for (const pair of ran.named) this.#named.set(`${pair.table}\u0000${pair.id}`, pair);
-    this.#numbers = ran.numbers;
-    this.#roots = ran.roots;
-    for (const row of ran.written) this.#written.set(key(row), row);
     for (const { table, id, localId } of new Inserts(pushed.inserts).taken(
       ran.push.effects?.inserts ?? "",
     )) {
-      this.#written.set(key({ table, rowId: id }), { table, rowId: id });
       this.#minted.set(id, localId);
-      this.#named.set(`${table}\u0000${id}`, { table, id, lineage: localId });
       if (this.#inserted.has(key({ table, rowId: localId })))
         this.#inserted.add(key({ table, rowId: id }));
     }
-    for (const { field, job } of ran.woken) this.#woken.set(field, job);
     for (const row of ran.dropped) this.#dropped.set(key(row), row);
-    for (const { field } of pushed.held ?? []) this.#holds.add(field);
-    for (const owed of ran.owed) {
-      const row = { table: owed.table, rowId: owed.id };
-      this.#owed.set(key(row), owed);
-      this.#written.set(key(row), row);
-    }
+    for (const owed of ran.owed) this.#owed.set(key({ table: owed.table, rowId: owed.id }), owed);
     const { held } = ran;
     if (held === undefined) return;
     for (const leaving of held.left)
@@ -896,64 +765,50 @@ export class Cross {
     for (const row of held.gone) this.#gone.set(key(row), row);
     for (const row of held.born) this.#bornRows.set(key(row), row);
     for (const { id, lineage } of held.spelled) this.#spelled.set(lineage, id);
-    for (const { table, rowId, name, left } of held.held) {
-      const at = `${key({ table, rowId })}\u0000${name}`;
-      if (left.kind === "removed") this.#removed.add(at);
-      else this.#removed.delete(at);
-    }
+    for (const { table, rowId, name, left } of held.held)
+      if (left.kind === "removed") this.#removed.add(`${key({ table, rowId })}\u0000${name}`);
   }
 
   /** {@link SettledLaw}, {@link Hold} */
-  async #flush(last: boolean): Promise<Awaited<ReturnType<Heads["log"]>> | undefined> {
+  async #flush(
+    pending: Unflushed | undefined,
+  ): Promise<Awaited<ReturnType<Heads["log"]>> | undefined> {
     const { ctx } = this;
-    const pending = this.#pending.splice(0);
-    const filing = last && this.#admitted.kind !== "unread";
-    const heads = filing ? this.#heads : undefined;
-    if (pending.length === 0 && heads === undefined && !filing) return undefined;
+    if (this.#admitted.kind === "unread") return undefined;
     const logging = this.#spent.now();
-    const handed = new Map<string, Handed>();
-    for (const { ran } of pending)
-      for (const { field, tail } of ran.push.tails)
-        handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
-    const snapshot = ctx.meta.getSnapshotTs();
-    const tails = await Author.handed(
-      ctx.db,
-      snapshot,
-      [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
-    );
     const admissions = this.#admissions;
-    const insertions = this.#insertions;
-    const fences = this.#fences;
-    const answers: { pending: Unflushed; logged: Awaited<ReturnType<typeof logged>> }[] = [];
-    for (const each of pending) {
-      const { tails: _tails, ...record } = each.ran.push;
+    let answered: Awaited<ReturnType<typeof logged>> | undefined;
+    if (pending !== undefined) {
+      const { tails: sent, ...record } = pending.ran.push;
+      const handed = new Map<string, Handed>();
+      for (const { field, tail } of sent)
+        handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
+      const tails = await Author.handed(
+        ctx.db,
+        ctx.meta.getSnapshotTs(),
+        [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
+      );
       const replicas = await admissions.next(record);
       const framed = await framing(this.#room, record);
-      answers.push({
-        pending: each,
-        logged: await logged(
-          ctx,
-          record,
-          tails,
-          { replicas, admissions, insertions, fences },
-          this.#spent,
-          framed.at,
-        ),
-      });
+      answered = await logged(
+        ctx,
+        record,
+        tails,
+        { replicas, admissions, insertions: this.#insertions, fences: this.#fences },
+        this.#spent,
+        framed.at,
+      );
       await roomed(this.#room, record, framed);
       // docs/spec/sync/keys.yaml, Borne
       for (const root of record.roots ?? []) await new Keyrings(ctx).append(ctx, root, true);
-      if ((record.roots ?? []).length > 0) await this.#rooting(this.#roots);
       for (const { principal, table, row } of record.admits ?? [])
         await new Keyrings(ctx).admit(ctx, principal, table, row);
     }
-    const folded = heads === undefined ? undefined : await heads.log(admissions);
-    if (last) {
-      await admissions.file();
-      await admissions.close();
-    }
+    const folded = this.#heads === undefined ? undefined : await this.#heads.log(admissions);
+    await admissions.file();
+    await admissions.close();
     this.#spent.add("log", logging);
-    for (const { pending: each, logged: answered } of answers) await this.#settled(each, answered);
+    if (pending !== undefined && answered !== undefined) await this.#settled(pending, answered);
     if (folded !== undefined)
       for (const landed of Paged.decode(folded.landed)) this.#landed.push(landed);
     return folded;
@@ -963,7 +818,7 @@ export class Cross {
     { pushed, ran, verdicts }: Unflushed,
     {
       rendered,
-      tails,
+      tails: _tails,
       born,
       admission: _admission,
       ...answered
@@ -973,14 +828,6 @@ export class Cross {
     for (const { field, kind } of ran.kinds)
       if (births.has(field)) this.#born.set(field, ensureKind(kind));
     const digests = new Map(ran.digests.map(({ field, digest }) => [field, digest]));
-    const viewed = new Map(ran.fresh.map(({ field, tail }) => [field, new Handed(tail)]));
-    for (const { field, tail } of tails)
-      viewed.set(field, (viewed.get(field) ?? new Handed()).merge(tail));
-    for (const [field, tail] of viewed) {
-      const digest = digests.get(field);
-      const wire = digest === undefined ? tail.wire : { ...tail.wire, digest };
-      this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(wire));
-    }
     if (ran.push.rendering) await this.#render(ran, rendered, digests);
     this.#answer({
       ...answered,
@@ -1013,19 +860,13 @@ export class Cross {
         if (held === undefined || "digest" in held) continue;
       const base: Value | undefined =
         held !== undefined && "value" in held ? decodeValue(held.value) : undefined;
-      this.#patched({
+      this.#rendered.push({
         table: owner.table,
         rowId: owner.rowId,
         field: owner.name,
         ...(await Cross.#rendering(this.ctx.db, base, cuts)),
       });
     }
-  }
-
-  /** {@link Hold}, {@link Snapshot} */
-  #patched(render: Render): void {
-    this.#written.set(key(render), { table: render.table, rowId: render.rowId });
-    this.#rendered.push(render);
   }
 
   /** {@link Rendered} */
@@ -1046,18 +887,13 @@ export class Cross {
   }
 
   #answer(held: Answer): void {
-    const bytes = DocumentSize.value(held);
-    this.#result.bytes += bytes;
-    this.#result.largest = Math.max(this.#result.largest, bytes);
     this.#answers.push(held);
     for (const { field, digest, own } of Paged.decode(held.bare ?? [])) {
       if (this.#bare.has(field)) continue;
-      const landed: Landed = {
+      this.#bare.set(field, {
         field,
         chunks: { kind: "unstarted", row: { digest }, ...(own === undefined ? {} : { own }) },
-      };
-      this.#bare.set(field, landed);
-      this.#result.bytes += DocumentSize.value(landed);
+      });
     }
   }
 
@@ -1088,54 +924,26 @@ export class Cross {
   }
 
   /** {@link Resend}, {@link Born} */
-  async #resent(at: number): Promise<number | "end"> {
-    await this.#flush(false);
-    const resent: (typeof this.args.records)[number][] = [];
-    for (const entry of this.args.records.slice(at)) {
-      if (this.#through === undefined || entry.pushed.counter > this.#through) break;
-      resent.push(entry);
-    }
-    const admissions = this.#admissions;
-    let answered = 0;
-    for (const { pushed, resent: roots } of resent) {
-      const told = (await admissions.next(await this.#claimed(pushed))).answer();
-      if (told === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", "a resent record its admission row admits to run");
-      if (answered > 0 && this.#over) {
-        this.#cut = true;
-        break;
-      }
-      this.#answer({ ...told, rows: [] });
-      answered += 1;
-      // docs/spec/sync/keys.yaml, Borne
-      const keyrings = new Keyrings(this.ctx);
-      const unfiled = await keyrings.unfiled(roots ?? []);
-      for (const root of unfiled) await keyrings.append(this.ctx, root, true);
-      if (unfiled.length > 0) await this.#rooting(this.#roots);
-      if (Outcome.cuts(told.outcome, { kind: "pushed" })) {
-        this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
-        break;
-      }
-      if (told.held?.each.includes(LETTER.reminted) === true) {
-        this.#reclaimed = pushed.counter;
-        break;
-      }
-    }
-    return this.#admitted.kind === "viewed" ? this.#end() : answered - 1;
+  async #resent(pushed: Sent, roots: NonNullable<Entry["resent"]>): Promise<void> {
+    const told = (await this.#admissions.next(await this.#claimed(pushed))).answer();
+    if (told === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a resent record its admission row admits to run");
+    this.#answer({ ...told, rows: [] });
+    // docs/spec/sync/keys.yaml, Borne
+    const keyrings = new Keyrings(this.ctx);
+    for (const root of await keyrings.unfiled(roots)) await keyrings.append(this.ctx, root, true);
   }
 
-  /** {@link Admitted}, {@link Collected}, {@link Room} */
+  /** {@link Admitted}, {@link Collected} */
   async #refuse(
     pushed: Sent,
     error: Refused,
     gone: readonly Dropped[],
     held?: readonly HeldAnswer[],
   ): Promise<void> {
-    await this.#flush(false);
     const { ctx } = this;
     for (const row of gone) this.#dropped.set(key(row), row);
-    const admissions = this.#admissions;
-    const replicas = await admissions.next(await this.#claimed(pushed));
+    const replicas = await this.#admissions.next(await this.#claimed(pushed));
     const told = replicas.answer();
     if (told !== undefined) {
       this.#answer({ ...told, rows: [] });
@@ -1153,13 +961,10 @@ export class Cross {
     await rooms.release(writer, pushed.counter);
     await rooms.pass(writer, pushed.claims ?? pushed.failed?.claims ?? []);
     this.#answer({ ...settled, rows: [] });
-    if (settled.outcome === Cross.#unbound().outcome) this.#unbounded = true;
-    if (Outcome.cuts(settled.outcome, { kind: "pushed" }))
-      this.#reclaimed = Math.max(this.#reclaimed ?? settled.readyThrough, settled.readyThrough);
   }
 
   /** {@link Hold} */
-  async #wait(pushed: Sent): Promise<0 | "end"> {
+  async #wait(pushed: Sent): Promise<void> {
     const rows = new Map<string, { table: string; rowId: string }>();
     for (const { table, rowId } of pushed.held ?? [])
       if (!this.#inserted.has(key({ table, rowId })))
@@ -1198,7 +1003,7 @@ export class Cross {
         ),
         [],
       );
-      return 0;
+      return;
     }
     this.#answer({
       outcome: "held",
@@ -1206,16 +1011,14 @@ export class Cross {
       rows: [],
       wait: { ...wait, backlog },
     });
-    return "end";
   }
 
   /** {@link Hold}, {@link Born} */
-  async #finish(): Promise<CrossAnswer> {
-    const folded = await this.#flush(true);
+  async #finish(pending: Unflushed | undefined): Promise<CrossAnswer> {
+    const folded = await this.#flush(pending);
     await new Collect(this.ctx).start(new Pass(this.ctx), [...this.#dropped.values()]);
     await this.#fences.close();
     if (this.#born.size > 0) await this.#birth();
-    const { rendered } = this.#patch();
     const owed = [...this.#owed.values()];
     const landed = [...this.#bare.values(), ...this.#landed];
     const caps =
@@ -1225,14 +1028,13 @@ export class Cross {
         : undefined;
     return {
       answers: this.#answers,
-      room: await this.#roomed(),
       ...(landed.length === 0 ? {} : { chunks: Paged.encode(landed) }),
       ...(caps === undefined ? {} : { caps }),
-      contexts: this.#contexts,
+      contexts: pending === undefined ? 0 : 1 + pending.ran.contexts,
       segments: Object.entries(this.#spent.wire.spent).map(([name, ms]) => ({ name, ms })),
       final: {
         owed,
-        rendered,
+        rendered: this.#rendered,
         entered: folded?.entered ?? [],
         woken: folded?.woken ?? [],
         removed: [...this.#removed],
@@ -1264,33 +1066,6 @@ export class Cross {
           moved: [...(control.moved ?? []), { field, name: owner.name }],
         });
     }
-  }
-
-  /** {@link Room} */
-  async #roomed(): Promise<number> {
-    if (this.#cut) return 0;
-    const metrics = await this.#meter.metrics();
-    const each =
-      this.#ran === undefined
-        ? this.#most
-        : Meter.most(this.#most, this.#ran, Meter.usage(metrics));
-    const line = Meter.plus(Meter.LINE, Meter.SETTLE);
-    if (Meter.short(metrics, Meter.plus(line, each)) !== undefined) return 0;
-    const answered =
-      this.#result.largest === 0
-        ? Number.POSITIVE_INFINITY
-        : Math.floor((LIMITS.functionResultBytes - this.#result.bytes) / this.#result.largest);
-    const left =
-      LIMITS.pushContexts -
-      this.#contexts -
-      LIMITS.settleContexts -
-      Math.ceil(this.#born.size / LIMITS.arrayItems);
-    const contexts =
-      this.#costliest === 0 ? LIMITS.arrayItems : Math.max(1, Math.floor(left / this.#costliest));
-    return Math.max(
-      0,
-      Math.min(LIMITS.arrayItems, answered, contexts, Meter.many(metrics, each, line) + 1),
-    );
   }
 
   static #unbound(this: void): Answer {

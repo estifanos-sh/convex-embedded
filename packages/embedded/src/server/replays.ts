@@ -34,7 +34,7 @@ import {
   mutationTransportValidator,
   type Pushed,
   type PushedField,
-  type Rerun,
+  type HeldValue,
   type HostedRow,
   type Step,
   type Stepped,
@@ -45,7 +45,6 @@ import type { HeldLeft } from "../component/chunked/heads";
 import { type Expected, Matched } from "./matched";
 import { Lineage } from "../component/sequenced/lineage";
 import { Missed } from "./missed";
-import { Overtaken } from "./overtaken";
 import { Bases } from "./bases";
 import { type Capture, memberKey, type Render } from "./capture";
 import type { Installation } from "./installation";
@@ -157,12 +156,7 @@ export class Replays {
     authored: Record<string, unknown>,
   ): Promise<Joined | Forwarded> {
     const { installation } = this.mutation;
-    const room = "join" in transport ? transport.join.room : undefined;
-    const opened: Opened = {
-      count: 0,
-      state: { kind: "open" },
-      ...(room === undefined ? {} : { room }),
-    };
+    const opened: Opened = { count: 0, state: { kind: "open" } };
     const guarded = Transport.ctx(
       Meter.guard(ctx, installation.loads, opened, []),
       this.replayable ? "public" : "internal",
@@ -362,12 +356,6 @@ export class Replays {
   ): Promise<Ran> {
     const { installation } = this.mutation;
     const { pushed, identity } = step;
-    const replay: Rerun = {
-      ...step,
-      written: new Set(step.written.map(({ table, rowId }) => `${table}\u0000${rowId}`)),
-      holds: new Set(step.holds ?? []),
-      woken: new Map(step.woken.map(({ field, job }) => [field, job])),
-    };
     const contractId = wireContractId(step.contractId);
     const writer = Writer.replica(step.replicaId).bytes.slice().buffer;
     const files = pushed.files.map(({ ordinal, frame }, at) => ({
@@ -379,7 +367,7 @@ export class Replays {
       ctx,
       installation,
       {
-        replay,
+        replay: step,
         files,
         source: (capture) =>
           new Bases(
@@ -387,14 +375,12 @@ export class Replays {
             installation,
             Bases.named(pushed.fields),
             (pushed.held ?? []).map(({ table, rowId }) => ({ table, rowId })),
-            replay.written,
             async (table: string, field: string, value: Value) =>
               await capture().lineages.hosted(table, field, value),
             (table: string, field: string, value: Value) =>
               capture().lineages.placed(table, field, value),
             (pairs) => capture().lineages.hand(pairs, []),
             async (table: string, rowId: string) => await capture().base(table, rowId),
-            replay.tails,
             new Inserts(pushed.inserts).minted,
             step.rows,
           ),
@@ -405,15 +391,6 @@ export class Replays {
     run.capture.rooting(step.roots);
     const heldStep = step.held !== undefined;
     if (heldStep) run.capture.defer();
-    const taken = new Map(step.minted.map(({ id, lineage }) => [id, lineage]));
-    const minters = new Map([...taken].map(([id, localId]) => [localId, id] as const));
-    const born = new Set((step.born ?? []).map(({ table, rowId }) => `${table}\u0000${rowId}`));
-    for (const { table, rowId, name } of pushed.held ?? []) {
-      const row = minters.get(rowId) ?? rowId;
-      if (born.has(`${table}\u0000${row}`)) run.capture.bear(table, row, name);
-    }
-    for (const { table, rowId, name, value } of step.left)
-      run.capture.head(table, rowId, name, value);
     await this.mutation.declaration.sealed.ensure(run.capture, authored);
     const handed = this.handed(
       authored,
@@ -461,7 +438,7 @@ export class Replays {
           localId === undefined ? [] : [[`${owner}\u0000${localId}`, id] as const],
         ),
       );
-      return hosted.get(`${table}\u0000${rowId}`) ?? minters.get(rowId) ?? rowId;
+      return hosted.get(`${table}\u0000${rowId}`) ?? rowId;
     };
     const verdicts = await author.verdicts(pushed.fields, names);
     const holding = new Set(
@@ -485,8 +462,6 @@ export class Replays {
       if (found === null || !equalValues(value, fieldValue(found, field))) unheld.push(entry);
     }
     const headed = unheld.some(({ inserted }) => !inserted);
-    const holds = replay.holds;
-    if (holds !== undefined && unheld.some(({ ref }) => holds.has(ref))) throw Overtaken.encode(0);
     const starts = entries.filter(
       ({ inserted, kind, value }) =>
         inserted &&
@@ -519,24 +494,19 @@ export class Replays {
     const fresh = new Map<string, string>();
     const rows = new Map<string, string>();
     for (const { table, rowId, ref } of [...verdicts, ...(run.source?.adopted ?? [])]) {
-      if (replay.woken.has(ref) || fresh.has(ref)) continue;
+      if (fresh.has(ref)) continue;
       const row = `${table}\u0000${rowId}`;
-      const job =
-        rows.get(row) ??
-        [...(this.installation.kinds.get(table)?.keys() ?? [])]
-          .map((name) => replay.woken.get(Lineage.ref(table, rowId, name)))
-          .find((woke) => woke !== undefined) ??
-        (await new Settles(ctx.scheduler).logged(table, rowId));
+      const job = rows.get(row) ?? (await new Settles(ctx.scheduler).logged(table, rowId));
       rows.set(row, job);
       fresh.set(ref, job);
     }
-    const woken = (ref: string): string | undefined => replay.woken.get(ref) ?? fresh.get(ref);
+    const woken = (ref: string): string | undefined => fresh.get(ref);
     const args: LogEntry = {
       writer,
       ...(identity === undefined ? {} : { identity }),
-      root: replay.replicaRoot,
+      root: step.replicaRoot,
       envelope: await capture.lineages.claimed(
-        new Envelopes(replay.replicaId, contractId).encode({
+        new Envelopes(step.replicaId, contractId).encode({
           ...pushed,
           args: authored,
           functionName,
@@ -544,11 +514,11 @@ export class Replays {
       ),
       clock: pushed.clock,
       minted: pushed.minted,
-      ...(replay.from === undefined ? {} : { from: replay.from }),
+      ...(step.from === undefined ? {} : { from: step.from }),
       rows: claimedRows(pushed),
       ...keptRows(pushed),
-      acked: replay.acked,
-      epoch: replay.epoch,
+      acked: step.acked,
+      epoch: step.epoch,
       outcome,
       effects: {
         inserts: Taken.encode(inserts.taken),
@@ -573,7 +543,7 @@ export class Replays {
           verdicts.length === 0 &&
           ![...capture.ledger.rows()].some(({ deleted }) => deleted),
       }),
-      seq: replay.seq,
+      seq: step.seq,
       fields: await Promise.all(
         verdicts.map(async (verdict) => {
           const cuts = viewed.get(verdict);
@@ -593,7 +563,7 @@ export class Replays {
         rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
       ),
       bump: Paged.encode(capture.fenced()),
-      tails: Replays.#handed(run.source?.tails(names) ?? [], verdicts, replay.replicaId),
+      tails: Replays.#handed(run.source?.tails(names) ?? [], verdicts, step.replicaId),
       adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({
         field: ref,
         owner: { table, rowId, name: field },
@@ -620,20 +590,15 @@ export class Replays {
     };
     let unspelled: Unspelled | undefined;
     const unspelling = (): Unspelled =>
-      (unspelled ??= Replays.#unspelled(
-        taken,
-        minted,
-        capture.lineages.learned(replay.named, took),
-      ));
+      (unspelled ??= Replays.#unspelled(minted, capture.lineages.learned([], took)));
     const bornNow = new Set(inserts.taken.map(({ table, id }) => `${table}\u0000${id}`));
     const expected = new Map(step.expected.map((head) => [head.field, head] as const));
-    const leaves: Step["left"] = [];
+    const leaves: HeldValue[] = [];
     const carried: { table: string; rowId: string; name: string }[] = [];
     let held: Ran["held"];
     const seated = new Set<string>();
     if (heldStep) {
       await capture.seat();
-      if (step.last !== true) await capture.flush();
       const lefts: HeldLeft[] = [];
       for (const entry of pushed.held ?? []) {
         const { name, emptied, field } = entry;
@@ -644,7 +609,7 @@ export class Replays {
         const value = (await capture.ledger.left(table, rowId, name))?.value;
         if (value !== undefined && value !== null) {
           carried.push({ table, rowId, name });
-          if (born.has(row) || bornNow.has(row)) leaves.push({ table, rowId, name, value });
+          if (bornNow.has(row)) leaves.push({ table, rowId, name, value });
         }
         lefts.push({
           ...entry,
@@ -687,7 +652,7 @@ export class Replays {
     const same = Same.encode(digests.places);
     if (rendering) {
       await this.#rendered(capture, verdicts, merged);
-      const hosted = await this.#folds(ctx, capture, unheld, [...step.left, ...carried]);
+      const hosted = await this.#folds(ctx, capture, unheld, carried);
       if (held !== undefined && hosted.length > 0) held = { ...held, hosted };
     }
     await run.owe();
@@ -705,7 +670,7 @@ export class Replays {
       written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
         (rendering || plain) && !took.has(id) ? [{ table, rowId: id }] : [],
       ),
-      named: capture.lineages.learned(replay.named, took),
+      named: capture.lineages.learned([], took),
       numbers: capture.lineages.numbers,
       roots: capture.roots,
       unmetered: run.unmetered,
@@ -716,7 +681,7 @@ export class Replays {
         const row = `${table}\u0000${id}`;
         // docs/spec/mutations/nested.yaml, Seated; docs/spec/fields/log.yaml, Inserted
         const own = Object.entries(plain).filter(
-          ([name]) => born.has(row) || bornNow.has(row) || !seated.has(`${row}\u0000${name}`),
+          ([name]) => bornNow.has(row) || !seated.has(`${row}\u0000${name}`),
         );
         return own.length === 0
           ? []
@@ -1004,15 +969,13 @@ export class Replays {
    * before hosted on both sides. */
   static #unspelled(
     this: void,
-    handed: ReadonlyMap<string, string>,
     minted: ReadonlyMap<string, string>,
     learned: readonly { id: string; lineage: string }[],
   ): Unspelled {
-    const own = new Map(minted);
-    for (const { id, lineage } of learned) if (lineage !== id) own.set(id, lineage);
-    const spelled = new Map([...handed, ...own]);
+    const spelled = new Map(minted);
+    for (const { id, lineage } of learned) if (lineage !== id) spelled.set(id, lineage);
     return {
-      spelling: new Names((id) => own.get(id)),
+      spelling: new Names((id) => spelled.get(id)),
       minted: new Set(spelled.values()),
       spelled,
     };

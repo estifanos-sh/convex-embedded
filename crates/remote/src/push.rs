@@ -749,7 +749,7 @@ pub(crate) fn epoch(epoch: &Epoch) -> Value {
 }
 
 /// docs/spec/sync/push.yaml, Sent; docs/spec/sync/reset.md, Pushed; docs/spec/mutations/admission.yaml, Partitioned, Carried
-pub(crate) struct Batch<'a> {
+pub(crate) struct PushCall<'a> {
     pub carried: bool,
     pub epoch: &'a Epoch,
     pub partition: Option<&'a str>,
@@ -762,12 +762,13 @@ pub(crate) struct Batch<'a> {
     pub held: Option<&'a HeldCall>,
     /// docs/spec/mutations/admission.yaml, Asked
     pub asked: Option<Vec<Json<'a>>>,
-    pub records: Vec<Json<'a>>,
+    /// docs/spec/sync/push.yaml, Batch
+    pub record: Option<Json<'a>>,
     /// docs/spec/fields/log.yaml, Hold
     pub waited: Option<(u64, u64)>,
 }
 
-impl<'a> Batch<'a> {
+impl<'a> PushCall<'a> {
     fn request(self) -> Json<'a> {
         let mut request = Vec::with_capacity(15);
         if let Some(acked) = self.acked {
@@ -786,14 +787,14 @@ impl<'a> Batch<'a> {
         if let Some(held) = self.held {
             request.push(("held", held.json()));
         }
-        request.push(("kind", Json::Text("batch")));
+        request.push(("kind", Json::Text("push")));
         if let Some(partition) = self.partition {
             request.push(("partition", Json::Text(partition)));
         }
-        request.extend([
-            ("records", Json::List(self.records)),
-            ("replicaId", Json::Text(self.replica.as_str())),
-        ]);
+        if let Some(record) = self.record {
+            request.push(("record", record));
+        }
+        request.push(("replicaId", Json::Text(self.replica.as_str())));
         if self.root != self.replica {
             request.push(("replicaRoot", Json::Text(self.root.as_str())));
         }
@@ -1048,9 +1049,9 @@ pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 /// docs/spec/sync/push.yaml, Answered, Batch
 pub(crate) type RowGrant = (String, String, Vec<(String, String, i64)>);
 
-pub(crate) struct Batched {
+/// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
+pub(crate) struct PushAnswer {
     pub(crate) answers: Vec<RecordAnswer>,
-    pub(crate) room: usize,
     pub(crate) landed: Vec<(String, value::Shared)>,
     pub(crate) grants: Vec<RowGrant>,
     /// docs/spec/mutations/admission.yaml, Unbound
@@ -1150,34 +1151,33 @@ impl Wait {
 }
 
 impl RecordAnswer {
-    /// docs/spec/sync/push.yaml, Batch; docs/spec/fields/log.yaml, Hold
-    pub(crate) fn decode_batch<'a>(
+    /// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked; docs/spec/fields/log.yaml, Hold
+    pub(crate) fn decode_push<'a>(
         answer: &Returned,
-        sent: impl ExactSizeIterator<Item = &'a PushEnvelope>,
-    ) -> RemoteResult<Batched> {
+        sent: impl Iterator<Item = &'a PushEnvelope>,
+    ) -> RemoteResult<PushAnswer> {
         let shared = answer.shared();
-        let batch = Spans::exact(
+        let push = Spans::exact(
             shared.bytes(),
-            "batch answer",
-            &["answers", "room", "chunks", "grants", "unbound", "trace"],
+            "push answer",
+            &["answers", "chunks", "grants", "unbound", "trace"],
         )?;
-        let room = batch.index("room")?;
-        let unbound = batch
+        let unbound = push
             .optional_boolean("unbound")?
             .is_some_and(|unbound| unbound);
-        let trace = Hosted::decode(batch.required("trace")?)?;
-        let answers = batch.array("answers")?;
-        if answers.len() > sent.len() {
+        let trace = Hosted::decode(push.required("trace")?)?;
+        let mut answered = push.array("answers")?;
+        let answers = sent
+            .zip(answered.by_ref())
+            .map(|(record, answer)| Self::decode(shared, answer, record))
+            .collect::<RemoteResult<_>>()?;
+        if answered.next().is_some() {
             return Err(RemoteError::protocol(
-                "embedded:push answered more records than its batch carried",
+                "embedded:push answered more counters than its call carried",
             ));
         }
-        let answers = answers
-            .zip(sent)
-            .map(|(answer, record)| Self::decode(shared, answer, record))
-            .collect::<RemoteResult<_>>()?;
         let mut landed = Vec::new();
-        for each in batch.paged("chunks")? {
+        for each in push.paged("chunks")? {
             let each = Spans::exact(each, "landed chunks", &["field", "chunks"])?;
             landed.push((
                 each.string("field")?,
@@ -1185,7 +1185,7 @@ impl RecordAnswer {
             ));
         }
         let mut grants = Vec::new();
-        for each in batch.paged("grants")? {
+        for each in push.paged("grants")? {
             let each = Spans::exact(each, "birth grant", &["table", "rowId", "caps"])?;
             let caps = each
                 .array("caps")?
@@ -1193,9 +1193,8 @@ impl RecordAnswer {
                 .collect::<RemoteResult<Vec<_>>>()?;
             grants.push((each.string("table")?, each.string("rowId")?, caps));
         }
-        Ok(Batched {
+        Ok(PushAnswer {
             answers,
-            room,
             landed,
             grants,
             unbound,

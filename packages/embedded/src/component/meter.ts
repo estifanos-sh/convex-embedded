@@ -34,7 +34,6 @@ import type {
   Line,
   Ranged,
   Replay,
-  Room,
   Settle,
   Started,
   System,
@@ -68,12 +67,9 @@ export interface Bodied extends Counted {
   readonly started: Counted;
 }
 
-/** {@link System}, {@link Room} */
+/** {@link System} */
 export interface Opened {
   count: number;
-  /** {@link Room} */
-  room?: number;
-  /** {@link Room} */
   state: { kind: "open" } | { kind: "failed"; error: Error };
   /** {@link Guarded} */
   covered?: Set<string>;
@@ -466,29 +462,9 @@ export class Meter {
     return { ...ctx, runQuery, runMutation };
   }
 
-  /** {@link Room} */
+  /** {@link System} */
   static #open(this: void, opened: Opened | undefined): void {
-    if (opened === undefined) return;
-    if (opened.room !== undefined && opened.count >= opened.room) {
-      const error = new ConvexError({
-        code: "EMBEDDED_INADMISSIBLE",
-        refusal: "limitExceeded",
-        message: Limit.contexts(),
-      });
-      if (opened.state.kind === "open") opened.state = { kind: "failed", error };
-      throw error;
-    }
-    opened.count += 1;
-  }
-
-  /** {@link Room} */
-  static past(this: void, error: unknown): Error | undefined {
-    return error instanceof ConvexError &&
-      typeof error.data === "object" &&
-      error.data !== null &&
-      Reflect.get(error.data, "message") === Limit.contexts()
-      ? error
-      : undefined;
+    if (opened !== undefined) opened.count += 1;
   }
 
   async #call(

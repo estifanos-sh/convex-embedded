@@ -67,7 +67,7 @@ const named = (reference: unknown): string => {
 export class Deployment {
   /** The name a push's one crossing goes by, which the harnesses count. */
   static readonly PUSH = "fields:push";
-  /** `fields:push`'s part the held fields take: `Heads` over the call's records, each prepared
+  /** `fields:push`'s part the held fields take: `Heads` over the call's one record, prepared
    * and judged as `component/crossing.ts` does around a record's step, with the step's run already
    * made by the harness (`./carried.ts`). */
   static readonly #push = mutation({
@@ -78,13 +78,17 @@ export class Deployment {
       return headsAnsweredValidator();
     },
     handler: async (ctx, { heads }) => {
-      const records = heads.records.map(({ counter, argued, declared, wrote, held }) => ({
-        counter,
-        ...(argued === undefined ? {} : { argued }),
-        ...(declared === undefined ? {} : { declared }),
-        wrote: Paged.decode(wrote),
-        held: Paged.decode(held),
-      }));
+      const sent = heads.record;
+      const record =
+        sent === undefined
+          ? undefined
+          : {
+              counter: sent.counter,
+              ...(sent.argued === undefined ? {} : { argued: sent.argued }),
+              ...(sent.declared === undefined ? {} : { declared: sent.declared }),
+              wrote: Paged.decode(sent.wrote),
+              held: Paged.decode(sent.held),
+            };
       const holds = new Heads(
         ctx,
         {
@@ -95,7 +99,7 @@ export class Deployment {
           ...(heads.identity === undefined ? {} : { identity: heads.identity }),
         },
         Paged.decode(heads.places),
-        records.map(({ held }) => held),
+        record?.held ?? [],
         new Set(Paged.decode(heads.born).map(({ table, rowId }) => `${table}\u0000${rowId}`)),
         new Room(ctx),
       );
@@ -104,8 +108,8 @@ export class Deployment {
       );
       const hosted = (id: string): string | undefined => spelled.get(id);
       const admissions = new Admissions(ctx, undefined, await holds.view());
-      const answered: HeadsAnswer["records"] = [];
-      for (const record of records) {
+      let answered: HeadsAnswer["record"];
+      if (record !== undefined) {
         const prepared = await holds.prepare(record, hosted);
         if (prepared.kind === "refused") {
           const { error, held } = holds.reject(record);
@@ -135,16 +139,16 @@ export class Deployment {
                 }
               : { kind: "argued", counter: record.counter, values: argued },
           );
-        answered.push({
+        answered = {
           counter: record.counter,
           held: Paged.encode(
             await holds.judge(record, prepared.held, record.held, record.wrote, hosted),
           ),
-        });
+        };
       }
       const folded = await holds.log(admissions);
       await admissions.close();
-      return { records: answered, ...folded };
+      return { ...(answered === undefined ? {} : { record: answered }), ...folded };
     },
   });
 

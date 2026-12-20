@@ -196,14 +196,14 @@ export class Carry {
     return { store, deployment };
   }
 
-  /** One run of `records` in `ctx`'s transaction as `server/runs.ts` makes it: each record's
-   * rows read before it runs, its held fields carried as its handler `left` them, and its run's one
-   * `fields.push`, whose folds the run writes into its rows (`server/carry.ts`), rolled back whole
-   * where the push throws; with what the push was handed. */
+  /** One call's run of the record holding `entries` in `ctx`'s transaction as `server/runs.ts`
+   * makes it: its rows read before it runs, its held fields carried as its handler `left` them,
+   * and its run's one `fields.push`, whose folds the run writes into its rows (`server/carry.ts`),
+   * rolled back whole where the push throws; with what the push was handed. */
   async #carried(
     ctx: Ctx,
     deployment: Deployment,
-    records: readonly (readonly HeldField[])[],
+    entries: readonly HeldField[],
     left: (entry: HeldField) => Left = () => UNWRITTEN,
     writer = WRITER,
     handle: (run: Run) => Promise<void> = async () => undefined,
@@ -220,17 +220,15 @@ export class Carry {
       stood: async (table: string, rowId: string) =>
         await deployment.stood(ctx.version, table, rowId),
     };
-    for (const entries of records) {
-      await run.read(entries, bases);
-      await handle(run);
-      run.add({
-        counter: entries[0]?.counter ?? 0,
-        wrote: entries.flatMap((entry) =>
-          left(entry).kind === "unwritten" ? [] : [{ table: entry.table, rowId: entry.rowId }],
-        ),
-        held: entries.map((entry) => ({ ...entry, left: left(entry) })),
-      });
-    }
+    await run.read(entries, bases);
+    await handle(run);
+    run.add({
+      counter: entries[0]?.counter ?? 0,
+      wrote: entries.flatMap((entry) =>
+        left(entry).kind === "unwritten" ? [] : [{ table: entry.table, rowId: entry.rowId }],
+      ),
+      held: entries.map((entry) => ({ ...entry, left: left(entry) })),
+    });
     const args = run.take();
     const answer = await deployment.push(ctx, ctx.version, args);
     await run.enter(answer);
@@ -384,7 +382,7 @@ export class Carry {
         const carried = await this.#carried(
           ctx,
           deployment,
-          [entries],
+          entries,
           (): Left =>
             stand === "replaced"
               ? { kind: "wrote", digest: digest(this.shape.items), value: this.shape.items }

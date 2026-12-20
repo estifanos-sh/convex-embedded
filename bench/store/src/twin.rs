@@ -1354,7 +1354,6 @@ impl<'a> System<'a> {
                 .queue
                 .first()
                 .and_then(|counter| u64::try_from(*counter + SKEW).ok()),
-            false,
         );
         if !self.guard(keyed.map_err(|error| error.to_string()))? {
             self.say(format!(
@@ -1375,7 +1374,6 @@ impl<'a> System<'a> {
                     .queue
                     .first()
                     .and_then(|counter| u64::try_from(*counter + SKEW).ok()),
-                false,
             );
             if !self.guard(keyed.map_err(|error| error.to_string()))? {
                 self.say(format!("d{} still waits", d + 1));

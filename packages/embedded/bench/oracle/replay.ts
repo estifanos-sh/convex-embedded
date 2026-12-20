@@ -24,7 +24,6 @@ import { Hex } from "../../src/lib/digest";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Minted } from "../../src/lib/minted";
-import { LIMITS } from "../../src/lib/limits";
 import { Writer } from "../../src/sequence/writer";
 import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
@@ -67,9 +66,6 @@ const WRITER = Hex.encode(Writer.replica(REPLICA).bytes);
 /** The `pair` shape's text once a hosted write grew it, and what the other device's record adds
  * over it: together past a document's 1 MiB, each alone within it. */
 const GROWN = 600_000;
-/** The records a device's push call carries at most, as `crates/remote` carries them
- * (docs/spec/runtime/limits/transactions.yaml, Room): its first and one a context past it. */
-const CARRIES = 1 + LIMITS.pushContexts - LIMITS.settleContexts;
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
 
@@ -338,8 +334,9 @@ export class Replay {
 
   /**
    * An editor's Enter (`demos/notes/convex/blocks.ts`, `split`) over the whole push path: a block
-   * whose order a hosted run's two splits filled, settled, then one call of `splits` records, the
-   * first inserting a block after the order's first and each later one after the block the record
+   * whose order a hosted run's two splits filled, settled, then `splits` records, one a call
+   * (docs/spec/sync/push.yaml, Batch), the first inserting a block after the order's first and
+   * each later one after the block the record
    * before it inserted, each placing it in the held `order` as the device's view renders that, by
    * the id the device minted for it (docs/spec/fields/lineage.yaml, Held). Plain Convex's handler
    * places the id its insert returned, the same row, so every record applies, none answered
@@ -517,8 +514,8 @@ export class Replay {
   }
 
   /**
-   * docs/spec/fields/log.yaml, Hold: one call of a `jot` setting a row's held `body`, which
-   * defers its fold, then `n` `label`s of the same row, each a plain write that fits beside it, as
+   * docs/spec/fields/log.yaml, Hold: a `jot` setting a row's held `body`, which defers its fold,
+   * then `n` `label`s of the same row, one record a call, each a plain write that fits beside it, as
    * plain Convex applies them all. `applies` counts the records the chunk fields apply and
    * `crossed` every function call the pushes made, by name.
    */
@@ -794,60 +791,72 @@ export class Replay {
     return out;
   }
 
-  /** A push of `queued`, each call carrying at most {@link CARRIES} of them and each record a call
-   * left unanswered sent again in the next, as the device sends it: how many their answers cover,
-   * and each field answered unstarted, with the digest of what its row holds. */
+  /** A push of `records`, one record a call (docs/spec/sync/push.yaml, Batch) in order, as the
+   * device sends them: a record answered `held` sent again once its wait ends, and the records
+   * after one whose answer named a field unstarted keyed again onto its row's value. How many their
+   * answers cover, and each field answered unstarted, with the digest of what its row holds. */
   async #push(
     queued: readonly Sent[],
     replica = REPLICA,
     at?: number,
-    whole = false,
   ): Promise<{ answered: number; unstarted: Map<string, string> }> {
-    const records = queued.slice(0, CARRIES);
-    const held = records.some(
-      (record) => record.held.length > 0 || this.#read(record).b !== undefined,
-    );
+    const unstarted = new Map<string, string>();
+    let left = [...queued];
+    let when = at;
+    for (let record = left[0]; record !== undefined; record = left[0]) {
+      const one = await this.#send(record, replica, when);
+      when = undefined;
+      if (one === "held") continue;
+      for (const [field, row] of one) unstarted.set(field, row);
+      left = await this.#rekey(left.slice(1), one);
+    }
+    return { answered: queued.length, unstarted };
+  }
+
+  /** One `embedded:push` call carrying `record`: `held` where its answer held it and its wait
+   * ended, else each field its answer named unstarted, with the digest of what its row holds. */
+  async #send(
+    record: Sent,
+    replica: string,
+    at: number | undefined,
+    whole = false,
+  ): Promise<"held" | Map<string, string>> {
+    const held = record.held.length > 0 || this.#read(record).b !== undefined;
     const writer = Hex.encode(Writer.replica(replica).bytes);
-    const front = records[0];
-    const waited =
-      front === undefined ? undefined : this.#waited.get(`${replica}:${front.counter}`);
+    const waited = this.#waited.get(`${replica}:${record.counter}`);
+    const inserts = record.local === undefined ? [] : [record.local];
     const request = {
-      kind: "batch",
-      ...(front === undefined || waited === undefined
-        ? {}
-        : { waited: { counter: front.counter, rows: waited } }),
+      kind: "push",
+      ...(waited === undefined ? {} : { waited: { counter: record.counter, rows: waited } }),
       contract: CURRENT_WIRE_CONTRACT_ID,
       replicaId: replica,
       partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       ...(this.#acked >= 0 && replica === REPLICA ? { acked: this.#acked } : {}),
       ...(this.#epoch === undefined ? {} : { epoch: this.#epoch }),
       ...(held ? { held: { writer, forget: [], members: [], whole } } : {}),
-      records: records.map((record) => {
-        const inserts = record.local === undefined ? [] : [record.local];
-        return {
-          n: `notes:${record.name}`,
-          a: record.args,
-          c: record.counter,
-          k: record.clock ?? record.counter,
-          s: "0".repeat(32),
-          t: EPOCH + record.counter,
-          p: new ArrayBuffer(8),
-          ...(inserts.length > 0
-            ? { i: inserts.join(","), m: record.minted ?? inserts.length }
-            : record.minted === undefined
-              ? {}
-              : { m: record.minted }),
-          ...(record.held.length > 0
-            ? {
-                h: Paged.encode(
-                  record.held.map((each) => ({ ...each, rows: Paged.encode(each.rows) })),
-                ),
-              }
-            : {}),
-          ...(record.logged === undefined ? {} : { w: Paged.encode([...record.logged]) }),
-          ...this.#read(record),
-        };
-      }),
+      record: {
+        n: `notes:${record.name}`,
+        a: record.args,
+        c: record.counter,
+        k: record.clock ?? record.counter,
+        s: "0".repeat(32),
+        t: EPOCH + record.counter,
+        p: new ArrayBuffer(8),
+        ...(inserts.length > 0
+          ? { i: inserts.join(","), m: record.minted ?? inserts.length }
+          : record.minted === undefined
+            ? {}
+            : { m: record.minted }),
+        ...(record.held.length > 0
+          ? {
+              h: Paged.encode(
+                record.held.map((each) => ({ ...each, rows: Paged.encode(each.rows) })),
+              ),
+            }
+          : {}),
+        ...(record.logged === undefined ? {} : { w: Paged.encode([...record.logged]) }),
+        ...this.#read(record),
+      },
     };
     const pushed = await this.#registry.mutation(App.PUSH, { request }, at).then(
       (answer) => ({ answer }),
@@ -856,23 +865,18 @@ export class Replay {
         throw error;
       },
     );
-    if ("unread" in pushed) return await this.#push(queued, replica, at, true);
+    if ("unread" in pushed) return await this.#send(record, replica, at, true);
     const { answer } = pushed;
-    this.#cost(records);
+    this.#cost([record]);
     const answers = valueItems(valueField(Registry.value(answer), "answers"));
-    if (answers.length === 0) this.#fail("threw", "a push answered no record");
-    for (const [at, each] of answers.entries()) {
-      const record = records[at];
-      if (record === undefined) this.#fail("threw", "a push answered more records than it sent");
-      if (valueText(valueField(each, "outcome")) === "held") {
-        if (at !== answers.length - 1)
-          this.#fail("threw", `held record #${record.counter} is not its call's last answer`);
-        await this.#wait(record, each, replica);
-        const again = await this.#push(queued.slice(at), replica);
-        return { answered: at + again.answered, unstarted: again.unstarted };
-      }
-      this.#judge(record, each, replica);
+    const [each] = answers;
+    if (each === undefined || answers.length !== 1)
+      this.#fail("threw", `a push of one record answered ${answers.length}`);
+    if (valueText(valueField(each, "outcome")) === "held") {
+      await this.#wait(record, each, replica);
+      return "held";
     }
+    this.#judge(record, each, replica);
     const unstarted = new Map<string, string>();
     for (const landed of Paged.decode(
       valueItems(valueField(Registry.value(answer), "chunks") ?? []).map((page) =>
@@ -886,17 +890,7 @@ export class Replay {
           valueText(valueField(valueField(chunks, "row") ?? null, "digest")),
         );
     }
-    if (answers.length === 0 || answers.length === queued.length)
-      return { answered: answers.length, unstarted };
-    // docs/spec/sync/push.yaml, Serial
-    const rest = await this.#push(
-      await this.#rekey(queued.slice(answers.length), unstarted),
-      replica,
-    );
-    return {
-      answered: answers.length + rest.answered,
-      unstarted: new Map([...unstarted, ...rest.unstarted]),
-    };
+    return unstarted;
   }
 
   /** docs/spec/fields/log.yaml, Reads: the rows of `notes` its device's run read, past the row it

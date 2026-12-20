@@ -28,7 +28,7 @@ import type { Lost } from "../../../../docs/spec/sync/push.yaml";
  *   the deployment answers from the record's receipt ({@link Lost}), a stamp and no row, a held
  *   field's chunks coming by their read alone ({@link Hold}) (the `blocks` check).
  * - `answers`: each answer of an `embedded:push` carries its first record's answer twice, more
- *   answers than its batch carried, which the device's driver refuses as a protocol error, an
+ *   answers than its call carried, which the device's driver refuses as a protocol error, an
  *   answer of the deployment's no reconnect changes (the `terminal` check).
  * - `binds`: the first binding of an uploaded file names a reservation the deployment holds
  *   none of, which it refuses `EMBEDDED_INVALID_ARGUMENT`, and a new reservation cures (the
@@ -95,12 +95,11 @@ export class Tamper {
    */
   late = false;
   /**
-   * A marker that fails the push calls carrying it, for the `untyped` check: a push batch of more
-   * than one record, or of a record naming the marker, goes with an argument its validator
-   * refuses, so Convex fails the call untyped, writing nothing. The first is a failure that is no
-   * record's run (as a fold of the call's records that threw was), the second one that is the
-   * marked record's. A record's own run never fails its call untyped: Convex hands a nested call's
-   * limit or throw to the push, which refuses that record typed.
+   * A marker that fails the push calls carrying it, for the `untyped` check: a push of a record
+   * naming the marker goes with an argument its validator refuses, so Convex fails the call
+   * untyped, writing nothing, a failure that is the marked record's. A record's own run never
+   * fails its call untyped: Convex hands a nested call's limit or throw to the push, which
+   * refuses that record typed.
    */
   poison: string | null = null;
   throws = false;
@@ -327,18 +326,14 @@ export class Tamper {
     return JSON.stringify({ ...frame, result: { ...result, answers: [answers[0], ...answers] } });
   }
 
-  /** `text`, or the push batch it carries with an argument no validator admits (`poison`). */
+  /** `text`, or the push it carries with an argument no validator admits (`poison`). */
   private poisoned(text: string, poison: string): string {
     const frame = record(JSON.parse(text));
     const args = Array.isArray(frame?.args) ? record(frame.args[0]) : undefined;
     const request = record(args?.request);
-    const records = request?.records;
-    if (frame?.type !== "Mutation" || request?.kind !== "batch" || !Array.isArray(records))
-      return text;
-    const named = records.some((pushed) =>
-      JSON.stringify(record(pushed)?.a ?? null).includes(poison),
-    );
-    if (records.length < 2 && !named) return text;
+    const pushed = record(request?.record);
+    if (frame?.type !== "Mutation" || request?.kind !== "push" || pushed === undefined) return text;
+    if (!JSON.stringify(pushed.a ?? null).includes(poison)) return text;
     this.tampered += 1;
     if (this.throws)
       return JSON.stringify({
@@ -635,7 +630,7 @@ function unnamed(text: string): boolean {
   return (
     pushes(text) &&
     typeof request?.kind === "string" &&
-    ["batch", "upload", "uploaded", "open", "close"].includes(request.kind) &&
+    ["push", "upload", "uploaded", "open", "close"].includes(request.kind) &&
     !("epoch" in request)
   );
 }
