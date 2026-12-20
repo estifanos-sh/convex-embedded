@@ -26,7 +26,7 @@ import { Run } from "./run";
 import { Declared } from "./declared";
 import { emptyValue, unnamedValue } from "../sequence/schema";
 import { Folds } from "./folds";
-import { EMBEDDED, Embedded, type Unit, type Written as Rendered } from "../schema/embedded";
+import { EMBEDDED, Embedded, type Written as Rendered } from "../schema/embedded";
 import { entryOf, Settles, shows, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Remint } from "./remint";
@@ -289,24 +289,21 @@ export class Mutation {
     renders: Render[],
     written: readonly Rendered[],
   ): Promise<void> {
-    const rows = new Map<string, { table: string; rowId: string; units: Unit[] }>();
-    for (const { table, rowId, unit } of written) {
-      const key = `${table}\u0000${rowId}`;
-      const held = rows.get(key) ?? { table, rowId, units: [] };
-      held.units.push(unit);
-      rows.set(key, held);
-    }
-    for (const { table, rowId, units } of rows.values()) {
-      const at = renders.findIndex(
-        (render) => render.table === table && render.rowId === rowId && render.field === EMBEDDED,
-      );
+    const rows = Map.groupBy(written, ({ table, rowId }) => `${table}\u0000${rowId}`);
+    const rendered = new Map<string, number>();
+    for (const [at, render] of renders.entries())
+      if (render.field === EMBEDDED) rendered.set(`${render.table}\u0000${render.rowId}`, at);
+    for (const [key, row] of rows) {
+      const [{ table, rowId }] = row;
+      const units = row.map(({ unit }) => unit);
+      const at = rendered.get(key);
       const base =
-        at === -1
+        at === undefined
           ? Embedded.decode(await capture.found(table, rowId))
           : Embedded.decode({ [EMBEDDED]: renders[at]?.value });
       const value = base.placing(units).value ?? {};
-      if (at === -1) renders.push({ table, rowId, field: EMBEDDED, value });
-      else renders.splice(at, 1, { table, rowId, field: EMBEDDED, value });
+      if (at === undefined) renders.push({ table, rowId, field: EMBEDDED, value });
+      else renders[at] = { table, rowId, field: EMBEDDED, value };
     }
   }
 

@@ -1274,6 +1274,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           room: number;
           segments: Array<{ ms: number; name: string }>;
+          unbound?: true;
         },
         Name
       >;

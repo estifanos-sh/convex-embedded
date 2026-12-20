@@ -106,18 +106,14 @@ export class Insertions extends Lineage {
 
   /** {@link Lookup} */
   async #read(pages: Iterable<Page>): Promise<void> {
-    const prefixes = new Map<string, { table: string; prefix: string; pages: number[] }>();
-    for (const { table, prefix, page } of pages) {
-      const key = `${table}\u0000${prefix}`;
-      const held = prefixes.get(key) ?? { table, prefix, pages: [] };
-      held.pages.push(page);
-      prefixes.set(key, held);
-    }
-    const ranges = [...prefixes.values()].flatMap(({ table, prefix, pages }) =>
-      Lineage.runs(pages, (page) => !this.#pages.has(`${table}\u0000${prefix}\u0000${page}`)).map(
-        (run) => ({ table, prefix, ...run }),
-      ),
-    );
+    const prefixes = Map.groupBy(pages, ({ table, prefix }) => `${table}\u0000${prefix}`);
+    const ranges = [...prefixes.values()].flatMap((group) => {
+      const [{ table, prefix }] = group;
+      return Lineage.runs(
+        group.map(({ page }) => page),
+        (page) => !this.#pages.has(`${table}\u0000${prefix}\u0000${page}`),
+      ).map((run) => ({ table, prefix, ...run }));
+    });
     await Promise.all(
       ranges.map(async ({ table, prefix, first, last }) => {
         const rows = await this.db

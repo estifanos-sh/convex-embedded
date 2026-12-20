@@ -29,8 +29,11 @@ import type { Kind } from "./model";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metered, System } from "./system";
 import type { Versions } from "./store";
+import { Mutation } from "../../src/server/mutation";
+import { EMBEDDED, type Written } from "../../src/schema/embedded";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 export type Axis = "items" | "history" | "records" | "queued" | "writers";
 
@@ -50,6 +53,8 @@ export const AXES: readonly (readonly [Axis, number])[] = [
  * ids at `s`. */
 const ANSWERED = 8;
 const ORDER = 200;
+/** {@link Growth.units}'s roomed rows one mutation writes, at `s`. */
+const ROOMED = 100;
 /** {@link Growth.carried}'s rows, and fields of a row, one record names, at `s`. */
 const CARRIED = 100;
 /** {@link Growth.judged}'s chain of records one call carries, at `s`. */
@@ -454,6 +459,55 @@ export class Growth {
     return { pairs, worst };
   }
 
+  /** {@link Ranked}: a mutation writing {@link ROOMED} and `10s` roomed rows, each with its
+   * EMBEDDED render already among the run's renders, places each row's units in that render.
+   * `reads`: the renders it reads, per row. */
+  static async units(this: void, found: (red: Red) => void): Promise<Judged> {
+    const placing: unknown = Reflect.get(Mutation.prototype, "units");
+    const counted = async (n: number): Promise<number> => {
+      let reads = 0;
+      const rows = Array.from({ length: n }, (_, at) => ({
+        table: "rows",
+        rowId: `rows:${at + 1}`,
+      }));
+      const renders = new Proxy(
+        rows.map(({ table, rowId }) => ({ table, rowId, field: EMBEDDED, value: {} })),
+        {
+          get(target, key, receiver) {
+            if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+            return Reflect.get(target, key, receiver);
+          },
+        },
+      );
+      const written: Written[] = rows.map(({ table, rowId }) => ({
+        table,
+        rowId,
+        unit: { unit: rowId, marks: new ArrayBuffer(0), sources: new ArrayBuffer(0), cells: [] },
+      }));
+      if (typeof placing !== "function") throw new TypeError("Mutation.units is gone");
+      await Reflect.apply(placing, Object.create(Mutation.prototype), [{}, renders, written]);
+      return reads;
+    };
+    const judged = new Judged(
+      [[await counted(ROOMED), ROOMED]],
+      [[await counted(10 * ROOMED), 10 * ROOMED]],
+    );
+    if (judged.red)
+      found({
+        side: "deployment",
+        kind: "object",
+        axis: "rows",
+        op: "mutation units",
+        counter: "reads",
+        small: judged.small,
+        big: judged.big,
+        growth: judged.growth,
+        units: judged.units,
+        seed: 0,
+      });
+    return judged;
+  }
+
   /** {@link Respelled}, {@link Runs}: a call of {@link ANSWERED} records, each inserting a block
    * and placing it in a held order after the block the record before it inserted, by that block's
    * id (the live `inserts` check's `papers:insert`), over an order of `s` and `10s` blocks, whether
@@ -768,6 +822,10 @@ export class Growth {
       reds += labels.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
+      const units = await Growth.units(report);
+      print(
+        `growth: deployment roomed rows a mutation ${ROOMED} -> ${10 * ROOMED} (units): reads ${units.small} -> ${units.big}, ${units.growth.toFixed(2)}x a row`,
+      );
       const carried = await Growth.carried(report);
       print(
         `growth: deployment rows and fields ${CARRIED} -> ${10 * CARRIED} (carry wide): ${carried.pairs} pairs judged; largest ${carried.worst === undefined ? "none" : `${carried.worst.axis} ${carried.worst.op} ${carried.worst.counter} ${carried.worst.growth.toFixed(2)}x a unit`}`,
