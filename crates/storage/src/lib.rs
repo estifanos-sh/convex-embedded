@@ -51,6 +51,8 @@ pub use keyspace::keyrings::{
     KeyringsHeld,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
+#[cfg(feature = "counters")]
+pub use keyspace::vector::dotted;
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::{Carried, Forward, Outcome, Restored};

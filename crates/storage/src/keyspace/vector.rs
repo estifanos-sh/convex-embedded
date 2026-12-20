@@ -229,13 +229,22 @@ fn dot(query: &[i8], code: &[u8]) -> i32 {
 }
 
 /// docs/spec/search/vector.yaml, Bound
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[expect(clippy::inline_always, reason = "docs/spec/search/vector.yaml, Bound")]
+#[inline(always)]
+fn blocks<'a>(query: &'a [i8], code: &'a [u8]) -> (&'a [[i8; 128]], &'a [[u8; 128]], i32) {
+    let len = query.len().min(code.len());
+    let (queries, query_rest) = query.split_at(len).0.as_chunks::<128>();
+    let (codes, code_rest) = code.split_at(len).0.as_chunks::<128>();
+    (queries, codes, dot(query_rest, code_rest))
+}
+
+/// docs/spec/search/vector.yaml, Bound
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
 fn wide(query: &[i8], code: &[u8]) -> i32 {
     use std::arch::aarch64::{int8x16_t, vaddq_s32, vaddvq_s32, vdotq_s32, vdupq_n_s32};
-    let len = query.len().min(code.len());
-    let (queries, query_rest) = query.split_at(len).0.as_chunks::<128>();
-    let (codes, code_rest) = code.split_at(len).0.as_chunks::<128>();
+    let (queries, codes, rest) = blocks(query, code);
     let mut sums = [vdupq_n_s32(0); 8];
     for (query, code) in queries.iter().zip(codes) {
         // SAFETY: docs/spec/search/vector.yaml, Bound
@@ -254,14 +263,67 @@ fn wide(query: &[i8], code: &[u8]) -> i32 {
         vaddq_s32(vaddq_s32(s0, s1), vaddq_s32(s2, s3)),
         vaddq_s32(vaddq_s32(s4, s5), vaddq_s32(s6, s7)),
     );
-    vaddvq_s32(sum) + dot(query_rest, code_rest)
+    vaddvq_s32(sum) + rest
 }
 
 /// docs/spec/search/vector.yaml, Bound
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn wide(query: &[i8], code: &[u8]) -> i32 {
-    dot(query, code)
+    use std::arch::x86_64::{
+        __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_hadd_epi32, _mm256_abs_epi8,
+        _mm256_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_madd_epi16,
+        _mm256_maddubs_epi16, _mm256_set1_epi16, _mm256_setzero_si256, _mm256_sign_epi8,
+    };
+    let (queries, codes, rest) = blocks(query, code);
+    let ones = _mm256_set1_epi16(1);
+    let mut sums = [_mm256_setzero_si256(); 4];
+    for (query, code) in queries.iter().zip(codes) {
+        // SAFETY: docs/spec/search/vector.yaml, Bound
+        let (query, code) = unsafe {
+            (
+                std::mem::transmute::<[i8; 128], [__m256i; 4]>(*query),
+                std::mem::transmute::<[u8; 128], [__m256i; 4]>(*code),
+            )
+        };
+        for (sum, (query, code)) in sums.iter_mut().zip(query.into_iter().zip(code)) {
+            let pairs = _mm256_maddubs_epi16(_mm256_abs_epi8(code), _mm256_sign_epi8(query, code));
+            *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(pairs, ones));
+        }
+    }
+    let [s0, s1, s2, s3] = sums;
+    let sum = _mm256_add_epi32(_mm256_add_epi32(s0, s1), _mm256_add_epi32(s2, s3));
+    let half = _mm_add_epi32(
+        _mm256_castsi256_si128(sum),
+        _mm256_extracti128_si256::<1>(sum),
+    );
+    let quarter = _mm_hadd_epi32(half, half);
+    _mm_cvtsi128_si32(_mm_hadd_epi32(quarter, quarter)) + rest
+}
+
+/// docs/spec/search/vector.yaml, Bound
+fn detected() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    return std::arch::is_aarch64_feature_detected!("dotprod");
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    false
+}
+
+/// docs/spec/search/vector.yaml, Bound
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn dotted(query: &[i8], code: &[u8]) -> [i32; 2] {
+    let quantized = Quantized {
+        scale: 0.0,
+        code: query.to_vec(),
+        by_error: 0.0,
+        by_norm: 0.0,
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        wide: detected(),
+    };
+    [quantized.dot(code), dot(query, code)]
 }
 
 impl Quantized {
@@ -299,10 +361,8 @@ impl Query {
                 .collect(),
             by_error: mul_up(norm, add_up(1.0, summed)),
             by_norm: add_up(f64::from(error), mul_up(summed, largest)),
-            #[cfg(target_arch = "aarch64")]
-            wide: std::arch::is_aarch64_feature_detected!("dotprod"),
-            #[cfg(target_arch = "x86_64")]
-            wide: std::arch::is_x86_feature_detected!("avx2"),
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            wide: detected(),
         });
         Self {
             normalized: vector,

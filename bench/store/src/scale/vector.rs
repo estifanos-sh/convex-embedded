@@ -287,6 +287,47 @@ fn staged(dir: &Path, dimensions: usize) -> Result<u64, StorageError> {
     Ok((storage::STAGED.load(Ordering::Relaxed) - before) / 256)
 }
 
+/// docs/spec/search/vector.yaml, Bound: the dot products the processor's instructions took apart
+/// from the scalar one, over `rounds` seeded rounds of every length to 300 and of 1536 and 4096,
+/// queries in the codes' range and codes over every byte, both drawn or pinned to their extremes.
+fn disagreed(rounds: u64) -> u64 {
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    let mut draw = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut wrong = 0;
+    for round in 0..rounds {
+        for len in (0..=300).chain([1536, 4096]) {
+            let extreme = round % 4;
+            let query: Vec<i8> = (0..len)
+                .map(|_| match extreme {
+                    0 => 127,
+                    1 => -127,
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "a draw in the codes' range"
+                    )]
+                    _ => ((draw() % 255) as i16 - 127) as i8,
+                })
+                .collect();
+            let code: Vec<u8> = (0..len)
+                .map(|_| match extreme {
+                    0 => 0x80,
+                    1 => 0x81,
+                    #[expect(clippy::cast_possible_truncation, reason = "a draw of a byte")]
+                    _ => draw() as u8,
+                })
+                .collect();
+            let [wide, scalar] = storage::dotted(&query, &code);
+            wrong += u64::from(wide != scalar);
+        }
+    }
+    wrong
+}
+
 pub fn run(dir: &Path) -> Result<(), StorageError> {
     let n = 1_000;
     for dimensions in [64, 1536] {
@@ -331,7 +372,22 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         emptied(dir, n)?,
         emptied(dir, 10 * n)?,
     );
-    if write && read && scored && emptied {
+    let rounds = 8;
+    let (small, large) = (disagreed(rounds), disagreed(10 * rounds));
+    let kernel = small == 0 && large == 0;
+    println!(
+        "{}",
+        bench_trace::gate(
+            "S19",
+            "vector kernel",
+            "dot products apart from the scalar one",
+            (rounds, 10 * rounds),
+            (small, large),
+            "= 0",
+            kernel,
+        )
+    );
+    if write && read && scored && emptied && kernel {
         Ok(())
     } else {
         Err(StorageError::Invariant(
