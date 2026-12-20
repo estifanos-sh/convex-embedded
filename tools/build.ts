@@ -138,14 +138,34 @@ const SHIPPED = [
   "demos/notes",
 ];
 
+// Build and tool output beside the sources, which a shipped tree never names the bench's passkeys in.
+const GENERATED = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  ".build",
+  ".gradle",
+  ".cxx",
+  ".kotlin",
+  ".swiftpm",
+  "xcuserdata",
+]);
+
+/** The checkout's own files, read from the tree so a container without git or `.git` checks the same set. */
 const fenced = (): void => {
-  const found = spawnSync("git", ["grep", "-lE", BENCH_PASSKEYS, "--", ...SHIPPED], {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
-  if (found.status === 0)
-    fail(`shipped files name the bench's passkeys: ${found.stdout.trim().split("\n").join(", ")}`);
-  if (found.status !== 1) fail(`git grep for the bench's passkeys exited ${found.status}`);
+  const named: string[] = [];
+  const pattern = new RegExp(BENCH_PASSKEYS);
+  const walk = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (!GENERATED.has(entry.name)) walk(path);
+      } else if (entry.isFile() && pattern.test(readFileSync(path, "latin1")))
+        named.push(relative(ROOT, path));
+    }
+  };
+  for (const each of SHIPPED) walk(join(ROOT, each));
+  if (named.length > 0) fail(`shipped files name the bench's passkeys: ${named.sort().join(", ")}`);
 };
 
 /** Run cargo with its output in a fresh log, which the profile check reads back. */
