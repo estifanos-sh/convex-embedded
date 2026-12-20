@@ -1,14 +1,14 @@
 import type { KeyEvent } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
-import { usePaginatedQuery, useQuery } from "convex/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { usePaginatedQuery } from "convex/react";
+import { useState, type ReactNode } from "react";
 
 import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
 import { pageTitle, title, type Space } from "../../lib/workspace.ts";
 import { client } from "./lib/client.ts";
 import { Note } from "./note.tsx";
-import { Boundary, Further, Quiet, Row, tone } from "./ui.tsx";
+import { Further, Quiet, Row, tone } from "./ui.tsx";
 
 /** Which pane the keys drive. */
 export type Focus = "spaces" | "pages" | "note";
@@ -23,8 +23,7 @@ export const FIRST = { kind: "first" } as const;
 
 /**
  * The open space: its pages, the last edited first, and the selected one open beside them. It
- * takes the keys while its pages or its note have focus. A page chosen by an id that settles
- * (docs/spec/storage/ids.md, Settled) is found by the id `pages:get` answers for it ({@link Settles}).
+ * takes the keys while its pages or its note have focus.
  */
 export function SpaceView(props: {
   space: Space;
@@ -125,14 +124,6 @@ export function SpaceView(props: {
         )}
       </box>
       <box flexGrow={1} flexDirection="column">
-        {selection.kind === "chosen" && loaded && page === undefined ? (
-          <Boundary fallback={() => null}>
-            <Settles
-              id={selection.id}
-              onSettled={(settled) => setSelection({ kind: "chosen", id: settled })}
-            />
-          </Boundary>
-        ) : null}
         {page === undefined ? null : (
           <Note
             space={space}
@@ -144,18 +135,4 @@ export function SpaceView(props: {
       </box>
     </>
   );
-}
-
-/**
- * A chosen page the list does not hold by `id`: `pages:get` answers the id it settled at, which the
- * selection moves to. Its refusal (the space left, or offline and unheld) lands in the boundary
- * around it, and nothing is open.
- */
-function Settles(props: { id: Id<"pages">; onSettled: (settled: Id<"pages">) => void }): ReactNode {
-  const { id, onSettled } = props;
-  const settled = useQuery(api.pages.get, { id })?.page._id;
-  useEffect(() => {
-    if (settled !== undefined && settled !== id) onSettled(settled);
-  }, [id, settled, onSettled]);
-  return null;
 }

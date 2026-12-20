@@ -119,21 +119,10 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   };
   useKeyboard(keys);
 
-  // A space this device just made is listed under its hosted id once its insert settles
-  // (docs/spec/storage/ids.md, Settled); `get` of the minted id answers the row it became. It
-  // refuses a space the caller left, so it is read under its own boundary.
-  const following =
-    selection.kind === "chosen" && space === undefined ? (
-      <Boundary fallback={() => null}>
-        <FollowSpace id={selection.id} onMoved={choose} />
-      </Boundary>
-    ) : null;
-
   const wide = width >= 100;
   const close = (): void => setOverlay(NONE);
   return (
     <box flexDirection="column" flexGrow={1}>
-      {following}
       <box flexDirection="row" flexGrow={1}>
         <Pane width={wide ? 24 : 20} focused={focus === "spaces"}>
           {spaces.status === "LoadingFirstPage" ? (
@@ -402,14 +391,4 @@ function Connection(props: { space: Space | undefined }): ReactNode {
       <span fg={tone.muted}> {stanceWord(stance.kind, "device")}</span>
     </text>
   );
-}
-
-function FollowSpace(props: { id: Id<"spaces">; onMoved: (id: Id<"spaces">) => void }): ReactNode {
-  const { id, onMoved } = props;
-  const got = useQuery(api.spaces.get, { id });
-  const now = got?.space._id;
-  useEffect(() => {
-    if (now !== undefined && now !== id) onMoved(now);
-  }, [id, now, onMoved]);
-  return null;
 }
