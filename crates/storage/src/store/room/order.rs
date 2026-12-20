@@ -138,6 +138,8 @@ impl Write {
 pub trait Snapshots {
     fn marks(&mut self, unit: &UnitKey) -> Option<Marks>;
     fn source(&mut self, cell: &CellKey) -> Option<(Reference, u32)>;
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    fn rowed(&mut self, cell: &CellKey) -> bool;
 }
 
 #[derive(Clone, Debug)]
@@ -339,6 +341,8 @@ pub(super) struct Held {
     pub(super) rejected: bool,
     /// docs/spec/sync/peers.yaml, Ranked
     pub(super) under: u32,
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    pub(super) whole: bool,
     /// docs/spec/sync/peers.yaml, Released
     pub(super) placed: u32,
     pub(super) principal: Principal,
@@ -396,6 +400,15 @@ impl Held {
     fn absorbed(&self) -> bool {
         self.under > 0 && self.principal != Principal::Owed
     }
+
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    fn whole(&self, landings: &mut dyn Snapshots) -> bool {
+        self.writes.iter().any(|write| {
+            write.cell.unit.field.is_some()
+                || matches!(write.effect, Effect::Sum(_))
+                || landings.rowed(&write.cell)
+        })
+    }
 }
 
 #[derive(Default)]
@@ -403,6 +416,8 @@ pub(super) struct Cell {
     pub(super) landed: Option<Landed>,
     pub(super) resets: BTreeSet<Rank>,
     pub(super) live: BTreeSet<Rank>,
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    pub(super) whole: BTreeSet<Rank>,
     pub(super) sums: Sums,
 }
 
@@ -452,9 +467,26 @@ impl Cell {
         self.landed.map(|landed| landed.floor)
     }
 
+    fn below(&self, rank: Rank) -> bool {
+        self.floor().is_some_and(|floor| rank < floor)
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked, Superseded
-    fn below(&self, at: &CellKey, rank: Rank) -> bool {
-        at.unit.field.is_none() && self.floor().is_some_and(|floor| rank < floor)
+    pub(super) fn standing(&self, by: &dyn Fn(Author) -> bool) -> (Option<Rank>, usize) {
+        let above = self.floor().map_or(Unbounded, Excluded);
+        let mut walked = 0;
+        let mut counted = |rank: &&Rank| {
+            walked += 1;
+            by(rank.author)
+        };
+        let live = self
+            .live
+            .range((above, Unbounded))
+            .rev()
+            .find(&mut counted)
+            .copied();
+        let whole = self.whole.iter().rev().find(&mut counted).copied();
+        (live.max(whole), walked)
     }
 
     pub(super) fn placed(&self) -> BTreeSet<(Author, u32, u32)> {
@@ -786,12 +818,16 @@ impl Room {
             .entry(held.header.era)
             .or_default()
             .offer(held.header.reference());
+        let whole = held.whole(landings);
         let writes: Vec<(Write, Rank)> = held
             .writes
             .iter()
             .enumerate()
             .map(|(op, write)| (write.clone(), held.rank(op)))
             .collect();
+        if let Some(held) = self.frames.get_mut(&key) {
+            held.whole = whole;
+        }
         let mut placed = Vec::with_capacity(writes.len());
         let mut settled = 0_u32;
         for (write, rank) in writes {
@@ -818,6 +854,7 @@ impl Room {
             .insert((write.unit().clone(), rank.author, rank.turn, rank.op));
         let record = (rank.author, rank.turn);
         let absorbed = self.absorbed(record.0, record.1);
+        let whole = self.frames.get(&record).is_some_and(|frame| frame.whole);
         let motion = self.motion(rank.author, rank.turn, rank.op);
         if !self.cells.contains_key(&write.cell) {
             self.open(&write.cell, landings);
@@ -852,7 +889,9 @@ impl Room {
             if !absorbed {
                 cell.live.insert(rank);
             }
-            if cell.below(&write.cell, rank) {
+            if whole {
+                cell.whole.insert(rank);
+            } else if cell.below(rank) {
                 self.shift(record, true);
             }
         }
@@ -918,7 +957,7 @@ impl Room {
         let Some(held) = self.cells.get_mut(cell) else {
             return false;
         };
-        let below = held.below(cell, rank);
+        let below = held.below(rank);
         match effect {
             Effect::Sum(_) => {
                 if !held.sums.out(&rank) {
@@ -930,6 +969,7 @@ impl Room {
                     return false;
                 }
                 held.live.remove(&rank);
+                held.whole.remove(&rank);
             }
         }
         let empty = held.is_empty();
@@ -981,7 +1021,7 @@ impl Room {
     }
 
     fn shift(&mut self, record: (Author, u32), below: bool) {
-        let Some(frame) = self.frames.get_mut(&record) else {
+        let Some(frame) = self.frames.get_mut(&record).filter(|frame| !frame.whole) else {
             return;
         };
         let was = frame.absorbed();
@@ -1069,14 +1109,12 @@ impl Room {
             (Some(old), Some(new)) => (false, Some(new), Some(old)),
             (None, None) => return,
         };
-        // docs/spec/sync/peers.yaml, Ranked, Superseded
         let crossed: Vec<(Author, u32)> = held
             .resets
             .range((
                 low.map_or(Unbounded, Included),
                 high.map_or(Unbounded, Excluded),
             ))
-            .filter(|_| cell.unit.field.is_none())
             .map(|rank| (rank.author, rank.turn))
             .collect();
         self.moved.insert(cell.clone());
@@ -1689,6 +1727,7 @@ impl Room {
             .map(|cell| {
                 tree::<Rank, ()>(cell.resets.len())
                     + tree::<Rank, ()>(cell.live.len())
+                    + tree::<Rank, ()>(cell.whole.len())
                     + tree::<Rank, i64>(cell.sums.amounts.len())
             })
             .sum();

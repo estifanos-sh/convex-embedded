@@ -282,6 +282,7 @@ impl Room {
                 depth: header.depth(),
                 rejected: false,
                 under: 0,
+                whole: false,
                 placed: 0,
                 principal: Principal::of(header),
             },

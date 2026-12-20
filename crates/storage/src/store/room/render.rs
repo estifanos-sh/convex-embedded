@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
-use sequence::room::{self, Author, Rank};
+use sequence::room::{Author, Rank};
 use value::Value;
 
 use super::order::{Cell, CellKey, Epoch, Room, RowKey, UnitKey, VISITED, WALKED, count, saturate};
@@ -173,11 +173,7 @@ impl Room {
         let Some(held) = self.cells.get(cell) else {
             return 0;
         };
-        let above = held.floor().map_or(Unbounded, Excluded);
-        let standing = room::stand(
-            &mut held.live.range((above, Unbounded)).rev().copied(),
-            &mut |_| false,
-        );
+        let (standing, _) = held.standing(&|_| true);
         let from = standing.map_or(Unbounded, Excluded);
         let sum = held
             .sums
@@ -202,12 +198,8 @@ impl Room {
         let Some(held) = self.cells.get(cell) else {
             return Rendered::default();
         };
-        let above = held.floor().map_or(Unbounded, Excluded);
-        let standing = room::stand(
-            &mut held.live.range((above, Unbounded)).rev().copied(),
-            &mut |_| false,
-        );
-        let mut walked = usize::from(standing.is_some());
+        let (standing, walked) = held.standing(&|_| true);
+        let mut walked = walked;
         let sum = standing.map_or(held.sums.total, |rank| {
             held.sums.amounts.range((Excluded(rank), Unbounded)).fold(
                 0,
@@ -233,19 +225,9 @@ impl Room {
         by: &dyn Fn(Author) -> bool,
     ) -> Option<(Author, u32, u32)> {
         let held = self.cells.get(cell)?;
-        let above = held.floor().map_or(Unbounded, Excluded);
-        let mut walked = 0;
-        let found = held
-            .live
-            .range((above, Unbounded))
-            .rev()
-            .find(|rank| {
-                walked += 1;
-                by(rank.author)
-            })
-            .map(|rank| (rank.author, rank.turn, rank.op));
+        let (found, walked) = held.standing(by);
         count(WALKED, walked);
-        found
+        found.map(|rank| (rank.author, rank.turn, rank.op))
     }
 
     #[must_use]

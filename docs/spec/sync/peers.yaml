@@ -1554,16 +1554,19 @@ Ranked:
     cell's standing reset, the greatest placed reset above its floor that the record floor below
     leaves, with the sums ranked above it, every placed sum where none stands, so a render walks
     no sum and its cost is flat in the frames the end holds. A placed record a source
-    outranks at any plain cell it resets, that cell's snapshot leaving it undecided, is absorbed at every
-    cell it resets, its sums still adding: the record floor. A collaborative field's cell sets no
-    record floor, for its fold ranks each op itself (above) and the deployment never refuses a
-    record writing an order-free op (Superseded), so a field's newer source never hides the record's
-    insert of another row. An own record whose push the
+    outranks at any cell it resets, that cell's snapshot leaving it undecided, is absorbed at every
+    cell it resets, its sums still adding: the record floor, which takes only a record writing
+    standing plain cells of existing rows alone, the one kind the deployment refuses whole as
+    superseded (Superseded). A record writing an insert, a delete, a count or a collaborative
+    field, which the deployment commits whole after everything the answer holds, goes under no
+    record floor: each of its resets stands over its cell's source and below any placed reset
+    ranked above it, so its insert and its overwrites show together, never a part of it standing
+    in for the record until an answer swaps it (principles.Deterministic). An own record whose push the
     deployment has not answered, flagged owed (Forked), goes under no record floor until that
     answer, each of its resets standing or absorbed at its own cell alone: Convex commits it after
     everything the outranking snapshot holds, so its insert of another row never leaves the device
     for a snapshot that predates it (mutations/settlement.yaml, Written; principles.NoLoss), and
-    its answer puts it under every floor still crossed. A reset ranked at or below the cell's
+    its answer puts it under every floor still crossed. Any other reset ranked at or below the cell's
     floor, its source's rank or the greatest placed reset's above it, is absorbed, one above it is
     the new floor, and a sum always adds, for under Convex's order it commits after everything the
     answer holds. So two ends holding one answer and one set of frames, no owed record among them,
@@ -1573,10 +1576,7 @@ Ranked:
     where it holds a commit order no other end saw, and agrees once the push's answer puts the
     record under every floor (`answers_split`); a placed record enters the fold
     of every cell it resets or of none, so no source tears it (`record_floor`), and two records
-    never split two cells, one shown on each (`record_whole`); and two ends holding different
-    answers differ only where one holds a commit, a commit order or a verdict the other never saw,
-    which no render rule removes (`answers_split`): each moves to the copy at its own switch
-    (Released). Whole records hold within one room, for no rank crosses rooms: a record writing two
+    never split two cells, one shown on each (`record_whole`). Whole records hold within one room, for no rank crosses rooms: a record writing two
     rooms can show in one room's offline view and not in the other's, and a record a newer snapshot
     of one row decided and an older one of another row did not shows on the older row until that
     row's next landing, each the one difference of answers this rule keeps (`answers_split`). A

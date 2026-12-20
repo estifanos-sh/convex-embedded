@@ -59,6 +59,11 @@ impl Facts<'_, '_> {
 }
 
 impl Snapshots for &Facts<'_, '_> {
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    fn rowed(&mut self, cell: &CellKey) -> bool {
+        cell.unit.field.is_none() && self.field(cell).is_some_and(|field| field.is_empty())
+    }
+
     fn marks(&mut self, unit: &UnitKey) -> Option<Marks> {
         let (table, row, field) = self.spell(unit)?;
         Some(

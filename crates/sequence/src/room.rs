@@ -348,11 +348,3 @@ impl Marks {
         Ok(marks)
     }
 }
-
-/// docs/spec/sync/peers.yaml, Ranked
-pub fn stand(
-    mut resets: &mut dyn Iterator<Item = Rank>,
-    absorbed: &mut dyn FnMut(&Rank) -> bool,
-) -> Option<Rank> {
-    Iterator::find(&mut resets, |rank| !absorbed(rank))
-}
