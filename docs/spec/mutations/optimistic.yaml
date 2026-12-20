@@ -20,8 +20,10 @@ Native:
     A Swift or Kotlin client runs Plain over the subscriptions its hold hands (queries/watches.yaml,
     Taken). The update is laid on the main thread before the call reaches the store, and before the
     call first suspends each subscriber that holds an answer is handed the value the update set and
-    the client's transition is heard; a subscriber with no answer yet is handed nothing, so rolling
-    the update back leaves it loading, as Convex's query reads `undefined` again. The update travels
+    the client's transition is heard; a subscriber with no answer yet is handed nothing. Convex's own
+    client hands the value to a loading query too and, rolling the update back, makes it read
+    `undefined` again; a Swift publisher or Kotlin flow has no value that says loading once one is
+    handed, so the update is not shown where rolling it back could not take it away. The update travels
     with its call into the store's turns: in the turn that settles the call, once the hold took that
     turn's landings, it is dropped when the call failed or was refused, or when the hold holds
     nothing back, its answers handed in that same release; otherwise it is dropped in the hold's

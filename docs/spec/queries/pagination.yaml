@@ -103,9 +103,8 @@ Taken:
 Unpinned:
   rule: >-
     A page whose end has not pinned loads until the deployment's copy of it lands, even where it
-    reads this device's own write, as a Convex optimistic update leaves a loading query loading: the
-    store holds only the rows the pages before it landed, so its answer would end the list, done, at
-    the device's last row.
+    reads this device's own write: the store holds only the rows the pages before it landed, so its
+    answer would end the list, done, at the device's last row.
   from: [Complete, queries/watches.OwnWrites, principles.Deterministic]
   checked: [written]
 
