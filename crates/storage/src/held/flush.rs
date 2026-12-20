@@ -307,7 +307,7 @@ pub struct Stored {
 #[derive(Clone, Debug, Default)]
 pub struct Unsaved {
     chunks: BTreeMap<Inc, Option<Chunk>>,
-    maps: Vec<Map>,
+    maps: BTreeMap<Inc, Option<Map>>,
     routed: bool,
     raw: bool,
     records: BTreeSet<i64>,
@@ -337,7 +337,12 @@ impl Unsaved {
     }
 
     pub(super) fn mapped(&mut self, map: &Map) {
-        self.maps.push(map.clone());
+        self.maps.insert(map.inc, Some(map.clone()));
+    }
+
+    /// docs/spec/fields/merge.yaml, Floor
+    pub(super) fn unmapped(&mut self, inc: Inc) {
+        self.maps.insert(inc, None);
     }
 
     pub(super) const fn owned(&mut self) {
@@ -496,8 +501,9 @@ impl Chars {
             };
             flush.docs.push((0, Doc::Chunk, inc, bytes));
         }
-        for map in std::mem::take(&mut self.unsaved.maps) {
-            flush.docs.push((0, Doc::Map, map.inc, Some(mapped(&map)?)));
+        for (inc, map) in std::mem::take(&mut self.unsaved.maps) {
+            let bytes = map.as_ref().map(mapped).transpose()?;
+            flush.docs.push((0, Doc::Map, inc, bytes));
         }
         for sequence in std::mem::take(&mut self.unsaved.arrived) {
             let bytes = match self.arrived.get(sequence) {

@@ -232,6 +232,23 @@ impl Maps {
         self.maps.contains_key(&inc)
     }
 
+    /// docs/spec/fields/merge.yaml, Floor
+    #[must_use]
+    pub fn below(&self, floor: Inc) -> Vec<Inc> {
+        self.maps
+            .keys()
+            .copied()
+            .filter(|inc| *inc < floor)
+            .collect()
+    }
+
+    /// docs/spec/fields/merge.yaml, Floor
+    pub fn remove(&mut self, inc: Inc) {
+        if self.maps.contains_key(&inc) {
+            Rc::make_mut(&mut self.maps).remove(&inc);
+        }
+    }
+
     #[must_use]
     pub fn before(&self, router: &Router) -> Self {
         if !self.maps.keys().any(|inc| router.holds(*inc)) {

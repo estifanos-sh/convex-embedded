@@ -1,5 +1,5 @@
 /** {@link Reseeded} {@link Plain} {@link Composed} */
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
@@ -26,6 +26,7 @@ import { Marks, type Shown } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import { Router } from "../../sequence/chunk/router";
+import { Transport } from "../../server/transport";
 import { type Span, Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
@@ -45,7 +46,7 @@ import { Snapshot } from "./snapshot";
 import { Subtrees } from "./subtrees";
 import { FIRST, UNFOLDED, digest, reseeded } from "./version";
 import type { Composed, Plain, Diff } from "../../../../../docs/spec/fields/kinds.yaml";
-import type { Assigned, Born } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Assigned, Born, Floor } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type {
   Adopted,
@@ -290,6 +291,15 @@ export class Field {
 
   get router(): Router {
     return this.#root.container.router;
+  }
+
+  /** {@link Floor} */
+  get retired(): number | undefined {
+    const least = this.router.entries.reduce(
+      (at, { inc }) => Math.min(at, inc),
+      this.control.mapped?.least ?? Infinity,
+    );
+    return least === Infinity ? undefined : least;
   }
 
   /** {@link Parted} */
@@ -542,7 +552,16 @@ export class Field {
         : item === undefined
           ? this.#first.maps.find((each) => each.inc === inc)?.map
           : undefined;
-    if (bytes === undefined) return;
+    if (bytes === undefined) {
+      if (
+        item === undefined &&
+        this.#first === undefined &&
+        this.control.mapped?.collected !== undefined &&
+        inc < (this.retired ?? -Infinity)
+      )
+        throw new ConvexError({ [Transport.REKEY]: true });
+      return;
+    }
     const map = KeyMap.read(new Reader(new Uint8Array(bytes)));
     part.maps.insert(map);
     for (const entry of map.entries) await this.#map(part, entry.inc);

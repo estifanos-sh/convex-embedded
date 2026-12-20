@@ -394,6 +394,14 @@ export default defineSchema({
     /** docs/spec/fields/merge.yaml, Assigned */
     adopted: v.optional(v.number()),
     kept: v.optional(v.number()),
+    /** docs/spec/fields/merge.yaml, Floor */
+    mapped: v.optional(
+      v.object({
+        weight: v.number(),
+        least: v.optional(v.number()),
+        collected: v.optional(v.number()),
+      }),
+    ),
   })
     .index("by_field", ["field"])
     .index("by_row", ["rowId", "field"]),

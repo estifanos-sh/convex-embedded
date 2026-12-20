@@ -475,6 +475,7 @@ impl Deployment {
                         .cloned()
                         .collect()
                 },
+                retired: None,
                 raw: self.raw.clone().map(Box::new),
             },
         ))

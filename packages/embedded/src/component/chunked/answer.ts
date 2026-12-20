@@ -13,6 +13,7 @@ import type {
 import type { Indexed, Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 
 import type { Kind } from "../../sequence/schema";
 import { Field, type Stored } from "./field";
@@ -47,6 +48,8 @@ export type Chunks =
       readonly nested: readonly Nested[];
       readonly chunks: readonly { readonly inc: number; readonly chunk: Uint8Array }[];
       readonly maps: readonly Uint8Array[];
+      /** {@link Floor} */
+      readonly retired?: number;
       /** {@link Reseeded} */
       readonly adopted: boolean;
       /** {@link Raw} */
@@ -120,8 +123,13 @@ export class Answers {
         ...(await this.#named(field, held.digest(value), control, entry, writer, members, fed)),
         folds,
       };
+    const collected = control.mapped?.collected;
     const since =
-      version === undefined || adopted || replaced || version.counter >= control.version.counter
+      version === undefined ||
+      adopted ||
+      replaced ||
+      version.counter >= control.version.counter ||
+      (collected !== undefined && version.counter < collected)
         ? -1
         : version.counter;
     const chunks: { inc: number; chunk: Uint8Array }[] = [];
@@ -192,6 +200,7 @@ export class Answers {
       kind: "started",
       ...(await this.#named(field, held.digest(value), control, entry, writer, members, fed)),
       maps,
+      ...(held.retired === undefined ? {} : { retired: held.retired }),
       router: Field.router(held.router),
       ...(directory === undefined ? {} : { directory }),
       nested,

@@ -504,6 +504,8 @@ export const startedValidator = () =>
     ),
     chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
     maps: v.array(v.bytes()),
+    /** docs/spec/fields/merge.yaml, Floor */
+    retired: v.optional(v.number()),
     own: v.optional(v.number()),
     members: v.optional(
       v.array(
@@ -526,7 +528,7 @@ export const startedValidator = () =>
 /** {@link Follow} */
 export const followedValidator = () =>
   startedValidator()
-    .omit("kind", "router", "directory", "nested", "chunks", "maps", "raw")
+    .omit("kind", "router", "directory", "nested", "chunks", "maps", "retired", "raw")
     .extend({
       kind: v.literal("followed"),
       folds: v.array(

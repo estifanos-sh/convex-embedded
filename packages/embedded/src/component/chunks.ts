@@ -147,6 +147,7 @@ const shipped = (
   })),
   chunks: answer.chunks.map((each) => ({ inc: each.inc, chunk: stored(each.chunk) })),
   maps: answer.maps.map(stored),
+  ...(answer.retired === undefined ? {} : { retired: answer.retired }),
   ...(answer.own === undefined ? {} : { own: answer.own }),
   ...(answer.members === undefined ? {} : { members: [...answer.members] }),
   status: answer.status ?? null,

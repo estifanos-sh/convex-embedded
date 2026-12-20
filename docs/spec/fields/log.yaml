@@ -289,7 +289,8 @@ Repointed:
     list twice cuts the view's chunk through both maps and leaves no key of an incarnation the
     router no longer holds. Every map of a well-formed answer reaches one: an incarnation leaves a
     router only where a re-key seats in its place the incarnations its map names, the deployment
-    keeps that map, at the control version of the fold that wrote it, until it collects the field,
+    keeps that map, at the control version of the fold that wrote it, until its map floor or a
+    collection of the field drops it (fields/merge.yaml, Floor),
     and an answer carries every container's router and every map no router holds that a fold past
     the device's version wrote, every map for a device with none, the device's version being the
     control version its head stands at, never one a raw answer named (Raw), so each map's chain
@@ -301,7 +302,7 @@ Repointed:
     before the landing) folds through the maps that stood with that router, every map retiring an
     incarnation it holds left out, since a retired incarnation never stands again: its records'
     keys stay in the incarnations that router holds, never translated into parts it lacks.
-  from: [Paged, principles.Cost]
+  from: [Paged, fields/merge.Floor, principles.Cost]
 
 Itemized:
   rule: >-

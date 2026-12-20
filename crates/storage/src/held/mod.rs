@@ -1288,6 +1288,33 @@ impl Chars {
         Ok(None)
     }
 
+    /// docs/spec/fields/merge.yaml, Floor
+    #[must_use]
+    pub fn unmapped(&self, router: &Router, maps: &[Map]) -> bool {
+        self.view.router.entries().iter().any(|entry| {
+            !router.holds(entry.inc)
+                && !self.maps.holds(entry.inc)
+                && maps.iter().all(|map| map.inc != entry.inc)
+        })
+    }
+
+    /// docs/spec/fields/merge.yaml, Floor
+    pub fn retire(&mut self, floor: Option<Inc>) -> Result<(), StorageError> {
+        let Some(floor) = floor else {
+            return Ok(());
+        };
+        if self.records.values().next().is_some() {
+            return Ok(());
+        }
+        for inc in self.maps.below(floor) {
+            if self.view.of(inc)?.is_empty() {
+                self.maps.remove(inc);
+                self.unsaved.unmapped(inc);
+            }
+        }
+        Ok(())
+    }
+
     /// docs/spec/fields/log.yaml, Repointed
     fn adopt(&mut self, mut made: Vec<Map>, router: Router) -> Result<(), StorageError> {
         // docs/spec/fields/log.yaml, Carried

@@ -302,6 +302,20 @@ Floor:
     leaves the chunks at every version at or past the new floor as they were
     (`lean/Embedded/Held.lean`, `collect_same`), and a follower below it is answered the documents
     written past its version.
+
+    A text's re-key maps are weighed by the same yardstick: the maps its root keeps never outweigh
+    the field's stored bytes, so a fold that writes a map while they do deletes the kept maps
+    least incarnation first until they no longer do, never a map it wrote and never while a
+    logged row waits unfolded; its control keeps their running total, their least incarnation and
+    the newest version a deleted map was written at. A fold that writes a map re-keys, so it keeps
+    no fold and no kept fold names a deleted map. A chunk answer carries the map floor, the least
+    of that incarnation and every incarnation its router holds, below which the deployment holds
+    no map. A follower below the newest version a deleted map was written at is answered the field
+    whole, its documents and every map kept; a device whose router holds an incarnation that
+    answer neither routes nor maps realigns its view to the answer's chunks (fields/log.yaml,
+    Reseeded), each record it sent unanswered keyed again on a later answer, which the deployment
+    refuses to fold until it is (`embeddedRekey`). A device drops a map it holds below the floor
+    once it holds no pending record and its view holds no key of that incarnation.
   from: [Frontier, Ready, principles.Cost]
 
 Purged:

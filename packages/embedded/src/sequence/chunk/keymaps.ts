@@ -1,12 +1,23 @@
 import { KeyMap } from "./map";
 import { type El, type Inc, type Run } from "./key";
 import { type Span } from "./text";
+import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 
 export class KeyMaps {
   readonly #maps = new Map<Inc, KeyMap>();
 
   insert(map: KeyMap): void {
     this.#maps.set(map.inc, map);
+  }
+
+  /** {@link Floor} */
+  below(floor: Inc): Inc[] {
+    return [...this.#maps.keys()].filter((inc) => inc < floor);
+  }
+
+  /** {@link Floor} */
+  remove(inc: Inc): void {
+    this.#maps.delete(inc);
   }
 
   clone(): KeyMaps {

@@ -4,6 +4,7 @@ use crate::store::Access::Partition;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::Writer;
+use sequence::chunk::key::Inc;
 use sequence::chunk::map::Map;
 use sequence::chunk::op::Followed;
 use sequence::chunk::router::Router;
@@ -1417,6 +1418,7 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
             "nested",
             "chunks",
             "maps",
+            "retired",
             "members",
             "own",
             "status",
@@ -1431,77 +1433,76 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
         .map(|own| u32::try_from(own).map_err(|_| undecoded("own")))
         .transpose()?;
     let kind = wire.string("kind")?;
-    match kind.as_str() {
-        "unstarted" => Ok(Chunks::Unstarted {
-            page,
-            own,
-            value: unstarted(&wire)?,
-        }),
-        "followed" => Ok(Chunks::Started {
-            control: version(wire.required("control")?)?,
-            seed: u128::from_str_radix(&wire.string("seed")?, 16).map_err(|_| undecoded("seed"))?,
-            seeded: wire.present("seeded").map(version).transpose()?,
-            page,
-            writer,
-            own,
-            members: members(&wire)?,
-            status: counted(wire.required("status")?)?,
-            admitted: admitted.map(Box::new),
-            landing: Delivery::Folds(folds(&wire)?),
-        }),
+    let landing = match kind.as_str() {
+        "unstarted" => {
+            return Ok(Chunks::Unstarted {
+                page,
+                own,
+                value: unstarted(&wire)?,
+            });
+        }
+        "followed" => Delivery::Folds(folds(&wire)?),
         "started" => {
-            let control = version(wire.required("control")?)?;
-            let seed =
-                u128::from_str_radix(&wire.string("seed")?, 16).map_err(|_| undecoded("seed"))?;
-            let containers = containers(&wire)?;
             let mut docs = Vec::new();
             for chunk in wire.array("chunks")? {
                 let chunk = Spans::exact(chunk, "chunk", &["inc", "chunk"])?;
                 let inc = u32::try_from(chunk.count("inc")?).map_err(|_| undecoded("inc"))?;
                 docs.push((inc, chunk.bytes("chunk")?));
             }
-            let mut maps = Vec::new();
-            if wire.present("maps").is_some() {
-                for map in wire.array("maps")? {
-                    let Ok(Value::Bytes(bytes)) = Value::decode(map) else {
-                        return Err(undecoded("map"));
-                    };
-                    maps.push(Map::read(&mut Reader::new(&bytes)).map_err(|_| undecoded("map"))?);
-                }
+            Delivery::Chunks {
+                containers: containers(&wire)?,
+                docs,
+                maps: maps(&wire)?,
+                retired: retired(&wire)?,
+                raw: wire
+                    .present("raw")
+                    .map(|raw| {
+                        Value::decode(raw)
+                            .map(Box::new)
+                            .map_err(|_| undecoded("raw"))
+                    })
+                    .transpose()?,
             }
-            let members = members(&wire)?;
-            let status = counted(wire.required("status")?)?;
-            let admitted = admitted.map(Box::new);
-            let raw = wire
-                .present("raw")
-                .map(|raw| {
-                    Value::decode(raw)
-                        .map(Box::new)
-                        .map_err(|_| undecoded("raw"))
-                })
-                .transpose()?;
-            Ok(Chunks::Started {
-                control,
-                seed,
-                seeded: wire.present("seeded").map(version).transpose()?,
-                page,
-                writer,
-                own,
-                members,
-                status,
-                admitted,
-                landing: Delivery::Chunks {
-                    containers,
-                    docs,
-                    maps,
-                    raw,
-                },
-            })
         }
-        _ => Err(RemoteError::protocol(
-            "embedded:pull chunks answered neither unstarted, started nor followed",
-        )),
+        _ => {
+            return Err(RemoteError::protocol(
+                "embedded:pull chunks answered neither unstarted, started nor followed",
+            ));
+        }
+    };
+    Ok(Chunks::Started {
+        control: version(wire.required("control")?)?,
+        seed: u128::from_str_radix(&wire.string("seed")?, 16).map_err(|_| undecoded("seed"))?,
+        seeded: wire.present("seeded").map(version).transpose()?,
+        page,
+        writer,
+        own,
+        members: members(&wire)?,
+        status: counted(wire.required("status")?)?,
+        admitted: admitted.map(Box::new),
+        landing,
+    })
+}
+
+/// docs/spec/fields/log.yaml, Repointed
+fn maps(wire: &Spans<'_>) -> RemoteResult<Vec<Map>> {
+    let mut maps = Vec::new();
+    if wire.present("maps").is_some() {
+        for map in wire.array("maps")? {
+            let Ok(Value::Bytes(bytes)) = Value::decode(map) else {
+                return Err(undecoded("map"));
+            };
+            maps.push(Map::read(&mut Reader::new(&bytes)).map_err(|_| undecoded("map"))?);
+        }
     }
+    Ok(maps)
+}
+
+/// docs/spec/fields/merge.yaml, Floor
+fn retired(wire: &Spans<'_>) -> RemoteResult<Option<Inc>> {
+    wire.optional_count("retired")?
+        .map(|inc| Inc::try_from(inc).map_err(|_| undecoded("retired")))
+        .transpose()
 }
 
 /// docs/spec/fields/log.yaml, Unlanded
@@ -1571,21 +1572,12 @@ fn containers(wire: &Spans<'_>) -> RemoteResult<Vec<Shape>> {
                     docs.push((inc, doc.bytes("chunk")?));
                 }
             }
-            let mut maps = Vec::new();
-            if nested.present("maps").is_some() {
-                for map in nested.array("maps")? {
-                    let Ok(Value::Bytes(bytes)) = Value::decode(map) else {
-                        return Err(undecoded("map"));
-                    };
-                    maps.push(Map::read(&mut Reader::new(&bytes)).map_err(|_| undecoded("map"))?);
-                }
-            }
             containers.push(Shape {
                 address,
                 router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
                 shelves: nested.present("directory").map(shelves).transpose()?,
                 docs,
-                maps,
+                maps: maps(&nested)?,
             });
         }
     }

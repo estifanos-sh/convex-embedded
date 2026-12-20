@@ -80,6 +80,8 @@ pub enum Delivery {
         containers: Vec<Shape>,
         docs: Vec<(u32, Vec<u8>)>,
         maps: Vec<Map>,
+        /// docs/spec/fields/merge.yaml, Floor
+        retired: Option<Inc>,
         /// docs/spec/fields/log.yaml, Raw
         raw: Option<Box<Value>>,
     },
@@ -2166,11 +2168,13 @@ fn land(
                     containers,
                     docs,
                     maps,
+                    retired,
                     raw: None,
                 } => {
                     unkeyed = match field {
                         Field::Text(chars) => {
                             land_text(chars, own, (containers, &docs), maps, (foreign, seeded))?;
+                            chars.retire(retired)?;
                             Vec::new()
                         }
                         Field::Kinds(held) => land_containers(
@@ -2568,7 +2572,7 @@ fn land_text(
     for (inc, bytes) in docs {
         chunks.push(Chunk::decode(bytes, *inc).map_err(|_| broken("a chunk"))?);
     }
-    if foreign {
+    if foreign || field.unmapped(&root.router, &maps) {
         field.realign(&root.router, &chunks, seeded)?;
     }
     lay_text(field, own, root.router, &chunks, maps)

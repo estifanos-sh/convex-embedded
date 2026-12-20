@@ -31,7 +31,7 @@ import type {
   Settled,
   Slice,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Born, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Born, Floor, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Placed, Ranked } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -145,6 +145,8 @@ export interface Taken {
   readonly reference?: ArrayBuffer;
 }
 
+type Mapped = NonNullable<Stored["mapped"]>;
+
 export class Folder {
   #flips = 0;
   /** {@link Holding} */
@@ -159,6 +161,8 @@ export class Folder {
   readonly #named = new Map<string, number | undefined>();
   readonly #names = new Map<string, Id<"chunkNames">>();
   readonly #landed: Landed[] = [];
+  /** {@link Floor} */
+  #mapped: { weight: number; least: number } | undefined;
 
   constructor(
     private readonly store: Store,
@@ -292,13 +296,55 @@ export class Folder {
 
   /** {@link Named} */
   async #lay(first: First, field: string): Promise<void> {
-    for (const { inc, map } of first.maps)
+    for (const { inc, map } of first.maps) {
       await this.store.insert("chunkMaps", {
         field,
         inc,
         version: first.control.version.counter,
         map: stored(map),
       });
+      this.#map(inc, map.byteLength);
+    }
+  }
+
+  /** {@link Floor} */
+  #map(inc: number, bytes: number): void {
+    this.#mapped = {
+      weight: (this.#mapped?.weight ?? 0) + bytes,
+      least: Math.min(this.#mapped?.least ?? inc, inc),
+    };
+  }
+
+  /** {@link Floor} */
+  async #retire(
+    field: Field,
+    prior: Mapped | undefined,
+    { weight, counter, cursor }: { weight: number; counter: number; cursor: Cursor },
+  ): Promise<Mapped | undefined> {
+    const added = this.#mapped;
+    if (added === undefined) return prior;
+    let held = (prior?.weight ?? 0) + added.weight;
+    let collected = prior?.collected;
+    if (
+      held <= weight ||
+      field.kind.kind !== "text" ||
+      (await this.store.oldest(field.field, cursor)) !== null
+    )
+      return { weight: held, least: Math.min(prior?.least ?? added.least, added.least), collected };
+    const maps = (await this.store.maps(field.field, ALL))
+      .filter((doc) => doc.address === undefined)
+      .sort((a, b) => a.inc - b.inc);
+    let least: number | undefined;
+    for (const doc of maps) {
+      if (held <= weight || doc.version === counter) {
+        least = doc.inc;
+        break;
+      }
+      await this.store.delete("chunkMaps", doc._id);
+      held -= doc.map.byteLength;
+      collected = Math.max(collected ?? doc.version, doc.version);
+    }
+    return { weight: held, least, collected };
   }
 
   /** {@link Reseeded} */
@@ -501,6 +547,7 @@ export class Folder {
         await this.store.insert("chunkHeads", {
           ...control,
           weight: (await bodies.flush()) + control.state.byteLength,
+          ...(this.#mapped === undefined ? {} : { mapped: this.#mapped }),
         });
       return { kind: "idle" };
     }
@@ -533,6 +580,11 @@ export class Folder {
           { kept: control.kept ?? 0, weight },
         )
       : control.kept;
+    const mapped = await this.#retire(
+      field,
+      stored === null || first !== undefined ? undefined : stored.mapped,
+      { weight, counter, cursor },
+    );
     const patch = {
       version,
       ...(entered ? { row: version } : {}),
@@ -553,6 +605,7 @@ export class Folder {
             adopted: field.control.adopted,
           }),
       kept,
+      mapped,
     };
     const id =
       stored === null
@@ -752,13 +805,15 @@ export class Folder {
       for (const map of folded.maps) {
         const out = new Bytes();
         map.write(out);
+        const bytes = out.finish();
         await this.store.insert("chunkMaps", {
           field: name,
           ...(item === undefined ? {} : { address: [...item] }),
           inc: map.inc,
           version: counter,
-          map: stored(out.finish()),
+          map: stored(bytes),
         });
+        if (item === undefined) this.#map(map.inc, bytes.byteLength);
         bodies.delete(map.inc, item);
       }
     }
