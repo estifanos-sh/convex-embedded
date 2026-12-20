@@ -246,60 +246,6 @@
   },
   {
     "side": "oracle",
-    "class": "lost | the deployment holds no block # device # made by blocks:insert amid offline",
-    "steps": [
-      {
-        "op": "break",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "remove",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "serve",
-        "at": 1
-      },
-      {
-        "op": "relaunch",
-        "at": 1
-      },
-      {
-        "op": "break",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "type",
-        "at": 0,
-        "block": 3
-      },
-      {
-        "op": "block",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "network",
-        "at": 0,
-        "online": false
-      },
-      {
-        "op": "close",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "typed-failures (T-01a29208-74ac)",
-    "cause": "a block this device inserted, then went offline, never reaches the deployment once quiet, after its break of a block the co-member removed and relaunched past (principles.NoLoss)"
-  },
-  {
-    "side": "oracle",
     "class": "lost | the deployment holds no block # device # made by blocks:split amid stall",
     "steps": [
       {

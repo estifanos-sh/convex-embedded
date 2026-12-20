@@ -121,8 +121,12 @@ Reasked:
     offline (the host reporting the network down, or the session ending) refuses the read unheld, as
     a field held only as a manifest is refused offline (sync/pages.yaml, Held), and its records wait
     on it no more (fields/log.yaml, Unlanded); a page later carrying the row asks it under the
-    capability that page handed. Online, the page answers or the session ends, so no third event is
-    waited for and no read goes without a capability. A read the deployment refuses
+    capability that page handed. A row this device inserted whose insert the deployment refused
+    left the device with that refusal (sync/pages.yaml, Rejected), and no page or settlement will
+    carry it: its records wait on it no more and go, where the deployment reads it missing
+    (storage/ids.md, Behind; fields/log.yaml, Reseeded). Online, the page answers, the insert is
+    refused or the session ends, so no other event is waited for and no read goes without a
+    capability. A read the deployment refuses
     (`capabilityForeign`) is asked again under the capability the next page hands, once per
     capability handed, so its answer lands and names the device's writer its index before a fresh
     writer can succeed it (sync/reclaim.yaml, Owners): a read refused for good leaves that writer's

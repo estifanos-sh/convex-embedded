@@ -244,11 +244,21 @@ impl Mints {
                         .named(&mut holds.fields, &entry.held, entry.counter)
                         .map_err(storage::StorageError::from)?)
             })?;
-            if !keyed {
+            if !keyed && !Self::unborn(store, &entry.table, &entry.row_id)? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// docs/spec/fields/feeds.yaml, Reasked
+    fn unborn(store: &storage::Step<'_>, table: &str, row_id: &str) -> RemoteResult<bool> {
+        Ok(match named(store, row_id)? {
+            Some(Locus::Minted {
+                id, hosted: None, ..
+            }) => store.doc().row(table, &id)?.is_none(),
+            _ => false,
+        })
     }
 
     /// docs/spec/fields/log.yaml, Unlanded
