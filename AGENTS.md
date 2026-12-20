@@ -169,15 +169,17 @@ service or credential, or shared infrastructure goes to the owner.
    handshake offers every version answers, an open record read by name; the outbox
    (`docs/spec/storage/outbox.md`, Frozen); and sealed data (`docs/spec/fields/sealed.yaml`,
    Frozen). The outbox is
-   the writes a store has not sent, which a version that cannot read the store replays after
-   emptying it, and the items it holds of each local-table row and `rejected` revision, carried by
-   the commit that writes the row and moved to its kept files (`docs/spec/storage/outbox.md`, Kept),
-   so an emptying of the store restores them. Sealed data is the envelopes, wraps, sender records
+   the writes a store has not sent, which the core replays after emptying a store it cannot read
+   (`docs/spec/storage/end.md`, Corrupt), and the items it holds of each local-table row and
+   `rejected` revision, carried by the commit that writes the row and moved to its kept files
+   (`docs/spec/storage/outbox.md`, Kept), so that emptying restores them. Sealed data is the envelopes, wraps, sender records
    and keyring entries only members' devices can write. From 1.0 every later version reads each
    envelope, format and layout of the three. Before 1.0 a change to any of them rotates like any
    other contract: a
    store in an outbox format other than the current one empties at open, the outbox and its kept
-   files included, and starts fresh, so no older format has a reader.
+   files included, and starts fresh with nothing replayed, so no older format has a reader and an
+   unsent write is lost (`docs/spec/storage/outbox.md`, Frozen). Principle 5 yields to this alone,
+   and only until 1.0.
 10. **No state is implicit** (`docs/spec/principles.yaml`, Explicit). A value whose fields make
     sense only in some combinations is one sum type (Rust enum, TypeScript discriminated union,
     Swift enum, Kotlin sealed type), each variant holding exactly the data valid in it. A process's

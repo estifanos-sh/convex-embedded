@@ -75,7 +75,8 @@ NoLoss:
     where Convex's transport would drop an accepted write, as a closed socket drops what the
     deployment had not finished, the write is kept (runtime/tabs.yaml, Stranded). Every deferred effect is
     transactional: a refusal or rollback undoes only its own unit's delta and never drops deferred
-    work queued before or beside it.
+    work queued before or beside it. Its one exception, which NoCompat states and holds only until the
+    stable release (1.0): a store of another outbox format is emptied, its unsent writes with it.
   from: []
 
 Authorization:

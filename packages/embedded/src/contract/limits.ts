@@ -21,7 +21,7 @@ export const LIMITS_DECLARATION = {
   identifierLength: 64,
   shortestId: 31,
   longestId: 37,
-  // docs/spec/runtime/limits/transactions.yaml, Transaction
+  // docs/spec/runtime/limits/transactions.yaml, Declared
   documentsRead: 32_000,
   bytesRead: 16_777_216,
   indexRanges: 4096,
@@ -29,16 +29,16 @@ export const LIMITS_DECLARATION = {
   bytesWritten: 16_777_216,
   functionsScheduled: 1000,
   scheduledArgumentBytes: 16_777_216,
-  // docs/spec/runtime/limits/transactions.yaml, Files
+  // docs/spec/runtime/limits/transactions.yaml, Declared
   filesWritten: 10,
   fileWriteBytes: 16_777_216,
   filesRead: 10,
   fileReadBytes: 16_777_216,
-  // docs/spec/runtime/limits/transactions.yaml, Arguments
+  // docs/spec/runtime/limits/transactions.yaml, Declared
   functionArgumentBytes: 16_777_216,
   // docs/spec/runtime/limits/transactions.yaml, Results
   functionResultBytes: 16_777_216,
-  // docs/spec/runtime/limits/transactions.yaml, Search
+  // docs/spec/runtime/limits/transactions.yaml, Declared
   searchResults: 1024,
   searchFilters: 8,
   // docs/spec/search/vector.yaml, Surface, Filter, Defined
@@ -58,7 +58,7 @@ export const LIMITS_DECLARATION = {
   pageDocumentsRead: 2,
   pageBytesRead: 512,
   pageIndexRanges: 24,
-  // docs/spec/runtime/limits/transactions.yaml, Spent
+  // docs/spec/runtime/limits/transactions.yaml, Declared
   startIndexRanges: 17,
   stampIndexRanges: 31,
   stampDocumentsWritten: 2,

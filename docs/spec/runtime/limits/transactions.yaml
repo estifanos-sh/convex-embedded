@@ -413,50 +413,45 @@ Declared:
     and `settleContexts` (runtime/limits/transactions.yaml, Room), and the `sequencer*` bounds. A
     figure lives in the declaration alone: a rule names what a term covers and where it is counted,
     never a measurement taken on a deployment or the day it was taken, nor a count of the ranges,
-    documents or bytes a term spends. The device's meter (`packages/embedded/src/component/meter.ts`) charges
-    each term as the deployment's push spends it, and `packages/embedded/src/lib/limits.ts` holds
-    them for every reader; the term-by-term rules (Transaction through Spent) say what each
-    group covers and no more.
+    documents or bytes a term spends. The device's meter (`packages/embedded/src/component/meter.ts`)
+    charges each term as the deployment's push spends it, and `packages/embedded/src/lib/limits.ts`
+    holds them for every reader.
+    The terms are Convex's limits on one transaction (documents and bytes read, index ranges read,
+    documents and bytes written, and the functions it schedules with their argument bytes), the
+    file storage it may write and read, which `getTransactionMetrics` reports beside the others, the
+    arguments one function call takes, which bound a device's batch push (Results bounds what a
+    call answers), and the rows a search ranks with the filters it takes; and what a push holds back
+    (Settle) or spends beyond a handler's own reads and writes. A push spends, past a record's
+    handler, the admit, the stamp of the deployment's first push, each record's replay and settle, each insert's
+    lineage and mint pages, each collaborative field's records and view, and each held field's log
+    and hold; the device's meter adds them to its run of a record it will push, so a run the replay
+    would carry past a Convex limit is refused on the device first (Predicted). A held field of a
+    row a record inserts is bare and spends none of the row or field terms, only the run's read of
+    the row, a document and no range, for Convex counts no range for a read of a row its
+    transaction inserted: the insert's id range holds it (Convex's database crate,
+    `register_new_id` and `record_indexed_directly`, at cc67c95) (fields/log.yaml, Born).
   from:
     [
       runtime/limits/documents.Document,
       Query,
       Predicted,
+      Settle,
       fields/log.Born,
       fields/kinds.Commands,
       Room,
+      sync/push.Answered,
+      fields/lineage.Filed,
+      fields/log.Hold,
+      principles.Convex,
     ]
-
-Transaction:
-  rule: >-
-    Convex's limits on one transaction: documents and bytes read, index ranges read, documents and
-    bytes written, and the functions it schedules with their argument bytes.
-  from: [principles.Convex]
   source:
     - name: Convex limits
       what: the transaction limits
       url: https://docs.convex.dev/production/state/limits
 
-Files:
-  rule: >-
-    The file storage one transaction may write and read, which `getTransactionMetrics` reports
-    beside the others.
-  from: [principles.Convex]
-
-Arguments:
-  rule: >-
-    The arguments one function call takes, as Convex measures them: what bounds a device's batch
-    push.
-  from: [principles.Convex]
-
 Results:
   rule: >-
     What one function call answers, as Convex measures it: what bounds a feed answer.
-  from: [principles.Convex]
-
-Search:
-  rule: >-
-    The rows a search ranks and the filters it takes.
   from: [principles.Convex]
 
 Settle:
@@ -476,18 +471,6 @@ Page:
     deployment refuses `limitExceeded` is refused on the device too. A nested call the handler
     makes spends its own load, so none is reserved for it.
   from: [Query]
-
-Spent:
-  rule: >-
-    What the deployment's push of a record spends beyond what its handler's own reads and writes
-    count: the admit, the stamp of the deployment's first push, each record's replay and settle,
-    each insert's lineage and mint pages, each collaborative field's records and view, and each
-    held field's log and hold. A held field of a row a record inserts is bare and spends none of
-    the row or field terms, only the run's read of the row, a document and no range, for Convex
-    counts no range for a read of a row its transaction inserted: the insert's id range holds it
-    (Convex's database crate, `register_new_id` and `record_indexed_directly`, at cc67c95)
-    (fields/log.yaml, Born).
-  from: [sync/push.Answered, fields/lineage.Filed, fields/log.Born, fields/log.Hold]
 
 Record:
   rule: >-

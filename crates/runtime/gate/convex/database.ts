@@ -377,7 +377,7 @@ export const nestedLarge = mutationGeneric({
   },
 });
 
-// docs/spec/runtime/limits/transactions.yaml, Transaction
+// docs/spec/runtime/limits/transactions.yaml, Worded
 export const nestedBound = mutationGeneric({
   args: {},
   handler: async (ctx) => {

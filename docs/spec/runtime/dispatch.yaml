@@ -185,7 +185,7 @@ Foreseen:
   rule: >-
     A replicated mutation's run of a record it will push is held, besides, to a prediction of the
     deployment's replay of the record past its handler (runtime/limits/transactions.yaml, Replay,
-    Spent, Viewed, Guarded): every term is the deployment's own, counted by the same name as
+    Declared, Viewed, Guarded): every term is the deployment's own, counted by the same name as
     `component/meter.ts` and `server/call.ts` count it. The meter keeps a frame for the record's run
     and each nested application call it is in (the rows it read or wrote, which it reads no more,
     those it wrote, which its caller reads again once it answers, the ids whose lineage its lookups
