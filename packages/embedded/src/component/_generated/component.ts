@@ -145,6 +145,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               kind: "started";
               maps: Array<ArrayBuffer>;
               members?: Array<{
+                folded?: number;
                 index?: number;
                 next?: {
                   from: number;
@@ -186,6 +187,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               kind: "followed";
               members?: Array<{
+                folded?: number;
                 index?: number;
                 next?: {
                   from: number;
@@ -1189,6 +1191,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     kind: "started";
                     maps: Array<ArrayBuffer>;
                     members?: Array<{
+                      folded?: number;
                       index?: number;
                       next?: {
                         from: number;

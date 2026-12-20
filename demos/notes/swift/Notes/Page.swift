@@ -370,7 +370,7 @@ private struct HistorySheet: View {
       EmptyState(
         title: "No versions yet",
         message: "Save a version to come back to it. An edit that couldn't be saved is kept here too.",
-        action: page.space.editable ? ("Save this version", save) : nil)
+        action: page.space.editable ? ("Save this version", { save() }) : nil)
     } else {
       let shown = revisions.first { $0.revId == picked } ?? revisions[revisions.count - 1]
       ScrollView {
