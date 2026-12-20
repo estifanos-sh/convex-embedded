@@ -280,10 +280,11 @@ Scanned:
     double from one entry to a restart run's, descending a restart run at a time, so a scan that
     stops early parses about what it returns. Its first read of uncached blocks takes one block and
     each later one doubles, within one partition, the segments read together sharing one 512 KiB
-    readahead; past its first two blocks a scan caches what it reads cold. While one segment holds
-    an ascending scan's next keys, up to the next key another source or a range edge holds, the
-    scan parses that segment's blocks in place, with no merge step or key copy an entry, and seeks
-    its lower bound in the first block alone. What scans set up (each
+    readahead; past its first two blocks a scan caches what it reads cold. Every scan and merge pass
+    takes entries through one merge step, which lets the segment that holds an ascending walk's next
+    keys, up to the next key another source or a range edge holds, hand them over from its blocks
+    in place, with no merge step or key copy an entry; one parse serves this and a merge's batches,
+    and a segment seeks its lower bound in the first block alone. What scans set up (each
     segment's lane and reader, the merge's members and heap, key buffers and walks) is lent from
     one transaction to the next, holding no block or bytes once taken back, so a scan after the
     first allocates none of it; a merge keeps each member's reader across its slices and never

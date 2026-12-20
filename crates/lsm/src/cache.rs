@@ -182,10 +182,7 @@ impl Held {
 
     /// docs/spec/storage/lsm.yaml, Clock
     fn mark(&mut self, key: Key, mark: Mark) {
-        let Some(entry) = self.entry(key) else {
-            return;
-        };
-        if entry.mark == mark && self.lists[1].back == Some(key) {
+        if self.entry(key).is_none() {
             return;
         }
         self.unlink(key);

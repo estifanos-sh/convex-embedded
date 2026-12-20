@@ -11,7 +11,7 @@ use crate::memtable::Memtable;
 use crate::merge::{Member, Merge};
 use crate::notes::Notes;
 use crate::ranged::Ranged;
-use crate::segment::{Lane, Near, RESTART, Reach, Segment, Taken};
+use crate::segment::{Lane, Near, RESTART, Reach, Segment};
 use crate::sorted::{Draft, Kept, Sorted};
 use crate::staged::{Layer, Staged};
 
@@ -641,7 +641,7 @@ impl Version {
             }
             ControlFlow::Continue(())
         };
-        let ended = drained(&mut merge, stop, &mut take)?;
+        let ended = merge.walk(stop, &mut take)?;
         if ended {
             runs.end((lower, upper), descending);
         }
@@ -664,24 +664,6 @@ impl Version {
                 .then(|| (std::mem::take(first), std::mem::take(last))),
             run: runs.found(),
         })
-    }
-}
-
-/// docs/spec/storage/lsm.yaml, Scanned
-fn drained(merge: &mut Merge<'_>, stop: &mut Vec<u8>, take: &mut Taken<'_>) -> Result<bool, Error> {
-    loop {
-        if let Some((entries, bounded)) = merge.sole(stop)
-            && entries.drain(bounded.then_some(stop.as_slice()), take)?
-        {
-            return Ok(false);
-        }
-        let Some(item) = merge.next() else {
-            return Ok(true);
-        };
-        let item = item?;
-        if take(item.key(), item.value()).is_break() {
-            return Ok(false);
-        }
     }
 }
 

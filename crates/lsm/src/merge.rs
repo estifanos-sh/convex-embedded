@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use crate::Error;
 use crate::frame::{Item, Source};
 use crate::range::Shadow;
+use crate::segment::{Entries, Taken};
 use crate::version::Buffers;
 
 /// docs/spec/storage/lsm.yaml, Merged
@@ -222,11 +223,23 @@ impl<'a> Merge<'a> {
         }
     }
 
+    /// docs/spec/storage/lsm.yaml, Merged, Scanned
+    pub(crate) fn walk(&mut self, stop: &mut Vec<u8>, take: &mut Taken<'_>) -> Result<bool, Error> {
+        while let Some(item) = self.step()? {
+            if take(item.key(), item.value()).is_break() {
+                return Ok(false);
+            }
+            if let Some((entries, bounded)) = self.serving(stop)
+                && entries.serve(bounded.then_some(stop.as_slice()), take)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// docs/spec/storage/lsm.yaml, Scanned
-    pub(crate) fn sole(
-        &mut self,
-        stop: &mut Vec<u8>,
-    ) -> Option<(&mut crate::segment::Entries<'a>, bool)> {
+    fn serving(&mut self, stop: &mut Vec<u8>) -> Option<(&mut Entries<'a>, bool)> {
         let Heads::Read {
             taken: Some(winner),
         } = self.heads
@@ -304,13 +317,5 @@ impl<'a> Merge<'a> {
             self.hidden += 1;
             self.skip(item.key(), winner);
         }
-    }
-}
-
-impl<'a> Iterator for Merge<'a> {
-    type Item = Result<Item<'a>, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.step().transpose()
     }
 }

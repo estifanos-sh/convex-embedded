@@ -1,7 +1,7 @@
 //! docs/spec/storage/lsm.yaml, Format; docs/spec/storage/cipher.md, Units, Nonce; docs/spec/storage/segments.md, Partitions
 
 use std::cmp::Ordering;
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
 use crate::block;
@@ -864,6 +864,18 @@ fn past(key: &[u8], upper: Bound<&[u8]>) -> bool {
     }
 }
 
+/// docs/spec/storage/lsm.yaml, Scanned
+fn reaches(key: &[u8], entry: &Entry<'_>, stop: &[u8]) -> Result<bool, Error> {
+    let prefix = key
+        .get(..entry.shared)
+        .ok_or_else(|| malformed("a prefix longer than the key before it"))?;
+    let head = stop.get(..prefix.len().min(stop.len())).unwrap_or_default();
+    Ok(match prefix.cmp(head) {
+        std::cmp::Ordering::Equal => entry.suffix >= stop.get(prefix.len()..).unwrap_or_default(),
+        order => order == std::cmp::Ordering::Greater,
+    })
+}
+
 fn short(key: &[u8], lower: Bound<&[u8]>) -> bool {
     match lower {
         Bound::Included(bound) => key < bound,
@@ -873,10 +885,12 @@ fn short(key: &[u8], lower: Bound<&[u8]>) -> bool {
 }
 
 /// docs/spec/storage/lsm.yaml, Scanned
-pub(crate) type Taken<'v> = dyn FnMut(&[u8], Option<&[u8]>) -> std::ops::ControlFlow<()> + 'v;
+pub(crate) type Taken<'v> = dyn FnMut(&[u8], Option<&[u8]>) -> ControlFlow<()> + 'v;
 
 /// docs/spec/storage/lsm.yaml, Scanned
-enum Place {
+enum Place<'a> {
+    /// docs/spec/storage/lsm.yaml, Scanned
+    Seek(&'a [u8]),
     /// docs/spec/storage/lsm.yaml, Scanned
     Next,
     /// docs/spec/storage/lsm.yaml, Scanned
@@ -891,7 +905,7 @@ pub(crate) struct Entries<'a> {
     lower: Bound<&'a [u8]>,
     upper: Bound<&'a [u8]>,
     block: Option<Arc<Block>>,
-    place: Place,
+    place: Place<'a>,
     key: &'a mut Vec<u8>,
     current: Option<Arc<Keyed>>,
     spare: &'a mut Option<Arc<Keyed>>,
@@ -901,8 +915,12 @@ pub(crate) struct Entries<'a> {
     end: End,
     /// docs/spec/storage/lsm.yaml, Scanned
     bounded: bool,
-    /// docs/spec/storage/lsm.yaml, Scanned
-    passed: bool,
+}
+
+/// docs/spec/storage/lsm.yaml, Scanned
+enum Sink<'s, 'v> {
+    Keyed(&'s mut Keyed),
+    Visit(Option<&'s [u8]>, &'s mut Taken<'v>),
 }
 
 /// docs/spec/storage/reads.md
@@ -929,13 +947,10 @@ impl Entries<'_> {
             };
             run.map_or(Place::Next, |run| Place::Below(run + 1))
         } else {
-            // docs/spec/storage/lsm.yaml, Scanned
-            let run = match self.lower {
-                Bound::Included(_) | Bound::Excluded(_) if self.passed => None,
-                Bound::Included(bound) | Bound::Excluded(bound) => block.run(bound)?,
-                Bound::Unbounded => None,
+            let run = match self.place {
+                Place::Seek(bound) => block.run(bound)?,
+                Place::Next | Place::At(_) | Place::Below(_) => None,
             };
-            self.passed = true;
             Place::At(run.map_or_default(|run| block.restart(run)))
         };
         self.block = Some(block);
@@ -943,76 +958,132 @@ impl Entries<'_> {
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
-    fn fill(&mut self, keyed: &mut Keyed) -> Result<usize, Error> {
-        let Some(block) = self.block.as_ref() else {
-            return Ok(0);
-        };
-        keyed.reset(block);
-        let mut parsed = 0;
-        match self.place {
-            Place::Next => {}
-            Place::At(mut at) => {
-                while keyed.len() < self.take && at < block.end {
-                    let (entry, next) = block.entry(at)?;
-                    parsed += 1;
-                    rebuild(self.key, &entry)?;
-                    at = next;
-                    if past(self.key, self.upper) {
-                        self.end = End::Reached;
-                        break;
-                    }
-                    if !short(self.key, self.lower) {
-                        keyed.push(self.key, entry.value);
-                    }
-                }
-                self.take = (self.take * 2).min(RESTART);
-                self.place = if self.end.reached() || at >= block.end {
-                    Place::Next
-                } else {
-                    Place::At(at)
-                };
-            }
-            Place::Below(runs) => {
-                let run = runs - 1;
-                let (mut at, end) = (block.restart(run), block.run_end(run));
-                self.key.clear();
-                let mut low = false;
-                while at < end {
-                    let (entry, next) = block.entry(at)?;
-                    parsed += 1;
-                    rebuild(self.key, &entry)?;
-                    at = next;
-                    if past(self.key, self.upper) {
-                        break;
-                    }
-                    if short(self.key, self.lower) {
-                        low = true;
-                    } else {
-                        keyed.push(self.key, entry.value);
-                    }
-                }
-                if low {
-                    self.end = End::Reached;
-                }
-                self.place = if low || run == 0 {
-                    Place::Next
-                } else {
-                    Place::Below(run)
-                };
+    fn ready(&mut self) -> Result<bool, Error> {
+        if self.block.is_some() {
+            return Ok(true);
+        }
+        self.bound()?;
+        if self.end.reached() {
+            return Ok(false);
+        }
+        match self.blocks.next() {
+            None => Ok(false),
+            Some(block) => {
+                self.enter(block?)?;
+                Ok(true)
             }
         }
-        if matches!(self.place, Place::Next) {
-            self.block = None;
-        }
-        Ok(parsed)
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
-    pub(crate) fn drain(
+    fn parse(&mut self, mut at: usize, sink: &mut Sink<'_, '_>) -> Result<bool, Error> {
+        let Some(block) = self.block.take() else {
+            return Ok(false);
+        };
+        if let Sink::Keyed(keyed) = sink {
+            keyed.reset(&block);
+        }
+        let (mut parsed, mut broke) = (0, false);
+        while at < block.end {
+            if let Sink::Keyed(keyed) = sink
+                && keyed.len() >= self.take
+            {
+                break;
+            }
+            let (entry, next) = block.entry(at)?;
+            if let Sink::Visit(Some(stop), _) = sink
+                && reaches(self.key, &entry, stop)?
+            {
+                break;
+            }
+            parsed += 1;
+            rebuild(self.key, &entry)?;
+            at = next;
+            if past(self.key, self.upper) {
+                self.end = End::Reached;
+                break;
+            }
+            if short(self.key, self.lower) {
+                continue;
+            }
+            match sink {
+                Sink::Keyed(keyed) => keyed.push(self.key, entry.value),
+                Sink::Visit(_, visit) => {
+                    let value = entry.value.map(|range| &block.entries()[range]);
+                    if visit(self.key, value).is_break() {
+                        broke = true;
+                        break;
+                    }
+                }
+            }
+        }
+        self.blocks.segment.cache.decoded(parsed);
+        if self.end.reached() || at >= block.end {
+            self.place = Place::Next;
+        } else {
+            self.place = Place::At(at);
+            self.block = Some(block);
+        }
+        Ok(broke)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Scanned
+    fn fill(&mut self, keyed: &mut Keyed) -> Result<(), Error> {
+        if let Place::At(at) = self.place {
+            self.parse(at, &mut Sink::Keyed(keyed))?;
+            self.take = (self.take * 2).min(RESTART);
+            return Ok(());
+        }
+        let Some(block) = self.block.take() else {
+            return Ok(());
+        };
+        keyed.reset(&block);
+        let Place::Below(runs) = self.place else {
+            self.place = Place::Next;
+            return Ok(());
+        };
+        let run = runs - 1;
+        let (mut at, end) = (block.restart(run), block.run_end(run));
+        self.key.clear();
+        let (mut parsed, mut low) = (0, false);
+        while at < end {
+            let (entry, next) = block.entry(at)?;
+            parsed += 1;
+            rebuild(self.key, &entry)?;
+            at = next;
+            if past(self.key, self.upper) {
+                break;
+            }
+            if short(self.key, self.lower) {
+                low = true;
+            } else {
+                keyed.push(self.key, entry.value);
+            }
+        }
+        self.blocks.segment.cache.decoded(parsed);
+        if low {
+            self.end = End::Reached;
+        }
+        if low || run == 0 {
+            self.place = Place::Next;
+        } else {
+            self.place = Place::Below(run);
+            self.block = Some(block);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/lsm.yaml, Scanned
+    pub(crate) fn serve(
         &mut self,
         stop: Option<&[u8]>,
         visit: &mut Taken<'_>,
     ) -> Result<bool, Error> {
+        if let End::Failed(_) = self.end
+            && let End::Failed(error) = std::mem::replace(&mut self.end, End::Reached)
+        {
+            return Err(error);
+        }
         if let Some(current) = &self.current {
             while self.slot < current.len() {
                 let at = self.slot;
@@ -1025,72 +1096,18 @@ impl Entries<'_> {
                 }
             }
         }
-        if let End::Failed(_) = self.end
-            && let End::Failed(error) = std::mem::replace(&mut self.end, End::Reached)
-        {
-            return Err(error);
-        }
-        loop {
-            if self.block.is_none() {
-                self.bound()?;
-                if self.end.reached() {
-                    return Ok(false);
-                }
-                match self.blocks.next() {
-                    None => return Ok(false),
-                    Some(block) => self.enter(block?)?,
-                }
-            }
-            let Place::At(mut at) = self.place else {
+        while self.ready()? {
+            let Place::At(at) = self.place else {
                 return Ok(false);
             };
-            let Some(block) = self.block.take() else {
-                return Ok(false);
-            };
-            let mut parsed = 0;
-            while at < block.end {
-                let (entry, next) = block.entry(at)?;
-                if let Some(stop) = stop {
-                    let prefix = self
-                        .key
-                        .get(..entry.shared)
-                        .ok_or_else(|| malformed("a prefix longer than the key before it"))?;
-                    let head = stop.get(..prefix.len().min(stop.len())).unwrap_or_default();
-                    let reached = match prefix.cmp(head) {
-                        std::cmp::Ordering::Equal => {
-                            prefix.len() > stop.len() || entry.suffix >= &stop[prefix.len()..]
-                        }
-                        order => order == std::cmp::Ordering::Greater,
-                    };
-                    if reached {
-                        self.place = Place::At(at);
-                        self.block = Some(block);
-                        self.blocks.segment.cache.decoded(parsed);
-                        return Ok(false);
-                    }
-                }
-                parsed += 1;
-                rebuild(self.key, &entry)?;
-                at = next;
-                if past(self.key, self.upper) {
-                    self.end = End::Reached;
-                    self.blocks.segment.cache.decoded(parsed);
-                    return Ok(false);
-                }
-                if short(self.key, self.lower) {
-                    continue;
-                }
-                let value = entry.value.map(|range| &block.entries()[range]);
-                if visit(self.key, value).is_break() {
-                    self.place = Place::At(at);
-                    self.block = Some(block);
-                    self.blocks.segment.cache.decoded(parsed);
-                    return Ok(true);
-                }
+            if self.parse(at, &mut Sink::Visit(stop, visit))? {
+                return Ok(true);
             }
-            self.blocks.segment.cache.decoded(parsed);
-            self.place = Place::Next;
+            if self.block.is_some() {
+                return Ok(false);
+            }
         }
+        Ok(false)
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
@@ -1205,7 +1222,6 @@ impl<'a> Entries<'a> {
                 return Ok(());
             }
             self.lower = Bound::Included(key);
-            self.passed = false;
             let floor = if self.block.is_some() {
                 blocks.last
             } else {
@@ -1218,7 +1234,11 @@ impl<'a> Entries<'a> {
             }
         }
         self.block = None;
-        self.place = Place::Next;
+        self.place = if self.blocks.descending {
+            Place::Next
+        } else {
+            Place::Seek(key)
+        };
         self.slot = match &self.current {
             Some(current) if !self.blocks.descending => current.len(),
             _ => 0,
@@ -1314,39 +1334,23 @@ impl<'a> Iterator for Entries<'a> {
                     return Some(Ok(Item::Block(Arc::clone(current), at)));
                 }
             }
-            if self.block.is_none() {
-                if let Err(error) = self.bound() {
+            match self.ready() {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(error) => {
                     self.end = End::Reached;
                     return Some(Err(error));
-                }
-                if self.end.reached() {
-                    return None;
-                }
-                match self.blocks.next()? {
-                    Ok(block) => {
-                        if let Err(error) = self.enter(block) {
-                            self.end = End::Reached;
-                            return Some(Err(error));
-                        }
-                    }
-                    Err(error) => {
-                        self.end = End::Reached;
-                        return Some(Err(error));
-                    }
                 }
             }
             let mut run = self.reuse();
             let filled = match Arc::get_mut(&mut run) {
                 Some(keyed) => self.fill(keyed),
-                None => Ok(0),
+                None => Ok(()),
             };
-            match filled {
-                Ok(parsed) => self.blocks.segment.cache.decoded(parsed),
-                Err(error) => {
-                    self.end = End::Reached;
-                    self.block = None;
-                    return Some(Err(error));
-                }
+            if let Err(error) = filled {
+                self.end = End::Reached;
+                self.block = None;
+                return Some(Err(error));
             }
             self.slot = if self.blocks.descending { run.len() } else { 0 };
             self.current = Some(run);
@@ -1961,7 +1965,10 @@ impl Segment {
             lower,
             upper,
             block: None,
-            place: Place::Next,
+            place: match (descending, lower) {
+                (false, Bound::Included(key) | Bound::Excluded(key)) => Place::Seek(key),
+                _ => Place::Next,
+            },
             key,
             current: None,
             spare,
@@ -1969,7 +1976,6 @@ impl Segment {
             take: 1,
             end: End::Open,
             bounded: false,
-            passed: false,
         })
     }
 }

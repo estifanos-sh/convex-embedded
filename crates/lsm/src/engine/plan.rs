@@ -8,7 +8,7 @@ use crate::merge::{Member, Merge};
 use crate::range::Ranges;
 use crate::segment::{Builder, Lane, Near, Segment};
 use crate::version::{Buffers, Mem, Version};
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -381,30 +381,34 @@ impl Engine {
             ));
         }
         let mut merged = Merge::new(sources, Vec::new(), false);
-        loop {
-            let Some(entry) = merged.next() else {
-                return Ok(true);
-            };
-            let entry = entry?;
-            let (key, value) = (entry.key(), entry.value());
+        let mut failed = None;
+        let ended = merged.walk(&mut Vec::new(), &mut |key, value| {
             // docs/spec/storage/lsm.yaml, Planned
             let cost = key.len() + value.map_or_default(<[u8]>::len) + 9;
             if slice.written > 0 && slice.written.saturating_add(cost) > slice.budget {
-                return Ok(false);
+                return ControlFlow::Break(());
             }
             let hidden = match value {
                 Some(_) => None,
                 None if job.oldest => Some(0),
-                None => Some(crate::version::hidden(
-                    older,
-                    key,
-                    self.options.filtered,
-                    &mut held,
-                )?),
+                None => {
+                    match crate::version::hidden(older, key, self.options.filtered, &mut held) {
+                        Ok(hidden) => Some(hidden),
+                        Err(error) => {
+                            failed = Some(error);
+                            return ControlFlow::Break(());
+                        }
+                    }
+                }
             };
-            if hidden != Some(0) {
-                job.builder.push(key, value)?;
-                self.carry((&mut job.builder, &mut job.carried), members)?;
+            if hidden != Some(0)
+                && let Err(error) = job
+                    .builder
+                    .push(key, value)
+                    .and_then(|()| self.carry((&mut job.builder, &mut job.carried), members))
+            {
+                failed = Some(error);
+                return ControlFlow::Break(());
             }
             if let Some(hidden @ 1..) = hidden {
                 self.deletions.fetch_add(1, Ordering::Relaxed);
@@ -414,6 +418,11 @@ impl Engine {
             job.read += cost as u64;
             slice.last.clear();
             slice.last.extend_from_slice(key);
+            ControlFlow::Continue(())
+        });
+        match failed {
+            Some(error) => Err(error),
+            None => ended,
         }
     }
 
