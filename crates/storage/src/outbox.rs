@@ -1367,24 +1367,6 @@ impl Header {
         })
     }
 
-    /// docs/spec/storage/outbox.md, Current
-    fn mend(&self, file: &dyn lsm::File) {
-        let bytes = &self.bytes[..self.size()];
-        for at in [0, COPY as u64] {
-            let mut head = [0; SEALED_HEADER];
-            let head = &mut head[..bytes.len()];
-            let whole = file.read(at, head).is_ok_and(|read| read == bytes.len());
-            if !whole || head != bytes {
-                #[expect(
-                    clippy::unused_result_ok,
-                    reason = "a header copy not mended is read past: the other copy holds the \
-                        header"
-                )]
-                file.write(at, bytes).ok();
-            }
-        }
-    }
-
     /// docs/spec/storage/outbox.md, Key
     fn decode(bytes: &[u8], cipher: &Cipher) -> Result<Option<Self>, StorageError> {
         let Some(head) = bytes.get(..HEADER) else {
@@ -2635,22 +2617,25 @@ fn know(known: &mut FxHashSet<String>, record: &Record<'_>) {
 
 /// docs/spec/storage/outbox.md, Current, Incompatible
 /// docs/spec/storage/outbox.md, Rewritten
-fn written_again(file: &dyn lsm::File, end: u64) -> Result<(), StorageError> {
+fn written_again(file: &dyn lsm::File, header: &Header, end: u64) -> Result<(), StorageError> {
     let mut buffer = vec![0; COPY];
-    let mut at = 0;
+    let mut at = header.frames();
     while at < end {
         let length = usize::try_from(end - at).map_or(COPY, |left| left.min(COPY));
-        let Some(piece) = buffer.get_mut(..length) else {
-            break;
-        };
+        let piece = buffer.get_mut(..length).ok_or_else(oversized)?;
         let read = file.read(at, piece).map_err(io)?;
-        let Some(piece) = piece.get(..read).filter(|piece| !piece.is_empty()) else {
-            break;
-        };
+        let piece = piece
+            .get(..read)
+            .filter(|piece| !piece.is_empty())
+            .ok_or_else(|| unreadable("the current file ends before its frames do"))?;
         file.write(at, piece).map_err(io)?;
         at += read as u64;
     }
-    Ok(())
+    let bytes = &header.bytes[..header.size()];
+    file.write(0, bytes).map_err(io)?;
+    file.order().map_err(io)?;
+    file.write(COPY as u64, bytes).map_err(io)?;
+    file.sync().map_err(io)
 }
 
 fn scan(
@@ -3161,9 +3146,8 @@ impl Outbox {
                 }
                 outbox.renew = Renew::Relay;
             } else {
-                header.mend(outbox.files[index].as_ref());
                 outbox.cut(scanned.last)?;
-                written_again(outbox.files[index].as_ref(), outbox.end)?;
+                written_again(outbox.files[index].as_ref(), &header, outbox.end)?;
                 if !header.left && left {
                     outbox.renew = Renew::Mark;
                 }

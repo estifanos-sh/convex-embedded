@@ -457,14 +457,19 @@ stays: its sync may already have emptied the kept file the one before it named.
 
 ## Rewritten
 
-An open writes every byte of the current file its scan kept back in place, a copy's worth at a
-time, before any fence: a sync that failed may have left those bytes only in the platform's cache,
-marked written though no disk holds them, and a later sync on the reopened file reports nothing of
-that (Linux clears the error once one descriptor saw it). Written again, they are dirty once more,
-so the first fence after the open (Order) makes them durable or fails and ends the instance, and no
-commit a reopen answers as landed rests on bytes only a cache holds. An open after a clean close
-rewrites them too: no event tells it the last sync before it held, a launch after a crash
-included.
+An open writes every byte of the current file's frames its scan kept back in place, a copy's worth
+at a time, then its header from the bytes it decoded, the first copy, an order, and the second, and
+syncs the file before it returns: a sync that failed may have left those bytes only in the
+platform's cache, marked written though no disk holds them, and a later sync on the reopened file
+reports nothing of that (Linux clears the error once one descriptor saw it). Written again, they are
+dirty once more, so the open's sync makes them durable or fails and refuses the open, and no commit
+a reopen answers as landed rests on bytes only a cache holds. A frame ending before the file's end
+it scanned is a read that failed. The order between the header copies leaves at most one torn by a
+power cut, the other holding (Current), and a frame written again over the bytes it held reads as
+it did on a disk that writes a sector whole. An open after a clean close rewrites them too: no event
+tells it the last sync before it held, a launch after a crash included, so every open costs one
+write and one sync of the current file beside the read of it, the file a compaction keeps near
+twice its live bytes (Compact).
 
 ## Invariant
 
