@@ -172,7 +172,7 @@ struct Built {
     images: Vec<crate::push::Image>,
     inserts: Vec<crate::push::Insert>,
     changed: Vec<RunChange>,
-    written: crate::types::Writes,
+    written: Option<crate::types::Writes>,
     pending: bool,
     images_pending: bool,
 }
@@ -1229,7 +1229,7 @@ impl Txn<'_> {
     pub(super) fn run_finish(
         &self,
         finish: RunFinish,
-        project: &mut crate::room::Projector<'_>,
+        project: Option<&mut crate::room::Projector<'_>>,
     ) -> Result<RunFinished, StorageError> {
         let mut run = self.store().run_take()?;
         let finished = match finish {
@@ -1291,9 +1291,10 @@ impl Txn<'_> {
         run: &mut Run,
         (result, result_commit_ts): (Option<Value>, bool),
         mut effects: RunEffects,
-        (changes, project): (bool, &mut crate::room::Projector<'_>),
+        (changes, project): (bool, Option<&mut crate::room::Projector<'_>>),
         stages: &[u64],
     ) -> Result<RunFinished, StorageError> {
+        let rowed = run.push.is_some() && self.rooms_rowed()?;
         let Built {
             mut batch,
             images,
@@ -1302,17 +1303,19 @@ impl Txn<'_> {
             written,
             pending,
             images_pending,
-        } = self.run_batch(run, changes)?;
+        } = self.run_batch(run, changes, rowed || project.is_some())?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
         run.spent();
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
         let mut queued = None;
         if let Some(push) = push.as_mut() {
             push.reads = self.run_reads(&effects.read, &push.record.inserts)?;
-            if self.rooms_rowed()? {
-                push.written = written.clone();
+            if let Some(written) = written {
+                if rowed {
+                    push.written = written.clone();
+                }
+                queued = Some((push.mutation_id.clone(), written));
             }
-            queued = Some((push.mutation_id.clone(), written));
         }
         batch.schedules = effects.schedules;
         batch.cancels = effects.cancels;
@@ -1353,7 +1356,7 @@ impl Txn<'_> {
                 }
             }
         }
-        if let Some((mutation, written)) = queued {
+        if let (Some((mutation, written)), Some(project)) = (queued, project) {
             project(&crate::room::Event::new(self), &mutation, written)?;
         }
         Ok(RunFinished {
@@ -1367,9 +1370,17 @@ impl Txn<'_> {
     }
 
     #[inline(never)]
-    fn run_batch(&self, run: &mut Run, changes: bool) -> Result<Built, StorageError> {
+    fn run_batch(
+        &self,
+        run: &mut Run,
+        changes: bool,
+        written: bool,
+    ) -> Result<Built, StorageError> {
         let pushed = run.push.is_some();
-        let mut built = Built::default();
+        let mut built = Built {
+            written: (pushed && written).then(crate::types::Writes::default),
+            ..Built::default()
+        };
         built.batch.doc_writes = std::mem::take(&mut run.doc_writes);
         let mut edited: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut deleted = Vec::new();
@@ -1435,7 +1446,9 @@ impl Txn<'_> {
                 insert: row.fresh,
             });
         }
-        built.written.images.extend(deleted.iter().cloned());
+        if let Some(written) = &mut built.written {
+            written.images.extend(deleted.iter().cloned());
+        }
         built.images.append(&mut deleted);
         Ok(built)
     }
@@ -1481,6 +1494,7 @@ impl Txn<'_> {
             .cloned()
             .collect();
         if imaged
+            && let Some(written) = &mut built.written
             && let Some((value, unset)) = mask.and_then(|mask| mask.image(&write.data, &merged))
         {
             let image = |value| crate::push::Image::Value {
@@ -1494,7 +1508,6 @@ impl Txn<'_> {
                 image: u32::try_from(images.len()).unwrap_or(u32::MAX),
                 fields: unset.clone(),
             };
-            let written = &mut built.written;
             if !unset.is_empty() {
                 written.unset.push(unsets(&written.images));
             }

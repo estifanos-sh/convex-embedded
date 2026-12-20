@@ -1734,6 +1734,11 @@ impl Handlers {
         let commit_ts = pending(&value);
         let (store, rooms) = (cx.store, &mut *cx.rooms);
         let mut projected = None;
+        let framing = rooms.framing();
+        let project: &mut storage::room::Projector<'_> = &mut |event, mutation, written| {
+            projected = Some(rooms.committed(event, (mutation, written))?);
+            Ok(())
+        };
         let finished = store.run().projected(
             RunFinish::Returned {
                 result: recorded.then(|| value.clone()),
@@ -1741,10 +1746,7 @@ impl Handlers {
                 effects,
                 changes: true,
             },
-            &mut |event, mutation, written| {
-                projected = Some(rooms.committed(event, (mutation, written))?);
-                Ok(())
-            },
+            framing.then_some(project),
         );
         let finished = match finished {
             Ok(finished) => finished,

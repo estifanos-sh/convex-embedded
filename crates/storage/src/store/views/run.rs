@@ -56,14 +56,14 @@ impl Run<'_> {
     }
 
     pub fn finish(&self, finish: RunFinish) -> Result<RunFinished, StorageError> {
-        self.projected(finish, &mut |_, _, _| Ok(()))
+        self.projected(finish, None)
     }
 
     /// docs/spec/sync/peers.yaml, Effects
     pub fn projected(
         &self,
         finish: RunFinish,
-        project: &mut crate::room::Projector<'_>,
+        project: Option<&mut crate::room::Projector<'_>>,
     ) -> Result<RunFinished, StorageError> {
         self.store.read(|txn| txn.run_finish(finish, project))
     }
