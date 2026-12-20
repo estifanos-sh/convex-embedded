@@ -362,13 +362,22 @@ final class SpaceModel: Identifiable {
   @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private var listed: Pages<PageRow>?
   @ObservationIgnored private var levels: [PageID?: Pages<PageRow>] = [:]
+  /// Follows `row` to seat the caller once it answers them unseated (`spaces.ts`, `seat`).
+  @ObservationIgnored private var seating: Task<Void, Never>?
 
   init(_ entry: SpaceEntry, workspace: Workspace) {
     id = entry.id
     first = entry
     self.workspace = workspace
     client = workspace.client
-    row = Live(workspace.client, "spaces:get", ["id": entry.id])
+    let row = Live<SpaceEntry>(workspace.client, "spaces:get", ["id": entry.id])
+    self.row = row
+    seating = observing({ _ = row.state }) { [weak self] in
+      guard let self, row.value?.seated == false else { return }
+      self.seating?.cancel()
+      self.seating = nil
+      Task { await self.workspace?.run("spaces:seat", ["space": self.id]) }
+    }
   }
 
   /// The space's pages outside Trash, the last edited first (`pages:list`), held from the first
@@ -445,6 +454,7 @@ final class SpaceModel: Identifiable {
   }
 
   func close() {
+    seating?.cancel()
     row.close()
     listed?.close()
     for level in levels.values { level.close() }

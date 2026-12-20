@@ -195,7 +195,7 @@ data class NameRow(val name: Sealed<String>) {
 }
 
 @Serializable
-data class SpaceEntry(val member: MemberRow, val space: SpaceRow, val name: NameRow? = null)
+data class SpaceEntry(val member: MemberRow, val space: SpaceRow, val name: NameRow? = null, val seated: Boolean? = null)
 
 @Serializable
 data class MetaRow(val tags: List<String> = emptyList(), val locked: Boolean? = null)

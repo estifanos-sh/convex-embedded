@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -537,7 +538,16 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
             workspace.scope,
             "spaces:get",
             mapOf("id" to id.raw),
-        ).also { got = it }
+        ).also {
+            got = it
+            // Seats the caller once `spaces:get` answers them unseated (`spaces.ts`, `seat`).
+            watches.add(
+                workspace.scope.launch {
+                    it.state.first { state -> state.valueOrNull?.seated == false }
+                    workspace.run("spaces:seat", mapOf("space" to id.raw))
+                },
+            )
+        }
         return live.state
     }
 

@@ -144,6 +144,9 @@ struct SpaceEntry: Decodable, Equatable, Identifiable {
   let space: SpaceRow
   /// The space's name; null until its name row lands.
   let name: NameRow?
+  /// Whether a `readers` row seats the caller in the space, as `spaces:get` answers it; nil in
+  /// `spaces:list`'s answer.
+  let seated: Bool?
 
   var id: SpaceID { space._id }
 }
