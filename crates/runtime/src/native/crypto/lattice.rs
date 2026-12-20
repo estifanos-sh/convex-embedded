@@ -2,10 +2,7 @@
 
 use der::asn1::OctetStringRef;
 use der::{AnyRef, Decode, Tag, TagNumber, Tagged};
-#[expect(
-    deprecated,
-    reason = "docs/spec/runtime/engine.yaml, Crypto"
-)]
+#[expect(deprecated, reason = "docs/spec/runtime/engine.yaml, Crypto")]
 use ml_kem::ExpandedKeyEncoding;
 use ml_kem::{Decapsulate, Encapsulate, KeyExport};
 use p256::NistP256;
