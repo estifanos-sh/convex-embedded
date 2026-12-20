@@ -271,6 +271,13 @@ impl Watches {
         self.hosts.closed += u64::try_from(ends).unwrap_or(u64::MAX);
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Formed; docs/spec/sync/pages.yaml, Echo
+    pub(crate) fn unnamed(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.hosts.unnamed)
+            .into_iter()
+            .collect()
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(crate) fn unwritten(&self) -> bool {
         self.hosts.scope.moved() || self.hosts.fresh

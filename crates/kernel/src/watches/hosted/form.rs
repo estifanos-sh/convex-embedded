@@ -177,6 +177,18 @@ impl Watches {
         Ok(step.id().resolve(table, id)?.hosted())
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Formed; docs/spec/sync/pages.yaml, Echo
+    pub(super) fn nameless(
+        step: &storage::Step<'_>,
+        table: &str,
+        id: &str,
+    ) -> Result<bool, StorageError> {
+        let Some(row @ value::RowId::Minted { .. }) = value::RowId::decode(id) else {
+            return Ok(false);
+        };
+        Ok(Self::hosted_id(step, table, row)?.is_none() && !Self::pending(step, table, row)?)
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn pending(
         step: &storage::Step<'_>,

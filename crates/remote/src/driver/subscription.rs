@@ -179,6 +179,9 @@ struct Resolve {
     answered: Option<(u64, BTreeMap<String, String>)>,
     refused: Option<u64>,
     queued: Option<BTreeSet<(String, String)>>,
+    /// Each resolve still subscribed, by its subscriber: the rows it asked, until it names every
+    /// placed one.
+    standing: BTreeMap<crate::sync::SubscriberId, Minted>,
     /// docs/spec/sync/peers.yaml, Placed
     fresh: BTreeSet<(String, String)>,
     /// docs/spec/sync/remote.yaml, Counted
@@ -456,19 +459,31 @@ impl PullLane {
     pub(crate) fn answered_resolve(
         &mut self,
         session: &mut Session,
+        (subscriber, waiter): (crate::sync::SubscriberId, Waiter),
         result: FunctionResult,
         tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        let Some((through, asked)) = self.resolve.asked.take() else {
-            return Ok(());
+    ) -> RemoteResult<bool> {
+        let asking = matches!(waiter, Waiter::Resolve);
+        let asked = if asking {
+            self.resolve.asked.take()
+        } else {
+            self.resolve
+                .standing
+                .remove(&subscriber)
+                .map(|asked| (0, asked))
+        };
+        let Some((through, asked)) = asked else {
+            return Ok(false);
         };
         let FunctionResult::Value(value) = result else {
             if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, &result) {
                 return Err(error);
             }
             tick.diagnostic(function_result_error(storage::WIRE_ENDPOINT_PULL, &result).cause());
-            self.resolve.refused = Some(through);
-            return Ok(());
+            if asking {
+                self.resolve.refused = Some(through);
+            }
+            return Ok(false);
         };
         let hosted = Spans::exact(value.bytes(), "resolve answer", &["named"])?.array("named")?;
         if hosted.len() != asked.len() {
@@ -478,27 +493,32 @@ impl PullLane {
         }
         let mut named = BTreeMap::new();
         let mut paired = Vec::new();
-        for ((row, placed), hosted) in asked.into_iter().zip(hosted) {
-            let decoded = Value::decode(hosted);
-            match decoded {
+        let mut unnamed = false;
+        for ((row, placed), hosted) in asked.iter().zip(hosted) {
+            match Value::decode(hosted) {
                 Ok(Value::String(hosted)) => {
-                    if placed {
+                    if *placed {
                         paired.push(storage::RemoteIdMap {
-                            table: row.0,
+                            table: row.0.clone(),
                             server_document_id: hosted.clone(),
                             local_document_id: row.1.clone(),
                         });
                     }
-                    named.insert(hosted, row.1);
+                    named.insert(hosted, row.1.clone());
                 }
-                Ok(Value::Null) => {}
+                Ok(Value::Null) => unnamed |= *placed,
                 _ => return Err(RemoteError::protocol("a resolve answer names a non-id")),
             }
         }
-        self.resolve.refused = None;
-        self.resolve.answered = Some((through, named));
+        if asking {
+            self.resolve.refused = None;
+            self.resolve.answered = Some((through, named));
+        }
+        if unnamed {
+            self.resolve.standing.insert(subscriber, asked);
+        }
         if paired.is_empty() {
-            return Ok(());
+            return Ok(unnamed);
         }
         // docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, Named
         let filed = session
@@ -518,7 +538,7 @@ impl PullLane {
         if let Some(commit) = &commit {
             tick.committed(commit);
         }
-        Ok(())
+        Ok(unnamed)
     }
 
     /// docs/spec/sync/pages.yaml, Echo, Untaken

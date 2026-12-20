@@ -1865,6 +1865,9 @@ impl RemoteDriver {
         parked: bool,
         tick: &mut RemoteTick,
     ) -> RemoteResult<Next> {
+        if matches!(waiter, Waiter::Resolve | Waiter::Unnamed) {
+            return self.resolved(subscriber, waiter, tick);
+        }
         let identity = matches!(
             waiter,
             Waiter::Identity { .. } | Waiter::Stamp | Waiter::Epoch
@@ -1953,6 +1956,28 @@ impl RemoteDriver {
         }))
     }
 
+    /// docs/spec/sync/pages.yaml, Echo
+    fn resolved(
+        &mut self,
+        subscriber: crate::sync::SubscriberId,
+        waiter: Waiter,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<Next> {
+        let results = self.session.base.latest_results();
+        let stamp = results.stamp(&subscriber).unwrap_or_default();
+        let Some(result) = results.get(&subscriber).cloned() else {
+            return Ok(Next::Transition);
+        };
+        let unnamed =
+            (self.pulls).answered_resolve(&mut self.session, (subscriber, waiter), result, tick)?;
+        if unnamed {
+            self.session.ops.park(subscriber, Waiter::Unnamed, stamp);
+        } else {
+            self.session.base.take(subscriber);
+        }
+        Ok(Next::Transition)
+    }
+
     fn continued_step(waiter: Waiter, result: FunctionResult) -> Next {
         match waiter {
             Waiter::Identity { call } => Next::Adopt(call, result),
@@ -2011,9 +2036,7 @@ impl RemoteDriver {
             Waiter::Seed { open } => {
                 self.pulls.feeds.opened(&mut self.session, open, result)?;
             }
-            Waiter::Resolve => self
-                .pulls
-                .answered_resolve(&mut self.session, result, tick)?,
+            Waiter::Resolve | Waiter::Unnamed => {}
             Waiter::Upload => {
                 let next = !self.replay.fenced();
                 tick.merge(self.uploads.answered(&mut self.session, result, next)?);

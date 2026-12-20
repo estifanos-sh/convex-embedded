@@ -42,6 +42,8 @@ pub(crate) enum Waiter {
     Epoch,
     /// docs/spec/sync/pages.yaml, Echo
     Resolve,
+    /// docs/spec/sync/pages.yaml, Echo
+    Unnamed,
     /// docs/spec/sync/peers.yaml, Members
     Directory,
     /// docs/spec/sync/keys.yaml, Held

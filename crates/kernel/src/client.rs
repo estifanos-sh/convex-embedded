@@ -586,6 +586,8 @@ impl Client {
         (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
         brought: Vec<Arrived<'_>>,
     ) {
+        // docs/spec/runtime/dispatch.yaml, Formed
+        self.driver.unpaired(now, watches.unnamed());
         let mut frames = VecDeque::from(brought);
         for (at, socket, text) in std::mem::take(&mut self.frames).into_iter().rev() {
             frames.push_front((at, socket, Cow::Owned(text)));
