@@ -478,9 +478,17 @@ Migrated:
 
 Ended:
   rule: >-
-    `ended`: The core ended by a failure no restart outlives: a deployment this build cannot speak
-    to, which ends replication until the next `start`, or a store it could not reopen.
-  from: [Table]
+    `ended`: The store ended for good: an instance that ended under the core and could not be
+    reopened (runtime/kernel.yaml, Reopened). Every later call is refused, and the host reports its
+    local runtime `failed` with the failure (sync/status.yaml, Hosts).
+  from: [Table, runtime/kernel.Reopened]
+
+Terminal:
+  rule: >-
+    `terminal`: Replication ended by a failure no restart outlives, a deployment this build cannot
+    speak to among them, until the next `start` (sync/replication.yaml, Terminal); the store serves
+    on, and the host's local runtime stays as it was.
+  from: [Table, sync/replication.Terminal]
 
 Took:
   rule: >-

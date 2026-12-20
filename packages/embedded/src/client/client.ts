@@ -898,7 +898,12 @@ export class EmbeddedClient implements QuerySource {
     if (frame.keys !== undefined) this.keys.write(frame.keys);
     if (frame.invite !== undefined) this.invites.frame(frame.invite);
     const current = this.state.get();
-    const local = frame.local ?? current.local;
+    // docs/spec/runtime/client.yaml, Sides; docs/spec/sync/status.yaml, Hosts
+    const local =
+      frame.local === undefined ||
+      (frame.local.status === "ready" && current.local.status === "failed")
+        ? current.local
+        : frame.local;
     const replication = frame.replication ?? current.replication;
     const session = frame.session ?? current.session;
     const protocol = frame.protocol ?? current.protocol;

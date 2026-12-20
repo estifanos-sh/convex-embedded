@@ -88,6 +88,7 @@ open class ConvexClient(
     private val _protocolFlow = MutableStateFlow(ProtocolState.CURRENT)
     private val _failureFlow = MutableStateFlow<ClientException.EmbeddedException?>(null)
     private val _pausedFlow = MutableStateFlow<Paused?>(null)
+    private val _localStateFlow = MutableStateFlow<LocalState>(LocalState.Idle)
     private val webSocketStateSubscriber = object : ConnectionStateSubscriber {
         override fun onStateChange(state: WebSocketState) {
             _webSocketStateFlow.value = state
@@ -116,6 +117,10 @@ open class ConvexClient(
 
         override fun onPausedChange(paused: Paused?) {
             _pausedFlow.value = paused
+        }
+
+        override fun onLocalChange(state: LocalState) {
+            _localStateFlow.value = state
         }
     }
 
@@ -161,6 +166,9 @@ open class ConvexClient(
 
     /// docs/spec/sync/status.yaml, Paused
     val pausedFlow: StateFlow<Paused?> = _pausedFlow.asStateFlow()
+
+    /// docs/spec/runtime/client.yaml, Sides, Persisted; docs/spec/sync/status.yaml, Hosts
+    val localStateFlow: StateFlow<LocalState> = _localStateFlow.asStateFlow()
 
     /// docs/spec/runtime/kotlin.yaml, Peers; docs/spec/sync/peers.yaml, Observed
     val peersFlow: Flow<PeersState> = flow {

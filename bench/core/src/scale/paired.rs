@@ -545,7 +545,7 @@ impl World {
                 CoreEffect::Trace { span, failure } => {
                     peer.traces.push(format!("{span}: {}", failure.message));
                 }
-                CoreEffect::Ended { failure } => {
+                CoreEffect::Ended { failure } | CoreEffect::Terminal { failure } => {
                     eprintln!("ended {}: {}", peer.user, failure.message);
                 }
                 CoreEffect::Keys { report } => {

@@ -425,7 +425,8 @@ Supervised:
     provider ends and the next starts only signed out (sync/auth/claims.yaml, Holder). From the same
     facts it derives the one status and the watches' reachability, each emitted only where it moved.
     The console output of an answer goes to the client of the provider that made it and to no other
-    (sync/hosted.yaml, Logs).
+    (sync/hosted.yaml, Logs). A failure that ends replication is told the host by `terminal` alone
+    (runtime/calls.yaml, Terminal), never by `ended`, since the store serves on.
   from:
     [
       runtime/calls.Replication,
@@ -515,8 +516,9 @@ Reopened:
     stands below one the host took; the outbox carries the settlements the ended watches held
     (storage/end.md, Watches). A reopen that carries calls closes the old instance in one unit, so no
     host call meets it closing (sync/reset.md, Epoch); a scheduled job's run is not carried, its row
-    emptied with the store; a reopen that fails leaves the store ended, and a host's close while
-    calls are carried ends them as it ends every other.
+    emptied with the store; a reopen that fails leaves the store ended and tells the host so, by
+    `ended` alone (runtime/calls.yaml, Ended), and a host's close while calls are carried ends them
+    as it ends every other.
   from:
     [
       storage/end.Reopen,

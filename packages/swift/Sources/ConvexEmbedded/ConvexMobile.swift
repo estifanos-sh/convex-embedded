@@ -136,6 +136,11 @@ public class ConvexClient: @unchecked Sendable {
     return webSocketStateAdapter.failure.eraseToAnyPublisher()
   }
 
+  /// docs/spec/runtime/client.yaml, Sides, Persisted; docs/spec/sync/status.yaml, Hosts
+  public func watchLocalState() -> AnyPublisher<LocalState, Never> {
+    return webSocketStateAdapter.local.eraseToAnyPublisher()
+  }
+
   /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
   public func watchPeers() -> AnyPublisher<PeersState, Never> {
     return peers()
@@ -638,6 +643,7 @@ private class WebSocketStateAdapter: ConnectionStateSubscriber {
   let protocolState = CurrentValueSubject<ProtocolState, Never>(.current)
   let paused = CurrentValueSubject<Paused?, Never>(nil)
   let failure = CurrentValueSubject<ClientError?, Never>(nil)
+  let local = CurrentValueSubject<LocalState, Never>(.idle)
 
   init() { }
 
@@ -670,6 +676,10 @@ private class WebSocketStateAdapter: ConnectionStateSubscriber {
 
   func onFailureChange(failure: ClientError?) {
     self.failure.send(failure)
+  }
+
+  func onLocalChange(state: LocalState) {
+    local.send(state)
   }
   
   func newPublisher() -> AnyPublisher<WebSocketState, Never> {

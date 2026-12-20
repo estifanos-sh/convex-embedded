@@ -15,6 +15,7 @@ import type {
   Identity,
   Persisted,
   Realm,
+  Sides,
 } from "../../../../docs/spec/runtime/client.yaml";
 
 /** {@link Realm} */
@@ -56,7 +57,7 @@ export class ProcessClient extends EmbeddedClient {
     return this.source.delete();
   }
 
-  /** {@link Persisted} */
+  /** {@link Persisted} {@link Sides} */
   protected override async launch(): Promise<ClientState> {
     const { source } = this;
     const { schema } = source;
@@ -87,12 +88,11 @@ export class ProcessClient extends EmbeddedClient {
     } finally {
       migrated();
     }
-    let stops: Array<(() => void) | undefined> = [];
+    const stops = [runner.connection?.subscribe((frame) => this.apply(frame))];
     try {
       await this.reinstall(runner);
       if (hosted !== undefined) {
         opening.event("remote-attach");
-        stops = [runner.connection?.subscribe((frame) => this.apply(frame))];
         await store.remote.start({
           contractId: CURRENT_WIRE_CONTRACT_ID,
           authRefreshTokenLeewaySeconds: hosted.authRefreshTokenLeewaySeconds,

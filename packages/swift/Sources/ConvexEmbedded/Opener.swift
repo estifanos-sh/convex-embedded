@@ -150,6 +150,8 @@ actor Opener {
   private let store: EmbeddedStore
   private let taken: Taken
   private let exporter: (any SpanExporter)?
+  /// docs/spec/runtime/client.yaml, Sides, Persisted
+  private let local: ConnectionStateSubscriber?
   private var phase = Phase.idle
 
   /// docs/spec/storage/close.md, Settled; docs/spec/runtime/swift.yaml, Started, Closed
@@ -166,6 +168,7 @@ actor Opener {
   ) {
     self.deployment = deployment
     self.subscriber = subscriber
+    local = subscriber as? ConnectionStateSubscriber
     self.store = store
     self.taken = taken
     self.exporter = exporter
@@ -198,12 +201,25 @@ actor Opener {
       return device
     }
     phase = .asked(opening)
+    report(.unopened)
     do {
       let device = try await opening.value
-      if case .asked(let asked) = phase, asked == opening { phase = .open(device) }
+      if case .asked(let asked) = phase, asked == opening {
+        phase = .open(device)
+        report(.ready(persisted: true))
+        let onEnded: (Wire.Refused) -> Void = { [weak self, weak device] refused in
+          guard let self, let device else { return }
+          let error = ConvexClient.failure(refused)
+          Task { await self.ended(device, error) }
+        }
+        device.run { device.onEnded = onEnded }
+      }
       return device
     } catch {
-      if case .asked(let asked) = phase, asked == opening { phase = .idle }
+      if case .asked(let asked) = phase, asked == opening {
+        phase = .idle
+        report(.failed(ConvexClient.failure(error)))
+      }
       throw error
     }
   }
@@ -219,12 +235,23 @@ actor Opener {
     }
   }
 
+  /// docs/spec/runtime/client.yaml, Sides; docs/spec/runtime/swift.yaml, Failed
+  private func ended(_ device: Host, _ error: ClientError) {
+    guard case .open(let held) = phase, held === device else { return }
+    report(.failed(error))
+  }
+
+  /// docs/spec/runtime/client.yaml, Sides, Persisted
+  private func report(_ state: LocalState) {
+    local?.onLocalChange(state: state)
+  }
+
   /// docs/spec/runtime/swift.yaml, Closed
   func close() async throws {
     let done: Task<Void, Error>
     switch phase {
     case .fenced(let fenced):
-      done = fenced
+      return try await fenced.value
     case .idle:
       done = Task {}
     case .open(let device):
@@ -236,6 +263,7 @@ actor Opener {
       }
     }
     phase = .fenced(done)
+    report(.closed)
     try await done.value
   }
 }

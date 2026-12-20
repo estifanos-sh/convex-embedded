@@ -516,6 +516,7 @@ impl Driven {
                     | CoreEffect::Moved { .. }
                     | CoreEffect::Status { .. }
                     | CoreEffect::Ended { .. }
+                    | CoreEffect::Terminal { .. }
                     | CoreEffect::Keys { .. }
                     | CoreEffect::Trace { .. }) => {
                         if let Some(heard) = heard.as_mut() {

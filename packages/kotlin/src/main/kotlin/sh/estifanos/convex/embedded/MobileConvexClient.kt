@@ -61,11 +61,35 @@ class MobileConvexClient(
         data class Fenced(val done: Deferred<Unit>) : Phase
     }
 
+    /// docs/spec/runtime/client.yaml, Sides, Persisted
+    private val local = webSocketStateSubscriber as? ConnectionStateSubscriber
+
     private suspend fun opened(): Device = opening.withLock {
         when (val now = phase) {
             is Phase.Fenced -> throw coded("EMBEDDED_CLOSED", "method called after shutdown began")
             is Phase.Open -> now.device
-            Phase.Idle -> open().also { phase = it }.device
+            Phase.Idle -> {
+                local?.onLocalChange(LocalState.Unopened)
+                val open = try {
+                    open()
+                } catch (error: CancellationException) {
+                    local?.onLocalChange(LocalState.Idle)
+                    throw error
+                } catch (error: Exception) {
+                    local?.onLocalChange(LocalState.Failed(failure(error)))
+                    throw error
+                }
+                phase = open
+                local?.onLocalChange(LocalState.Ready(persisted = true))
+                open.device
+            }
+        }
+    }
+
+    /// docs/spec/runtime/client.yaml, Sides; docs/spec/runtime/kotlin.yaml, Closed
+    private suspend fun ended(device: Device, error: StoreFailure) {
+        opening.withLock {
+            if ((phase as? Phase.Open)?.device === device) local?.onLocalChange(LocalState.Failed(internal(error.failure)))
         }
     }
 
@@ -98,6 +122,9 @@ class MobileConvexClient(
             withContext(opened.host) {
                 opened.onStatus = observed::report
             }
+        }
+        withContext(opened.host) {
+            opened.onEnded = { error -> opened.scope.launch { ended(opened, error) } }
         }
         val monitor = deployment?.let {
             NetworkMonitor(EmbeddedContext.application) { online ->
@@ -225,7 +252,14 @@ class MobileConvexClient(
     /// docs/spec/runtime/kotlin.yaml, Closed
     override suspend fun close() {
         val begun = CompletableDeferred<Unit>()
-        val was = opening.withLock { phase.also { if (it !is Phase.Fenced) phase = Phase.Fenced(begun) } }
+        val was = opening.withLock {
+            phase.also {
+                if (it !is Phase.Fenced) {
+                    phase = Phase.Fenced(begun)
+                    local?.onLocalChange(LocalState.Closed)
+                }
+            }
+        }
         val done = when (was) {
             is Phase.Fenced -> was.done
             Phase.Idle -> begun.apply { complete(Unit) }

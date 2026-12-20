@@ -159,6 +159,12 @@ internal class Device private constructor(
       field = value
       status?.let { value?.invoke(it) }
     }
+  /// docs/spec/runtime/client.yaml, Sides; docs/spec/runtime/kotlin.yaml, Closed
+  var onEnded: ((StoreFailure) -> Unit)? = null
+    set(value) {
+      field = value
+      (state as? State.Ended)?.let { value?.invoke(it.error) }
+    }
 
   /// docs/spec/runtime/kotlin.yaml, Serial
   override suspend fun call(request: ByteArray): ByteArray =
@@ -374,7 +380,9 @@ internal class Device private constructor(
           }
         }
       is CoreEffect.Urls -> Unit
-      is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
+      // docs/spec/runtime/calls.yaml, Ended
+      is CoreEffect.Ended -> fail(StoreFailure(effect.failure))
+      is CoreEffect.Terminal -> Log.e("ConvexEmbedded", effect.failure.message)
       is CoreEffect.Landed -> stamp = effect.at
       is CoreEffect.Took -> turn.took += effect.writes.toInt()
       is CoreEffect.Keyed -> Unit
@@ -420,6 +428,7 @@ internal class Device private constructor(
     unlaid()
     for (awaited in answers.values) awaited.answered.completeExceptionally(if (awaited.asker == Asker.Write) unknown else ended)
     answers.clear()
+    onEnded?.invoke(ended)
   }
 
   /// docs/spec/mutations/optimistic.yaml, Native; docs/spec/runtime/kotlin.yaml, Optimistic

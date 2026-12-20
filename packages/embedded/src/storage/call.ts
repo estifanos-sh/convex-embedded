@@ -634,6 +634,7 @@ export type CoreEffect =
   | { kind: "status"; status: Status }
   | { kind: "migrated"; phase: string; records: number }
   | { kind: "ended"; failure: Failure }
+  | { kind: "terminal"; failure: Failure }
   | { kind: "took"; writes: number }
   | { kind: "browse"; add: Uint8Array; drop: Uint8Array }
   | { kind: "slot"; op: number; name: string; synced: boolean; count?: number }
@@ -2527,7 +2528,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(42)) {
+  switch (input.tag(43)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2736,11 +2737,19 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 25: {
+      const $failure = readFailure(input);
+      const result: Extract<CoreEffect, { kind: "terminal" }> = {
+        kind: "terminal",
+        failure: $failure,
+      };
+      return result;
+    }
+    case 26: {
       const $writes = input.u32();
       const result: Extract<CoreEffect, { kind: "took" }> = { kind: "took", writes: $writes };
       return result;
     }
-    case 26: {
+    case 27: {
       const $add = input.bytes();
       const $drop = input.bytes();
       const result: Extract<CoreEffect, { kind: "browse" }> = {
@@ -2750,7 +2759,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 27: {
+    case 28: {
       const $op = input.u32();
       const $name = input.str();
       const $synced = input.bool();
@@ -2764,7 +2773,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($count !== undefined) result.count = $count;
       return result;
     }
-    case 28: {
+    case 29: {
       const $op = input.u32();
       const $name = input.str();
       const $secret = input.bytes();
@@ -2780,7 +2789,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($count !== undefined) result.count = $count;
       return result;
     }
-    case 29: {
+    case 30: {
       const $op = input.u32();
       const $name = input.str();
       const $synced = input.bool();
@@ -2792,7 +2801,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 30: {
+    case 31: {
       const $op = input.u32();
       const $name = input.str();
       const $count = input.u32();
@@ -2804,13 +2813,13 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 31: {
+    case 32: {
       const $key = input.bool() ? input.bytes() : undefined;
       const result: Extract<CoreEffect, { kind: "keyed" }> = { kind: "keyed" };
       if ($key !== undefined) result.key = $key;
       return result;
     }
-    case 32: {
+    case 33: {
       const $link = input.str();
       const $token = input.str();
       const result: Extract<CoreEffect, { kind: "share" }> = {
@@ -2820,7 +2829,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 33: {
+    case 34: {
       const $contract = input.str();
       const $schema = input.str();
       const $relay = input.bool() ? input.str() : undefined;
@@ -2832,11 +2841,11 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($relay !== undefined) result.relay = $relay;
       return result;
     }
-    case 34: {
+    case 35: {
       const result: Extract<CoreEffect, { kind: "unlisten" }> = { kind: "unlisten" };
       return result;
     }
-    case 35: {
+    case 36: {
       const $key = input.bytes();
       const $addresses = input.bytes();
       const $relay = input.bool();
@@ -2848,7 +2857,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 36: {
+    case 37: {
       const $link = input.u32();
       const $channel = input.u32();
       const $bytes = input.bytes();
@@ -2860,19 +2869,19 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 37: {
+    case 38: {
       const $link = input.u32();
       const result: Extract<CoreEffect, { kind: "channel" }> = { kind: "channel", link: $link };
       return result;
     }
-    case 38: {
+    case 39: {
       const $link = input.u32();
       const $refusal = input.bool() ? input.str() : undefined;
       const result: Extract<CoreEffect, { kind: "unlink" }> = { kind: "unlink", link: $link };
       if ($refusal !== undefined) result.refusal = $refusal;
       return result;
     }
-    case 39: {
+    case 40: {
       const $key = input.bytes();
       const $port = input.u32();
       const result: Extract<CoreEffect, { kind: "advertise" }> = {
@@ -2882,7 +2891,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 40: {
+    case 41: {
       const $report = readPeersReport(input);
       const result: Extract<CoreEffect, { kind: "peers" }> = { kind: "peers", report: $report };
       return result;

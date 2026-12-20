@@ -85,6 +85,10 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   var onStatus: ((Wire.Status) -> Void)? {
     didSet { if let status { onStatus?(status) } }
   }
+  /// docs/spec/runtime/client.yaml, Sides; docs/spec/runtime/swift.yaml, Failed
+  var onEnded: ((Wire.Refused) -> Void)? {
+    didSet { if case .ended(_, let refused, _) = state { onEnded?(refused) } }
+  }
   /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
   let peers = CurrentValueSubject<PeersState?, Never>(nil)
   /// docs/spec/runtime/swift.yaml, Rooms
@@ -478,6 +482,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     answers = [:]
     writes = []
     for (call, answered) in waiting { answered(.failure(written.contains(call) ? unknown : ended)) }
+    onEnded?(ended)
   }
 
   /// docs/spec/storage/close.md, Settled; docs/spec/runtime/swift.yaml, Closed
@@ -616,6 +621,9 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     case .took(let writes):
       turn.took += writes
     case .ended(let failure):
+      // docs/spec/runtime/calls.yaml, Ended
+      fail(Wire.Refused(failure: failure))
+    case .terminal(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
     case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch, .slot, .fill, .empty, .mark:
       guard case .open = state else { return }

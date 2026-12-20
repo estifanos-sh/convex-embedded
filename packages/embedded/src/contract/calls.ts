@@ -688,6 +688,8 @@ export const BINDING_DECLARATION = {
         migrated: { phase: "str", records: "u32" },
         // docs/spec/runtime/calls.yaml, Ended
         ended: { failure: "Failure" },
+        // docs/spec/runtime/calls.yaml, Terminal
+        terminal: { failure: "Failure" },
         // docs/spec/runtime/calls.yaml, Took
         took: { writes: "u32" },
         // docs/spec/runtime/calls.yaml, Book

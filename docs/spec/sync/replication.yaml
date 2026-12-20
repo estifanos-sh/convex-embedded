@@ -61,7 +61,8 @@ Terminal:
     again on the reconnect backoff, as Convex's client reconnects
     only for its socket. An answer of the deployment's the device cannot take (a protocol error, a
     refusal no retry changes) or a fault of the driver's own ends replication with its typed code,
-    reported once in the status. Every hosted watch (a replicated function's, never a device-only
+    reported once in the status and told the host once by `terminal` (runtime/calls.yaml,
+    Terminal), never as the store's end. Every hosted watch (a replicated function's, never a device-only
     one's, which reads the store alone) and every watch, call and mutation of the deployment's own
     then answers that error, never the store's rows, until an identity is accepted; a fault of the
     driver's own is answered by the deployment's own alone: every hosted watch and query call answers

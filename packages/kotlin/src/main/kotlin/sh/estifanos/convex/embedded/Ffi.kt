@@ -32,6 +32,19 @@ data class ConnectionState(
 /// docs/spec/sync/status.yaml, Protocol; docs/spec/sync/upgrade.yaml, Behind
 enum class ProtocolState { CURRENT, UPDATE, DEPLOY, REBUILD }
 
+/// docs/spec/runtime/client.yaml, Sides, Persisted; docs/spec/sync/status.yaml, Hosts
+sealed class LocalState {
+    data object Idle : LocalState()
+
+    data object Unopened : LocalState()
+
+    data class Ready(val persisted: Boolean) : LocalState()
+
+    data class Failed(val error: ClientException) : LocalState()
+
+    data object Closed : LocalState()
+}
+
 /// docs/spec/runtime/kotlin.yaml, Socket
 internal interface ConnectionStateSubscriber : WebSocketStateSubscriber {
     fun onConnectionStateChange(state: ConnectionState)
@@ -41,6 +54,8 @@ internal interface ConnectionStateSubscriber : WebSocketStateSubscriber {
     fun onFailureChange(failure: ClientException.EmbeddedException?)
 
     fun onPausedChange(paused: Paused?)
+
+    fun onLocalChange(state: LocalState)
 }
 
 /// docs/spec/runtime/kotlin.yaml, Signed

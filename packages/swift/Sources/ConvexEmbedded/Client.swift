@@ -72,6 +72,15 @@ public enum Paused: Equatable, Hashable, Sendable {
   case identity
 }
 
+/// docs/spec/runtime/client.yaml, Sides, Persisted; docs/spec/sync/status.yaml, Hosts
+public enum LocalState: Equatable, Hashable {
+  case idle
+  case unopened
+  case ready(persisted: Bool)
+  case failed(ClientError)
+  case closed
+}
+
 /// docs/spec/runtime/swift.yaml, Authed
 public protocol AuthTokenProvider: AnyObject {
   /// docs/spec/runtime/swift.yaml, Authed
@@ -108,4 +117,5 @@ protocol ConnectionStateSubscriber: WebSocketStateSubscriber {
   func onProtocolChange(state: ProtocolState)
   func onPausedChange(_ paused: Paused?)
   func onFailureChange(failure: ClientError?)
+  func onLocalChange(state: LocalState)
 }

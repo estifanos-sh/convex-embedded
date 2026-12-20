@@ -244,7 +244,7 @@ export class Performer {
     };
   }
 
-  /** {@link Performed} */
+  /** {@link Performed} {@link Ended} */
   private perform(effect: CoreEffect, transition: Transition, hand: () => void): void {
     switch (effect.kind) {
       case "landed":
@@ -381,6 +381,8 @@ export class Performer {
         this.host.migrate(effect.phase, effect.records);
         return;
       case "ended":
+        return this.fail(embeddedFailure(effect.failure));
+      case "terminal":
         this.host.fault("replication.ended", effect.failure);
         return;
       case "slot":

@@ -726,9 +726,9 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Supervised
+    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/replication.yaml, Terminal
     fn end(&mut self, failure: Failure) {
-        self.outbox.effect(&CoreEffect::Ended {
+        self.outbox.effect(&CoreEffect::Terminal {
             failure: failure.clone(),
         });
         self.replication.terminal = Some(failure);
