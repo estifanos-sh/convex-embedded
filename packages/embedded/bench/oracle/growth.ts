@@ -62,8 +62,14 @@ const CHARACTERS = 5000;
 /** A map's `s` on the items axis, in keys: its `10s` stays under Convex's 1,024 fields an
  * object. */
 const KEYED = 100;
-const BASE: Readonly<Record<Axis, number>> = {
-  items: 20,
+/** A text's characters while another axis grows: past a chunk's bound (`component/chunked/container.ts`,
+ * `BOUND`: 4,096 bytes) at three bytes each, where the 20 it stood at were a few hundred bytes, so a
+ * count per unit is the count's own growth and a step across the bound is not read as growth. */
+const PAST = 1500;
+/** What a field of `kind` holds while another axis grows: a map's {@link KEYED} keys (128 characters
+ * each), a text's {@link PAST}, and a list's, tree's or object's items its own axis starts at. */
+const held = (kind: Kind): number => (kind === "text" ? PAST : kind === "map" ? KEYED : 400);
+const BASE: Readonly<Record<Exclude<Axis, "items">, number>> = {
   history: 0,
   records: 1,
   queued: 0,
@@ -314,7 +320,7 @@ export class Judged {
 
 export class Growth {
   static history(this: void, kind: Kind, axis: Axis, n: number): Grown {
-    const at = { ...BASE, [axis]: n };
+    const at = { ...BASE, items: held(kind), [axis]: n };
     const random = new Random(SEED);
     const refused = new Random(SEED + 1);
     const steps: Step[] = [];

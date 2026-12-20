@@ -1,14 +1,5 @@
 [
   {
-    "side": "deployment",
-    "kind": "text",
-    "axis": "writers",
-    "op": "push",
-    "counter": "bytes",
-    "growth": 2.8,
-    "owner": "wkeptdiff"
-  },
-  {
     "side": "device",
     "kind": "map",
     "axis": "items",
