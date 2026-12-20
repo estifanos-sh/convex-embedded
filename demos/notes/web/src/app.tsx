@@ -16,7 +16,7 @@ import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sideb
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-import { router, failures } from "./lib/client";
+import { client, router, failures } from "./lib/client";
 import type { Route } from "./lib/route";
 import { useIsMobile } from "./hooks/use-mobile";
 import { NewSpace } from "./new-space";
@@ -28,14 +28,23 @@ import { ShareDialog } from "./share";
 import { ShellContext, type Inspector, type Shell, type Toast } from "./shell";
 import { Sidebar } from "./sidebar";
 import { SignIn } from "./sign-in";
+import { StartFailed } from "./startup-error";
 import { Trash } from "./trash";
 import { said } from "../../lib/failure";
 import { Loading, Region } from "./ui";
 
-/** The signed-out screen, or the workspace once a passkey signed someone in. */
+const subscribe = (listener: () => void): (() => void) => client.subscribeToFailure(listener);
+const read = () => client.failure();
+
+/**
+ * The signed-out screen, or the workspace once a passkey signed someone in. Until Convex Auth
+ * knows, the screen loads, or names the failure that stopped the device from starting
+ * (`client.failure()`, docs/spec/sync/status.yaml, Failed), which no later answer ends.
+ */
 export function App(): ReactElement {
   const { isLoading, isAuthenticated } = useConvexAuth();
-  if (isLoading) return <Loading />;
+  const failure = useSyncExternalStore(subscribe, read);
+  if (isLoading) return failure === null ? <Loading /> : <StartFailed failure={failure} />;
   if (!isAuthenticated) return <SignIn />;
   return <Named />;
 }

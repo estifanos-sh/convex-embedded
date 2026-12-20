@@ -1,4 +1,4 @@
-import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
+import { EmbeddedError, type EmbeddedConnectionError } from "@estifanos-sh/convex-embedded/browser";
 import { Component, useState, type ReactElement } from "react";
 
 import { client, failures } from "./lib/client";
@@ -30,6 +30,11 @@ function fatalFailure(error: unknown): FatalFailure {
   const reason =
     typeof data === "object" && data !== null && "reason" in data ? data.reason : undefined;
   return { code: failures.decode(error).code, stale: reason === "stale" };
+}
+
+/** A runtime that failed to start, as the client reports it (`client.failure()`). */
+export function StartFailed(props: { failure: EmbeddedConnectionError }): ReactElement {
+  return <FatalStartupError code={props.failure.code} stale={false} />;
 }
 
 function FatalStartupError(props: FatalFailure): ReactElement {
