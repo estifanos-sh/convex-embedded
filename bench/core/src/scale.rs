@@ -161,6 +161,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("sign") => sign::run(&args[1..]),
         Some("keystrokes") => keystrokes::run(&args[1..]),
         Some("bounded") => bounded::run(&args[1..]),
+        Some("inserts") => bounded::inserts(&args[1..]),
         Some("exhausted") => exhausted::run(&args[1..]),
         Some("paired") => paired::run(&args[1..]),
         Some("spaced") => paired::spaced::run(&args[1..]),

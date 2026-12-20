@@ -14,7 +14,9 @@
 //! when that at 100,000 stored rows passes 1.6 times that at 1,000 under the same 10 watches. The
 //! footprint is printed beside it and not gated: it moves by whole pages between runs of one binary,
 //! with libmalloc's magazine (chosen by the CPU the thread ran on) and with the page-table pages the
-//! address space's random layout takes.
+//! address space's random layout takes. A single shape takes the rows a mutation writes and each
+//! row's bytes as a fifth and sixth argument, and prints after its writes what they and their last
+//! `WINDOW` mutations allocated and fetched from segments, and what the regions then hold.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -36,6 +38,11 @@ const SHAPES: [(u32, u32); 5] = [
     (1_000, 1_000),
 ];
 const BATCH: u32 = 1_000;
+/// The last mutations of a shape whose allocations and segment fetches `inserts` reads.
+const WINDOW: u32 = 1_000;
+/// The one-row mutations `inserts` writes, at the small end and ten times it.
+const INSERTS: [u32; 2] = [2_000, 20_000];
+const INSERTS_GATE: &str = "allocated a one-row insert, by stored rows";
 const BYTES: f64 = 100.0;
 const BOUND: f64 = 1.6;
 const GATE: &str = "regions mapped and malloc in use, 10 watches, by stored rows";
@@ -86,7 +93,31 @@ fn malloced() -> usize {
     stats.size_in_use
 }
 
-#[cfg(not(target_vendor = "apple"))]
+/// The bytes glibc's malloc holds in use, its arenas' and its own mappings'.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn malloced() -> usize {
+    #[repr(C)]
+    struct Mallinfo2 {
+        arena: usize,
+        ordblks: usize,
+        smblks: usize,
+        hblks: usize,
+        hblkhd: usize,
+        usmblks: usize,
+        fsmblks: usize,
+        uordblks: usize,
+        fordblks: usize,
+        keepcost: usize,
+    }
+    unsafe extern "C" {
+        fn mallinfo2() -> Mallinfo2;
+    }
+    // SAFETY: mallinfo2 takes nothing and returns its statistics by value.
+    let info = unsafe { mallinfo2() };
+    info.uordblks + info.hblkhd
+}
+
+#[cfg(not(any(target_vendor = "apple", all(target_os = "linux", target_env = "gnu"))))]
 const fn malloced() -> usize {
     0
 }
@@ -105,8 +136,56 @@ fn footprint() -> Result<(i64, i64), String> {
     Ok((field("VmRSS:"), field("VmHWM:")))
 }
 
+/// `stored` rows of `bytes` written `batch` to a mutation: prints what the writes and their last
+/// `WINDOW` mutations allocated and fetched from segments, and what the regions then hold.
+fn writes(driven: &mut Driven, stored: u32, (batch, bytes): (u32, f64)) -> Result<(), String> {
+    let churn = HEAP.process();
+    let mutations = stored.div_ceil(batch);
+    let mut window = (churn, storage::FILES.read()[2].fetched);
+    for at in 0..mutations {
+        if at + WINDOW == mutations {
+            window = (HEAP.process(), storage::FILES.read()[2].fetched);
+        }
+        driven.call(
+            CallKind::Mutation,
+            "ceilings:fill",
+            &object(vec![
+                ("run", Value::String("bounded".into())),
+                ("rows", Value::Float64(f64::from(batch))),
+                ("bytes", Value::Float64(bytes)),
+                ("last", Value::Float64(bytes)),
+                ("dry", Value::Boolean(false)),
+            ]),
+        )?;
+    }
+    let churned = HEAP.process();
+    let fetched = storage::FILES.read()[2].fetched - window.1;
+    let (footprint, peak) = footprint()?;
+    let turn = value::region::Turn::held();
+    let script = driven.core.script_held().unwrap_or_default();
+    println!(
+        "written {stored} rows {batch} a mutation: footprint {footprint} peak {peak} rust {} allocated {} blocks {} turn-mapped {} turn-lent {} script-mapped {} script-lent {} malloc {} window-allocated {} window-fetched {fetched}",
+        churned.live,
+        churned.allocated - churn.allocated,
+        churned.blocks - churn.blocks,
+        turn.mapped,
+        turn.lent,
+        script.mapped,
+        script.lent,
+        malloced(),
+        churned.allocated - window.0.allocated,
+    );
+    Ok(())
+}
+
 /// One shape, in this process: prints its `bounded` line.
-fn shape(pack: &str, dir: &Path, stored: u32, watches: u32) -> Result<(), String> {
+fn shape(
+    pack: &str,
+    dir: &Path,
+    stored: u32,
+    watches: u32,
+    (batch, bytes): (u32, f64),
+) -> Result<(), String> {
     std::fs::remove_dir_all(dir).ok();
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let placed = place(pack, &dir.join("pack"))?;
@@ -122,19 +201,7 @@ fn shape(pack: &str, dir: &Path, stored: u32, watches: u32) -> Result<(), String
         CoreInput::Start { call, options },
     ])?;
     let (_, before) = footprint()?;
-    for _ in 0..stored.div_ceil(BATCH) {
-        driven.call(
-            CallKind::Mutation,
-            "ceilings:fill",
-            &object(vec![
-                ("run", Value::String("bounded".into())),
-                ("rows", Value::Float64(f64::from(BATCH))),
-                ("bytes", Value::Float64(BYTES)),
-                ("last", Value::Float64(BYTES)),
-                ("dry", Value::Boolean(false)),
-            ]),
-        )?;
-    }
+    writes(&mut driven, stored, (batch, bytes))?;
     for n in 0..watches {
         driven.call(
             CallKind::Mutation,
@@ -314,9 +381,99 @@ fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// `inserts <pack> [dir]`: what one one-row insert allocates and fetches from segments over the
+/// last `WINDOW` of `INSERTS` mutations, each count in a fresh process of this binary. An insert
+/// costs what it touches times a logarithmic factor (principles.Cost), so the gate is red when its
+/// allocation at ten times the stored rows passes twice that at the small end.
+pub(crate) fn inserts(args: &[String]) -> ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench-core scale inserts <pack> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("inserts"),
+        std::path::PathBuf::from,
+    );
+    match inserted(pack, &dir) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("inserts: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn inserted(pack: &str, dir: &Path) -> Result<bool, String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut each = Vec::new();
+    for stored in INSERTS {
+        let out = Command::new(&exe)
+            .args([
+                "scale",
+                "bounded",
+                pack,
+                &dir.join(stored.to_string()).to_string_lossy(),
+                &stored.to_string(),
+                "0",
+                "1",
+            ])
+            .output()
+            .map_err(|error| error.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let Some(line) = text.lines().find(|line| line.starts_with("written ")) else {
+            return Err(format!(
+                "{stored} inserts: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        };
+        let words: Vec<&str> = line.split(' ').collect();
+        let read = |name: &str| {
+            words
+                .iter()
+                .position(|word| *word == name)
+                .and_then(|at| words.get(at + 1))
+                .and_then(|word| word.parse::<u64>().ok())
+                .unwrap_or_default()
+        };
+        let window = u64::from(WINDOW.min(stored));
+        let (allocated, fetched) = (
+            read("window-allocated") / window,
+            read("window-fetched") / window,
+        );
+        println!(
+            "inserts {stored:>6} stored: {allocated} B allocated and {fetched} B of segments fetched an insert, over the last {window}"
+        );
+        each.push(allocated);
+    }
+    let [small, large] = [each[0], each[1]];
+    let pass = small > 0 && large <= 2 * small;
+    let listed = Listed::find("inserts", INSERTS_GATE)?;
+    let owner = listed
+        .as_ref()
+        .map(|row| format!("owner {}, listed at {}x", row.owner, row.growth));
+    let [n, m] = INSERTS.map(u64::from);
+    println!(
+        "{}",
+        bench_trace::listed(
+            "inserts",
+            INSERTS_GATE,
+            "bytes",
+            (n, m),
+            (small, large),
+            "<= 2x",
+            pass,
+            owner.as_deref(),
+        )
+    );
+    Ok(pass)
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench-core scale bounded <pack> [dir] [stored watches]");
+        eprintln!(
+            "usage: bench-core scale bounded <pack> [dir] [stored watches [rows a mutation [bytes a row]]]"
+        );
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(
@@ -327,8 +484,18 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         (Some(stored), Some(watches)) => stored.parse().ok().zip(watches.parse().ok()),
         _ => None,
     };
+    let batch = args
+        .get(4)
+        .and_then(|batch| batch.parse().ok())
+        .unwrap_or(BATCH);
+    let bytes = args
+        .get(5)
+        .and_then(|bytes| bytes.parse().ok())
+        .unwrap_or(BYTES);
     let outcome = match one {
-        Some((stored, watches)) => shape(pack, &dir, stored, watches).map(|()| true),
+        Some((stored, watches)) => {
+            shape(pack, &dir, stored, watches, (batch, bytes)).map(|()| true)
+        }
         None => shapes(pack, &dir),
     };
     match outcome {
