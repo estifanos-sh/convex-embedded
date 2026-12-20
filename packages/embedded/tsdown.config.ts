@@ -206,11 +206,21 @@ const chunks = ["streams", "inspect"].map((name) =>
   }),
 );
 
+// docs/spec/runtime/bundler.yaml, Bundled
 const rev = defineConfig({
   clean: false,
   dts: false,
-  entry: { "runtime/rev": "src/component/local.ts" },
+  entry: { "runtime/rev": "src/component/rev.ts" },
   format: "esm",
+  plugins: [
+    {
+      name: "device-builders",
+      resolveId: (id: string, importer?: string) =>
+        id === "./server" && importer === fileURLToPath(new URL("rev.ts", component))
+          ? fileURLToPath(new URL("device.ts", component))
+          : undefined,
+    },
+  ],
 });
 
 const metro = defineConfig({

@@ -20,6 +20,7 @@
     "packages/embedded/src/component/replays.ts",
     "packages/embedded/src/component/replicas.ts",
     "packages/embedded/src/component/rev.ts",
+    "packages/embedded/src/component/device.ts",
     "packages/embedded/src/component/rows.ts",
     "packages/embedded/src/component/steps.ts",
     "demos/notes/local/*.ts",
