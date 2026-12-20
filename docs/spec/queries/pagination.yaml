@@ -116,12 +116,11 @@ Sent:
 Refused:
   rule: >-
     A cursor standing on a row this device inserted names its place alone once no pending write
-    may map the row, as when the deployment refused its insert: the device sends the row's values
-    as the boundary, which the deployment, holding no such row, stands before every row holding
-    them, as it stands a deleted row's (Position). So a page pinned there offline, and the page
-    chained from its cursor, subscribe at their ends and tile the deployment's rows, rather than
-    wait on a mapping no event brings; a page may repeat a row the page before it listed, never
-    skip one.
+    may map the row, as when the deployment refused its insert: the device sends the row's key as
+    the boundary, which the deployment, holding no such row, seeks strictly past, as it seeks past
+    a deleted row's (Seeked, Position). So a page pinned there offline, and the page chained from
+    its cursor, subscribe at their ends and tile the deployment's rows, rather than wait on a
+    mapping no event brings, repeating no row the page before it listed and skipping none.
   from: [Position, Sent, Complete, principles.Events, principles.Deterministic]
 
 Halves:
@@ -134,9 +133,10 @@ Halves:
 
 Position:
   rule: >-
-    The deployment counts a pinned page to the end's position, not its row, so a copy formed with an
-    asked `endCursor`, or with the pin the device sent once its pages opened there answered, answers
-    it as `continueCursor` even once the end's row is deleted or moved, filtered from what the page
+    The deployment counts a pinned page to the end's position, not its row: the key it names, every
+    field of it a device's boundary included (Seeked), so a copy formed with an asked `endCursor`,
+    or with the pin the device sent once its pages opened there answered, answers it as
+    `continueCursor` even once the end's row is deleted or moved, filtered from what the page
     returns, or a row the deployment never held (Refused).
   from: [Sent]
   checked: [watch]
@@ -322,18 +322,22 @@ Seeked:
     key and its successor seeks past that key, so a page's run spends no Convex `paginate` and one
     call runs as many pages as its limits hold. A search has no index range to seek: it spends its
     call's one `paginate`, its first run past a boundary skipping the rows Convex ranks before it.
-    A boundary row that still holds the values its cursor read stands at its exact key; one the
-    deployment no longer has there (deleted, or moved by a write) stands before every row holding
-    the values it named, since the key's creation time is the device's, so its page may repeat a
-    row the page before it returned and never skips one.
+    A device's boundary is the whole key the device ordered its page by, `_creationTime` and `_id`
+    with the index's fields, its creation time the device's own until a page answers the row
+    (sync/pages.yaml, Newer), and the run seeks strictly past it, whether the deployment still
+    holds the row there, deleted it, moved it or never held it: the pages tile the list as Convex's
+    do, the next repeating no row of the one before and skipping none. The boundary's row standing past it
+    unmoved but for the creation time it adopted is the row the page before listed, which the run
+    passes over; a row moved by a write is listed where it now stands, as a Convex cursor is a
+    position a moved row does not move.
   from: [Answered, Single]
 
 Fixed:
   rule: >-
-    A seek fixes the leading values of the boundary past the range's equality prefix: the row's
-    own, else the boundary's up to the first field it does not name. A device names every field, so
-    a row that still holds them gives the same values whether the boundary stands at them or not,
-    and every run of a chain seeks the same ranges.
+    A seek fixes the leading values of the boundary past the range's equality prefix: the
+    boundary's own, every field of the key, so every run of a chain seeks the same ranges whatever
+    the deployment holds at it; a boundary naming less than the whole key is refused
+    `EMBEDDED_INVALID_ARGUMENT`.
   from: [Seeked]
 
 Staged:

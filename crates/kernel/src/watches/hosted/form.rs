@@ -224,10 +224,8 @@ impl Watches {
             ));
         };
         let mut values = Vec::with_capacity(position.len());
+        // docs/spec/queries/pagination.yaml, Seeked
         for (field, col) in position {
-            if field == "_creationTime" {
-                continue;
-            }
             let mut entry = Object::new();
             entry.insert("field", Value::String(field.clone()));
             if field == "_id" {

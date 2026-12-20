@@ -22,6 +22,7 @@ const $transports = new Transports($app, "watch").register([
   "labeled",
   "mixed",
   "move",
+  "padded",
   "paged",
   "points",
   "reversed",
@@ -30,6 +31,7 @@ const $transports = new Transports($app, "watch").register([
   "seed",
   "shown",
   "signed",
+  "unpad",
   "window",
   "wrapped",
 ]);
@@ -49,6 +51,7 @@ export const {
   labeled,
   mixed,
   move,
+  padded,
   paged,
   points,
   reversed,
@@ -57,6 +60,7 @@ export const {
   seed,
   shown,
   signed,
+  unpad,
   window,
   wrapped,
 } = $transports;

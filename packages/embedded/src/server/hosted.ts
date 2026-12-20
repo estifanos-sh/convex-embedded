@@ -293,7 +293,7 @@ export class ProjectedQuery implements HostedQuery {
       this.capture.journal();
       if (boundary === undefined || !first)
         return await this.capture.paginated(() => this.target.inner.paginate(options));
-      const { fields, near } = await this.position(boundary);
+      const { fields, near, settled } = await this.position(boundary);
       this.capture.start({ cursor: null, near: near.slice().buffer });
       return await this.capture.paginated(async () => {
         const skip = await this.before(this.target.make(), fields, near);
@@ -301,19 +301,21 @@ export class ProjectedQuery implements HostedQuery {
           ...options,
           numItems: options.numItems + skip,
         });
-        return { ...read, page: read.page.slice(skip) };
+        return { ...read, page: read.page.slice(skip).filter((row) => row._id !== settled) };
       });
     }
     const refused = ProjectedQuery.sized(options.numItems);
     if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
     const fields = this.fields();
     let at: Position;
+    let settled: string | undefined;
     if (options.cursor !== null) at = await this.capture.bounds.position(options.cursor);
     else if (boundary === undefined) at = new Position([], false);
     else {
-      const { near, key, exact } = await this.position(boundary);
-      this.capture.start({ cursor: null, near: near.slice().buffer });
-      at = new Position(key, exact);
+      const placed = await this.position(boundary);
+      this.capture.start({ cursor: null, near: placed.near.slice().buffer });
+      at = new Position(placed.key, placed.exact);
+      settled = placed.settled;
     }
     const end =
       options.endCursor === undefined || options.endCursor === null
@@ -333,7 +335,9 @@ export class ProjectedQuery implements HostedQuery {
       order: this.source.order,
       ...(end === undefined ? {} : { end }),
     });
-    return await this.capture.paginated(() => this.staged(seek, rebuild, fields, options, end));
+    return await this.capture.paginated(() =>
+      this.staged(seek, rebuild, fields, options, end, settled),
+    );
   }
 
   /** {@link Grown} */
@@ -343,6 +347,7 @@ export class ProjectedQuery implements HostedQuery {
     fields: readonly string[],
     options: PaginationOptions,
     end: Position | undefined,
+    settled: string | undefined,
   ): Promise<PaginationResult<GenericDocument>> {
     const rows: GenericDocument[] = [];
     const scan = new Scan<GenericDocument>(options, end !== undefined);
@@ -394,7 +399,7 @@ export class ProjectedQuery implements HostedQuery {
       for await (const row of rebuild.build(range)) {
         const bytes = DocumentSize.value(row);
         budget.read(bytes);
-        if (!seek.past(row)) continue;
+        if (!seek.past(row) || row._id === settled) continue;
         if (pin !== undefined && this.past(row, fields, pin.near)) return pinned(pin.end);
         scan.read(row, bytes);
         this.capture.paged.documentsRead += 1;
@@ -459,11 +464,12 @@ export class ProjectedQuery implements HostedQuery {
     near: Uint8Array;
     key: unknown[];
     exact: boolean;
+    settled: string | undefined;
   }> {
     const fields = this.fields();
-    const { at, exact, key } = await this.bound(fields, boundary);
+    const { at, exact, key, settled } = await this.bound(fields, boundary);
     const near = this.source.order === "asc" ? at : exact ? IndexKey.below(at) : IndexKey.above(at);
-    return { fields, near, key, exact };
+    return { fields, near, key, exact, settled };
   }
 
   private fields(): string[] {
@@ -481,14 +487,14 @@ export class ProjectedQuery implements HostedQuery {
     return this.source.order === "asc" ? order > 0 : order <= 0;
   }
 
-  /** {@link Fixed} */
+  /** {@link Fixed}, {@link Seeked} */
   private async bound(
     fields: readonly string[],
     boundary: Boundary,
-  ): Promise<{ at: Uint8Array; exact: boolean; key: unknown[] }> {
+  ): Promise<{ at: Uint8Array; exact: boolean; key: unknown[]; settled: string | undefined }> {
     if ("cursor" in boundary) {
       const { key, exact } = await this.capture.bounds.position(boundary.cursor);
-      return { at: IndexKey.encode(key), exact, key: [...key] };
+      return { at: IndexKey.encode(key), exact, key: [...key], settled: undefined };
     }
     const named = new Map<string, unknown>(
       boundary.values.map((entry) => [
@@ -496,23 +502,23 @@ export class ProjectedQuery implements HostedQuery {
         "value" in entry ? jsonToConvex(Value.decodeJson(entry.value)) : undefined,
       ]),
     );
-    const key: unknown[] = [];
-    for (const field of fields) {
-      if (!named.has(field)) break;
-      key.push(named.get(field));
-    }
+    if (!fields.every((field) => named.has(field)))
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A page's boundary names its whole key.");
+    const key = fields.map((field) => named.get(field));
     const id = this.capture.normalizeId(this.table, boundary.rowId);
     const row = id === null ? null : await this.capture.row(this.table, id);
-    if (
+    const unmoved =
       row !== null &&
-      boundary.values.every(({ field }) => Value.equal(fieldValue(row, field), named.get(field)))
-    )
-      return {
-        at: IndexKey.encode(fields.map((field) => fieldValue(row, field))),
-        exact: true,
-        key: fields.map((field) => fieldValue(row, field)),
-      };
-    return { at: IndexKey.encode(key), exact: false, key };
+      fields.every(
+        (field) =>
+          field === "_creationTime" || Value.equal(fieldValue(row, field), named.get(field)),
+      );
+    return {
+      at: IndexKey.encode(key),
+      exact: true,
+      key,
+      settled: unmoved ? (id ?? undefined) : undefined,
+    };
   }
 
   private next(target: Target, source: Partial<Source>, rebuild: Rebuild | null): ProjectedQuery {

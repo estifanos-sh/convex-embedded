@@ -170,6 +170,7 @@ const CHECKS = [
   "stored",
   "idle",
   "ended",
+  "seeked",
   "reclaim",
   "untyped",
   "thrown",

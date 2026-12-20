@@ -197,6 +197,29 @@ export const paged = replicated.query({
       .paginate(paginationOpts),
 });
 
+/**
+ * `run`'s `pad` rows a page at a time, every row sharing the index's one value (`seeked.ts`); a
+ * distinct `view` is a list of its own, which no copy of another view's pages answers.
+ */
+export const padded = replicated.query({
+  args: { run: v.string(), view: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("pad")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts),
+});
+
+/** Deletes `run`'s `pad` row `n`. */
+export const unpad = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    for await (const row of ctx.db.query("pad").withIndex("by_run", (q) => q.eq("run", run)))
+      if (row.n === n) await ctx.db.delete(row._id);
+    return null;
+  },
+});
+
 /** `paged` but the rows whose body is `hidden`, which its read takes and filters out. */
 export const shown = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },

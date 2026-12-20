@@ -71,6 +71,7 @@ import { DisclosedCheck } from "./disclosed";
 import { TailedCheck } from "./tailed";
 import { DiscloseCheck } from "./disclose";
 import { EndedCheck } from "./ended";
+import { SeekedCheck } from "./seeked";
 import { IdleCheck } from "./idle";
 import { PrincipalCheck } from "./principal";
 import { DirectoryCheck } from "./directory";
@@ -491,6 +492,7 @@ const SPECS: Record<string, Spec> = {
   stored: { devices: 1, notes: 0, into: one },
   idle: { devices: 1, notes: 0, into: one },
   ended: { devices: 1, notes: 0, into: one },
+  seeked: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
   untyped: { devices: 1, notes: 0, into: one },
   thrown: { devices: 1, notes: 0, into: one },
@@ -852,6 +854,8 @@ if (workload === "search") {
   await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ended") {
   await new EndedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "seeked") {
+  await new SeekedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "nest") {
   await new NestCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "callsize") {
