@@ -166,7 +166,83 @@
         "op": "quiet"
       }
     ],
-    "owner": "unrouted",
-    "cause": "a block inserted and split on a device whose socket the deployment no longer sends transitions: once quiet the deployment holds the insert and not the split; unverified hypothesis, the split waits on the insert's hosted id, which arrives only with a transition (final-ids, T-01a27736, removes the wait)"
+    "owner": "final-ids (T-01a27736)",
+    "cause": "a block inserted and split on a device whose socket the deployment no longer sends transitions: once quiet the deployment holds the insert and not the split; the split waits on the insert's hosted id, which arrives only with a transition; to be green once ids are final at creation"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "break",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "break",
+        "at": 1,
+        "block": 0
+      }
+    ],
+    "owner": "typed-failures (T-01a29208-74ac)",
+    "cause": "a block broken online, the device offline and back, and the same block broken again once quiet: the handler throws MOVED on a block the device shows; not traced"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds no block # device # made by blocks:insert amid reauth, stall",
+    "steps": [
+      {
+        "op": "stall",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "block",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "block",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "revert": "8607b4dd (7fe5e681): a push's answer held while an in-place sign-in is paused"
+  },
+  {
+    "side": "planted",
+    "class": "local | device # does not show a block device # made by blocks:split amid cut, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "gather"
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "cut",
+        "at": 1
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "revert": "plant: hello crosses none of the frames the far end lacks (crates/remote/src/link/room/messages.rs)"
   }
 ]

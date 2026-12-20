@@ -2,8 +2,9 @@
 //! to the fewest steps that still fail it, and a history replayed from its printed steps.
 //!
 //! `<n> <first seed>` draws `n` histories from seeds `first seed..`, shrinks the first history of
-//! each failure class `reds.json` does not list, and replays each listed class's steps, which must
-//! still fail it; `replay <steps>` takes a printed history's steps (JSON) again.
+//! each failure class `reds.json` does not list, replays each listed class's steps, which must
+//! still fail it, and replays each planted tape, which must hold; `replay <steps>` takes a printed
+//! history's steps (JSON) again.
 
 use std::process::ExitCode;
 
@@ -177,22 +178,60 @@ fn shrunk(notes: &Notes, mut steps: Vec<Act>, key: &str) -> Result<Vec<Act>, Str
     Ok(steps)
 }
 
-/// The classes `reds.json` lists (an `oracle` row naming its `class`, the `steps` that reach it,
-/// its owner and cause): a listed class is reported, not failed, and a listed row whose steps no
-/// longer fail it fails, its row stale. Only the integrator adds a row; its owner's fix deletes it.
-fn listed() -> Option<Vec<(String, Vec<Act>, String)>> {
+/// A row of `reds.json`'s `oracle` side.
+enum Row {
+    /// A class this tree fails, its `steps` reaching it: reported, not failed, and failed once its
+    /// steps no longer reach it, its row stale. Only the integrator adds one; its owner's fix
+    /// deletes it.
+    Red {
+        class: String,
+        steps: Vec<Act>,
+        owner: String,
+    },
+    /// A defect the search reaches too rarely to guard (`revert` names the fix, or the plant,
+    /// whose undoing makes `steps` reach `class`): its steps must hold on this tree.
+    Planted {
+        class: String,
+        steps: Vec<Act>,
+        revert: String,
+    },
+}
+
+impl Row {
+    fn decode(row: &serde_json::Value) -> Option<Self> {
+        let text = |key: &str| row.get(key)?.as_str().map(str::to_owned);
+        let steps = serde_json::from_value(row.get("steps")?.clone()).ok()?;
+        match text("side")?.as_str() {
+            "oracle" => Some(Self::Red {
+                class: text("class")?,
+                steps,
+                owner: text("owner")?,
+            }),
+            "planted" => Some(Self::Planted {
+                class: text("class")?,
+                steps,
+                revert: text("revert")?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The oracle's rows of `reds.json`; `None` where one does not decode.
+fn rows() -> Option<Vec<Row>> {
     let rows = serde_json::from_str::<serde_json::Value>(include_str!(
         "../../../../../../packages/embedded/bench/oracle/reds.json"
     ))
     .ok()?;
-    let text = |row: &serde_json::Value, key: &str| row.get(key)?.as_str().map(str::to_owned);
     rows.as_array()?
         .iter()
-        .filter(|row| row.get("side").and_then(serde_json::Value::as_str) == Some("oracle"))
-        .map(|row| {
-            let steps = serde_json::from_value(row.get("steps")?.clone()).ok()?;
-            Some((text(row, "class")?, steps, text(row, "owner")?))
+        .filter(|row| {
+            matches!(
+                row.get("side").and_then(serde_json::Value::as_str),
+                Some("oracle" | "planted")
+            )
         })
+        .map(Row::decode)
         .collect()
 }
 
@@ -229,10 +268,21 @@ pub(super) fn run(notes: &Notes, args: &[String]) -> ExitCode {
     }
 }
 
-/// `n` histories from seeds `from..`, then the listed reds: whether every class was listed and
-/// every listed one still fails.
+/// `n` histories from seeds `from..`, then the listed reds and the planted tapes: whether every
+/// class was listed, every listed one still fails and every tape holds.
 fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
-    let listed = listed().ok_or("packages/embedded/bench/oracle/reds.json does not decode")?;
+    let rows = rows().ok_or("packages/embedded/bench/oracle/reds.json does not decode")?;
+    let listed: Vec<(&String, &Vec<Act>, &String)> = rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Red {
+                class,
+                steps,
+                owner,
+            } => Some((class, steps, owner)),
+            Row::Planted { .. } => None,
+        })
+        .collect();
     let mut classes: Vec<(String, Vec<u64>)> = Vec::new();
     let mut steps_taken = 0;
     let mut held = true;
@@ -248,7 +298,7 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
             continue;
         }
         classes.push((key.clone(), vec![seed]));
-        if listed.iter().any(|(class, ..)| *class == key) {
+        if listed.iter().any(|(class, ..)| **class == key) {
             continue;
         }
         held = false;
@@ -261,7 +311,7 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
     for (key, seeds) in &classes {
         let owner = listed
             .iter()
-            .find(|(class, ..)| class == key)
+            .find(|(class, ..)| *class == key)
             .map(|(.., owner)| owner);
         let shown: Vec<String> = seeds.iter().take(12).map(u64::to_string).collect();
         println!(
@@ -271,13 +321,27 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
             owner.map_or_else(String::new, |owner| format!("; listed, owner {owner}"))
         );
     }
-    for (key, steps, owner) in &listed {
+    for &(key, steps, owner) in &listed {
         let (_, failed) = replayed(notes, steps)?;
         if failed.is_none_or(|(check, found)| class(check, &found) != key.as_str()) {
             held = false;
             println!(
                 "class RED {key} (owner {owner}) is no longer red: delete its row in bench/oracle/reds.json"
             );
+        }
+    }
+    for row in &rows {
+        let Row::Planted {
+            class,
+            steps,
+            revert,
+        } = row
+        else {
+            continue;
+        };
+        if let (_, Some((check, found))) = replayed(notes, steps)? {
+            held = false;
+            println!("planted {revert} ({class}) fails on this tree: {check}: {found}");
         }
     }
     println!(
