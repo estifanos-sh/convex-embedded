@@ -159,7 +159,7 @@ export class Performer {
     }
     for (const effect of effects) if (effect.kind === "took") this.untaken -= effect.writes;
     if (this.untaken > 0) {
-      this.behind.push(...effects);
+      for (const effect of effects) if (!this.serve(effect)) this.behind.push(effect);
       return step;
     }
     if (this.behind.length > 0) effects = this.release(effects);
@@ -244,34 +244,85 @@ export class Performer {
     };
   }
 
+  /** {@link Performed} {@link Taken} */
+  private serve(effect: CoreEffect): boolean {
+    switch (effect.kind) {
+      case "advertise":
+        return true;
+      case "browse":
+        this.peer.browse(effect.add, effect.drop);
+        return true;
+      case "listen":
+        this.peer.listen(effect.contract, effect.schema, effect.relay);
+        return true;
+      case "unlisten":
+        this.peer.unlisten();
+        return true;
+      case "dial":
+        this.peer.dial(effect.key, effect.addresses, effect.relay);
+        return true;
+      case "transmit":
+        this.peer.transmit(effect.link, effect.channel, effect.bytes);
+        return true;
+      case "channel":
+        this.peer.channel(effect.link);
+        return true;
+      case "unlink":
+        this.peer.unlink(effect.link, effect.refusal);
+        return true;
+      case "connect":
+        void this.connect(effect.socket, effect.url, effect.convexClientHeader);
+        return true;
+      case "send":
+        void this.send(effect.socket, effect.message);
+        return true;
+      case "taken": {
+        const held = this.frames.get(effect.socket);
+        held?.shift()?.(undefined);
+        if (held?.length === 0) this.frames.delete(effect.socket);
+        return true;
+      }
+      case "close":
+        void this.host.close(effect.socket).catch(() => undefined);
+        return true;
+      case "auth":
+        void this.auth(effect.op, effect.provider, effect.forceRefreshToken);
+        return true;
+      case "upload":
+        void this.upload(effect.op, effect.upload);
+        return true;
+      case "download":
+        void this.download(effect.op, effect.url, effect.chunk);
+        return true;
+      case "cancel":
+        this.host.cancel(effect.op);
+        return true;
+      case "fetch":
+        void this.fetch(effect.op, effect.request);
+        return true;
+      case "slot":
+        void this.slot(effect.op, effect.name);
+        return true;
+      case "fill":
+        void this.fill(effect.op, effect.name, effect.secret);
+        return true;
+      case "empty":
+        void this.empty(effect.op, effect.name);
+        return true;
+      case "mark":
+        this.give({ kind: "marked", op: effect.op });
+        return true;
+      default:
+        return false;
+    }
+  }
+
   /** {@link Performed} {@link Ended} */
   private perform(effect: CoreEffect, transition: Transition, hand: () => void): void {
+    if (this.serve(effect)) return;
     switch (effect.kind) {
       case "landed":
       case "took":
-        return;
-      case "advertise":
-        return;
-      case "browse":
-        this.peer.browse(effect.add, effect.drop);
-        return;
-      case "listen":
-        this.peer.listen(effect.contract, effect.schema, effect.relay);
-        return;
-      case "unlisten":
-        this.peer.unlisten();
-        return;
-      case "dial":
-        this.peer.dial(effect.key, effect.addresses, effect.relay);
-        return;
-      case "transmit":
-        this.peer.transmit(effect.link, effect.channel, effect.bytes);
-        return;
-      case "channel":
-        this.peer.channel(effect.link);
-        return;
-      case "unlink":
-        this.peer.unlink(effect.link, effect.refusal);
         return;
       case "peers": {
         const counts = this.peer.counts();
@@ -297,33 +348,6 @@ export class Performer {
         } else settle();
         return;
       }
-      case "connect":
-        void this.connect(effect.socket, effect.url, effect.convexClientHeader);
-        return;
-      case "send":
-        void this.send(effect.socket, effect.message);
-        return;
-      case "taken": {
-        const held = this.frames.get(effect.socket);
-        held?.shift()?.(undefined);
-        if (held?.length === 0) this.frames.delete(effect.socket);
-        return;
-      }
-      case "close":
-        void this.host.close(effect.socket).catch(() => undefined);
-        return;
-      case "auth":
-        void this.auth(effect.op, effect.provider, effect.forceRefreshToken);
-        return;
-      case "upload":
-        void this.upload(effect.op, effect.upload);
-        return;
-      case "download":
-        void this.download(effect.op, effect.url, effect.chunk);
-        return;
-      case "cancel":
-        this.host.cancel(effect.op);
-        return;
       case "identity":
         this.host.change(effect.provider, effect.authenticated);
         return;
@@ -354,9 +378,6 @@ export class Performer {
       case "status":
         this.host.report(effect.status);
         return;
-      case "fetch":
-        void this.fetch(effect.op, effect.request);
-        return;
       case "publish": {
         transition.defer(hand);
         const delivery = this.host.publish(effect.subscribers, {
@@ -384,18 +405,6 @@ export class Performer {
         return this.fail(embeddedFailure(effect.failure));
       case "terminal":
         this.host.fault("replication.ended", effect.failure);
-        return;
-      case "slot":
-        void this.slot(effect.op, effect.name);
-        return;
-      case "fill":
-        void this.fill(effect.op, effect.name, effect.secret);
-        return;
-      case "empty":
-        void this.empty(effect.op, effect.name);
-        return;
-      case "mark":
-        this.give({ kind: "marked", op: effect.op });
         return;
       case "keyed":
         this.host.device.write(effect.key);
