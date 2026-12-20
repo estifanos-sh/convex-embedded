@@ -28,7 +28,7 @@ Envelope:
     contract (runtime/tabs.yaml, Build). Every byte past the envelope belongs to its lane and moves
     with it. The answer is an open record read by name: a later version adds a key (a lane split
     in two, a release) and an earlier device reads the keys it knows, so the envelope never rotates.
-  from: [sync/contracts.Said, sync/peers.Frozen, storage/outbox.Frozen, principles.NoCompat]
+  from: [sync/contracts.Said, storage/outbox.Frozen, principles.NoCompat]
 
 Negotiated:
   rule: >-
@@ -66,17 +66,7 @@ Held:
     naming its `wire` (a deploy, a rollback, a reconnect after one) attaches it with no clock.
     Nothing a query, mutation or action answers names the hold: from the application it is the
     device being offline, the state it already handles.
-  from:
-    [
-      Lanes,
-      Negotiated,
-      sync/replication.Mismatch,
-      sync/replication.Unaccepted,
-      queries/watches.Mismatch,
-      principles.NoLoss,
-      principles.Events,
-      principles.Convex,
-    ]
+  from: [Lanes, Negotiated, principles.NoLoss, principles.Events, principles.Convex]
   machine:
     states:
       Current: {}

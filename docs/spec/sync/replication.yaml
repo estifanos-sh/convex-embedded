@@ -42,7 +42,8 @@ Unaccepted:
     identity read follows a pause, so an identity answer reaches only a session not yet accepted.
     A provider awaiting the deployment when the mismatch is met, or whose token is read while it
     stands, keeps awaiting it, as it does while the network is down: its calls wait and its watches
-    load, and `onChange` reports nothing (runtime/kernel.yaml, Admitted), until the identity answer that accepts judges its token; on a device that never
+    load, a waiting call no write until its run commits, so a restart ends it with its caller,
+    and `onChange` reports nothing (runtime/kernel.yaml, Admitted), until the identity answer that accepts judges its token; on a device that never
     takes the deployment's code they wait for good, the status's `protocol` saying why
     (sync/upgrade.yaml, Shown), and nothing a call or watch answers names the hold.
   from:
