@@ -522,14 +522,44 @@ fn unreadable(vault: &mut Vault) -> Result<KeyringEntry, String> {
     })
 }
 
-/// N4: the deployment's tail entry no member's log verifies, then a removal, which signs on it.
+/// N4: the deployment's tail entry no member's log verifies, then a removal this device owes,
+/// which needs the audience, so its read delivers the tail: the `Remove`s it signs whose `prev` is
+/// that tail.
 fn unverified(seed: Digest, n: usize) -> Result<u64, String> {
     let mut vault = vault(seed, "unverified", n)?;
     let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
     let tail = unreadable(&mut vault)?;
+    let tip = decoded(&tail.bytes)?.digest().map_err(fail)?;
     vault.deployment.entries.push(tail);
+    device.owe((TABLE, "unverified"), "member1", (MEMBERS, "gone"), true);
     vault.deployment.served(&mut device);
-    Ok(u64::from(device.remove((TABLE, "unverified"), "member1")?))
+    let from = device
+        .reads()
+        .get(&format!("entries:{}", Hex::encode(&vault.deployment.root)))
+        .and_then(|read| read.args.get("from").cloned());
+    // docs/spec/sync/keys.yaml, Ordered: a read starts at the last entry held, which it checks
+    if from != Some(number(vault.deployment.entries.len() - 1)) {
+        return Err(format!(
+            "N4: the deployment's tail never reached the device ({from:?})"
+        ));
+    }
+    device.remove((TABLE, "unverified"), "member1")?;
+    let mut signed = 0;
+    for append in device.appends() {
+        let Some(Value::Array(entries)) = append.args.get("entries") else {
+            continue;
+        };
+        for bytes in entries {
+            if let Value::Bytes(bytes) = bytes
+                && let entry = decoded(bytes)?
+                && matches!(entry.body.op, Op::Remove { .. })
+                && entry.body.prev == tip
+            {
+                signed += 1;
+            }
+        }
+    }
+    Ok(signed)
 }
 
 /// N7: the deployment's tail of an unverifiable `Add` and a `Key` after it, then a seal, which
