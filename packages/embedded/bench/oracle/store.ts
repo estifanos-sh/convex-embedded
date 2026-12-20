@@ -536,27 +536,30 @@ class Txn {
 
   /** {@link db} as the application's functions reach it: its tables are the root component's,
    * which the component's own tables of the same name never meet ({@link Versions.scoped}). */
-  readonly app: Txn["db"] = {
-    ...this.db,
-    query: (table: string) => this.db.query(this.versions.scoped(table)),
-    get: async (table: string, id?: string) =>
-      id === undefined
-        ? await this.db.get(table)
-        : await this.db.get(this.versions.scoped(table), id),
-    normalizeId: (table: string, id: string) =>
-      this.db.normalizeId(this.versions.scoped(table), id),
-    insert: async (table: string, value: Record<string, unknown>) =>
-      await this.db.insert(this.versions.scoped(table), value),
-    patch: async (...args: unknown[]) => await this.db.patch(...this.#scoped(args, 3)),
-    replace: async (...args: unknown[]) => await this.db.replace(...this.#scoped(args, 3)),
-    delete: async (...args: unknown[]) => await this.db.delete(...this.#scoped(args, 2)),
-  };
+  readonly app: Txn["db"] = this.#view((table) => this.versions.scoped(table));
 
-  /** A write's arguments with its table, where it names one (`named` arguments), scoped. */
-  #scoped(args: readonly unknown[], named: number): unknown[] {
-    return args.length >= named
-      ? [this.versions.scoped(String(args[0])), ...args.slice(1)]
-      : [...args];
+  /** {@link db} as the functions of the component installed at `mount` reach it: its tables are
+   * keyed by its path, as Convex keys a component's tables, so no other component's meet them. */
+  mounted(mount: string): Txn["db"] {
+    return this.#view((table) => `${mount}/${table}`);
+  }
+
+  /** {@link db} with every table it names keyed by `scoped`. */
+  #view(scoped: (table: string) => string): Txn["db"] {
+    const named = (args: readonly unknown[], count: number): unknown[] =>
+      args.length >= count ? [scoped(String(args[0])), ...args.slice(1)] : [...args];
+    return {
+      ...this.db,
+      query: (table: string) => this.db.query(scoped(table)),
+      get: async (table: string, id?: string) =>
+        id === undefined ? await this.db.get(table) : await this.db.get(scoped(table), id),
+      normalizeId: (table: string, id: string) => this.db.normalizeId(scoped(table), id),
+      insert: async (table: string, value: Record<string, unknown>) =>
+        await this.db.insert(scoped(table), value),
+      patch: async (...args: unknown[]) => await this.db.patch(...named(args, 3)),
+      replace: async (...args: unknown[]) => await this.db.replace(...named(args, 3)),
+      delete: async (...args: unknown[]) => await this.db.delete(...named(args, 2)),
+    };
   }
 
   /** A patch, replace or delete's read of the row `id` it rewrites, `held`: its `_id` interval and
@@ -592,6 +595,8 @@ export interface Ctx {
   readonly db: Txn["db"];
   /** {@link Txn.app} */
   readonly app: Txn["db"];
+  /** {@link Txn.mounted} */
+  readonly mounted: (mount: string) => Txn["db"];
   readonly meta: unknown;
   readonly runQuery: (reference: unknown, args: { writers: string[] }) => Promise<number[]>;
   /** {@link Txn.mark} */
@@ -666,15 +671,20 @@ export class Versions implements HostedIds {
   /**
    * @param numbers each application table's number, which its inserts' ids spell as Convex's do
    * @param indexes each application table's indexes, by name, with the fields each orders by
+   * @param mounted each installed component's tables' indexes, keyed by its mount ({@link Txn.mounted})
    */
   constructor(
     readonly outside: (table: string, version: number, id: string) => Doc | null | undefined = () =>
       undefined,
     numbers: ReadonlyMap<string, number> = new Map(),
     indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
+    mounted: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
   ) {
     this.numbers = new Map([...numbers].map(([table, number]) => [ROOT + table, number]));
-    this.indexes = new Map([...indexes].map(([table, held]) => [ROOT + table, held]));
+    this.indexes = new Map([
+      ...[...indexes].map(([table, held]) => [ROOT + table, held] as const),
+      ...mounted,
+    ]);
   }
 
   /** Each application table's number, which its inserts' ids spell as Convex's do, by its key. */
@@ -807,6 +817,7 @@ export class Versions implements HostedIds {
       version,
       db: txn.db,
       app: txn.app,
+      mounted: (mount) => txn.mounted(mount),
       meta: {
         getSnapshotTs: () => snapshot,
         getTransactionMetrics: async () =>

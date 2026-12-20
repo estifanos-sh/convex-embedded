@@ -43,6 +43,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       trash: "mutation",
       trashed: "query",
       update: "mutation",
+      visit: "mutation",
     },
   },
 });

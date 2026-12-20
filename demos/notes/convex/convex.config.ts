@@ -5,6 +5,7 @@ import authPasskey from "@convex-dev/auth/components/passkey/convex.config.js";
 import authUsername from "@convex-dev/auth/components/username/convex.config.js";
 import embedded from "@estifanos-sh/convex-embedded/convex.config";
 import staticHosting from "@convex-dev/static-hosting/convex.config";
+import shardedCounter from "@convex-dev/sharded-counter/convex.config";
 
 const app = defineApp({
   env: {
@@ -24,5 +25,7 @@ app.use(staticHosting, { name: "staticHosting" });
 app.use(auth);
 app.use(authPasskey);
 app.use(authUsername);
+// Each page's visits (`pages.ts`, `visit`): a hosted component, which only the deployment runs.
+app.use(shardedCounter);
 
 export default app;

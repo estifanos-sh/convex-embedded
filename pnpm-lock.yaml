@@ -27,6 +27,9 @@ catalogs:
     '@convex-dev/react-query':
       specifier: ^0.1.0
       version: 0.1.0
+    '@convex-dev/sharded-counter':
+      specifier: ^0.2.4
+      version: 0.2.4
     '@convex-dev/static-hosting':
       specifier: ^0.2.2
       version: 0.2.2
@@ -224,6 +227,9 @@ importers:
       '@convex-dev/auth':
         specifier: 'catalog:'
         version: 2.1.0(convex@1.52.0(react@19.3.0))(prettier@3.10.1)(react@19.3.0)(typescript@7.0.2)(zod@4.6.7)
+      '@convex-dev/sharded-counter':
+        specifier: 'catalog:'
+        version: 0.2.4(convex@1.52.0(react@19.3.0))
       '@convex-dev/static-hosting':
         specifier: 'catalog:'
         version: 0.2.2(convex@1.52.0(react@19.3.0))(react@19.3.0)
@@ -1127,6 +1133,11 @@ packages:
     peerDependencies:
       '@tanstack/react-query': ^5.0.0
       convex: ^1.29.3
+
+  '@convex-dev/sharded-counter@0.2.4':
+    resolution: {integrity: sha512-MUfwqij3guZMnurThVysdx9DxBpGlcqkueaP99VoFyr8AOc/gz4DDiuAj50+u+dSLlhcQzR/aWXPNiFYDUPHfg==}
+    peerDependencies:
+      convex: ^1.25.4
 
   '@convex-dev/static-hosting@0.2.2':
     resolution: {integrity: sha512-lLg3RIlRN3JazGrQPhGUJZm1zD986JKunnM7XFZsGcZfULN8CFByXaHzphPq7WRq3BBo8IbOxum9RhrsVrwpAA==}
@@ -7347,6 +7358,10 @@ snapshots:
   '@convex-dev/react-query@0.1.0(@tanstack/react-query@5.108.4(@types/react@19.3.1)(react@19.3.0))(convex@1.52.0(react@19.3.0))':
     dependencies:
       '@tanstack/react-query': 5.108.4(@types/react@19.3.1)(react@19.3.0)
+      convex: 1.52.0(react@19.3.0)
+
+  '@convex-dev/sharded-counter@0.2.4(convex@1.52.0(react@19.3.0))':
+    dependencies:
       convex: 1.52.0(react@19.3.0)
 
   '@convex-dev/static-hosting@0.2.2(convex@1.52.0(react@19.3.0))(react@19.3.0)':

@@ -114,6 +114,8 @@ export class Registry {
   jobBytes = 0;
 
   readonly #components = new Set<string>();
+  /** The other components installed beside the embedded one, by mount. */
+  readonly #mounts = new Set<string>();
 
   /** The deployment's clock in milliseconds from its start, which only {@link elapse} moves: a
    * job scheduled past it waits (Principle 3: a wake at the next deadline). */
@@ -179,6 +181,16 @@ export class Registry {
     return held;
   }
 
+  /** The functions of a component installed at `mount`, its modules' every registered function
+   * under `<mount>/<module>:<name>`, each reading and writing the component's own tables
+   * ({@link Ctx.mounted}). */
+  mount(mount: string, modules: Readonly<Record<string, object>>): void {
+    this.#mounts.add(mount);
+    for (const [module, exports] of Object.entries(modules))
+      for (const [name, registration] of Object.entries(exports))
+        this.add(`${mount}/${module}:${name}`, registration);
+  }
+
   /** `handler` under `name`, as a function another component mounts registers it. */
   define(name: string, handler: (args: unknown) => Promise<unknown>): void {
     this.#handlers.set(name, async (_, args) => await handler(args));
@@ -194,6 +206,14 @@ export class Registry {
     this.#handlers.set(name, async (ctx, args) =>
       Promise.resolve(Reflect.apply(held, undefined, [ctx, args])),
     );
+  }
+
+  /** The tables `name` reads and writes: its component's, the embedded one's or the
+   * application's. */
+  #db(ctx: Ctx, name: string): Ctx["db"] {
+    const mount = [...this.#mounts].find((held) => name.startsWith(`${held}/`));
+    if (mount !== undefined) return ctx.mounted(mount);
+    return this.component(name) ? ctx.db : ctx.app;
   }
 
   #handler(reference: unknown): { name: string; run: Handler } {
@@ -222,7 +242,7 @@ export class Registry {
       });
     };
     return {
-      db: this.component(name) ? ctx.db : ctx.app,
+      db: this.#db(ctx, name),
       meta: {
         getSnapshotTs: Reflect.get(Object(meta), "getSnapshotTs"),
         getTransactionMetrics: Reflect.get(Object(meta), "getTransactionMetrics"),

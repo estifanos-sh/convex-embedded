@@ -24,6 +24,8 @@ export class Lexical {
   readonly references: ReadonlyArray<readonly string[]>;
   /** {@link Bundled} */
   readonly refused: readonly string[];
+  /** {@link Bundled} */
+  readonly mutating: readonly string[];
 
   private constructor(
     readonly source: string,
@@ -84,7 +86,7 @@ export class Lexical {
     this.star = star;
     this.stars = stars;
     this.references = references(module, program);
-    this.refused = refused(module, program);
+    [this.refused, this.mutating] = refused(module, program);
   }
 
   /** {@link Reached} */
@@ -98,6 +100,8 @@ export class Lexical {
 const GENERATED_API = /(?:^|\/)_generated\/api(?:\.[cm]?[jt]s)?$/;
 /** {@link Bundled} */
 const SESSION = ["public", "getSession"];
+/** {@link Bundled} */
+const MUTATIONS = new Set(["mutation", "internalMutation"]);
 /** {@link Spelled} */
 const TYPE_KEYS = new Set([
   "returnType",
@@ -222,7 +226,7 @@ function references(
 function refused(
   { staticImports }: ParseResult["module"],
   program: ParseResult["program"],
-): string[] {
+): [string[], string[]] {
   const handles = new Set<string>();
   const components = new Set<string>();
   for (const { entries, moduleRequest } of staticImports)
@@ -234,16 +238,18 @@ function refused(
         components.add(localName.value);
     }
   const found = new Set<string>();
-  const visit = (node: unknown): void => {
+  const mutating = new Set<string>();
+  const visit = (node: unknown, inside: boolean): void => {
     if (Array.isArray(node)) {
-      for (const child of node) visit(child);
+      for (const child of node) visit(child, inside);
       return;
     }
     if (typeof node !== "object" || node === null) return;
     const type: unknown = Reflect.get(node, "type");
     if (typeof type === "string" && TYPE_DECLARATIONS.has(type)) return;
+    const into = inside ? mutating : found;
     if (type === "Identifier" && handles.has(String(Reflect.get(node, "name"))))
-      found.add("createFunctionHandle");
+      into.add("createFunctionHandle");
     if (type === "MemberExpression" && Reflect.get(node, "computed") !== true) {
       const path = chain(node);
       if (path !== undefined && components.has(path[0] ?? "")) {
@@ -253,20 +259,23 @@ function refused(
           (mount === "auth" &&
             rest.length === SESSION.length &&
             rest.every((segment, at) => segment === SESSION[at]));
-        if (mount !== undefined && !answered) found.add(`components.${mount}`);
+        if (mount !== undefined && !answered) into.add(`components.${mount}`);
         return;
       }
     }
+    const builder =
+      type === "CallExpression" ? chain(Object(Reflect.get(node, "callee")))?.at(-1) : undefined;
+    const within = inside || (builder !== undefined && MUTATIONS.has(builder));
     const keyed =
       (type === "Property" || type === "PropertyDefinition" || type === "MethodDefinition") &&
       Reflect.get(node, "computed") !== true;
     for (const [key, child] of Object.entries(node)) {
       if (TYPE_KEYS.has(key) || (keyed && key === "key")) continue;
-      visit(child);
+      visit(child, within);
     }
   };
-  visit(program);
-  return [...found].sort();
+  visit(program, false);
+  return [[...found].sort(), [...mutating].sort()];
 }
 
 /** {@link Bundled} */

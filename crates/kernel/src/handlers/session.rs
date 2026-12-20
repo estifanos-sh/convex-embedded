@@ -92,6 +92,7 @@ pub(crate) mod op {
     pub(crate) const OPEN: u32 = 37;
     pub(crate) const OPENED: u32 = 38;
     pub(crate) const FILE_CHUNK: u32 = 39;
+    pub(crate) const HANDLE: u32 = 40;
 }
 
 /// docs/spec/runtime/dispatch.yaml, Unpacked
@@ -317,7 +318,7 @@ impl<'a, 'e> Session<'a, 'e> {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn deployment(&mut self, what: &str) -> Fault {
+    pub(super) fn deployment(&mut self, what: &str) -> Fault {
         if self.state.device {
             return unsupported(&format!("Local functions cannot access {what}."));
         }
@@ -515,6 +516,12 @@ impl<'a, 'e> Session<'a, 'e> {
             op::OPEN => self.open(argument)?,
             op::OPENED => self.opened(argument)?,
             op::SIGN_JWT => return Err(self.sign_jwt()),
+            // docs/spec/mutations/replay.yaml, Deployment
+            op::HANDLE => {
+                return Err(
+                    self.deployment("createFunctionHandle(), a function the deployment holds")
+                );
+            }
             _ => {
                 return Err(fault(
                     "EMBEDDED_INVARIANT",

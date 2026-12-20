@@ -1,20 +1,21 @@
 import { Op } from "../context/port";
 import type { Globals } from "./globals";
-import type { Handles, Jwt } from "../../../../../docs/spec/errors/unsupported.yaml";
+import type { Syscalls as Refused, Jwt } from "../../../../../docs/spec/errors/unsupported.yaml";
+import type { Deployment } from "../../../../../docs/spec/mutations/replay.yaml";
 
-/** {@link Handles} {@link Jwt} */
+/** {@link Refused} {@link Jwt} {@link Deployment} */
 export class Syscalls {
   constructor(readonly globals: Globals) {}
 
-  /** {@link Handles} */
+  /** {@link Refused} */
   private refuse(): never {
     return this.globals.engine.natives.run.unsupported(
-      "createFunctionHandle and log.audit answer on the deployment, which holds the functions a handle names and the audit log: call them in a function the deployment runs.",
+      "log.audit answers on the deployment, which holds the audit log: call it in a function the deployment runs.",
     );
   }
 
-  /** {@link Jwt} */
-  private async sign(json: unknown): Promise<string> {
+  /** {@link Jwt} {@link Deployment} */
+  private async read(op: number, json: unknown): Promise<string> {
     const parsed: unknown = typeof json === "string" ? JSON.parse(json) : undefined;
     const options: Record<string, unknown> = {};
     if (typeof parsed === "object" && parsed !== null) {
@@ -22,12 +23,14 @@ export class Syscalls {
         if (key !== "version") options[key] = value;
       }
     }
-    return JSON.stringify(await this.globals.port.read(Op.signJwt, options));
+    return JSON.stringify(await this.globals.port.read(op, options));
   }
 
-  /** {@link Jwt} */
+  /** {@link Jwt} {@link Deployment} */
   private async asyncSyscall(op: unknown, json: unknown): Promise<string> {
-    return op === "1.0/signJwt" ? await this.sign(json) : this.refuse();
+    if (op === "1.0/signJwt") return await this.read(Op.signJwt, json);
+    if (op === "1.0/createFunctionHandle") return await this.read(Op.handle, json);
+    return this.refuse();
   }
 
   install(): void {

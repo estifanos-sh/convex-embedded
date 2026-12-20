@@ -27,7 +27,8 @@ Embedded bundler reads in step 9.
 
 **2. Install the component** in `convex/convex.config.ts`. The demo also installs Convex's static
 hosting, which serves its web build, and Convex Auth's username and passkey sign-in, whose
-passkey domain and apps the deployment's environment names:
+passkey domain and apps the deployment's environment names, and a sharded counter that counts each
+page's visits on the deployment:
 
 <!-- sample: demos/notes/convex/convex.config.ts -->
 
@@ -39,6 +40,7 @@ import authPasskey from "@convex-dev/auth/components/passkey/convex.config.js";
 import authUsername from "@convex-dev/auth/components/username/convex.config.js";
 import embedded from "@estifanos-sh/convex-embedded/convex.config";
 import staticHosting from "@convex-dev/static-hosting/convex.config";
+import shardedCounter from "@convex-dev/sharded-counter/convex.config";
 
 const app = defineApp({
   env: {
@@ -58,6 +60,8 @@ app.use(staticHosting, { name: "staticHosting" });
 app.use(auth);
 app.use(authPasskey);
 app.use(authUsername);
+// Each page's visits (`pages.ts`, `visit`): a hosted component, which only the deployment runs.
+app.use(shardedCounter);
 
 export default app;
 ```

@@ -172,11 +172,15 @@ globals and Convex's errors for what Convex refuses. Four differences are delibe
   a device: a replicated mutation that calls it commits nothing on the device and the deployment
   runs the call, signing as Convex's does (offline, once it is reached); a query that calls it fails
   as Convex's does, and a local mutation or action that calls it is refused `EMBEDDED_UNSUPPORTED`.
-- **No function handles.** A handle names a function the deployment holds:
-  `createFunctionHandle` (and `log.audit`, whose log is the deployment's) in a device run is
-  refused `EMBEDDED_UNSUPPORTED`, and the deployment's run answers as Convex's does. A
-  `v.function()` argument or field holds a handle the deployment minted, checked as Convex checks
-  it: its shape, never its `fnType`, `args` or `returns`.
+- **No other components, no function handles.** An installed component (a rate limiter, an
+  aggregate, a workpool) keeps its tables on the deployment, and a handle names a function only the
+  deployment holds. A replicated mutation that calls a component other than `embedded` (Convex
+  Auth's `getSession` is answered on the device) or `createFunctionHandle` commits nothing on the
+  device and the deployment runs the call, as with `signJwt`: offline it waits, and a device-only
+  client refuses it `EMBEDDED_UNHELD`. A replicated query or a local function that calls one is
+  refused `EMBEDDED_UNSUPPORTED`, at build time where its own code spells it, as is `log.audit`,
+  whose log is the deployment's. A `v.function()` argument or field holds a handle the deployment
+  minted, checked as Convex checks it: its shape, never its `fnType`, `args` or `returns`.
 - **No environment variables.** A deployment's secrets never ship to a device: `process.env`
   reads every valid name as `undefined` there, and refuses an invalid one with Convex's error. A replicated function's run on the deployment reads
   Convex's own.

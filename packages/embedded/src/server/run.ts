@@ -32,7 +32,7 @@ import { Crossed } from "./crossed";
 import { Capture, memberKey } from "./capture";
 import { Inserts } from "./inserts";
 import { Views } from "./views";
-import { applicationName, componentPath } from "./hosted";
+import { applicationName, componentPath, installedPath } from "./hosted";
 import type { Named } from "../component/sequenced/lineage";
 import { Rows } from "../component/sequenced/dropped";
 import type { Installation } from "./installation";
@@ -46,7 +46,7 @@ import { Opens } from "./opens";
 import { Transport } from "./transport";
 import type { Collected, Hold, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
-import type { Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Deployment, Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Opened as OpenedLaw } from "../../../../docs/spec/fields/sealed.yaml";
@@ -342,7 +342,7 @@ export class Run {
     this.opened.count = counters.contexts;
   }
 
-  /** {@link Provenance}, {@link Elsewhere} */
+  /** {@link Provenance}, {@link Elsewhere}, {@link Deployment} */
   #context(): MutationCtx {
     const { ctx, installation } = this;
     const { turn } = this.capture;
@@ -369,6 +369,11 @@ export class Run {
           ),
       },
       runQuery: queryCall((reference, args, options) => {
+        if (installedPath(reference) !== undefined)
+          return turn.queue(async () => {
+            await this.#guard(reference);
+            return await ctx.runQuery(reference, args, options);
+          });
         const application = applicationName(reference) !== undefined;
         if (application) this.#stream?.word();
         const reads = application && options?.useStaleSnapshot !== true;
@@ -385,6 +390,11 @@ export class Run {
           return turn.queue(async () => {
             await this.#guard(reference);
             return await this.revisions.call(path, reference, args);
+          });
+        if (installedPath(reference) !== undefined)
+          return turn.queue(async () => {
+            await this.#guard(reference);
+            return await ctx.runMutation(reference, args, options);
           });
         return this.#nested(reference, args, options?.transactionLimits);
       }),

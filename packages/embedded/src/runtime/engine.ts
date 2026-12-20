@@ -3,7 +3,7 @@
 import type { NativeShim } from "./chunks";
 import type { Described } from "./registry";
 import type { IntlNatives } from "./globals/intl/natives";
-import type { Handles } from "../../../../docs/spec/errors/unsupported.yaml";
+import type { Syscalls } from "../../../../docs/spec/errors/unsupported.yaml";
 import type {
   Asked,
   Cloned,
@@ -57,7 +57,7 @@ export interface NativeRun {
   importing(): boolean;
   /** {@link Uncaught} */
   fail(message: string): never;
-  /** {@link Handles} */
+  /** {@link Syscalls} */
   unsupported(message: string): never;
   /** {@link Cloned} */
   proxy(value: unknown): boolean;

@@ -50,7 +50,7 @@ fn end(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Err(Fault::Thrown)
 }
 
-/// docs/spec/errors/unsupported.yaml, Handles; docs/spec/errors/codes.yaml, Forged
+/// docs/spec/errors/unsupported.yaml, Syscalls; docs/spec/errors/codes.yaml, Forged
 fn unsupported(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let message = call.text(0)?;
     let error = refused(

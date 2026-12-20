@@ -220,14 +220,18 @@ Nested:
     mutation that throws rolls back its writes, record edits, effects and checkpoints, so a
     replicated caller's record holds exactly what its nested calls left. Convex Auth's `getSession`
     at its `auth` mount is answered from the user the run's partition holds, the device knowing no
-    other session (sync/auth/partitions.yaml, Principal), and a page of a row's revisions carries the
-    row's lineage id, since its cursor travels to the deployment's run of the same page.
+    other session (sync/auth/partitions.yaml, Principal); a function of any other component but
+    `embedded` is the deployment's (mutations/replay.yaml, Deployment), handed on the deployment to
+    Convex's own call under the transaction's guard (runtime/limits/transactions.yaml, Guarded);
+    and a page of a row's revisions carries the row's lineage id, since its cursor travels to the
+    deployment's run of the same page.
   from:
     [
       mutations/nested.Staged,
       mutations/nested.Framed,
       mutations/nested.Depth,
       runtime/meta.Nested,
+      mutations/replay.Deployment,
       Metered,
     ]
 

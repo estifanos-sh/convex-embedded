@@ -5,7 +5,7 @@ import {
 } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
-import { internal } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import {
   replicated,
   revisions,
@@ -288,6 +288,26 @@ export const create = replicated.mutation({
     await ctx.db.insert("meta", { space, page: id, tags: [] });
     await ctx.db.insert("orders", { space, page: id, blocks: [] });
     return id;
+  },
+});
+
+/**
+ * A visit to a page, counted by the sharded counter the deployment installs. The counter's tables
+ * live on the deployment alone, so the deployment decides each visit: online it lands at once,
+ * offline it waits for the deployment, and the device commits nothing for it
+ * (`docs/spec/mutations/replay.yaml`, Deployment).
+ */
+export const visit = replicated.mutation({
+  args: { page: v.id("pages") },
+  returns: v.null(),
+  handler: async (ctx, { page }) => {
+    await reach(ctx, page, "viewer");
+    await ctx.runMutation(components.shardedCounter.public.add, {
+      name: page,
+      count: 1,
+      shards: 1,
+    });
+    return null;
   },
 });
 

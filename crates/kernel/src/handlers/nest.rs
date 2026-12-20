@@ -18,6 +18,9 @@ const LIST: &str = "_component/embedded/rev:list";
 const SESSION: &str = "_reference/childComponent/auth/public/getSession";
 const SESSION_NAME: &str = "_component/auth/public:getSession";
 
+/// docs/spec/mutations/replay.yaml, Deployment
+const CHILD: &str = "_reference/childComponent/";
+
 /// docs/spec/mutations/nested.yaml, Depth
 const DEPTH: usize = 8;
 
@@ -120,6 +123,13 @@ impl Session<'_, '_> {
         let call = self.count(argument)?;
         if text(argument, "reference") == Some(SESSION) {
             return self.session(argument);
+        }
+        // docs/spec/mutations/replay.yaml, Deployment
+        if let Some(function) = text(argument, "reference")
+            .filter(|reference| component(reference).is_none())
+            .and_then(|reference| reference.strip_prefix(CHILD))
+        {
+            return Err(self.deployment(&format!("component function {function}")));
         }
         let name = named(argument)?;
         let kind = match text(argument, "kind") {

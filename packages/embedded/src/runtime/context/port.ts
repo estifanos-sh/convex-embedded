@@ -73,6 +73,8 @@ export const Op = {
   opened: 38,
   // docs/spec/runtime/shim.yaml, Asked; docs/spec/runtime/dispatch.yaml, Fetched
   fileChunk: 39,
+  // docs/spec/runtime/shim.yaml, Asked; docs/spec/mutations/replay.yaml, Deployment
+  handle: 40,
 } as const;
 
 /** {@link Asked} */

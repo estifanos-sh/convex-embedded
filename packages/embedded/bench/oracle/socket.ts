@@ -1,7 +1,7 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench-core scale`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `kinds`, `nests`,
+ * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `counted`, `notes`, `history`, `joined`, `kinds`, `nests`,
  * `papers`, `parts`, `settled`, `spreads`, `structured`, `titles`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
  * `embedded:pull` and `_embedded/keyrings`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
@@ -11,7 +11,8 @@
  * run in a mutation of its own and a transition to its commit, each holding every subscribed query
  * whose value it moved. A session's `Authenticate` sets the identity every function it calls
  * reads, from its token's `iss` and `sub` claims, Convex Auth's `getSession` answering a session
- * `session-<user>` as `<user>`'s, so its principal is that user.
+ * `session-<user>` as `<user>`'s, so its principal is that user. The sharded counter the notes demo
+ * installs runs its own functions over its own tables (`shardedCounter/counters`).
  *
  * Each line may name the device core it speaks for (`"session": n`, 0 when absent): every core
  * holds a session of its own on the one deployment, its query set and version apart, and is handed
@@ -97,12 +98,14 @@ import * as raw from "../linear/convex/raw";
 import * as reads from "../linear/convex/reads";
 import * as spreads from "../linear/convex/spreads";
 import * as structured from "../linear/convex/structured";
+import * as countedCalls from "../linear/convex/counted";
 import * as titles from "../linear/convex/titles";
 import * as secrets from "../linear/convex/secrets";
 import * as vaults from "../linear/convex/vaults";
 import * as watch from "../linear/convex/watch";
 import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
+import * as countedTransport from "../linear/convex/_embedded/transport/counted";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
 import * as joinedTransport from "../linear/convex/_embedded/transport/joined";
 import * as kindsTransport from "../linear/convex/_embedded/transport/kinds";
@@ -148,8 +151,13 @@ import * as notesKeyrings from "../../../../demos/notes/convex/_embedded/keyring
 import { embeddedManifest as notesManifest } from "../../../../demos/notes/convex/_embedded/contract";
 import notesSchema from "../../../../demos/notes/convex/schema";
 import { pull as notesPull, push as notesPush } from "../../../../demos/notes/convex/embedded";
+import * as counterPublic from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/public.js";
+import counterSchema from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/schema.js";
 import { Registry } from "./registry";
 import { type Read, type Tabled, type Tables, Versions } from "./store";
+
+/** Where the demo installs the sharded counter (`demos/notes/convex/convex.config.ts`). */
+const COUNTER = "shardedCounter";
 
 /** The prefix of a Convex Auth session's id, the rest its user's. */
 const SESSION = "session-";
@@ -209,6 +217,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["reads", reads, readsTransport],
       ["borns", borns, bornsTransport],
       ["ceilings", ceilings, ceilingsTransport],
+      ["counted", countedCalls, countedTransport],
       ["notes", notes, notesTransport],
       ["history", history, historyTransport],
       ["joined", joined, joinedTransport],
@@ -363,10 +372,20 @@ class Socket {
       schema: new Computed(application.schema),
     });
     const tables = [...installation.indexes.keys()];
+    const mounted = Object.entries(counterSchema.tables).map(
+      ([table, defined]) =>
+        [
+          `${COUNTER}/${table}`,
+          new Map(
+            defined[" indexes"]().map(({ indexDescriptor, fields }) => [indexDescriptor, fields]),
+          ),
+        ] as const,
+    );
     this.#store = new Versions(
       () => undefined,
       new Map(tables.map((table, at) => [table, 10_001 + at])),
       installation.indexes,
+      new Map(mounted),
     );
     this.#registry = new Registry(this.#store, contexts);
     this.#registry.add("embedded:push", application.push);
@@ -381,6 +400,7 @@ class Socket {
       for (const [name, registration] of Object.entries(exports))
         this.#registry.add(`${prefix}:${name}`, registration);
     this.#registry.define("auth/public:getSession", async (args) => Socket.#user(args));
+    this.#registry.mount(COUNTER, { public: counterPublic });
   }
 
   /**

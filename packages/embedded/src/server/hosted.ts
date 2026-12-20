@@ -34,12 +34,14 @@ import type {
 } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Scanned } from "../../../../docs/spec/runtime/client.yaml";
+import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
 const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
 const FUNCTION_NAME: unique symbol = Symbol.for("functionName");
-const COMPONENT_PREFIX = "_reference/childComponent/embedded/";
+const CHILD_PREFIX = "_reference/childComponent/";
+const COMPONENT_PREFIX = `${CHILD_PREFIX}embedded/`;
 
 export function referencePath(reference: unknown): string | undefined {
   if (typeof reference !== "object" || reference === null) return undefined;
@@ -59,6 +61,14 @@ export function applicationName(reference: unknown): string | undefined {
 export function componentPath(reference: unknown): string | undefined {
   const path = referencePath(reference);
   return path?.startsWith(COMPONENT_PREFIX) ? path : undefined;
+}
+
+/** {@link Deployment} */
+export function installedPath(reference: unknown): string | undefined {
+  const path = referencePath(reference);
+  return path?.startsWith(CHILD_PREFIX) && !path.startsWith(COMPONENT_PREFIX)
+    ? path.slice(CHILD_PREFIX.length)
+    : undefined;
 }
 
 interface Source {

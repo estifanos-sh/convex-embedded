@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@convex-dev/auth": "catalog:",
+    "@convex-dev/sharded-counter": "catalog:",
     "@convex-dev/static-hosting": "catalog:",
     "@estifanos-sh/convex-embedded": "workspace:*",
     "@types/node": "catalog:",

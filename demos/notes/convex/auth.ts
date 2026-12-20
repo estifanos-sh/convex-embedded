@@ -41,8 +41,8 @@ export const createUser = internalMutation({
 });
 
 /**
- * Hands `user`'s username to their `people` row: a replicated mutation reads no component but
- * Convex Auth's sessions (`docs/spec/runtime/dispatch.yaml`, Nested), so the username is read here.
+ * Hands `user`'s username to their `people` row, once the sign-up that stores it has committed: a
+ * job of its own, scheduled by `createUser`, which runs inside that sign-up.
  */
 export const named = internalAction({
   args: { user: v.id("users") },

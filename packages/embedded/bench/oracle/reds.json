@@ -1296,5 +1296,93 @@
     ],
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "an open that emptied its store laid a fresh one counting no sends, so the host read a restore against its device slot marker and emptied the seed, and the device held no account key (docs/spec/storage/durability.md, Marker; docs/spec/sync/keys.yaml, Slot)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment counts # visits to a page of the # made",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "visit",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "components (T-01a295ba-02a3-7355-a6d5-53f31f623dff)",
+    "cause": "a replicated mutation calling a component the deployment installs is the deployment's to decide (docs/spec/mutations/replay.yaml, Deployment; crates/kernel/src/handlers/nest.rs, nest): with the call refused EMBEDDED_UNSUPPORTED on the device, every visit fails written"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment counts # visits to a page of the # made",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "visit",
+        "at": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "components (T-01a295ba-02a3-7355-a6d5-53f31f623dff)",
+    "cause": "a replicated mutation calling a component the deployment installs is the deployment's to decide (docs/spec/mutations/replay.yaml, Deployment; crates/kernel/src/handlers/nest.rs, nest): with the call refused EMBEDDED_UNSUPPORTED on the device, every visit fails written"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment counts # visits to a page of the # made",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "visit",
+        "at": 0
+      },
+      {
+        "op": "withhold",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "components (T-01a295ba-02a3-7355-a6d5-53f31f623dff)",
+    "cause": "a replicated mutation calling a component the deployment installs is the deployment's to decide (docs/spec/mutations/replay.yaml, Deployment; crates/kernel/src/handlers/nest.rs, nest): with the call refused EMBEDDED_UNSUPPORTED on the device, every visit fails written"
   }
 ]

@@ -124,6 +124,7 @@ use super::heavy::Socket;
 pub(super) mod answers;
 pub(super) mod created;
 pub(super) mod followed;
+pub(super) mod forwarded;
 pub(super) mod oracle;
 pub(super) mod spaced;
 

@@ -29,6 +29,7 @@ const $transports = new Transports($app, "pages").register([
   "trash",
   "trashed",
   "update",
+  "visit",
 ]);
 
 export const {
@@ -53,6 +54,7 @@ export const {
   trash,
   trashed,
   update,
+  visit,
 } = $transports;
 
 export const embeddedRun = new Transports($app, "pages").runs();

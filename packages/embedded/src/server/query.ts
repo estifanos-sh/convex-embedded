@@ -37,7 +37,7 @@ import { Capture } from "./capture";
 import { Lineages } from "./lineage";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
-import { componentPath, referencePath } from "./hosted";
+import { componentPath, installedPath, referencePath } from "./hosted";
 import { GET_SESSION } from "./session";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
@@ -601,6 +601,12 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
     }
     if (referencePath(reference) === referencePath(GET_SESSION))
       return await call(reference, args, options);
+    const installed = installedPath(reference);
+    if (installed !== undefined)
+      throw hostedError(
+        "EMBEDDED_UNSUPPORTED",
+        `Replicated functions cannot access component function ${installed}.`,
+      );
     ensureReplicated(manifest, reference, "query");
     return await nested(reference, args, options);
   });

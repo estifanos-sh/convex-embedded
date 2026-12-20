@@ -30,34 +30,27 @@ Jwt:
     Convex does.
   from: [principles.Authorization, mutations/replay.Deployment]
 
-Handles:
+Syscalls:
   rule: >-
-    A device refuses every syscall convex-js makes outside `ctx` (`createFunctionHandle`,
-    `log.audit`) but `signJwt` (Jwt): a handle names a row of the deployment's, and the audit log is the deployment's;
-    the deployment's run answers as Convex does. One a device run reaches throws
-    `EMBEDDED_UNSUPPORTED`, an error the engine builds, so no application forges that code
+    A device refuses every syscall convex-js makes outside `ctx` but `signJwt` (Jwt) and
+    `createFunctionHandle` (mutations/replay.yaml, Deployment): the audit log `log.audit` writes is
+    the deployment's, and the deployment's run answers as Convex does. One a device run reaches
+    throws `EMBEDDED_UNSUPPORTED`, an error the engine builds, so no application forges that code
     (errors/codes.yaml, Forged).
-  from: [principles.Convex, principles.Typed]
-
-Components:
-  rule: >-
-    A device answers a nested call into the embedded component and Convex Auth's `getSession` at
-    its `auth` mount alone (runtime/dispatch.yaml, Nested): every other component's functions (a
-    rate limiter, a workpool, an aggregate) run on the deployment that installs it, over tables
-    only it holds, so a device run's call of one throws `EMBEDDED_UNSUPPORTED` as Handles does.
   from: [principles.Convex, principles.Typed]
 
 Bundled:
   rule: >-
-    What Handles and Components refuse is refused before it ships where an application's
-    own text spells it: a device function whose own closure (runtime/bundler.yaml, Spelled: never a
-    linked package's or a generated file's) imports `createFunctionHandle` from `convex/server`
-    or names `components.<mount>` of `_generated/api` for any mount but `embedded` and
-    `auth.public.getSession` fails its bundle
-    `EMBEDDED_DEFINITION` naming the function, the file and what it uses, so a replicated function
-    that would be refused on every device offline never deploys; one a linked package reaches at
-    run time is refused there.
-  from: [Handles, Components, runtime/bundler.Spelled, principles.Typed]
+    What a replicated query or a local function would be refused on every device (Syscalls;
+    mutations/replay.yaml, Deployment) is refused before it ships where an application's own text
+    spells it: a device function whose own closure (runtime/bundler.yaml, Spelled: never a linked
+    package's or a generated file's) imports `createFunctionHandle` from `convex/server` or names
+    `components.<mount>` of `_generated/api` for any mount but `embedded` and
+    `auth.public.getSession`, outside a replicated mutation's builder call, fails its bundle
+    `EMBEDDED_DEFINITION` naming the function, the file and what it uses, so a function that would
+    be refused on every device never deploys; one a linked package reaches at run time is refused
+    there.
+  from: [Syscalls, mutations/replay.Deployment, runtime/bundler.Spelled, principles.Typed]
 
 Devtools:
   rule: >-

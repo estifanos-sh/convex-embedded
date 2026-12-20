@@ -26,9 +26,10 @@
 //!
 //! and at `quiet`, both devices online and the world settled: **settled**, every call a device not
 //! stalled made has settled; **lost**, the deployment holds every
-//! page and block either device made and still holds, and every reaction called; **twice**, no
-//! reaction more than was called (docs/spec/storage/outbox.md, Twice); **keyed**, the deployment
-//! holds a keyring of every private space (docs/spec/sync/keys.yaml, Borne); **retired**, no forwarded
+//! page and block either device made and still holds, and every reaction and visit called;
+//! **twice**, no reaction or visit more than was called (docs/spec/storage/outbox.md, Twice);
+//! **keyed**, the deployment holds a keyring of every private space (docs/spec/sync/keys.yaml,
+//! Borne); **retired**, no forwarded
 //! call's receipt its writer acknowledged; **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them; **answered**, each view of a room page
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
@@ -68,8 +69,8 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 37 kinds, Alice's `sample` and `react`, `quiet`, `gather` and `elapse`:
-/// 79 actions.
+/// One step. Per device: 38 kinds, Alice's `sample` and `react`, `quiet`, `gather` and `elapse`:
+/// 81 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -235,6 +236,12 @@ pub(super) enum Act {
     React {
         at: usize,
     },
+    /// Device `at`'s visit (`pages:visit`) to the first room page the deployment holds, which the
+    /// sharded counter the deployment installs counts: a call the deployment decides
+    /// (docs/spec/mutations/replay.yaml, Deployment).
+    Visit {
+        at: usize,
+    },
     /// Device `at` closed and relaunched with its store's layout unreadable, so its open empties
     /// the store, keeps its outbox and replays the outbox's calls (docs/spec/storage/outbox.md,
     /// Recovery, Reconcile).
@@ -292,7 +299,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 42;
+    pub(super) const KINDS: usize = 43;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -339,6 +346,7 @@ impl Act {
             Self::Elapse => 39,
             Self::Trashes { .. } => 40,
             Self::Empty { .. } => 41,
+            Self::Visit { .. } => 42,
         }
     }
 }
@@ -520,6 +528,9 @@ pub(super) struct Rooms {
     /// held before the first, and the reactions called since, each once as it is called, since a
     /// relaunch keeps a call that has not settled (docs/spec/mutations/online.yaml, Offline).
     reacted: std::collections::BTreeMap<String, (i64, u32)>,
+    /// Each room page [`Act::Visit`] visited, by the deployment's id: the visits called, each once
+    /// as it is called, as [`Self::reacted`] counts.
+    visited: std::collections::BTreeMap<String, u32>,
     /// Each device's Members sheet: its `members:refused` watch, `members:list` the id after it.
     sheets: [u32; DEVICES],
     /// The role each device's newest change since the last quiet asked for its co-member, who
@@ -588,6 +599,7 @@ impl Rooms {
             seating: Vec::new(),
             withheld: [Vec::new(), Vec::new()],
             reacted: std::collections::BTreeMap::new(),
+            visited: std::collections::BTreeMap::new(),
             pending: Vec::new(),
             failed: Vec::new(),
             watches: WATCHES,
@@ -1909,6 +1921,28 @@ impl Rooms {
                     Then::Commented,
                 )?;
             }
+            Act::Visit { at } => {
+                let room = self.space.clone();
+                let Some(id) = self
+                    .world
+                    .socket
+                    .rows("pages")?
+                    .iter()
+                    .find(|row| row["space"].as_str() == room.as_str())
+                    .and_then(|row| row["_id"].as_str().map(str::to_owned))
+                else {
+                    return Ok(());
+                };
+                *self.visited.entry(id.clone()).or_default() += 1;
+                // A visit landing after a purge is the handler's own NOT_FOUND, as Convex's.
+                self.call(
+                    at,
+                    "pages:visit",
+                    &object(&[("page", Value::String(id))]),
+                    true,
+                    Then::Commented,
+                )?;
+            }
             Act::Take { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 let inbox = std::mem::take(&mut peer.inbox);
@@ -2225,6 +2259,9 @@ impl Rooms {
             choices.push((Act::Relaunch { at }, 1));
             choices.push((Act::Crash { at }, 1));
             choices.push((Act::Empty { at }, 1));
+            if !self.pages.is_empty() {
+                choices.push((Act::Visit { at }, 1));
+            }
             if at == 0 && !self.samples.is_empty() && self.pages.len() < PAGES {
                 choices.extend([(Act::Sample { at }, 1), (Act::React { at }, 1)]);
             }
@@ -2490,6 +2527,32 @@ impl Rooms {
                     format!(
                         "the deployment counts {held} reactions to a comment of the {made} made"
                     ),
+                ));
+            }
+        }
+        // docs/spec/mutations/replay.yaml, Deployment; docs/spec/storage/outbox.md, Twice
+        let pages = self.world.socket.rows("pages")?;
+        let counters = self.world.socket.rows("shardedCounter/counters")?;
+        for (id, &made) in &self.visited {
+            if !pages
+                .iter()
+                .any(|row| row["_id"].as_str() == Some(id.as_str()))
+            {
+                continue;
+            }
+            let held: f64 = counters
+                .iter()
+                .filter(|row| row["name"].as_str() == Some(id.as_str()))
+                .filter_map(|row| row["value"].as_f64())
+                .fold(0.0, |sum, value| sum + value);
+            if (held - f64::from(made)).abs() > 0.5 {
+                self.failed.push((
+                    if held > f64::from(made) {
+                        "twice"
+                    } else {
+                        "lost"
+                    },
+                    format!("the deployment counts {held} visits to a page of the {made} made"),
                 ));
             }
         }
