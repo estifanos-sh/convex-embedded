@@ -1012,14 +1012,15 @@ class Socket {
     return Object.fromEntries(this.#store.written);
   }
 
-  /** The documents `table` holds. */
+  /** The documents `table` holds: the application's table where it has one, as Convex's
+   * dashboard lists the root's tables first, else the component's. */
   rows(table: string): readonly unknown[] {
-    return this.#store.docs(table);
+    return this.#store.docs(this.#store.scoped(table));
   }
 
   /** How many documents `table` holds. */
   documents(table: string): number {
-    return this.#store.docs(table).length;
+    return this.#store.docs(this.#store.scoped(table)).length;
   }
 }
 

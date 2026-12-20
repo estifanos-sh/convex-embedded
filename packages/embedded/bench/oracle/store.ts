@@ -24,6 +24,9 @@ type Bound = {
   readonly value: unknown;
 };
 
+/** The root component's path in a table's key: Convex's empty path, then its separator. */
+const ROOT = "/";
+
 /** The component's tables by name, each with the validator its schema declares for a document. */
 const DECLARED = new Map(
   Object.entries(schema.tables).map(([name, table]) => [name, encodeValidator(table.validator)]),
@@ -393,7 +396,8 @@ class Txn {
   }
 
   charge(kind: "read" | "written", table: string): void {
-    this.tabled[kind][table] = (this.tabled[kind][table] ?? 0) + 1;
+    const name = Versions.named(table);
+    this.tabled[kind][name] = (this.tabled[kind][name] ?? 0) + 1;
   }
 
   /** One write of a user table, as Convex counts it: every write, the same document's again too,
@@ -482,7 +486,7 @@ class Txn {
         if (next === undefined) Reflect.deleteProperty(doc, key);
         else doc[key] = next;
       if (Value.equal(doc, held)) return;
-      const refused = this.versions.validator?.(table, doc);
+      const refused = this.versions.validator?.(Versions.named(table), doc);
       // Convex's validator refuses a patch with a plain `Error`, which a settle tells from its own
       // typed faults (docs/spec/fields/log.yaml, Wedged).
       if (typeof refused === "string") throw new Error(refused);
@@ -530,6 +534,31 @@ class Txn {
     vars: { commitTs: commitTsPlaceholder },
   };
 
+  /** {@link db} as the application's functions reach it: its tables are the root component's,
+   * which the component's own tables of the same name never meet ({@link Versions.scoped}). */
+  readonly app: Txn["db"] = {
+    ...this.db,
+    query: (table: string) => this.db.query(this.versions.scoped(table)),
+    get: async (table: string, id?: string) =>
+      id === undefined
+        ? await this.db.get(table)
+        : await this.db.get(this.versions.scoped(table), id),
+    normalizeId: (table: string, id: string) =>
+      this.db.normalizeId(this.versions.scoped(table), id),
+    insert: async (table: string, value: Record<string, unknown>) =>
+      await this.db.insert(this.versions.scoped(table), value),
+    patch: async (...args: unknown[]) => await this.db.patch(...this.#scoped(args, 3)),
+    replace: async (...args: unknown[]) => await this.db.replace(...this.#scoped(args, 3)),
+    delete: async (...args: unknown[]) => await this.db.delete(...this.#scoped(args, 2)),
+  };
+
+  /** A write's arguments with its table, where it names one (`named` arguments), scoped. */
+  #scoped(args: readonly unknown[], named: number): unknown[] {
+    return args.length >= named
+      ? [this.versions.scoped(String(args[0])), ...args.slice(1)]
+      : [...args];
+  }
+
   /** A patch, replace or delete's read of the row `id` it rewrites, `held`: its `_id` interval and
    * the document whole, as a `get` reads them (convex-backend `database/src/transaction.rs`,
    * `patch_inner`, `replace_inner` and `delete_inner` each `get_inner`). A patch or replace leaving
@@ -561,6 +590,8 @@ export interface Ctx {
   /** The version the transaction reads, which a stale query reads no later than. */
   readonly version: number;
   readonly db: Txn["db"];
+  /** {@link Txn.app} */
+  readonly app: Txn["db"];
   readonly meta: unknown;
   readonly runQuery: (reference: unknown, args: { writers: string[] }) => Promise<number[]>;
   /** {@link Txn.mark} */
@@ -639,9 +670,31 @@ export class Versions implements HostedIds {
   constructor(
     readonly outside: (table: string, version: number, id: string) => Doc | null | undefined = () =>
       undefined,
-    readonly numbers: ReadonlyMap<string, number> = new Map(),
-    private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
-  ) {}
+    numbers: ReadonlyMap<string, number> = new Map(),
+    indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
+  ) {
+    this.numbers = new Map([...numbers].map(([table, number]) => [ROOT + table, number]));
+    this.indexes = new Map([...indexes].map(([table, held]) => [ROOT + table, held]));
+  }
+
+  /** Each application table's number, which its inserts' ids spell as Convex's do, by its key. */
+  readonly numbers: ReadonlyMap<string, number>;
+  /** Each application table's indexes, by name, with the fields each orders by, by its key. */
+  private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
+
+  /** The key of the application's table `table`: Convex keys a table by its component path and
+   * name, so the root's and the component's tables of one name are two (an app's `invites` and
+   * the keyring's). The component's tables, which every harness reads by name, keep their name;
+   * a table the application numbers takes the root's path, and any other (a harness's own
+   * application, which numbers none) keeps its name. */
+  scoped(table: string): string {
+    return this.numbers.has(ROOT + table) ? ROOT + table : table;
+  }
+
+  /** A table key's name, as Convex's metrics and the application's validator name it. */
+  static named(this: void, key: string): string {
+    return key.startsWith(ROOT) ? key.slice(ROOT.length) : key;
+  }
 
   get metering(): boolean {
     return this.#writing > 0 && this.paused === 0;
@@ -753,6 +806,7 @@ export class Versions implements HostedIds {
     return {
       version,
       db: txn.db,
+      app: txn.app,
       meta: {
         getSnapshotTs: () => snapshot,
         getTransactionMetrics: async () =>
@@ -918,16 +972,18 @@ export class Versions implements HostedIds {
     }
     this.#writes.push(txn.writes);
     this.#ops.push(this.op);
-    for (const { table, after } of txn.writes)
+    for (const { table: key, after } of txn.writes) {
+      const table = Versions.named(key);
       this.written.set(
         table,
         (this.written.get(table) ?? 0) + (after === undefined ? 0 : DocumentSize.value(after)),
       );
+    }
     this.footprint = { reads: txn.reads, writes: txn.writes };
     this.spent = txn.used;
     const rows: Record<string, number> = {};
     for (const key of new Set(txn.writes.map(({ table, id }) => `${table}\u0000${id}`))) {
-      const table = key.split("\u0000")[0] ?? "";
+      const table = Versions.named(key.split("\u0000")[0] ?? "");
       rows[table] = (rows[table] ?? 0) + 1;
     }
     this.tabled = { ...txn.tabled, rows };

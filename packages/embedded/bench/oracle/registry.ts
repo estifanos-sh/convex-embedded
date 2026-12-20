@@ -217,7 +217,7 @@ export class Registry {
       });
     };
     return {
-      db: ctx.db,
+      db: this.component(name) ? ctx.db : ctx.app,
       meta: {
         getSnapshotTs: Reflect.get(Object(meta), "getSnapshotTs"),
         getTransactionMetrics: Reflect.get(Object(meta), "getTransactionMetrics"),
