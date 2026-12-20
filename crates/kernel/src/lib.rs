@@ -89,10 +89,6 @@ pub use crate::watches::Queued;
 pub use crate::watches::Refiled;
 use crate::watches::Watches;
 
-/// docs/spec/sync/pages.yaml, Projected
-#[cfg(feature = "counters")]
-pub static MERGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 mod carry;
 mod input;
 mod install;

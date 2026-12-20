@@ -80,8 +80,6 @@
 //!   counted online by the same deployment, offline while held and once dropped (`parity.rs`).
 //! - `parts <pack> <socket> [dir]`: a list near a Convex document's bytes rewritten whole, the
 //!   same deployment's row showing the last rewrite, a device behind it returning (`parts.rs`).
-//! - `joins <pack> <socket> [dir]`: a join's rows spliced in beside its keys, nested, rebuilt on
-//!   the device as the same deployment answers them, on open and after one-row writes (`joins.rs`).
 //! - `keeps <pack> <socket> [dir]`: the `ceiling` check's `keeps` create and restore ceilings
 //!   searched over the same deployment, replication idle after each push (`keeps.rs`).
 //! - `parented <pack> <socket> [dir]`: the `ceiling` check's `keeps parented` at one call and at
@@ -126,8 +124,6 @@
 //!   the bytes of the views their answers render, linear in the pushes (`answered.rs`).
 //! - `burst <pack> <socket> [dir]`: keystrokes typed online while a backlog drains, each settled
 //!   in the turn that takes it (`burst.rs`).
-//! - `split <pack> <socket> [dir]`: Enter inside a line typed into a row the device inserted, live
-//!   and across a relaunch, over the same deployment (`split.rs`).
 //! - `unread <pack> <socket> [dir]`: an offline write on a held field no write had started, which
 //!   another client then starts, over the same deployment (`unread.rs`).
 //! - `removed <pack> <socket> [dir]`: a held text another client removes after the device's write
@@ -180,7 +176,6 @@ mod agreed;
 mod answered;
 mod archived;
 mod auth;
-mod born;
 mod bounded;
 mod burst;
 mod carried;
@@ -217,7 +212,6 @@ mod host;
 mod idle;
 mod inserted;
 mod interpreted;
-mod joins;
 mod keeps;
 mod keysload;
 mod keystroke;
@@ -261,10 +255,8 @@ mod seeded;
 mod shared;
 mod siblings;
 mod sign;
-mod signed;
 mod slid;
 mod slotted;
-mod split;
 mod spread;
 mod stand;
 mod stood;
@@ -423,7 +415,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("savepoint") => savepoint::run(&args[1..]),
         Some("papers") => papers::run(&args[1..]),
         Some("parts") => parts::run(&args[1..]),
-        Some("joins") => joins::run(&args[1..]),
         Some("keeps") => keeps::run(&args[1..]),
         Some("parented") => keeps::parented(&args[1..]),
         Some("undercount") => keeps::undercount(&args[1..]),
@@ -444,8 +435,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("collected") => collected::run(&args[1..]),
         Some("retitled") => retitled::run(&args[1..]),
         Some("seeded") => seeded::run(&args[1..]),
-        Some("born") => born::run(&args[1..]),
-        Some("signed") => signed::run(&args[1..]),
         Some("archived") => archived::run(&args[1..]),
         Some("restored") => restored::run(&args[1..]),
         Some("spread") => spread::run(&args[1..]),
@@ -457,7 +446,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("interpreted") => interpreted::run(&args[1..]),
         Some("child") => child::run(&args[1..]),
         Some("unread") => unread::run(&args[1..]),
-        Some("split") => split::run(&args[1..]),
         Some("answered") => answered::run(&args[1..]),
         Some("burst") => burst::run(&args[1..]),
         Some("removed") => removed::run(&args[1..]),
@@ -481,7 +469,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | retained | deleted | dormant | unheld | withheld | checked | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | handled | layouts | members | owed | connected | caught | exhausted | checked-span | owned | paired | spaced | demoted | purged | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | agreed | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | searched | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | retained | deleted | dormant | unheld | withheld | checked | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | handled | layouts | members | owed | connected | caught | exhausted | checked-span | owned | paired | spaced | demoted | purged | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | agreed | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | searched | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

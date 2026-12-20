@@ -171,7 +171,32 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
+    "class": "written | device # blocks:split: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
+    "steps": [
+      {
+        "op": "split",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 3
+      }
+    ],
+    "owner": "engine (T-01a291c9), rift/carried",
+    "cause": "a split of a block of Alice's sample page, refused for good as the sample keystroke, title and insert rows are; the same cause (fields/sealed.yaml, Rooted, Unkeyed)"
+  },
+  {
+    "side": "oracle",
+    "class": "answered | device #'s pages:outline of page # shows other than the deployment answers",
     "steps": [
       {
         "op": "break",
@@ -185,15 +210,10 @@
       },
       {
         "op": "quiet"
-      },
-      {
-        "op": "break",
-        "at": 1,
-        "block": 0
       }
     ],
     "owner": "typed-failures (T-01a29208-74ac)",
-    "cause": "a block broken online, the device offline and back, and the same block broken again once quiet: the handler throws MOVED on a block the device shows; not traced"
+    "cause": "a block broken online, the device offline and back: once quiet its outline is not the one the deployment answers another client of its user. The written blocks:split MOVED row (a second break of that block refused) reached this first and is folded into it: a split placed by a stale outline is refused MOVED; not traced"
   },
   {
     "side": "planted",
@@ -221,7 +241,8 @@
         "op": "quiet"
       }
     ],
-    "revert": "8607b4dd (7fe5e681): a push's answer held while an in-place sign-in is paused"
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "8607b4dd (7fe5e681): a push's answer held while an in-place sign-in is paused"
   },
   {
     "side": "planted",
@@ -243,6 +264,104 @@
         "op": "gather"
       }
     ],
-    "revert": "plant: hello crosses none of the frames the far end lacks (crates/remote/src/link/room/messages.rs)"
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "plant: hello crosses none of the frames the far end lacks (crates/remote/src/link/room/messages.rs)"
+  },
+  {
+    "side": "oracle",
+    "class": "agreed | device # reaching the deployment shows an outline of page # listing other blocks than its blocks page",
+    "steps": [
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "stall",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "held pages (T-01a291cc)",
+    "cause": "a co-member's block reaching a device whose socket the deployment sends no transitions, its room frame taken: the outline lists the block and the blocks page does not, one release at two versions; hypothesis, not traced: the outline runs over the frame while the paginated blocks page waits on a transition. The blocks:type EMBEDDED_UNHELD (blocks removed) row's steps reach this tear first, and its keystroke lands in a block only one of the two shows, so that row is folded into this one"
+  },
+  {
+    "side": "planted",
+    "class": "agreed | device # reaching the deployment shows an outline of page # listing other blocks than its blocks page",
+    "steps": [
+      {
+        "op": "block",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 2
+      },
+      {
+        "op": "draft",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "moved",
+        "at": 0
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "4f799246: a held field behind its page holds the client's release (crates/kernel/src/watches.rs, TickEvent::Behind)"
+  },
+  {
+    "side": "planted",
+    "class": "setup | alice pages:create NOT_FOUND of the room she just created",
+    "steps": [
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "b35ff616: a row born on this device stays held while no held query lists it (crates/storage/src/store/remote/settled.rs); with it undone the world's setup fails, so every history does"
+  },
+  {
+    "side": "oracle",
+    "class": "agreed | device # out of the deployment's reach shows an outline of page # listing other blocks than its blocks page",
+    "steps": [
+      {
+        "op": "block",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "moved",
+        "at": 0
+      },
+      {
+        "op": "refuse",
+        "at": 0,
+        "refused": true
+      }
+    ],
+    "owner": "held pages (T-01a291cc)",
+    "cause": "a split of the co-member's new block, the deployment's answer moved, then the deployment refusing the device: its outline and its blocks page list different blocks, one release at two versions; hypothesis, not traced: as the online row, the outline run on the device and the paginated page kept from the deployment"
   }
 ]

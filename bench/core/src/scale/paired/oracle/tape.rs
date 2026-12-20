@@ -188,12 +188,12 @@ enum Row {
         steps: Vec<Act>,
         owner: String,
     },
-    /// A defect the search reaches too rarely to guard (`revert` names the fix, or the plant,
+    /// A defect the search reaches too rarely to guard (`cause` names the fix, or the plant,
     /// whose undoing makes `steps` reach `class`): its steps must hold on this tree.
     Planted {
         class: String,
         steps: Vec<Act>,
-        revert: String,
+        cause: String,
     },
 }
 
@@ -210,7 +210,7 @@ impl Row {
             "planted" => Some(Self::Planted {
                 class: text("class")?,
                 steps,
-                revert: text("revert")?,
+                cause: text("cause")?,
             }),
             _ => None,
         }
@@ -268,8 +268,8 @@ pub(super) fn run(notes: &Notes, args: &[String]) -> ExitCode {
     }
 }
 
-/// `n` histories from seeds `from..`, then the listed reds and the planted tapes: whether every
-/// class was listed, every listed one still fails and every tape holds.
+/// The listed reds and the planted tapes, then `n` histories from seeds `from..`: whether every
+/// listed red still fails, every tape holds and every class was listed.
 fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
     let rows = rows().ok_or("packages/embedded/bench/oracle/reds.json does not decode")?;
     let listed: Vec<(&String, &Vec<Act>, &String)> = rows
@@ -283,9 +283,34 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
             Row::Planted { .. } => None,
         })
         .collect();
+    let mut held = true;
+    // The rows first, each from a fresh world: a history leaves state in the process that a world
+    // built after it does not reset, so a row replayed after the histories can miss its class.
+    for &(key, steps, owner) in &listed {
+        let (_, failed) = replayed(notes, steps)?;
+        if failed.is_none_or(|(check, found)| class(check, &found) != key.as_str()) {
+            held = false;
+            println!(
+                "class RED {key} (owner {owner}) is no longer red: delete its row in bench/oracle/reds.json"
+            );
+        }
+    }
+    for row in &rows {
+        let Row::Planted {
+            class,
+            steps,
+            cause,
+        } = row
+        else {
+            continue;
+        };
+        if let (_, Some((check, found))) = replayed(notes, steps)? {
+            held = false;
+            println!("planted {cause} ({class}) fails on this tree: {check}: {found}");
+        }
+    }
     let mut classes: Vec<(String, Vec<u64>)> = Vec::new();
     let mut steps_taken = 0;
-    let mut held = true;
     for seed in from..from.saturating_add(n) {
         let (steps, failed) = drawn(notes, seed)?;
         steps_taken += steps.len();
@@ -320,29 +345,6 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
             shown.join(" "),
             owner.map_or_else(String::new, |owner| format!("; listed, owner {owner}"))
         );
-    }
-    for &(key, steps, owner) in &listed {
-        let (_, failed) = replayed(notes, steps)?;
-        if failed.is_none_or(|(check, found)| class(check, &found) != key.as_str()) {
-            held = false;
-            println!(
-                "class RED {key} (owner {owner}) is no longer red: delete its row in bench/oracle/reds.json"
-            );
-        }
-    }
-    for row in &rows {
-        let Row::Planted {
-            class,
-            steps,
-            revert,
-        } = row
-        else {
-            continue;
-        };
-        if let (_, Some((check, found))) = replayed(notes, steps)? {
-            held = false;
-            println!("planted {revert} ({class}) fails on this tree: {check}: {found}");
-        }
     }
     println!(
         "oracle: {n} histories from seed {from}, {steps_taken} steps, {} failure class(es), {} listed",

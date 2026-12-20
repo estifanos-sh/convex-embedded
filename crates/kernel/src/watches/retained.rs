@@ -570,7 +570,7 @@ impl<'a> Retained<'a> {
             };
             let document = projected(document, &row.keys);
             let document = match entry.skeleton.pointer(&row.path) {
-                Some(Value::Object(_)) => Splice::merged(document),
+                Some(Value::Object(_)) => Splice::Merged(document),
                 _ => Splice::Value(document),
             };
             spliced.splices.insert(&row.path, document);
@@ -938,14 +938,6 @@ enum Splice {
     Merged(Value),
     /// docs/spec/runtime/dispatch.yaml, Localized; docs/spec/queries/watches.yaml, Overlay
     Absent,
-}
-
-impl Splice {
-    fn merged(row: Value) -> Self {
-        #[cfg(feature = "counters")]
-        crate::MERGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self::Merged(row)
-    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Localized

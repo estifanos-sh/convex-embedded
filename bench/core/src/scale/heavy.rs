@@ -355,11 +355,32 @@ impl Socket {
     /// session's seated apart: the core's session keeps its queries, as a real deployment never
     /// drops a live session's.
     pub(super) fn read(&mut self, frame: &str) -> Result<Vec<String>, String> {
+        self.read_as(None, frame)
+    }
+
+    /// [`Self::read`] on a connection signed in with `token` first, as another client of that
+    /// user asks.
+    pub(super) fn read_as(
+        &mut self,
+        token: Option<&str>,
+        frame: &str,
+    ) -> Result<Vec<String>, String> {
         let back = self.session;
         self.seat(READER);
-        let read = self
-            .exchange(r#"{"connect":true}"#)
-            .and_then(|_| self.exchange(&serde_json::json!({ "frame": frame }).to_string()));
+        let mut read = self.exchange(r#"{"connect":true}"#);
+        if let Some(token) = token {
+            let authenticate = serde_json::json!({
+                "type": "Authenticate",
+                "tokenType": "User",
+                "value": token,
+                "baseVersion": 0,
+            });
+            read = read.and_then(|_| {
+                self.exchange(&serde_json::json!({ "frame": authenticate.to_string() }).to_string())
+            });
+        }
+        let read =
+            read.and_then(|_| self.exchange(&serde_json::json!({ "frame": frame }).to_string()));
         self.seat(back);
         read
     }

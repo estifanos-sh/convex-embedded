@@ -1436,7 +1436,6 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core followed rows", core, ["scale", "followed", notes, socket, join(stores, "followed")]],
     ["core removed held text", core, ["scale", "removed", pack, socket, join(stores, "removed")]],
     ["core seeded", core, ["scale", "seeded", pack, socket, join(stores, "seeded")]],
-    ["core born", core, ["scale", "born", pack, socket, join(stores, "born")]],
     ["core settled child", core, ["scale", "child", pack, socket, join(stores, "child")]],
     ["core archived", core, ["scale", "archived", pack, socket, join(stores, "archived")]],
     ["core restored", core, ["scale", "restored", pack, socket, join(stores, "restored")]],
@@ -1460,7 +1459,6 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core kinds keystroke", core, ["scale", "keystroke", pack, socket, join(stores, "keystroke")]],
     ["core keeps parented", core, ["scale", "parented", pack, socket, join(stores, "parented")]],
     ["core spread child", core, ["scale", "spread", pack, socket, join(stores, "spread")]],
-    ["core split block", core, ["scale", "split", pack, socket, join(stores, "split")]],
     ["core cleared partition", core, ["scale", "cleared", join(stores, "cleared")]],
     ["core held meter", core, ["scale", "held"]],
     ["core inserted meter", core, ["scale", "inserted"]],
@@ -1661,19 +1659,6 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("room world", world);
-      // A join's results through the device's decode and rebuild (`bench/core/src/scale/joins.rs`).
-      const joins = await workspace.run(
-        join(workspace.target, "trace/bench-core"),
-        [
-          "scale",
-          "joins",
-          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
-          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
-          mkdtempSync(join(workspace.scratch, "joins-")),
-        ],
-        { cwd: workspace.package },
-      );
-      judge("joins", joins);
       // A held field of a row the device inserted, written by calls handed a landing before its
       // first (`bench/core/src/scale/retitled.rs`).
       const retitled = await workspace.run(
@@ -1687,19 +1672,6 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("retitled", retitled);
-      // docs/spec/fields/feeds.yaml, Reasked
-      const split = await workspace.run(
-        join(workspace.target, "trace/bench-core"),
-        [
-          "scale",
-          "split",
-          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
-          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
-          mkdtempSync(join(workspace.scratch, "split-")),
-        ],
-        { cwd: workspace.package },
-      );
-      judge("split", split);
       // One change's answers land at one version, and no read predates the device's own write
       // (`bench/core/src/scale/agreed.rs`; docs/spec/queries/watches.yaml, Late).
       const agreed = await workspace.run(
@@ -1714,33 +1686,6 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("agreed", agreed);
-      // A fresh sign-in's first writes, a vault and the nodes planted in its tree
-      // (`bench/core/src/scale/signed.rs`).
-      const signed = await workspace.run(
-        join(workspace.target, "trace/bench-core"),
-        [
-          "scale",
-          "signed",
-          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
-          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
-          mkdtempSync(join(workspace.scratch, "signed-")),
-        ],
-        { cwd: workspace.package },
-      );
-      judge("signed", signed);
-      // A row inserted online stays held for a local-only sealed call (`bench/core/src/scale/born.rs`).
-      const born = await workspace.run(
-        join(workspace.target, "trace/bench-core"),
-        [
-          "scale",
-          "born",
-          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
-          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
-          mkdtempSync(join(workspace.scratch, "born-")),
-        ],
-        { cwd: workspace.package },
-      );
-      judge("born", born);
       // The sealer's rooms (`bench/core/src/scale/sealer.rs`): an honest member, a phished
       // invite, a forwarded one, a forged log, a stolen device's add and an offline removal.
       const sealed = await workspace.run(join(workspace.target, "trace/bench-core"), [

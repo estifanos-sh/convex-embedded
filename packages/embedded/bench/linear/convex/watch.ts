@@ -313,8 +313,7 @@ export const mixed = replicated.query({
 
 /**
  * The rows of `run`, each beside its place, its `body` spread over the row's, the run's author row
- * beside its role and the row's `_id` and `n` beside its place again: joins whose rows nest in rows
- * (`bench/core/src/scale/joins.rs`).
+ * beside its role and the row's `_id` and `n` beside its place again: joins whose rows nest in rows.
  */
 export const joined = replicated.query({
   args: { run: v.string() },
