@@ -247,9 +247,10 @@ impl Keys {
                 ));
             }
         }
-        let logged = self.took(logs);
-        let filed = self.took(filed);
-        let keyed = self.took(keyed);
+        let replayed = std::collections::BTreeSet::new();
+        let logged = self.took(logs, &replayed);
+        let filed = self.took(filed, &replayed);
+        let keyed = self.took(keyed, &replayed);
         let moved = logged || filed || keyed;
         self.untold |= moved;
         self.keep(store)?;

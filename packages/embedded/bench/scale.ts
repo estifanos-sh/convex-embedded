@@ -263,9 +263,9 @@ const hosted = new Hosted(tokens);
 const watcher = new ConvexClient(backend.url);
 
 /**
- * Waits until the deployment roots the space `id` keyless, which the device that made it appends
- * once its push lands: until then the space is keyed, and a plain write into it refused
- * (docs/spec/fields/sealed.yaml, Rooted).
+ * Waits until the deployment holds the space `id` rooted keyless. The root rides with the push
+ * inserting its maker's membership and lands in that push's transaction (docs/spec/sync/keys.yaml,
+ * Borne), so this waits only for the watch to see that push.
  */
 const keyless = (id: string): Promise<void> =>
   new Promise((resolve) => {
@@ -441,9 +441,9 @@ const named = async (
 };
 
 /**
- * Pages one `samples:filled` transaction writes, three rows and their revisions each: each title's
- * insert asks the component how its space is rooted, a few index ranges a page, so a thousand
- * overflow Convex's 4,096 a transaction.
+ * Pages one `samples:filled` transaction writes, three rows and their revisions each: each page
+ * reads a few index ranges, and the transaction asks the component how its space is rooted once,
+ * so a thousand overflow Convex's 4,096 a transaction.
  */
 const FILLED = 250;
 

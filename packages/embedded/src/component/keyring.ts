@@ -662,7 +662,7 @@ export class Keyrings {
       (escrow !== undefined && escrow.key !== entry.key)
     )
       throw refused(`an \`Invite\` of ${head.root} escrowing other than its newest generation`);
-    if (escrow !== undefined) Keyrings.#decoded(escrow.bytes, readWrap, "an escrow");
+    if (escrow !== undefined) Keyrings.decoded(escrow.bytes, readWrap, "an escrow");
     const taken = await ctx.db
       .query("invites")
       .withIndex("by_token", (q) => q.eq("token", registered.token))
@@ -688,7 +688,7 @@ export class Keyrings {
   ): Promise<void> {
     if (escrow.key !== keyed)
       throw refused(`an escrow of ${head.root} other than the generation its call keys`);
-    Keyrings.#decoded(escrow.bytes, readWrap, "an escrow");
+    Keyrings.decoded(escrow.bytes, readWrap, "an escrow");
     const invite = await ctx.db
       .query("invites")
       .withIndex("by_keyring_and_invite", (q) =>
@@ -1450,7 +1450,7 @@ export class Keyrings {
     if (wrap.key !== key) throw refused(`a wrap of a generation not the newest of ${head.root}`);
     if (wrap.filed === true)
       throw refused(`a filed wrap of ${head.root} outside its generation's staging`);
-    Keyrings.#decoded(wrap.bytes, readWrap, "a wrap");
+    Keyrings.decoded(wrap.bytes, readWrap, "a wrap");
     if (Hex.decode(wrap.member)?.length !== 32 || wrap.recipient.byteLength !== 32)
       throw refused("a wrap's member or recipient is not 32 bytes");
     const second = known.fresh.has(wrap.key)
@@ -1472,7 +1472,7 @@ export class Keyrings {
     sender: Infer<ReturnType<typeof senderValidator>>,
   ): Promise<void> {
     if (!SENDER_ID.test(sender.sender)) throw refused(`a sender record under no sender id`);
-    Keyrings.#decoded(sender.bytes, readSender, "a sender record");
+    Keyrings.decoded(sender.bytes, readSender, "a sender record");
     const generation = await ctx.db
       .query("entries")
       .withIndex("by_keyring_and_key", (q) => q.eq("keyring", keyring).eq("key", sender.key))
@@ -1591,7 +1591,7 @@ export class Keyrings {
     buffer: ArrayBuffer,
   ): { entry: Entry; bytes: ArrayBuffer; digest: string } {
     const bytes = new Uint8Array(buffer);
-    const entry = Keyrings.#decoded(buffer, readEntry, "an entry");
+    const entry = Keyrings.decoded(buffer, readEntry, "an entry");
     const { op } = entry.body;
     const named =
       op.op === "key" || op.op === "invite"
@@ -1614,7 +1614,7 @@ export class Keyrings {
     };
   }
 
-  static #decoded<T>(this: void, bytes: ArrayBuffer, read: (input: Reader) => T, what: string): T {
+  static decoded<T>(this: void, bytes: ArrayBuffer, read: (input: Reader) => T, what: string): T {
     try {
       if (Suite.decode(new Uint8Array(bytes)) === undefined)
         throw unsuited(`${what} names a suite this version does not read.`);

@@ -659,27 +659,19 @@ impl Sealer {
     ) -> Result<Option<u64>, storage::StorageError> {
         let envelope = store.remote().envelope();
         // docs/spec/sync/keys.yaml, Borne
-        let awaited = match self.held.keys() {
-            Some(keys) => keys.borne(store)?,
-            None => BTreeSet::new(),
-        };
-        let mut borne = None;
-        let mut previous: Option<(i64, String)> = None;
-        while !awaited.is_empty()
-            && let Some(queued) =
-                envelope.whole(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
-        {
-            if queued
-                .push
-                .inserts
-                .iter()
-                .any(|insert| awaited.contains(&(insert.table.clone(), insert.local_id.clone())))
-            {
-                borne = Some(queued.push.counter);
-                break;
+        let borne = match self.held.keys().map(|keys| keys.borne(store)).transpose()? {
+            Some(Some(keys::Barred::Every)) => {
+                envelope.whole(None)?.map(|queued| queued.push.counter)
             }
-            previous = Some((queued.push.commit_seq, queued.push.mutation_id));
-        }
+            Some(Some(keys::Barred::From(seq))) => {
+                let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+                envelope
+                    .whole(Some((seq, "")))?
+                    .filter(|queued| queued.push.commit_seq == seq)
+                    .map(|queued| queued.push.counter)
+            }
+            Some(None) | None => None,
+        };
         let floor = match (self.held.keys(), self.unsent.as_ref()) {
             (Some(keys), _) => keys.withheld(),
             (None, Some(unsent)) if self.stood.as_deref() == Some(unsent.partition()) => {
@@ -1656,6 +1648,10 @@ impl Sealer {
             return Ok(None);
         };
         let keyed = self.keyed_doc(audience, &doc);
+        // docs/spec/sync/keys.yaml, Borne
+        if !keyed {
+            return Ok(Some(row.to_owned()));
+        }
         let Some(keys) = self.held.keys_mut() else {
             return Ok(None);
         };

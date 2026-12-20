@@ -33,6 +33,7 @@ impl Keys {
         &mut self,
         root: &Digest,
         result: Result<&Value, &remote::KeyringRefusal>,
+        unqueued: bool,
     ) -> bool {
         if !matches!(self.signing.get(root), Some(Signed::Asked(_))) {
             return false;
@@ -48,6 +49,11 @@ impl Keys {
             if let Err(error) = self.rooted(rooting) {
                 self.unrootable = Some(unrootable(&error));
             }
+            return true;
+        }
+        // docs/spec/sync/keys.yaml, Borne
+        if unqueued && self.borne.remove(&rooting.root).is_some() {
+            self.unroot(rooting);
             return true;
         }
         let mut skipped = 0;
@@ -67,11 +73,10 @@ impl Keys {
             sent = Some(id);
         }
         // docs/spec/sync/keys.yaml, Borne
-        if let (Some(first), Some((carrier, _))) = (first, self.borne.get(&rooting.root).cloned()) {
+        if let (Some(first), Some(carrier)) = (first, self.borne.get(&rooting.root)) {
             for append in self.appends.iter_mut().filter(|each| each.id >= first) {
                 append.carried = Some(carrier.clone());
             }
-            self.borne.insert(rooting.root, (carrier, first));
         }
         match sent {
             Some(id) => {

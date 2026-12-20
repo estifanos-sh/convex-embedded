@@ -1132,27 +1132,32 @@ Attributed:
 
 Borne:
   rule: >-
-    The root a device signs for an audience row its own run inserted, or for one whose membership
-    of this device's user its run inserted, rides with the push that inserts that row, the row
-    still unfiled: while this device's account can sign, that push, and every push queued after
-    it, waits until the root is signed, a local event, and the push then carries the root's append
-    call and every sender record signed under that root before its call is answered (`g`), which
-    the deployment appends through the component, in order, as the pushing device's principal in
-    the transaction that replays the insert, so no transaction ever sees a device's row without its root
-    (fields/sealed.yaml, Rooted). A keyless root is admitted only so: the component refuses one
-    no push carries, and the replay refuses the record unless the audience row stands with its
-    `e.keyed` field stating keyless and the record inserted its caller's own membership of it, and
-    the component refuses it while any root, staged, keyed, succeeded or keyless, names the row
-    under its hosted id or its lineage. Signing in, which any user can, roots nothing keyless. A record the deployment refuses appends no root. A peer's
-    carried copy of a record holds no root, so a peer roots no row; when the record's own author
-    pushes it afterwards and a receipt of that copy answers it, the component appends the roots
-    that push carries, checked as its replay checks them, while no root names their rows. The push's answer, whatever it holds, answers
-    the call as unanswered, so the device reads the log and the root is ordered as Ordered states
-    for a root whose append a session ended unanswered: a log holding it orders it, and otherwise
-    its calls are sent again as they were signed, as an append of their own, never carried twice.
-    The calls stay in the keyring store as Ordered keeps a root's, never in the outbox
-    (storage/outbox.md, Frozen), and a reopen that finds their row or membership still unfiled
-    sends them with the push inserting it still.
+    A root rides with the record that inserts its carrier, never alone. A keyless root's carrier is
+    the insert of this device's user's own membership of the audience row, and nothing else; a
+    keyed root this device signs for an audience row its own run inserted is carried by that row's
+    insert. While this device's account can sign, the push holding the carrier, and every push
+    queued after it, waits until the root is signed, a local event; the push then carries the
+    root's append call and every sender record signed under that root before its call is answered
+    (`g`), which the deployment appends through the component, in order, as the pushing device's
+    principal in the transaction that replays the insert, so no transaction ever sees a device's
+    row without its root (fields/sealed.yaml, Rooted). The replay refuses the record unless each
+    keyless root it carries names a row that stands with its `e.keyed` field stating keyless and
+    whose membership of the caller the record inserted, and the component refuses a keyless root
+    no push carries and any root while another, staged, keyed, succeeded or keyless, names the row
+    under its hosted id or its lineage. Signing in, which any user can, roots nothing keyless. A
+    peer's carried copy of a record holds no root, so a peer roots no row; when the record's own
+    author pushes it afterwards and a receipt of that copy answers it, the component appends the
+    roots that push carries, checked as its replay checks them, while no root names their rows.
+    The root stays bound to its carrier across a push's answer, a session's end, a retry and a
+    reopen, until the carrier's record lands or is refused. Whatever a push's answer holds, and
+    when a session ends before it, the call is answered as unanswered and the device reads the
+    log, every push waiting until that read answers so the carrier never goes ahead of its root:
+    a log holding the root orders it (Ordered); otherwise, while the outbox still holds the
+    carrier's insert unfiled, its calls wait again, bound to that same insert, for the push
+    carrying it; once the outbox no longer holds it, the deployment refused the record, which
+    appends no root, and the audience stands refused (Hosted). The calls stay in the keyring store
+    as Ordered keeps a root's, never in the outbox (storage/outbox.md, Frozen), and a reopen that
+    finds their carrier still unfiled binds them to it again.
   from: [Ordered, Added, Rooted, fields/sealed.Rooted, principles.Events, principles.NoLoss]
 
 Added:

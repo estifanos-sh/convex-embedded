@@ -246,13 +246,37 @@ impl Keys {
         std::mem::take(&mut self.appends)
     }
 
+    /// docs/spec/sync/keys.yaml, Borne
+    fn unborne(
+        &self,
+        store: &storage::Step<'_>,
+        answers: &[remote::KeyringAnswer],
+    ) -> Result<BTreeSet<Digest>, StorageError> {
+        let mut unqueued = BTreeSet::new();
+        for answer in answers {
+            let remote::KeyringAnswer::Read { key, .. } = answer else {
+                continue;
+            };
+            let Some(root) = key.strip_prefix("entries:").and_then(fixed::<32>) else {
+                continue;
+            };
+            if let Some(carrier) = self.borne.get(&root)
+                && !super::roots::queued(store, carrier)?
+            {
+                unqueued.insert(root);
+            }
+        }
+        Ok(unqueued)
+    }
+
     /// docs/spec/sync/sealer.yaml, Asked
     pub(crate) fn answered(
         &mut self,
         store: &storage::Step<'_>,
         answers: Vec<remote::KeyringAnswer>,
     ) -> Result<bool, StorageError> {
-        let moved = self.took(answers);
+        let unqueued = self.unborne(store, &answers)?;
+        let moved = self.took(answers, &unqueued);
         self.untold |= moved;
         self.keep(store)?;
         Ok(moved)
@@ -286,7 +310,11 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    fn asked_read(&mut self, answer: &remote::KeyringAnswer) -> Option<(bool, bool)> {
+    fn asked_read(
+        &mut self,
+        answer: &remote::KeyringAnswer,
+        unqueued: &BTreeSet<Digest>,
+    ) -> Option<(bool, bool)> {
         let remote::KeyringAnswer::Read { key, result } = answer else {
             return None;
         };
@@ -296,12 +324,16 @@ impl Keys {
             Signed::Sent { rooted, .. } if rooted.name.is_some() => return Some((false, true)),
             Signed::Sent { .. } => return None,
         }
-        let asked = self.asked(&root, result.as_ref());
+        let asked = self.asked(&root, result.as_ref(), unqueued.contains(&root));
         Some((asked, result.is_err() || self.signing.contains_key(&root)))
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
-    pub(super) fn took(&mut self, answers: Vec<remote::KeyringAnswer>) -> bool {
+    pub(super) fn took(
+        &mut self,
+        answers: Vec<remote::KeyringAnswer>,
+        unqueued: &BTreeSet<Digest>,
+    ) -> bool {
         let mut moved = false;
         let mut answering = false;
         let earlier: BTreeSet<Digest> = self
@@ -316,7 +348,7 @@ impl Keys {
                 remote::KeyringAnswer::Read { result: Ok(_), .. }
                     | remote::KeyringAnswer::Appended { result: Ok(_), .. }
             );
-            if let Some((asked, taken)) = self.asked_read(&answer) {
+            if let Some((asked, taken)) = self.asked_read(&answer, unqueued) {
                 moved |= asked;
                 if taken {
                     continue;
@@ -328,13 +360,9 @@ impl Keys {
                     result: Ok(value),
                 } => moved |= self.read_answered(&key, &value),
                 remote::KeyringAnswer::Appended { id, result } => {
-                    self.landed(id);
                     moved |= self.append_answered(id, result.as_ref());
                 }
-                remote::KeyringAnswer::Unanswered { id } => {
-                    self.landed(id);
-                    moved |= self.unanswered(id);
-                }
+                remote::KeyringAnswer::Unanswered { id } => moved |= self.unanswered(id),
                 remote::KeyringAnswer::Read {
                     key,
                     result: Err(refusal),

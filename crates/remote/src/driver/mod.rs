@@ -1991,9 +1991,8 @@ impl RemoteDriver {
             Waiter::Push => {
                 self.pushes.answered(result, at);
                 // docs/spec/sync/keys.yaml, Borne
-                let (landed, rest) = self.session.borne.landed();
+                let landed = self.session.borne.landed();
                 self.keyrings.unanswered(landed);
-                self.keyrings.send(rest);
             }
             Waiter::Page | Waiter::Open { .. } => {
                 tick.merge(self.rows.answered(

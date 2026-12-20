@@ -448,7 +448,7 @@ impl Keys {
                 .map(|each| (each.members.clone(), each.member.clone()))
         };
         if let Some(carrier) = carrier {
-            self.borne.insert(root, (carrier, u64::MAX));
+            self.borne.insert(root, carrier);
         }
         let key = decoded.iter().find_map(|entry| match &entry.body.op {
             Op::Key { id, .. } => Some(*id),

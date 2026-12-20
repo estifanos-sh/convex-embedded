@@ -38,6 +38,7 @@ pub(crate) use acts::{Listed, Moved, Read, Status, Unverified, Wanted};
 #[cfg(feature = "counters")]
 pub use bench::Bench;
 pub use invites::Share;
+pub(crate) use roots::Barred;
 
 const APPEND: &str = "_embedded/keyrings:append";
 const ENTRIES: &str = "_embedded/keyrings:entries";
@@ -1086,7 +1087,7 @@ pub(crate) struct Keys {
     sealing: Option<u64>,
     unbound: bool,
     /// docs/spec/sync/keys.yaml, Borne
-    borne: BTreeMap<Digest, ((String, String), u64)>,
+    borne: BTreeMap<Digest, (String, String)>,
     /// docs/spec/sync/keys.yaml, Added
     healing: BTreeMap<(String, String), (Digest, Digest)>,
     /// docs/spec/sync/keys.yaml, Recovery

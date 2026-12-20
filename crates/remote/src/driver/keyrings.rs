@@ -116,19 +116,13 @@ impl Borne {
         self.flying.extend(ids);
     }
 
-    pub(crate) fn landed(&mut self) -> (Vec<u64>, Vec<KeyringAppend>) {
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn landed(&mut self) -> Vec<u64> {
         let flying = std::mem::take(&mut self.flying);
         for id in &flying {
             self.parked.remove(id);
         }
-        let rest = std::mem::take(&mut self.parked)
-            .into_values()
-            .map(|append| KeyringAppend {
-                carried: None,
-                ..append
-            })
-            .collect();
-        (flying, rest)
+        flying
     }
 
     /// docs/spec/sync/remote.yaml, Ended
@@ -259,11 +253,6 @@ impl Keyrings {
     /// docs/spec/sync/remote.yaml, Ended
     pub(crate) const fn owed(&self) -> bool {
         !self.answers.is_empty()
-    }
-
-    /// docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn send(&mut self, appends: Vec<KeyringAppend>) {
-        self.appends.extend(appends);
     }
 
     /// docs/spec/sync/keys.yaml, Borne

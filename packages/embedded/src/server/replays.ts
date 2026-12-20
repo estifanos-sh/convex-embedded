@@ -3,6 +3,7 @@ import type { Infer, Value, ValidatorJSON } from "convex/values";
 import { internalMutationGeneric } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx, RegisteredMutation } from "convex/server";
 
+import { Keyrings } from "../component/keyring";
 import { Meter, type Opened } from "../component/meter";
 import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
@@ -218,7 +219,9 @@ export class Replays {
     for (const { entries } of roots) {
       const [first] = entries;
       const op =
-        first === undefined ? undefined : readEntry(new Reader(new Uint8Array(first))).body.op;
+        first === undefined
+          ? undefined
+          : Keyrings.decoded(first, readEntry, "a carried root").body.op;
       if (op?.op !== "root" || op.name.kind !== "row" || op.name.keyed) continue;
       const { table, row } = op.name;
       const id = capture.normalizeId(table, capture.lineages.spelled(row) ?? row);

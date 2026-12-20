@@ -367,10 +367,13 @@ impl Bench {
                 .map(|root| Value::String(Hex::encode(root)))
                 .collect(),
         );
-        self.keys.took(vec![remote::KeyringAnswer::Read {
-            key: "find".to_owned(),
-            result: Ok(value),
-        }])
+        self.keys.took(
+            vec![remote::KeyringAnswer::Read {
+                key: "find".to_owned(),
+                result: Ok(value),
+            }],
+            &std::collections::BTreeSet::new(),
+        )
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -626,7 +629,7 @@ impl Bench {
                 });
             }
         }
-        self.keys.took(answered)
+        self.keys.took(answered, &std::collections::BTreeSet::new())
     }
 
     /// docs/spec/sync/sealer.yaml, Counted

@@ -6,14 +6,20 @@ use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Grantee, Hex, Holdings, KEY_ID, Key, KeyringEntry, KeyringRecipient, KeyringUnsent,
     KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Proposed, Recipient,
-    Rooted, Sent, Successor, Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte,
-    kind_name, owing, rescuer, text,
+    Rooted, Sent, Signed, Successor, Value, Wrap, Wrapped, deleted, encoded, gone, keyed,
+    kind_byte, kind_name, owing, rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
 type Rootings = BTreeMap<((String, String), bool), Vec<(Grantee, Owed)>>;
 /// docs/spec/sync/keys.yaml, Borne
 type Carriers = BTreeMap<(String, String), (String, String)>;
+
+/// docs/spec/sync/keys.yaml, Borne
+pub(crate) enum Barred {
+    Every,
+    From(u64),
+}
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Ordered
@@ -29,7 +35,7 @@ impl Keys {
             vec![Value::Object(entry)],
         );
         // docs/spec/sync/keys.yaml, Borne
-        if let Some((carrier, _)) = self.borne.get(&unsent.root) {
+        if let Some(carrier) = self.borne.get(&unsent.root) {
             let carrier = carrier.clone();
             for append in self.appends.iter_mut().filter(|each| each.id == appended) {
                 append.carried = Some(carrier.clone());
@@ -45,19 +51,16 @@ impl Keys {
         carrier: &(String, String),
         before: u64,
     ) {
-        let mut first = None;
+        let mut bore = false;
         for append in self.appends.iter_mut().filter(|each| each.id > before) {
             append.carried = Some(carrier.clone());
-            first.get_or_insert(append.id);
+            bore = true;
         }
-        if let (Some(root), Some(id)) = (self.audiences.get(name).and_then(Audience::root), first) {
-            self.borne.insert(root, (carrier.clone(), id));
+        if let Some(root) = self.audiences.get(name).and_then(Audience::root)
+            && bore
+        {
+            self.borne.insert(root, carrier.clone());
         }
-    }
-
-    /// docs/spec/sync/keys.yaml, Borne
-    pub(super) fn landed(&mut self, id: u64) {
-        self.borne.retain(|_, (_, root)| *root != id);
     }
 
     /// docs/spec/sync/keys.yaml, Borne
@@ -431,7 +434,10 @@ impl Keys {
             let unfiled = value::Minted::decode(&name.1).is_some()
                 && crate::sealer::hosted(store, &name.0, &name.1)?.is_none();
             // docs/spec/sync/keys.yaml, Borne
-            if !each.removed && unfiled_row(store, &each.members, &each.member)? {
+            if !each.removed
+                && each.user == self.user
+                && unfiled_row(store, &each.members, &each.member)?
+            {
                 born.entry(name.clone())
                     .or_insert_with(|| (each.members.clone(), each.member.clone()));
             }
@@ -556,16 +562,24 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn borne(
-        &self,
-        store: &storage::Step<'_>,
-    ) -> Result<std::collections::BTreeSet<(String, String)>, StorageError> {
-        let mut awaited = std::collections::BTreeSet::new();
+    pub(crate) fn borne(&self, store: &storage::Step<'_>) -> Result<Option<Barred>, StorageError> {
         if self.account.is_none() {
-            return Ok(awaited);
+            return Ok(None);
         }
+        if self
+            .borne
+            .keys()
+            .any(|root| matches!(self.signing.get(root), Some(Signed::Asked(_))))
+        {
+            return Ok(Some(Barred::Every));
+        }
+        let mut oldest: Option<u64> = None;
         for each in self.owed.values() {
-            if each.removed || each.user != self.user {
+            if each.removed
+                || each.user != self.user
+                || oldest.is_some_and(|oldest| oldest <= each.push)
+                || !unfiled_row(store, &each.members, &each.member)?
+            {
                 continue;
             }
             let name = (
@@ -579,12 +593,11 @@ impl Keys {
                         || audience.ring.log.is_some()
                         || !audience.ring.entries.is_empty()
                 });
-            if signed || !unfiled_row(store, &each.members, &each.member)? {
-                continue;
+            if !signed {
+                oldest = Some(each.push);
             }
-            awaited.insert((each.members.clone(), each.member.clone()));
         }
-        Ok(awaited)
+        Ok(oldest.map(Barred::From))
     }
 
     /// docs/spec/fields/sealed.yaml, Audience
@@ -776,4 +789,30 @@ impl Keys {
 /// docs/spec/sync/keys.yaml, Borne
 fn unfiled_row(store: &storage::Step<'_>, table: &str, row: &str) -> Result<bool, StorageError> {
     Ok(value::Minted::decode(row).is_some() && crate::sealer::hosted(store, table, row)?.is_none())
+}
+
+/// docs/spec/sync/keys.yaml, Borne
+pub(super) fn queued(
+    store: &storage::Step<'_>,
+    (table, row): &(String, String),
+) -> Result<bool, StorageError> {
+    if !unfiled_row(store, table, row)? {
+        return Ok(false);
+    }
+    let envelope = store.remote().envelope();
+    let mut previous: Option<(i64, String)> = None;
+    while let Some(queued) =
+        envelope.whole(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
+    {
+        if queued
+            .push
+            .inserts
+            .iter()
+            .any(|insert| insert.table == *table && insert.local_id == *row)
+        {
+            return Ok(true);
+        }
+        previous = Some((queued.push.commit_seq, queued.push.mutation_id));
+    }
+    Ok(false)
 }
