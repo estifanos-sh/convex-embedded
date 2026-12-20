@@ -250,18 +250,24 @@ enum Refetch {
 
 impl Refetch {
     /// docs/spec/sync/auth/switch.yaml, Refetch
-    fn confirmed(self, token: &AuthenticationToken, now: f64, leeway: u32) -> Self {
+    fn confirmed(self, token: &AuthenticationToken, now: f64, leeway: f64) -> Self {
+        let token = match token {
+            AuthenticationToken::User(token) if !token.is_empty() => token,
+            AuthenticationToken::User(_) | AuthenticationToken::None => return Self::Off,
+        };
         match self {
             Self::Cached => Self::Due { at: now },
-            Self::Fresh => match token {
-                AuthenticationToken::User(token) => {
-                    lifetime(token).map_or(Self::Off, |lifetime| Self::Due {
-                        at: now
-                            + ((lifetime - f64::from(leeway)) * 1000.0).clamp(0.0, REFETCH_MAX_MS),
-                    })
+            Self::Fresh => lifetime(token).map_or(Self::Off, |lifetime| {
+                let delay = (lifetime - leeway) * 1000.0;
+                Self::Due {
+                    at: now
+                        + if delay > 0.0 {
+                            delay.min(REFETCH_MAX_MS)
+                        } else {
+                            0.0
+                        },
                 }
-                AuthenticationToken::None => Self::Off,
-            },
+            }),
             Self::Due { .. } | Self::Asked { .. } | Self::Off => self,
         }
     }
@@ -466,7 +472,7 @@ impl Session {
     }
 
     fn refuse(&mut self) {
-        self.auth = Auth::Refused;
+        self.replace(Auth::Refused);
         self.effects.push(Effect::Refused);
         let lanes = self.ops.lanes().collect::<Vec<_>>();
         self.base.withhold(lanes);
@@ -546,12 +552,12 @@ impl Session {
                             Refetch::Cached
                         };
                         let rejections = self.rejections();
-                        self.auth = Auth::Held {
+                        self.replace(Auth::Held {
                             token,
                             rejections,
                             confirmation: Confirmation::Confirmed,
                             refetch,
-                        };
+                        });
                     }
                 }
                 self.connect()?;
@@ -992,7 +998,7 @@ impl Session {
         provider: Option<u32>,
     ) -> RemoteResult<Vec<u64>> {
         self.config.provider = provider;
-        self.auth = Auth::Unset;
+        self.replace(Auth::Unset);
         let mut replaced = Vec::new();
         for (held, query) in self.ops.calls() {
             if let Some(query) = query {
@@ -1040,25 +1046,40 @@ impl Session {
                 *held = Some(token.clone());
             }
             Auth::Unset | Auth::Held { .. } => {
-                self.auth = Auth::Held {
+                self.replace(Auth::Held {
                     token: token.clone(),
                     rejections,
                     confirmation: Confirmation::sent(Some(&token)),
                     refetch: Refetch::Cached,
-                };
+                });
             }
         }
         self.base.authenticate(token);
     }
 
     /// docs/spec/sync/auth/switch.yaml, Refetch
+    fn replace(&mut self, auth: Auth) -> Auth {
+        if let Auth::Held {
+            refetch: Refetch::Asked { op },
+            ..
+        } = self.auth
+        {
+            self.ops.abandon(op);
+        }
+        std::mem::replace(&mut self.auth, auth)
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Refetch
     pub(crate) const fn refetch_at(&self) -> Option<f64> {
-        match self.auth {
-            Auth::Held {
-                refetch: Refetch::Due { at },
-                ..
-            } => Some(at),
-            Auth::Unset | Auth::Held { .. } | Auth::Stale { .. } | Auth::Refused => None,
+        match (&self.auth, self.link) {
+            (
+                Auth::Held {
+                    refetch: Refetch::Due { at },
+                    ..
+                },
+                Link::Open { .. },
+            ) => Some(*at),
+            (Auth::Unset | Auth::Held { .. } | Auth::Stale { .. } | Auth::Refused, _) => None,
         }
     }
 
@@ -1102,6 +1123,11 @@ impl Session {
             return false;
         }
         match token {
+            Ok(Some(token)) if token.is_empty() => {
+                self.refuse();
+                self.base.authenticate(AuthenticationToken::None);
+                true
+            }
             Ok(Some(token)) if !matches!(held, AuthenticationToken::User(same) if *same == token) =>
             {
                 let token = AuthenticationToken::User(token);
@@ -1117,7 +1143,8 @@ impl Session {
             }
             Ok(None) => {
                 self.refuse();
-                false
+                self.base.authenticate(AuthenticationToken::None);
+                true
             }
         }
     }
@@ -1125,7 +1152,7 @@ impl Session {
     /// docs/spec/sync/remote.yaml, Tokens
     fn rejected(&mut self) {
         let rejections = self.rejections().saturating_add(1);
-        let token = match std::mem::replace(&mut self.auth, Auth::Unset) {
+        let token = match self.replace(Auth::Unset) {
             Auth::Held { token, .. } => Some(Some(token)),
             Auth::Stale { token, .. } => Some(token),
             Auth::Unset => Some(None),

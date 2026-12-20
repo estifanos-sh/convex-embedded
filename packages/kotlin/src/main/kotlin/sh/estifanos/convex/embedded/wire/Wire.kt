@@ -145,7 +145,7 @@ enum class UploadState(val text: String) {
 
 data class PendingUpload(val localStorageId: String, val sha256: String, val size: Long, val state: sh.estifanos.convex.embedded.wire.UploadState, val createdTime: Long, val updatedTime: Long, val contentType: String? = null)
 
-data class RemoteOptions(val url: String, val schemaHash: String, val moduleGraphHash: String, val contractId: String, val label: String, val convexClientHeader: String? = null, val authRefreshTokenLeewaySeconds: Long? = null)
+data class RemoteOptions(val url: String, val schemaHash: String, val moduleGraphHash: String, val contractId: String, val label: String, val convexClientHeader: String? = null, val authRefreshTokenLeewaySeconds: Double? = null)
 
 data class Reroot(val table: String, val id: String, val revId: String)
 
@@ -1203,7 +1203,7 @@ internal fun readPendingUpload(input: Reader): PendingUpload {
 internal fun writeRemoteOptions(out: Writer, value: RemoteOptions) {
   out.str(value.url)
   out.option(value.convexClientHeader) { o0 -> out.str(o0) }
-  out.option(value.authRefreshTokenLeewaySeconds) { o0 -> out.u32(o0) }
+  out.option(value.authRefreshTokenLeewaySeconds) { o0 -> out.f64(o0) }
   out.str(value.schemaHash)
   out.str(value.moduleGraphHash)
   out.str(value.contractId)
@@ -1213,7 +1213,7 @@ internal fun writeRemoteOptions(out: Writer, value: RemoteOptions) {
 internal fun readRemoteOptions(input: Reader): RemoteOptions {
   val f_url = input.str()
   val f_convexClientHeader = input.option { input.str() }
-  val f_authRefreshTokenLeewaySeconds = input.option { input.u32() }
+  val f_authRefreshTokenLeewaySeconds = input.option { input.f64() }
   val f_schemaHash = input.str()
   val f_moduleGraphHash = input.str()
   val f_contractId = input.str()

@@ -555,68 +555,93 @@ fn authenticates(effects: &[Effect]) -> usize {
         .count()
 }
 
-/// docs/spec/sync/auth/switch.yaml, Refetch: a live session's user token, a minute long, confirmed,
-/// then the clock past its lifetime less Convex's ten second leeway: the forced token asks, the
-/// `Authenticate` frames and the socket closes and dials that follow.
-fn refreshed(dir: &Path) -> Result<(usize, usize, usize), String> {
-    let (store, entropy) = store(dir, "late-refreshed")?;
-    (|| {
-        prepare(&store, &schema())?;
-        store.identity().write("unauthenticated", None, None)
-    })()
-    .map_err(|error| error.to_string())?;
-    let (mut driver, socket, flight) = linked(store, entropy)?;
-    let (_, mut set) = identity_read(&flight).ok_or("the session read no identity")?;
-    let start = value::Time::ZERO;
-    driver.input(
-        start,
-        Input::Call {
-            call: 3,
-            command: Command::Authenticate { provider: Some(1) },
-        },
-    );
-    let (op, _) = asked(&driver.effects()).ok_or("the authentication asked for no token")?;
-    driver.input(
-        start,
-        Input::Token {
-            op,
-            result: Ok(Some(jwt(1))),
-        },
-    );
-    let read = identity_read(&driver.effects());
-    let mut version = (set, 0);
-    let mut ts = 1;
-    let mut confirm = |driver: &mut remote::RemoteDriver, read: Option<(u64, u64)>| {
-        let next = (read.map_or(set, |(_, next)| next), version.1 + 1);
-        let text = confirmed(read.map(|(query, _)| query), version, next, ts);
-        driver.input(
-            start,
+/// A live session holding a user token a minute long that the deployment confirmed as fetched
+/// forced, so its refetch is due 50 s in; and the versions its next `Transition` starts from.
+struct Armed {
+    driver: remote::RemoteDriver,
+    socket: u32,
+    version: (u64, u64),
+    ts: u64,
+}
+
+impl Armed {
+    fn open(dir: &Path, name: &str) -> Result<Self, String> {
+        let (store, entropy) = store(dir, name)?;
+        (|| {
+            prepare(&store, &schema())?;
+            store.identity().write("unauthenticated", None, None)
+        })()
+        .map_err(|error| error.to_string())?;
+        let (driver, socket, flight) = linked(store, entropy)?;
+        let (_, set) = identity_read(&flight).ok_or("the session read no identity")?;
+        let mut armed = Self {
+            driver,
+            socket,
+            version: (set, 0),
+            ts: 1,
+        };
+        let (op, _) =
+            asked(&armed.call(3, Some(1))).ok_or("the authentication asked for no token")?;
+        let read = identity_read(&armed.token(value::Time::ZERO, op, Some(jwt(1))));
+        let cached = armed.confirm(read);
+        if let Some((op, true)) = asked(&cached) {
+            let read = identity_read(&armed.token(value::Time::ZERO, op, Some(jwt(2))));
+            armed.confirm(read);
+        }
+        Ok(armed)
+    }
+
+    fn call(&mut self, call: u64, provider: Option<u32>) -> Vec<Effect> {
+        self.driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call,
+                command: Command::Authenticate { provider },
+            },
+        );
+        self.driver.effects()
+    }
+
+    fn token(&mut self, now: value::Time, op: u32, token: Option<String>) -> Vec<Effect> {
+        self.driver.input(
+            now,
+            Input::Token {
+                op,
+                result: Ok(token),
+            },
+        );
+        self.driver.effects()
+    }
+
+    /// The deployment confirms the identity sent, answering the identity read `read` if any.
+    fn confirm(&mut self, read: Option<(u64, u64)>) -> Vec<Effect> {
+        let next = (
+            read.map_or(self.version.0, |(_, next)| next),
+            self.version.1 + 1,
+        );
+        let text = confirmed(read.map(|(query, _)| query), self.version, next, self.ts);
+        self.driver.input(
+            value::Time::ZERO,
             Input::Frame {
-                socket,
+                socket: self.socket,
                 text: &text,
             },
         );
-        (set, version, ts) = (next.0, next, ts + 1);
-        driver.effects()
-    };
-    let cached = confirm(&mut driver, read);
-    if let Some((op, true)) = asked(&cached) {
-        driver.input(
-            start,
-            Input::Token {
-                op,
-                result: Ok(Some(jwt(2))),
-            },
-        );
-        let read = identity_read(&driver.effects());
-        confirm(&mut driver, read);
+        (self.version, self.ts) = (next, self.ts + 1);
+        self.driver.effects()
     }
-    let Some(late) = value::Time::decode(55_000.0, 55_000.0) else {
-        return Err("no time 55 s in".to_owned());
-    };
-    driver.due(late);
-    let mut after = driver.effects();
-    let forced = after
+
+    /// The clock 55 s in, past the token's lifetime less Convex's ten second leeway.
+    fn due(&mut self) -> Result<(value::Time, Vec<Effect>), String> {
+        let late = value::Time::decode(55_000.0, 55_000.0).ok_or("no time 55 s in")?;
+        self.driver.due(late);
+        Ok((late, self.driver.effects()))
+    }
+}
+
+/// The forced token asks among `effects`.
+fn forced(effects: &[Effect]) -> usize {
+    effects
         .iter()
         .filter(|effect| {
             matches!(
@@ -627,47 +652,272 @@ fn refreshed(dir: &Path) -> Result<(usize, usize, usize), String> {
                 }
             )
         })
-        .count();
-    if let Some((op, true)) = asked(&after) {
-        driver.input(
-            late,
-            Input::Token {
-                op,
-                result: Ok(Some(jwt(3))),
+        .count()
+}
+
+/// The queries `app:list` the `ModifyQuerySet` frames among `effects` add.
+fn listed(effects: &[Effect]) -> usize {
+    frames(effects)
+        .iter()
+        .filter(|frame| frame["type"] == "ModifyQuerySet")
+        .filter_map(|frame| frame["modifications"].as_array())
+        .flatten()
+        .filter(|change| change["type"] == "Add" && change["udfPath"] == "app:list")
+        .count()
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refetch: a live session's user token, a minute long, confirmed,
+/// holding a hosted query, then the clock past its lifetime less Convex's ten second leeway: the
+/// forced token asks, the `Authenticate` frames, the socket closes and dials, and the held query
+/// added again, that follow.
+fn refreshed(dir: &Path) -> Result<[usize; 4], String> {
+    let mut armed = Armed::open(dir, "late-refreshed")?;
+    armed.driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 7,
+            command: Command::Subscribe {
+                query: 7,
+                path: "app:list".to_owned(),
+                args: value::Object::new(),
             },
-        );
-        after.extend(driver.effects());
+        },
+    );
+    if listed(&armed.driver.effects()) != 1 {
+        return Err("the session sent no hosted query to hold".to_owned());
+    }
+    let (late, mut after) = armed.due()?;
+    let asks = forced(&after);
+    if let Some((op, true)) = asked(&after) {
+        after.extend(armed.token(late, op, Some(jwt(3))));
     }
     let redialed = after
         .iter()
         .filter(|effect| matches!(effect, Effect::Close { .. } | Effect::Connect { .. }))
         .count();
+    let rerun = listed(&after);
     println!(
-        "refreshed: {forced} forced token asks, {} Authenticate frames, {redialed} closes and dials",
+        "refreshed: {asks} forced token asks, {} Authenticate frames, {redialed} closes and dials, {rerun} held queries sent again",
         authenticates(&after)
     );
-    Ok((forced, authenticates(&after), redialed))
+    Ok([asks, authenticates(&after), redialed, rerun])
 }
 
 /// Green where a live session's token, past its lifetime less the leeway, is fetched again forced
-/// and sent on the same socket, which neither closes nor dials again.
+/// and sent on the same socket, which neither closes nor dials again, and no held query is sent
+/// again.
 ///
 /// # Errors
 /// A store or driver failure.
 pub fn refreshed_gate(dir: &Path) -> Result<bool, String> {
-    let (forced, sent, redialed) = refreshed(dir)?;
-    let holds = forced == 1 && sent == 1 && redialed == 0;
+    let [forced, sent, redialed, rerun] = refreshed(dir)?;
+    let holds = forced == 1 && sent == 1 && redialed == 0 && rerun == 0;
     println!(
         "{}",
         super::gate(
             "L2",
             "auth: a live session's token near its expiry",
-            "forced token asks and Authenticate frames, closes and dials",
+            "forced token asks and Authenticate frames, closes, dials and held queries sent again",
             (1, 1),
-            (forced + sent, redialed),
+            (forced + sent, redialed + rerun),
             "2, 0",
             holds
         )
     );
+    Ok(holds)
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refetch: a refetch the provider answers with no token. The
+/// `Authenticate` frames naming no one, and the identity reads, that follow.
+fn nulled(dir: &Path) -> Result<(usize, usize), String> {
+    let mut armed = Armed::open(dir, "late-nulled")?;
+    let (late, due) = armed.due()?;
+    let (op, _) = asked(&due).ok_or("the due refetch asked for no token")?;
+    let after = armed.token(late, op, None);
+    let cleared = frames(&after)
+        .iter()
+        .filter(|frame| frame["type"] == "Authenticate" && frame["tokenType"] == "None")
+        .count();
+    Ok((cleared, usize::from(identity_read(&after).is_some())))
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refetch: the network down when the refetch comes due, then up
+/// and the socket open again: the forced token asks while down, and once open.
+fn unreached(dir: &Path) -> Result<(usize, usize), String> {
+    let mut armed = Armed::open(dir, "late-unreached")?;
+    armed.driver.input(value::Time::ZERO, Input::Network(false));
+    armed.driver.effects();
+    let (late, down) = armed.due()?;
+    armed.driver.input(late, Input::Network(true));
+    let socket = connected(&armed.driver.effects()).ok_or("the driver did not connect again")?;
+    armed.driver.input(
+        late,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    armed.driver.effects();
+    let (_, open) = armed.due()?;
+    Ok((forced(&down), forced(&open)))
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refetch: a provider switch while a refetch is with the
+/// provider, and the same switch while it is only due: the operations each leaves outstanding.
+fn switched(dir: &Path) -> Result<(usize, usize), String> {
+    let mut due = Armed::open(dir, "late-switched-due")?;
+    due.call(4, Some(2));
+    let mut asked_ = Armed::open(dir, "late-switched-asked")?;
+    asked_.due()?;
+    asked_.call(4, Some(2));
+    Ok((asked_.driver.outstanding(), due.driver.outstanding()))
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refetch: the provider's token becoming none in place, the
+/// deployment confirming it, then the clock past the old token's refetch: the forced token asks.
+fn emptied(dir: &Path) -> Result<usize, String> {
+    let mut armed = Armed::open(dir, "late-emptied")?;
+    let (op, _) = asked(&armed.call(4, Some(1))).ok_or("the authentication asked for no token")?;
+    let read = identity_read(&armed.token(value::Time::ZERO, op, None));
+    let confirmed = armed.confirm(read);
+    let (_, due) = armed.due()?;
+    Ok(forced(&confirmed) + forced(&due))
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refreshed: a relaunch whose provider answers its cached token,
+/// expired, which the deployment refuses: the forced token asks, the `Refused` effects, and the
+/// `Authenticate` frames naming the provider's fresh token on the socket dialed again.
+fn relaunched(dir: &Path) -> Result<[usize; 3], String> {
+    let (store, entropy) = store(dir, "late-relaunched")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, socket, _) = linked(store, entropy)?;
+    let now = value::Time::ZERO;
+    driver.input(
+        now,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: Some(1) },
+        },
+    );
+    let mut effects = driver.effects();
+    let (cached, _) = asked(&effects).ok_or("the relaunch asked for no token")?;
+    driver.input(
+        now,
+        Input::Token {
+            op: cached,
+            result: Ok(Some(jwt(1))),
+        },
+    );
+    effects.extend(driver.effects());
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: r#"{"type":"AuthError","error":"expired","baseVersion":0,"authUpdateAttempted":true}"#,
+        },
+    );
+    let mut refused = driver.effects();
+    if let Some(now) = driver
+        .wake()
+        .and_then(|wake| value::Time::decode(wake.at, wake.at))
+    {
+        driver.due(now);
+    }
+    refused.extend(driver.effects());
+    let asks = forced(&refused);
+    let (op, _) = asked(&refused).ok_or("the refused relaunch asked for no token")?;
+    effects.extend(refused);
+    driver.input(
+        now,
+        Input::Token {
+            op,
+            result: Ok(Some(jwt(2))),
+        },
+    );
+    let dialed = driver.effects();
+    let socket = connected(&dialed).ok_or("the relaunch did not dial again")?;
+    effects.extend(dialed);
+    driver.input(
+        now,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    let opened = driver.effects();
+    let fresh = frames(&opened)
+        .iter()
+        .filter(|frame| frame["type"] == "Authenticate" && frame["value"] == jwt(2))
+        .count();
+    effects.extend(opened);
+    let signed_out = effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Refused))
+        .count();
+    Ok([asks, signed_out, fresh])
+}
+
+/// Green where a refetch answered with no token signs the open socket out in place and reads the
+/// identity again; a refetch due while the network is down waits for the socket to open; a
+/// provider switch lets go of the refetch in flight; a confirmed empty token arms none; and a
+/// relaunch whose cached token expired resumes signed in under a forced one.
+///
+/// # Errors
+/// A store or driver failure.
+pub fn refetched_gate(dir: &Path) -> Result<bool, String> {
+    let (cleared, read) = nulled(dir)?;
+    let (down, open) = unreached(dir)?;
+    let (asked_, due) = switched(dir)?;
+    let emptied = emptied(dir)?;
+    let [asks, signed_out, fresh] = relaunched(dir)?;
+    let rows = [
+        (
+            "auth: a refetch answered with no token",
+            "Authenticate naming no one, identity reads",
+            (cleared, read),
+            "1, 1",
+            cleared == 1 && read == 1,
+        ),
+        (
+            "auth: a refetch due while the network is down",
+            "forced token asks (down, open again)",
+            (down, open),
+            "0, then 1",
+            down == 0 && open == 1,
+        ),
+        (
+            "auth: a provider switch while a refetch is in flight",
+            "operations outstanding (in flight, only due)",
+            (asked_, due),
+            "equal",
+            asked_ == due,
+        ),
+        (
+            "auth: a token emptied in place and confirmed",
+            "forced token asks",
+            (emptied, 0),
+            "0",
+            emptied == 0,
+        ),
+        (
+            "auth: a relaunch whose cached token expired",
+            "forced token asks, Refused, Authenticate frames of the fresh token",
+            (asks + fresh, signed_out),
+            "2, 0",
+            asks == 1 && fresh == 1 && signed_out == 0,
+        ),
+    ];
+    let mut holds = true;
+    for (name, unit, counts, bound, held) in rows {
+        holds &= held;
+        println!(
+            "{}",
+            super::gate("L2", name, unit, (1, 1), counts, bound, held)
+        );
+    }
     Ok(holds)
 }

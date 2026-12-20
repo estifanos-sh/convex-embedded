@@ -4690,6 +4690,7 @@ const GROUPS: [Group; 43] = [
     ("token", super::late::token_gate),
     ("refreshed", super::late::refreshed_gate),
     ("offline", super::late::offline_gate),
+    ("refetched", super::late::refetched_gate),
     ("refollowed", super::reopened::paged::refollowed_gate),
     ("reset", super::late::reset_gate),
     ("held", held),

@@ -375,13 +375,13 @@ extension Wire {
   struct RemoteOptions {
     var url: String
     var convexClientHeader: String?
-    var authRefreshTokenLeewaySeconds: UInt32?
+    var authRefreshTokenLeewaySeconds: Double?
     var schemaHash: String
     var moduleGraphHash: String
     var contractId: String
     var label: String
 
-    init(url: String, convexClientHeader: String? = nil, authRefreshTokenLeewaySeconds: UInt32? = nil, schemaHash: String, moduleGraphHash: String, contractId: String, label: String) {
+    init(url: String, convexClientHeader: String? = nil, authRefreshTokenLeewaySeconds: Double? = nil, schemaHash: String, moduleGraphHash: String, contractId: String, label: String) {
       self.url = url
       self.convexClientHeader = convexClientHeader
       self.authRefreshTokenLeewaySeconds = authRefreshTokenLeewaySeconds
@@ -1880,7 +1880,7 @@ extension Wire {
   static func writeRemoteOptions(_ out: Writer, _ value: RemoteOptions) throws {
     out.str(value.url)
     try out.option(value.convexClientHeader) { o0 in out.str(o0) }
-    try out.option(value.authRefreshTokenLeewaySeconds) { o0 in out.u32(o0) }
+    try out.option(value.authRefreshTokenLeewaySeconds) { o0 in out.f64(o0) }
     out.str(value.schemaHash)
     out.str(value.moduleGraphHash)
     out.str(value.contractId)
@@ -1890,7 +1890,7 @@ extension Wire {
   static func readRemoteOptions(_ input: Reader) throws -> RemoteOptions {
     let f_url = try input.str()
     let f_convexClientHeader = try input.option { try input.str() }
-    let f_authRefreshTokenLeewaySeconds = try input.option { try input.u32() }
+    let f_authRefreshTokenLeewaySeconds = try input.option { try input.f64() }
     let f_schemaHash = try input.str()
     let f_moduleGraphHash = try input.str()
     let f_contractId = try input.str()

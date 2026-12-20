@@ -1250,7 +1250,7 @@ function writeRemoteOptions(out: Writer, value: RemoteOptions): void {
     out.byte(0);
   else {
     out.byte(1);
-    out.u32(value.authRefreshTokenLeewaySeconds);
+    out.f64(value.authRefreshTokenLeewaySeconds);
   }
   out.str(value.schemaHash);
   out.str(value.moduleGraphHash);

@@ -19,6 +19,8 @@ inductive Input where
 inductive Step : State → Input → State → Prop where
   | Cached_Confirmed_Due {t_at : Nat} :
       Step .Cached .Confirmed (.Due t_at)
+  | Cached_Confirmed_Off :
+      Step .Cached .Confirmed .Off
   | Fresh_Confirmed_Due {t_at : Nat} :
       Step .Fresh .Confirmed (.Due t_at)
   | Fresh_Confirmed_Off :

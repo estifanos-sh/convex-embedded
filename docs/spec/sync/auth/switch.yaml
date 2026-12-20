@@ -58,15 +58,19 @@ Refreshed:
 Refetch:
   rule: >-
     A held token is fetched again, forced, before it expires, as Convex's `AuthenticationManager`
-    does: once the deployment confirms a token the provider gave from its cache (fetched unforced)
-    the session refetches at once, and once it confirms one fetched forced it refetches when the
-    token's lifetime (`exp` less `iat`) less the client's `authRefreshTokenLeewaySeconds` (10 by
-    default) has passed since the confirmation, at once when that is none and after at most 20
-    days; a token naming no lifetime, or one of 2 s or less, is never refetched. A refetch that
-    answers a new token authenticates it in place on the open socket (InPlace), which neither closes
-    nor dials; one that answers the same token, or fails, refetches no more until the next token is
-    confirmed; one that answers none runs the session signed out (Refused). A reconnect keeps the
-    wait; a refusal, a new source and a new token end it.
+    does. Only a non-empty token the deployment confirmed arms the refetch: one the provider gave
+    from its cache (fetched unforced) is due at once, and one fetched forced when its lifetime
+    (`exp` less `iat`) less the client's `authRefreshTokenLeewaySeconds` (10 by default, any number
+    taken as Convex takes it, none past 20 days and none below zero) has passed since the
+    confirmation; a token naming no lifetime, or one of 2 s or less, is never refetched. A due
+    refetch fires only while the link is open, so one that comes due down waits for the socket to
+    open again. A refetch that answers a new token authenticates it in place on the open socket
+    (InPlace), which neither closes nor dials and sends no held query again, as Convex's client
+    keeps its queries running; one that answers the same token, or fails, refetches
+    no more, and a reconnect re-arms it only on a fresh non-empty token confirmed; one that answers
+    none sends `Authenticate` naming no one, as Convex's `clearAuth`, and the session runs signed
+    out (Refused), reading the identity again. A refusal, a new source and a new token end the wait,
+    letting go of a refetch still with the provider.
   from: [InPlace, Refused, principles.Convex, principles.Events]
   machine:
     states:
@@ -77,12 +81,11 @@ Refetch:
       Off: {}
     inputs: { Confirmed: {}, Fired: {}, Token: { holds: { op: id } } }
     transitions:
-      Cached: { Confirmed: Due }
+      Cached: { Confirmed: [Due, Off] }
       Fresh: { Confirmed: [Due, Off] }
       Due: { Fired: [Asked, Off], Confirmed: Due }
       Asked: { Token: [Fresh, Off], Confirmed: Asked }
       Off: { Confirmed: Off }
-
 Ends:
   rule: >-
     An identity in the same partition takes the held answers up and continues, and an identity in
