@@ -9,8 +9,8 @@
 //! does, shows the purge's `rejected` revision through both, with its code: the view held
 //! throughout (`open`), closed while the space's trash list purges and opened once she is back
 //! (`trash`), and, as the React Native app's Home reads it, only Home's refused card and the
-//! page's history opened once she is back (`home`), on a device that never opened the page
-//! (`unopened`).
+//! page's history opened once she is back (`home`), and on a device that never opened the page,
+//! which shows it once a page holds the row (`unopened`; docs/spec/mutations/revisions.yaml, Own).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -313,9 +313,12 @@ fn purge(pack: &str, program: &str, dir: &Path, flow: Flow) -> Result<Vec<String
             flow.name()
         ));
     }
+    // A device that never held the page answers the deployment's copy until a page returns the
+    // row whole (docs/spec/mutations/revisions.yaml, Own), so `unopened` is judged once it is.
+    let unopened = flow == Flow::Unopened;
     let newest = shown(&world, 0, NEWEST);
     let newest_code = newest.as_ref().ok().and_then(rejected);
-    if newest_code.is_none() {
+    if newest_code.is_none() && !unopened {
         failures.push(format!(
             "{}: rev:newest shows {newest:?}, not the refused purge's rejected revision",
             flow.name()
@@ -326,7 +329,7 @@ fn purge(pack: &str, program: &str, dir: &Path, flow: Flow) -> Result<Vec<String
         Some(Value::Array(page)) => page.iter().filter_map(rejected).collect(),
         _ => Vec::new(),
     };
-    if listed_codes.is_empty() && !matches!(flow, Flow::Rn | Flow::RnHome) {
+    if listed_codes.is_empty() && !matches!(flow, Flow::Rn | Flow::RnHome | Flow::Unopened) {
         failures.push(format!(
             "{}: rev:list shows {listed:?}, holding no rejected revision",
             flow.name()
@@ -337,7 +340,7 @@ fn purge(pack: &str, program: &str, dir: &Path, flow: Flow) -> Result<Vec<String
     // reads then run on the device (docs/spec/mutations/revisions.yaml, Own).
     let mut kept = None;
     let answered = answered(&world);
-    if flow == Flow::Unopened {
+    if unopened {
         let held: Vec<_> = view(&page)
             .into_iter()
             .filter(|(watch, ..)| [PAGE, BLOCKS].contains(watch))
@@ -352,6 +355,11 @@ fn purge(pack: &str, program: &str, dir: &Path, flow: Flow) -> Result<Vec<String
             Some(Value::Array(page)) => page.iter().filter_map(rejected).collect(),
             _ => Vec::new(),
         };
+        if newest.is_none() || listed.is_empty() {
+            failures.push(format!(
+                "unopened: once the page is held, rev:newest shows {newest:?} and rev:list {listed:?}, not the refused purge's rejected revision"
+            ));
+        }
         kept =
             Some(serde_json::json!({ "rev:newest rejected": newest, "rev:list rejected": listed }));
     }
