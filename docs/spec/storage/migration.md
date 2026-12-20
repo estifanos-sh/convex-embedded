@@ -28,7 +28,8 @@ store finds the rows it held.
 
 Each identity's queue is cut at the first mutation the schema refuses (by placement, and after-images
 against the validator with collaborative fields optional), with what depends on it; each cut call
-stays a rejected revision and is settled in the outbox by the first reconcile of its partition after
+stays a rejected revision, its `rejected` item carried by the cutover's commit (storage/outbox.md,
+Kept), and is settled in the outbox by the first reconcile of its partition after
 the cutover (storage/outbox.md, Reconcile), its held records leaving there each field the target
 still holds as chunks, so no such row shows its write (one the cut placed on the device
 keeps it, the device's own row). The copy carries no held state of a field the target holds no
@@ -62,5 +63,6 @@ changes: the field store, the id mappings with the synced rows' heads they hold 
 lineages, scheduled jobs, uploads, stored files, page memberships and retained results, the address
 book, which no browse rebuilds on a schema change, the keyrings a device verified, and a session's
 state, whose cells stand on the rows the copy carries; and of the counts and the meta, only the
-upload count, the identity state and its results' confirmation. Nothing else of a generation
-outlives a schema change.
+upload count, the identity state and its results' confirmation, and of each partition the restore
+it owes and the ids of the rows its deletes recorded meanwhile (storage/outbox.md, Restored).
+Nothing else of a generation outlives a schema change.

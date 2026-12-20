@@ -19,6 +19,21 @@ its collaborative fields, and a collaborative value folded after the commit show
 Dispatch, settle and the revision archive read the store's form at a point read, never the call
 here, which only an open, a carry or a compaction reads (Index).
 
+A keep of format 6, 7, 8, 9 or 10 kept each `rejected` revision as the store's revisions table then
+held it, a `row` item of table `__e_revisions` (Items), the same name in every one of those
+formats, and those bytes are the outbox's own, frozen as written: the upgrade to 11 reads them
+(Key), and nothing else of the outbox names that table. In each of those formats its `VALUE` holds
+`revId`, `mutationId`, `table` and `rowId`, strings; `origin`, `"rejected"` in every one kept,
+since a keep kept no other; `status`, a string; `createdAt`, a float; `code`, a string, and `data`,
+a value, each absent where the refusal named none; `deleted`, a boolean; `value`, absent where no
+image held the fields the write left; and `_creationTime`. `value` is Convex JSON bytes (`$bytes`)
+holding those fields in the value codec's canonical encoding (`crates/value`), but in a file of
+format 6 that a build before that encoding wrote, where it is the fields themselves as a Convex
+JSON object; the upgrade reads either, by its JSON. It writes each as
+`{"rejected":[table,rowId,revId],"identity":KEY,"mutation":mutationId,"created":createdAt,"code":code,"data":data,"value":VALUE}`,
+`code` and `data` `null` where absent, `VALUE` `null` where `deleted` is true, else the fields as
+Convex JSON, absent where `value` is; it reads no other field.
+
 ## Key
 
 Formats 8, 9, 10 and 11 are sealed under the store's key (storage/cipher.md, Key) with AES-256-GCM (NIST SP
@@ -37,11 +52,13 @@ is written fresh: before its region it copies every item its index names, a part
 `left` in the other kept file (Shelved) before its runs in the kept file the index names, to the end of the other kept file,
 each partition's rows and revisions in the order they held and then its files and pairs, in runs
 of their own (Shelved), each frame sealed under format 11's additional data (Frame) and each `row`
-item of the store's revisions table written as the `rejected` item it stands for (Version), and
+item of table `__e_revisions` written as the `rejected` item it stands for (Frozen), and
 orders that file before the region's header, since a kept file is read in the format of the index
 naming it. So no index of format 11 names a run of an earlier format or a run `left`. The index it
 writes names the copy alone and no `clears`: `laid` the items copied and `moves` 0 when that kept
-file held no bytes, else `laid` 0 and `moves` the items copied, so a copy is due at once (Compact).
+file held no bytes. When it held bytes, no copy laid that file from its start, so the index's
+`laid` is 0 and its `moves` the items copied past those bytes, and that makes a copy due by a
+trigger of its own, whatever the upgrade copied, none included (Compact).
 One of 6 or 7 is written under a newly drawn id, and one of 8, 9 or 10 keeps its id. Once a sync
 makes that durable, the earlier file of calls and then the kept file the current file does not
 name (Version, byte 11) are emptied and synced, and an open that finds, beside a current file of
@@ -86,8 +103,8 @@ store leaves them.
 
 ## Version
 
-This version writes format 11 and reads 6, 7, 8, 9, 10 and 11 (1 to 5 were never released), 6 being 7 with
-no call naming a receipt: big-endian integers,
+This version writes format 11 alone and reads 6, 7, 8, 9, 10 and 11 (1 to 5 were never released),
+6 being 7 with no call naming a receipt: big-endian integers,
 checksums the low 32 bits of XXH64 seed 0; a file of calls is a 36-byte header at byte 0, the same
 header again at byte 16384, zeros between, then frames from byte 16420; a kept file is frames alone,
 read in the format of the file of calls whose kept index names them. The copy is what orders the two
@@ -120,9 +137,8 @@ Bytes 0–35 keep format 7's layout and checksum, so a build that reads 7 finds 
 another version and refuses it, every byte left (Incompatible). Format 9 is 8 with byte 8 `0x09`
 and each payload its records (Records); its header, frame envelope, nonces and additional data are
 8's, so a build that reads 8 refuses 9 by its header, every byte left. Format 10 is 9 with byte 8
-`0x0A`, whose kept files may hold pairs (Items); a file of 9 an open finds current is read as it
-lies, its kept runs where they lie, and written again as 10 by a compaction, as 8 is as 9, and a
-build that reads 9 refuses 10 by its header, every byte left.
+`0x0A`, whose kept files may hold pairs (Items); a build that reads 9 refuses 10 by its header,
+every byte left.
 
 Format 11 is 10 with byte 8 `0x0B`, byte 10 `0x01` when its outbox was shut (closed with its last
 sync landed) and `0x00` otherwise, byte 11 the kept file every kept index of the file of calls
@@ -137,10 +153,9 @@ files of calls may hold items beside their calls (Records), its kept files may h
 deletion, a `rejected` revision and its retraction beside rows and pairs (Items), its kept index
 counts the items a copy and the moves since it laid, names each partition a `cleared` named since
 (Compact) and names no run `left` (Shelved), and a chunk of a kept file's bytes is sealed under
-additional data of its own (Frame), so no chunk reads as an item. A file of 10 an open finds current is read as it lies, its
-store of an earlier layout and emptied (Key), and written again as 11 by a compaction that copies
-its kept runs (Key), writing each `row` item of the store's revisions table a keep of format 6 to
-10 wrote as the `rejected` item it stands for; a build that reads 10 refuses 11 by its header, every byte left.
+additional data of its own (Frame), so no chunk reads as an item. A file of 6 to 10 an open finds
+current is written again as 11 by the upgrade (Key, Frozen); a build that reads 10 refuses 11 by
+its header, every byte left.
 This one paragraph and the table rows above are format 11's whole layout: the version that first
 writes 11 writes all of it.
 
@@ -353,7 +368,8 @@ there, as its store's own references leave it; a compaction writes each kept row
 bound renames since the region again at the end of its kept file, read through them, each of its
 `rejected` items with its `VALUE` read through them and its `ROW` as filed (mutations/revisions.yaml,
 Denial), and each of its `gone` and `retracted` items as it lies, all in the order they held, after
-the move dropped the runs of every partition the region clears, and names those runs instead, the
+the move dropped the runs of every partition the region clears, and names those runs instead of
+the partition's row and revision runs, its file and pair runs named as they were (Shelved), the
 kept file ordered before the region's header (Kept). A partition the rewrite cannot read, or every partition while a restore holds the
 runs still (Restored), keeps its runs, and its renames are written again in the region as its
 `bound` frame, so the compaction goes on and the next one rewrites it.
@@ -413,8 +429,9 @@ the next open reads both again (`lean/Embedded/Shelf.lean`, `Step.fallback`, `St
 One of the earlier epoch, whose header holds and a read of whose region or frames fails, is left:
 the open leaves it whole and writes the current file's header again, both copies, naming it left
 (Version), synced before any later frame, and the store serves from the current file. While it is
-left nothing compacts, no copy runs, no restore reads a kept run and no kept file is emptied: the
-current file grows by each append. Each open reads the left file again, and once it reads whole,
+left nothing compacts, no copy runs, no restore reads a kept run, no kept file is emptied, and no
+keep runs nor is a store this build reads emptied, since a keep runs a due compaction first and an
+emptying waits on its re-keep and fence (Kept, Restored): the current file grows by each append. Each open reads the left file again, and once it reads whole,
 each live call it holds that no frame of the current file names, as a call or `settled`, is
 appended to the current file coded (Coded), read through every rename, after the bases it stands
 on, or whole once the current file holds a base of a row it stands on, its receipt with it, its
@@ -426,10 +443,15 @@ cut between them rejoins nothing twice (`Step.leave`, `Step.join`). While any fi
 reads a kept run or changes a kept file but by appending to it (`left_reads`).
 
 An open that finds both files left refuses `EMBEDDED_STORAGE`, every byte left, and the next open
-reads again. So does one whose current file is of format 6 to 10 beside a left one, since the
-upgrade's compaction writes its region over the other file of calls (Key); once the left one reads
-whole, that compaction lays too each live call it holds that the current file lacks, as a rejoin
-appends them.
+reads again. So does one whose current file is of format 6 to 10 beside a file of calls a read of
+which fails, writing no header: the upgrade's compaction writes its region over that file (Key),
+and the store opens only once the upgrade ran. Once that file reads whole, the open reads the files
+again: it picks the current file over both headers (Current) and upgrades from that file alone,
+appending nothing to either. A file of the earlier epoch holds no live call the current one lacks,
+since the compaction that made the current file laid every live call, and one of the later epoch
+that reads whole holds the newest region that holds, so it is the current file; either way the
+upgrade's compaction writes over a file holding no call the current one lacks, and this version
+writes no frame of format 6 to 10.
 
 ## Cut
 
@@ -475,9 +497,11 @@ frame's checksum (Tail).
 
 Once dead bytes of the current file of calls (settled calls, unused bases, older kept indexes,
 `settled` and `bound` records, items, dead batches and store records) match live ones, the kept rows it
-must write again (Renames) and a reserve's worth, or once a copy of the kept file is due or the file
-of calls a compaction left behind names a kept file the current one does not (both below), the next
-append, or a restore once its index lands, first writes the store record and its live batches in sequence, then the live calls, each
+must write again (Renames) and a reserve's worth, or once a copy of the kept file is due and can run
+(no file of calls is left, no restore holds the runs still, every index landed since the last fence
+or barrier names one kept file (storage/lifecycle.yaml, Copied) and neither file of calls names the
+other: below), or once the file of calls a compaction left behind names a kept file the current
+one does not (below), the next append, or a restore once its index lands, first writes the store record and its live batches in sequence, then the live calls, each
 coded (Coded), after the bases it stands on (Base) and before its framing, renames applied, the
 other live bases, and the kept index, as the other file's region under the next
 epoch, past every epoch a header read names, a piece at a time, header last (its two copies in one write), then its own frames after them: at most about twice the live
@@ -503,9 +527,12 @@ by what it found live, so a count that reads wrong costs no more than the bytes 
 the other file empty, synced, since a write that failed may have landed whole. No compaction runs while a file of calls is left (Left). Items a newer one stands over and the
 runs a move dropped are dead bytes of the kept file that no count of bytes knows, since a `gone` or
 a smaller row frees more than its own bytes, so the kept index counts items: a copy of the kept file
-is due once its `moves` exceed its `laid`, or its `clears` names a partition, or, for the bytes no
-item counts (a shelved partition's, a large file's chunks), once the kept file's bytes no live run
-holds match those runs and a reserve's worth (Reserve). The first compaction
+is due once its `moves` exceed its `laid`, or its `clears` names a partition, or once its `laid` is
+0 while the kept file holds bytes: no copy laid that file from its start, which the upgrade leaves
+when it copied into a kept file that already held bytes (Key), whatever it copied, and which every
+other index leaves only with its `moves` past its `laid`; or, for the bytes no item counts (a
+shelved partition's, a large file's chunks), once the kept file's bytes no live run holds match
+those runs and a reserve's worth (Reserve). The first compaction
 that runs while one is due, no file of calls is left and no restore holds the runs still (Restored)
 copies them to the other kept file, each partition's rows and revisions in runs of their own and
 its files and pairs in others (Shelved), then moves the region's items past them (Kept), orders
@@ -517,8 +544,8 @@ adds the items it lays to `moves` too: a keep and a rewrite of a partition's ren
 (Renames). So `moves` passes
 `laid` once the kept file's dead items match its live ones, with no count of bytes, and a copy that
 cannot run, or fails, stays due. Each copy lays at most the items the last laid and those moved since
-(`lean/Embedded/Shelf.lean`, `copy_cost`). An index of format 10 or before counts as `laid` and
-`moves` 0 and no `clears`. A copy overwrites
+(`lean/Embedded/Shelf.lean`, `copy_cost`). A copy due that cannot run makes no compaction due, so
+no append begins one that cannot copy; the copy waits for the one that can. A copy overwrites
 only a kept file no index a power cut can read may name and neither file of calls names (its
 header's byte 11, Version): from an
 open until its first fence or barrier that is neither, and after one every kept file an index since
@@ -526,15 +553,16 @@ names stays so until the next, since a barrier lands nothing written after it be
 ordered (storage/durability.md, Barrier); a copy that cannot run, or fails, leaves the runs where
 they lie, and what it wrote, or what a compaction that then failed left of its copy, goes at the
 next fence or barrier, since no index names it (storage/lifecycle.yaml, Copied). A kept file is
-emptied once an index a fence or a barrier ordered names none of its bytes, no file of calls is
-left and neither file of calls names it, and an open's first fence or barrier, after the open
+emptied once a fence or a barrier ordered an index naming none of its bytes and the file of calls
+that replaced each one naming it, no file of calls is left and neither file of calls names it, and an open's first fence or barrier, after the open
 synced all its current file holds, header too (Rewritten), empties the one neither names: the kept
 file a copy retired stays, named by the file of calls the compaction left behind, until the next
 compaction writes over that file, so an open whose newer region does not hold reads the older file
 of calls with its kept runs whole (Current). That compaction is due from the copy on (above), so
 it begins at the first append once a sync made the copy's region durable (Synced), and the fence
 after it empties the retired kept file, what a `cleared` dropped with it, at the cost of one copy's
-dead bytes for one more compaction (`lean/Embedded/Shelf.lean`, `copied_clean`, `cleared_gone`). The emptying is
+dead bytes for one more compaction (`lean/Embedded/Shelf.lean`, `copied_clean`, `cleared_gone`;
+no step writes over a slot a file of calls on disk names, `spares`). The emptying is
 ordered behind what it waited for at a barrier and synced at a fence, so the truncate itself is
 durable.
 A compaction runs only once a sync has made the current file the one a power cut keeps.
@@ -554,9 +582,8 @@ on; a copy-on-write disk (APFS) may refuse the cut too, and that call answers
 
 ## Synced
 
-With a call, a batch, an item or a partition in the kept index's `clears` live, a compaction runs only
-after a sync made the current file durable,
-since it overwrites the file a power cut falls back to; the file it leaves keeps everything until
+A compaction runs only after a sync made the current file durable, whatever is live, since it
+overwrites the file a power cut falls back to (`lean/Embedded/Shelf.lean`, `Step.compact`); the file it leaves keeps everything until
 the next. An append that finds one due before then begins none, and none asks a fence for it: it
 waits for the next fence that syncs the current file (a fence asked, storage/durability.md, Asked;
 a flush; a close), after which the next append begins it, so the file grows by no more than the
@@ -635,10 +662,11 @@ of kind `0x06` in the commit's frame (Records), so a power cut keeps an item exa
 the commit (Order) and no commit pays a sync of its own. A clear (sync/auth/partitions.yaml, Clear)
 carries one `cleared` item of its partition instead of an item a row. A schema change that drops a
 table carries none, its rows staying kept as a restore keeps a row the schema no longer declares
-(Restored); a cutover that declares local a table the schema before replicated carries, in its
-commit, the `row` item of each row of it the candidate holds, since no commit before it carried
-one; nor do a migration's copy into its candidate generation and its deletion of the replaced
-one (storage/migration.md, Candidate, Replaced), whose rows are the rows kept, nor a restore's writes,
+(Restored); a cutover carries, in its commit, the `row` item of each row the candidate holds of a
+table it declares local that the schema before replicated, and the `rejected` item of each
+revision its queue policy left `rejected` (storage/migration.md, Policy), since no commit of the
+active generation carried one; nor do a migration's copy into its candidate generation and its deletion of the replaced
+one (storage/migration.md, Candidate, Replaced), whose rows are otherwise the rows kept, nor a restore's writes,
 since what they write is what its items hold. A key's newest item stands and every older one is
 dead, as is every item of a partition before its newest `cleared`, of any kind, items ordering as
 the kept index names their runs and then as the file of calls lays them. So every header a power cut
@@ -686,8 +714,8 @@ upload waits, with its bytes, one deleted while its upload waits not kept, and e
 keyed by a device id, read in one walk of the partition's lineage entries. A store this build cannot
 read (another layout's, or bytes a checksum refuses: storage/end.md, Corrupt) is emptied with no
 keep, its bytes unreadable: of what only it held, the rows and revisions its commits kept survive
-it, and its waiting files and pairs do not. A keep first lands any kept index waiting and runs any
-compaction due, so what it then appends moves nothing; it writes its items at the end of the kept
+it, and its waiting files and pairs do not. A keep waits while a file of calls is left (Left), and
+first lands any kept index waiting and runs any compaction due, so what it then appends moves nothing; it writes its items at the end of the kept
 file, orders them, then appends the kept index naming them with every run before; a keep that fails
 empties nothing, so its items are dead and an index it appended is written over, synced, by the one
 before it. Once a sync made a keep's index durable, nothing writes the one before it again.
@@ -722,8 +750,8 @@ moves every item its file of calls holds into the kept file (Kept), so every ite
 lies in a kept run, and no restore runs while a file of calls is left (Left). A compaction that
 fails, or a file of calls left, refuses the open, the store emptied and no setup committed, so the
 next open empties it again, as one does after a power cut anywhere before that commit (`lean/Embedded/Shelf.lean`,
-`empties_again`). An emptying of a store this build reads waits until no header a power cut can
-leave passed rot: the re-keep and the fence after it land first, since an emptied store re-keeps
+`empties_again`). An emptying of a store this build reads waits while a file of calls is left
+(Left), its keep and compaction waiting, and until no header a power cut can leave passed rot: the re-keep and the fence after it land first, since an emptied store re-keeps
 nothing. It fences the current file of calls before it empties the store, even when no rot was
 passed and its keep writes nothing, so the store goes only once every commit before the emptying,
 and each item it carried, is durable. A restore keeps
@@ -732,7 +760,10 @@ only a row the store holds, inserts a row under a new id, or clears the partitio
 it owes. A delete in a partition that owes a restore records the row's id in the store, in its
 commit, and the restore writes no row so recorded (`skipped_gone`); a write of the row again, a
 revision refused again under its id among them, drops its id, and the end of the partition's debt
-drops them all, so they hold at most the partition's rows, one write a delete. So
+drops them all, so they hold at most the partition's rows, one write a delete. A schema change ends
+neither what a partition owes nor the ids its deletes recorded: its candidate carries both
+(storage/migration.md, Carried), and a change that owes a restore again keeps the ids already
+recorded (`lean/Embedded/Shelf.lean`, `Debt.owe`). So
 every row a restore writes is the one its commits wrote (`lean/Embedded/Shelf.lean`,
 `restore_holds`). Once the store stands in a partition it owes, after the calls it carries are
 queued again (Reconcile) and any kept index waiting is written, the restore holds the kept runs

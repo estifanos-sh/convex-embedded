@@ -374,3 +374,4 @@ Copied:
     - Embedded.Shelf.copy_inv
     - Embedded.Shelf.copied_clean
     - Embedded.Shelf.copy_cost
+    - Embedded.Shelf.spares
