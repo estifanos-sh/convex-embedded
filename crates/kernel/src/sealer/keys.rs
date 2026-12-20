@@ -1541,7 +1541,7 @@ impl Keys {
             .collect();
         keys.pin_held();
         keys.anchor();
-        let proposed = keys.reroot_held(held.proposed.into_values().collect());
+        let proposed = keys.reroot_held(held.proposed.into_values().collect(), resolve);
         let mut unsent: BTreeMap<(Digest, [u8; 16], String), Option<Vec<u8>>> = held
             .unsent
             .iter()

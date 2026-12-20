@@ -2,9 +2,9 @@
 
 use super::{
     APPEND, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, Holder, KEY_ID, Key, KeyringOwed,
-    KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Rooted, STAGED,
-    Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing, settled, staging, text,
-    wrap_of,
+    KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Resolve, Rooted,
+    STAGED, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing, settled,
+    staging, text, wrap_of,
 };
 
 impl Keys {
@@ -369,7 +369,11 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Hosted
-    pub(super) fn reroot_held(&mut self, proposed: Vec<KeyringProposed>) -> Vec<KeyringProposed> {
+    pub(super) fn reroot_held(
+        &mut self,
+        proposed: Vec<KeyringProposed>,
+        resolve: Resolve<'_>,
+    ) -> Vec<KeyringProposed> {
         let mut rest = Vec::with_capacity(proposed.len());
         for kept in proposed {
             let first = kept
@@ -377,7 +381,9 @@ impl Keys {
                 .first()
                 .and_then(|entry| seal::read(&entry.bytes, Entry::decode).ok());
             match first {
-                Some(entry) if matches!(entry.body.op, Op::Root { .. }) => self.rerooted(kept),
+                Some(entry) if matches!(entry.body.op, Op::Root { .. }) => {
+                    self.rerooted(kept, resolve);
+                }
                 _ => rest.push(kept),
             }
         }
@@ -385,7 +391,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Hosted
-    fn rerooted(&mut self, kept: KeyringProposed) {
+    fn rerooted(&mut self, kept: KeyringProposed, resolve: Resolve<'_>) {
         let KeyringProposed {
             root,
             append,
@@ -428,6 +434,22 @@ impl Keys {
             return self.answered_proposal(root);
         }
         let name = (table.clone(), row.clone());
+        // docs/spec/sync/keys.yaml, Borne
+        let unfiled = |table: &str, row: &str| {
+            value::Minted::decode(row).is_some() && resolve(table, row).as_deref() == Some(row)
+        };
+        let carrier = if unfiled(table, row) {
+            Some(name.clone())
+        } else {
+            owed.iter()
+                .find(|each| {
+                    !each.removed && each.user == self.user && unfiled(&each.members, &each.member)
+                })
+                .map(|each| (each.members.clone(), each.member.clone()))
+        };
+        if let Some(carrier) = carrier {
+            self.borne.insert(root, (carrier, u64::MAX));
+        }
         let key = decoded.iter().find_map(|entry| match &entry.body.op {
             Op::Key { id, .. } => Some(*id),
             _ => None,

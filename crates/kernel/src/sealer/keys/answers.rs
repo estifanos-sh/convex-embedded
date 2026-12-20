@@ -43,6 +43,7 @@ impl Keys {
         let held = result.ok().and_then(|value| number(value.get("length")));
         let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
         if held.is_some_and(|held| held >= length) {
+            self.borne.remove(&rooting.root);
             self.answered_proposal(rooting.root);
             if let Err(error) = self.rooted(rooting) {
                 self.unrootable = Some(unrootable(&error));
@@ -51,6 +52,7 @@ impl Keys {
         }
         let mut skipped = 0;
         let mut sent = None;
+        let mut first = None;
         for call in &rooting.calls {
             let entries = match call.get("entries") {
                 Some(Value::Array(entries)) => u64::try_from(entries.len()).unwrap_or(u64::MAX),
@@ -60,7 +62,16 @@ impl Keys {
                 skipped += entries;
                 continue;
             }
-            sent = Some(self.sent(call.clone()));
+            let id = self.sent(call.clone());
+            first.get_or_insert(id);
+            sent = Some(id);
+        }
+        // docs/spec/sync/keys.yaml, Borne
+        if let (Some(first), Some((carrier, _))) = (first, self.borne.get(&rooting.root).cloned()) {
+            for append in self.appends.iter_mut().filter(|each| each.id >= first) {
+                append.carried = Some(carrier.clone());
+            }
+            self.borne.insert(rooting.root, (carrier, first));
         }
         match sent {
             Some(id) => {

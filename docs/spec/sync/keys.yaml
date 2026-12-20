@@ -1146,7 +1146,8 @@ Borne:
     for a root whose append a session ended unanswered: a log holding it orders it, and otherwise
     its calls are sent again as they were signed, as an append of their own, never carried twice.
     The calls stay in the keyring store as Ordered keeps a root's, never in the outbox
-    (storage/outbox.md, Frozen).
+    (storage/outbox.md, Frozen), and a reopen that finds their row or membership still unfiled
+    sends them with the push inserting it still.
   from: [Ordered, Added, Rooted, fields/sealed.Rooted, principles.Events, principles.NoLoss]
 
 Added:
