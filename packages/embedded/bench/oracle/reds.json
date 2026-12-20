@@ -848,27 +848,6 @@
     "cause": "the deployment resets Bob's socket and takes it again, and an invite he makes at once is refused EMBEDDED_UNHELD while his keys may still load, where sync/keys.yaml has keys.invite wait for them (EMBEDDED_UNHELD once no keys can come, never while they may); after a network change alone, or after a quiet, the invite is ordered"
   },
   {
-    "side": "oracle",
-    "class": "agreed | device # reaching the deployment lists a block of page # twice",
-    "steps": [
-      {
-        "op": "paste",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "crash",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 46,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "a paste into the room's first page, then a power cut: once the device reaches the deployment again its view lists a block of the page twice (seeds 27, 46, 134)"
-  },
-  {
     "side": "planted",
     "class": "answered | device #'s pages:get of page # shows other than the deployment answers",
     "steps": [
@@ -1102,35 +1081,6 @@
     "entropy": 97,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "a block inserted into a sample page whose space's audience the device has not yet answered is refused EMBEDDED_UNHELD"
-  },
-  {
-    "side": "oracle",
-    "class": "written | device # comments:react: EMBEDDED_UNHELD mutation argument references a hosted comments id that is not disclosed locally is not held on this device; its state has not been loaded",
-    "steps": [
-      {
-        "op": "react",
-        "at": 0
-      },
-      {
-        "op": "split",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "crash",
-        "at": 0
-      },
-      {
-        "op": "react",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 132,
-    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a reaction to a comment the device does not hold, once a power cut drops the first, is refused EMBEDDED_UNHELD instead of waiting for the deployment (docs/spec/mutations/online.yaml, Unheld)"
   },
   {
     "side": "device",
