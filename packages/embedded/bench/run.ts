@@ -104,6 +104,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
 // The product checks (bench/checks.ts), and beside them any `typists-N` or `typists-N-fields-F`.
 const CHECKS = [
   "converge",
+  "stalled",
   "converge-plain",
   "converge-edit",
   "nest",

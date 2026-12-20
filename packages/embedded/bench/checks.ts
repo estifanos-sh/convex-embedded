@@ -30,6 +30,7 @@ import { SwappedCheck } from "./swapped";
 import { RereadCheck } from "./reread";
 import { StaleCheck } from "./stale";
 import { TakenCheck } from "./taken";
+import { StalledCheck } from "./stalled";
 import { InsertsCheck } from "./inserts";
 import { BehindCheck } from "./behind";
 import { SeedsCheck } from "./seeds";
@@ -528,6 +529,7 @@ const SPECS: Record<string, Spec> = {
   swapped: { devices: 1, notes: 0, into: one },
   stale: { devices: 1, notes: 0, into: one },
   taken: { devices: 1, notes: 0, into: one },
+  stalled: { devices: 1, notes: 0, into: one },
   copied: { devices: 2, notes: 0, into: one },
   letgo: { devices: 1, notes: 0, into: one },
   pushes: { devices: 1, notes: 0, into: one },
@@ -935,6 +937,8 @@ if (workload === "search") {
   await new SwappedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "stale") {
   await new StaleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "stalled") {
+  await new StalledCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "taken") {
   await new TakenCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "letgo") {

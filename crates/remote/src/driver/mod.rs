@@ -1948,11 +1948,16 @@ impl RemoteDriver {
         at: Option<Timestamp>,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        if let Identity::Paused { held } | Identity::Unaccepted { held } = &mut self.identity
-            && matches!(waiter, Waiter::Push | Waiter::Seed { .. } | Waiter::Upload)
-        {
-            held.push((waiter, result, at));
-            return Ok(());
+        match (&mut self.identity, waiter) {
+            (
+                Identity::Unaccepted { held },
+                Waiter::Push | Waiter::Seed { .. } | Waiter::Upload,
+            )
+            | (Identity::Paused { held }, Waiter::Seed { .. } | Waiter::Upload) => {
+                held.push((waiter, result, at));
+                return Ok(());
+            }
+            _ => {}
         }
         match waiter {
             Waiter::Push => {
@@ -2209,6 +2214,11 @@ impl RemoteDriver {
             );
             self.rows.tell(&self.pulls.scope, tick);
             if !self.replay.fenced() && !matches!(self.identity, Identity::Unaccepted { .. }) {
+                let answered = self.pushes.answered;
+                tick.merge(self.pushes.settle(&mut self.session)?);
+                if self.pushes.answered != answered {
+                    self.rows.unpark(&mut self.session)?;
+                }
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
             return Ok(Next::Fields(false));

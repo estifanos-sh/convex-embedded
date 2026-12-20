@@ -15,9 +15,14 @@ Paused:
   rule: >-
     Until that identity answers, the session files nothing the deployment answered under its token:
     a page's or a watch's answer stays unread, read once the identity has answered as the newest
-    transition holds it, so as the identity that transition names; a push's, a field open's and an
-    upload's answer is held; no upload or download walk begins; and mutations and actions asked
-    meanwhile go after the new `Authenticate`, in order. What reads no such answer goes on: the scope
+    transition holds it, so as the identity that transition names; a field open's and an upload's
+    answer is held; no upload or download walk begins; and mutations and actions asked meanwhile go
+    after the new `Authenticate`, in order. A push's answer is filed as it comes, and the next push
+    goes on it: the deployment ran the push under the identity the replica is bound to, or answered
+    it `unbound`, writing nothing (mutations/admission.yaml, Bound, Partitioned), so it files
+    nothing another identity owns, and the lane waits on no transition, which a deployment whose
+    sync worker retries its query updates stops sending on a live socket while it still answers
+    mutations and pings. What reads no such answer goes on: the scope
     is written, its pages are subscribed and the push lane sends at once, beside the identity read,
     unless the identity's last answer was other than an accept (sync/replication.yaml, Unaccepted), so
     a start sends its `Authenticate`, its watches and its first push for the partition its store
@@ -29,7 +34,14 @@ Paused:
     followed fields are taken up; and the deployment's own queries publish to the host, never to
     the store. The pause ends only on the identity's answer, the provider failing to give a token,
     `stop` or another change.
-  from: [InPlace, principles.Authorization, principles.Events]
+  from:
+    [
+      InPlace,
+      mutations/admission.Bound,
+      principles.Authorization,
+      principles.Events,
+      principles.NoLoss,
+    ]
 
 Refreshed:
   rule: >-

@@ -291,7 +291,7 @@ whole as a typist does: it writes `a`, its main thread blocks until the store th
 write's answer, then writes `ab`, and writes the next answer it is handed with `c`; every answer
 handed after `ab` holds `b` and the note ends `abc`, the interleaving `typists-10` lost a keystroke
 to, docs/spec/queries/watches.yaml, Taken and docs/spec/fields/base.yaml, Device,
-`bench/taken.ts`), `copied` (two devices watch one paper's page of blocks while the deployment
+`bench/taken.ts`), `stalled` (one device behind a hop that drops every `Transition` once its first write settled, as a deployment's sync worker retrying a query update that fell out of retention stops sending them on a live socket while it answers each mutation and pings: signed out, signed in, and signed in with its token installed again after the stall began, the device writes 20 rows one at a time, and the deployment holds all 21 in each, its writes never waiting on a transition, docs/spec/sync/auth/switch.yaml, Paused, `bench/stalled.ts`), `copied` (two devices watch one paper's page of blocks while the deployment
 and one device insert and type blocks, the other types into all of them, the deployment then
 inserts empty blocks it and the second device type into at once, and both devices reconnect three
 times while the two type on: no answer either watch hands back holds a block without its content,
