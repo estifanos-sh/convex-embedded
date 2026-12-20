@@ -782,8 +782,9 @@ value it answered as a receipt of its writer under that id and the writer's `rea
 push moves while the call is unanswered. A resend after a close took the answer finds that receipt in
 the same call, which unwinds the run's writes and answers the receipt's value. A refusal commits
 nothing and files no receipt, so its resend runs again. The receipt retires once the writer's
-acknowledgement passes that `readyThrough` (mutations/admission.yaml, Retired), for its device sends
-no push past the call before it holds the answer (runtime/kernel.yaml, Barred); a value too large for
+acknowledgement reaches that `readyThrough`, or the writer is sealed (mutations/admission.yaml,
+Retired), for its device sends no push past the call before it holds the answer (runtime/kernel.yaml,
+Barred); a value too large for
 one receipt document is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`.
 
 ## Dropped

@@ -240,6 +240,8 @@ export class Replicas {
           clock: 0,
           sealed: true,
         });
+        // docs/spec/storage/outbox.md, Twice
+        await scheduler.runAfter(0, RETIRE, { writer, after: -1, acked: -1, ready: -1 });
         continue;
       }
       if (row.sealed === true || row.root !== root || row.identity !== identity) continue;

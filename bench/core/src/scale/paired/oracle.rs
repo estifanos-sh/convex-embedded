@@ -26,7 +26,8 @@
 //! and at `quiet`, both devices online and the world settled: **settled**, every call a device not
 //! stalled made has settled; **lost**, the deployment holds every
 //! page and block either device made and still holds, and every reaction called; **twice**, no
-//! reaction more than was called (docs/spec/storage/outbox.md, Twice); **online**, each device's open view shows
+//! reaction more than was called (docs/spec/storage/outbox.md, Twice); **retired**, no forwarded
+//! call's receipt its writer acknowledged; **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them; **answered**, each view of a room page
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
 //! the deployment does not hold. At `gather`, both devices' networks up and the deployment refusing
@@ -1753,6 +1754,27 @@ impl Rooms {
                     },
                     format!(
                         "the deployment counts {held} reactions to a comment of the {made} made"
+                    ),
+                ));
+            }
+        }
+        // docs/spec/mutations/admission.yaml, Retired; docs/spec/storage/outbox.md, Twice
+        let admissions = self.world.socket.rows("admissions")?;
+        for receipt in self.world.socket.rows("receipts")? {
+            let (Some(forwarded), Some(ready)) =
+                (receipt["forwarded"].as_str(), receipt["ready"].as_i64())
+            else {
+                continue;
+            };
+            let acked = admissions
+                .iter()
+                .find(|row| row["writer"] == receipt["writer"])
+                .and_then(|row| row["acked"].as_i64());
+            if acked.is_some_and(|acked| acked >= ready) {
+                self.failed.push((
+                    "retired",
+                    format!(
+                        "the deployment keeps forwarded call {forwarded}'s receipt its writer acknowledged"
                     ),
                 ));
             }

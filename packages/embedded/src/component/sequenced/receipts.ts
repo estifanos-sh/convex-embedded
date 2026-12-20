@@ -503,7 +503,7 @@ export class Receipts {
     // {@link Twice}
     for await (const { _id } of ctx.db
       .query("receipts")
-      .withIndex(FORWARDS, (q) => q.eq("writer", writer).gte("ready", after).lt("ready", acked))) {
+      .withIndex(FORWARDS, (q) => q.eq("writer", writer).gte("ready", after).lte("ready", acked))) {
       await ctx.db.delete("receipts", _id);
       if ((await meter.shortfall(line)) !== undefined) return after;
     }
