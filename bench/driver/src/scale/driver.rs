@@ -4681,7 +4681,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 42] = [
+const GROUPS: [Group; 43] = [
     ("closed", closed),
     ("panicked", panicked),
     ("unaccepted", super::late::unaccepted_gate),
@@ -4689,6 +4689,7 @@ const GROUPS: [Group; 42] = [
     ("placed", placed),
     ("token", super::late::token_gate),
     ("refreshed", super::late::refreshed_gate),
+    ("offline", super::late::offline_gate),
     ("refollowed", super::reopened::paged::refollowed_gate),
     ("reset", super::late::reset_gate),
     ("held", held),

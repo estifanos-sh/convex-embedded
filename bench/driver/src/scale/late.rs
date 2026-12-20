@@ -121,6 +121,87 @@ fn token(dir: &Path) -> Result<(usize, usize), String> {
     Ok((sent, refused))
 }
 
+/// docs/spec/sync/driver.yaml, Link: the forced token after a refusal is still with the provider
+/// when the network goes down; the sockets the late token connects while offline, and the token
+/// asks and sockets once the network comes back.
+fn offline(dir: &Path) -> Result<(usize, usize), String> {
+    let (store, entropy) = store(dir, "late-offline")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, socket, _) = linked(store, entropy)?;
+    let now = value::Time::ZERO;
+    driver.input(
+        now,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: Some(1) },
+        },
+    );
+    driver.effects();
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: r#"{"type":"AuthError","error":"refused","baseVersion":0,"authUpdateAttempted":true}"#,
+        },
+    );
+    let mut forced = driver.effects();
+    if let Some(now) = driver
+        .wake()
+        .and_then(|wake| value::Time::decode(wake.at, wake.at))
+    {
+        driver.due(now);
+    }
+    forced.extend(driver.effects());
+    let (link, _) = asked(&forced).ok_or("the refused session asked for no token")?;
+    driver.input(now, Input::Network(false));
+    driver.input(
+        now,
+        Input::Token {
+            op: link,
+            result: Ok(Some("late".to_owned())),
+        },
+    );
+    let dialed = driver.effects();
+    let offline = dialed
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Connect { .. }))
+        .count();
+    driver.input(now, Input::Network(true));
+    let back = driver
+        .effects()
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Connect { .. } | Effect::Auth { .. }))
+        .count();
+    Ok((offline, back))
+}
+
+/// Green where a token answered while offline connects no socket, and the network coming back
+/// dials again.
+///
+/// # Errors
+/// A store or driver failure.
+pub fn offline_gate(dir: &Path) -> Result<bool, String> {
+    let (offline, back) = offline(dir)?;
+    let holds = offline == 0 && back > 0;
+    println!(
+        "{}",
+        super::gate(
+            "L2",
+            "offline: a link's token answered after the network went down",
+            "sockets connected offline, dials once back",
+            (1, 1),
+            (offline, back),
+            "none, then some",
+            holds
+        )
+    );
+    Ok(holds)
+}
+
 /// The `reset` requests among `effects`, by request id.
 fn resets(effects: &[Effect]) -> Vec<u64> {
     frames(effects)

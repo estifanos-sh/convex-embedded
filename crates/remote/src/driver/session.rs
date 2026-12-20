@@ -706,7 +706,7 @@ impl Session {
         match (up, self.link) {
             (true, Link::Down(Down::Failed | Down::Unreachable)) => self.begin()?,
             (false, Link::Down(Down::Failed)) => self.link = Link::Down(Down::Unreachable),
-            (false, Link::Open { .. } | Link::Dialed { .. }) => {
+            (false, Link::Open { .. } | Link::Dialed { .. } | Link::Token { .. }) => {
                 self.restart("offline".to_owned(), Close::Unknown, End::Offline);
             }
             _ => {}

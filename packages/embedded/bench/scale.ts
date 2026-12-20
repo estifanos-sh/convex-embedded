@@ -321,7 +321,8 @@ class Device {
       const waiting = this.pending.get(Number(said?.id));
       if (waiting === undefined) return;
       this.pending.delete(Number(said?.id));
-      if (said?.error !== undefined) waiting.reject(new Error(String(said.error)));
+      const error = text(said?.error);
+      if (error !== undefined) waiting.reject(new Error(error));
       else waiting.resolve(said?.answer);
     });
   }
