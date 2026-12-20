@@ -951,17 +951,20 @@ export class Keyrings {
   /** {@link Rooted} */
   async keyless(table: string, row: string): Promise<boolean> {
     const [lineage = row] = await new Lineage(this.ctx.db).of([{ table, id: row }]);
+    let keyless = false;
     for (const named of new Set([row, lineage]))
-      for (const kind of ["staged", "keyed", "succeeded"] as const) {
+      for (const kind of ["staged", "keyed", "succeeded", "keyless"] as const) {
         const head = await this.ctx.db
           .query("keyrings")
           .withIndex("by_table_and_row_and_status", (q) =>
             q.eq("table", table).eq("row", named).eq("status.kind", kind),
           )
           .first();
-        if (head !== null) return false;
+        if (head === null) continue;
+        if (kind !== "keyless") return false;
+        keyless = true;
       }
-    return true;
+    return keyless;
   }
 
   /** {@link Succeeded}, {@link Hosted} */

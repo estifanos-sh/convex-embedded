@@ -73,3 +73,38 @@ export const prune = replicated.mutation({
     return null;
   },
 });
+
+/** A vault of `kind` inserted by the deployment's own code, which roots no keyring, with a secret
+ * holding `pay` plain when one is given: a sealed vault's is refused, an open one's written in the
+ * transaction that inserts it (docs/spec/fields/sealed.yaml, Rooted). */
+export const plant = replicated.mutation({
+  args: {
+    run: v.string(),
+    kind: v.union(v.literal("open"), v.literal("sealed")),
+    pay: v.optional(v.object({ owner: v.string(), salary: v.number() })),
+  },
+  handler: async (ctx, { run, kind, pay }) => {
+    const vault = await ctx.db.insert("vaults", { run, kind });
+    if (pay !== undefined)
+      await ctx.db.insert("secrets", { vault, n: 1, pay: await ctx.open([], () => pay) });
+    return vault;
+  },
+});
+
+/** A secret holding `pay` plain inserted into the vault `vault` by the deployment's own code. */
+export const stow = replicated.mutation({
+  args: { vault: v.id("vaults"), pay: v.object({ owner: v.string(), salary: v.number() }) },
+  handler: async (ctx, { vault, pay }) => {
+    await ctx.db.insert("secrets", { vault, n: 1, pay: await ctx.open([], () => pay) });
+    return null;
+  },
+});
+
+/** The vault `id` deleted by the deployment's own code. */
+export const drop = replicated.mutation({
+  args: { id: v.id("vaults") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.delete("vaults", id);
+    return null;
+  },
+});

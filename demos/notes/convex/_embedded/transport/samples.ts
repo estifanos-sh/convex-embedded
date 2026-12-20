@@ -7,17 +7,8 @@ import * as $app from "../../samples.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "samples").register([
-  "commented",
-  "finish",
-  "lock",
-  "named",
-  "paged",
-  "placed",
-  "workspace",
-  "written",
-]);
+const $transports = new Transports($app, "samples").register(["lock", "workspace"]);
 
-export const { commented, finish, lock, named, paged, placed, workspace, written } = $transports;
+export const { lock, workspace } = $transports;
 
 export const embeddedRun = new Transports($app, "samples").runs();

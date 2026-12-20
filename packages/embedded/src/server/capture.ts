@@ -351,7 +351,12 @@ export class Capture implements HostedWriter {
 
   /** {@link Rooted} */
   async keyless(table: string, id: GenericId<string>): Promise<boolean> {
-    if (this.installation.placements.keyed[table] === undefined) return false;
+    const keyed = this.installation.placements.keyed[table];
+    if (keyed === undefined) return false;
+    if (this.ledger.inserted(id)) {
+      const row = this.#inserted.get(id) ?? (await this.row(table, id));
+      return row !== null && row[keyed.field] !== keyed.keyed;
+    }
     return await this.#ask.runQuery(this.installation.component.keyrings.keyless, {
       table,
       row: id,

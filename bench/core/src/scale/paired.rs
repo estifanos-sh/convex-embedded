@@ -1658,6 +1658,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     defaulted(&mut world, judged)?;
     rooted(&mut world, judged)?;
     keyless(&mut world, judged)?;
+    unrooted(&mut world, judged);
     stamped(&mut world, judged)?;
     spread(&mut world, judged)?;
     orphaned(&mut world, judged)?;
@@ -3977,6 +3978,93 @@ fn spread(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         ),
     );
     Ok(())
+}
+
+/// `unrooted`: the deployment's own code inserts a sealed vault, which no device roots, and then
+/// writes a plain pay into it, weighs a plain pay against it, and does both again once it deleted
+/// the vault: each is refused `EMBEDDED_INVALID_ARGUMENT`, since only a keyless root makes a row
+/// keyless and a row no root names is keyed. The same code inserting a sealed vault and a plain pay
+/// into it in one transaction is refused too, decided by the field its own insert wrote, and an
+/// open vault so inserted holds its plain pay (docs/spec/fields/sealed.yaml, Rooted, Redacted).
+fn unrooted(world: &mut World, judged: &mut Judged) {
+    let run = format!("{RUN}-unrooted");
+    let pay = serde_json::json!({ "owner": "alice", "salary": 3.0 });
+    let refused = |answer: &Result<serde_json::Value, String>| {
+        answer
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.contains("EMBEDDED_INVALID_ARGUMENT"))
+    };
+    let said = |answer: &Result<serde_json::Value, String>| {
+        answer
+            .as_ref()
+            .map_or_else(Clone::clone, |_| "written".to_owned())
+    };
+    let planted = world.socket.write(
+        "paired:plant",
+        &serde_json::json!({ "run": run, "kind": "sealed" }),
+    );
+    let vault = planted.clone().unwrap_or(serde_json::Value::Null);
+    let stow = |world: &mut World| {
+        world.socket.write(
+            "paired:stow",
+            &serde_json::json!({ "vault": vault, "pay": pay }),
+        )
+    };
+    let weigh = |world: &mut World| {
+        world.socket.write(
+            "paired:weigh",
+            &serde_json::json!({ "vault": vault, "pay": pay }),
+        )
+    };
+    let stowed = stow(world);
+    let weighed = weigh(world);
+    let dropped = world
+        .socket
+        .write("paired:drop", &serde_json::json!({ "id": vault }));
+    let gone_stowed = stow(world);
+    let gone_weighed = weigh(world);
+    let at_once = world.socket.write(
+        "paired:plant",
+        &serde_json::json!({ "run": format!("{run}-once"), "kind": "sealed", "pay": pay }),
+    );
+    let open = world.socket.write(
+        "paired:plant",
+        &serde_json::json!({ "run": format!("{run}-open"), "kind": "open", "pay": pay }),
+    );
+    let held = open.as_ref().ok().and_then(|open| {
+        world
+            .socket
+            .rows("secrets")
+            .ok()?
+            .into_iter()
+            .find(|row| row["vault"] == *open)
+            .map(|row| row["pay"].clone())
+    });
+    judged.check(
+        "unrooted",
+        planted.is_ok()
+            && refused(&stowed)
+            && refused(&weighed)
+            && dropped.is_ok()
+            && refused(&gone_stowed)
+            && refused(&gone_weighed)
+            && refused(&at_once)
+            && held.as_ref().is_some_and(|held| {
+                held["owner"] == pay["owner"] && held["salary"].as_f64() == pay["salary"].as_f64()
+            }),
+        format!(
+            "the deployment planted a sealed vault: {}; its plain pay into it: {}; weighed against it: {}; deleted it: {}; then its plain pay: {}; weighed: {}; a sealed vault and its plain pay in one transaction: {}; an open one: {}, holding {held:?}",
+            said(&planted),
+            said(&stowed),
+            said(&weighed),
+            said(&dropped),
+            said(&gone_stowed),
+            said(&gone_weighed),
+            said(&at_once),
+            said(&open),
+        ),
+    );
 }
 
 /// `forged`: Alice creates a sealed vault and writes a pay into it; the deployment's own write then

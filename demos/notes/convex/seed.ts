@@ -5,9 +5,8 @@ import { internalAction } from "./_generated/server";
 import { IMAGE } from "./samples";
 
 /**
- * Seeds the workspace of the user signed up as `name`, once: the image the showcase page shows is stored first, then the
- * spaces are written, then the marks, a later write than the blocks they mark
- * (docs/spec/fields/kinds.yaml, Rich), with the savepoint taken after them.
+ * Seeds the workspace of the user signed up as `name`, once: the image the showcase page shows is
+ * stored first, then the spaces are written (`samples.workspace`).
  */
 export const run = internalAction({
   args: { name: v.string() },
@@ -24,8 +23,7 @@ export const run = internalAction({
       name,
       image: { storageId, size: bytes.byteLength },
     });
-    if (made !== null) await ctx.runMutation(internal.samples.finish, made);
-    else await ctx.storage.delete(storageId);
+    if (!made) await ctx.storage.delete(storageId);
     return null;
   },
 });
