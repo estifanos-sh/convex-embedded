@@ -143,11 +143,6 @@ export class Failures {
   }
 }
 
-/** Whether a failure is the device waiting on a key it does not hold (sealed.yaml, Unkeyed). */
-export function unheld(failure: Failure): boolean {
-  return failure.code === "EMBEDDED_UNHELD";
-}
-
 /** The app's refusal codes and the client's, said as the person reads them. */
 function sentence(code: string): string | undefined {
   return Object.hasOwn(FAILED, code) ? FAILED[code] : undefined;

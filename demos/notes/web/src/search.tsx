@@ -23,8 +23,7 @@ import {
 } from "@/components/ui/command";
 import { Named } from "./page";
 import { router } from "./lib/client";
-import { unheld } from "../../lib/failure";
-import { Banner, Empty, Loading, Region } from "./ui";
+import { Empty, Loading, Region } from "./ui";
 
 /** How many matches of each kind one space answers at first. */
 const FIRST = 8;
@@ -82,10 +81,7 @@ function Spaces(props: { query: string; close: () => void }): ReactElement {
   return (
     <>
       {spaces.results.map((space) => (
-        <Region
-          key={space.space._id}
-          fallback={(failure) => (unheld(failure) ? null : <Banner failure={failure} />)}
-        >
+        <Region key={space.space._id}>
           {space.space.kind === "private" ? (
             <Private space={space} query={props.query} close={props.close} />
           ) : (
@@ -98,7 +94,7 @@ function Spaces(props: { query: string; close: () => void }): ReactElement {
         label="Search more spaces"
         onSelect={() => spaces.loadMore(SPACES)}
       />
-      <div className="group-has-[[cmdk-group],[role=status],[data-more]]/results:hidden">
+      <div className="group-has-[[cmdk-group],[role=status],[role=alert],[data-more]]/results:hidden">
         <Empty
           title={`Nothing matches “${props.query}”`}
           body="Sealed spaces match titles only: their text is sealed, so only your devices read it."

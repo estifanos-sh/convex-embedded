@@ -68,6 +68,7 @@ import {
   unsealed,
   type Space,
 } from "../../lib/workspace";
+import { said } from "../../lib/failure";
 import type { PageTitle } from "../../lib/titles";
 import { Comments } from "./comments";
 // Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
@@ -488,7 +489,7 @@ function TopBar(props: {
 
 function CrumbTitle(props: { id: Id<"pages"> }): ReactElement {
   return (
-    <Region fallback={() => <>Sealed page</>}>
+    <Region fallback={(failure) => <>{said(failure)}</>}>
       <Named id={props.id} />
     </Region>
   );
@@ -818,7 +819,7 @@ function Start(): ReactElement {
     <>
       <div className="flex flex-col empty:hidden">
         {recent.results.map(({ page }) => (
-          <Region key={page._id} fallback={() => null}>
+          <Region key={page._id}>
             <Refused page={page._id} />
           </Region>
         ))}
@@ -839,7 +840,7 @@ function Start(): ReactElement {
                         page.icon
                       )}
                     </span>
-                    <Region fallback={() => <>Sealed page</>}>
+                    <Region fallback={(failure) => <>{said(failure)}</>}>
                       <Named id={page._id} />
                     </Region>
                   </>

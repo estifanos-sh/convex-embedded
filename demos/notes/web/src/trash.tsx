@@ -22,8 +22,7 @@ import { Group } from "./group";
 import { clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { useShell } from "./shell";
-import { unheld } from "../../lib/failure";
-import { Banner, Empty, Loading, More, Region, when } from "./ui";
+import { Empty, Loading, More, Region, when } from "./ui";
 import { ago } from "../../lib/when";
 import { PAGES } from "./space-list";
 
@@ -96,15 +95,12 @@ function Groups(props: {
   return (
     <div className="group/trash flex flex-col gap-6">
       {props.spaces.map((space) => (
-        <Region
-          key={space.space._id}
-          fallback={(failure) => (unheld(failure) ? null : <Banner failure={failure} />)}
-        >
+        <Region key={space.space._id}>
           <SpaceTrash space={space} now={props.now} onPurge={props.onPurge} />
         </Region>
       ))}
       {props.exhausted ? (
-        <div className="group-has-[[data-trashed],[role=status]]/trash:hidden">
+        <div className="group-has-[[data-trashed],[role=status],[role=alert]]/trash:hidden">
           <Empty title="Trash is empty" />
         </div>
       ) : null}

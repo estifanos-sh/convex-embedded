@@ -90,8 +90,7 @@ import { router } from "./lib/client";
 import type { Route } from "./lib/route";
 import { Badge } from "./status";
 import { useShell } from "./shell";
-import { unheld, type Failure } from "../../lib/failure";
-import { Banner, More, Region } from "./ui";
+import { More, Region } from "./ui";
 
 /** The drag of a page in the sidebar carries its id under this type. */
 const pageType = "application/x-convex-embedded-notes-page";
@@ -146,7 +145,7 @@ export const Sidebar = memo(function Sidebar(props: { route: Route }): ReactElem
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarGroup>
-        <Region fallback={quiet}>
+        <Region>
           <Favorites route={route} />
         </Region>
         <Spaces route={route} />
@@ -200,11 +199,6 @@ function Compose(): ReactElement {
   );
 }
 
-/** A device-wide list that reads a private page this device cannot open yet shows nothing. */
-function quiet(failure: Failure): ReactElement | null {
-  return unheld(failure) ? null : <Banner failure={failure} />;
-}
-
 type Routed = { route: Route };
 
 function active(route: Route, page: Id<"pages">): boolean {
@@ -220,7 +214,7 @@ function Favorites(props: Routed): ReactElement | null {
       <SidebarGroupLabel>Favorites</SidebarGroupLabel>
       <SidebarMenu>
         {results.map((page) => (
-          <Region key={page._id} fallback={quiet}>
+          <Region key={page._id}>
             <Linked page={page._id} active={active(props.route, page._id)} />
           </Region>
         ))}
