@@ -133,17 +133,10 @@ impl Facts<'_, '_> {
         let Some(filed) = self.held(self.txn.id_name(pairs)) else {
             return crate::types::Paired::default();
         };
-        let mut rows: Vec<(String, String)> = pairs
+        let rows: Vec<(String, String)> = pairs
             .iter()
             .map(|pair| (pair.table.clone(), pair.local_document_id.clone()))
             .collect();
-        rows.extend(
-            filed
-                .commit
-                .into_iter()
-                .flat_map(|commit| commit.rows)
-                .map(|row| (row.table, row.document_id)),
-        );
         crate::types::Paired {
             rows,
             hosted: filed.hosted,

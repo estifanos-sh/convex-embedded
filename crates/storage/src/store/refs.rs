@@ -137,32 +137,6 @@ impl Txn<'_> {
         self.refs_commit(rows).map(Some)
     }
 
-    /// docs/spec/storage/ids.md, Unnamed
-    pub(super) fn refs_paired(
-        &self,
-        lineages: &[String],
-        folded: Vec<RowKey>,
-    ) -> Result<Option<CommitResult>, StorageError> {
-        let mut renamed: FxHashMap<String, String> = FxHashMap::default();
-        let mut named = FxHashSet::default();
-        for lineage in lineages {
-            let Some(minted) = Minted::decode(lineage) else {
-                continue;
-            };
-            let Some(hosted) = self.lineage_read(minted.table, lineage)? else {
-                continue;
-            };
-            named.extend(self.refs_take(minted.table, lineage)?);
-            renamed.insert(lineage.clone(), hosted);
-        }
-        let mut rows = folded;
-        self.refs_renamed(named, &renamed, &mut rows)?;
-        if rows.is_empty() {
-            return Ok(None);
-        }
-        self.refs_commit(rows).map(Some)
-    }
-
     fn refs_renamed(
         &self,
         named: FxHashSet<(String, String)>,
@@ -171,13 +145,6 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let rename = |value: &mut Value| value.rename(&|text| renamed.get(text).cloned());
         for (table, id) in named {
-            let id = match renamed.get(&id) {
-                Some(hosted) => hosted.clone(),
-                None if Minted::decode(&id).is_some_and(|minted| minted.table == table) => {
-                    self.lineage_read(&table, &id)?.unwrap_or(id)
-                }
-                None => id,
-            };
             let runtime = match self.store().runtime(&table) {
                 Ok(runtime) => runtime,
                 Err(StorageError::InvalidIdent(_)) => continue,

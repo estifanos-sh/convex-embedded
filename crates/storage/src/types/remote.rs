@@ -688,7 +688,6 @@ pub struct RemotePageWriteResult {
 pub struct Pairs {
     pub filed: Vec<String>,
     pub hosted: Vec<String>,
-    pub commit: Option<CommitResult>,
 }
 
 /// docs/spec/storage/ids.md, Unnamed; docs/spec/runtime/dispatch.yaml, Localized

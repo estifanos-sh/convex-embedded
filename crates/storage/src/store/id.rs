@@ -1,11 +1,11 @@
 use crate::store::views::id::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
-use crate::types::{DeleteIn, LocalDocumentId, Locus, Residue, RowKey};
+use crate::types::{LocalDocumentId, Locus};
 
 use std::collections::hash_map::Entry;
 
 use super::{
-    AuthoritativeRow, CommitSource, EmbeddedStore, FxHashMap, FxHashSet, IdMap, IdMappingContent,
-    Ident, StorageError, Txn, WriteBatch,
+    AuthoritativeRow, EmbeddedStore, FxHashMap, FxHashSet, IdMap, IdMappingContent, Ident,
+    StorageError, Txn,
 };
 
 impl EmbeddedStore {
@@ -156,7 +156,6 @@ impl Txn<'_> {
     ) -> Result<crate::types::Pairs, StorageError> {
         let mut filed = Vec::new();
         let mut hosted_ids = Vec::new();
-        let mut folded = Vec::new();
         for pair in named {
             let (table, hosted, minted) = (
                 pair.table.as_str(),
@@ -172,41 +171,26 @@ impl Txn<'_> {
             {
                 continue;
             }
-            // docs/spec/storage/ids.md, Settled
-            let placed =
-                own.is_some() || self.doc_has(table, minted)? || self.room_rowed(table, minted)?;
             hosted_ids.push(hosted.to_owned());
-            match (placed, self.doc_has(table, hosted)?) {
-                (true, false) => {
-                    let convex_id = hosted.to_owned();
-                    // docs/spec/storage/ids.md, Settled
-                    let mapping = if own.is_some() {
-                        IdMappingContent::Mapped { convex_id }
-                    } else {
-                        IdMappingContent::Placed { convex_id }
-                    };
-                    self.id_placed(table, minted, mapping)?;
-                    continue;
-                }
-                (true, true) => self.id_fold(table, minted, &mut folded)?,
-                (false, _) => {}
+            // docs/spec/storage/ids.md, Settled
+            if own.is_some() || self.doc_has(table, minted)? || self.room_rowed(table, minted)? {
+                let convex_id = hosted.to_owned();
+                let mapping = if own.is_some() {
+                    IdMappingContent::Mapped { convex_id }
+                } else {
+                    IdMappingContent::Placed { convex_id }
+                };
+                self.id_placed(table, minted, mapping)?;
+                continue;
             }
             let identity = self.identity_key.read();
             self.driver
                 .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, minted))?;
             filed.push(minted.to_owned());
-            if placed {
-                folded.push(RowKey {
-                    table: table.to_owned(),
-                    document_id: hosted.to_owned(),
-                });
-            }
         }
-        let commit = self.refs_paired(&filed, folded)?;
         Ok(crate::types::Pairs {
             filed,
             hosted: hosted_ids,
-            commit,
         })
     }
 
@@ -218,7 +202,7 @@ impl Txn<'_> {
         mapping: IdMappingContent,
     ) -> Result<(), StorageError> {
         // docs/spec/storage/ids.md, Tables
-        if let Some(number) = mapping.convex_id().and_then(value::Hosted::decode) {
+        if let Some(number) = mapping.hosted().and_then(value::Hosted::decode) {
             self.hosted_number_note(table, number.table, i64::MIN)?;
         }
         let now = self.store().clock.lock().reading.now_ms();
@@ -229,33 +213,6 @@ impl Txn<'_> {
             created_time: now,
             updated_time: now,
         })
-    }
-
-    /// docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Placed
-    fn id_fold(
-        &self,
-        table: &str,
-        minted: &str,
-        rows: &mut Vec<RowKey>,
-    ) -> Result<(), StorageError> {
-        if self.doc_has(table, minted)? {
-            let mut batch = WriteBatch {
-                deletes: vec![DeleteIn {
-                    table: table.to_owned(),
-                    id: minted.to_owned(),
-                }],
-                ..WriteBatch::default()
-            };
-            self.held_fell(&batch.deletes)?;
-            self.rows_write(&mut batch, CommitSource::Remote)?;
-        }
-        let projection = self.origin_projection(table, minted)?;
-        self.origin_standing_write((table, minted), projection.as_ref(), Residue::default())?;
-        rows.push(RowKey {
-            table: table.to_owned(),
-            document_id: minted.to_owned(),
-        });
-        Ok(())
     }
 
     /// docs/spec/fields/lineage.yaml, Pair

@@ -125,12 +125,6 @@ impl Room {
         !self.moved.is_empty()
     }
 
-    /// docs/spec/storage/ids.md, First
-    pub fn refiled(&mut self, table: u32, row: &RowKey) {
-        let cells: Vec<CellKey> = self.row_cells(table, row).cloned().collect();
-        self.moved.extend(cells);
-    }
-
     /// docs/spec/sync/peers.yaml, Released
     pub fn took(&mut self, cell: &CellKey) -> Option<BTreeMap<(Author, u32, u32), Change>> {
         let changes = self.changes.remove(cell).unwrap_or_default();

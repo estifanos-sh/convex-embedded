@@ -58,16 +58,7 @@ impl Order<'_, '_> {
 
     /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
     fn filed(&mut self, pairs: &[RemoteIdMap]) -> Paired {
-        let rows = self.facts.paired(pairs);
-        for pair in pairs {
-            if let Some(unit) = self
-                .facts
-                .unit(&pair.table, &pair.local_document_id, None, false)
-            {
-                self.room.refiled(unit.table, &unit.row);
-            }
-        }
-        rows
+        self.facts.paired(pairs)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/pages.yaml, Echo

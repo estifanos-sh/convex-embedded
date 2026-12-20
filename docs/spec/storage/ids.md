@@ -75,7 +75,8 @@ reaches it, through the row's id mapping or its lineage. A room's render is such
 lineage, under its author's signature (sync/peers.yaml, Signed), so the row it renders names each
 by the id every member files it under, and an index on the field finds the row by the id its reads
 hold. A hosted id that reaches the device out of band, from a hosted answer or an argument, whose
-row the store holds under no mapping, is recorded in `[Refs]` (Unnamed) until a landing files it.
+row the store holds under no mapping, is kept as written and reaches the row once a landing files
+its mapping (Unnamed).
 
 ## Renamed
 
@@ -188,15 +189,13 @@ landing files the row's mapping in its own commit.
 A run's render, and the deployment's copy a watch reads back over the store, name each id as the
 store files its row: a hosted id by the lineage its row's mapping names. A hosted id left as it is,
 no mapping naming it yet, is recorded among what the query read, as a `get` that misses it is, and
-a row stored naming it is recorded through its `[Refs]` entry; filing its mapping, from a landing,
-a feed answer, a snapshot or a settlement, rewrites in the same transaction exactly the rows
-recorded as naming it, each changing for every read of it, and runs again exactly the queries that
-recorded it, whether they answered or are kept. A read records one key per such id, a stored row
-one per id it names, and a mapping raises one change: no scan. A row's entries are reclaimed when
-it is deleted, found by one seek of its `[RefsByHolder]` prefix; a rewrite leaves them, and the
-mapping that finds a row no longer naming the id renames nothing and reruns nothing. A row's plain
-fields name their ids again as `[RefsByHolder][identity][holder table][holder id][table][id]`. A
-minted id is never recorded: every store files its row under it (First), so no mapping renames it.
+filing its mapping, from a landing, a feed answer, a snapshot or a settlement, runs again exactly
+the queries that recorded it, whether they answered or are kept: a read records one key per such
+id, and a mapping raises one change, no scan. `[Refs]` records only the minted file ids a stored
+row names (Files), one entry per id as `[Refs]` and as
+`[RefsByHolder][identity][holder table][holder id][table][id]`, reclaimed when the row is deleted
+by one seek of its `[RefsByHolder]` prefix. A minted row id is never recorded: every store files
+its row under it (First), so no mapping renames it.
 
 ## Cost
 
