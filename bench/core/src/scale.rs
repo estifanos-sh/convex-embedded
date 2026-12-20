@@ -11,8 +11,6 @@
 //!   while every page of the list is watched, at `n` and `10n` rows (`keystrokes.rs`).
 //! - `exhausted <pack> [dir]`: a mutation whose handler holds past Convex's function memory limit
 //!   answers `limitExceeded` with Convex's text and writes nothing (`exhausted.rs`).
-//! - `paired <pack> <socket> [dir]`: two principals' devices sharing one room end to end, over
-//!   the same deployment and links played in process (`paired.rs`).
 //! - `created <notes pack> <socket> [dir]`: a new page of the notes demo resolves on its device
 //!   and its view opens from it, before the deployment answers (`paired/created.rs`).
 //! - `spaced <notes pack> <socket> [dir]`: what one keystroke's push and settle cost the deployment
@@ -196,7 +194,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("bounded") => bounded::run(&args[1..]),
         Some("inserts") => bounded::inserts(&args[1..]),
         Some("exhausted") => exhausted::run(&args[1..]),
-        Some("paired") => paired::run(&args[1..]),
         Some("spaced") => paired::spaced::run(&args[1..]),
         Some("created") => paired::created::run(&args[1..]),
         Some("followed") => paired::followed::run(&args[1..]),
@@ -215,7 +212,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | urls | rejoins | auth | sign | keystrokes | bounded | exhausted | paired | spaced | created | followed | oracle | answers | pushed | queried | answered | searched | watched | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | layouts | urls | rejoins | auth | sign | keystrokes | bounded | exhausted | spaced | created | followed | oracle | answers | pushed | queried | answered | searched | watched | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

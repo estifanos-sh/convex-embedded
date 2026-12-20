@@ -210,14 +210,6 @@ interface Replayed {
   readonly cause: string;
 }
 
-/** A paired step listed in `reds.json` (`bench-core scale paired` reads it): not a growth row. */
-interface Stepped {
-  readonly side: string;
-  readonly step: string;
-  readonly owner: string;
-  readonly cause: string;
-}
-
 /** A scale gate listed in `reds.json` (`bench-core scale` reads it): not a growth row. */
 interface Scaled {
   readonly side: string;
@@ -244,7 +236,7 @@ class Baseline {
   readonly #seen = new Set<Listed>();
 
   constructor(side: string) {
-    const rows: readonly (Listed | Classed | Replayed | Stepped | Scaled | Harnessed)[] = reds;
+    const rows: readonly (Listed | Classed | Replayed | Scaled | Harnessed)[] = reds;
     this.#listed = rows.flatMap((row) =>
       "class" in row || "step" in row || "item" in row || "harness" in row || row.side !== side
         ? []

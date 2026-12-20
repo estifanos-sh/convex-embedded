@@ -608,16 +608,6 @@ impl Driven {
         .ok_or_else(|| "notes:create did not settle".to_owned())
     }
 
-    /// The failure the core last published for `watch`, none once a value replaced it.
-    pub(super) fn refused(&self, watch: u32) -> Option<&str> {
-        self.refused.get(&watch).map(String::as_str)
-    }
-
-    /// The value the core last published for `watch`.
-    pub(super) fn shown(&self, watch: u32) -> Option<&[u8]> {
-        self.held.get(&watch).map(Vec::as_slice)
-    }
-
     /// What the core answered `call`, once it settled.
     pub(super) fn settled(&mut self, call: u32) -> Option<CoreAnswer> {
         let at = self

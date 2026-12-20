@@ -159,14 +159,6 @@ impl Socket {
         Ok(answer["settles"].as_array().cloned().unwrap_or_default())
     }
 
-    /// How many documents the deployment's `table` holds.
-    pub(super) fn documents(&mut self, table: &str) -> Result<u64, String> {
-        let answer = self.line(&serde_json::json!({ "documents": table }).to_string())?;
-        answer["documents"]
-            .as_u64()
-            .ok_or_else(|| format!("the socket counted no documents of {table}"))
-    }
-
     /// The documents the deployment's `table` holds, as Convex's JSON spells them.
     pub(super) fn rows(&mut self, table: &str) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(&serde_json::json!({ "rows": table }).to_string())?;
@@ -250,13 +242,6 @@ impl Socket {
         Ok(response)
     }
 
-    /// The frames the deployment answers `frame` with over a connection of its own, a new
-    /// session's seated apart: the core's session keeps its queries, as a real deployment never
-    /// drops a live session's.
-    pub(super) fn read(&mut self, frame: &str) -> Result<Vec<String>, String> {
-        self.read_as(None, frame)
-    }
-
     /// [`Self::read`] on a connection signed in with `token` first, as another client of that
     /// user asks.
     pub(super) fn read_as(
@@ -282,12 +267,6 @@ impl Socket {
             read.and_then(|_| self.exchange(&serde_json::json!({ "frame": frame }).to_string()));
         self.seat(back);
         read
-    }
-
-    /// Holds the deployment's scheduler: each job a later mutation schedules waits for
-    /// [`Self::release`], as Convex's scheduler runs a job only after the commit that scheduled it.
-    pub(super) fn hold(&mut self) -> Result<(), String> {
-        self.exchange(r#"{"hold":true}"#).map(drop)
     }
 
     /// Hands the core's session a transition to the newest commit unasked, as Convex's sync worker
@@ -335,12 +314,6 @@ impl Socket {
     /// as another client's commit, which a core's session is handed by [`Self::moved`].
     pub(super) fn elapse(&mut self) -> Result<(), String> {
         self.exchange(r#"{"elapse":true}"#).map(drop)
-    }
-
-    /// Runs every job the held scheduler kept, answering the frames the core's session would be
-    /// handed, none of them handed yet.
-    pub(super) fn released(&mut self) -> Result<Vec<String>, String> {
-        self.exchange(r#"{"release":true}"#)
     }
 
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
