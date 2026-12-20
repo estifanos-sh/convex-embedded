@@ -19,15 +19,6 @@
   },
   {
     "side": "device",
-    "kind": "text",
-    "axis": "records",
-    "op": "push",
-    "counter": "chars walked",
-    "growth": 6.5,
-    "owner": "engine (T-01a291c9)"
-  },
-  {
-    "side": "device",
     "kind": "map",
     "axis": "items",
     "op": "close:held",
