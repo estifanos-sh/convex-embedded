@@ -16,7 +16,7 @@ import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sideb
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-import { router, titles, failures } from "./lib/client";
+import { router, failures } from "./lib/client";
 import type { Route } from "./lib/route";
 import { useIsMobile } from "./hooks/use-mobile";
 import { NewSpace } from "./new-space";
@@ -138,8 +138,6 @@ function Frame(props: { me: Doc<"people"> }): ReactElement {
   useEffect(() => {
     if (route.kind !== "page" && route.kind !== "space") document.title = screens[route.kind];
   }, [route.kind]);
-
-  useEffect(() => () => titles.clear(), []);
 
   useEffect(() => {
     const keys = (event: KeyboardEvent): void => {

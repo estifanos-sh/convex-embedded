@@ -22,6 +22,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -70,7 +71,7 @@ import {
   type Space,
 } from "../../lib/workspace";
 import { said } from "../../lib/failure";
-import type { PageTitle } from "../../lib/titles";
+import { PageTitle } from "../../lib/titles";
 import { Comments } from "./comments";
 // Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
 // parent in the same flush as its own update drops that update.
@@ -78,7 +79,7 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel } from "./history";
 import { RECENT, refusal, refusedLine, refusedTitle, unexplained } from "../../lib/refused";
 import { AddNotice, AddSheet, useLock } from "./keys";
-import { clock, router, titles } from "./lib/client";
+import { client, clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { Line } from "./line";
 import { FirstSpace } from "./new-space";
@@ -170,11 +171,6 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
   const space = useQuery(api.spaces.get, answer ? { id: answer.page.space } : "skip");
   useSeat(space);
   const opened = answer && unsealed(answer.page.title) !== undefined ? answer.page : undefined;
-  // The title's binding is the owner's, opened once its page reads; render only reads it.
-  useEffect(() => {
-    if (opened !== undefined) titles.open(opened._id, opened.space, named(opened));
-  }, [opened]);
-  const title = useSyncExternalStore(titles.held.subscribe, () => titles.held.get().get(props.id));
   if (answer === null)
     return (
       <div className={canvas}>
@@ -189,24 +185,34 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
         </Empty>
       </div>
     );
-  if (answer === undefined || space === undefined || (opened !== undefined && title === undefined))
+  if (answer === undefined || space === undefined)
     return (
       <div className={canvas}>
         <TopBar />
         <Loading />
       </div>
     );
-  if (opened === undefined || title === undefined) return <Locked />;
+  if (opened === undefined) return <Locked />;
   return (
-    <Opened
+    <Titled
+      key={opened._id}
       id={opened._id}
       icon={opened.icon}
       trashed={opened.trashedAt !== undefined}
       meta={answer.meta}
       space={space}
-      title={title}
+      seed={named(opened)}
     />
   );
+}
+
+/** The open page with its title, drafted from the name the page read when it opened. */
+function Titled(
+  props: Omit<ComponentProps<typeof Opened>, "title"> & { seed: string },
+): ReactElement {
+  const { seed, ...opened } = props;
+  const [title] = useState(() => new PageTitle(client, opened.space.space._id, opened.id, seed));
+  return <Opened {...opened} title={title} />;
 }
 
 /**
