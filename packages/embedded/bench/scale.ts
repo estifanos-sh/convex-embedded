@@ -23,7 +23,15 @@
 //   --samples 50            creates, keystrokes and remote changes measured a size
 //   --out target/bench/scale  where the report goes
 import { spawn, type ChildProcess } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
@@ -180,6 +188,17 @@ export const spent = query({
 });
 `,
 );
+// `FRESH_TTL` shortens Convex Auth's access tokens, so `fresh` idles past one's lifetime sooner.
+if (process.env.FRESH_TTL !== undefined) {
+  const auth = join(demo, "auth.ts");
+  writeFileSync(
+    auth,
+    readFileSync(auth, "utf8").replace(
+      "setupConvexAuth({ component: components.auth })",
+      `setupConvexAuth({ component: components.auth, accessTokenTtlSeconds: ${Number(process.env.FRESH_TTL)} })`,
+    ),
+  );
+}
 writeFileSync(join(project, "convex.json"), JSON.stringify({ functions: relative(project, demo) }));
 const options = { cwd: project, env: backend.env };
 await exec(CONVEX, ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"], options);
@@ -1363,7 +1382,10 @@ const freshAxis = async (size: number): Promise<void> => {
     if (idle > 0) {
       await owner.ask("counters");
       console.log(`fresh state before: ${JSON.stringify(await owner.ask("state"))}`);
+      const stalled = process.env.FRESH_STALL === "1";
+      if (stalled) await owner.ask("stall", { stalled: true });
       await new Promise((resolve) => setTimeout(resolve, idle));
+      if (stalled) await owner.ask("stall", { stalled: false });
       console.log(`fresh state after: ${JSON.stringify(await owner.ask("state"))}`);
       const spans = await owner.ask<Record<string, Record<string, number>>>("counters");
       console.log(
@@ -1377,7 +1399,10 @@ const freshAxis = async (size: number): Promise<void> => {
         paginationOpts: { numItems: 64, cursor: null },
       }),
     ]);
-    if (idle > 0) console.log(`fresh state held: ${JSON.stringify(await owner.ask("state"))}`);
+    if (idle > 0) {
+      console.log(`fresh state held: ${JSON.stringify(await owner.ask("state"))}`);
+      console.log(`fresh held: ${JSON.stringify(held)}`);
+    }
     for (const one of held)
       if (one.status === "rejected") {
         refused.push(`${String(one.reason).slice(0, 200)} space ${id} page ${page}`);

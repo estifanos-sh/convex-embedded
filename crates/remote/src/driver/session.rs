@@ -187,10 +187,12 @@ pub(crate) enum Link {
     /// docs/spec/sync/remote.yaml, Tokens
     Token {
         op: OpId,
+        dial: Dial,
     },
     /// docs/spec/sync/remote.yaml, Linked
     Dialed {
         socket: OpId,
+        dial: Dial,
     },
     /// docs/spec/sync/remote.yaml, Linked
     Open {
@@ -199,6 +201,13 @@ pub(crate) enum Link {
     },
     /// docs/spec/sync/remote.yaml, Linked
     Ended,
+}
+
+/// docs/spec/sync/driver.yaml, Dial
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dial {
+    Fresh,
+    Renewal,
 }
 
 /// docs/spec/sync/remote.yaml, Tokens
@@ -436,6 +445,20 @@ impl Session {
         matches!(self.link, Link::Open { .. } | Link::Dialed { .. })
     }
 
+    /// docs/spec/sync/driver.yaml, Dial
+    pub(crate) const fn renewing(&self) -> bool {
+        matches!(
+            self.link,
+            Link::Token {
+                dial: Dial::Renewal,
+                ..
+            } | Link::Dialed {
+                dial: Dial::Renewal,
+                ..
+            }
+        )
+    }
+
     /// docs/spec/fields/feeds.yaml, Reasked
     pub(crate) const fn offline(&self) -> bool {
         matches!(self.link, Link::Down(Down::Unreachable) | Link::Ended)
@@ -453,15 +476,15 @@ impl Session {
     /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn need(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Idle) {
-            self.begin()?;
+            self.begin(Dial::Fresh)?;
         }
         Ok(())
     }
 
-    /// docs/spec/sync/remote.yaml, Tokens
+    /// docs/spec/sync/remote.yaml, Tokens; docs/spec/sync/driver.yaml, Dial
     pub(crate) fn reopen(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Failed) {
-            self.begin()?;
+            self.begin(Dial::Renewal)?;
         }
         Ok(())
     }
@@ -488,12 +511,12 @@ impl Session {
     }
 
     /// docs/spec/sync/remote.yaml, Tokens
-    fn begin(&mut self) -> RemoteResult<()> {
+    fn begin(&mut self, dial: Dial) -> RemoteResult<()> {
         let force_refresh = match self.auth {
             Auth::Unset => false,
             Auth::Stale { .. } => true,
             Auth::Held { .. } | Auth::Refused => {
-                return self.connect();
+                return self.connect(dial);
             }
         };
         match self.provider() {
@@ -504,14 +527,14 @@ impl Session {
                     provider,
                     force_refresh,
                 });
-                self.link = Link::Token { op };
+                self.link = Link::Token { op, dial };
             }
-            None => self.connect()?,
+            None => self.connect(dial)?,
         }
         Ok(())
     }
 
-    fn connect(&mut self) -> RemoteResult<()> {
+    fn connect(&mut self, dial: Dial) -> RemoteResult<()> {
         let socket = self.ops.issue(Host::Socket)?;
         self.decoder.reset();
         self.effects.push(Effect::Connect {
@@ -519,7 +542,7 @@ impl Session {
             url: self.config.deployment_url.sync_url(),
             header: self.config.convex_client_header.as_ref().to_owned(),
         });
-        self.link = Link::Dialed { socket };
+        self.link = Link::Dialed { socket, dial };
         self.silence.heard(socket, self.clock);
         Ok(())
     }
@@ -530,10 +553,13 @@ impl Session {
         op: OpId,
         token: Result<Option<String>, String>,
     ) -> RemoteResult<()> {
-        if !matches!(self.link, Link::Token { op: held } if held == op) {
-            self.ops.stale = self.ops.stale.saturating_add(1);
-            return Ok(());
-        }
+        let dial = match self.link {
+            Link::Token { op: held, dial } if held == op => dial,
+            _ => {
+                self.ops.stale = self.ops.stale.saturating_add(1);
+                return Ok(());
+            }
+        };
         match token {
             Ok(token) => {
                 let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
@@ -560,7 +586,7 @@ impl Session {
                         });
                     }
                 }
-                self.connect()?;
+                self.connect(dial)?;
             }
             Err(error) => self.down(
                 format!("no token to resume the session: {error}"),
@@ -701,7 +727,7 @@ impl Session {
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) fn retry(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Failed) {
-            self.begin()?;
+            self.begin(Dial::Fresh)?;
         }
         Ok(())
     }
@@ -710,7 +736,7 @@ impl Session {
     pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
         self.ops.reconnect.network(up);
         match (up, self.link) {
-            (true, Link::Down(Down::Failed | Down::Unreachable)) => self.begin()?,
+            (true, Link::Down(Down::Failed | Down::Unreachable)) => self.begin(Dial::Fresh)?,
             (false, Link::Down(Down::Failed)) => self.link = Link::Down(Down::Unreachable),
             (false, Link::Open { .. } | Link::Dialed { .. } | Link::Token { .. }) => {
                 self.restart("offline".to_owned(), Close::Unknown, End::Offline);
@@ -1009,15 +1035,15 @@ impl Session {
             }
         }
         match self.link {
-            Link::Token { op } => {
+            Link::Token { op, .. } => {
                 self.ops.abandon(op);
-                self.begin()?;
+                self.begin(Dial::Fresh)?;
             }
-            Link::Dialed { socket } => {
+            Link::Dialed { socket, .. } => {
                 self.ops.abandon(socket);
                 self.effects.push(Effect::Close { socket });
                 self.silence.off();
-                self.begin()?;
+                self.begin(Dial::Fresh)?;
             }
             Link::Down(_) | Link::Open { .. } | Link::Ended => {}
         }

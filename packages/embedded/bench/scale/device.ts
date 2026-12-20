@@ -34,6 +34,8 @@ class Device {
   private readonly held = new Map<string, Held>();
   /** Spans the client published, by name: count and summed duration, and numeric attributes. */
   private readonly spans = new Map<string, Record<string, number>>();
+  /** While set, a forced token fetch answers the cached token, as a suspended app misses its refetch. */
+  private stalled = false;
 
   private readonly application: string;
   private readonly url: string;
@@ -78,7 +80,7 @@ class Device {
       const url = this.url;
       client.setAuth(async ({ forceRefreshToken }) => {
         if (tokens === undefined) return null;
-        if (!forceRefreshToken) return tokens.access;
+        if (!forceRefreshToken || this.stalled) return tokens.access;
         tokens = (await Passkey.refreshed(url, tokens.refresh).catch(() => tokens)) ?? undefined;
         return tokens?.access ?? null;
       });
@@ -229,6 +231,10 @@ class Device {
     return { rss, heapUsed, external, arrayBuffers };
   }
 
+  stall(stalled: boolean): void {
+    this.stalled = stalled;
+  }
+
   /** The client's connection facts, as Convex's `connectionState` reports them. */
   state() {
     return this.open.connectionState();
@@ -302,6 +308,8 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return device.counters();
     case "state":
       return device.state();
+    case "stall":
+      return device.stall(request.stalled === true);
     case "close":
       return device.close();
     case "exit":

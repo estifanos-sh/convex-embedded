@@ -50,9 +50,9 @@ Refreshed:
     socket with no backoff, under the token its provider reads again, forced, or under none once its
     tokens are refused for good (Refused), and the identity read on that socket ends the pause as
     Ends states, so a token that comes to name another user, or no one, files nothing into the
-    partition the session is bound to. Replication reads as its socket stands meanwhile
-    (sync/status.yaml, States); a token refetched before it expires (Refetch) keeps the deployment
-    from refusing it.
+    partition the session is bound to. Its link renews meanwhile (sync/driver.yaml, Dial), so the
+    deployment stays in reach and no watch reads the store for the restart; a token refetched
+    before it expires (Refetch) keeps the deployment from refusing it.
   from: [Paused, Ends, Reconnect, principles.Authorization]
 
 Refetch:

@@ -318,6 +318,11 @@ impl Client {
         self.driver.connected()
     }
 
+    /// docs/spec/sync/driver.yaml, Dial
+    pub(crate) const fn renewing(&self) -> bool {
+        self.driver.renewing()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Counted
     pub(crate) const fn drops(&self) -> u32 {
         self.driver.drops()

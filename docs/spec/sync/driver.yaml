@@ -142,15 +142,15 @@ Link:
     or the network coming up ends, or the network down), until a need dials; it asks its provider
     for a token, holding the operation the answer names, then a socket, holding the socket a connect
     or close names, and is open on that socket, holding the failed attempts in a row before the
-    deployment first answered on it. A failure or a lost socket takes it down, and a token the
-    deployment refuses on it dials again at once (sync/auth/switch.yaml, Refreshed); a close ends
-    it, and an ended link never connects again.
+    deployment first answered on it; the token and the socket hold why it dials (Dial). A failure
+    or a lost socket takes it down, and a token the deployment refuses on it dials again at once
+    (sync/auth/switch.yaml, Refreshed); a close ends it, and an ended link never connects again.
   from: [Ends, Operations, principles.Explicit]
   machine:
     states:
       Down: { holds: { why: Down } }
-      Token: { holds: { op: id }, ends: [Token] }
-      Dialed: { holds: { socket: id }, ends: [Connected, Closed] }
+      Token: { holds: { op: id, dial: Dial }, ends: [Token] }
+      Dialed: { holds: { socket: id, dial: Dial }, ends: [Connected, Closed] }
       Open: { holds: { socket: id, answered: u32? } }
       Ended: {}
     inputs:
@@ -174,6 +174,21 @@ Link:
       Dialed: { Connected: Open, Closed: Down, Network: Down, Close: Ended }
       Open: { Closed: Down, Refused: [Token, Dialed, Down], Network: Down, Close: Ended }
       Ended: { Close: Ended }
+
+Dial:
+  rule: >-
+    Why the session's link dials: fresh for a need, a retry or the network coming up; renewing
+    once the deployment refused the token its open socket carried, through the token its provider
+    reads again and the socket that token goes on, until that socket opens. A renewing link keeps
+    the deployment in reach, as Convex's client stops and restarts its socket to authenticate again
+    with nothing told to its subscribers: watches wait for the deployment's answers and never fall
+    to the store meanwhile (sync/status.yaml, States). A failure or the network going down while
+    renewing takes the link down as any dial's does.
+  from: [Link, sync/auth/switch.Refreshed, principles.Convex, principles.Deterministic]
+  machine:
+    states: { Fresh: {}, Renewal: {} }
+    inputs: { Refused: {} }
+    transitions: { Fresh: { Refused: Renewal }, Renewal: { Refused: Renewal } }
 
 Down:
   rule: >-
