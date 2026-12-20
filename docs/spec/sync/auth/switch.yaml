@@ -17,7 +17,8 @@ Paused:
     a page's or a watch's answer stays unread, read once the identity has answered as the newest
     transition holds it, so as the identity that transition names; a field open's and an upload's
     answer is held; no upload or download walk begins; and mutations and actions asked meanwhile go
-    after the new `Authenticate`, in order. A push's answer is filed as it comes, and the next push
+    after the new `Authenticate`, in order. A push on the wire at the pause stays sent and goes again
+    on a new socket, as Convex's client resends a mutation. A push's answer is filed as it comes, and the next push
     goes on it: the deployment ran the push under the identity the replica is bound to, or answered
     it `unbound`, writing nothing (mutations/admission.yaml, Bound, Partitioned), so it files
     nothing another identity owns, and the lane waits on no transition, which a deployment whose

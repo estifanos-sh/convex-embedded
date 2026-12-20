@@ -86,7 +86,11 @@ import type {
   Held,
   Runs as RunsLaw,
 } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Claim as ClaimLaw, Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Bound,
+  Claim as ClaimLaw,
+  Resend,
+} from "../../../../docs/spec/mutations/admission.yaml";
 import type { Lost } from "../../../../docs/spec/sync/push.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
@@ -497,7 +501,7 @@ export class Cross {
       !(await this.#admit())
     ) {
       for (const _ of [...(args.asked ?? []), ...args.records]) this.#answer(Cross.#unbound());
-      return await this.#finish();
+      return { ...(await this.#finish()), unbound: true };
     }
     if ((args.retired ?? []).length > 0)
       await Replicas.seal(this.ctx, {
@@ -545,10 +549,19 @@ export class Cross {
     return await this.#finish();
   }
 
-  /** {@link Admitted} */
+  /** {@link Admitted}, {@link Bound} */
   async #admit(): Promise<boolean> {
     const { args } = this;
-    if ((args.asked ?? []).length === 0) return true;
+    if ((args.asked ?? []).length === 0)
+      return (
+        args.partition !== undefined ||
+        (await Replicas.binds(
+          this.ctx.db,
+          await Replicas.named(this.ctx.db, args.replicaId),
+          args.replicaRoot,
+          args.identity,
+        ))
+      );
     const admitting = this.#spent.now();
     const { bound, answers, admission } = await Replicas.admit(this.ctx, {
       replicaId: args.replicaId,

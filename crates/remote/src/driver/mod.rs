@@ -1566,7 +1566,13 @@ impl RemoteDriver {
             self.identity = Identity::Paused { held: Vec::new() };
         }
         self.pushes.rebind();
-        let lanes = self.session.ops.lanes().collect::<Vec<_>>();
+        let lanes = self
+            .session
+            .ops
+            .lanes()
+            .filter(|(_, waiter)| !matches!(waiter, Waiter::Push))
+            .map(|(request, _)| request)
+            .collect::<Vec<_>>();
         self.session.base.withhold(lanes);
     }
 
@@ -1819,8 +1825,7 @@ impl RemoteDriver {
             .get(&subscriber)
             .is_none_or(|result| Session::identity_answer(result).is_err());
         self.identity = match std::mem::replace(&mut self.identity, Identity::Accepted) {
-            Identity::Paused { mut held } | Identity::Unaccepted { mut held } if unaccepted => {
-                held.retain(|(waiter, ..)| !matches!(waiter, Waiter::Push));
+            Identity::Paused { held } | Identity::Unaccepted { held } if unaccepted => {
                 Identity::Unaccepted { held }
             }
             Identity::Paused { held } | Identity::Unaccepted { held } => Identity::Paused { held },
@@ -2008,11 +2013,12 @@ impl RemoteDriver {
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         match (&mut self.identity, waiter) {
+            // docs/spec/sync/remote.yaml, Identified
+            (Identity::Unaccepted { .. }, Waiter::Push) => return Ok(()),
             (
-                Identity::Unaccepted { held },
-                Waiter::Push | Waiter::Seed { .. } | Waiter::Upload,
-            )
-            | (Identity::Paused { held }, Waiter::Seed { .. } | Waiter::Upload) => {
+                Identity::Unaccepted { held } | Identity::Paused { held },
+                Waiter::Seed { .. } | Waiter::Upload,
+            ) => {
                 held.push((waiter, result, at));
                 return Ok(());
             }
@@ -2273,13 +2279,15 @@ impl RemoteDriver {
                     .advance(&mut self.session, &mut self.pulls, true)?,
             );
             self.rows.tell(&self.pulls.scope, tick);
-            if !self.replay.fenced() && !matches!(self.identity, Identity::Unaccepted { .. }) {
+            if !matches!(self.identity, Identity::Unaccepted { .. }) {
                 let answered = self.pushes.answered;
                 tick.merge(self.pushes.settle(&mut self.session)?);
                 if self.pushes.answered != answered {
                     self.rows.unpark(&mut self.session)?;
                 }
-                tick.merge(self.pushes.dispatch(&mut self.session)?);
+                if !self.replay.fenced() {
+                    tick.merge(self.pushes.dispatch(&mut self.session)?);
+                }
             }
             return Ok(Next::Fields(false));
         }

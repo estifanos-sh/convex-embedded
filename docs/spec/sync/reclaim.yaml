@@ -239,7 +239,7 @@ Sealed:
     and `acked` at or below it (mutations/admission.yaml, Resend, Bound), and a job retires its
     receipts a bounded step at a time, each step scheduling the next while it retired a full one
     (mutations/admission.yaml, Retired). The store seals the writer once the answer that named it
-    lands, names it no more, and names it again after a cut that took that answer back, which
+    lands, unless it is answered `unbound`, which seals nothing and leaves it named (mutations/admission.yaml, Partitioned), names it no more, and names it again after a cut that took that answer back, which
     changes nothing (`lean/Embedded/Cut.lean`, `sealed_final`); it keeps a sealed writer, its rows
     the store's own (Owners), while any field holds a row or record of it, a log's row owed,
     unlanded or deferred or a held field's pending record, answered or not, for an identity read

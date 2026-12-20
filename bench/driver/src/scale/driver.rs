@@ -2441,13 +2441,14 @@ fn mutations(effects: &[Effect]) -> usize {
         .count()
 }
 
-/// The push frames a driver sends while it authenticates in place with a push and its field's
-/// `open` unanswered, its socket dropping and opening again during the pause, and then once the
-/// identity read answers, keeping the store's partition or, with `moves`, moving it (one when the
-/// push and the open each go once); and the sockets it opened meanwhile.
+/// The mutation frames a driver sends while it authenticates in place with a push unanswered, its
+/// socket dropping and opening again during the pause, then the pushes and opens once the identity
+/// read answers, keeping the store's partition or, with `moves`, moving it; and the sockets it
+/// opened meanwhile. The push goes again on the new socket, once (docs/spec/sync/auth/switch.yaml,
+/// Paused).
 /// The authentication's own read carries the session through the drop: it neither ends nor
 /// answers before the deployment does, as the kernel's session goes on only while it waits.
-fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
+fn resent(dir: &Path, moves: bool) -> Result<(usize, [usize; 2], usize), String> {
     let (store, entropy) = store(dir, &format!("resent-{moves}"))?;
     (|| {
         prepare(&store, &schema())?;
@@ -2538,7 +2539,7 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
         "resent moves={moves}: {paused} sent during, {sent} after ({} pushes, {} opens), {connects} connects",
         kinds[0], kinds[1]
     );
-    Ok((paused, if kinds == [1, 1] { 1 } else { sent }, connects))
+    Ok((paused, kinds, connects))
 }
 
 /// The identity read's query in the last query set among `effects` that adds it, and that set's
@@ -2908,6 +2909,16 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
         "<= 1.6 a byte of row data a carried record adds (floor: 1 copy)",
         5 * large.saturating_sub(small) <= 8 * added,
     );
+    let again = unbound(dir)?;
+    held &= report(
+        "sealed: a call naming a retired writer after an unbound answer",
+        "calls",
+        1,
+        as_i64(again),
+        as_i64(again),
+        ">= 1",
+        again >= 1,
+    );
     Ok(held)
 }
 
@@ -3163,6 +3174,63 @@ fn rejecting(dir: &Path, data: usize) -> Result<u64, String> {
         return Err("the push was not rejected".to_owned());
     }
     Ok(usage.allocated)
+}
+
+/// The calls naming a writer the store retired unsealed with nothing queued, after the call that
+/// sealed it alone was answered `unbound` and the socket opened again (docs/spec/sync/reclaim.yaml,
+/// Sealed; docs/spec/mutations/admission.yaml, Partitioned).
+fn unbound(dir: &Path) -> Result<usize, String> {
+    let (store, entropy) = laid(dir, "unbound")?;
+    store.replica().id().map_err(|error| error.to_string())?;
+    store.replica().fresh().map_err(|error| error.to_string())?;
+    let naming = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
+                _ => None,
+            })
+            .filter(|frame| {
+                frame["type"] == "Mutation"
+                    && frame["args"][0]["request"]["retired"]
+                        .as_array()
+                        .is_some_and(|retired| !retired.is_empty())
+            })
+            .count()
+    };
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    if naming(&flight) == 0 {
+        return Err("no call named the retired writer".to_owned());
+    }
+    let request = requested(&flight).ok_or("the driver sent no push")?;
+    let now = value::Time::ZERO;
+    let text = format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[],"room":8192,"unbound":true,{TRACE}}}}}"#
+    );
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    drop(driver.effects());
+    driver.input(
+        now,
+        Input::Closed {
+            socket,
+            reason: "lost".to_owned(),
+            code: None,
+        },
+    );
+    if let Some(now) = driver
+        .wake()
+        .and_then(|wake| value::Time::decode(wake.at, wake.at))
+    {
+        driver.due(now);
+    }
+    let (_, effects) = attached(&mut driver)?;
+    Ok(naming(&effects))
 }
 
 fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
@@ -3666,10 +3734,10 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         "authenticate: a push sent again during it",
         "frames",
         1,
-        as_i64(paused + paused_m),
-        as_i64(paused + paused_m + moved),
-        "none (then once, kept)",
-        paused + paused_m + moved == 0 && kept == 1,
+        as_i64(paused),
+        as_i64(paused_m),
+        "one each (none after)",
+        paused == 1 && paused_m == 1 && kept == [0, 0] && moved == [0, 0],
     );
     held &= report(
         "authenticate: sockets opened through a drop",

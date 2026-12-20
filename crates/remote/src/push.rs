@@ -1042,6 +1042,8 @@ pub(crate) struct Batched {
     pub(crate) room: usize,
     pub(crate) landed: Vec<(String, value::Shared)>,
     pub(crate) grants: Vec<RowGrant>,
+    /// docs/spec/mutations/admission.yaml, Unbound
+    pub(crate) unbound: bool,
     pub(crate) trace: Hosted,
 }
 
@@ -1146,9 +1148,12 @@ impl RecordAnswer {
         let batch = Spans::exact(
             shared.bytes(),
             "batch answer",
-            &["answers", "room", "chunks", "grants", "trace"],
+            &["answers", "room", "chunks", "grants", "unbound", "trace"],
         )?;
         let room = batch.index("room")?;
+        let unbound = batch
+            .optional_boolean("unbound")?
+            .is_some_and(|unbound| unbound);
         let trace = Hosted::decode(batch.required("trace")?)?;
         let answers = batch.array("answers")?;
         if answers.len() > sent.len() {
@@ -1182,6 +1187,7 @@ impl RecordAnswer {
             room,
             landed,
             grants,
+            unbound,
             trace,
         })
     }

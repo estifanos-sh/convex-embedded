@@ -1476,8 +1476,10 @@ impl PushLane {
         } else {
             told(tick, self.held_heard(session)?);
         }
+        // docs/spec/sync/reclaim.yaml, Sealed; docs/spec/mutations/admission.yaml, Unbound
         if let Some(call) = &self.call
             && !call.sealing.is_empty()
+            && !self.unbound
         {
             let sealing = &call.sealing;
             session
@@ -1592,9 +1594,11 @@ impl PushLane {
             room,
             landed,
             grants,
+            unbound,
             trace,
         } = RecordAnswer::decode_batch(&value, call.sent.iter().map(|sent| &**sent))?;
         tick.hosted.push(trace);
+        self.unbound |= unbound;
         call.room = room;
         call.landed = landed;
         call.grants = grants;

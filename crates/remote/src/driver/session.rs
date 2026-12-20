@@ -497,7 +497,11 @@ impl Session {
     fn refuse(&mut self) {
         self.replace(Auth::Refused);
         self.effects.push(Effect::Refused);
-        let lanes = self.ops.lanes().collect::<Vec<_>>();
+        let lanes = self
+            .ops
+            .lanes()
+            .map(|(request, _)| request)
+            .collect::<Vec<_>>();
         self.base.withhold(lanes);
     }
 

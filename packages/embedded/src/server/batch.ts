@@ -32,7 +32,11 @@ import { writtenValidator } from "../schema/embedded";
 import { enteredValidator, heldLeftValidator, placeValidator } from "../component/chunked/heads";
 import { nextValidator, statusValidator } from "../component/status";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
-import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Carried as CarriedLaw,
+  Claim,
+  Unbound,
+} from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type {
@@ -562,7 +566,7 @@ export const grantedValidator = () =>
   });
 export type Granted = Infer<ReturnType<typeof grantedValidator>>;
 
-/** {@link Batch}, {@link Hosted} */
+/** {@link Batch}, {@link Hosted}, {@link Unbound} */
 export const batchAnswerValidator = () =>
   v.object({
     answers: v.array(sentAnswerValidator()),
@@ -571,6 +575,7 @@ export const batchAnswerValidator = () =>
     chunks: v.optional(pagedValidator(landedValidator())),
     /** {@link Reasked} */
     grants: v.optional(pagedValidator(grantedValidator())),
+    unbound: v.optional(v.literal(true)),
     /** {@link Hosted} */
     trace: v.object({
       segments: v.array(v.object({ name: v.string(), ms: v.number() })),
@@ -792,6 +797,7 @@ export const finalValidator = () =>
   });
 export type Final = Infer<ReturnType<typeof finalValidator>>;
 
+/** {@link Unbound} */
 export const crossAnswerValidator = () =>
   v.object({
     answers: v.array(
@@ -803,6 +809,7 @@ export const crossAnswerValidator = () =>
     segments: v.array(v.object({ name: v.string(), ms: v.number() })),
     final: finalValidator(),
     caps: v.optional(v.bytes()),
+    unbound: v.optional(v.literal(true)),
   });
 export type CrossAnswer = Infer<ReturnType<typeof crossAnswerValidator>>;
 

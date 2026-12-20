@@ -473,6 +473,7 @@ export class Call {
         ? {}
         : { chunks: crossed.chunks }),
       ...(grants.length === 0 ? {} : { grants: Paged.encode(grants) }),
+      ...(crossed.unbound === true ? { unbound: true } : {}),
       trace,
     };
   }

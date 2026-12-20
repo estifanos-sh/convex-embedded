@@ -400,13 +400,13 @@ impl Operations {
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
-    pub(crate) fn lanes(&self) -> impl Iterator<Item = SessionRequestSeqNumber> + '_ {
+    pub(crate) fn lanes(&self) -> impl Iterator<Item = (SessionRequestSeqNumber, &Waiter)> + '_ {
         self.mutations
             .iter()
             .filter(|(_, waiter)| {
                 matches!(waiter, Waiter::Push | Waiter::Upload | Waiter::Seed { .. })
             })
-            .map(|(request, _)| *request)
+            .map(|(request, waiter)| (*request, waiter))
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
