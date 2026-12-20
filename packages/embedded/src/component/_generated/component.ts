@@ -845,437 +845,457 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          acked: number;
-          asked?: Array<{ counter: number; seed: string }>;
-          audiences: Array<{ row: string; table: string }>;
-          caps?: true;
-          carried?: true;
-          contractId: string;
-          epoch: string | null;
-          from?: number;
-          held?: {
-            after?: bigint;
-            forget: Array<string>;
-            members: Array<string>;
-            whole: boolean;
-            writer: string;
-          };
-          identity?: string;
-          partition?: string;
-          places: Array<
-            Array<{
-              field: string;
-              kind: any;
-              name: string;
-              row: {
-                bytes: number;
-                digest: string;
-                entries?: any;
-                entry?: { counter: number; nonce: string };
-                framed: {
-                  absent?: true;
-                  base: number;
-                  row: string;
-                  stored: number;
-                };
-                gone?: true;
-                present: boolean;
-                rest: number;
-                room?: string;
-                value: any;
-              };
-              rowId: string;
-              table: string;
-            }>
-          >;
-          records: Array<{
-            pushed: {
-              args: any;
-              claims?: Array<{
-                cells: Array<{ cell: string; rowId: string; table: string }>;
-                counter: number;
-                frame: {
-                  arrivals?: Array<{ rowId: string; table: string }>;
-                  header: ArrayBuffer;
-                  room: string;
-                  signature: ArrayBuffer;
-                };
-                writer: string;
-              }>;
-              clock: number;
-              counter: number;
-              failed?: {
-                claims?: Array<{
-                  cells: Array<{ cell: string; rowId: string; table: string }>;
-                  counter: number;
-                  frame: {
-                    arrivals?: Array<{ rowId: string; table: string }>;
-                    header: ArrayBuffer;
-                    room: string;
-                    signature: ArrayBuffer;
-                  };
+          request:
+            | {
+                acked: number;
+                asked?: Array<{ counter: number; seed: string }>;
+                audiences: Array<{ row: string; table: string }>;
+                caps?: true;
+                carried?: true;
+                contractId: string;
+                epoch: string | null;
+                from?: number;
+                held?: {
+                  after?: bigint;
+                  forget: Array<string>;
+                  members: Array<string>;
+                  whole: boolean;
                   writer: string;
-                }>;
-                error: {
-                  code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-                  data?: any;
-                  reason?: string;
-                  refusal?: "limitExceeded";
                 };
-                gone?: Array<{ rowId: string; table: string }>;
-              };
-              fields: Array<{
-                argument?: string;
-                cap?: string;
-                expected?: any;
-                field: string;
-                row: ArrayBuffer;
-                rowId: string;
-                seed?: string;
-                table: string;
-                upTo?: bigint;
-              }>;
-              files: Array<{
-                frame: Array<{ function: string; index: number }>;
-                ordinal: number;
-                storageId: string;
-              }>;
-              frames?: Array<{
-                arrivals?: Array<{ rowId: string; table: string }>;
-                header: ArrayBuffer;
-                room: string;
-                signature: ArrayBuffer;
-              }>;
-              functionName: string;
-              held?: Array<{
-                argument?: string;
-                counter: number;
-                edit?: ArrayBuffer;
-                emptied?: true;
-                field: string;
-                name: string;
-                pair: {
-                  control?: { counter: number; nonce: string };
-                  row?: { counter: number; nonce: string };
-                  seed?: string;
-                };
-                rowId: string;
-                rows: Array<{ address: Array<string>; row: ArrayBuffer }>;
-                table: string;
-              }>;
-              idPaths?: any;
-              inserts: string;
-              logicalFingerprint: string;
-              minted: number;
-              mutationTime: number;
-              oversize?: number;
-              randomSeed: string;
-              reads?: Array<{ rowId: string; table: string }>;
-              revisionCheckpoints: Array<
-                | {
-                    frame: Array<{ function: string; index: number }>;
-                    insert?: number;
-                    operation: "create" | "retain";
-                    ordinal: number;
-                    rowId: string;
-                    table: string;
-                  }
-                | {
-                    frame: Array<{ function: string; index: number }>;
-                    operation: "restore";
-                    ordinal: number;
-                    revision: {
-                      code?:
-                        | "EMBEDDED_REJECTED"
-                        | "EMBEDDED_INADMISSIBLE"
-                        | "EMBEDDED_REPLAY_RECLAIMED";
-                      createdAt: number;
-                      data?: any;
-                      deleted: boolean;
-                      mutationId: string;
-                      origin: "savepoint" | "rejected" | "displaced" | "delete";
-                      parentRevId?: string;
-                      revId: string;
-                      rowId: string;
-                      status: "active" | "retained";
-                      table: string;
-                      value?: any;
+                identity?: string;
+                partition?: string;
+                places: Array<
+                  Array<{
+                    field: string;
+                    kind: any;
+                    name: string;
+                    row: {
+                      bytes: number;
+                      digest: string;
+                      entries?: any;
+                      entry?: { counter: number; nonce: string };
+                      framed: {
+                        absent?: true;
+                        base: number;
+                        row: string;
+                        stored: number;
+                      };
+                      gone?: true;
+                      present: boolean;
+                      rest: number;
+                      room?: string;
+                      value: any;
                     };
                     rowId: string;
                     table: string;
-                  }
+                  }>
+                >;
+                records: Array<{
+                  pushed: {
+                    args: any;
+                    claims?: Array<{
+                      cells: Array<{
+                        cell: string;
+                        rowId: string;
+                        table: string;
+                      }>;
+                      counter: number;
+                      frame: {
+                        arrivals?: Array<{ rowId: string; table: string }>;
+                        header: ArrayBuffer;
+                        room: string;
+                        signature: ArrayBuffer;
+                      };
+                      writer: string;
+                    }>;
+                    clock: number;
+                    counter: number;
+                    failed?: {
+                      claims?: Array<{
+                        cells: Array<{
+                          cell: string;
+                          rowId: string;
+                          table: string;
+                        }>;
+                        counter: number;
+                        frame: {
+                          arrivals?: Array<{ rowId: string; table: string }>;
+                          header: ArrayBuffer;
+                          room: string;
+                          signature: ArrayBuffer;
+                        };
+                        writer: string;
+                      }>;
+                      error: {
+                        code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+                        data?: any;
+                        reason?: string;
+                        refusal?: "limitExceeded";
+                      };
+                      gone?: Array<{ rowId: string; table: string }>;
+                    };
+                    fields: Array<{
+                      argument?: string;
+                      cap?: string;
+                      expected?: any;
+                      field: string;
+                      row: ArrayBuffer;
+                      rowId: string;
+                      seed?: string;
+                      table: string;
+                      upTo?: bigint;
+                    }>;
+                    files: Array<{
+                      frame: Array<{ function: string; index: number }>;
+                      ordinal: number;
+                      storageId: string;
+                    }>;
+                    frames?: Array<{
+                      arrivals?: Array<{ rowId: string; table: string }>;
+                      header: ArrayBuffer;
+                      room: string;
+                      signature: ArrayBuffer;
+                    }>;
+                    functionName: string;
+                    held?: Array<{
+                      argument?: string;
+                      counter: number;
+                      edit?: ArrayBuffer;
+                      emptied?: true;
+                      field: string;
+                      name: string;
+                      pair: {
+                        control?: { counter: number; nonce: string };
+                        row?: { counter: number; nonce: string };
+                        seed?: string;
+                      };
+                      rowId: string;
+                      rows: Array<{ address: Array<string>; row: ArrayBuffer }>;
+                      table: string;
+                    }>;
+                    idPaths?: any;
+                    inserts: string;
+                    logicalFingerprint: string;
+                    minted: number;
+                    mutationTime: number;
+                    oversize?: number;
+                    randomSeed: string;
+                    reads?: Array<{ rowId: string; table: string }>;
+                    revisionCheckpoints: Array<
+                      | {
+                          frame: Array<{ function: string; index: number }>;
+                          insert?: number;
+                          operation: "create" | "retain";
+                          ordinal: number;
+                          rowId: string;
+                          table: string;
+                        }
+                      | {
+                          frame: Array<{ function: string; index: number }>;
+                          operation: "restore";
+                          ordinal: number;
+                          revision: {
+                            code?:
+                              | "EMBEDDED_REJECTED"
+                              | "EMBEDDED_INADMISSIBLE"
+                              | "EMBEDDED_REPLAY_RECLAIMED";
+                            createdAt: number;
+                            data?: any;
+                            deleted: boolean;
+                            mutationId: string;
+                            origin:
+                              "savepoint" | "rejected" | "displaced" | "delete";
+                            parentRevId?: string;
+                            revId: string;
+                            rowId: string;
+                            status: "active" | "retained";
+                            table: string;
+                            value?: any;
+                          };
+                          rowId: string;
+                          table: string;
+                        }
+                    >;
+                    roots?: Array<{
+                      entries: Array<ArrayBuffer>;
+                      escrows?: Array<{
+                        bytes: ArrayBuffer;
+                        invite: string;
+                        key: string;
+                      }>;
+                      invite?: {
+                        escrow?: { bytes: ArrayBuffer; key: string };
+                        token: string;
+                      };
+                      root?: string;
+                      senders: Array<{
+                        bytes: ArrayBuffer;
+                        key: string;
+                        sender: string;
+                      }>;
+                      stage?: {
+                        device: string;
+                        entries: Array<ArrayBuffer>;
+                        key: string;
+                      };
+                      wraps: Array<{
+                        bytes: ArrayBuffer;
+                        filed?: true;
+                        key: string;
+                        kind: "device" | "link" | "recovery" | "account";
+                        member: string;
+                        recipient: ArrayBuffer;
+                      }>;
+                    }>;
+                    rows?: ArrayBuffer;
+                    schedules: Array<{ ordinal: number }>;
+                    sealed?: Array<{
+                      envelope: ArrayBuffer;
+                      field: string;
+                      reads: Array<ArrayBuffer>;
+                      rowId: string;
+                      table: string;
+                    }>;
+                    unfolded?: Array<{
+                      field: string;
+                      name: string;
+                      rowId: string;
+                      table: string;
+                    }>;
+                    uploads: Array<{ ordinal: number }>;
+                  };
+                  resent?: Array<{
+                    entries: Array<ArrayBuffer>;
+                    escrows?: Array<{
+                      bytes: ArrayBuffer;
+                      invite: string;
+                      key: string;
+                    }>;
+                    invite?: {
+                      escrow?: { bytes: ArrayBuffer; key: string };
+                      token: string;
+                    };
+                    principal: string;
+                    root?: string;
+                    senders: Array<{
+                      bytes: ArrayBuffer;
+                      key: string;
+                      sender: string;
+                    }>;
+                    stage?: {
+                      device: string;
+                      entries: Array<ArrayBuffer>;
+                      key: string;
+                    };
+                    wraps: Array<{
+                      bytes: ArrayBuffer;
+                      filed?: true;
+                      key: string;
+                      kind: "device" | "link" | "recovery" | "account";
+                      member: string;
+                      recipient: ArrayBuffer;
+                    }>;
+                  }>;
+                  unrun?: {
+                    error: {
+                      code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+                      data?: any;
+                      reason?: string;
+                      refusal?: "limitExceeded";
+                    };
+                    gone: Array<{
+                      fields: Array<string>;
+                      rowId: string;
+                      table: string;
+                    }>;
+                  };
+                }>;
+                replicaId: string;
+                replicaRoot: string;
+                retired?: Array<string>;
+                rows: Array<Array<{ row: any; rowId: string; table: string }>>;
+                steps: Array<{ handle: string; module: string }>;
+                waited?: { counter: number; rows: number };
+              }
+            | {
+                forwarded: {
+                  answered?: { value: any };
+                  mutationId: string;
+                  replicaId: string;
+                };
+              };
+        },
+        | {
+            answers: Array<{
+              at?: bigint;
+              bare?: Array<
+                Array<{ digest: string; field: string; own?: number }>
               >;
-              roots?: Array<{
-                entries: Array<ArrayBuffer>;
-                escrows?: Array<{
-                  bytes: ArrayBuffer;
-                  invite: string;
-                  key: string;
-                }>;
-                invite?: {
-                  escrow?: { bytes: ArrayBuffer; key: string };
-                  token: string;
-                };
-                root?: string;
-                senders: Array<{
-                  bytes: ArrayBuffer;
-                  key: string;
-                  sender: string;
-                }>;
-                stage?: {
-                  device: string;
-                  entries: Array<ArrayBuffer>;
-                  key: string;
-                };
-                wraps: Array<{
-                  bytes: ArrayBuffer;
-                  filed?: true;
-                  key: string;
-                  kind: "device" | "link" | "recovery" | "account";
-                  member: string;
-                  recipient: ArrayBuffer;
-                }>;
-              }>;
-              rows?: ArrayBuffer;
-              schedules: Array<{ ordinal: number }>;
-              sealed?: Array<{
-                envelope: ArrayBuffer;
-                field: string;
-                reads: Array<ArrayBuffer>;
-                rowId: string;
-                table: string;
-              }>;
-              unfolded?: Array<{
-                field: string;
-                name: string;
-                rowId: string;
-                table: string;
-              }>;
-              uploads: Array<{ ordinal: number }>;
-            };
-            resent?: Array<{
-              entries: Array<ArrayBuffer>;
-              escrows?: Array<{
-                bytes: ArrayBuffer;
-                invite: string;
-                key: string;
-              }>;
-              invite?: {
-                escrow?: { bytes: ArrayBuffer; key: string };
-                token: string;
+              clock?: number;
+              counter?: number;
+              effects?: {
+                inserts?: string;
+                revisions?: Array<{ ordinal: number; revId: string }>;
+                schedules?: Array<{ id: string; ordinal: number }>;
+                uploads?: Array<{ ordinal: number; url: string }>;
               };
-              principal: string;
-              root?: string;
-              senders: Array<{
-                bytes: ArrayBuffer;
-                key: string;
-                sender: string;
-              }>;
-              stage?: {
-                device: string;
-                entries: Array<ArrayBuffer>;
-                key: string;
-              };
-              wraps: Array<{
-                bytes: ArrayBuffer;
-                filed?: true;
-                key: string;
-                kind: "device" | "link" | "recovery" | "account";
-                member: string;
-                recipient: ArrayBuffer;
-              }>;
-            }>;
-            unrun?: {
-              error: {
+              error?: {
                 code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
                 data?: any;
                 reason?: string;
                 refusal?: "limitExceeded";
               };
-              gone: Array<{
-                fields: Array<string>;
+              fields?: Array<{ field: string }>;
+              held?: {
+                code?: string;
+                corrections?: Array<
+                  Array<{ at: number; correction: ArrayBuffer }>
+                >;
+                each: string;
+                keyed?: Array<
+                  Array<{
+                    address: Array<string>;
+                    at: number;
+                    field: string;
+                    more?: true;
+                    row: ArrayBuffer;
+                  }>
+                >;
+              };
+              outcome:
+                | "merge"
+                | "head"
+                | "none"
+                | "rejected"
+                | "limitExceeded"
+                | "reclaimed"
+                | "acked"
+                | "out-of-order"
+                | "clock"
+                | "unbound"
+                | "taken"
+                | "held";
+              readyThrough: number;
+              rows: Array<
+                | { at: number; fields: any }
+                | { fields?: any; rowId: string; table: string }
+              >;
+              same?: Array<number>;
+              stamp?: number;
+              wait?: {
+                backlog: number;
                 rowId: string;
+                seq: number;
                 table: string;
-              }>;
-            };
-          }>;
-          replicaId: string;
-          replicaRoot: string;
-          retired?: Array<string>;
-          rows: Array<Array<{ row: any; rowId: string; table: string }>>;
-          steps: Array<{ handle: string; module: string }>;
-          waited?: { counter: number; rows: number };
-        },
-        {
-          answers: Array<{
-            at?: bigint;
-            bare?: Array<
-              Array<{ digest: string; field: string; own?: number }>
-            >;
-            clock?: number;
-            counter?: number;
-            effects?: {
-              inserts?: string;
-              revisions?: Array<{ ordinal: number; revId: string }>;
-              schedules?: Array<{ id: string; ordinal: number }>;
-              uploads?: Array<{ ordinal: number; url: string }>;
-            };
-            error?: {
-              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-              data?: any;
-              reason?: string;
-              refusal?: "limitExceeded";
-            };
-            fields?: Array<{ field: string }>;
-            held?: {
-              code?: string;
-              corrections?: Array<
-                Array<{ at: number; correction: ArrayBuffer }>
-              >;
-              each: string;
-              keyed?: Array<
-                Array<{
-                  address: Array<string>;
-                  at: number;
-                  field: string;
-                  more?: true;
-                  row: ArrayBuffer;
-                }>
-              >;
-            };
-            outcome:
-              | "merge"
-              | "head"
-              | "none"
-              | "rejected"
-              | "limitExceeded"
-              | "reclaimed"
-              | "acked"
-              | "out-of-order"
-              | "clock"
-              | "unbound"
-              | "taken"
-              | "held";
-            readyThrough: number;
-            rows: Array<
-              | { at: number; fields: any }
-              | { fields?: any; rowId: string; table: string }
-            >;
-            same?: Array<number>;
-            stamp?: number;
-            wait?: {
-              backlog: number;
-              rowId: string;
-              seq: number;
-              table: string;
-              ts: bigint;
-            };
-          }>;
-          caps?: ArrayBuffer;
-          chunks?: Array<
-            Array<{
-              chunks:
-                | {
-                    kind: "unstarted";
-                    own?: number;
-                    row: {
-                      digest: string;
-                      version?: { counter: number; nonce: string };
-                    };
-                    value?: any;
-                  }
-                | {
-                    chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
-                    control: { counter: number; nonce: string };
-                    directory?: ArrayBuffer;
-                    kind: "started";
-                    maps: Array<ArrayBuffer>;
-                    members?: Array<{
-                      folded?: number;
-                      index?: number;
-                      next?: {
-                        from: number;
+                ts: bigint;
+              };
+            }>;
+            caps?: ArrayBuffer;
+            chunks?: Array<
+              Array<{
+                chunks:
+                  | {
+                      kind: "unstarted";
+                      own?: number;
+                      row: {
+                        digest: string;
+                        version?: { counter: number; nonce: string };
+                      };
+                      value?: any;
+                    }
+                  | {
+                      chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+                      control: { counter: number; nonce: string };
+                      directory?: ArrayBuffer;
+                      kind: "started";
+                      maps: Array<ArrayBuffer>;
+                      members?: Array<{
+                        folded?: number;
                         index?: number;
+                        next?: {
+                          from: number;
+                          index?: number;
+                          ready?: number;
+                          status: null | { counter: number; through?: number };
+                          writer: string;
+                        };
                         ready?: number;
+                        sealed?: true;
                         status: null | { counter: number; through?: number };
                         writer: string;
-                      };
-                      ready?: number;
-                      sealed?: true;
-                      status: null | { counter: number; through?: number };
-                      writer: string;
-                    }>;
-                    nested: Array<{
-                      address: Array<string>;
-                      directory?: ArrayBuffer;
+                      }>;
+                      nested: Array<{
+                        address: Array<string>;
+                        directory?: ArrayBuffer;
+                        router: ArrayBuffer;
+                      }>;
+                      own?: number;
+                      raw?: any;
                       router: ArrayBuffer;
-                    }>;
-                    own?: number;
-                    raw?: any;
-                    router: ArrayBuffer;
-                    row: {
-                      digest: string;
-                      version?: { counter: number; nonce: string };
+                      row: {
+                        digest: string;
+                        version?: { counter: number; nonce: string };
+                      };
+                      seed: string;
+                      seeded?: { counter: number; nonce: string };
+                      status: null | { counter: number; through?: number };
                     };
-                    seed: string;
-                    seeded?: { counter: number; nonce: string };
-                    status: null | { counter: number; through?: number };
-                  };
-              field: string;
-            }>
-          >;
-          contexts: number;
-          final: {
-            born: Array<{ rowId: string; table: string }>;
-            entered: Array<
-              Array<{
-                kind: any;
+                field: string;
+              }>
+            >;
+            contexts: number;
+            final: {
+              born: Array<{ rowId: string; table: string }>;
+              entered: Array<
+                Array<{
+                  kind: any;
+                  name: string;
+                  present: boolean;
+                  rowId: string;
+                  table: string;
+                  value?: any;
+                  version: { counter: number; nonce: string };
+                }>
+              >;
+              gone: Array<{ rowId: string; table: string }>;
+              left: Array<{
                 name: string;
-                present: boolean;
+                rowId: string;
+                table: string;
+                value: any;
+              }>;
+              owed: Array<{
+                id: string;
+                set: Record<string, any>;
+                table: string;
+                unset: Array<string>;
+              }>;
+              removed: Array<string>;
+              rendered: Array<{
+                field: string;
                 rowId: string;
                 table: string;
                 value?: any;
-                version: { counter: number; nonce: string };
-              }>
-            >;
-            gone: Array<{ rowId: string; table: string }>;
-            left: Array<{
-              name: string;
-              rowId: string;
-              table: string;
-              value: any;
-            }>;
-            owed: Array<{
-              id: string;
-              set: Record<string, any>;
-              table: string;
-              unset: Array<string>;
-            }>;
-            removed: Array<string>;
-            rendered: Array<{
-              field: string;
-              rowId: string;
-              table: string;
-              value?: any;
-            }>;
-            units: Array<{
-              rowId: string;
-              table: string;
-              unit: {
-                cells: Array<{ cell: string; source: number }>;
-                epoch?: ArrayBuffer;
-                marks: ArrayBuffer;
-                room?: string;
-                sources: ArrayBuffer;
-                unit: string;
-              };
-            }>;
-            woken: Array<Array<{ rowId: string; table: string }>>;
-          };
-          room: number;
-          segments: Array<{ ms: number; name: string }>;
-          unbound?: true;
-        },
+              }>;
+              units: Array<{
+                rowId: string;
+                table: string;
+                unit: {
+                  cells: Array<{ cell: string; source: number }>;
+                  epoch?: ArrayBuffer;
+                  marks: ArrayBuffer;
+                  room?: string;
+                  sources: ArrayBuffer;
+                  unit: string;
+                };
+              }>;
+              woken: Array<Array<{ rowId: string; table: string }>>;
+            };
+            room: number;
+            segments: Array<{ ms: number; name: string }>;
+            unbound?: true;
+          }
+        | { kept: { value: any } | null },
         Name
       >;
       rendered: FunctionReference<

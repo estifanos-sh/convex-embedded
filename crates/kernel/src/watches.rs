@@ -421,7 +421,7 @@ impl Watches {
             reads.unnamed.sort_unstable();
             reads.unnamed.dedup();
         }
-        reads.paired = entry.view.paired();
+        reads.paired.extend(entry.view.paired());
         reads.paired.sort_unstable();
         reads.paired.dedup();
         if !entry.view.ranging().is_empty() {

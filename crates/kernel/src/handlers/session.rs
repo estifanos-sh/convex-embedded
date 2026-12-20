@@ -687,6 +687,7 @@ impl<'a, 'e> Session<'a, 'e> {
             // docs/spec/storage/ids.md, Unlanded
             if !self.state.mutation {
                 self.state.tracker.unnamed(vec![id.to_owned()]);
+                self.state.tracker.paired(id);
             }
             self.state.tracker.read_point(false, None);
             return Ok(Located::Answered(vec![Tag::NULL]));
@@ -705,6 +706,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 self.foreign("get", named, row)?;
                 if !self.state.mutation {
                     self.state.tracker.doc(&def.name, id);
+                    self.state.tracker.paired(id);
                 }
                 self.state.tracker.read_point(false, None);
                 if self

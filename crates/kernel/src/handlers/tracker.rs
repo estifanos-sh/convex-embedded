@@ -245,6 +245,7 @@ pub(crate) struct Tracker {
     windows: Vec<(String, String, Vec<String>, Interval, Match)>,
     disclosed: BTreeMap<String, BTreeSet<String>>,
     unnamed: BTreeSet<String>,
+    paired: BTreeSet<String>,
     pub(crate) pages: Vec<Paged>,
     pub(crate) waiting: bool,
     /// docs/spec/runtime/dispatch.yaml, Tracked, Readback
@@ -315,6 +316,11 @@ impl Tracker {
         self.unnamed.extend(ids);
     }
 
+    /// docs/spec/storage/ids.md, Unlanded
+    pub(crate) fn paired(&mut self, id: &str) {
+        self.paired.insert(id.to_owned());
+    }
+
     pub(crate) fn read_point(&mut self, present: bool, id: Option<&str>) {
         if present {
             return;
@@ -376,7 +382,7 @@ impl Tracker {
             points,
             windows,
             unnamed: self.unnamed.into_iter().map(Arc::from).collect(),
-            paired: Vec::new(),
+            paired: self.paired.into_iter().map(Arc::from).collect(),
             shown: Vec::new(),
         };
         (set, self.pages, self.misses.into_iter().collect())

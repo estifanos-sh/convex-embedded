@@ -322,8 +322,13 @@ pub(super) fn landing(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64, u64),
         "watch:get",
         &object(vec![("id", Value::String(landed_id.clone()))]),
     )?;
-    let kept =
-        read.is_some_and(|row| row.get("_id").and_then(Value::as_str) == Some(landed_id.as_str()));
+    // docs/spec/storage/ids.md, Minted: the hosted id reads the row under the id the device minted.
+    let kept = read.is_some_and(|row| {
+        row.get("_id")
+            .and_then(Value::as_str)
+            .and_then(|id| deployment.mints.get(id))
+            == Some(&landed_id)
+    });
     Ok((runs as u64, landed as u64, u64::from(kept)))
 }
 
