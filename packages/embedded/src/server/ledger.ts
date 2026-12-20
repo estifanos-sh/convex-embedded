@@ -53,6 +53,11 @@ export class Ledger {
     return { order: this.#order, inserts: this.#inserts, tables: { ...this.#tables } };
   }
 
+  /** docs/spec/fields/lineage.yaml, Inline */
+  next(table: string): number {
+    return this.#tables[table] ?? 0;
+  }
+
   insert(table: string, id: string): void {
     const place = this.#tables[table] ?? 0;
     this.#tables[table] = place + 1;

@@ -6,7 +6,7 @@ import {
   RedactedError,
 } from "../lib/error";
 import { record } from "../lib/record";
-import { unitValidator } from "../schema/embedded";
+import { inlineFields, unitValidator } from "../schema/embedded";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
   FunctionReference,
@@ -130,6 +130,7 @@ export const trackedRowValidator = () =>
     embedded: v.optional(v.any()),
     /** docs/spec/sync/peers.yaml, Ranked */
     units: v.optional(v.array(unitValidator())),
+    ...inlineFields(),
   });
 
 export const transportResultValidator = () =>

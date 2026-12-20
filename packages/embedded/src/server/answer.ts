@@ -16,6 +16,7 @@ import { hashValue } from "../lib/hash";
 import { Prints } from "../lib/prints";
 import { record } from "../lib/record";
 import { refusal } from "../runtime/context/values";
+import { Embedded, inlineFields } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { memberKey } from "./capture";
@@ -59,15 +60,21 @@ const pageFileValidator = () =>
     ),
   });
 
+/** {@link Lean} */
+const changedFields = () => ({
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.any(),
+  embedded: v.optional(v.any()),
+  ...inlineFields(),
+  files: v.optional(v.array(v.string())),
+});
+
 /** {@link Lean}, {@link Unreturned} */
 const pageChangeValidator = () =>
   v.union(
     v.object({
-      table: v.string(),
-      rowId: v.string(),
-      fields: v.any(),
-      embedded: v.optional(v.any()),
-      files: v.optional(v.array(v.string())),
+      ...changedFields(),
       caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
     }),
     v.string(),
@@ -130,11 +137,7 @@ export const answeredValidator = () =>
     changes: v.array(
       v.union(
         v.object({
-          table: v.string(),
-          rowId: v.string(),
-          fields: v.any(),
-          embedded: v.optional(v.any()),
-          files: v.optional(v.array(v.string())),
+          ...changedFields(),
           merged: v.optional(v.array(v.string())),
         }),
         v.string(),
@@ -341,6 +344,7 @@ export class Answer {
       rowId,
       fields: body,
       ...(row.embedded === undefined ? {} : { embedded: row.embedded }),
+      ...Embedded.inline(row),
       ...(files.length === 0 ? {} : { files }),
       ...(row.mergeFields.length === 0 ? {} : { merged: row.mergeFields }),
     };

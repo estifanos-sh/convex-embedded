@@ -15,6 +15,8 @@ import { EMBEDDED, Embedded } from "../schema/embedded";
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
+import { decodeValue } from "../runtime/context/values";
+import { Pointer } from "../lib/pointer";
 import { TableNumber } from "../lib/table";
 import { Lineages } from "./lineage";
 import { Lineage } from "../component/sequenced/lineage";
@@ -57,6 +59,7 @@ import type {
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
+import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Audience, Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
@@ -314,8 +317,15 @@ export class Capture implements HostedWriter {
           assignField(value, field, await this.#named(table, field, held));
       }
     await this.#plain(table, value, null);
-    bounded(value, (shortest) => this.idLength(table, shortest));
-    const id = await this.turn.after(() => this.writer().insert(table, value));
+    /** {@link Inline} */
+    const lineage = this.lineages.minted(table, this.ledger.next(table));
+    const filed = decodeValue(
+      new Embedded({}, [], lineage, await this.lineages.refs(table, value)).value,
+    );
+    const written = filed === undefined ? value : { ...value, [EMBEDDED]: filed };
+    bounded(written, (shortest) => this.idLength(table, shortest));
+    const id = await this.turn.after(() => this.writer().insert(table, written));
+    if (lineage !== undefined) this.lineages.filed(table, id, lineage);
     this.#inserted.set(id, value);
     this.#cell(table, id, Object.keys(value));
     this.ledger.insert(table, id);
@@ -488,6 +498,13 @@ export class Capture implements HostedWriter {
     for (const [field, held] of Object.entries(plain))
       if (held === undefined) delete patched[field];
       else patched[field] = held;
+    const referenced =
+      current === null ? undefined : await this.#referenced(table, current, patched);
+    if (referenced !== undefined) {
+      plain[EMBEDDED] = referenced.value;
+      if (referenced.value === undefined) delete patched[EMBEDDED];
+      else patched[EMBEDDED] = referenced.value;
+    }
     if (this.#changes(table, id, current, patched)) this.ledger.track(table, id, true, true);
     bounded(
       this.#headed(table, id, patched, (field) => Object.hasOwn(plain, root(field))),
@@ -516,6 +533,25 @@ export class Capture implements HostedWriter {
     this.#inserted.delete(id);
     if (row === undefined) this.#rows.delete(key);
     else this.#rows.set(key, row);
+  }
+
+  /** {@link Inline} */
+  async #referenced(
+    table: string,
+    current: GenericDocument,
+    next: GenericDocument,
+  ): Promise<{ readonly value: ConvexValue | undefined } | undefined> {
+    const embedded = Embedded.decode(current);
+    const refs = await this.lineages.refs(table, next, (path, id) =>
+      new Pointer(path).read(current) === id ? (embedded.refs[path] ?? id) : undefined,
+    );
+    const held = Object.keys(embedded.refs);
+    if (
+      held.length === Object.keys(refs).length &&
+      held.every((path) => refs[path] === embedded.refs[path])
+    )
+      return undefined;
+    return { value: decodeValue(embedded.filed(embedded.lineage, refs).value) };
   }
 
   #keep(
@@ -561,6 +597,10 @@ export class Capture implements HostedWriter {
     this.#unkeyed(table, id, current, presence);
     this.#keep(table, next, current, (field) => !presence.has(field));
     for (const [field, held] of presence) if (held !== undefined) assignField(next, field, held);
+    const referenced = current === null ? undefined : await this.#referenced(table, current, next);
+    if (referenced?.value === undefined) {
+      if (referenced !== undefined) delete next[EMBEDDED];
+    } else next[EMBEDDED] = referenced.value;
     if (
       this.#changes(
         table,
@@ -1287,6 +1327,7 @@ export class Capture implements HostedWriter {
       const versions = embedded.shown;
       if (versions !== undefined) captured.embedded = versions;
       if (embedded.units.length > 0) captured.units = [...embedded.units];
+      Object.assign(captured, Embedded.inline(embedded));
       this.#members.set(rowId, captured);
       /** {@link Owned} */
       out.push(this.#tracked(rowId, declared, Value.clone(row)));

@@ -843,6 +843,8 @@ export const joinReplayValidator = () =>
     counter: v.number(),
     mutationTime: v.number(),
     randomSeed: v.string(),
+    /** docs/spec/fields/lineage.yaml, Inline */
+    inserts: v.string(),
     files: v.array(filedValidator()),
     checkpoints: v.array(checkpointValidator()),
   });

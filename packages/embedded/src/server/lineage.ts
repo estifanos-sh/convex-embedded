@@ -18,6 +18,7 @@ import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import { Numbers } from "./numbers";
 import { Value } from "../client/value";
+import { Embedded } from "../schema/embedded";
 import { Mentions } from "../component/sequenced/mentions";
 import { claimedEnvelope, claimedMints, type Envelope } from "../component/sequenced/claim";
 import type {
@@ -32,7 +33,12 @@ import type { Behind, Spelled } from "../../../../docs/spec/storage/ids.md";
 import type { Claim as ClaimLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Addressed, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Reads as Needed } from "../../../../docs/spec/fields/log.yaml";
-import type { Uninserted, Row as RowLaw, Carried } from "../../../../docs/spec/fields/lineage.yaml";
+import type {
+  Uninserted,
+  Row as RowLaw,
+  Carried,
+  Inline,
+} from "../../../../docs/spec/fields/lineage.yaml";
 
 /** {@link Carried}, {@link Behind} */
 interface Hosted {
@@ -62,6 +68,10 @@ export class Lineages {
   readonly #expected: { table: string; id: string }[] = [];
   /** {@link Calls} */
   #inserting: { readonly text: string; ids?: ReadonlySet<string> } | undefined;
+  /** {@link Inline} */
+  #minting: ReadonlyMap<string, readonly string[]> = new Map();
+  /** {@link Inline} */
+  readonly #filed = new Map<string, string>();
 
   constructor(
     private readonly ctx: Ctx,
@@ -96,6 +106,64 @@ export class Lineages {
     this.#take();
     this.#held.inserted.set(hosted.id, { table, lineage });
     this.#held.minted.set(lineage, hosted);
+  }
+
+  /** {@link Inline} */
+  mint(inserts: string): void {
+    const minting = new Map<string, string[]>();
+    for (const { table, localId } of new Inserts(inserts).entries()) {
+      const held = minting.get(table);
+      if (held === undefined) minting.set(table, [localId]);
+      else held.push(localId);
+    }
+    this.#minting = minting;
+  }
+
+  /** {@link Inline} */
+  minted(table: string, place: number): string | undefined {
+    return this.#minting.get(table)?.[place];
+  }
+
+  /** {@link Inline} */
+  filed(table: string, id: string, lineage: string): void {
+    this.#filed.set(`${table}\u0000${id}`, lineage);
+  }
+
+  /** {@link Inline} */
+  async refs(
+    table: string,
+    value: Record<string, unknown>,
+    kept: (path: string, id: string) => string | undefined = () => undefined,
+  ): Promise<Record<string, string>> {
+    const walk = this.installation.walks.get(table);
+    const references = (walk === undefined ? [] : this.#typed(walk.references(value))).filter(
+      ({ table: owner }) => this.installation.tableNames.includes(owner),
+    );
+    for (const { path, table: owner, id } of references) {
+      const key = `${owner}\u0000${id}`;
+      if (kept(path, id) !== undefined || this.#known(owner, id) !== undefined) continue;
+      const normalized = this.ctx.db.normalizeId(owner, id);
+      const row = normalized === null ? null : await this.ctx.db.get(normalized);
+      const lineage = row === null ? undefined : Embedded.decode(row).lineage;
+      this.#lineage(key, lineage === undefined || lineage === id ? null : lineage);
+    }
+    const refs: Record<string, string> = {};
+    for (const { path, table: owner, id } of references) {
+      const lineage = kept(path, id) ?? this.#known(owner, id) ?? id;
+      if (lineage !== id) refs[path] = lineage;
+    }
+    return refs;
+  }
+
+  #known(table: string, id: string): string | undefined {
+    const key = `${table}\u0000${id}`;
+    const lineaged = this.#lineaged.get(key);
+    return (
+      this.#filed.get(key) ??
+      this.insertion(table, id) ??
+      this.#read.get(key) ??
+      (lineaged === undefined ? undefined : (lineaged ?? id))
+    );
   }
 
   /** {@link Carried} */

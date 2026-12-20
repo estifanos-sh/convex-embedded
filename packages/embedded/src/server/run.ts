@@ -109,6 +109,7 @@ export class Run {
             counter: joined.counter,
             mutationTime: joined.mutationTime,
             randomSeed: joined.randomSeed,
+            inserts: joined.inserts,
           };
     this.#before = replayed?.replay.unmetered ?? joining?.unmetered ?? Meter.UNREAD;
     const replay = replayed?.replay;
@@ -130,6 +131,8 @@ export class Run {
     this.#handed = joining?.named ?? [];
     this.capture.lineages.hand(this.#handed, joining?.numbers ?? []);
     const pushed = replay?.pushed;
+    const inserts = pushed?.inserts ?? joined?.inserts;
+    if (inserts !== undefined) this.capture.lineages.mint(inserts);
     const inserted = new Set(
       pushed === undefined || (pushed.held ?? []).length === 0
         ? []
@@ -552,6 +555,7 @@ export class Run {
             counter: pushed.counter,
             mutationTime: pushed.mutationTime,
             randomSeed: pushed.randomSeed,
+            inserts: pushed.inserts,
           });
     return clock === undefined
       ? undefined

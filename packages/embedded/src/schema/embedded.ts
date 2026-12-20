@@ -4,6 +4,7 @@ import { versionValidator } from "../component/chunked/version";
 import { record } from "../lib/record";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
+import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 
 /** {@link Versioned} */
 export const EMBEDDED = "embedded";
@@ -25,11 +26,18 @@ export const writtenValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), unit: unitValidator() });
 export type Written = Infer<ReturnType<typeof writtenValidator>>;
 
+/** {@link Inline} */
+export const inlineFields = () => ({
+  lineage: v.optional(v.string()),
+  refs: v.optional(v.record(v.string(), v.string())),
+});
+
 /** {@link Versioned} */
 export const embeddedValidator = () =>
   v.object({
     versions: v.optional(v.record(v.string(), versionValidator())),
     units: v.optional(v.array(unitValidator())),
+    ...inlineFields(),
   });
 
 /** {@link Versioned} */
@@ -37,14 +45,24 @@ export class Embedded {
   constructor(
     readonly versions: Record<string, unknown>,
     readonly units: readonly Unit[],
+    /** {@link Inline} */
+    readonly lineage: string | undefined,
+    /** {@link Inline} */
+    readonly refs: Readonly<Record<string, string>>,
   ) {}
 
   static decode(this: void, row: unknown): Embedded {
     const held = record(record(row)?.[EMBEDDED]);
     const units = held?.["units"];
+    const lineage = held?.["lineage"];
+    const refs: Record<string, string> = {};
+    for (const [path, named] of Object.entries(record(held?.["refs"]) ?? {}))
+      if (typeof named === "string") refs[path] = named;
     return new Embedded(
       record(held?.["versions"]) ?? {},
       Array.isArray(units) ? units.flatMap((unit) => Embedded.#unit(unit) ?? []) : [],
+      typeof lineage === "string" ? lineage : undefined,
+      refs,
     );
   }
 
@@ -52,7 +70,7 @@ export class Embedded {
   get value(): Record<string, unknown> | undefined {
     const versions = Object.keys(this.versions).length === 0 ? {} : { versions: this.versions };
     const units = this.units.length === 0 ? {} : { units: [...this.units] };
-    const value = { ...versions, ...units };
+    const value = { ...versions, ...units, ...Embedded.inline(this) };
     return Object.keys(value).length === 0 ? undefined : value;
   }
 
@@ -62,14 +80,34 @@ export class Embedded {
   }
 
   with(versions: Record<string, unknown>): Embedded {
-    return new Embedded(versions, this.units);
+    return new Embedded(versions, this.units, this.lineage, this.refs);
+  }
+
+  /** {@link Inline} */
+  static inline(
+    this: void,
+    row: {
+      readonly lineage?: string | undefined;
+      readonly refs?: Readonly<Record<string, string>> | undefined;
+    },
+  ): { lineage?: string; refs?: Record<string, string> } {
+    const { lineage, refs = {} } = row;
+    return {
+      ...(lineage === undefined ? {} : { lineage }),
+      ...(Object.keys(refs).length === 0 ? {} : { refs: { ...refs } }),
+    };
+  }
+
+  /** {@link Inline} */
+  filed(lineage: string | undefined, refs: Readonly<Record<string, string>>): Embedded {
+    return new Embedded(this.versions, this.units, lineage, refs);
   }
 
   /** {@link Ranked} */
   placing(written: readonly Unit[]): Embedded {
     const named = new Map(this.units.map((unit) => [unit.unit, unit]));
     for (const unit of written) named.set(unit.unit, unit);
-    return new Embedded(this.versions, [...named.values()]);
+    return new Embedded(this.versions, [...named.values()], this.lineage, this.refs);
   }
 
   static #unit(this: void, value: unknown): Unit | undefined {
