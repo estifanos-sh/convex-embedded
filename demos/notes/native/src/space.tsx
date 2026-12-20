@@ -2,7 +2,7 @@ import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { holds, toggle } from "$local/pins";
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { Fragment, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Pressable, StyleSheet } from "react-native";
 
 import { client, menus, navigator, failures } from "./client";
@@ -14,7 +14,7 @@ import { Pushed } from "./screens";
 import { icon, layout, space as spacing, usePalette, useWide } from "./theme";
 import { Banner, Empty, Further, Group, IconButton, Loading, Row } from "./ui";
 
-import { place, type Page, type Place, type Space } from "../../lib/workspace";
+import { place, type Page, type Place, type Seated, type Space } from "../../lib/workspace";
 
 /**
  * One space (§8.2 Sidebar, a space's tree): its pages as a tree, a page's subpages shown until its
@@ -35,11 +35,21 @@ export function SpaceScreen({ screen, space }: { screen: string; space: Id<"spac
   );
 }
 
-function Opened({ screen, space }: { screen: string; space: Space }) {
+/** Seats the caller in a space `spaces:get` answers them unseated in, as it opens (`spaces.ts`, `seat`). */
+export function useSeat(space: Seated | undefined, fail: (error: unknown) => void): void {
+  const unseated = space?.seated === false ? space.space._id : undefined;
+  useEffect(() => {
+    if (unseated !== undefined) client.mutation(api.spaces.seat, { space: unseated }).catch(fail);
+  }, [unseated, fail]);
+}
+
+function Opened({ screen, space }: { screen: string; space: Space & Seated }) {
   const wide = useWide();
   const name = spaceTitle(space);
   const editor = space.member.role !== "viewer";
   const [failure, setFailure] = useState<Failure | null>(null);
+  const unseated = useCallback((error: unknown) => setFailure(failures.decode(error)), []);
+  useSeat(space, unseated);
   return (
     <Pushed
       actions={

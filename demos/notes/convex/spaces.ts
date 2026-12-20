@@ -46,13 +46,39 @@ async function nameOf(ctx: QueryCtx, space: GenericId<"spaces">) {
 /** One space the caller is a member of, as `list` answers it. */
 export const get = replicated.query({
   args: { id: v.id("spaces") },
-  returns: entry,
+  returns: v.object({ ...entry.fields, seated: v.boolean() }),
   handler: async (ctx, { id }) => {
     const membership = await member(ctx, id, "viewer");
     const space = await ctx.db.get(id);
     if (space === null) throw new ConvexError({ code: "NOT_FOUND", id });
     const name = await nameOf(ctx, id);
-    return { member: membership, space, name };
+    const seated = (await readerOf(ctx, id, membership.user)) !== null;
+    return { member: membership, space, name, seated };
+  },
+});
+
+async function readerOf(ctx: QueryCtx, space: GenericId<"spaces">, user: string) {
+  return await ctx.db
+    .query("readers")
+    .withIndex("by_space_and_user", (q) => q.eq("space", space).eq("user", user))
+    .unique();
+}
+
+/**
+ * Seats the caller, a member of `space` whom no `readers` row names, in the space's keyring: their
+ * own device inserts the row, as the keyring's membership is only ever a member's own write, and
+ * where no device seated the space yet, as for a space the deployment's own code made
+ * (`samples.ts`), that insert roots its keyring (docs/spec/sync/keys.yaml, Added, Borne). Every
+ * app calls it as a space opens that `get` answers unseated; a caller already seated writes nothing.
+ */
+export const seat = replicated.mutation({
+  args: { space: v.id("spaces") },
+  returns: v.null(),
+  handler: async (ctx, { space }) => {
+    const { user } = await member(ctx, space, "viewer");
+    if ((await readerOf(ctx, space, user)) === null)
+      await ctx.db.insert("readers", { space, user });
+    return null;
   },
 });
 

@@ -33,7 +33,7 @@ import { detail, saying, type Failure } from "../../lib/failure";
 import { refusal, refusedLine, unexplained } from "../../lib/refused";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
-import { TRASHED } from "./space";
+import { TRASHED, useSeat } from "./space";
 import {
   caret,
   corner,
@@ -375,6 +375,7 @@ function More({ page: id, space: home }: { page: Id<"pages">; space: Id<"spaces"
 /** The page once it and its space have answered, or what stands in its place. */
 function Opened({ page, space, wide }: { page: Id<"pages">; space: Id<"spaces">; wide: boolean }) {
   const held = useHeld(space, page);
+  useSeat(held?.space, fail);
   if (held === undefined) return <Loading />;
   if (held.read === null)
     return (

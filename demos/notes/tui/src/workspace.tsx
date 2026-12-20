@@ -119,10 +119,18 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   };
   useKeyboard(keys);
 
+  const seating =
+    space === undefined ? null : (
+      <Boundary fallback={() => null}>
+        <SeatSpace id={space.space._id} report={report} />
+      </Boundary>
+    );
+
   const wide = width >= 100;
   const close = (): void => setOverlay(NONE);
   return (
     <box flexDirection="column" flexGrow={1}>
+      {seating}
       <box flexDirection="row" flexGrow={1}>
         <Pane width={wide ? 24 : 20} focused={focus === "spaces"}>
           {spaces.status === "LoadingFirstPage" ? (
@@ -391,4 +399,15 @@ function Connection(props: { space: Space | undefined }): ReactNode {
       <span fg={tone.muted}> {stanceWord(stance.kind, "device")}</span>
     </text>
   );
+}
+
+/** Seats the caller in the open space where `get` answers them unseated (`spaces.ts`, `seat`). */
+function SeatSpace(props: { id: Id<"spaces">; report: (error: unknown) => void }): ReactNode {
+  const { id, report } = props;
+  const got = useQuery(api.spaces.get, { id });
+  const unseated = got?.seated === false ? got.space._id : undefined;
+  useEffect(() => {
+    if (unseated !== undefined) client.mutation(api.spaces.seat, { space: unseated }).catch(report);
+  }, [unseated, report]);
+  return null;
 }

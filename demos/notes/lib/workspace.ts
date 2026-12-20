@@ -7,7 +7,10 @@ import type { Props } from "./kinds.ts";
 import type { Rich } from "./rich.ts";
 
 /** One of the caller's spaces as `spaces:list` and `spaces:get` answer it: the membership, the space, its name. */
-export type Space = Opened<FunctionReturnType<typeof api.spaces.get>>;
+export type Space = Opened<FunctionReturnType<typeof api.spaces.list>>["page"][number];
+
+/** A space as `spaces:get` answers it, with whether a `readers` row seats the caller in it. */
+export type Seated = Pick<Opened<FunctionReturnType<typeof api.spaces.get>>, "space" | "seated">;
 
 /** A page row as `pages:list`, `pages:search` and `pages:get` answer it, a private title opened. */
 export type Page = Opened<FunctionReturnType<typeof api.pages.list>>["page"][number];

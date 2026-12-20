@@ -66,6 +66,7 @@ import {
   pageTitle,
   title as named,
   unsealed,
+  type Seated,
   type Space,
 } from "../../lib/workspace";
 import { said } from "../../lib/failure";
@@ -167,6 +168,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
   // A page's editor and title write plain or sealed by its space's kind, so they wait for it: a
   // guess would write a private page in plaintext.
   const space = useQuery(api.spaces.get, answer ? { id: answer.page.space } : "skip");
+  useSeat(space);
   const opened = answer && unsealed(answer.page.title) !== undefined ? answer.page : undefined;
   // The title's binding is the owner's, opened once its page reads; render only reads it.
   useEffect(() => {
@@ -214,6 +216,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
 export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.id });
+  useSeat(answer);
   const pages = usePaginatedQuery(api.pages.list, { space: props.id }, { initialNumItems: PAGES });
   if (answer === undefined)
     return (
@@ -393,6 +396,16 @@ const Opened = memo(function Opened(props: {
  * The page's write the deployment refused, while it needs you ({@link refusal}), with History one
  * tap away: the device keeps it there as a `rejected` revision.
  */
+/** Seats the caller in a space `spaces:get` answers them unseated in, as it opens (`spaces.ts`, `seat`). */
+function useSeat(space: Seated | undefined): void {
+  const seat = useMutation(api.spaces.seat);
+  const shell = useShell();
+  const unseated = space?.seated === false ? space.space._id : undefined;
+  useEffect(() => {
+    if (unseated !== undefined) seat({ space: unseated }).catch(shell.report);
+  }, [unseated, seat, shell]);
+}
+
 function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
   const refused = refusal(useQuery(api.rev.newest, { id: props.page }));
