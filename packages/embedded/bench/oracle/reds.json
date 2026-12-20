@@ -1131,40 +1131,5 @@
     "entropy": 132,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a reaction to a comment the device does not hold, once a power cut drops the first, is refused EMBEDDED_UNHELD instead of waiting for the deployment (docs/spec/mutations/online.yaml, Unheld)"
-  },
-  {
-    "side": "oracle",
-    "class": "kept | device # shows block # the deployment does not hold",
-    "steps": [
-      {
-        "op": "space",
-        "at": 1
-      },
-      {
-        "op": "stall",
-        "at": 1
-      },
-      {
-        "op": "remove",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "paste",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "break",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 53,
-    "owner": "storage (T-01a2923c)",
-    "cause": "a break of a block another device removed, behind a stalled socket, stays on the device the deployment never held it on"
   }
 ]

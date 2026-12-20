@@ -559,12 +559,12 @@ impl Keys {
         if self.account.is_none() {
             return Ok(None);
         }
-        if self
-            .borne
-            .keys()
-            .any(|root| matches!(self.signing.get(root), Some(Signed::Asked(_))))
-        {
-            return Ok(Some(Barred::Every));
+        for (root, (table, row)) in &self.borne {
+            if matches!(self.signing.get(root), Some(Signed::Asked(_)))
+                && unfiled_row(store, table, row)?
+            {
+                return Ok(Some(Barred::Every));
+            }
         }
         let mut oldest: Option<u64> = None;
         for each in self.owed.values() {

@@ -1149,7 +1149,10 @@ Borne:
     The root stays bound to its carrier across a push's answer, a session's end, a retry and a
     reopen, until the carrier's record lands or is refused. Whatever a push's answer holds, and
     when a session ends before it, the call is answered as unanswered and the device reads the
-    log, every push waiting until that read answers so the carrier never goes ahead of its root:
+    log, every push waiting until that read answers while the carrier's insert stands unfiled, so
+    the carrier never goes ahead of its root; an answer that filed the carrier's insert filed a
+    record whose transaction appended its root, so no push waits on that read, a query whose
+    answer a socket sending no transitions never brings, as no Convex mutation waits on a query:
     a log holding the root orders it (Ordered); otherwise, while the outbox still holds the
     carrier's insert unfiled, its calls wait again, bound to that same insert, for the push
     carrying it; once the outbox no longer holds it, the deployment refused the record, which
@@ -1163,6 +1166,7 @@ Borne:
       Rooted,
       fields/sealed.Rooted,
       sync/push.Lost,
+      principles.Convex,
       principles.Events,
       principles.NoLoss,
     ]
