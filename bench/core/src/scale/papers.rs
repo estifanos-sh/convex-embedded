@@ -11,7 +11,7 @@
 //! deployment fault the device would hide by halving its calls; the pushes and the records they
 //! carried are reported), and the deployment runs fewer settle jobs
 //! than blocks inserted, for a field a push starts and folds itself is not woken
-//! (docs/spec/fields/log.yaml, Woken; the `inserts` check's settle jobs). `grow` runs one seed at
+//! (docs/spec/fields/log.yaml, Settled; the `inserts` check's settle jobs). `grow` runs one seed at
 //! `inserts` and ten times as many, its pulls' documents read per run within 1.5x of each other,
 //! the `inserts` check's `pullReadPerCall`.
 

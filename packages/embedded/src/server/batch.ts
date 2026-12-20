@@ -35,10 +35,10 @@ import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type {
   Answered,
-  Carried,
-  Envelope as EnvelopeLaw,
+  Batch,
   Forward as ForwardLaw,
   Refused as RefusedLaw,
+  Sent as EnvelopeLaw,
   Sent,
   Untyped,
 } from "../../../../docs/spec/sync/push.yaml";
@@ -95,7 +95,7 @@ export type PushedField = Infer<ReturnType<typeof pushedFieldValidator>>;
  * it took as its declared whole value and that argument's edit where it differs from the row, and
  * the pair its call keyed against ({@link Unlanded}). */
 /** A held field by its row and its reference, as a device names one it holds a record of that no
- * fold folded ({@link Carried}). */
+ * fold folded ({@link Batch}). */
 export const unfoldedValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), name: v.string(), field: v.string() });
 
@@ -230,7 +230,7 @@ export const pushedValidator = () =>
     rows: v.optional(v.bytes()),
     /** {@link Reads}: the rows of tables holding held fields its device's run read. */
     reads: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
-    /** {@link Carried}: each held field of those rows that holds a record of its device no fold
+    /** {@link Batch}: each held field of those rows that holds a record of its device no fold
      * folded, which the call's check reads `S` of. */
     unfolded: v.optional(v.array(unfoldedValidator())),
     /** {@link Untyped}, {@link RefusedLaw} */
@@ -553,7 +553,7 @@ export const grantedValidator = () =>
   });
 export type Granted = Infer<ReturnType<typeof grantedValidator>>;
 
-/** {@link Carried}, {@link Hosted} */
+/** {@link Batch}, {@link Hosted} */
 export const batchAnswerValidator = () =>
   v.object({
     answers: v.array(sentAnswerValidator()),

@@ -555,7 +555,7 @@ Holds:
     only where a char it shows moved since its row last showed it (placed, taken out, hidden, shown
     again or spelled otherwise), or while it shows none: a landing or a verdict that leaves every
     shown char where it stood writes nothing, so the calls a push is cut into (sync/push.yaml,
-    Carried) render the text once a change, never once a call.
+    Batch) render the text once a change, never once a call.
   from: [Unlogged, fields/base.Device, fields/log.Unrendered, principles.OnePath, principles.Events]
 
 Born:

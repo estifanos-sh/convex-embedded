@@ -11,11 +11,9 @@ import type {
 } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Oversized } from "../../../../docs/spec/mutations/settlement.yaml";
 import type {
-  Closed,
   Lost,
   Refused as RefusedLaw,
   Settles,
-  Stub,
   Untyped,
 } from "../../../../docs/spec/sync/push.yaml";
 import type {
@@ -81,7 +79,7 @@ export type Event<R extends Receipted = Receipted> =
   | { readonly kind: "deliver"; readonly gap: boolean }
   | { readonly kind: "fail" | "close"; readonly alone: boolean };
 
-/** {@link Stub}, {@link Untyped}, {@link RefusedLaw}, {@link Asked} */
+/** {@link Untyped}, {@link RefusedLaw}, {@link Asked} */
 export type Entry =
   | { readonly kind: "pushed" }
   | { readonly kind: "asked" }
@@ -144,7 +142,7 @@ const PUSHED: Entry = { kind: "pushed" };
 const ASKED: Entry = { kind: "asked" };
 
 /**
- * docs/spec/sync/remote.yaml, Stepped; {@link Bound}, {@link Counter}, {@link Clock}, {@link Resend}, {@link Asked}, {@link Rotated}, {@link Oversized}, {@link Settles}, {@link Unbound}, {@link Untyped}, {@link Closed}, {@link Forgotten}, {@link Reconcile}, {@link Rotate}, {@link Reclaimed}, {@link Taken}
+ * docs/spec/sync/remote.yaml, Stepped; {@link Bound}, {@link Counter}, {@link Clock}, {@link Resend}, {@link Asked}, {@link Rotated}, {@link Oversized}, {@link Settles}, {@link Unbound}, {@link Untyped}, {@link Lost}, {@link Forgotten}, {@link Reconcile}, {@link Rotate}, {@link Reclaimed}, {@link Taken}
  */
 export class Outcome {
   constructor(readonly state: State) {}
@@ -163,7 +161,7 @@ export class Outcome {
     }
   }
 
-  /** {@link Stub}, {@link Untyped}, {@link RefusedLaw} */
+  /** {@link Untyped}, {@link RefusedLaw} */
   static refusal(this: void, entry: Exclude<Entry, { kind: "pushed" | "asked" }>): Refusal {
     const admitted = Outcome.admit(entry, { kind: "next" });
     switch (admitted.kind) {
@@ -338,7 +336,7 @@ export class Outcome {
     }
   }
 
-  /** {@link Closed} */
+  /** {@link Lost} */
   static #closed<R extends Receipted>(this: void, entry: Entry, alone: boolean): Stepped<R> {
     switch (entry.kind) {
       case "stub":
@@ -348,7 +346,7 @@ export class Outcome {
     }
   }
 
-  /** {@link Bound}, {@link Counter}, {@link Clock}, {@link Resend}, {@link Asked}, {@link Rotated}, {@link Stub} */
+  /** {@link Bound}, {@link Counter}, {@link Clock}, {@link Resend}, {@link Asked}, {@link Rotated}, {@link RefusedLaw} */
   static #admitted<R extends Receipted>(
     this: void,
     entry: Entry,

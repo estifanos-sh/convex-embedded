@@ -480,7 +480,7 @@ impl Session<'_, '_> {
                 self.env.store.run().release(mark.0).map_err(authored)?;
             }
         }
-        // docs/spec/mutations/nested.yaml, Returned
+        // docs/spec/mutations/nested.yaml, Rollback
         if let Some(function) = self.env.registry.get(&frame.name) {
             let declared = self.env.registry.declared(function).map_err(authored)?;
             self.validated(declared.returns.as_ref(), &result, "return value")?;

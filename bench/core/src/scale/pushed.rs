@@ -57,7 +57,7 @@ const FLOOR: [(&str, u64, u64, Scale); 6] = [
     ("notes", 2, 1, Scale::Record),
     // docs/spec/fields/merge.yaml, Floor
     ("chunkFolds", 1, 2, Scale::Push),
-    // docs/spec/mutations/admission.yaml, Counter, Clock; docs/spec/fields/log.yaml, Behind
+    // docs/spec/mutations/admission.yaml, Counter, Clock; docs/spec/fields/log.yaml, Hold
     ("admissions", 1, 1, Scale::Push),
     // docs/spec/mutations/admission.yaml, Resend
     ("receipts", 0, 1, Scale::Push),
@@ -74,7 +74,7 @@ const CUT: (u64, u64) = (1, 1);
 const CROSSING: &str = "fields:push";
 /// The push's own nested calls: its one crossing.
 const OWN: u64 = 1;
-/// docs/spec/fields/log.yaml, Behind, Hold, Snapshot
+/// docs/spec/fields/log.yaml, Hold, Snapshot
 const CALLS: u64 = 5;
 /// docs/spec/mutations/replay.yaml, Held
 const ADMITTED_COLD: (u64, u64) = (0, 1);

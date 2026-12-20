@@ -18,14 +18,14 @@ import { Render } from "./render";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
 import type {
+  Adopted,
   Born,
   Bounded,
   Cursor,
-  Adopted,
   Dead,
   Fence,
   Hosted,
-  Refused,
+  Prepared,
   Root,
   Seeded,
   Shown,
@@ -169,7 +169,7 @@ export class Author {
     tail.logged(row, seq);
   }
 
-  /** {@link Refused}, {@link Root} */
+  /** {@link Prepared}, {@link Root} */
   async refuse(named: Named, row: Row, seq: number, disclosed: boolean, tail: Tail): Promise<void> {
     if (!disclosed) return;
     const live = await this.db

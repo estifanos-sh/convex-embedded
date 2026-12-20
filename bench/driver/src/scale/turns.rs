@@ -449,7 +449,7 @@ fn followed(dir: &Path, fields: usize) -> Result<(u64, u64, u64), String> {
 }
 
 /// `n` typed records of one field, and the connecting turn's push, which carries its first record
-/// and one for each context the push's room holds past it (docs/spec/sync/push.yaml, Carried).
+/// and one for each context the push's room holds past it (docs/spec/sync/push.yaml, Batch).
 fn burst(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("burst-{n}"))?;
     written(&store, 1, n)?;

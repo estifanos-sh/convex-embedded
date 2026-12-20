@@ -89,7 +89,7 @@ so no two slices run together and none waits on another's conflict.
 ## Folded
 
 A write a push answered applied stands in its field's log until a settle folds it into its row
-(fields/log.yaml, Settled, Deferred), and the log is state the reset clears, so the reset clears
+(fields/log.yaml, Settled, Hold), and the log is state the reset clears, so the reset clears
 nothing while a row of a field's log, its chunks' or its sequenced log's, lies past its field's
 cursor: its first slices read the chunk log, then the sequenced log, then the markers (Denied) by
 creation time from where the one before stopped (Slices), and a slice meeting such a row ends naming that row and its field

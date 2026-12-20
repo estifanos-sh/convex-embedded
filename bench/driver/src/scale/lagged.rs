@@ -497,7 +497,7 @@ fn gone(dir: &Path, n: usize) -> Result<bool, String> {
 }
 
 pub fn run(dir: &Path) -> Result<bool, String> {
-    // docs/spec/sync/push.yaml, Carried: `10n` records go in one call.
+    // docs/spec/sync/push.yaml, Batch: `10n` records go in one call.
     let n = (1 + value::Limits::PUSH_CONTEXTS - value::Limits::SETTLE_CONTEXTS) / 10;
     let (small, large) = (
         lagged(dir, n, Case::Folded)?,

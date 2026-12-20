@@ -9,7 +9,7 @@ import type { Snap } from "./snapshot";
 import type { Owned } from "./fold";
 import type { Version } from "./version";
 import type { Kind } from "../../sequence/schema";
-import type { Behind, Born, Hold, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
+import type { Born, Hold, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 
@@ -95,14 +95,14 @@ export interface Kept {
   readonly bare?: readonly (readonly Bare[])[];
 }
 
-/** {@link Behind}, {@link Hold} */
+/** {@link Hold}, {@link Hold} */
 export interface Source {
   readonly now: bigint;
-  /** {@link Behind} */
+  /** {@link Hold} */
   check(asking: Ask): Promise<Checked>;
   /** {@link Born} */
   stored(field: string): Stored;
-  /** {@link Behind} */
+  /** {@link Hold} */
   bodies(
     field: string,
     incs: number[],

@@ -64,9 +64,9 @@ import { type Entry, type Hosted, type Verdict, Writes } from "./writes";
 import { emptyValue, unnamedValue } from "../sequence/schema";
 import type {
   Born,
-  Deferred,
   Delta,
   Fence,
+  Hold,
   Lowered,
   Prepared as Carried,
   Reads as Needed,
@@ -295,7 +295,7 @@ export class Replays {
     return out;
   }
 
-  /** {@link Admitted}, {@link Deferred}, {@link Rendered}, {@link Fence}, {@link Born},
+  /** {@link Admitted}, {@link Hold}, {@link Rendered}, {@link Fence}, {@link Born},
    * {@link Unnamed} */
   async replay(
     ctx: Ctx,
@@ -869,7 +869,7 @@ export class Replays {
     return new Map(merges.map((verdict, at) => [verdict, cuts[at] ?? []]));
   }
 
-  /** {@link Deferred}: what the record did beyond its collaborative fields that its push's effects
+  /** {@link Hold}: what the record did beyond its collaborative fields that its push's effects
    * do not carry, which the component's check of a deferred record reads; none where it did none. */
   static #beyond(this: void, capture: Capture, run: Run): Beyond | undefined {
     let plain = 0;
@@ -882,7 +882,7 @@ export class Replays {
     return plain + deleted + beyond.files + beyond.removed === 0 ? undefined : beyond;
   }
 
-  /** {@link Deferred}: a record defers where it writes at head nowhere, names no revision and
+  /** {@link Hold}: a record defers where it writes at head nowhere, names no revision and
    * joins no nested call, and names no collaborative row, or one row's whose collaborative fields
    * are its whole effect and which its transaction does not hold. */
   #rendering(

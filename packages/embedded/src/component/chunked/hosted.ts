@@ -2,11 +2,7 @@
 import type { Value } from "convex/values";
 
 import type { Concurrency, Counter } from "../../../../../docs/spec/fields/hosted.yaml";
-import type {
-  Behind,
-  Hosted as HostedLaw,
-  Reseeded,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold, Hosted as HostedLaw, Reseeded } from "../../../../../docs/spec/fields/log.yaml";
 import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
@@ -119,7 +115,7 @@ export class Host {
     return { field: opened, started: stored !== undefined, own, rows };
   }
 
-  /** {@link HostedLaw} {@link Behind}, {@link Counter} {@link Concurrency} */
+  /** {@link HostedLaw} {@link Hold}, {@link Counter} {@link Concurrency} */
   async write(hosted: Hosted, snap?: Snap): Promise<"unchanged" | Owned> {
     const counter = await this.store.hosted(hosted.field);
     const stale = snap === undefined ? undefined : new Snapshot(snap);

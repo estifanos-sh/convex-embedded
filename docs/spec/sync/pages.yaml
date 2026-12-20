@@ -17,85 +17,28 @@ Nested:
     caller's; one already on the stack is refused `EMBEDDED_DEFINITION`.
   from: [Transport, principles.Typed]
 
-Rerun:
-  rule: >-
-    One change costs the deployment at most what plain Convex's rerun of each query it touches
-    costs, once for every device holding the same read, and never grows with the pages, rows or
-    fields a device holds that the change did not touch. A watch's arguments name its span, bounds
-    and followed fields alone, never what the device holds of it, so the device subscribes a page
-    once and Convex runs it again only when a document or range its run read changes, one run a
-    change, its answer the run's whole result at that snapshot as a Convex query's is: no second run
-    to hold the read again, and no subscription added or removed for a change. A keystroke into a
-    held field changes no page: the push writes the field's log row and no row (fields/log.yaml,
-    Hold), so it reruns only the field's follow, a per-row subscription whose arguments name the
-    version the device folded through and which answers every unfolded log row past it, the
-    writer's own among them, so another device shows the keystroke after one run of one query; the
-    follow is subscribed again only when a settle's fold moves that version, once a settle, never
-    once a keystroke. The settle's render of the row reruns the pages that read the row, once a
-    settle, as one plain Convex write of the row would.
-  from: [Stateless, principles.Convex, principles.Cost]
-  checked: [converge, touched, listed]
-
 Watch:
   rule: >-
-    A page's open is its subscription until the page first changes: its arguments name nothing the
-    device holds of it, so it costs one run and the rows it reads, and Convex runs it again only on
-    that change. That run is whole, a run being a function of its arguments and its snapshot alone
-    (Stateless), so what the device holds reaches it by no other means. It lands against what the
-    store holds, writing the rows that changed, when every page it answers keeps its span; else it
-    lands nothing and the page's watch answers the change. Either way the open is let go of and each
-    page it held is watched once its read's answer lands it, and a new connection, on which Convex
-    would run the open again, watches it instead. A watch is one standing read of its span
-    (`embedded:pull` `rows`): the query, arguments,
-    cursor, pinned end, bounds, fields and owed count the page's record holds, the fingerprints the
-    store holds of the page and its part's hash, no replica and no page id, so devices holding the
-    same rows of a span hold one subscription key and Convex runs it once for all of them (Caller).
-    Naming every fingerprint is the price of both: a query writes nothing, so its arguments are all
-    the deployment knows of what the device holds, and a digest in their place would answer one
-    changed row with every row whole; a watch held again after one row changes costs its page's
-    fingerprints, eight bytes a row, on the wire and in the turn that takes it up (principles.Cost).
-    Its followed fields' entries are rebuilt from the store for every member that has one, about
-    three reads each, for they move without the member's fingerprint moving: the same linear price.
-    It answers every row's fingerprint in page order, a withheld row's only where its withheld rows
-    are not those it names (Withholds), and the rows it returns that are not among those it names,
-    with the part when its hash differs from the one it names; only that it holds
-    when its rows are those it names and its part stands; or `split`; a change
-    Convex runs it again for answers the changed rows in that round trip. Once the page holds other
-    rows or another part than its watch names (an answer landed, Untaken), the device subscribes
-    the read again naming what the page holds and lets go of the one it replaces, off the change's
-    path, as a feed answer hands over the next. Once the page holds other rows than its watch
-    names, its span, part, owed count and bound unchanged, the device subscribes the read again
-    once the watch has answered, and an answer that changes nothing the page holds is that answer;
-    a page whose part, span or bound differs replaces it at once, but for one whose answer's tail
-    read rows (fields/feeds.yaml, Tail): it is watched again once its newest write lands, which may
-    wait on a minted id's resolve or a backlog re-run on the wire while the read it replaces stays
-    subscribed, and a write the store took nothing of (Untaken) while it is the newest, or a page
-    let go of, releases it to be watched as any page; a page let go of is watched again only once
-    it is held again. A result Convex sent for
-    the replaced read in a transition whose query set precedes the one removing it, a change
-    committed while the swap was on the wire, is still the page's answer: no result is thrown
-    away for the swap, and none costs a run of its own. An answer of either read is taken up when
-    it names the page's span, part, owed count and bound and every fingerprint it lists is one it
-    carries or one the page holds; any other waits for the read subscribed again. Such an answer
-    is the run's whole result at its own snapshot: a session's transitions only advance and every
-    result Convex holds in one is valid at the version it reaches, so it reads no earlier snapshot
-    than any answer the page landed, and a fingerprint names its row's content exactly
-    (Fingerprint), so the page it lands is that result, no row in it older than one the page held.
-    An answer is whole at its own
-    snapshot, so it lands alone once its transition is past the device's own pushes' fence. The
-    fence is the page's: held, the page waits on the newest push the deployment had then answered
-    and lands, at the first transition that reaches it, the latest answer it holds, even one held
-    under a push answered since, whose rows answer over it until released (Applied). A row that
-    changes again never holds it back; the page has answered at that transition
-    (Applied) once an answer names what the store then holds. A row whose field needs a later bound
-    than any change handed (fields/log.yaml, Reread; fields/feeds.yaml, Unrevoked) is read again
-    with its fingerprint left out of those the watch names. So a change reruns
-    only the watches whose reads it wrote, once for every device holding the same rows, and costs
-    the rows it changed. A watch whose arguments name what the device holds of the page (its
-    fingerprints, its part's hash) is subscribed again for every change and runs twice for it; it
-    gives way to a watch naming its span alone, run once a change (Rerun).
-  from: [Stateless, Rerun, principles.Deterministic, principles.Events, principles.Cost]
-  checked: [touched, listed, edited, gap]
+    One change costs the deployment at most plain Convex's rerun of each query it touches, once for
+    every device holding the same read, and never grows with what a device holds that the change did
+    not touch. So a page is one standing read of its span (`embedded:pull` `rows`) whose arguments
+    name the query, its arguments, the cursor, pinned end, bounds, followed fields and owed count,
+    and nothing the device holds of it: devices holding one span share one subscription key
+    (Caller), a device subscribes a page once, and Convex runs it again only when a document or
+    range its run read changes, never adding or removing a subscription for a change. Each answer
+    is the run's whole result at its snapshot, as a Convex query's is (Stateless): every row in page
+    order with its fingerprint, a withheld row as Withholds says, or `split`. The device lands it
+    against its store, writing only the rows whose fingerprints differ, and a page's first open is
+    its watch. An answer lands once its transition is past the device's own pushes' fence: Convex
+    holds every result of a transition valid at the version it reaches and transitions only
+    advance, so a landed answer is never older than one the page held, and a row a newer push wrote
+    answers over it until released (Applied). A keystroke into a collaborative field changes no
+    page, for its push writes no row (fields/log.yaml, Hold): other devices see it through the
+    field's feed, and the settle's render of the row reruns the pages that read the row once a
+    settle, as one plain write of the row would. A row whose field needs a later bound than any
+    change handed is read again on its own (fields/log.yaml, Reread).
+  from: [Stateless, principles.Convex, principles.Deterministic, principles.Events, principles.Cost]
+  checked: [converge, touched, listed, edited, gap]
 
 Rewritten:
   rule: >-
@@ -297,37 +240,20 @@ Unreturned:
 
 Withholds:
   rule: >-
-    A watch names, beside its fingerprints, the count of the withheld rows its page holds and the
-    sum of their fingerprints modulo 2⁶⁴ (`withholds`), which the device names from each held row's
-    table and id (Fingerprint), and names none for a page that holds no withheld row. A withheld
-    fingerprint changes only with the row's table and id, never with its body, so it says only that
-    the row is a member: Convex's subscription of the run's read ranges, not the fingerprint, runs
-    the watch again when a row it read changes. So a `rows` answer whose withheld rows are each
-    among the fingerprints its read names, and count and sum to what it names, leaves their
-    fingerprints out: it lists the rows it returns alone, in page order, and names that count and
-    sum. The device takes it up only while the withheld rows its page holds count and sum to them,
-    else it waits for the read subscribed again (Watch), so the answer stays whole at its snapshot:
-    the page it lands holds those withheld rows and the rows it lists. Any other answer lists every
-    row's fingerprint. A sum's collision costs what a fingerprint's does, a membership the device
-    holds of rows that carry no body: their ids are minted by Convex, so no one steers a sum.
+    A withheld row goes in an answer as its `table|id` alone, in page order with the rows the
+    answer returns: it says only that the row is a member, for its fingerprint changes only with
+    its table and id (Fingerprint), and Convex's subscription of the run's read ranges, not the
+    fingerprint, runs the watch again when a row it read changes. So a page holds its withheld
+    members at the cost of their ids and discloses nothing of their bodies (Unreturned).
   from: [Watch, Fingerprint, Unreturned, principles.Cost]
-  source:
-    - name: AdHash
-      what: >-
-        a set's hash as the sum of its elements' hashes modulo a large number, the same for any order
-        of the set (Bellare and Micciancio, "A New Paradigm for Collision-free Hashing:
-        Incrementality at Reduced Cost", EUROCRYPT 1997)
-      url: https://cseweb.ucsd.edu/~mihir/papers/inchash.pdf
 
 Unchanged:
   rule: >-
-    A watch's answer naming the fingerprints and part the store holds writes nothing, so a reopened
+    An answer whose fingerprints and part the store already holds writes nothing, so a reopened
     store's first run costs the pages that changed while it was closed, never every page it holds.
     The store holds a page's fingerprints as a set, one key a row, and the result hash names their
-    order: an answer is matched to them in any order, and a page's write puts and deletes only the
-    fingerprints it changes, never the page's: a `rows` answer's from those it named its rows
-    against, as its membership changes, reading none; an open's or a re-run's from those the store
-    holds.
+    order, so an answer is matched in any order and a page's write puts and deletes only the
+    fingerprints it changes, never the page's.
   from: [Watch, principles.Cost]
 
 Untaken:
@@ -340,9 +266,8 @@ Untaken:
     store takes nothing of, an answer of it read before a delete this replica has settled since,
     leaves each of its pages as the store holds it: the page the answer replaced is held again
     whole, a page the answer opened is let go of, an entry left with no page opening again, and
-    each is re-run; the re-run, and the watch held again before it lands, name the page's rows
-    against what the store holds, so the deployment carries every row the store lacks and no write
-    enters a row the store does not hold; until the re-run lands, the page's part is not live
+    each is re-run, whose whole answer carries every row the store lacks; until it lands, the
+    page's part is not live
     (queries/pagination.yaml, Complete). So no part names a row its page's write never landed, and
     no record holds a part the store does not; a page the store refuses takes its write with it
     (queries/watches.yaml, StoreRefused). A write another replaces in the queue before it is
@@ -691,34 +616,17 @@ Known:
 Cost:
   rule: >-
     A watch costs what the page returns, within a log factor, once for every device holding the
-    same rows of it. On the wire an open's answer costs the bodies of the rows it returns once, the
-    part (the result with each returned row cut out, Projected), and each withheld row's
-    `table|id`; a change's answer costs the rows that changed, the part when its hash moved, and 8
-    bytes a returned row, plus 8 bytes a withheld row only when the withheld rows joined or left
-    (Withholds); and the watch held again names 8 bytes a row the page holds. A result object
-    holding a returned row with keys beyond the row's leaves only those keys in the part
-    (Projected), so a join's open costs its result once and its one-row change that row. A run
-    builds its answer through one count of its bytes, adding each part as it is built: the
-    fingerprints and part first, each row after its files' documents are read, then the members,
-    the withheld sum, the followed fields, each file entry and the room units (sync/peers.yaml,
-    Ranked); the first part that would carry it past Convex's return (`functionResultBytes`, 16
-    MiB) is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text for that function's
-    result, so no oversized answer leaves it and nothing is written. A change costs a watched page, per identity and held state (fingerprints and
-    part digest) of the devices holding it, one run of its watch, which carries the rows it
-    changed, and one run of the watch held again naming them, which carries none; K changes send K
-    bodies, never K², since the answer is absolute: the device diffs fingerprints, the deployment
-    holds nothing of it. A change that only moves a field the device follows costs the same two
-    runs and the feed's: the feed's rows leave the page's fingerprints to the watch's answer, which
-    carries the row and the Applied floor past its commit. So a one-row change to a held page costs
-    the deployment its mutation, the watch's run and the watch held again: one run each; a run reads
-    the rows of the page as a plain query's re-run of that page does (queries/pagination.yaml, Pass),
-    and what the wire carries past their fingerprints is the changed row. An open costs its read and
-    writes no page on the deployment; a page that never changes costs only that. Its first change
-    costs the open's whole run before those two (Watch), and one more `rows` run where the change
-    moved its span.
-    The second run, the watch held again, is the cost Rerun removes: a change costs one run of each
-    watch whose read it touched, as it costs plain Convex one rerun of each such query.
-  from: [Stateless, Rerun, principles.Cost, principles.Events, Applied, errors/codes.Inadmissible]
+    same read, and a change costs one run of each watch whose read it touched, as it costs plain
+    Convex one rerun of each such query (Watch). An answer carries the rows it returns once, the
+    part (the result with each returned row cut out, Projected), each withheld row's `table|id`
+    and 8 bytes a row of fingerprint; a result object holding a row with keys beyond the row's
+    leaves only those keys in the part, so a join costs its result once. A run counts its answer's
+    bytes as it builds it (fingerprints and part, each row after its files' documents, the members,
+    the withheld sum, the followed fields, each file entry and the room units, sync/peers.yaml,
+    Ranked), and the first part that would carry it past Convex's `functionResultBytes` (16 MiB) is
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded` in Convex's words, so no oversized answer leaves
+    it. An open writes nothing on the deployment, so a page that never changes costs only its read.
+  from: [Stateless, Watch, principles.Cost, principles.Events, Applied, errors/codes.Inadmissible]
 
 Reduced:
   rule: >-

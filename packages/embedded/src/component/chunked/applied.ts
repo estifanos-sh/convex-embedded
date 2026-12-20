@@ -1,8 +1,8 @@
-/** {@link Applied} */
+/** {@link Hold} */
 import { type Infer, v } from "convex/values";
 
 import { versionValidator } from "./version";
-import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
 export const movedValidator = () =>
   v.object({

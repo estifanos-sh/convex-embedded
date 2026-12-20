@@ -164,7 +164,7 @@ impl Hosted {
 
     /// [`Hosted::fold`] of a call whose record `forced` breaks an invariant in its fold, which the
     /// deployment's isolated fold refuses `EMBEDDED_INVARIANT` unapplied
-    /// (docs/spec/fields/log.yaml, Isolated), and each record its fold then refuses, a later namer
+    /// (docs/spec/fields/log.yaml, Settled), and each record its fold then refuses, a later namer
     /// of what it wrote, flipped in its turn: the heads, and every record refused.
     pub(super) fn refusing(
         &mut self,
@@ -2322,7 +2322,7 @@ fn splits(red: &mut Vec<String>) {
     }
 }
 
-/// docs/spec/fields/log.yaml, Isolated: a field of kind `name` written 64 times offline and sent
+/// docs/spec/fields/log.yaml, Settled: a field of kind `name` written 64 times offline and sent
 /// as one call, its middle record breaking an invariant in the deployment's fold; the device lands
 /// the chunks, forgets what folded and keeps the refused record's write as its `rejected`
 /// revision; then 64 writes more over what it reads then, sent and folded whole. Red unless only that record and its later

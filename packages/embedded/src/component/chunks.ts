@@ -42,11 +42,9 @@ import { logPast, ORIGIN, pastOrder } from "./sequenced/log";
 import { ROWS } from "./chunked/fold";
 import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
 import type {
-  Behind,
   Follow,
   Hold,
   Hosted as HostedLaw,
-  Isolated,
   Owed,
   Settled,
   Slice,
@@ -213,7 +211,7 @@ export const check = query({
     new Check(new ConvexReads(ctx)).read({ ...args, kind: ensureKind(args.kind) }),
 });
 
-/** {@link Behind}, {@link Uncharged} */
+/** {@link Hold}, {@link Uncharged} */
 export const view = internalQuery({
   get args() {
     return {
@@ -340,7 +338,7 @@ const foldedValidator = () =>
     v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
   );
 
-/** {@link Slice}, {@link Settled}, {@link Isolated}, {@link Folded} */
+/** {@link Slice}, {@link Settled}, {@link Settled}, {@link Folded} */
 export const fold = mutation({
   get args() {
     return {

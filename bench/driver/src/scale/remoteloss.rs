@@ -1025,7 +1025,7 @@ struct Conflicted {
     ended: bool,
 }
 
-/// docs/spec/sync/push.yaml, Closed
+/// docs/spec/sync/push.yaml, Lost
 fn conflicted(dir: &Path, n: usize) -> Result<Conflicted, String> {
     let (held, mut entropy) = store(dir, &format!("conflicted-{n}"))?;
     prepare(&held, &schema()).map_err(|error| error.to_string())?;
@@ -1095,7 +1095,7 @@ fn conflicts(dir: &Path, n: usize) -> Result<bool, String> {
     );
     let log = |n: u64| u64::from(n.next_power_of_two().ilog2());
     let carries = count(1 + value::Limits::PUSH_CONTEXTS - value::Limits::SETTLE_CONTEXTS);
-    // docs/spec/sync/push.yaml, Closed, Carried: each call of c records, at most `carries`, closes
+    // docs/spec/sync/push.yaml, Lost, Batch: each call of c records, at most `carries`, closes
     // and halves to one record, ceil(log2 c) closes, and each of its records past the first and
     // before its last closes once more as an answer doubles the call to two.
     let closes = |sizes: u64| {

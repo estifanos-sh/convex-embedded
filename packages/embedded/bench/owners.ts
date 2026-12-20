@@ -10,7 +10,7 @@ import { Verdict, type Row } from "./verdict";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { number, record, text } from "../src/lib/record";
 import type { Rendered, Unhosted } from "../../../docs/spec/fields/lineage.yaml";
-import type { Deferred } from "../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../docs/spec/fields/log.yaml";
 import type { Held } from "../../../docs/spec/storage/ids.md";
 import type { Holds, Unlogged } from "../../../docs/spec/fields/merge.yaml";
 
@@ -69,7 +69,7 @@ class Lineages {
  * than the component placed them. One device on the addon, holding the run's row by a watch
  * ({@link Held}), its network cut, runs `kinds:own`, two notes and a `kinds` row; once they landed
  * it runs `kinds:staff`, whose only effects are the row's nested and page documents
- * ({@link Deferred}, so a settle folds the page's log naming the notes by the ids the device
+ * ({@link Hold}, so a settle folds the page's log naming the notes by the ids the device
  * minted): a list item naming the first as `owner` and the second in its `editors` set, which the
  * component places owner first and the deployment's objects hold editors first, and a tree naming
  * the first at its root and the second at the root's child (a flat item whose `parent` is the

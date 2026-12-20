@@ -971,7 +971,7 @@ export class Replay {
    * it. The removal, the later to commit, stands: the row holds no key and the field renders the
    * empty value (docs/spec/fields/log.yaml, Removed). The device's push is its writer's first and stamps the
    * state, which no call stamped before: its view, read before that stamp, stands under the epoch
-   * the stamp begins (docs/spec/fields/log.yaml, Behind).
+   * the stamp begins (docs/spec/fields/log.yaml, Hold).
    */
   async removed(): Promise<Removal> {
     return await this.#quiet(async () => {
@@ -2314,7 +2314,7 @@ export class Replay {
    * device's after them, as plain Convex's run of the two writes does; a read after each settle
    * where it does not counts under its class. The device's settle hands the list across its calls
    * once into the row's fold and once out of it, {@link CROSSED} bytes beside them at most
-   * (docs/spec/fields/log.yaml, Unmoved): Convex carries a call's arguments and answer as its
+   * (docs/spec/fields/log.yaml, Control): Convex carries a call's arguments and answer as its
    * JSON, an int64 an object of its own, under the user timeout of the call that settles.
    */
   async raw(place: "head" | "tail" | "small"): Promise<Torn> {
@@ -3298,7 +3298,7 @@ export class Replay {
    * row whose second rich text, `gloss`, mirrors its rich text. Each record appends one character
    * to both, its device's rows for the two fields authored over the row's log, and its run patches
    * the row by its id unread with the two values those rows render (`twin`), so it merges and its
-   * fold is deferred to the row's settle (docs/spec/fields/log.yaml, Deferred), and plain Convex's
+   * fold is deferred to the row's settle (docs/spec/fields/log.yaml, Hold), and plain Convex's
    * every read of the row finds the two alike. Each round the device pushes one such record, over
    * the row as the last round's settle left it, for a list item's origin a deferred record placed
    * is one no view of the field holds; every scheduled job commits one at a time and the
@@ -3469,7 +3469,7 @@ export class Replay {
   }
 
   /**
-   * The `beyond` shape (docs/spec/fields/log.yaml, Deferred; docs/spec/principles.yaml, NoLoss):
+   * The `beyond` shape (docs/spec/fields/log.yaml, Hold; docs/spec/principles.yaml, NoLoss):
    * a `span` record inserts a row and appends {@link LAGGED} characters to the first of two rows'
    * rich texts and one to the second's, by their ids unread, over the first row's held text grown
    * and settled to {@link GROWN} characters and another device's {@link SPANNED} characters of its
@@ -4434,7 +4434,7 @@ export class Replay {
   }
 
   /**
-   * The `apart` probe (docs/spec/fields/log.yaml, Hold, Behind, Deferred): three devices each
+   * The `apart` probe (docs/spec/fields/log.yaml, Hold): three devices each
    * write a held field of their own of one row (a list, an object, a text) by `name`: `write`,
    * whose plain write of the row folds it in the push, `edit`, which reads the row and defers, or
    * `put`, which patches it by its id unread and defers. Every device's record is viewed on the
@@ -5001,7 +5001,7 @@ export class Replay {
   }
 
   /**
-   * The `whole` shape (docs/spec/fields/log.yaml, Deferred, Hold; docs/spec/principles.yaml,
+   * The `whole` shape (docs/spec/fields/log.yaml, Hold; docs/spec/principles.yaml,
    * NoLoss): a `tag` record inserts a `parents` row and appends {@link LAGGED} characters to a
    * row's held `body`, by its id unread, over `body` grown and settled to {@link GROWN} characters
    * and another device's {@link SPANNED} characters of `body` its push logged and no settle folded:
@@ -5416,7 +5416,7 @@ export class Replay {
   /**
    * A `span` record inserting `key`'s `parents` row and appending to the rich text of each row `typed`
    * names, each by its id unread: an effect beyond one row's collaborative fields
-   * (docs/spec/fields/log.yaml, Deferred).
+   * (docs/spec/fields/log.yaml, Hold).
    */
   async #span(key: string, typed: readonly { key: string; text: string }[]): Promise<Sent> {
     const local = this.#local(App.PARENTS);
@@ -6045,7 +6045,7 @@ export class Replay {
     }
     if (answers.length === 0 || answers.length === records.length)
       return { answered: answers.length, unstarted };
-    // docs/spec/sync/push.yaml, Ordered
+    // docs/spec/sync/push.yaml, Serial
     const rest = await this.#push(
       await this.#rekey(records.slice(answers.length), unstarted),
       replica,

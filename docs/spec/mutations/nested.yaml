@@ -1,67 +1,30 @@
 # Nested: a replicated mutation's `ctx.runMutation`, run in its caller's transaction as Convex's
-# subtransaction (convex-backend `isolate/src/environment/udf/async_syscall.rs`).
+# subtransaction (convex-backend `isolate/src/environment/udf/async_syscall.rs`), on the device and
+# the deployment alike, so a nested call reads, writes, fails and rolls back as it does on Convex.
 
 Staged:
   rule: >-
     On the device a nested call stages into the caller's run: the caller's record holds its
     collaborative writes, its inserts, schedules, upload URLs and revision checkpoints follow the
-    caller's in run order, and its writes count toward the caller's limits and 256 commands.
-  from: [principles.Convex, principles.OnePath]
+    caller's in run order, and its writes count toward the caller's limits and 256 commands. A
+    hosted run's nested calls and a local mutation's stage the same way; a call across placements
+    is `EMBEDDED_INVALID_ARGUMENT`.
+  from: [principles.Convex, principles.OnePath, principles.Typed]
 
 Seated:
   rule: >-
-    On the deployment a nested call reads and writes the run's own rows, which Convex shares between
-    a mutation and its subtransactions and drops with one that throws: before each nested call of an
-    application function that reads the transaction, mutation or query alike (a query on the stale
-    snapshot reads none of its writes, so none is seated for it), the run seats in its rows every collaborative
-    value it wrote since its last call, one patch a row of the fields that differ from what the row
-    holds, and a nested mutation seats its own as it returns, its inserts among them, so a call
-    reads what its caller wrote and no value crosses a call. A seat is the handler's own patches
-    of the row since the last call, deferred, never one besides them. At its first such call a device's record's run views, on its snapshot (fields/log.yaml,
-    Snapshot), every field the record names of a row that stands and seats each value a view moves,
-    so a nested call applies no view and a record's field is viewed once however many nested calls
-    read it; from then on the run's reads apply no view either, and it forgets the value it holds
-    of each field a nested call answers it wrote, reading the row instead. A field held as chunks
-    reads its row, no head crossing into the run (fields/log.yaml, Prepared): a seat of it stands in
-    the run's memory, read back by the run and its nested calls, and is never patched into the row,
-    which only the settle writes a held value into, the push logging the record's ops and
-    correction (fields/log.yaml, Hold). No
-    verdict stores such a seat, and it is the shared run's, not the record's: a later record of
-    the run finding its row holding it seats nothing, and the run stores it back once, after its
-    last record or before a record the field no longer stands at that value for, where its row
-    still holds it, one patch a row, so a run's seats cost what its records read, never its
-    records times its rows. A record that writes the field, stores it, seats its head or is
-    answered a nested call's seat of it takes the run's seat as its own, what the field held
-    before it the value it keeps; until then a record's base, its answer and the row its kept
-    seat names read the field as the run stores it back. A run keeps, for each
-    field before its first seat, the value the field held, the first kept standing, which a nested
-    call answers up once; the record's verdicts, the head it compiles and the value it renders
-    start from those, never from what a seat wrote. A run that seated anything renders
-    (fields/log.yaml, Deferred), storing, one patch a row and none where nothing differs, each field
-    it wrote whose rendered value differs from what its row holds; a seated field no verdict stored,
-    other than a field of a row a record of the call inserted, whose row is its value
-    (fields/log.yaml, Inserted), is stored back to the value it held, in that same body, one more revision of its row in the
-    record's transaction, which invalidates every subscription that reads it and conflicts with any
-    concurrent reader, only where a device behind on a field it named did not write it. A seat of a
-    field held as chunks is not stored back by its record: the push's step folds the field
-    from the value the row held before the run, and the push endpoint patches the row once with what
-    the push answers, the fold's value where shown and its version entry where entered, and every other
-    held field the run's records left back to what the row held before the run (fields/log.yaml,
-    Hold), in the same patch as the plain patches the call's last record made of the row, which that
-    record's run leaves unwritten for it, or until its handler reads, writes or calls again, which
-    writes them first; a record before the last stores its own as its step ends, so a row the run's
-    records wrote costs one write a record. A nested
-    call carries in its arguments how far its caller has counted, and for a device's record its
-    counter, clock and seed, and of its files and the revision checkpoints no call has taken, a
-    restore's revision among them, those the call and its own calls made (Framed), which cross each
-    call down to the one that made them as a tail's slot does (fields/log.yaml, Arrays): the
-    deployment never holds a write it denied, so the argument is its one place. A call's answer names the rows it and its own calls wrote, plainly, by insert,
-    by delete or by seat, each collaborative field they wrote, what each held before the first of
-    them seated it, their schedules, upload URLs and named revisions and the checkpoints they took,
-    and the caller forgets only those of the rows its transaction already read, so a row read before
-    a nested call is not read again after it. An answer past a function's result bytes refuses the
-    record `EMBEDDED_INADMISSIBLE` `limitExceeded`, as an argument past a function's argument bytes
-    does. The pages a compile reads never cross a call.
+    On the deployment a nested call runs in the push's own transaction (fields/log.yaml, Hold), so
+    it reads and writes the run's rows as Convex's subtransaction does, and a throw drops its own
+    writes. A plain field is the transaction's. A collaborative field's value in the run is the
+    run's own, kept in its memory: a write of it is seated there, read back by the run and every
+    nested call, and never patched into the row, which only the settle writes (fields/log.yaml,
+    Settled); the push logs what the record wrote of it once the run ends. So no value crosses a
+    call and no seat costs a write. A nested call carries in its arguments how far its caller has
+    counted and, for a device's record, its counter, clock and seed and the files and revision
+    checkpoints its frame made (Framed), the deployment never holding a write it denied; its answer
+    names the rows, fields, schedules, upload URLs and checkpoints it and its own calls wrote. An
+    answer past a function's result bytes refuses the record `EMBEDDED_INADMISSIBLE`
+    `limitExceeded`, as an argument past a function's argument bytes does.
   from: [Staged, principles.Convex, principles.Cost]
   checked: [nested, batched]
 
@@ -96,26 +59,18 @@ Depth:
 
 Serial:
   rule: >-
-    A run's nested mutations run one at a time in the order its handler called them: calls started
-    together each begin once the one before returned, their arguments built then, so every call
-    carries the counters its last one answered. A call the handler left un-awaited runs before the
-    run decides its writes, as Convex runs every pending syscall before a function returns, and so does one chained off it, which the handler starts as that call
-    resolves. A nested call started once the run's calls settled, which only an event no settle
-    waits for could start, is refused `EMBEDDED_UNSUPPORTED` and fails the run whole, so no write
-    lands outside its record. Both sides run a run's calls in Convex's FIFO syscall order: nested
-    queries and mutations take their turns alike, and a database, storage or scheduler call the
-    handler makes after a nested call is made once that call settled, so a nested query made before
-    its caller's insert reads none of it. The promise a nested call answers is the handler's alone, the run
-    following the call on one of its own, so a call that rejects with no handler the handler gave
-    it fails the run as Convex fails a function on an unhandled rejection, and the record is
-    refused `EMBEDDED_REJECTED` with nothing written. On the device a run's nested queries and mutations alike wait their
-    turn the same way, so each call's result is checked against its own return validator, and its
-    rollback and meter mark are its own; and a database, storage, scheduler or `ctx.meta` call a
-    run makes after one of its own nested calls was made is made once that call settled, in the
-    order Convex's FIFO of syscalls gives, so it lands in the run's own frame and no rollback but
-    the run's takes it back; a synchronous one (`normalizeId`, a query's open, `getSnapshotTs`),
-    which cannot wait, names the run's frame and is answered as that frame, its tables and its
-    kind.
+    A run's nested calls run one at a time in Convex's FIFO syscall order, on both sides: calls
+    started together each begin once the one before returned, their arguments built then; nested
+    queries and mutations take their turns alike; and a database, storage, scheduler or `ctx.meta`
+    call made after a nested call runs once that call settled, so it lands in the run's own frame
+    and a nested query made before its caller's insert reads none of it. A synchronous call
+    (`normalizeId`, a query's open, `getSnapshotTs`) names the run's frame. The run settles only
+    once every call it started has, as Convex runs every pending syscall before a function returns,
+    so it waits on no call that cannot end; a call started after that, which only an event no
+    settle waits for could start, is refused `EMBEDDED_UNSUPPORTED` and fails the run whole. A
+    rejection nothing handled by the next microtask checkpoint fails the run with that rejection,
+    as Convex fails a function on an unhandled rejection, and the record is refused
+    `EMBEDDED_REJECTED` with nothing written.
   from: [Seated, principles.Convex, principles.NoLoss, principles.Events, principles.Typed]
   checked: [nested]
   source:
@@ -139,32 +94,11 @@ Serial:
 
 Rollback:
   rule: >-
-    A nested call that throws rolls back on both sides (the device rewinds to the call's mark: staged
-    rows, edits, effects, checkpoints, the seats its writes left its meter, and the log and hold
-    its meter predicted the record's replay makes of the held fields they wrote; Convex drops the
-    subtransaction, its seated rows included), so
-    a catching caller goes on as if it never wrote; so does one refused as it returns, a limit its
-    seat or its answer crosses, but for what it carried, which fails the run whole
-    (runtime/limits/transactions.yaml, Carried).
-  from: [principles.Convex]
-
-Unhandled:
-  rule: >-
-    A nested call's rejection that nothing handled by the next microtask checkpoint fails its run
-    with that rejection, before or after the handler returned, and the run keeps none of its
-    writes; the run settles once its last call has, so it waits on no call that cannot end.
-  from: [Rollback, principles.Convex, principles.Events]
-  source:
-    - name: Convex isolate
-      what: >-
-        after each microtask checkpoint the run loop fails the function with
-        `UnhandledPromiseRejection` for any rejection still unhandled, and keeps popping pending
-        syscalls once the handler's promise fulfilled (`udf/mod.rs` 1094-1118)
-      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/mod.rs
-
-Returned:
-  rule: >-
-    A nested call whose return value its validator refuses has returned: its writes stay.
+    A nested call that throws rolls back on both sides, as Convex drops its subtransaction: the
+    device rewinds to the call's mark (staged rows, edits, effects, checkpoints, seats and the log
+    its meter predicted), so a catching caller goes on as if it never wrote; so does one refused as
+    it returns, but for what it carried, which fails the run whole (runtime/limits/transactions.yaml,
+    Carried). A call whose return value its validator refuses has returned, and its writes stay.
   from: [principles.Convex]
 
 Random:
@@ -175,9 +109,3 @@ Random:
     together; a call of the embedded component draws nothing. The generator follows the call's
     continuations, so a draw the caller makes while the call runs is the caller's own.
   from: [principles.Convex, principles.Deterministic]
-
-Placements:
-  rule: >-
-    A hosted run seats for its nested calls the same way, and a local mutation's nested call stages as a
-    replicated one's does; a call across placements is `EMBEDDED_INVALID_ARGUMENT`.
-  from: [Staged, Seated, principles.Typed]

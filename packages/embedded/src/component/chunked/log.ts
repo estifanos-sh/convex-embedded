@@ -1,4 +1,4 @@
-/** {@link Hold} {@link Applied} */
+/** {@link Hold} {@link Hold} */
 import { ConvexError, type CommitTsPlaceholder } from "convex/values";
 
 import { commitTsPlaceholder } from "../../lib/commit";
@@ -9,7 +9,7 @@ import type { Id } from "../server";
 import type { Kept } from "./applied";
 import type { Fields, Patch, Receipted, Store } from "./store";
 import type { Pair } from "./version";
-import type { Applied, Behind, Cursor, Hold } from "../../../../../docs/spec/fields/log.yaml";
+import type { Cursor, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 export interface Entry {
@@ -30,9 +30,9 @@ export interface Entry {
   }[];
   readonly forget: readonly Id<"chunkMarkers">[];
   readonly deployed?: number;
-  /** {@link Hold} {@link Behind} */
+  /** {@link Hold} {@link Hold} */
   readonly held?: number;
-  /** {@link Behind} */
+  /** {@link Hold} */
   readonly trusted?: { readonly logged: number | null; readonly stamp: string };
 }
 
@@ -41,10 +41,10 @@ export type Marked = Pick<Entry["rows"][number], "field" | "rowId" | "last">;
 
 export type Marks = Omit<Entry, "rows"> & { readonly rows: readonly Marked[] };
 
-/** {@link Behind} */
+/** {@link Hold} */
 export type Logged = Pick<Fields<"admissions">, "deployed" | "logged">;
 
-/** {@link Behind} */
+/** {@link Hold} */
 export interface Admitted<R extends Logged> extends Receipted {
   admitted(writer: string): Promise<R | null>;
   owe(writer: string, row: R | null, held: Patch<"admissions">): Promise<void>;
@@ -100,7 +100,7 @@ export class Log<R extends Logged> {
     return ids;
   }
 
-  /** {@link Applied} */
+  /** {@link Hold} */
   static document(
     this: void,
     writer: string,

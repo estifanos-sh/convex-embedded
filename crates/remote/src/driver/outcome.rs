@@ -92,7 +92,7 @@ pub enum Event {
     Send,
     /// docs/spec/mutations/admission.yaml, Asked
     Ask,
-    /// docs/spec/sync/push.yaml, Stub
+    /// docs/spec/sync/push.yaml, Refused
     Past,
     Admit(Admit),
     Ran(Ran),
@@ -115,7 +115,7 @@ pub enum Event {
     Rotate,
 }
 
-/// docs/spec/sync/push.yaml, Stub, Untyped, Refused; docs/spec/mutations/admission.yaml, Asked
+/// docs/spec/sync/push.yaml, Refused, Untyped; docs/spec/mutations/admission.yaml, Asked
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Entry {
     #[default]
@@ -328,7 +328,7 @@ impl State {
     }
 }
 
-/// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked; docs/spec/sync/reclaim.yaml, Settled, Sealed; docs/spec/sync/push.yaml, Stub, Untyped, Refused
+/// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked; docs/spec/sync/reclaim.yaml, Settled, Sealed; docs/spec/sync/push.yaml, Refused, Untyped
 fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
     let told = |answer| {
         (

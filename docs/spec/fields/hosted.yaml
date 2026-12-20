@@ -55,6 +55,6 @@ Unnamed:
     transaction's own, so a fold of the field past its snapshot, which every write of the field a fold
     takes commits, conflicts with it, as Convex's patch
     conflicts with the write it overwrites; the replay meets no other field's documents
-    (fields/log.yaml, Behind).
+    (fields/log.yaml, Hold).
   from: [Write, fields/log.Hosted, principles.Convex, principles.NoLoss]
   checked: [nested]

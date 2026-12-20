@@ -836,7 +836,7 @@ export class Carry {
 
   /** {@link Unviewed}: a call of two records, the first naming the held field of one row and the
    * second that of each other row, every one unstarted, so the call's check reads each again in its
-   * transaction (docs/spec/fields/log.yaml, Behind) as the first record's turn begins, holding back
+   * transaction (docs/spec/fields/log.yaml, Hold) as the first record's turn begins, holding back
    * the first record's settle, log and hold and Convex's warning line as the push does
    * (`server/call.ts`, `#holding`; docs/spec/runtime/limits/transactions.yaml, Viewed). */
   async viewed(): Promise<Unviewed> {

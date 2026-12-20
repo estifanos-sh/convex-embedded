@@ -45,9 +45,9 @@ import type { Views } from "./views";
 import type {
   Born,
   Collected,
-  Deferred,
   Faithful,
   Fence,
+  Hold,
   Inserted,
   Prepared,
   Reads as Needed,
@@ -122,7 +122,7 @@ export class Capture implements HostedWriter {
   private readonly nested = new Map<string, QueryRow>();
   /** {@link Fence} */
   readonly #handed = new Set<string>();
-  /** {@link Deferred} */
+  /** {@link Hold} */
   readonly #transaction = new Set<string>();
   readonly #members = new Map<string, QueryRow>();
   /** {@link Written} */
@@ -977,7 +977,7 @@ export class Capture implements HostedWriter {
     return this.#handed.has(memberKey(table, rowId));
   }
 
-  /** {@link Deferred} */
+  /** {@link Hold} */
   transacted(table: string, rowId: string): boolean {
     const key = memberKey(table, rowId);
     return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(rowId);

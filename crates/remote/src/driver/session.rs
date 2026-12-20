@@ -147,10 +147,10 @@ enum End {
     Refused,
 }
 
-/// docs/spec/sync/push.yaml, Closed
+/// docs/spec/sync/push.yaml, Lost
 const SYSTEM_CLOSE: u32 = 1011;
 
-/// docs/spec/sync/push.yaml, Closed
+/// docs/spec/sync/push.yaml, Lost
 const LIMITS: [&str; 10] = [
     "TooManyReads",
     "TooManyDocumentsRead",
@@ -164,7 +164,7 @@ const LIMITS: [&str; 10] = [
     "SystemTimeoutError",
 ];
 
-/// docs/spec/sync/push.yaml, Closed
+/// docs/spec/sync/push.yaml, Lost
 fn lost(reason: &str, code: Option<u32>) -> Option<String> {
     (code == Some(SYSTEM_CLOSE) && LIMITS.contains(&reason)).then(|| reason.to_owned())
 }
@@ -293,7 +293,7 @@ pub(crate) struct Session {
     pub close: Close,
     pub silence: Silence,
     pub last_close_reason: String,
-    /// docs/spec/sync/push.yaml, Closed
+    /// docs/spec/sync/push.yaml, Lost
     pub(crate) lost: Option<(String, SessionRequestSeqNumber)>,
     /// docs/spec/mutations/online.yaml, Offline
     drops: u32,

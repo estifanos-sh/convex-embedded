@@ -1,7 +1,7 @@
 import type { Doc, QueryCtx } from "../server";
 import { Records } from "../chunked/records";
 import { type Past, CLOSED, OWN, logAfter, logPast, pastOrder, rowLog } from "./log";
-import type { Cursor, Slice, Unmoved } from "../../../../../docs/spec/fields/log.yaml";
+import type { Control, Cursor, Slice } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Cursor} */
 export type Line =
@@ -71,7 +71,7 @@ export class Lines {
     }
   }
 
-  /** {@link Slice} {@link Unmoved} */
+  /** {@link Slice} {@link Control} */
   async first(
     table: string,
     rowId: string,

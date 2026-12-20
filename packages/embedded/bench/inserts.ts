@@ -10,7 +10,7 @@ import { Marks } from "./marks";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Born, Tail } from "../../../docs/spec/fields/log.yaml";
+import type { Born, Hold } from "../../../docs/spec/fields/log.yaml";
 import type { Ahead } from "../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Calls as CallsLaw } from "../../../docs/spec/mutations/replay.yaml";
 import type { Offline } from "../../../docs/spec/mutations/online.yaml";
@@ -102,7 +102,7 @@ interface Recorded {
  * reads `idle` with none left unsent, and pushes, records, store jobs and the deployment's documents
  * per insert, the push's documents read per insert, the documents per pull, and a record's share
  * of its push's largest run: component call bytes, tail bytes, documents read and transport call
- * bytes ({@link Grown}, {@link Tail}), at about N and 10N ids, at 10N stay within {@link LINEAR} of
+ * bytes ({@link Grown}, {@link Hold}), at about N and 10N ids, at 10N stay within {@link LINEAR} of
  * N's (the push's execution per record and per insert, and plain Convex's per insert, reported
  * beside them), beside plain Convex inserting as many blocks
  * (`linear/convex/plain.ts`), and no field a push started pays a settle ({@link Born}): at N and

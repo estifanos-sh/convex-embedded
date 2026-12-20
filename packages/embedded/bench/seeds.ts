@@ -11,7 +11,7 @@ import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Behind, Idle, Listed, Wedged } from "../../../docs/spec/fields/log.yaml";
+import type { Control, Hold, Listed, Wedged } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
@@ -38,7 +38,7 @@ interface Spent {
 
 /**
  * `bench/SPEC.md`, `seeds`: {@link Listed}, {@link Wedged}. A hosted append reads every chunk of
- * the list it writes whole ({@link Behind}), so its documents are judged by the bytes of that list.
+ * the list it writes whole ({@link Hold}), so its documents are judged by the bytes of that list.
  */
 export class SeedsCheck {
   readonly #failures: string[] = [];
@@ -84,7 +84,7 @@ export class SeedsCheck {
 
   /**
    * {@link Wedged}: the failure the field's control holds, if any. The control names no idle
-   * field ({@link Idle}: a fold that finds nothing leaves its job named), so a wait ends on the
+   * field ({@link Control}: a fold that finds nothing leaves its job named), so a wait ends on the
    * row the fold renders and the control is read once after it.
    */
   async #failure(field: string): Promise<string | undefined> {

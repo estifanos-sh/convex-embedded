@@ -48,13 +48,13 @@ import type { Composed, Plain, Diff } from "../../../../../docs/spec/fields/kind
 import type { Assigned, Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type {
-  Applied,
+  Adopted,
   Bounded,
+  Hold,
   Named,
   Parted,
   Raw,
   Reseeded,
-  Adopted,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
@@ -1295,7 +1295,7 @@ export class Field {
     return this.#adopted;
   }
 
-  /** {@link Applied} */
+  /** {@link Hold} */
   get moved(): Moved[] {
     return this.parts.flatMap((part) =>
       part.container.moved().map((doc) => ({
@@ -1307,7 +1307,7 @@ export class Field {
     );
   }
 
-  /** {@link Applied} */
+  /** {@link Hold} */
   async stand(kept: Pick<Kept, "docs" | "bytes">): Promise<void> {
     for (const doc of kept.docs) {
       const part = this.#part(doc.address);

@@ -943,7 +943,7 @@ fn sizes([one, four, sixteen]: [&Wired; 3]) {
 
 /// `bench-driver scale wire`: a push record's bytes on the wire and its answer's, each frame at 1,
 /// 4 and 16 records (a call after a close carries half the queue, docs/spec/sync/push.yaml,
-/// Closed), each record's share from 4 to 16 and the frame around them at 1.
+/// Lost), each record's share from 4 to 16 and the frame around them at 1.
 /// `bench-driver scale resident`: the held subscriptions' resident row alone.
 pub fn resident() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-resident-{}", std::process::id()));

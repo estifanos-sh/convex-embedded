@@ -60,13 +60,13 @@ const HELD: u64 = 3;
 /// sealed arguments check their space once (fields/sealed.yaml, Audience). Each record reads its
 /// block once and each write reads the row it rewrites, as Convex's patch does, and the push reads
 /// each row its records name once before any record runs, its `S`: the one block row here, `r` = 1
-/// (fields/log.yaml, Behind; mutations/nested.yaml, Snapshot).
+/// (fields/log.yaml, Hold; mutations/nested.yaml, Snapshot).
 const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
     (
         "blocks",
         [2, 0, 1],
         [1, 0, 0],
-        "principles.yaml, Convex; fields/log.yaml, Behind; mutations/nested.yaml, Snapshot",
+        "principles.yaml, Convex; fields/log.yaml, Hold; mutations/nested.yaml, Snapshot",
     ),
     ("members", [1, 0, 0], [0, 0, 0], "principles.yaml, Convex"),
     ("meta", [1, 0, 0], [0, 0, 0], "principles.yaml, Convex"),

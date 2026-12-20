@@ -18,7 +18,7 @@ import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Paged } from "../../server/paged";
 import type { Kind } from "../../sequence/schema";
-import type { Behind, Hold } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Stale as StaleLaw } from "../../../../../docs/spec/runtime/meta.yaml";
 import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -41,7 +41,7 @@ const CHUNKED: readonly Chunked[] = [
   "admissions",
 ];
 
-/** {@link Behind}, {@link Hold}, {@link StaleLaw} */
+/** {@link Hold}, {@link Hold}, {@link StaleLaw} */
 export class Stale implements Source {
   constructor(
     private readonly ctx: MutationCtx,
@@ -54,7 +54,7 @@ export class Stale implements Source {
     return this.ctx.meta.getSnapshotTs();
   }
 
-  /** {@link Behind} */
+  /** {@link Hold} */
   async check(asking: Ask): Promise<Checked> {
     const asked = asking.fields.map((field) => {
       const row = this.#row(field.field);

@@ -35,7 +35,7 @@ export const file = mutation({
   },
 });
 
-/** A flip naming the field on `counter`'s receipt (docs/spec/fields/log.yaml, Unshown). */
+/** A flip naming the field on `counter`'s receipt (docs/spec/fields/log.yaml, Feed). */
 export const flip = mutation({
   args: { writer: v.string(), counter: v.number() },
   handler: async (ctx, { writer, counter }) => {

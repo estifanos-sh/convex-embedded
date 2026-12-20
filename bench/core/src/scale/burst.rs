@@ -17,7 +17,7 @@ use super::answered::held;
 use super::device::{Driven, request};
 use super::heavy::Socket;
 
-/// Past the records one call carries (docs/spec/sync/push.yaml, Carried), so the call that drains
+/// Past the records one call carries (docs/spec/sync/push.yaml, Batch), so the call that drains
 /// first is full at both backlogs and the largest drain turn differs only by the backlog.
 const N: u64 = 100;
 /// The keystrokes typed while the backlog drains.

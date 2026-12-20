@@ -12,7 +12,7 @@ techniques it is built on (`source`: each `{ name, what, url }`); a rule is kept
 axiom, code cites it, or it names a consequence a reader would not derive. A Markdown file is a `#`
 title and `##` rules whose headings are ids. Code cites a rule (`docs/spec/sync/pages.yaml, Held`,
 or a TypeScript `import type` of it) and `vp run spec` fails a citation of a rule the file does not
-hold; a rule cites another as `(fields/log.yaml, Deferred)`, which `tools/citations.ts` checks. A
+hold; a rule cites another as `(fields/log.yaml, Hold)`, which `tools/citations.ts` checks. A
 change that moves a behaviour a rule states changes the rule in the same change. Users read
 `docs/content`, whose `features/guarantees` page is the normative matrix. How the code is written
 and built (shape, size, names) is `docs/engineering`. The sections below map every spec file.

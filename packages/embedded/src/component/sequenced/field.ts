@@ -76,7 +76,7 @@ import type {
   Started,
   Stated,
   State,
-  Tail as TailLaw,
+  Hold as TailLaw,
   Unplaced,
   Walk,
 } from "../../../../../docs/spec/fields/log.yaml";

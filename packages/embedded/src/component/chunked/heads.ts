@@ -25,9 +25,9 @@ import { Paged, pagedValidator } from "../../server/paged";
 import { type Kind, emptyValue } from "../../sequence/schema";
 import type {
   Born,
-  Prepared as Carried,
   Hold,
-  Woken,
+  Prepared as Carried,
+  Settled,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
@@ -88,7 +88,7 @@ export const heldLeftValidator = () =>
   });
 export type HeldLeft = Infer<ReturnType<typeof heldLeftValidator>>;
 
-/** {@link Woken}, {@link Versioned} */
+/** {@link Settled}, {@link Versioned} */
 export const enteredValidator = () =>
   v.object({
     table: v.string(),

@@ -33,7 +33,7 @@ import type {
   Reads,
   Snapshot,
   Stated,
-  Tail as TailLaw,
+  Hold as TailLaw,
   Unlanded,
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";

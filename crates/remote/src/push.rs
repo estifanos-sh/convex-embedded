@@ -17,12 +17,12 @@ use crate::{
 pub(crate) const SENT_FUNCTION: &str = "n";
 pub(crate) const SENT_SEED: &str = "s";
 
-/// docs/spec/sync/push.yaml, Envelope
+/// docs/spec/sync/push.yaml, Sent
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReplicaId(String);
 
 impl ReplicaId {
-    /// docs/spec/sync/push.yaml, Envelope
+    /// docs/spec/sync/push.yaml, Sent
     #[must_use]
     pub fn decode(bytes: [u8; 16]) -> Option<Self> {
         bytes
@@ -449,7 +449,7 @@ impl PushEnvelope {
         ])
     }
 
-    /// docs/spec/sync/push.yaml, Stub
+    /// docs/spec/sync/push.yaml, Refused
     pub(crate) fn oversize(&self, bytes: usize) -> Json<'_> {
         self.stub((
             "o",
@@ -462,7 +462,7 @@ impl PushEnvelope {
         self.stub(("x", failed))
     }
 
-    /// docs/spec/sync/push.yaml, Stub
+    /// docs/spec/sync/push.yaml, Refused
     fn stub<'a>(&'a self, why: (&'static str, Json<'a>)) -> Json<'a> {
         let mut entry = vec![
             ("a", Json::Owned(Value::Object(value::Object::default()))),
@@ -515,7 +515,7 @@ fn counted(entry: &mut Vec<(&'static str, Json<'_>)>, key: &'static str, count: 
     }
 }
 
-/// docs/spec/fields/log.yaml, Written, Refused, Lowered
+/// docs/spec/fields/log.yaml, Written, Prepared, Lowered
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldRow {
     pub table: String,
@@ -643,7 +643,7 @@ pub(crate) fn version(version: crate::held::Version) -> Value {
         .finish()
 }
 
-/// docs/spec/sync/peers.yaml, Indexed, Released; docs/spec/fields/log.yaml, Behind
+/// docs/spec/sync/peers.yaml, Indexed, Released; docs/spec/fields/log.yaml, Hold
 pub(crate) struct HeldCall {
     pub writer: String,
     pub forget: Vec<String>,
@@ -688,7 +688,7 @@ impl HeldCall {
     }
 }
 
-/// docs/spec/fields/log.yaml, Refused
+/// docs/spec/fields/log.yaml, Prepared
 pub(crate) const CAPABILITY_REFUSALS: [&str; 2] = ["capabilityMissing", "capabilityForeign"];
 
 /// docs/spec/sync/push.yaml, Forward
@@ -725,7 +725,7 @@ pub(crate) fn epoch(epoch: &Epoch) -> Value {
     }
 }
 
-/// docs/spec/sync/push.yaml, Envelope; docs/spec/sync/reset.md, Pushed; docs/spec/mutations/admission.yaml, Partitioned, Carried
+/// docs/spec/sync/push.yaml, Sent; docs/spec/sync/reset.md, Pushed; docs/spec/mutations/admission.yaml, Partitioned, Carried
 pub(crate) struct Batch<'a> {
     pub carried: bool,
     pub epoch: &'a Epoch,
@@ -1022,7 +1022,7 @@ pub enum AuthoritativeChange {
 /// docs/spec/sync/link.yaml, Failed
 pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 
-/// docs/spec/sync/push.yaml, Answered, Carried
+/// docs/spec/sync/push.yaml, Answered, Batch
 pub(crate) type RowGrant = (String, String, Vec<(String, String, i64)>);
 
 pub(crate) struct Batched {
@@ -1087,7 +1087,7 @@ pub struct RecordAnswer {
     pub same: Vec<std::ops::Range<usize>>,
     /// docs/spec/fields/log.yaml, Stamped
     pub stamp: Option<u64>,
-    /// docs/spec/fields/log.yaml, Answered
+    /// docs/spec/fields/log.yaml, Prepared
     pub refused: Vec<String>,
     /// docs/spec/fields/log.yaml, Hold
     pub held: Vec<crate::held::Verdict>,
@@ -1123,7 +1123,7 @@ impl Wait {
 }
 
 impl RecordAnswer {
-    /// docs/spec/sync/push.yaml, Carried; docs/spec/fields/log.yaml, Hold
+    /// docs/spec/sync/push.yaml, Batch; docs/spec/fields/log.yaml, Hold
     pub(crate) fn decode_batch<'a>(
         answer: &Returned,
         sent: impl ExactSizeIterator<Item = &'a PushEnvelope>,

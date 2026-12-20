@@ -1635,7 +1635,7 @@ fn draw(seed: u32, two: bool) -> History {
         let at = random.next();
         steps.push(if roll < 0.30 {
             let shape = u8::try_from(random.below(6)).unwrap_or(0);
-            // fields/log.yaml, Deferred: only a record whose collaborative fields of one row are
+            // fields/log.yaml, Hold: only a record whose collaborative fields of one row are
             // its whole effect defers; a plain write renders at its commit.
             Step::Write {
                 e,

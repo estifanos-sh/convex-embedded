@@ -1,7 +1,7 @@
 //! `overrun <pack> <socket> [dir]`: a call the deployment runs for the device
 //! (docs/spec/mutations/online.yaml, Deployment) whose run crosses a Convex limit is answered once
 //! with a typed refusal and never sent again, and the device's write made after it, which fits,
-//! still applies (docs/spec/sync/push.yaml, Forward and Closed; principles.NoLoss), over the bench
+//! still applies (docs/spec/sync/push.yaml, Forward and Lost; principles.NoLoss), over the bench
 //! application's deployment behind one sync socket (`heavy.rs`,
 //! `packages/embedded/bench/oracle/socket.ts`). Another client seeds the run's first row, which
 //! the device holds none of, so the device's run of `ceilings:spends` throws and goes as a forward;

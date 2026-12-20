@@ -1,10 +1,10 @@
-/** {@link Behind} */
+/** {@link Hold} */
 import type { Doc, Id } from "../server";
 import type { Address } from "../../sequence/chunk/fold";
 import { type Held, type Snap, asked, spelled } from "./snapshot";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
-import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
 const empty = (): Held => ({
   heads: [],
@@ -21,7 +21,7 @@ export class Recorded implements Reads {
   readonly held: Held = empty();
   readonly #kept = new Set<string>();
   readonly #asked = new Set<string>();
-  /** {@link Applied} */
+  /** {@link Hold} */
   kept = false;
   #floor: number | undefined;
 

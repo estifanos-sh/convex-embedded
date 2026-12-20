@@ -62,7 +62,11 @@ import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 import type { FieldRef, Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
+import type {
+  Batch as BatchLaw,
+  Refused as RefusedLaw,
+  Untyped,
+} from "../../../../docs/spec/sync/push.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 
@@ -71,7 +75,7 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 type Entry = Batch["records"][number];
 type Crossed = CrossingArgs["records"][number];
 
-/** {@link Run}, {@link Hold}, {@link Carried}, {@link Prepared} */
+/** {@link Run}, {@link Hold}, {@link BatchLaw}, {@link Prepared} */
 export class Call {
   readonly #rows = new Map<string, GenericDocument | null>();
   /** {@link Born} */
@@ -120,7 +124,7 @@ export class Call {
     return await this.#answers(crossed);
   }
 
-  /** {@link Stub}, {@link Untyped} */
+  /** {@link RefusedLaw}, {@link Untyped} */
   async #record(pushed: Entry): Promise<Crossed> {
     const { ctx, installation } = this;
     let error = Call.#unrun(pushed, this.#lineages.stray(pushed.fields));
@@ -471,7 +475,7 @@ export class Call {
       }));
   }
 
-  /** {@link Stub}, {@link Untyped} */
+  /** {@link RefusedLaw}, {@link Untyped} */
   static #unrun(this: void, pushed: Entry, stray: string | undefined): Refused | undefined {
     const row =
       stray === undefined

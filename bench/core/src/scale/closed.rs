@@ -1,6 +1,6 @@
 //! `closed <pack> <socket> [dir]`: a record whose replay loses the deployment's transaction is
 //! refused, never sent again on every reconnect, and a record on a socket another call's lost
-//! transaction closed goes again as it was (docs/spec/sync/push.yaml, Closed; principles.NoLoss),
+//! transaction closed goes again as it was (docs/spec/sync/push.yaml, Lost; principles.NoLoss),
 //! over the bench application's deployment behind one sync socket (`heavy.rs`,
 //! `packages/embedded/bench/oracle/socket.ts`). The device goes online and idle, then runs
 //! `ceilings:keeps` of one call, whose record replays a nested call of `ceilings:write`, and the

@@ -1,4 +1,4 @@
-/** {@link Applied} */
+/** {@link Hold} */
 import { ConvexError } from "convex/values";
 
 import type { Kept } from "./applied";
@@ -6,12 +6,12 @@ import type { Field } from "./field";
 import { Records } from "./records";
 import type { Reads } from "./store";
 import { type Pair, type Version, sameVersion, unseeded } from "./version";
-import type { Applied, Reseeded } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold, Reseeded } from "../../../../../docs/spec/fields/log.yaml";
 
 export class Own {
   constructor(private readonly reads: Reads) {}
 
-  /** {@link Applied} */
+  /** {@link Hold} */
   async kept(
     field: string,
     writer: string,
@@ -25,7 +25,7 @@ export class Own {
       : kept;
   }
 
-  /** {@link Applied} {@link Reseeded} */
+  /** {@link Hold} {@link Reseeded} */
   async apply(field: Field, writer: string, own: number, kept: Kept | undefined): Promise<void> {
     if (kept !== undefined) {
       if (field.first !== undefined || kept.seed !== field.control.seed)

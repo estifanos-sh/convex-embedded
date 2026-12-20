@@ -48,15 +48,12 @@ import type {
   Adopted,
   Collected,
   Control,
-  Exit,
   Seeded,
   Settled,
   Shown,
   Slice,
   Snapshot,
-  Unmoved,
   Wedged,
-  Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -67,7 +64,7 @@ import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
-/** {@link Woken}, {@link Settled} */
+/** {@link Settled}, {@link Settled} */
 const settleArgs = () => ({
   table: v.string(),
   rowId: v.string(),
@@ -132,7 +129,7 @@ const LIMIT = "EMBEDDED_INADMISSIBLE";
 /** {@link Wedged} */
 const WEDGE = CURRENT_WIRE_CONTRACT_ID;
 
-/** {@link Settled}, {@link Exit} */
+/** {@link Settled}, {@link Control} */
 export class Settle {
   readonly rows: Folds["rows"];
 
@@ -151,13 +148,13 @@ export class Settle {
     return rows.map((_, at) => !current || (read[at] !== null && read[at] !== undefined));
   }
 
-  /** {@link Exit}, {@link Unmoved} */
+  /** {@link Control}, {@link Control} */
   readonly driving: RegisteredQuery<"internal", Ask, Promise<Verdict>>;
 
-  /** {@link Adopted}, {@link Control}, {@link Unmoved} */
+  /** {@link Adopted}, {@link Control}, {@link Control} */
   readonly fold: RegisteredMutation<"internal", Asked, Promise<Folded>>;
 
-  /** {@link Exit}, {@link Wedged}, {@link Woken} */
+  /** {@link Control}, {@link Wedged}, {@link Settled} */
   readonly run: RegisteredMutation<"internal", SettleArgs, Promise<null>>;
 
   readonly folds: Folds;
@@ -692,7 +689,7 @@ export class Settle {
     return out;
   }
 
-  /** {@link Settled}, {@link Shown}, {@link Unmoved}, {@link Wedged} */
+  /** {@link Settled}, {@link Shown}, {@link Control}, {@link Wedged} */
   static async #render(
     this: void,
     ctx: Ctx,

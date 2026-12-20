@@ -7,7 +7,7 @@
 //! returns once the writer is done; at 100 rewrites, the `pinned` case's: another device held the
 //! row, rewrote it once and settled, then went silent through every rewrite, and rewrites it once
 //! more on its return. Judged: every rewrite settles applied, the deployment's row shows the last
-//! one (docs/spec/fields/log.yaml, Tail), no settle job fails, the returning device's records
+//! one (docs/spec/fields/log.yaml, Hold), no settle job fails, the returning device's records
 //! settle applied or refused `limitExceeded`, and the driver never ends (principles.NoLoss).
 
 use std::path::Path;

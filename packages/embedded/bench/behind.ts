@@ -13,7 +13,7 @@ import { Marks } from "./marks";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import { Stopper } from "./stopper";
-import type { Idle, Listed, Tail } from "../../../docs/spec/fields/log.yaml";
+import type { Control, Hold, Listed } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
@@ -50,7 +50,7 @@ interface Measured {
   readonly outcomes: Record<string, number>;
 }
 
-/** `bench/SPEC.md`, `behind` and `behind-limit`: {@link Listed}, {@link Tail}. */
+/** `bench/SPEC.md`, `behind` and `behind-limit`: {@link Listed}, {@link Hold}. */
 export class BehindCheck {
   constructor(
     private readonly setting: Venue,
@@ -62,8 +62,8 @@ export class BehindCheck {
   }
 
   /**
-   * {@link Tail}: the run's last rewrite renders in the deployment's row. A fold that finds nothing
-   * leaves its job named in the control ({@link Idle}), so the rendered row is the event.
+   * {@link Hold}: the run's last rewrite renders in the deployment's row. A fold that finds nothing
+   * leaves its job named in the control ({@link Control}), so the rendered row is the event.
    */
   static async #rendered(
     client: ConvexClient,
@@ -140,8 +140,8 @@ export class BehindCheck {
   }
 
   /**
-   * {@link Tail}: the run's row shows `count` items. A fold that finds nothing leaves its job named
-   * in the control, so the control never shows a field folded through ({@link Idle}); the
+   * {@link Hold}: the run's row shows `count` items. A fold that finds nothing leaves its job named
+   * in the control, so the control never shows a field folded through ({@link Control}); the
    * row the deployment renders does.
    */
   static async #shows(client: ConvexClient, run: string, count: number): Promise<void> {

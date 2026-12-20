@@ -16,7 +16,7 @@ an axiom) and the product checks that exercise it (`checked`); in Markdown (the 
 stands in for any comment that would restate it (hover shows the rule): in TypeScript,
 `import type { Held } from ".../docs/spec/sync/pages.yaml"` and `{@link Held}` in a `/** */` doc; in
 Rust, `docs/spec/sync/pages.yaml, Held` on one comment line (both held by `vp run spec`); a rule
-citing another, `(fields/log.yaml, Deferred)`, and any other file's `docs/spec/<path>.yaml, Rule`, held
+citing another, `(fields/log.yaml, Hold)`, and any other file's `docs/spec/<path>.yaml, Rule`, held
 by `tools/citations.ts`. Renaming or deleting a rule fails every citation of it.
 
 Rules:

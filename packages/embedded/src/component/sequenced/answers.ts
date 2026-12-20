@@ -10,7 +10,7 @@ import type {
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type {
-  Answered as AnsweredLaw,
+  Prepared as AnsweredLaw,
   Feed,
   Reread,
 } from "../../../../../docs/spec/fields/log.yaml";

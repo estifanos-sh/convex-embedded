@@ -18,7 +18,7 @@ import type {
   Highest,
   Shown,
   Snapshot,
-  Tail as TailLaw,
+  Hold as TailLaw,
 } from "../../../../../docs/spec/fields/log.yaml";
 
 const listedValidator = () => v.object({ row: v.bytes(), ts: v.int64(), seq: v.number() });

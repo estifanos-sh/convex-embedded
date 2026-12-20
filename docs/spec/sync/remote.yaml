@@ -290,7 +290,7 @@ Batched:
     [
       sync/push.Serial,
       sync/push.Batch,
-      sync/push.Stub,
+      sync/push.Refused,
       sync/push.Untyped,
       sync/reset.Pushed,
       sync/reclaim.Owners,

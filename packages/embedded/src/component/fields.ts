@@ -75,18 +75,17 @@ import { View } from "./sequenced/view";
 import { type Compiled, stamp, Author } from "./sequenced/author";
 import type {
   Adopted,
-  Answered,
   Collected,
   Control,
   Cursor,
   Dead,
   Delta,
-  Exit,
   Faithful,
+  Feed,
   Hold,
   Hosted,
-  Idle,
   Owed,
+  Prepared,
   Seeded,
   Settled,
   Shown,
@@ -94,13 +93,10 @@ import type {
   Snapshot,
   Spent as SpentLaw,
   Split,
-  Unlanded,
-  Unmoved,
-  Unshown,
   Stated,
+  Unlanded,
   Walk,
   Wedged,
-  Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Compared } from "../../../../docs/spec/fields/cost.yaml";
@@ -764,7 +760,7 @@ const hostedValidator = () =>
     }),
   );
 
-/** {@link Hosted}, {@link Calls}, {@link Snapshot}, {@link Woken} */
+/** {@link Hosted}, {@link Calls}, {@link Snapshot}, {@link Settled} */
 export const hosted = mutation({
   get args() {
     return {
@@ -1042,9 +1038,9 @@ const heldValidator = () =>
   });
 type Kept = Infer<ReturnType<typeof heldValidator>>;
 
-/** {@link Exit}, {@link Idle}: the row's control and its oldest line past the control's cut, one
+/** {@link Control}, {@link Control}: the row's control and its oldest line past the control's cut, one
  * seek of each log whatever the row's fields, and whether a held field holds a line past it
- * ({@link Unmoved}); a row whose held fields logged lines before its first fold, which writes its
+ * ({@link Control}); a row whose held fields logged lines before its first fold, which writes its
  * control, answers its oldest line at term 0. */
 export const driving = query({
   get args() {
@@ -1161,7 +1157,7 @@ const foldArgs = () => ({
   limit: v.optional(v.number()),
 });
 
-/** {@link Slice}, {@link Split}, {@link Control}, {@link Idle}, {@link Adopted}, {@link Rendered},
+/** {@link Slice}, {@link Split}, {@link Control}, {@link Control}, {@link Adopted}, {@link Rendered},
  * {@link Folded}: one fold of a row's moved fields through one cut, none once a reset's clearing
  * began. */
 export const fold = mutation({
@@ -1605,7 +1601,7 @@ export const hand = mutation({
   },
 });
 
-/** {@link Unshown}, {@link Answered}, {@link Split}: the row's oldest unfolded record flipped in
+/** {@link Feed}, {@link Prepared}, {@link Split}: the row's oldest unfolded record flipped in
  * every field it wrote, the held fields handed folded at its key under `refused` in the same call
  * (fields/merge.yaml, Cut), each answered for the settle's patch of the row. */
 export const flip = mutation({

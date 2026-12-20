@@ -13,12 +13,12 @@ import { type Claimed, Replicas } from "./replicas";
 import { Secret } from "./secret";
 import type { Admission as AdmissionLaw } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Held, Runs } from "../../../../../docs/spec/mutations/replay.yaml";
-import type { Behind, Snapshot as SnapshotLaw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold, Snapshot as SnapshotLaw } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Held} */
 export type Settled = Omit<NonNullable<Admission>, "_id">;
 
-/** {@link Behind} */
+/** {@link Hold} */
 type Row =
   | { readonly kind: "new"; readonly row: Fields<"admissions"> }
   | {
@@ -34,7 +34,7 @@ type Row =
       readonly owed: Patch<"admissions">;
     };
 
-/** {@link AdmissionLaw}, {@link Runs}, {@link Held}, {@link Behind} */
+/** {@link AdmissionLaw}, {@link Runs}, {@link Held}, {@link Hold} */
 export class Admissions implements Admitted<Logged> {
   #replicas: Replicas | undefined;
   #from = 0;
@@ -66,7 +66,7 @@ export class Admissions implements Admitted<Logged> {
     ));
   }
 
-  /** {@link SnapshotLaw}, {@link Behind} */
+  /** {@link SnapshotLaw}, {@link Hold} */
   static async view(
     this: void,
     ctx: MutationCtx,
@@ -85,7 +85,7 @@ export class Admissions implements Admitted<Logged> {
     return this.#from;
   }
 
-  /** {@link Held}, {@link Behind} */
+  /** {@link Held}, {@link Hold} */
   get admission(): Settled | null {
     if (this.#replicas !== undefined) return this.#replicas.admission;
     if (this.held !== undefined) {
@@ -111,7 +111,7 @@ export class Admissions implements Admitted<Logged> {
     return receipts;
   }
 
-  /** {@link Behind} */
+  /** {@link Hold} */
   found(doc: Doc<"admissions">): void {
     const { _id, _creationTime: _, ...row } = doc;
     this.#row = { kind: "whole", id: _id, row, owed: {} };
@@ -122,7 +122,7 @@ export class Admissions implements Admitted<Logged> {
     this.#row = { kind: "new", row };
   }
 
-  /** {@link Behind} */
+  /** {@link Hold} */
   async admitted(writer: string): Promise<Logged | null> {
     const row = await this.#held(writer);
     switch (row?.kind) {
@@ -137,7 +137,7 @@ export class Admissions implements Admitted<Logged> {
     }
   }
 
-  /** {@link Behind} */
+  /** {@link Hold} */
   async owe(writer: string, _row: Logged | null, held: Patch<"admissions">): Promise<void> {
     if ((await this.#held(writer)) === undefined)
       this.insert({ writer, clock: 0, readyThrough: 0, ...held });
@@ -180,7 +180,7 @@ export class Admissions implements Admitted<Logged> {
     for (const receipts of this.#receipts.values()) await receipts.close();
   }
 
-  /** {@link Behind} */
+  /** {@link Hold} */
   async close(): Promise<void> {
     const row = this.#row;
     if (row?.kind === "new") {

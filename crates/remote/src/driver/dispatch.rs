@@ -27,7 +27,7 @@ use crate::{
     sync::{FunctionResult, SessionRequestSeqNumber, Timestamp},
 };
 
-/// docs/spec/sync/push.yaml, Closed, Untyped, Durable
+/// docs/spec/sync/push.yaml, Lost, Untyped, Durable
 enum Reply {
     /// docs/spec/sync/remote.yaml, Batched
     Wire,
@@ -339,7 +339,7 @@ struct Limit {
 const UNKEYED: &str =
     "a collaborative field's write was refused as it was keyed on the field's first answer";
 
-/// docs/spec/sync/push.yaml, Carried; docs/spec/runtime/limits/transactions.yaml, Room
+/// docs/spec/sync/push.yaml, Batch; docs/spec/runtime/limits/transactions.yaml, Room
 const CARRIES: usize = 1 + Limits::PUSH_CONTEXTS - Limits::SETTLE_CONTEXTS;
 
 /// docs/spec/sync/remote.yaml, Batched
@@ -398,7 +398,7 @@ impl Member {
     }
 }
 
-/// docs/spec/sync/push.yaml, Untyped, Closed
+/// docs/spec/sync/push.yaml, Untyped, Lost
 #[derive(Clone, Default)]
 enum Failed {
     #[default]
@@ -481,7 +481,7 @@ impl Failed {
         };
     }
 
-    /// docs/spec/sync/push.yaml, Closed
+    /// docs/spec/sync/push.yaml, Lost
     fn halve(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, doubles: bool) {
         let Some(back) = sent.back() else {
             return;
@@ -619,11 +619,11 @@ pub(crate) struct PushLane {
     remainder: bool,
     /// docs/spec/sync/push.yaml, Untyped
     failure: Failure,
-    /// docs/spec/sync/push.yaml, Carried
+    /// docs/spec/sync/push.yaml, Batch
     window: Option<usize>,
     /// docs/spec/sync/remote.yaml, Settled
     carried: RemoteTick,
-    /// docs/spec/fields/log.yaml, Behind
+    /// docs/spec/fields/log.yaml, Hold
     committed_at: Option<Timestamp>,
     /// docs/spec/sync/remote.yaml, Batched
     replica: Option<ReplicaId>,
@@ -804,7 +804,7 @@ impl PushLane {
         std::mem::take(&mut self.carried)
     }
 
-    /// docs/spec/sync/push.yaml, Closed
+    /// docs/spec/sync/push.yaml, Lost
     pub(crate) fn reopened(&mut self, session: &mut Session) {
         for request in self.dropped.drain(..) {
             session.base.forget(request);
@@ -843,7 +843,7 @@ impl PushLane {
         }
     }
 
-    /// docs/spec/sync/push.yaml, Closed
+    /// docs/spec/sync/push.yaml, Lost
     fn lost(&mut self, session: &mut Session, limit: &str, request: SessionRequestSeqNumber) {
         let Some(call) = self
             .call
@@ -1504,7 +1504,7 @@ impl PushLane {
             return Ok(false);
         };
         let carried = call.held;
-        // docs/spec/fields/log.yaml, Behind
+        // docs/spec/fields/log.yaml, Hold
         if carried && !call.whole && unread(failed) {
             self.call = None;
             self.remainder = true;
@@ -2271,7 +2271,7 @@ fn rejected(reason: &str) -> value::Value {
     value::Value::Object(std::iter::once(("error", value::Value::Object(error))).collect())
 }
 
-/// docs/spec/fields/log.yaml, Behind
+/// docs/spec/fields/log.yaml, Hold
 fn unread(failed: &FunctionResult) -> bool {
     matches!(
         failed,
@@ -2289,7 +2289,7 @@ fn rekeyed(failed: &FunctionResult) -> bool {
     )
 }
 
-/// docs/spec/sync/push.yaml, Stub
+/// docs/spec/sync/push.yaml, Refused
 fn past<'a>(
     envelope: &'a PushEnvelope,
     went: Entry,

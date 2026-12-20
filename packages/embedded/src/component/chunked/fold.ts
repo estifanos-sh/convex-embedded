@@ -20,17 +20,16 @@ import { type Fields, type Store, sameAddress, stored } from "./store";
 import { type Cursor, FIRST, type Pair, UNFOLDED, type Version, sameVersion } from "./version";
 import type {
   Collected,
+  Flipped,
   Hold,
-  Prepared,
-  Isolated,
   Named,
   Parted,
+  Prepared,
   Raw,
   Repointed,
   Reseeded,
   Settled,
   Slice,
-  Flipped,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
@@ -47,7 +46,7 @@ export const FLIPS = {
   limit: "EMBEDDED_INADMISSIBLE",
   /** {@link Raw} */
   raw: "EMBEDDED_REJECTED",
-  /** {@link Isolated} */
+  /** {@link Settled} */
   invariant: "EMBEDDED_INVARIANT",
 } as const;
 export type Flip = keyof typeof FLIPS;
@@ -294,7 +293,7 @@ export class Folder {
     return dropped;
   }
 
-  /** {@link Isolated} {@link Raw} {@link Reseeded} */
+  /** {@link Settled} {@link Raw} {@link Reseeded} */
   async run(asked: Asked, read?: Stored | null, refused?: Flip): Promise<Answer> {
     const stored = read === undefined ? await this.store.head(asked.field) : read;
     const born = stored === null;
@@ -660,7 +659,7 @@ export class Folder {
     }
   }
 
-  /** {@link Settled} {@link Isolated} {@link Cut} */
+  /** {@link Settled} {@link Settled} {@link Cut} */
   static #refuse(this: void, flip: Flip): never {
     throw new ConvexError({ code: FLIPS[flip], embeddedFlip: true });
   }

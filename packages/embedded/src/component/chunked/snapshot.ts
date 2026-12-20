@@ -1,7 +1,7 @@
-/** {@link Behind} */
+/** {@link Hold} */
 import { ConvexError, type Infer, v } from "convex/values";
 
-import type { Applied, Behind, Born } from "../../../../../docs/spec/fields/log.yaml";
+import type { Born, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, Id } from "../server";
@@ -55,7 +55,7 @@ export const spelled = (address: Address | undefined): string[] =>
 const held = (field: string, inc: number, address: Address | undefined): string =>
   [inc, field, ...spelled(address)].join(" ");
 
-/** {@link Behind} */
+/** {@link Hold} */
 export class Snapshot implements Reads {
   readonly #held: Held;
   readonly #bodies = new Map<string, Doc<"chunkBodies">[]>();
@@ -63,7 +63,7 @@ export class Snapshot implements Reads {
   readonly #asked: ReadonlySet<string>;
   readonly snapshot: bigint;
   readonly #behind: boolean;
-  /** {@link Applied} */
+  /** {@link Hold} */
   readonly kept: boolean;
   readonly #floor: number | undefined;
 
@@ -109,7 +109,7 @@ export class Snapshot implements Reads {
     };
   }
 
-  /** {@link Behind} */
+  /** {@link Hold} */
   static again(this: void, stale: Snap, again: Snap): Snap {
     return {
       ...stale,
@@ -320,7 +320,7 @@ export class Snapshot implements Reads {
     );
   }
 
-  /** {@link Behind} */
+  /** {@link Hold} */
   async behind(writer: string, logged?: number): Promise<boolean> {
     if (this.#behind) return true;
     return (await this.admission(writer))?.logged !== logged;

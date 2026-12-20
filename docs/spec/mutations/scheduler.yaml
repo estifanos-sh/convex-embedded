@@ -77,7 +77,7 @@ Placement:
   rule: >-
     A local function schedules only local ones, and a replicated one no local one:
     `EMBEDDED_INVALID_ARGUMENT`.
-  from: [mutations/nested.Placements]
+  from: [mutations/nested.Staged]
 
 Retention:
   rule: >-

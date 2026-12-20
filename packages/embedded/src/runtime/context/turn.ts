@@ -1,8 +1,8 @@
 import type { Port } from "./port";
-import type { Serial, Unhandled } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Asked } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/** {@link Asked} {@link Serial} {@link Unhandled} */
+/** {@link Asked} {@link Serial} {@link Serial} */
 export class Turn implements Port {
   private last: Promise<unknown> = Promise.resolve();
   private queued = 0;

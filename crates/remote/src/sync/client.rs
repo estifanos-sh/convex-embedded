@@ -655,7 +655,7 @@ impl SyncClient {
         Some(message)
     }
 
-    /// docs/spec/sync/push.yaml, Closed
+    /// docs/spec/sync/push.yaml, Lost
     #[must_use]
     pub fn running(&self) -> Option<SessionRequestSeqNumber> {
         if self.actions.values().any(|action| action.sent) {

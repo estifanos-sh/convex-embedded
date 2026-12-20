@@ -155,7 +155,7 @@ pub(crate) struct Segment {
     calls: u64,
     /// docs/spec/runtime/engine.yaml, Polled
     start: c_int,
-    /// docs/spec/mutations/nested.yaml, Unhandled
+    /// docs/spec/mutations/nested.yaml, Serial
     ended: Option<Failed>,
     /// docs/spec/runtime/modules.yaml, Kind
     pub(crate) importing: bool,
@@ -1135,7 +1135,7 @@ impl Engine {
         }
     }
 
-    /// docs/spec/mutations/nested.yaml, Unhandled
+    /// docs/spec/mutations/nested.yaml, Serial
     fn checkpoint(&mut self) {
         let ctx = self.ctx();
         let held = state(ctx);

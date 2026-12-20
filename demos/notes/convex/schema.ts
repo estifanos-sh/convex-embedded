@@ -152,7 +152,7 @@ const schema = defineEmbeddedSchema({
   // A page's block order: its top level (no `parent`), and the children of each block that has
   // had any. Apart from the blocks, as tags are apart from the page, so a structural edit under a
   // block writes this row and a keystroke in it writes the block's: neither conflicts with the
-  // other (docs/spec/fields/log.yaml, Deferred). A block's row is made with its first child and
+  // other (docs/spec/fields/log.yaml, Hold). A block's row is made with its first child and
   // deleted with the block.
   orders: replicatedTable({
     space: e.audience(v.id("spaces")),

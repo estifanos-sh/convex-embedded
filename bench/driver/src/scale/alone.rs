@@ -1,7 +1,7 @@
 //! `alone`: the push calls of a record stream once a call failed, untyped, by its socket closing,
 //! or by the runs of one, every other or every record, or every call, against a deployment whose
 //! transaction runs `n` records a call, cut as a real one cuts at the context bound
-//! (docs/spec/sync/push.yaml, Untyped, Closed, Carried); and
+//! (docs/spec/sync/push.yaml, Untyped, Lost, Batch); and
 //! a drain's failed calls when every call past `c` records fails, as Convex's user time ends one;
 //! and that no answered failure puts a call on the reconnect clock (Principle 3).
 
@@ -16,7 +16,7 @@ use super::driver::{Deployment, entered, prepare, queue, report, store, timestam
 use crate::fixture::device::schema;
 
 /// The most records a call carries: its first and one past it for each context the push's room
-/// holds (docs/spec/sync/push.yaml, Carried).
+/// holds (docs/spec/sync/push.yaml, Batch).
 const CARRIES: usize = 1 + value::Limits::PUSH_CONTEXTS - value::Limits::SETTLE_CONTEXTS;
 
 /// docs/spec/runtime/limits/transactions.yaml, Room: the records a call of a deployment whose
@@ -25,7 +25,7 @@ fn fit(capacity: usize) -> usize {
     capacity.min(CARRIES)
 }
 
-/// The calls that answer `records`, each running at most `fit` (docs/spec/sync/push.yaml, Carried).
+/// The calls that answer `records`, each running at most `fit` (docs/spec/sync/push.yaml, Batch).
 const fn full(records: usize, fit: usize) -> usize {
     records.div_ceil(fit)
 }
@@ -37,7 +37,7 @@ fn untyped(carried: usize, records: usize, fit: usize) -> usize {
     1 + full(records, carried.div_ceil(2).min(fit))
 }
 
-/// docs/spec/sync/push.yaml, Closed: a closed call of `carried` records sends them from half as
+/// docs/spec/sync/push.yaml, Lost: a closed call of `carried` records sends them from half as
 /// many, each answer doubling the size, then the rest of `records` in full calls.
 fn closed(carried: usize, records: usize, fit: usize) -> usize {
     let (mut size, mut sent, mut calls) = (carried.div_ceil(2), 0, 0);
@@ -441,7 +441,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
     Ok(held & overlong(dir)?)
 }
 
-/// docs/spec/sync/push.yaml, Untyped, Closed
+/// docs/spec/sync/push.yaml, Untyped, Lost
 fn unclocked(gate: &str, n: usize, (clocked, clocked_large): (usize, usize), closed: bool) -> bool {
     let (bound, holds) = if closed {
         (

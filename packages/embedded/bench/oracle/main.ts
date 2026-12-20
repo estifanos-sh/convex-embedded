@@ -42,7 +42,7 @@
  * record inserting a row and writing a held text whose hold the other device's unfolded rows push
  * past a document's bytes, drawn once a run (docs/spec/fields/log.yaml, Hold); `raw` the `raw` shape ({@link Replay.raw}), an operator's plain write of a held list past
  * half a document, then a device's append, each settled, the device's settle carrying the list
- * into the row's fold and out of it once, drawn once a run (docs/spec/fields/log.yaml, Unmoved);
+ * into the row's fold and out of it once, drawn once a run (docs/spec/fields/log.yaml, Control);
  * `seeks` what a
  * row's settle spends at 1, 4 and 8 rich texts and at 1, 4 and 8 held texts ({@link Replay.seeks});
  * `heads` what a push of a record naming a row's rich text spends, alone and in a walked run, at 1,

@@ -6,7 +6,7 @@
  * end, a correction past the chunks its ops reach. Counts what the call spends a record at `n`
  * and `10n` rows: the further reads past its check and the component calls, each a context the
  * call's room spends (docs/spec/runtime/limits/transactions.yaml, Room), held to
- * docs/spec/fields/log.yaml, Behind: a chunk past the check is read once a call. The check's own
+ * docs/spec/fields/log.yaml, Hold: a chunk past the check is read once a call. The check's own
  * shape over the whole push path ({@link Replay.behind}: its `grow` handler, another replica's
  * appends landed under the device's records) counts the runs a record takes and the bytes the
  * call hands them a record at `n` and `10n` rows and at 8 and 80 records a call, held to

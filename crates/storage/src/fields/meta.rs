@@ -510,7 +510,7 @@ const SETTLED: u8 = 0;
 const HELD: u8 = 1;
 const SPENT: u8 = 2;
 
-/// docs/spec/fields/log.yaml, Refused
+/// docs/spec/fields/log.yaml, Prepared
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Logged {
     Settled(Row, Frontier),

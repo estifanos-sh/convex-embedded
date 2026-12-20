@@ -49,8 +49,6 @@ import type { Checked, Entered, Holds as Holding, Place, Source, Start } from ".
 import { Unpushed } from "./unpushed";
 import type {
   Adopted,
-  Applied,
-  Behind,
   Born,
   Faithful,
   Hold,
@@ -58,8 +56,8 @@ import type {
   Prepared as Carried,
   Rekeyed,
   Removed,
+  Settled,
   Unlanded,
-  Woken,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type {
   Cut as CutLaw,
@@ -140,7 +138,7 @@ interface Held {
   /** {@link Respelled} */
   stage: { kind: "applied"; ahead: number } | { kind: "unapplied" };
   pair?: Pair;
-  /** {@link Applied} */
+  /** {@link Hold} */
   base?: {
     readonly kept: Pick<Kept, "docs" | "bytes">;
     readonly logged: number;
@@ -222,7 +220,7 @@ export class Push {
     return `${field}\u0000${counter}`;
   }
 
-  /** {@link Behind} */
+  /** {@link Hold} */
   readonly #further: Further = {
     bodies: async (field, incs, version, address) => {
       const key = (inc: number): string =>
@@ -256,7 +254,7 @@ export class Push {
     };
   }
 
-  /** {@link Behind}, {@link Snapshot} */
+  /** {@link Hold}, {@link Snapshot} */
   async admission(): Promise<Doc<"admissions"> | null> {
     return await new Snapshot((await this.#read()).writer).admission(this.call.writer);
   }
@@ -413,7 +411,7 @@ export class Push {
     for (const logged of corrected ? holding.logged.slice(base?.logged ?? 0) : holding.logged)
       await Push.#applied(head, corrected ? Records.folded(logged) : logged.ops);
     const rows = this.#hosted.get(place.field) ?? [];
-    // docs/spec/fields/log.yaml, Applied
+    // docs/spec/fields/log.yaml, Hold
     const standing = base !== undefined && head.field.first === undefined;
     await Push.#folded(head, standing ? rows.slice(base.hosted) : rows);
     return head;
@@ -1005,7 +1003,7 @@ export class Push {
     return respelled ? "respelled" : "other";
   }
 
-  /** {@link Hold}, {@link Holds}, {@link Woken}, {@link Behind}, {@link Adopted}, {@link Replay} */
+  /** {@link Hold}, {@link Holds}, {@link Settled}, {@link Hold}, {@link Adopted}, {@link Replay} */
   async log(
     admitted: Admitted<Admission>,
     identity?: string,

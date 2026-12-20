@@ -14,7 +14,7 @@ import { LIMITS } from "../lib/limits";
 import { type Kind, emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Transport } from "./transport";
-import type { Removed, Woken } from "../../../../docs/spec/fields/log.yaml";
+import type { Removed, Settled } from "../../../../docs/spec/fields/log.yaml";
 import type { Folded, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
@@ -68,12 +68,12 @@ export class Settles {
 
   constructor(private readonly scheduler: Scheduler) {}
 
-  /** {@link Woken} */
+  /** {@link Settled} */
   async logged(table: string, rowId: string): Promise<GenericId<"_scheduled_functions">> {
     return await this.#job({ table, rowId });
   }
 
-  /** {@link Woken} */
+  /** {@link Settled} */
   async rows(wakes: readonly Wake[]): Promise<GenericId<"_scheduled_functions"> | undefined> {
     const [first, ...rest] = wakes;
     if (first === undefined) return undefined;
@@ -87,7 +87,7 @@ export class Settles {
     });
   }
 
-  /** {@link Woken} */
+  /** {@link Settled} */
   async hand(rest: readonly Wake[]): Promise<void> {
     const half = Math.ceil(rest.length / 2);
     await this.rows(rest.slice(0, half));

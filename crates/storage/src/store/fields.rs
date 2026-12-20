@@ -2285,7 +2285,7 @@ impl Txn<'_> {
                 return Ok(true);
             }
             for writer in &writers {
-                // docs/spec/sync/push.yaml, Ordered
+                // docs/spec/sync/push.yaml, Serial
                 let answered = keys.field_deferred_last(at, writer)?.unwrap_or(0);
                 if !keys.field_own_after(at, writer, answered, 1)?.is_empty() {
                     return Ok(true);

@@ -1,4 +1,4 @@
-import type { Behind, Prepared, Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold, Prepared, Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Turn, Verdicts, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
@@ -10,7 +10,7 @@ export type Check =
   | { readonly kind: "span" | "item" | "untied"; readonly said: string }
   | { readonly kind: "fold"; readonly code: string };
 
-/** {@link Behind} */
+/** {@link Hold} */
 export type View = "current" | "stale";
 
 /** {@link Commands} */

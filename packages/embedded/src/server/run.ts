@@ -44,7 +44,7 @@ import { Frames } from "./frames";
 import { Stored } from "./stored";
 import { Opens } from "./opens";
 import { Transport } from "./transport";
-import type { Collected, Deferred, Fence, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Fence, Hold, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
@@ -181,7 +181,7 @@ export class Run {
     if (joining !== undefined) this.#hold(joining.counters);
   }
 
-  /** {@link Deferred} */
+  /** {@link Hold} */
   get removed(): number {
     return this.#removed;
   }
@@ -269,7 +269,7 @@ export class Run {
     return this.opened.state.error;
   }
 
-  /** {@link Deferred} */
+  /** {@link Hold} */
   get joined(): boolean {
     return this.#joined;
   }

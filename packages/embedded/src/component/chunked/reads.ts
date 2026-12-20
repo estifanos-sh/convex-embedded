@@ -1,10 +1,10 @@
-/** docs/spec/fields/log.yaml, Behind */
+/** docs/spec/fields/log.yaml, Hold */
 import type { Doc, Id, QueryCtx } from "../server";
 import { Controls } from "../sequenced/controls";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Cursor } from "./version";
-import type { Applied, Hold } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
 type Ranges<T> = Map<string, Promise<Map<string, T[]>>>;
 
@@ -187,7 +187,7 @@ export class ConvexReads implements Reads {
       .collect();
   }
 
-  /** {@link Applied} */
+  /** {@link Hold} */
   async rows(
     field: string,
     cursor: Cursor,
@@ -207,7 +207,7 @@ export class ConvexReads implements Reads {
     return [...same, ...later];
   }
 
-  /** {@link Applied} */
+  /** {@link Hold} */
   async oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null> {
     const same = await this.ctx.db
       .query("chunkRows")
@@ -240,7 +240,7 @@ export class ConvexReads implements Reads {
       .collect();
   }
 
-  /** {@link Applied} */
+  /** {@link Hold} */
   async status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
     const held = await this.#held(field, writer);
     if (held !== undefined) return held[0] ?? null;
@@ -250,7 +250,7 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  /** {@link Applied} */
+  /** {@link Hold} */
   async newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
     const held = await this.#held(field, writer);
     if (held !== undefined) return held[held.length - 1] ?? null;
@@ -261,7 +261,7 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  /** {@link Applied} */
+  /** {@link Hold} */
   async #held(field: string, writer: string): Promise<Doc<"chunkRows">[] | undefined> {
     const rowId = this.rowIds.get(field);
     const span = rowId === undefined ? undefined : this.#rows.get(rowId);

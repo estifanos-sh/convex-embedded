@@ -7,6 +7,7 @@ import type { Display } from "./display";
 import { View } from "./view";
 import type {
   Born,
+  Control,
   Cursor,
   Feed,
   Listed,
@@ -16,8 +17,6 @@ import type {
   Slice,
   Spelled,
   Stated,
-  Unshown,
-  Exit,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Frontier } from "../../../../../docs/spec/fields/merge.yaml";
@@ -224,7 +223,7 @@ export async function logFlagged(
   return last?.counter ?? 0;
 }
 
-/** {@link Unshown} */
+/** {@link Feed} */
 export async function logAbove(
   db: QueryCtx["db"],
   field: string,
@@ -288,7 +287,7 @@ export function logStamped(db: MutationCtx["db"], ts: bigint): Doc<"fieldLog">["
   return ts === OWN ? db.vars.commitTs : ts;
 }
 
-/** {@link Exit} */
+/** {@link Control} */
 export async function logAfter(
   db: QueryCtx["db"],
   table: string,
@@ -337,7 +336,7 @@ export function logFull(taken: number, bytes: number, ops: number, limit: number
   return taken > 0 && (bytes > SLICE_BYTES || ops > SLICE_OPS || taken >= limit);
 }
 
-/** {@link Feed}, {@link Unshown}, {@link Diverged} */
+/** {@link Feed}, {@link Feed}, {@link Diverged} */
 export async function logFeed(
   db: QueryCtx["db"],
   field: string,

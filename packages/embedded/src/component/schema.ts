@@ -415,7 +415,7 @@ export default defineSchema({
   })
     .index("by_inc", ["field", "address", "inc"])
     .index("by_version", ["field", "version"]),
-  /** docs/spec/fields/log.yaml, Behind */
+  /** docs/spec/fields/log.yaml, Hold */
   chunkNames: defineTable({
     field: v.string(),
     rowId: v.string(),
@@ -444,7 +444,7 @@ export default defineSchema({
     hosted: v.optional(v.string()),
     /** docs/spec/fields/conflicts.yaml, Framed */
     principal: v.optional(v.string()),
-    /** docs/spec/fields/log.yaml, Applied */
+    /** docs/spec/fields/log.yaml, Hold */
     kept: v.optional(keptValidator()),
   })
     .index("by_cursor", ["field", "ts", "seq"])

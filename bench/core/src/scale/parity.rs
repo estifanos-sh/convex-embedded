@@ -15,7 +15,7 @@
 //! device, which holds the rows by a hosted watch of `ceilings:rows` and patches every one of them,
 //! and on the deployment, each holding back past the handler only what the record's log spends:
 //! the component's load once and its settle, the second load only where the record renders
-//! (docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Deferred).
+//! (docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold).
 //!
 //! Then the `fences` stage: `ceilings:fences` patches every row of a run of `borns`, a table with
 //! collaborative fields, plainly, so the record's log inserts each row's fence

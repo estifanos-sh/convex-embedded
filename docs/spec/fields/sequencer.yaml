@@ -4,7 +4,7 @@
 
 Lag:
   rule: >-
-    A deferred record's rows, its whole effect and of one row (fields/log.yaml, Deferred), are in
+    A deferred record's rows, its whole effect and of one row (fields/log.yaml, Hold), are in
     the row after the push that inserted them commits and its settle runs, so between them every
     client reading the row, a hosted Convex client's query included, reads it without them, until
     the settle renders it; a device that pushed the record reads `queued` until the feed brings
@@ -22,7 +22,7 @@ Lag:
     (fields/log.yaml, Collected), and only an answered row is owed: one still queued waits on its
     own push. Until the fold its row is owed to its writer, which the deployment answers for any
     row its device names, watched or not (fields/log.yaml, Owed). Its push does not render into a row its
-    transaction does not otherwise hold, which every push of the field would then contend for, and its snapshot precedes its own commit (fields/log.yaml, Exit). A
+    transaction does not otherwise hold, which every push of the field would then contend for, and its snapshot precedes its own commit (fields/log.yaml, Control). A
     wake folds rather than an action since a fold in a mutation is one transaction with its row.
     A deferred row folds in the order of the view its push read: before an outside write its
     view did not see and after one it saw (fields/log.yaml, Adopted), which is commit order but
@@ -40,9 +40,9 @@ Lag:
     first count, and a settlement's refile names them by the row's filing at their first read.
   from:
     [
-      fields/log.Exit,
+      fields/log.Control,
       fields/log.Adopted,
-      fields/log.Deferred,
+      fields/log.Hold,
       fields/log.Settled,
       fields/log.Reread,
       fields/log.Owed,

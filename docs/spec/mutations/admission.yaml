@@ -91,7 +91,7 @@ Based:
   rule: >-
     Each field a record writes carries the capability and bound `{cap, upTo}` its device holds of it.
     A record is never refused for them: the deployment reads them where a row's standing depends on
-    them (fields/log.yaml, Refused) and to answer a head write's rows.
+    them (fields/log.yaml, Prepared) and to answer a head write's rows.
   from: [Verdict, fields/disclosure.Capability, principles.Authorization]
 
 Counter:
@@ -151,12 +151,12 @@ Resend:
     packed them, and a receipt past those bounds alone goes as the documents its counter's lists
     fill in order, the first naming how many, so no push fails on them untyped and a receipt costs
     a document a document's bytes it holds. A field the answer names with the row the log holds
-    under the record's dot (fields/log.yaml, Answered) the receipt names logged, never copying the
+    under the record's dot (fields/log.yaml, Prepared) the receipt names logged, never copying the
     row, and a resend reads the row there by `["field", "writer", "counter"]`, one document a
     field, so a Head of a whole value costs the log its row once and the receipt none of it; a row
     since collected with its document (fields/log.yaml, Collected) is answered refused. A flip that
     names a field on a receipt
-    (fields/log.yaml, Unshown) moves that receipt into a document of its own and halves the rest of
+    (fields/log.yaml, Feed) moves that receipt into a document of its own and halves the rest of
     its document around it, so it never passes the bounds the document stood in, and a call whose
     records flip one by one writes each of its receipts again at most a logarithmic number of
     times, never its whole document a flip; a document filed again so, or packed again by held

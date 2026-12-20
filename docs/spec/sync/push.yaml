@@ -1,21 +1,20 @@
-# Push: how a device authors its records and sends them.
+# Push: how a device authors its records and sends them. A push is the device's call of the
+# application's mutation: it costs, conflicts and fails as that mutation does on plain Convex, and
+# adds to it only what replication needs, which no other push touches.
 
 Clean:
   rule: >-
-    The protocol fails nothing the application did not. A push fails, and a record is refused, only
-    where the record's own mutation fails on plain Convex: its handler throws, a document its handler
-    reads conflicts with a later write at the rate the same mutations conflict on plain Convex,
-    authentication refuses it, or it crosses one of Convex's limits. No transaction of the protocol
-    reads a document of the component that another transaction of the protocol writes concurrently:
-    a push writes only its writer's own documents, which one session's calls write one at a time
-    (Serial), and its records' log rows, which it inserts, and reads every other document of the
-    component on its stale snapshot, which joins no read set (fields/log.yaml, Hold); the settles of
-    one row are serial (fields/log.yaml, Control). So no push meets an optimistic concurrency
-    conflict on a document of the component, no push fails after Convex's retries where plain
-    Convex's mutation would not, and nothing recovers by failing: the device never closes a socket,
-    resends a call it did not lose, halves a batch or retries a record a typed answer settled. The
-    bench's internal-failure gate counts every attempt any function lost on a component document and
-    every `embedded:*` run failed, and is red above zero (`bench/runner/gates.ts`, T0).
+    The protocol fails nothing the application did not. A record is refused only where its
+    mutation fails on plain Convex: its handler throws, its reads conflict at the rate the same
+    mutations conflict on plain Convex, authentication refuses it, or it crosses one of Convex's
+    limits. This holds because no protocol transaction reads a component document another writes
+    concurrently: a push writes only its writer's own documents, written one call at a time
+    (Serial), and the log rows it inserts, and reads every other component document on its stale
+    snapshot, outside its read set (fields/log.yaml, Hold); the settles of one row are serial
+    (fields/log.yaml, Control). So nothing recovers by failing: the device never closes a socket,
+    resends a call it did not lose, splits a call or retries a record a typed answer settled. The
+    bench's internal-failure gate counts every attempt a function lost on a component document and
+    every failed `embedded:*` run, and is red above zero (`bench/runner/gates.ts`, T0).
   from: [principles.Convex, principles.OnePath, principles.NoLoss, principles.Typed]
   checked: [converge, converge-plain]
 
@@ -23,235 +22,117 @@ Author:
   rule: >-
     A replicated mutation's record is authored in its committing transaction, each collaborative
     value diffed against its overlay under the replica's next counter, and held unsent; a mutation
-    changing no field has a record of no field.
-  from: []
-
-Judged:
-  rule: >-
-    A record is judged at the base it was authored at: it is authored again only over a snapshot it
-    installs, and its ids minted again only for a `clock` answer or a reclaim.
-  from: [Author, principles.Deterministic]
+    changing no field has a record of no field. A record is judged at the base it was authored at:
+    it is authored again only over a snapshot it installs, and its ids minted again only for a
+    `clock` answer or a reclaim, so what the device showed is what the deployment judges.
+  from: [principles.Deterministic]
 
 Batch:
   rule: >-
     One `embedded:push` call carries one record, as one Convex mutation carries one write: its
-    transaction, its limits, its conflicts and its failure are that record's alone, so a conflict
-    retries one record and a failure refuses one record, never the records beside it. A device
-    holding many records (a drain) sends many calls, never one call of many records. Each call names
-    the newest counter whose answer the device holds durably (Durable).
-  from: [principles.Convex, principles.OnePath]
-
-Ordered:
-  rule: >-
-    A device's calls commit in counter order: it sends them in that order on its one session, and
-    Convex runs a session's mutations one at a time in the order they arrived (Serial), so the
-    answered own rows of a writer's field (those holding a deferred answer) are a prefix of its own
-    rows: one past the last answered counter is the first unanswered row.
-  from: [Batch, Serial, principles.Cost]
-
-Carried:
-  rule: >-
-    A call's cost is its one record's: what its handler reads and writes, as plain Convex's
-    mutation spends, and the log rows of the held fields it wrote, each the size of the record's
-    ops on that field, beside a constant number of the writer's own documents and one component
-    call. Nothing a call spends grows with the records queued beside it, the records other writers
-    logged, or the size of a field it writes (principles.Cost), so no call measures a room, cuts a
-    batch or carries the cost of a record that is not its own.
-  from: [Batch, principles.Cost, runtime/limits/transactions.Line]
+    transaction, limits, conflicts and failure are that record's alone, so a conflict retries one
+    record and a failure refuses one record. A call costs what its record's mutation costs on plain
+    Convex, plus the log rows of the collaborative fields it wrote, each the size of the record's
+    ops there, and a constant number of the writer's own documents; nothing grows with the records
+    queued beside it, the rows other writers logged or the size of a field it writes, so nothing
+    measures a room or cuts a batch.
+  from: [principles.Convex, principles.OnePath, principles.Cost, runtime/limits/transactions.Line]
 
 Serial:
   rule: >-
-    A device sends each record as it is queued, in the turn of the commit that queued it, behind the
-    calls already on its session and waiting on none of their answers, as Convex's client sends a
-    mutation; a session reconnecting sends every call it holds unanswered again, in counter order,
-    as Convex's client does. Convex runs one session's mutations one at a time, in arrival order,
-    so one writer's calls never overlap and its own documents (its admission, its receipts) are
-    written by one transaction at a time. No call waits on a feed, a fold or a settle: the push
-    reads no field state (fields/log.yaml, Hold), so it is never answered `held` and holds no lane.
-    A merged record whose entries are yet to come through the feed holds no call: its rows are
-    logged, so a later record naming one stands or falls with it (fields/log.yaml, Flipped).
-  from: [Judged, Batch, principles.Events, principles.Cost]
+    A device sends each record as its commit queues it, behind the calls already on its one session
+    and waiting on none of their answers, as Convex's client sends a mutation; a reconnecting
+    session sends every unanswered call again in counter order, as Convex's client does. Convex runs
+    one session's mutations one at a time in arrival order, so a writer's calls commit in counter
+    order, never overlap, and its own documents are written by one transaction at a time; the
+    answered rows of a writer are a prefix of its rows. No call waits on a feed, a fold or a settle,
+    and no feed waits on a call: the push reads no field state (fields/log.yaml, Hold), and a feed
+    waiting on one of the device's records waits only on that record's call, already on the wire.
+  from: [Batch, principles.Events, principles.Cost]
 
-Awaited:
+Chained:
   rule: >-
-    The feed and the push never wait on each other: every queued record goes at once (Serial),
-    and a feed page or snapshot waiting on one of the replica's records waits only on that record's
-    call, already on the wire.
-  from: [Serial, principles.Events]
-
-Envelope:
-  rule: >-
-    A call names only what the deployment cannot derive of its device: its wire contract by id
-    alone, the one input of the device's runtime the deployment reads (sync/contracts.yaml), and,
-    of a batch, its replica, its root only where it is another, `acked` only once the device holds
-    an answer, and `epoch` only after a reset (sync/reset.md, Pushed). The deployment's own address
-    never goes: a deployment answers only its own pushes, and its claims (mutations/admission.yaml,
-    Claim) are compared on it alone.
-  from: [Batch, principles.Cost]
+    A record may name ids its device minted in an earlier record not yet answered, as a Convex
+    client's next mutation may use the id its last one returned. The push resolves each such id
+    from the writer's own receipts in its transaction, which only the writer's earlier calls wrote
+    and which commit before it (Serial), so the lookup conflicts with nothing, and the device
+    names it by the id it minted, which answers as itself for the store's life (storage/ids.md,
+    Replayed). Where the record
+    that minted it was refused, the id names no row, and the record naming it reads and fails as
+    plain Convex's mutation fails on an id that names no document.
+  from: [Serial, principles.Convex]
 
 Sent:
   rule: >-
-    A record goes as what the deployment cannot derive, each key one letter: a list it holds
-    nothing in is absent, as are the ids it minted when none, an insert is the id the device minted
-    for it, which names its table, its ordinal its place, the inserts one string joined by `,` (a
-    minted id holds none), its schedules and uploads are counts, and
-    its logical fingerprint is the fingerprint's first eight bytes, which its claim names
-    (mutations/admission.yaml, Claim), sent in one byte string before the digest of each row it
-    wrote (Answered). The rows its run read of tables holding held fields go as one string, each
-    run of rows of one table its name and then each row's id joined by `,`, the runs joined by `;`
-    (`q`; fields/log.yaml, Reads), and each held field of those rows that holds a record of its
-    device no fold folded goes by its table, row, name and reference in pages as the lists below
-    (`b`; fields/log.yaml, Prepared), a call carrying any such field naming its writer as a call
-    carrying held records does, whose `S` the check reads. Convex bounds an array at 8,192 items
-    and a string only by the call's bytes, so no count of rows a run may read fails the call
-    untyped where plain Convex applies it, and the deployment's rows handed to a record replayed
-    alone and the rows its replay missed travel the same way. A list of objects that grows with the rows, fields or items
-    a record writes (its fields' rows `w`, its held fields `h`, and a held field's rows, one a
-    container it wrote) goes as pages of at most 8,192 items, so a record writing up to Convex's
-    16,000 documents fails no call untyped either, nor does any list that grows with those rows
-    as the deployment passes it between its functions and its component, which goes so too.
-  from: [Envelope, principles.Cost]
+    A call names only what the deployment cannot derive: its wire contract by id, its replica, its
+    root only where it is another, `acked` only once the device holds an answer, and `epoch` only
+    after a reset (sync/reset.md, Pushed); never the deployment's address, for a deployment answers
+    only its own pushes. Its record goes as compactly: each key one letter, an absent list for
+    one empty, an insert as the id the device minted for it, schedules and uploads as counts, the
+    logical fingerprint's first eight bytes, then the digest of each row it wrote (Answered), and
+    each collaborative field it wrote as its ops and the digest of the value its argument was handed
+    (fields/log.yaml, Prepared). Any list that grows with the rows, fields or items a record writes
+    goes in pages of at most Convex's 8,192 array items, so a record writing up to Convex's 16,000
+    documents fails no call untyped where plain Convex would apply it.
+  from: [Batch, principles.Cost]
 
 Answered:
   rule: >-
-    A record goes with the digest of each row it wrote as its device holds it, in its images'
-    order: SipHash-1-3 (Aumasson and Bernstein, 2012) under the key the first 16 bytes of the
-    `remote/record-print-key` digest of the record's seed's UTF-8 (a declared domain, so the wire
-    contract names the print), over the row's name and then the value encoding of its image (its
-    body but `_id`, `_creationTime` and its collaborative fields; `null` once deleted); its files and
-    fields left out, which its claim does not name. A row the record inserts is named by its place
-    among the record's inserts, a zero byte and that count, which both sides know without its id;
-    any other by its id as the value encoding writes a string's length (never zero) and UTF-8: its
-    hosted id, or the id the device minted for a row an earlier record of the call inserted, either
-    of which names its table. No SHA-256 block and no `member` digest: the deployment encodes each
-    row it wrote once and hashes its name's and body's 8-byte words, so a replay of Convex's 16,000
-    inserts costs their bodies' encodings and a SipHash round each word, no id's. The guarantee
-    rests on the key: the seed is drawn by the device
-    from its entropy and is secret from every other party: it travels in its device's own push and
-    in the receipt the deployment keeps of the record (mutations/admission.yaml, Resend), which the
-    component's functions alone read and answer only to a push under the record's writer; and a replay's
-    `Math.random` and `crypto` draws, which may land in rows others read, come from a generator
-    whose state is a 32-bit FNV-1a fold of the seed, so they show at most those 32 bits, never the
-    seed the key is a digest of. So no other party can aim a row its data
-    shapes at another device's digest, against which SipHash is a PRF and a run's row unlike the
-    image matches it with probability 2⁻⁶⁴; the device itself can, and fools only its own copy,
-    which the next page holding the row answers again by its plain hash (sync/pages.yaml,
-    Fingerprint). Two rows' digests collide at random, about n²/2⁶⁵ among a record's n rows, and
-    only within the device's own record. An id
-    inside the image of a row the record writes is the id the device minted for a row the call's
-    records inserted so far, as the deployment spells it to compare. Its answer names a row the run left as that digest names it
-    by the digest's place alone, with the values the row holds of its collaborative fields, which
-    the image leaves out; and every such row holding none of them in its `same` runs, in places'
-    order how many places to pass and then how many to take, alternately, so a run that left each
-    row as its device wrote it is answered in two numbers however many rows it wrote, and builds
-    and sends no entry a row. A place names one row of an answer: once a row takes it, a later row
-    with that digest goes whole, and the device refuses an answer naming a place twice, in its `same`
-    runs or beside an entry, as a protocol error. The device takes up a row an answer names, and the row each record it
-    answers wrote, by the id it files the row under when it takes the answer up: a row an earlier
-    record of the same call inserted, by the hosted id that record's settlement bound it to. No answer names a creation time: a row the record inserted keeps the one
-    its device gave it, whole or not, until a page answers the row as the deployment holds it
-    (sync/pages.yaml, Applied), since Convex stamps an insert's `_creationTime` from its
-    transaction's start and every insert before it (`CreationTime::increment`), which only a read
-    of the row tells; so the deployment answers a row its run inserted and wrote no more from the
-    value its insert wrote, spending no index range on it, as plain Convex's insert spends none.
-    The device binds
-    each minted id inside it to the hosted id the answer's inserts, or the settlement of an earlier
-    record of the call, name for it, and hashes it once more only then. Any other row it carries (mutations/settlement.yaml,
-    Written) goes whole, a deleted one by its table and id. No hash goes down: the device names
-    each answered row's plain hash from its own image or from the row (sync/pages.yaml, Lean), one
-    hash a row as the store keeps it. Of the effects its receipt keeps, each list the run made
-    nothing in is absent from the answer, and the effects with them when all are; its inserts are
-    the hosted id each of the record's inserts took, by its place, `null` for one the run made no
-    row for, its table the record's insert's. An answer's `readyThrough` is absent where it is the
-    counter of the record it answers, and its rows and `same` runs where they name none. Its rows,
-    its `same` runs, the answers of its fields and held fields, its inserts, and the chunks a call
-    folded go as pages of at most 8,192 items an array, as the lists a record goes with do (Sent).
-    A settled row the deployment never answered a page with holds the creation time its device gave
-    it, so the first page naming it is adopted.
+    The answer names only the rows the deployment's run left otherwise than the device wrote them,
+    so a run that agreed costs two numbers however many rows it wrote. The device sends the digest
+    of each row it wrote, in its images' order: SipHash-1-3 (Aumasson and Bernstein, 2012) keyed by
+    the first 16 bytes of the `remote/record-print-key` digest of the record's seed, over the row's
+    name (its id, or a zero byte and its place among the record's inserts) and the value encoding of
+    its image (its body but `_id`, `_creationTime` and its collaborative fields; `null` once
+    deleted). The key is why a digest can be trusted: the seed is drawn from the device's entropy
+    and read only by its own pushes and the receipt the component keeps, and a replay's random draws
+    show at most a 32-bit fold of it, so no other party can shape a row to match a digest, against
+    which SipHash is a PRF and a mismatch passes with probability 2⁻⁶⁴; a device can fool only its
+    own copy, which the next page answers again by its plain hash (sync/pages.yaml, Fingerprint).
+    The answer names a matching row by its place alone, in alternating runs of places to pass and to
+    take (`same`), and any other row whole, each place at most once, or it is a protocol error; it
+    names no creation time, for Convex stamps an insert's `_creationTime` that only a later read of
+    the row tells, so the device keeps its own until a page answers the row (sync/pages.yaml,
+    Applied). It names each insert's hosted id by place, `null` for one the run did not make, which
+    the device binds its minted ids to, and its effects lists only where non-empty, paged as Sent
+    pages its lists. A collaborative field's verdict is not in it: the settle decides the field's
+    value, which the device takes from the field's feed (fields/log.yaml, Feed).
   from: [Sent, sync/pages.Lean, sync/pages.Applied, principles.Convex, principles.Cost]
-
-Stub:
-  rule: >-
-    A record alone past the argument bound goes as a stub (counter, clock, mutation, size), refused
-    `limitExceeded`, spending its counter, and archived as any refusal.
-  from: [Batch, principles.OnePath, principles.NoLoss]
 
 Refused:
   rule: >-
-    A record refused after its handler ran commits nothing of its handler's, as Convex commits
-    nothing for a mutation that throws: its step, nested in the push's call, rolls back every
-    effect its handler made, and the call files the refusal, its first error (`EMBEDDED_REJECTED`
-    with the error's reason and data, or `EMBEDDED_INADMISSIBLE` `limitExceeded`), spending its
-    counter, and goes on past it (mutations/replay.yaml, Runs). A refusal decided before any
-    handler of the record ran (its admission, a stub, a stray row, or its held fields' `refused`
-    from the push's step, fields/log.yaml, Hold) is filed in the call that decided it too, so no
-    refusal leaves the call or sends it again. A stub's refusal is the device's word, as an
-    untyped failure's reason is (Untyped): a device that alters it refuses only its own record.
-  from: [Stub, Untyped, principles.Convex, principles.NoLoss, principles.Typed]
+    A refused record commits nothing of its handler's, as Convex commits nothing for a mutation that
+    throws: the call files the refusal on the record's receipt (its first error,
+    `EMBEDDED_REJECTED` with the error's reason and data, or `EMBEDDED_INADMISSIBLE`
+    `limitExceeded`), spends its counter and answers it, so no refusal is sent again. A record past
+    the argument bound alone goes as a stub (counter, clock, mutation, size) and is refused
+    `limitExceeded` the same way. Every refusal is decided in the push: the settle refuses nothing
+    (fields/log.yaml, Prepared), so a record is never partly applied.
+  from: [Batch, Untyped, principles.Convex, principles.NoLoss, principles.Typed]
 
 Settles:
   rule: >-
-    Each answer settles its mutation then its record in one store transaction: a record leaves only
-    once answered and, if merged or Head'ed, once the feed of each field it waits in brings its
-    entry: each it wrote, and each other its Head queued that the device follows. A field no page
-    watches brings its entry when a page disclosing it is subscribed again (sync/pages.yaml,
-    Closed), and waits on nothing meanwhile: no call (Serial), no rotation (sync/reclaim.yaml,
-    Rotate). A refusal of its row flips then (fields/log.yaml, Flipped); until then the row stands
-    as the store holds it, the device's truth for it as offline (sync/pages.yaml, CatchUp).
-  from: [principles.NoLoss]
+    Each answer settles its mutation, then its record, in one store transaction. A record that wrote
+    a collaborative field leaves once the feed of each field it wrote, or its Head queued and the
+    device follows, brings its entry; until then the device's row stands as the store holds it, its
+    truth as offline (sync/pages.yaml, CatchUp). A field no page watches brings its entry when a
+    page disclosing it is subscribed again (sync/pages.yaml, Closed), and holds no call meanwhile.
+  from: [Serial, principles.NoLoss]
   checked: [blocks]
 
 Lost:
   rule: >-
-    An admitted record whose answer was lost goes again, its ids bound as its sender then holds them
-    (storage/ids.md, Bound), and is answered from its receipt, whose claim no spelling of its ids
-    changes (mutations/admission.yaml, Claim), or reclaimed once the receipt retired
-    (sync/reclaim.yaml, Settled).
-  from: [Settles, mutations/admission.Claim, principles.NoLoss]
-  checked: [blocks]
-
-Durable:
-  rule: >-
-    A call names as `acked`, which retires receipts, only an answer a fence begun after its
-    settlement made durable once it returned: a power cut that takes a settlement back finds its
-    receipt and the record's true outcome (Lost), never `acked`. A store reopened names none until
-    its next fence. A call finding one sequencer batch of answers unnamed asks a fence when none is
-    asked (storage/durability.md, Asked) and goes at once, naming what the fences returned hold, so
-    no call waits on a sync, a device with no lifecycle edge leaves about two batches of receipts
-    held, and a run costs one sync per batch of records.
-  from: [Lost, principles.NoLoss, principles.Cost]
-
-Untyped:
-  rule: >-
-    A call the deployment failed with a deterministic error, typed or not, is its one record's
-    failure, as plain Convex's client hands a failed mutation's error to its caller: the record is
-    refused `EMBEDDED_REJECTED` with the error's message and its code where it names one, its
-    counter spent, its after-image archived as a `rejected` revision (mutations/revisions.yaml), and
-    the calls behind it go on. Nothing is resent, halved or split: one record a call leaves nothing
-    to bisect and no wait changes a deterministic error (sync/replication.yaml, Terminal). A
-    failure no record explains, a call of no record, ends replication `EMBEDDED_INVARIANT` in the
-    deployment's words, its records kept queued for the next start.
-  from: [Batch, Stub, sync/replication.Terminal, principles.NoLoss, principles.Typed]
-  checked: [untyped, thrown]
-  source:
-    - name: Convex application
-      what: >-
-        `mutation_udf` answers a failed mutation only when its error is a deterministic user
-        error, and rethrows every other, which ends the socket
-      url: https://github.com/get-convex/convex-backend/blob/main/crates/application/src/lib.rs
-
-Closed:
-  rule: >-
     A socket closes only for the network, a deploy or Convex's own load, never as the protocol's
-    recovery: a push meets no conflict plain Convex's mutation would not and no system error of the
-    protocol's making (Clean). A call handed to a socket that closed before its answer goes again
-    on the next one, as Convex's client sends each mutation it holds, and is answered from its
-    record's receipt where it committed (Lost); one record a call, it goes again as it was. A record
-    whose run crosses one of Convex's transaction limits is answered by the push, never by a close:
-    the push endpoint runs the record's handler in its own transaction, not through a nested call
-    whose limit error Convex upgrades to a system error, so the limit's deterministic error refuses
-    the record `EMBEDDED_INADMISSIBLE` `limitExceeded` (Refused).
-  from: [Batch, Serial, Lost, Clean, principles.Convex, principles.OnePath, principles.NoLoss]
+    recovery, since a push meets no failure of the protocol's making (Clean). A call whose answer
+    was lost goes again on the next socket as it was, its ids bound as its sender holds them
+    (storage/ids.md, Bound), and a committed record is answered from its receipt, whose claim no
+    spelling of its ids changes (mutations/admission.yaml, Claim), or reclaimed once the receipt
+    retired (sync/reclaim.yaml, Settled). A record crossing a Convex transaction limit is answered
+    by its push, never by a close: the push runs the handler in its own transaction (fields/log.yaml,
+    Hold), not in a nested call whose limit error Convex upgrades to a system error that closes the
+    socket, so the deterministic limit error refuses the record (Refused).
+  from: [Clean, Serial, mutations/admission.Claim, principles.Convex, principles.NoLoss]
+  checked: [blocks]
   source:
     - name: Convex nested calls and close frames
       what: >-
@@ -261,29 +142,49 @@ Closed:
     - name: Convex sync worker
       what: >-
         a socket's mutations run one at a time in arrival order (`buffered(1)`), its actions
-        beside them (`action_futures`), either's system error ending the socket with
-        `close_frame`, which carries a code and a short message and no request id
+        beside them, either's system error ending the socket with `close_frame`
       url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
+
+Durable:
+  rule: >-
+    A call names as `acked`, which retires receipts, only an answer a fence begun after its
+    settlement made durable, so a power cut that takes a settlement back finds its receipt and the
+    record's true outcome (Lost). A reopened store names none until its next fence. A call finding
+    a sequencer batch of answers unnamed asks a fence when none is asked (storage/durability.md,
+    Asked) and goes at once, so no call waits on a sync and a run costs one sync per batch.
+  from: [Lost, principles.NoLoss, principles.Cost]
+
+Untyped:
+  rule: >-
+    A call the deployment failed with a deterministic error, typed or not, is its record's failure,
+    as Convex's client hands a failed mutation's error to its caller: the record is refused
+    `EMBEDDED_REJECTED` with the error's message and code, its counter spent, its after-image kept
+    as a `rejected` revision (mutations/revisions.yaml), and the calls behind it go on. Nothing is
+    resent: no wait changes a deterministic error (sync/replication.yaml, Terminal). A failure no
+    record explains ends replication `EMBEDDED_INVARIANT` in the deployment's words, its records
+    kept queued for the next start.
+  from: [Batch, sync/replication.Terminal, principles.NoLoss, principles.Typed]
+  checked: [untyped, thrown]
+  source:
+    - name: Convex application
+      what: >-
+        `mutation_udf` answers a failed mutation only when its error is a deterministic user
+        error, and rethrows every other, which ends the socket
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/application/src/lib.rs
 
 Forward:
   rule: >-
     A replicated mutation the deployment decides (mutations/online.yaml, Deployment) goes as one
-    `embedded:push` `forward` call naming its function, its arguments, its replica and, where it is
-    another, its root (Envelope), and is
-    sent at its barrier (mutations/online.yaml, Barrier) and answered as a hosted mutation is, under
-    its request id: the deployment runs it as the
-    application's own call (fields/hosted.yaml, Write), its value held to the function's return
-    validator, its failure the call's, and answers its value. A run crossing one of Convex's limits
-    in its handler is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` as the call's answer, sent
-    once, and the pushes behind its barrier go on. A close naming one of Convex's limits that is
-    the call's as it would be a push's (Closed: the first mutation handed to that socket still
-    unanswered, no action beside it) refuses it so too, never sent again: its run crosses the limit
-    again on every socket, and the device committed nothing of it to keep (mutations/online.yaml,
-    Deployment). A close laid on no forward sends it again, as Convex's client sends its own.
+    `embedded:push` `forward` call naming its function, arguments and replica, sent at its barrier
+    (mutations/online.yaml, Barrier) and answered as a hosted mutation is: the deployment runs it as
+    the application's own call (fields/hosted.yaml, Write), holds its value to the return validator
+    and answers its value or its failure. A run crossing one of Convex's limits is refused
+    `EMBEDDED_INADMISSIBLE` `limitExceeded`, once, for it crosses it again on every socket, and
+    the pushes behind its barrier go on.
   from:
     [
       Batch,
-      Closed,
+      Lost,
       principles.Authorization,
       principles.Convex,
       principles.NoLoss,

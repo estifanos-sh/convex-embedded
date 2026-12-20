@@ -9,7 +9,7 @@ import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { FieldRef } from "../../../docs/spec/fields/lineage.yaml";
-import type { Deferred } from "../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../docs/spec/fields/log.yaml";
 import type { Stateless } from "../../../docs/spec/sync/pages.yaml";
 import type { Copied } from "../../../docs/spec/queries/watches.yaml";
 
@@ -35,7 +35,7 @@ type Spent = { ranges: number; documents: number; rows: number; lineages: number
 type Titles = { page: { _id: string; title: string }[]; continueCursor: string; isDone: boolean };
 type Kept = { answers: number; shown: string; reached: () => void };
 
-/** {@link FieldRef}, {@link Stateless}, {@link Deferred}, {@link Copied} */
+/** {@link FieldRef}, {@link Stateless}, {@link Hold}, {@link Copied} */
 export class LineageCheck {
   constructor(private readonly setting: Venue) {}
 

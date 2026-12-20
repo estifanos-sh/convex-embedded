@@ -796,7 +796,7 @@ pub struct RemoteSettlementWrite<'a> {
     pub observed: Option<i64>,
 }
 
-/// docs/spec/fields/log.yaml, Answered
+/// docs/spec/fields/log.yaml, Prepared
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettledRows {
     /// docs/spec/fields/merge.yaml, Answered

@@ -1,11 +1,5 @@
 /** {@link HeadLaw} */
-import type {
-  Applied,
-  Behind,
-  Born,
-  Named,
-  Reseeded,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Born, Hold, Named, Reseeded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
 import { Container } from "./container";
@@ -25,7 +19,7 @@ export interface Asked {
   readonly digest: string;
   readonly ops: readonly ArrayBuffer[];
   readonly whole?: boolean;
-  /** {@link Behind} */
+  /** {@link Hold} */
   readonly unstarted?: boolean;
   /** {@link Born} */
   readonly born?: boolean;
@@ -47,7 +41,7 @@ export class Check {
     return Snapshot.join(await this.field(asked), writer);
   }
 
-  /** {@link Applied} {@link Behind} {@link Reseeded} */
+  /** {@link Hold} {@link Hold} {@link Reseeded} */
   async field(asked: Asked): Promise<Snap> {
     const recorded = new Recorded(this.reads);
     try {

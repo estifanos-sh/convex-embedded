@@ -76,7 +76,6 @@ import { Transport } from "../server/transport";
 import type {
   Born,
   Collected,
-  Deferred,
   Delta,
   Fence,
   Hold,
@@ -218,7 +217,7 @@ const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Pro
   }
 };
 
-/** {@link Deferred} */
+/** {@link Hold} */
 const ensureDeferred = ({
   effects,
   fields,
@@ -412,7 +411,7 @@ type Owed = Stepped["owed"][number];
 type Render = Patch["rendered"][number];
 type Left = Step["left"][number];
 
-/** {@link Deferred} */
+/** {@link Hold} */
 interface Unflushed {
   readonly pushed: Sent;
   readonly ran: Ran;
@@ -864,7 +863,7 @@ export class Cross {
     }
   }
 
-  /** {@link Delta}, {@link Fence}, {@link Deferred}, {@link Hold} */
+  /** {@link Delta}, {@link Fence}, {@link Hold}, {@link Hold} */
   async #flush(last: boolean): Promise<Awaited<ReturnType<Heads["log"]>> | undefined> {
     const { ctx } = this;
     const pending = this.#pending.splice(0);

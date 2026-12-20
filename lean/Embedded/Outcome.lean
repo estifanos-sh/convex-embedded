@@ -109,7 +109,7 @@ inductive Event where
   | send
   /-- The push lane asks the record's answer (admission.yaml, Asked). -/
   | ask
-  /-- The record alone passes its call's argument bound (sync/push.yaml, Stub). -/
+  /-- The record alone passes its call's argument bound (sync/push.yaml, Refused). -/
   | past
   | admit (a : Admit)
   | ran (r : Ran)
@@ -135,7 +135,7 @@ inductive Event where
   | rotate
 deriving DecidableEq, Repr
 
-/-- What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped, Refused; admission.yaml,
+/-- What a record goes as (docs/spec/sync/push.yaml, Refused, Untyped; admission.yaml,
 Asked): itself, its ask, its stub naming its call's failure and the refusal it is refused with, or
 its stub past the argument bound. -/
 inductive Entry where
@@ -224,7 +224,7 @@ def Receipt.answer : Receipt → Answer
   | .limitExceeded => .refused .inadmissible
 
 /-- docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked; sync/reclaim.yaml,
-Settled, Sealed; sync/push.yaml, Stub, Untyped: an ask runs nothing and is
+Settled, Sealed; sync/push.yaml, Refused, Untyped: an ask runs nothing and is
 answered past the counters admitted; a stub is refused unrun, spending its counter. -/
 def admitted : Entry → Admit → State × List Effect
   | e, .unbound => (.wire e (.answered .unbound), [.answer .unbound])

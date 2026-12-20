@@ -89,7 +89,7 @@ Calls:
     holding nothing: an id the record inserts names no hosted row before it runs, so it is not
     looked up. A stale answer stands only on the transaction's snapshot, and a pushed row lagged or
     unstated stands only once the transaction reads it, for only a read in the transaction enters
-    the read set Convex checks at commit (fields/log.yaml, Stated, Tail), and a row whose digest
+    the read set Convex checks at commit (fields/log.yaml, Stated, Hold), and a row whose digest
     differs is adopted only there (fields/log.yaml, Adopted): a component reads no application
     table, so only the run can hand it the row's value, and handing it on every record to spare this
     call costs each the row's bytes; those fields alone are asked once more, together, in one
@@ -120,7 +120,7 @@ Calls:
       fields/log.Rendered,
       fields/log.Adopted,
       fields/log.Stated,
-      fields/log.Tail,
+      fields/log.Hold,
       fields/lineage.Unhosted,
       runtime/meta.Stale,
       principles.Cost,
@@ -132,7 +132,7 @@ Run:
     own, under what the call has left less what settling a refusal spends; a record whose admission or
     read-ahead throws is refused as a run that throws is, so only Convex's own rollback (time,
     memory) leaves a call untyped; a conflict past its retries closes the socket (sync/push.yaml,
-    Closed).
+    Lost).
   from: [Alone, principles.Typed, principles.NoLoss]
 
 Addressed:
@@ -205,10 +205,10 @@ Runs:
     (fields/log.yaml, Delta), so a record's prior row is the run's row before it
     on its field, held by binary search and read from nothing once the field's rows of the run's
     counters are its own, and each record answers only the rows it added. Its records wake as a
-    call's do (fields/log.yaml, Woken): the first to name a field schedules its wake, and every row
+    call's do (fields/log.yaml, Settled): the first to name a field schedules its wake, and every row
     of the call naming it names that job. A run or its walk whose context passes its second of user
     time fails the call untyped, and the device halves it (sync/push.yaml, Untyped).
-  from: [Calls, Run, Admitted, fields/log.Tail, fields/log.Snapshot, principles.Cost]
+  from: [Calls, Run, Admitted, fields/log.Hold, fields/log.Snapshot, principles.Cost]
 
 Owned:
   rule: >-

@@ -214,7 +214,7 @@ fn args(pairs: &[(&str, Value)]) -> Value {
     Value::Object(args)
 }
 
-/// docs/spec/mutations/nested.yaml, Unhandled; on a device with no deployment, whose own run
+/// docs/spec/mutations/nested.yaml, Serial; on a device with no deployment, whose own run
 /// answers (docs/spec/mutations/online.yaml, Offline).
 fn dangling(pack: &str, dir: &Path, runs: u32) -> Result<[u64; 2], String> {
     let mut driven = Driven::open(pack, &dir.join(format!("dangling-{runs}")))?;

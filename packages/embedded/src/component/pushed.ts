@@ -12,7 +12,7 @@ import { positionsValidator } from "./sequenced/lineage";
 import { tailValidator } from "./sequenced/tail";
 import { pagedValidator } from "../server/paged";
 import { roomPushValidator } from "./room";
-import type { Deferred } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
@@ -21,7 +21,7 @@ export const ownerValidator = () =>
 
 export const stepValidator = () => v.object({ digest: v.string(), row: v.optional(v.bytes()) });
 
-/** {@link Deferred} */
+/** {@link Hold} */
 export const beyondValidator = () =>
   v.object({ plain: v.number(), deleted: v.number(), files: v.number(), removed: v.number() });
 export type Beyond = Infer<ReturnType<typeof beyondValidator>>;

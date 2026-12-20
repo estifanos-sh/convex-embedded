@@ -22,12 +22,12 @@ import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 import type {
-  Applied,
+  Hold,
+  Identified,
   Raw,
   Rekeyed,
   Reseeded,
   Unlanded,
-  Identified,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
@@ -63,7 +63,7 @@ export class Head {
     this.#counter = Math.max(this.#counter, counter);
   }
 
-  /** {@link Applied} {@link Born} {@link Indexed} */
+  /** {@link Hold} {@link Born} {@link Indexed} */
   static async open(
     this: void,
     snap: Snap,
@@ -278,7 +278,7 @@ export class Head {
     return this.snap;
   }
 
-  /** {@link Applied} {@link Raw} */
+  /** {@link Hold} {@link Raw} */
   get kept(): Kept | undefined {
     const field = this.field;
     if (field.adopting || field.raw) return undefined;
