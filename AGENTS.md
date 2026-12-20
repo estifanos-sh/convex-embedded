@@ -75,8 +75,9 @@ A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
 ## Principles
 
 Every design question is decided by these, in order; the spec is their consequence. A question
-one of them answers is decided, not asked: only a new public API shape, a new error code no
-existing one fits, a paid service or credential, or shared infrastructure goes to the owner.
+one of them answers is decided, not asked: until the stable release a new public API shape or
+protocol change is decided by them too, and only a new error code no existing one fits, a paid
+service or credential, or shared infrastructure goes to the owner.
 
 1. **Convex is the specification.** An application reads and writes plain Convex; queries,
    mutations, `ctx.db`, pagination, file storage and their errors behave as Convex's do. Where the
