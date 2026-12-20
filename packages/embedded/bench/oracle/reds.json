@@ -460,36 +460,6 @@
     "cause": "a split of the co-member's new block, the deployment's answer moved, then the deployment refusing the device: its outline and its blocks page list different blocks, one release at two versions; hypothesis, not traced: as the online row, the outline run on the device and the paginated page kept from the deployment"
   },
   {
-    "side": "oracle",
-    "class": "online | device # shows no page # once the world is quiet",
-    "steps": [
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "title",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "relaunch",
-        "at": 0
-      },
-      {
-        "op": "open",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 46,
-    "owner": "refetch-fix (T-01a29249)",
-    "cause": "a page the other device made, opened right after a relaunch, answers null once the world is quiet"
-  },
-  {
     "side": "planted",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
     "steps": [
@@ -581,30 +551,6 @@
     "entropy": 157,
     "owner": "push (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)",
     "cause": "a block split off after its device's links were cut and before its socket stalled never reaches the deployment"
-  },
-  {
-    "side": "oracle",
-    "class": "lost | the deployment holds # untrashed pages of the # made",
-    "steps": [
-      {
-        "op": "draft",
-        "at": 0
-      },
-      {
-        "op": "space",
-        "at": 0
-      },
-      {
-        "op": "relaunch",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 282,
-    "owner": "relaunch carry (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
-    "cause": "a page drafted, then a private space created and the app relaunched before quiet: the drafted page never reaches the deployment"
   },
   {
     "side": "planted",
@@ -879,90 +825,6 @@
   },
   {
     "side": "oracle",
-    "class": "lost | the deployment holds no block # device # made by blocks:split amid cut, relaunch",
-    "steps": [
-      {
-        "op": "break",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "cut",
-        "at": 0
-      },
-      {
-        "op": "space",
-        "at": 0
-      },
-      {
-        "op": "relaunch",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 169,
-    "owner": "durable-calls (T-01a29381)",
-    "cause": "Enter in a room block, then a fresh private space and a relaunch before anything reached the deployment: once quiet the deployment holds no split block; red with rift/borne-bar applied too"
-  },
-  {
-    "side": "oracle",
-    "class": "lost | the deployment holds no block # device # made by blocks:split amid crash, relaunch",
-    "steps": [
-      {
-        "op": "break",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "space",
-        "at": 1
-      },
-      {
-        "op": "relaunch",
-        "at": 1
-      },
-      {
-        "op": "crash",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 170,
-    "owner": "durable-calls (T-01a29381)",
-    "cause": "as the row above, a power cut after the relaunch"
-  },
-  {
-    "side": "oracle",
-    "class": "lost | the deployment holds no block # device # made by blocks:split amid offline",
-    "steps": [
-      {
-        "op": "space",
-        "at": 0
-      },
-      {
-        "op": "network",
-        "at": 0,
-        "online": false
-      },
-      {
-        "op": "split",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 204,
-    "owner": "typed-failures (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "a fresh private space, then offline, then Enter in a room block: its pushes fail EMBEDDED_INVALID_ARGUMENT `keyring ... exists` and room frames another record's header, and the split never lands; red with rift/borne-bar applied too"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # _embedded/keys:invite: EMBEDDED_UNHELD the device's keys is not held on this device; its state has not been loaded",
     "steps": [
       {
@@ -984,5 +846,325 @@
     "entropy": 68,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "the deployment resets Bob's socket and takes it again, and an invite he makes at once is refused EMBEDDED_UNHELD while his keys may still load, where sync/keys.yaml has keys.invite wait for them (EMBEDDED_UNHELD once no keys can come, never while they may); after a network change alone, or after a quiet, the invite is ordered"
+  },
+  {
+    "side": "oracle",
+    "class": "agreed | device # reaching the deployment lists a block of page # twice",
+    "steps": [
+      {
+        "op": "paste",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "crash",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 46,
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a paste into the room's first page, then a power cut: once the device reaches the deployment again its view lists a block of the page twice (seeds 27, 46, 134)"
+  },
+  {
+    "side": "planted",
+    "class": "answered | device #'s pages:get of page # shows other than the deployment answers",
+    "steps": [
+      {
+        "op": "trashes",
+        "at": 0,
+        "open": true
+      },
+      {
+        "op": "trashes",
+        "at": 1,
+        "open": true
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "close",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "trash",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "restore",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "open",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "a5c4640f: a rewritten row drops its fingerprint from the other pages naming it (crates/storage/src/keyspace/remote.rs, held_prints_drop; docs/spec/sync/pages.yaml, Rewritten). Reverted, Alice's trash of a page whose view she closed lands while her Trash screen holds it, Bob restores it to the content her dormant page's print names, and her reopened view still shows it trashed"
+  },
+  {
+    "side": "planted",
+    "class": "archived | device #'s purge of page # was refused and its view's rev:newest shows Some(Null)",
+    "steps": [
+      {
+        "op": "trashes",
+        "at": 0,
+        "open": true
+      },
+      {
+        "op": "trashes",
+        "at": 1,
+        "open": true
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "trash",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "purge",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "restore",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "a refused write keeps its rejected revision (crates/storage/src/store/revision.rs; docs/spec/mutations/revisions.yaml, Archive, Own). Unkept, Alice's offline purge, refused NOT_TRASHED once Bob's restore lands first, shows nothing on her page view's rev:newest"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows no page # once the world is quiet",
+    "steps": [
+      {
+        "op": "trashes",
+        "at": 0,
+        "open": true
+      },
+      {
+        "op": "trashes",
+        "at": 1,
+        "open": true
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "trash",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "purge",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "restore",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "seed-replay (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "Bob purges a trashed page offline while Alice restores it: the purge's replay is refused NOT_TRASHED, and Bob's driver exits EMBEDDED_DESYNC, the deployment's disclosed members naming the page's meta row, which has no projection head, so every view of his fails"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds no block # device # made by blocks:split amid crash, offline, refused",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 2
+      },
+      {
+        "op": "space",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 178,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "after a sealed invite, a split made offline beside a private space never reaches the deployment"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      }
+    ],
+    "entropy": 97,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "a block inserted into a sample page whose space's audience the device has not yet answered is refused EMBEDDED_UNHELD"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # comments:react: EMBEDDED_UNHELD mutation argument references a hosted comments id that is not disclosed locally is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "react",
+        "at": 0
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "crash",
+        "at": 0
+      },
+      {
+        "op": "react",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 132,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a reaction to a comment the device does not hold, once a power cut drops the first, is refused EMBEDDED_UNHELD instead of waiting for the deployment (docs/spec/mutations/online.yaml, Unheld)"
+  },
+  {
+    "side": "oracle",
+    "class": "kept | device # shows block # the deployment does not hold",
+    "steps": [
+      {
+        "op": "space",
+        "at": 1
+      },
+      {
+        "op": "stall",
+        "at": 1
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "paste",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "break",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 53,
+    "owner": "storage (T-01a2923c)",
+    "cause": "a break of a block another device removed, behind a stalled socket, stays on the device the deployment never held it on"
   }
 ]

@@ -168,6 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               own?: number;
               raw?: any;
+              retired?: number;
               router: ArrayBuffer;
               row: {
                 digest: string;
@@ -1231,6 +1232,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       }>;
                       own?: number;
                       raw?: any;
+                      retired?: number;
                       router: ArrayBuffer;
                       row: {
                         digest: string;

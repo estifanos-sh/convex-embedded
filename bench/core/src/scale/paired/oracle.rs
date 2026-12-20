@@ -11,7 +11,8 @@
 //! answered, its frames sent), the frames and link events its co-member sent taken, whole or one
 //! stream's next, a link lost with what was in flight on it, the deployment's answers to the
 //! queries a commit moved, a network change, a dropped connection, the deployment refusing a
-//! device, a relaunch and a power cut; beside the demo's own calls. No timer stands between them (Principle 3), so these are every
+//! device, a relaunch, a power cut and the deployment's clock reaching its next scheduled job;
+//! beside the demo's own calls. No timer stands between them (Principle 3), so these are every
 //! order the product can take.
 //!
 //! Checked after every step, from what the devices show and their calls answer:
@@ -31,10 +32,11 @@
 //! its page, and its blocks as the deployment holds them; **answered**, each view of a room page
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
 //! the deployment does not hold; **refused**, a device whose role change the deployment refused
-//! shows it on its Members sheet (`members:refused`); **joined**, a link a device opened joined it
-//! and the deployment holds its membership, whatever it left before. At `gather`, both devices'
-//! networks up and the deployment refusing both, the world settled between the two alone:
-//! **local**, each shows every block the other made out of the deployment's reach.
+//! shows it on its Members sheet (`members:refused`); **archived**, a device whose purge the
+//! deployment refused shows it on its page view's `rev:newest`; **joined**, a link a device opened
+//! joined it and the deployment holds its membership, whatever it left before. At `gather`, both
+//! devices' networks up and the deployment refusing both, the world settled between the two
+//! alone: **local**, each shows every block the other made out of the deployment's reach.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,7 +46,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use serde::{Deserialize, Serialize};
 use value::Value;
 
-use super::{World, object, request};
+use super::{Socket, World, object, request};
 
 mod tape;
 
@@ -65,7 +67,8 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 33 kinds, Alice's `sample` and `react`, `quiet` and `gather`: 70 actions.
+/// One step. Per device: 36 kinds, Alice's `sample` and `react`, `quiet`, `gather` and `elapse`:
+/// 77 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -126,8 +129,25 @@ pub(super) enum Act {
     Leave {
         at: usize,
     },
-    /// `pages:trash` of `page`.
+    /// `pages:trash` of `page` from the demo's sidebar, its view open or not.
     Trash {
+        at: usize,
+        page: usize,
+    },
+    /// Device `at`'s Trash screen opened or closed: the room's `pages:trashed`, held while it is
+    /// open, as the demo's Trash route holds it.
+    Trashes {
+        at: usize,
+        open: bool,
+    },
+    /// `pages:restore` of `page`, trashed, from the demo's Trash screen.
+    Restore {
+        at: usize,
+        page: usize,
+    },
+    /// `pages:purge` of `page`, trashed, from the demo's Trash screen: deleted for good, or
+    /// refused `NOT_TRASHED` where a restore landed first.
+    Purge {
         at: usize,
         page: usize,
     },
@@ -253,11 +273,14 @@ pub(super) enum Act {
     },
     /// Both online, every turn taken until the world is quiet.
     Quiet,
+    /// The deployment's clock reaches its next scheduled job's time, as the trash's retention
+    /// passes: each job then due runs (`pages.expire` among them).
+    Elapse,
 }
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 37;
+    pub(super) const KINDS: usize = 41;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -299,6 +322,10 @@ impl Act {
             Self::Invite { .. } => 34,
             Self::Join { .. } => 35,
             Self::Leave { .. } => 36,
+            Self::Restore { .. } => 37,
+            Self::Purge { .. } => 38,
+            Self::Elapse => 39,
+            Self::Trashes { .. } => 40,
         }
     }
 }
@@ -320,6 +347,14 @@ enum Then {
         typed: String,
     },
     Trash {
+        page: usize,
+    },
+    Restore {
+        page: usize,
+    },
+    /// A purge of `page` its device ran: where the deployment still holds the page once quiet, it
+    /// refused the purge's replay, which the device keeps (**archived**).
+    Purge {
         page: usize,
     },
     /// A block of `page` under `key`, its text on the device that made it `text`, split from
@@ -376,13 +411,30 @@ struct Page {
     alone: Option<usize>,
     views: [Option<View>; DEVICES],
     title: [String; DEVICES],
-    trashed: bool,
+    /// Whether each device's sidebar lists it: the device made it, or a view of it showed it.
+    seen: [bool; DEVICES],
+    bin: Bin,
     /// Whether a paste went into it: one a page, each crossing a page of its list.
     pasted: bool,
 }
 
+/// Where a page stands in the trash, as the calls that returned left it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bin {
+    Out,
+    /// A trash returned, and no restore since.
+    In,
+    /// A restore or a purge returned, which its device ran before the deployment judged it, as
+    /// the commits of two devices land in an order this world does not see: the next quiet reads
+    /// where the deployment holds it.
+    Either,
+    /// Deleted for good, by a purge or the trash's expiry.
+    Gone,
+}
+
 /// A device's view of a page: its `pages:get` watch, its first `pages:blocks` page (its
-/// `spaces:get` and `pages:outline` the two ids after it), and each later blocks page it loaded,
+/// `spaces:get`, `pages:outline` and `rev:newest` the three ids after it), and each later blocks
+/// page it loaded,
 /// in order, as the demo's editor loads every page while the last can load more
 /// (`demos/notes/lib/editor.ts`).
 #[derive(Clone)]
@@ -441,7 +493,7 @@ pub(super) struct Rooms {
     /// The block keys handed out: a call that has not settled still holds its key.
     keys: usize,
     /// Alice's sample pages not opened yet, each with its blocks as the deployment wrote them.
-    samples: Vec<(Page, Vec<(String, String)>)>,
+    samples: Vec<Sample>,
     /// What each device met since the last quiet: offline, a reconnect, a stall, a sign-in
     /// again, a relaunch, a power cut.
     episodes: [BTreeSet<&'static str>; DEVICES],
@@ -469,6 +521,10 @@ pub(super) struct Rooms {
     /// The join pages open, each `(device, its invites:get watch, the token)`: the page runs
     /// `spaces:join` once it shows the invite, as every app's Join button does.
     joining: Vec<(usize, u32, Value)>,
+    /// The purges devices ran since the last quiet, each `(device, page)`.
+    archived: Vec<(usize, usize)>,
+    /// Each device's Trash screen, while it is open: its `pages:trashed` watch.
+    trashes: [Option<u32>; DEVICES],
 }
 
 impl Rooms {
@@ -488,7 +544,8 @@ impl Rooms {
             alone: None,
             views: [None, None],
             title: [String::new(), String::new()],
-            trashed: false,
+            seen: [true; DEVICES],
+            bin: Bin::Out,
             pasted: false,
         }];
         let mut blocks = Vec::new();
@@ -505,46 +562,7 @@ impl Rooms {
                 made: None,
             });
         }
-        // Alice's sample pages, the deployment's plain writes no device recorded: the first few,
-        // each with its blocks, as her editor finds them.
-        let rows = world.socket.rows("blocks")?;
-        let mut samples = Vec::new();
-        for row in world.socket.rows("pages")? {
-            if samples.len() == SAMPLES || super::spaced::json(&space) == Some(row["space"].clone())
-            {
-                continue;
-            }
-            let (Some(id), Some(at), Some(title)) = (
-                row["_id"].as_str(),
-                row["space"].as_str(),
-                row["title"].as_str(),
-            ) else {
-                continue;
-            };
-            let blocks = rows
-                .iter()
-                .filter(|block| block["page"] == row["_id"])
-                .filter_map(|block| {
-                    Some((
-                        block["key"].as_str()?.to_owned(),
-                        block["text"].as_str()?.to_owned(),
-                    ))
-                })
-                .collect();
-            samples.push((
-                Page {
-                    id: Value::String(id.to_owned()),
-                    space: Value::String(at.to_owned()),
-                    alone: Some(0),
-                    views: [None, None],
-                    title: [title.to_owned(), String::new()],
-                    trashed: false,
-                    pasted: false,
-                },
-                blocks,
-            ));
-        }
-        samples.reverse();
+        let samples = samples(&mut world.socket, &space)?;
         let seated = (0..DEVICES).map(|at| (at, space.clone())).collect();
         let mut rooms = Self {
             world,
@@ -568,6 +586,8 @@ impl Rooms {
             links: Vec::new(),
             inside: [None, None],
             joining: Vec::new(),
+            archived: Vec::new(),
+            trashes: [None, None],
         };
         for at in 0..DEVICES {
             rooms.view(at, 0)?;
@@ -643,7 +663,7 @@ impl Rooms {
             };
             let page = self.pages.get(made.page);
             if made.removed
-                || page.is_none_or(|page| page.trashed || page.alone.is_some())
+                || page.is_none_or(|page| page.bin != Bin::Out || page.alone.is_some())
                 || self.listed(by.by, block).is_none()
             {
                 continue;
@@ -804,6 +824,13 @@ impl Rooms {
 
     /// The calls that settled since the last step.
     fn collect(&mut self) -> Result<(), String> {
+        for page in 0..self.pages.len() {
+            for at in 0..DEVICES {
+                if self.shows(at, page) {
+                    self.pages[page].seen[at] = true;
+                }
+            }
+        }
         self.seat()?;
         self.join()?;
         self.load()?;
@@ -826,13 +853,18 @@ impl Rooms {
     fn made(&mut self, at: usize, then: Then, value: Value) -> Result<(), String> {
         match then {
             Then::Page { view, space, alone } => {
+                let mut seen = [false; DEVICES];
+                if let Some(made) = seen.get_mut(at) {
+                    *made = true;
+                }
                 self.pages.push(Page {
                     id: value,
                     space,
                     alone,
                     views: [None, None],
                     title: [String::new(), String::new()],
-                    trashed: false,
+                    seen,
+                    bin: Bin::Out,
                     pasted: false,
                 });
                 if view {
@@ -865,9 +897,26 @@ impl Rooms {
                 }
             }
             Then::Trash { page } => {
-                if let Some(made) = self.pages.get_mut(page) {
-                    made.trashed = true;
+                if let Some(made) = self.pages.get_mut(page)
+                    && made.bin == Bin::Out
+                {
+                    made.bin = Bin::In;
                 }
+            }
+            Then::Restore { page } => {
+                if let Some(made) = self.pages.get_mut(page)
+                    && made.bin != Bin::Gone
+                {
+                    made.bin = Bin::Either;
+                }
+            }
+            Then::Purge { page } => {
+                if let Some(made) = self.pages.get_mut(page)
+                    && made.bin != Bin::Gone
+                {
+                    made.bin = Bin::Either;
+                }
+                self.archived.push((at, page));
             }
             Then::Block {
                 page,
@@ -1031,7 +1080,7 @@ impl Rooms {
         };
         let space = self.place(page);
         let (get, blocks) = (self.watches, self.watches + 1);
-        self.watches += 4;
+        self.watches += 5;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let provider = peer.provider;
         let opts = object(&[("numItems", Value::Float64(PAGED)), ("cursor", Value::Null)]);
@@ -1061,7 +1110,17 @@ impl Rooms {
             CoreInput::Watch {
                 watch: blocks + 2,
                 provider,
-                request: request(CallKind::Query, "pages:outline", &object(&[("id", id)])),
+                request: request(
+                    CallKind::Query,
+                    "pages:outline",
+                    &object(&[("id", id.clone())]),
+                ),
+                hosted: true,
+            },
+            CoreInput::Watch {
+                watch: blocks + 3,
+                provider,
+                request: request(CallKind::Query, "rev:newest", &object(&[("id", id)])),
                 hosted: true,
             },
         ])?;
@@ -1142,6 +1201,36 @@ impl Rooms {
                 hosted: true,
             },
         ])
+    }
+
+    /// Device `at`'s Trash screen opened, or closed where `open` is false: the room's trashed
+    /// pages, held while it is open.
+    fn trashes(&mut self, at: usize, open: bool) -> Result<(), String> {
+        let watch = self.watches;
+        self.watches += 1;
+        let space = self.space.clone();
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        let shown = self.trashes.get_mut(at).ok_or("no such device")?;
+        let mut inputs: Vec<CoreInput<'static>> = shown
+            .take()
+            .map(|watch| CoreInput::Unwatch { watch })
+            .into_iter()
+            .collect();
+        if open {
+            inputs.push(CoreInput::Watch {
+                watch,
+                provider,
+                request: request(
+                    CallKind::Query,
+                    "pages:trashed",
+                    &super::paginated(&[("space", space)]),
+                ),
+                hosted: true,
+            });
+            *shown = Some(watch);
+        }
+        peer.driven.drive(inputs)
     }
 
     /// The member row device `at`'s Members sheet lists for device `of`, by the id `at` names it,
@@ -1251,7 +1340,7 @@ impl Rooms {
         };
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         peer.driven.drive(
-            [get, blocks, blocks + 1, blocks + 2]
+            [get, blocks, blocks + 1, blocks + 2, blocks + 3]
                 .into_iter()
                 .chain(more)
                 .map(|watch| CoreInput::Unwatch { watch })
@@ -1581,6 +1670,32 @@ impl Rooms {
                     Then::Trash { page },
                 )?;
             }
+            Act::Restore { at, page } => {
+                let Some(id) = self.named(at, page) else {
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "pages:restore",
+                    &object(&[("id", id)]),
+                    true,
+                    Then::Restore { page },
+                )?;
+            }
+            Act::Purge { at, page } => {
+                let Some(id) = self.named(at, page) else {
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "pages:purge",
+                    &object(&[("id", id)]),
+                    true,
+                    Then::Purge { page },
+                )?;
+            }
+            Act::Elapse => self.world.socket.elapse()?,
+            Act::Trashes { at, open } => self.trashes(at, open)?,
             Act::Block { at, page } => {
                 let Some(id) = self.named(at, page) else {
                     return Ok(());
@@ -1828,10 +1943,17 @@ impl Rooms {
                 // its views again as it reopens its screens.
                 // docs/spec/mutations/online.yaml, Offline
                 for (device, _, _, _, then) in &self.pending {
-                    if let (true, Then::Trash { page }) = (*device == at, then)
-                        && let Some(made) = self.pages.get_mut(*page)
-                    {
-                        made.trashed = true;
+                    let (Then::Trash { page } | Then::Restore { page } | Then::Purge { page }) =
+                        *then
+                    else {
+                        continue;
+                    };
+                    if let (true, Some(made)) = (*device == at, self.pages.get_mut(page)) {
+                        made.bin = match (then, made.bin) {
+                            (_, Bin::Gone) | (Then::Trash { .. }, Bin::In) => made.bin,
+                            (Then::Trash { .. }, Bin::Out) => Bin::In,
+                            _ => Bin::Either,
+                        };
                     }
                 }
                 self.pending.retain(|(device, ..)| *device != at);
@@ -1844,6 +1966,9 @@ impl Rooms {
                     self.view(at, page)?;
                 }
                 self.sheet(at)?;
+                if self.trashes.get(at).is_some_and(Option::is_some) {
+                    self.trashes(at, true)?;
+                }
             }
             Act::Quiet => {
                 for at in 0..DEVICES {
@@ -2013,13 +2138,24 @@ impl Rooms {
         offered
     }
 
-    /// The page acts device `at`'s screens offer now: its view of each page opened or closed, and
-    /// what an open view, or one whose page loads, offers.
+    /// The page acts device `at`'s screens offer now: each page its sidebar lists trashed, or
+    /// restored or purged from its Trash screen while that is open; its view opened or closed,
+    /// and what an open view shows offers.
     fn paging(&self, at: usize) -> Vec<(Act, u32)> {
         let mut offered = Vec::new();
         for (page, made) in self.pages.iter().enumerate() {
             if !self.member(at, page) {
                 continue;
+            }
+            match made.bin {
+                // Whether or not its view shows the page: a call naming a row the device may not
+                // hold, which the deployment decides (docs/spec/mutations/online.yaml, Unheld).
+                Bin::Out if page > 0 && made.seen[at] => offered.push((Act::Trash { at, page }, 1)),
+                Bin::In | Bin::Either if page > 0 && self.trashes[at].is_some() => {
+                    offered.push((Act::Restore { at, page }, 1));
+                    offered.push((Act::Purge { at, page }, 1));
+                }
+                _ => {}
             }
             if made.views[at].is_none() {
                 offered.push((Act::Open { at, page }, 1));
@@ -2027,18 +2163,10 @@ impl Rooms {
             }
             offered.push((Act::Close { at, page }, 1));
             if !self.shows(at, page) {
-                // Trashed while its page loads: a call naming a row the device may not hold,
-                // which the deployment decides (docs/spec/mutations/online.yaml, Unheld).
-                if !made.trashed && page > 0 {
-                    offered.push((Act::Trash { at, page }, 1));
-                }
                 continue;
             }
             offered.push((Act::Title { at, page }, 1));
             offered.push((Act::Comment { at, page }, 1));
-            if !made.trashed && page > 0 {
-                offered.push((Act::Trash { at, page }, 1));
-            }
             if !made.pasted {
                 offered.push((Act::Paste { at, page }, 1));
             }
@@ -2053,6 +2181,13 @@ impl Rooms {
     /// device shows, as its screens offer them.
     pub(super) fn choices(&self) -> Vec<(Act, u32)> {
         let mut choices = vec![(Act::Quiet, 1), (Act::Gather, 1)];
+        if self
+            .pages
+            .iter()
+            .any(|made| matches!(made.bin, Bin::In | Bin::Either))
+        {
+            choices.push((Act::Elapse, 1));
+        }
         for at in 0..DEVICES {
             let online = self.online(at);
             choices.push((
@@ -2113,6 +2248,8 @@ impl Rooms {
             if self.owner(at) {
                 choices.push((Act::Role { at }, 1));
             }
+            let open = self.trashes.get(at).is_some_and(Option::is_some);
+            choices.push((Act::Trashes { at, open: !open }, 1));
             choices.extend(self.shares(at));
             choices.extend(self.paging(at));
             for block in 0..self.blocks.len() {
@@ -2142,6 +2279,60 @@ impl Rooms {
         reason = "one quiet world: each check is its own loop"
     )]
     fn quiet(&mut self) -> Result<(), String> {
+        // A page a call trashed stands where the deployment holds it, whichever commit landed
+        // last: an expiry or a purge deleted it, or a restore took it out of the trash.
+        for page in 0..self.pages.len() {
+            let Some((id, at)) = self
+                .pages
+                .get(page)
+                .filter(|made| matches!(made.bin, Bin::In | Bin::Either))
+                .map(|made| (made.id.clone(), made.alone.unwrap_or(0)))
+            else {
+                continue;
+            };
+            let held = self.deployed(at, "pages:get", &object(&[("id", id)]))?;
+            let bin = match held.as_ref().and_then(|held| held.get("page")) {
+                Some(row @ Value::Object(_))
+                    if row.get("trashedAt").is_some_and(|at| *at != Value::Null) =>
+                {
+                    Bin::In
+                }
+                Some(Value::Object(_)) => Bin::Out,
+                _ => Bin::Gone,
+            };
+            if let Some(made) = self.pages.get_mut(page) {
+                made.bin = bin;
+            }
+        }
+        // A purge whose page the deployment still holds was refused, which its device keeps as a
+        // `rejected` revision a view of the page shows, the page's row held whole by its
+        // `pages:get` (docs/spec/mutations/revisions.yaml, Archive, Own).
+        for (at, page) in std::mem::take(&mut self.archived) {
+            let Some(newest) = self
+                .pages
+                .get(page)
+                .filter(|made| made.bin != Bin::Gone)
+                .and_then(|made| made.views[at].as_ref())
+                .map(|view| view.blocks + 3)
+            else {
+                continue;
+            };
+            if self.stalled(at) {
+                continue;
+            }
+            let shown = match self.answer(at, newest) {
+                Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+                _ => None,
+            };
+            if shown.as_ref().and_then(rejected).is_none() {
+                self.failed.push((
+                    "archived",
+                    format!(
+                        "device {at}'s purge of page {page} was refused and its view's rev:newest shows {shown:?}"
+                    ),
+                ));
+            }
+        }
         // A call that never settles is a write lost to its caller (Principle 5); a stalled
         // device's may wait on the transition its socket is never sent.
         for (at, _, name, ..) in &self.pending {
@@ -2191,7 +2382,7 @@ impl Rooms {
                 let kept = card
                     .as_ref()
                     .and_then(|card| card.get("revision"))
-                    .and_then(super::purged::rejected);
+                    .and_then(rejected);
                 if held.as_deref() != Some(asked) && kept.is_none() {
                     self.failed.push((
                         "refused",
@@ -2210,8 +2401,8 @@ impl Rooms {
                 ));
             }
         }
-        // A device answers its own local ids, which the deployment's rows do not carry, and the
-        // socket runs a trashed page's expiry at once: the room's untrashed pages are counted.
+        // A device answers its own local ids, which the deployment's rows do not carry: the room's
+        // untrashed pages are counted.
         let room = super::spaced::json(&self.space);
         let held = self
             .world
@@ -2226,7 +2417,7 @@ impl Rooms {
         let made = self
             .pages
             .iter()
-            .filter(|made| made.alone.is_none() && !made.trashed)
+            .filter(|made| made.alone.is_none() && made.bin == Bin::Out)
             .count();
         if held < made {
             self.failed.push((
@@ -2280,7 +2471,7 @@ impl Rooms {
             let held = blocks
                 .iter()
                 .any(|row| row["key"].as_str() == Some(&made.key));
-            if !held && !self.gone(block) && !self.pages[made.page].trashed {
+            if !held && !self.gone(block) && !self.trashed(made.page) {
                 self.failed.push((
                     "lost",
                     // The class is the first line; what follows is detail.
@@ -2310,7 +2501,7 @@ impl Rooms {
         }
         for (page, made) in self.pages.iter().enumerate() {
             for at in 0..DEVICES {
-                if made.views[at].is_none() || made.trashed || self.stalled(at) {
+                if made.views[at].is_none() || made.bin != Bin::Out || self.stalled(at) {
                     continue;
                 }
                 if !self.shows(at, page) {
@@ -2388,7 +2579,7 @@ impl Rooms {
                     continue;
                 };
                 let made = &self.pages[page];
-                if made.trashed || made.alone.is_some() || self.stalled(at) {
+                if made.bin != Bin::Out || made.alone.is_some() || self.stalled(at) {
                     continue;
                 }
                 let id = made.id.clone();
@@ -2500,9 +2691,11 @@ impl Rooms {
             .is_some_and(|peer| self.world.socket.stalled.contains(&peer.session))
     }
 
-    /// Whether page `page` was trashed.
+    /// Whether page `page` was trashed, or may be.
     fn trashed(&self, page: usize) -> bool {
-        self.pages.get(page).is_some_and(|made| made.trashed)
+        self.pages
+            .get(page)
+            .is_some_and(|made| made.bin != Bin::Out)
     }
 
     /// Whether block `block` is gone, or its page trashed.
@@ -2616,6 +2809,56 @@ impl Rooms {
 
 use value::Object;
 
+/// A sample page and its blocks' keys and texts.
+type Sample = (Page, Vec<(String, String)>);
+
+/// Alice's sample pages, the deployment's plain writes no device recorded: the first few,
+/// each with its blocks, as her editor finds them.
+fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
+    let rows = socket.rows("blocks")?;
+    let mut samples = Vec::new();
+    for row in socket.rows("pages")? {
+        if samples.len() == SAMPLES
+            || super::spaced::json(space) == Some(row["space"].clone())
+            || row.get("trashedAt").is_some_and(|at| !at.is_null())
+        {
+            continue;
+        }
+        let (Some(id), Some(at), Some(title)) = (
+            row["_id"].as_str(),
+            row["space"].as_str(),
+            row["title"].as_str(),
+        ) else {
+            continue;
+        };
+        let blocks = rows
+            .iter()
+            .filter(|block| block["page"] == row["_id"])
+            .filter_map(|block| {
+                Some((
+                    block["key"].as_str()?.to_owned(),
+                    block["text"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        samples.push((
+            Page {
+                id: Value::String(id.to_owned()),
+                space: Value::String(at.to_owned()),
+                alone: Some(0),
+                views: [None, None],
+                title: [title.to_owned(), String::new()],
+                seen: [true, false],
+                bin: Bin::Out,
+                pasted: false,
+            },
+            blocks,
+        ));
+    }
+    samples.reverse();
+    Ok(samples)
+}
+
 /// `value` canonically encoded with each id renamed by the order it first appears in, so two
 /// values that differ only by a one-to-one map of ids encode the same: a device names the rows it
 /// made by the ids it minted (`table|hex`), the deployment by hosted ones, until final-ids
@@ -2651,6 +2894,20 @@ fn renamed(value: &Value) -> Vec<u8> {
         }
     }
     walk(value, &mut BTreeMap::new()).encode()
+}
+
+/// A revision's refusal code, where it is the `rejected` revision of a write the deployment
+/// refused (docs/spec/mutations/revisions.yaml, Archive, Origin).
+fn rejected(revision: &Value) -> Option<String> {
+    (revision.get("origin").and_then(Value::as_str) == Some("rejected")).then(|| {
+        revision
+            .get("data")
+            .and_then(|data| data.get("code"))
+            .and_then(Value::as_str)
+            .or_else(|| revision.get("code").and_then(Value::as_str))
+            .unwrap_or("no code")
+            .to_owned()
+    })
 }
 
 /// The link and stream an inbox input travels on: a frame or a stream's opening its channel, a

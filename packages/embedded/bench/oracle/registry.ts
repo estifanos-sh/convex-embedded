@@ -9,7 +9,8 @@
  * caller's own snapshot, which a stale read is no later than (docs/spec/runtime/meta.yaml, Stale);
  * values cross every call as Convex's JSON carries them. `scheduler.runAfter` and `runAt` insert a
  * `_scheduled_functions` row in the caller's transaction, which {@link Registry.drain} runs, each
- * in a mutation of its own, as Convex's scheduler does once the caller commits.
+ * in a mutation of its own, as Convex's scheduler does once the caller commits and its time is
+ * due: the deployment's clock moves only at {@link Registry.elapse}.
  */
 import type { GenericDocument, UserIdentity } from "convex/server";
 import { convexToJson, jsonToConvex, type Value } from "convex/values";
@@ -113,6 +114,10 @@ export class Registry {
   jobBytes = 0;
 
   readonly #components = new Set<string>();
+
+  /** The deployment's clock in milliseconds from its start, which only {@link elapse} moves: a
+   * job scheduled past it waits (Principle 3: a wake at the next deadline). */
+  #now = 0;
 
   /** The caller's identity every function run from here on reads, `null` signed out; a scheduled
    * job reads none, as Convex runs it with no auth. */
@@ -245,7 +250,7 @@ export class Registry {
         ? {
             scheduler: {
               runAfter: async (delay: number, reference: unknown, args?: unknown) =>
-                await schedule(delay, reference, args),
+                await schedule(this.#now + delay, reference, args),
               runAt: async (at: number, reference: unknown, args?: unknown) =>
                 await schedule(at, reference, args),
               cancel: async (id: string) => {
@@ -498,9 +503,23 @@ export class Registry {
     }
   }
 
-  /** Whether a job is pending. */
+  /** Whether a job is pending and due. */
   get pending(): boolean {
     return this.#next() !== undefined;
+  }
+
+  /** The clock moved to the next pending job's time, as the deployment's scheduler wakes at it:
+   * whether one was pending. */
+  elapse(): boolean {
+    let next: number | undefined;
+    for (const job of this.store.docs(JOBS)) {
+      const at = Number(job.scheduledTime);
+      if (Reflect.get(Object(job.state), "kind") === "pending" && at > this.#now)
+        next = Math.min(next ?? at, at);
+    }
+    if (next === undefined) return false;
+    this.#now = next;
+    return true;
   }
 
   /** Where the pass `marker` names resumes, and its rows: none for another job, nor once its last
@@ -538,6 +557,7 @@ export class Registry {
     let next: Doc | undefined;
     for (const job of this.store.docs(JOBS)) {
       if (Reflect.get(Object(job.state), "kind") !== "pending") continue;
+      if (Number(job.scheduledTime) > this.#now) continue;
       if (
         next === undefined ||
         Number(job.scheduledTime) < Number(next.scheduledTime) ||

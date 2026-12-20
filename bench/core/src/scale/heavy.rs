@@ -328,6 +328,12 @@ impl Socket {
         }
     }
 
+    /// Moves the deployment's clock to its next scheduled job's time, running each job then due
+    /// as another client's commit, which a core's session is handed by [`Self::moved`].
+    pub(super) fn elapse(&mut self) -> Result<(), String> {
+        self.exchange(r#"{"elapse":true}"#).map(drop)
+    }
+
     /// Runs every job the held scheduler kept, answering the frames the core's session would be
     /// handed, none of them handed yet.
     pub(super) fn released(&mut self) -> Result<Vec<String>, String> {

@@ -19,7 +19,9 @@
  * One JSON line in on stdin a frame the core sent (`{"frame": text}`), a mutation another client
  * sends over a session of its own (`{"other": text}`), the scheduler held (`{"hold": true}`: each
  * job a mutation schedules waits, as Convex's scheduler lags its commit) or released (`{"release":
- * true}`: every waiting job run, each answered to the core's session with a transition), another
+ * true}`: every waiting job run, each answered to the core's session with a transition), the
+ * deployment's clock moved to its next scheduled job's time (`{"elapse": true}`: a job scheduled
+ * after a delay waits for it, each then due run as another client's commit), another
  * client's commits handed to the core's session unasked (`{"moved": true}`: one transition), every
  * later mutation of one path failed untyped (`{"fail": path}`, `{"fail": null}` to stop), as Convex
  * fails a mutation with a deterministic error such as a transaction limit, the transaction of
@@ -814,6 +816,13 @@ class Socket {
     return await this.#jobs(true, true);
   }
 
+  /** The deployment's clock moved to its next scheduled job's time: each job then due run, unless
+   * the scheduler is held, as another client's commits, which reach a core's session by `moved`. */
+  async elapse(): Promise<string[]> {
+    this.#registry.elapse();
+    return this.#held ? [] : await this.#jobs(false);
+  }
+
   /** Every commit since the core's session's last transition handed to it unasked, as Convex's
    * sync worker hands a session each commit that moved one of its queries. */
   async moved(): Promise<string[]> {
@@ -1190,7 +1199,9 @@ for await (const line of createInterface({ input: process.stdin })) {
                     ? await socket.release()
                     : Reflect.get(Object(asked), "moved") === true
                       ? await socket.moved()
-                      : socket.connect();
+                      : Reflect.get(Object(asked), "elapse") === true
+                        ? await socket.elapse()
+                        : socket.connect();
   const closed = socket.closed;
   socket.closed = undefined;
   process.stdout.write(

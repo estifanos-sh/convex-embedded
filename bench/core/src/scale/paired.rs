@@ -125,7 +125,6 @@ pub(super) mod answers;
 pub(super) mod created;
 pub(super) mod followed;
 pub(super) mod oracle;
-pub(super) mod purged;
 pub(super) mod spaced;
 
 const RUN: &str = "paired";
