@@ -118,7 +118,9 @@ the handler, arrives through a webhook log stream (Pro plan,
 2. Set its HMAC secret: `npx convex env set LOG_STREAM_SECRET <secret>`. Without it every
    delivery is refused unsigned, and a stream whose first delivery was refused stands `failed`
    until it is saved again (dashboard, or `PATCH .../api/v1/integrations/<id>` with its URL).
-3. Read `npx convex run telemetry:executions '{"since":<ms>}'` beside `telemetry:summary`.
+3. Read `npx convex run telemetry:executions '{"since":<ms>,"cursor":null}'` beside
+   `telemetry:summary`; while `isDone` is false, pass its `continueCursor` as `cursor` for the
+   rest.
 
 ## Trying it on two devices
 

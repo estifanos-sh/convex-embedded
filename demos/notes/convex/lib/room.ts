@@ -24,3 +24,19 @@ export async function room(ctx: {
     functionsScheduled.remaining >= 2
   );
 }
+
+/**
+ * Pagination options for one page as large as this transaction may still read: Convex's
+ * remaining documents and bytes, less one document of headroom.
+ */
+export async function readable(
+  ctx: { meta: { getTransactionMetrics(): Promise<TransactionMetrics> } },
+  cursor: string | null,
+): Promise<{ cursor: string | null; numItems: number; maximumBytesRead: number }> {
+  const { documentsRead, bytesRead } = await ctx.meta.getTransactionMetrics();
+  return {
+    cursor,
+    numItems: documentsRead.remaining - 1,
+    maximumBytesRead: bytesRead.remaining - DOCUMENT,
+  };
+}
