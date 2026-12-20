@@ -46,7 +46,7 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 20 kinds, Alice's `sample` and `quiet`: 42 actions.
+/// One step. Per device: 22 kinds, Alice's `sample` and `quiet`: 46 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -126,6 +126,17 @@ pub(super) enum Act {
     Reconnect {
         at: usize,
     },
+    /// The deployment stops sending device `at`'s socket transitions, still answering every
+    /// mutation and ping, as Convex's sync worker does while it retries a query update that fell
+    /// out of retention; until that socket reopens.
+    Stall {
+        at: usize,
+    },
+    /// Device `at`'s host installs its token source again, as an app's sign-in refresh does: an
+    /// in-place authentication, paused until the deployment's identity read answers.
+    Reauth {
+        at: usize,
+    },
     /// Device `at`'s host turn: its socket exchanged with the deployment while online, its host
     /// effects answered, its frames and link events queued at its co-member.
     Serve {
@@ -153,7 +164,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 22;
+    pub(super) const KINDS: usize = 24;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -180,6 +191,8 @@ impl Act {
             Self::Crash { .. } => 19,
             Self::Quiet => 20,
             Self::Sample { .. } => 21,
+            Self::Stall { .. } => 22,
+            Self::Reauth { .. } => 23,
         }
     }
 }
@@ -794,6 +807,21 @@ impl Rooms {
                     CoreInput::Network { online: true },
                 ])?;
             }
+            Act::Stall { at } => {
+                let peer = self.world.peers.get(at).ok_or("no such device")?;
+                self.world.socket.stalled.insert(peer.session);
+            }
+            Act::Reauth { at } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let call = peer.driven.next_call();
+                let provider = peer.provider;
+                peer.driven.drive(vec![CoreInput::Auth {
+                    call,
+                    provider,
+                    source: true,
+                    fresh: true,
+                }])?;
+            }
             Act::Serve { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 let inbox = std::mem::take(&mut peer.inbox);
@@ -919,7 +947,11 @@ impl Rooms {
             if online {
                 choices.push((Act::Moved { at }, 2));
                 choices.push((Act::Reconnect { at }, 1));
+                if !self.stalled(at) {
+                    choices.push((Act::Stall { at }, 1));
+                }
             }
+            choices.push((Act::Reauth { at }, 1));
             for (page, made) in self.pages.iter().enumerate() {
                 if !self.member(at, page) {
                     continue;
@@ -960,6 +992,12 @@ impl Rooms {
     /// What a quiet world must show: the deployment holds every page and block made and not
     /// taken away (**lost**), and each device shows each page it views, and each block of it as
     /// the deployment holds it (**online**), and no block the deployment does not hold (**kept**).
+    /// A stalled device's queries do not move, as a Convex client's on that socket do not, so
+    /// only **lost** reads it.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one quiet world: each check is its own loop"
+    )]
     fn quiet(&mut self) -> Result<(), String> {
         // A device answers its own local ids, which the deployment's rows do not carry, and the
         // socket runs a trashed page's expiry at once: the room's untrashed pages are counted.
@@ -1007,7 +1045,7 @@ impl Rooms {
         }
         for (page, made) in self.pages.iter().enumerate() {
             for at in 0..DEVICES {
-                if made.views[at].is_none() || made.trashed {
+                if made.views[at].is_none() || made.trashed || self.stalled(at) {
                     continue;
                 }
                 if !self.shows(at, page) {
@@ -1027,7 +1065,7 @@ impl Rooms {
                 .find(|row| row["key"].as_str() == Some(&made.key))
             else {
                 for at in 0..DEVICES {
-                    if self.listed(at, block).is_some() {
+                    if self.listed(at, block).is_some() && !self.stalled(at) {
                         self.failed.push((
                             "kept",
                             format!(
@@ -1040,7 +1078,10 @@ impl Rooms {
                 continue;
             };
             for at in 0..DEVICES {
-                if self.pages[made.page].views[at].is_none() || !self.shows(at, made.page) {
+                if self.pages[made.page].views[at].is_none()
+                    || !self.shows(at, made.page)
+                    || self.stalled(at)
+                {
                     continue;
                 }
                 let shown = self
@@ -1095,6 +1136,14 @@ impl Rooms {
         self.pages
             .get(page)
             .is_some_and(|made| made.alone.is_none_or(|alone| alone == at))
+    }
+
+    /// Whether the deployment sends device `at`'s socket no transitions.
+    fn stalled(&self, at: usize) -> bool {
+        self.world
+            .peers
+            .get(at)
+            .is_some_and(|peer| self.world.socket.stalled.contains(&peer.session))
     }
 
     /// Whether page `page` was trashed.

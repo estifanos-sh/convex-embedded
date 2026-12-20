@@ -64,6 +64,10 @@ pub(super) struct Socket {
     /// answers broken so.
     pub(super) breaks: bool,
     pub(super) tampered: u64,
+    /// The sessions whose socket the deployment sends no `Transition` on, as Convex's sync worker
+    /// sends none while it retries a query update that fell out of retention, still answering
+    /// every mutation and ping; until that session's socket reopens.
+    pub(super) stalled: std::collections::BTreeSet<u32>,
 }
 
 impl Socket {
@@ -101,6 +105,7 @@ impl Socket {
             seated: BTreeMap::new(),
             breaks: false,
             tampered: 0,
+            stalled: std::collections::BTreeSet::new(),
         })
     }
 
@@ -407,7 +412,8 @@ impl Socket {
     /// answered.
     pub(super) fn moved(&mut self, driven: &mut Driven) -> Result<(), String> {
         let socket = self.current;
-        let frames = self.exchange(r#"{"moved":true}"#)?;
+        let mut frames = self.exchange(r#"{"moved":true}"#)?;
+        self.unstalled(&mut frames);
         self.deliver(
             driven,
             frames
@@ -418,6 +424,13 @@ impl Socket {
                 })
                 .collect(),
         )
+    }
+
+    /// `texts` as the seated session's socket carries them: no `Transition` while it is stalled.
+    fn unstalled(&self, texts: &mut Vec<String>) {
+        if self.stalled.contains(&self.session) {
+            texts.retain(|text| !text.starts_with(r#"{"type":"Transition""#));
+        }
     }
 
     /// Hands the core `inputs` behind every frame [`Self::framed`] holds back, as one socket
@@ -719,6 +732,7 @@ impl Socket {
         match effect {
             CoreEffect::Connect { socket, .. } => {
                 self.current = socket;
+                self.stalled.remove(&self.session);
                 self.exchange(r#"{"connect":true}"#)?;
                 replies.push(CoreInput::Connected {
                     socket,
@@ -784,6 +798,7 @@ impl Socket {
                 {
                     texts.swap(0, 1);
                 }
+                self.unstalled(&mut texts);
                 for text in texts {
                     if let Some(heard) = self.heard.as_mut() {
                         heard.push(text.clone());

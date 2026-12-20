@@ -187,7 +187,7 @@
         "op": "quiet"
       }
     ],
-    "owner": "unrouted",
+    "owner": "typed-failures (T-01a29208-74ac)",
     "cause": "a page trashed online, its device then offline while the trash lands and its expiry purges the page and its meta: once quiet the device still shows the page with no meta (principles.Deterministic: a page appears whole)"
   },
   {
@@ -217,7 +217,7 @@
         "op": "quiet"
       }
     ],
-    "owner": "unrouted",
+    "owner": "storage (T-01a2923c)",
     "cause": "a block removed by the co-member while this device split and typed into it, both refused: once quiet the device still shows the block (principles.Deterministic: online, an answer is the deployment's)"
   },
   {
@@ -468,7 +468,7 @@
         "block": 2
       }
     ],
-    "owner": "unrouted",
+    "owner": "engine (T-01a291c9), rift/carried",
     "cause": "online and quiet, a keystroke in a block of Alice's sample workspace, which the deployment's own code inserted plain (samples.workspace), is refused for good: no device roots the sample space, so no keyring names it (fields/sealed.yaml, Rooted, Unkeyed)"
   },
   {
@@ -487,7 +487,31 @@
         "op": "quiet"
       }
     ],
-    "owner": "unrouted",
+    "owner": "coordinator (T-01a291cd-debc)",
     "cause": "a page made on a core relaunched a moment before, its view opened as the demo's (space, page, blocks, outline): once quiet its pages:get has answered nothing, still loading (principles.Deterministic)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:editTitle: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "title",
+        "at": 0,
+        "page": 2
+      }
+    ],
+    "owner": "engine (T-01a291c9), rift/carried",
+    "cause": "online and quiet, a keystroke in the title of Alice's sample page, which the deployment's own code inserted plain (samples.workspace), is refused for good: no device roots the sample space, so no keyring names it (fields/sealed.yaml, Rooted, Unkeyed)"
   }
 ]
