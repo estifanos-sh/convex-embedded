@@ -854,7 +854,7 @@ impl RemoteDriver {
     pub fn holds(&self, socket: u32) -> bool {
         matches!(
             self.session.link,
-            session::Link::Dialed { socket: held } | session::Link::Open { socket: held, .. }
+            session::Link::Dialed { socket: held, .. } | session::Link::Open { socket: held, .. }
                 if held == socket
         )
     }
@@ -863,6 +863,12 @@ impl RemoteDriver {
     #[must_use]
     pub const fn connected(&self) -> bool {
         self.session.open()
+    }
+
+    /// docs/spec/sync/driver.yaml, Dial
+    #[must_use]
+    pub const fn reopening(&self) -> bool {
+        self.session.reopening()
     }
 
     /// docs/spec/sync/remote.yaml, Linked
@@ -1539,6 +1545,9 @@ impl RemoteDriver {
     /// docs/spec/sync/auth/switch.yaml, Refreshed
     fn refreshed(&mut self) -> RemoteResult<()> {
         self.pause();
+        // docs/spec/sync/link.yaml, Requests
+        self.unreachable();
+        self.session.reopen()?;
         if !self.session.ops.identifying() {
             self.session.identity_read(self.reader)?;
         }

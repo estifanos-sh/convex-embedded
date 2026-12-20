@@ -98,15 +98,15 @@ Tokens:
   rule: >-
     A connection asks the provider for a token only when the session holds none, forced fresh
     after the deployment refused one; a plain reconnect sends the token it holds, so no host keeps
-    a token of its own. An `AuthError` forces the next token, and one identical to the token just
-    refused ends the provider (Convex's `isNewAuth`); past two fresh tokens refused before one is
-    confirmed (`MAX_TOKEN_CONFIRMATION_ATTEMPTS`) the session gives its provider up and runs
-    signed out. An `AuthError` the token update did not cause while a token awaits confirmation,
-    or of an identity version the session moved past, is not the current token's. A provider that
-    fails leaves the session down until the clock, so no authenticated work replays on an
-    unauthenticated socket. Authenticating in place lets go of the token and identity read the
-    replaced provider still waits on and opens a socket still opening again under the new
-    provider's token.
+    a token of its own. An `AuthError` forces the next token, asked at once and not on the clock
+    (sync/driver.yaml, Dial), and one identical to the token just refused ends the provider
+    (Convex's `isNewAuth`); past two fresh tokens refused before one is confirmed
+    (`MAX_TOKEN_CONFIRMATION_ATTEMPTS`) the session gives its provider up and runs signed out. An
+    `AuthError` the token update did not cause while a token awaits confirmation, or of an identity
+    version the session moved past, is not the current token's. A provider that fails leaves the
+    session down until the clock, so no authenticated work replays on an unauthenticated socket.
+    Authenticating in place lets go of the token and identity read the replaced provider still
+    waits on and opens a socket still opening again under the new provider's token.
   from:
     [
       sync/auth/switch.InPlace,

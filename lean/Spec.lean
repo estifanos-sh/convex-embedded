@@ -26,6 +26,7 @@ import Spec.sync.contracts.Sink
 import Spec.sync.driver.Reset
 import Spec.sync.driver.Seed
 import Spec.sync.driver.Link
+import Spec.sync.driver.Dial
 import Spec.sync.driver.Down
 import Spec.sync.driver.Follow
 import Spec.sync.keys.Join

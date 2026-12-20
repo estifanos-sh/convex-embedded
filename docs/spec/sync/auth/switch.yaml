@@ -34,10 +34,10 @@ Paused:
 Refreshed:
   rule: >-
     A token the deployment refuses (`AuthError`) pauses the session as a new source does: its socket
-    reopens under the token its provider reads again, forced, or under none once its tokens are
-    refused for good (Refused), and the identity read on that socket ends the pause as Ends states,
-    so a token that comes to name another user, or no one, files nothing into the partition the
-    session is bound to.
+    reopens at once (sync/driver.yaml, Dial) under the token its provider reads again, forced, or
+    under none once its tokens are refused for good (Refused), and the identity read on that socket
+    ends the pause as Ends states, so a token that comes to name another user, or no one, files
+    nothing into the partition the session is bound to.
   from: [Paused, Ends, Reconnect, principles.Authorization]
 
 Ends:

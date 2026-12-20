@@ -20,7 +20,8 @@ States:
   rule: >-
     Replication reads `disabled` in a client with no deployment; `unopened` until first attached;
     `blocked`, with the failure, once the local runtime failed to start before replication opened;
-    `online` while its socket is open and its identity accepted, its `sync` `queued` while
+    `online` while its identity is accepted and its socket open, or reopening under a fresh token
+    after the deployment refused one (sync/driver.yaml, Dial), its `sync` `queued` while
     replication has work outstanding (a write, settlement, scope change or upload not yet answered)
     and `idle` once it has none; `offline` while the network is down, its socket lost, or its
     deployment of another wire contract holds it (sync/upgrade.yaml, Shown); `error` after a
