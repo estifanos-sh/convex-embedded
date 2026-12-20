@@ -158,11 +158,13 @@ service or credential, or shared infrastructure goes to the owner.
    contract and deletes the old path; no aliases or translation paths. The three frozen surfaces
    are the only ones read across versions: the outbox (`docs/spec/storage/outbox.md`, Frozen), the
    writes a store has not sent, kept in a format frozen for good, which a later version that cannot
-   read the store replays after emptying it; sealed data (`docs/spec/fields/sealed.yaml`, Frozen),
-   the envelopes, wraps, sender records and keyring entries only members' devices can write, in
-   layouts frozen for good, which every later version reads; and the lane-negotiation envelopes
-   (`docs/spec/sync/upgrade.yaml`, Envelope), the standing reads and handshake offers every version
-   answers, an open record read by name.
+   read the store replays after emptying it, and the items it holds of each local-table row and
+   `rejected` revision, carried by the commit that writes the row and moved to its kept files
+   (`docs/spec/storage/outbox.md`, Kept), so a later version that empties the store restores them;
+   sealed data (`docs/spec/fields/sealed.yaml`, Frozen), the envelopes, wraps, sender records and
+   keyring entries only members' devices can write, in layouts frozen for good, which every later
+   version reads; and the lane-negotiation envelopes (`docs/spec/sync/upgrade.yaml`, Envelope), the
+   standing reads and handshake offers every version answers, an open record read by name.
 10. **No state is implicit** (`docs/spec/principles.yaml`, Explicit). A value whose fields make
     sense only in some combinations is one sum type (Rust enum, TypeScript discriminated union,
     Swift enum, Kotlin sealed type), each variant holding exactly the data valid in it. A process's

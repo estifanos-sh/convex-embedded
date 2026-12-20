@@ -2873,7 +2873,7 @@ pub struct Outbox {
     /// docs/spec/storage/maintenance.md, Ordered
     started: u64,
     /// docs/spec/storage/outbox.md, Compact
-    pinned: [bool; 2],
+    copied: Copied,
     /// docs/spec/storage/outbox.md, Restored
     still: Weak<Still>,
     /// docs/spec/storage/outbox.md, Batch
@@ -2920,6 +2920,42 @@ enum Carry {
         failure: Option<StorageError>,
     },
     Failed(StorageError),
+}
+
+/// docs/spec/storage/lifecycle.yaml, Copied
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Copied {
+    One { named: Option<usize> },
+    Both,
+}
+
+impl Copied {
+    const fn fenced(kept: &Kept) -> Self {
+        Self::One {
+            named: if kept.runs.is_empty() {
+                None
+            } else {
+                Some(kept.file)
+            },
+        }
+    }
+
+    const fn laid(self, kept: &Kept) -> Self {
+        match (self, Self::fenced(kept)) {
+            (Self::One { named: None }, laid) => laid,
+            (Self::One { named: Some(file) }, Self::One { named: Some(now) }) if file != now => {
+                Self::Both
+            }
+            (copied, _) => copied,
+        }
+    }
+
+    const fn names(self, file: usize) -> bool {
+        match self {
+            Self::One { named } => matches!(named, Some(at) if at == file),
+            Self::Both => true,
+        }
+    }
 }
 
 /// docs/spec/storage/outbox.md, Compact
@@ -3344,7 +3380,7 @@ impl Outbox {
             durability: Durability::Unwritten,
             fencing: Handoff::Idle,
             started: 0,
-            pinned: [true; 2],
+            copied: Copied::Both,
             still: Weak::new(),
             carry: Carry::Idle,
             other: Other::Plain,
@@ -3994,9 +4030,7 @@ impl Outbox {
     fn named(&mut self) {
         self.naming = None;
         self.named = 0;
-        for (file, pinned) in self.pinned.iter_mut().enumerate() {
-            *pinned |= self.index.kept.names(file);
-        }
+        self.copied = self.copied.laid(&self.index.kept);
         for shelf in &mut self.retire {
             if *shelf == Shelf::Unnamed {
                 *shelf = Shelf::Retired;
@@ -5216,7 +5250,7 @@ impl Outbox {
         if !kept.left.is_empty()
             || self.other.left()
             || self.still()
-            || self.pinned[1 - from]
+            || self.copied.names(1 - from)
             || self.filled[from].saturating_sub(live) < live.max(RESERVE as u64)
         {
             return (kept, None);
@@ -5431,7 +5465,7 @@ impl Outbox {
             self.started = self.end;
         }
         self.durability = self.durability.ordered();
-        self.pinned = [self.index.kept.names(0), self.index.kept.names(1)];
+        self.copied = Copied::fenced(&self.index.kept);
         if self.other.earlier() || self.retire.contains(&Shelf::Retired) {
             written |= self.other.earlier();
             self.empty(|file| file.order());
@@ -5485,7 +5519,7 @@ impl Outbox {
 
     fn fenced(&mut self) {
         self.durability = Durability::Synced;
-        self.pinned = [self.index.kept.names(0), self.index.kept.names(1)];
+        self.copied = Copied::fenced(&self.index.kept);
     }
 
     /// docs/spec/storage/outbox.md, Live

@@ -43,7 +43,9 @@ Clear:
     sent and settled from (its queued pushes, the field replica their counters run in, the held
     state of each field a queued record writes, and the mappings of the minted ids the queue
     names), and its unsent writes stay in the outbox and land under their own principal
-    (Unpushed). Its rooms' records go with it, but for each room's own last header, so the
+    (Unpushed). Its local rows, `rejected` revisions and every other kept item of it leave the outbox too: its
+    commit carries the partition's `cleared` item and ends any restore the partition owes
+    (storage/outbox.md, Kept, Restored). Its rooms' records go with it, but for each room's own last header, so the
     device's room chain continues when its logs seat it again (sync/peers.yaml, Room, Forked).
     With nothing queued it takes a new replica at once; else its replica is reclaimed
     through the queue's last counter, so the queued records go under it until answered, a push

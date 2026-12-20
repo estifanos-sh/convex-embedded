@@ -348,3 +348,29 @@ Shut:
     - Embedded.Shut.length_holds
     - Embedded.Shut.lost_rewrites
     - Embedded.Shut.clean_skips
+
+Copied:
+  rule: >-
+    The kept files as the kept indexes since the last fence or barrier name them: while every one
+    landed since names one kept file (One), no index a power cut can read names the other, and a
+    copy may lay the kept items into it once no file of calls an open can fall back to names it
+    either, a fact each header's byte 11 holds rather than a state of this machine
+    (storage/outbox.md, Version, Compact), and the index naming it lands; from then until a fence or a barrier both are named
+    (Both) and no copy runs. An open names both until its first fence or barrier, since
+    the header it read may be one a power cut has yet to keep and the one before it name the other
+    file (storage/durability.md, Barrier). A move appends past the runs of the file the newest
+    index names in either, so no write reaches a byte an index a power cut can read names
+    (storage/outbox.md, Compact, Kept).
+  from: [storage/outbox.Compact, storage/outbox.Kept, principles.NoLoss, principles.Explicit]
+  machine:
+    states: { One: {}, Both: {} }
+    inputs: { Move: {}, Copy: {}, Fence: {}, Cut: {} }
+    transitions:
+      One: { Move: One, Copy: Both, Fence: One, Cut: Both }
+      Both: { Move: Both, Fence: One, Cut: Both }
+  lean:
+    - Embedded.Shelf.reach_inv
+    - Embedded.Shelf.truth
+    - Embedded.Shelf.copy_inv
+    - Embedded.Shelf.copied_clean
+    - Embedded.Shelf.copy_cost

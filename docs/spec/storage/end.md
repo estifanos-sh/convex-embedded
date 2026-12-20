@@ -27,7 +27,8 @@ codec refuses or that decodes to what its reader cannot take (storage/layout.md,
 step that read it ends, ends the instance as an unreadable store does at open:
 that call answers `EMBEDDED_STORE_ENDED`, and the core's reopen deletes the store's files
 first, its outbox kept and replayed (storage/outbox.md, Recovery); its unreadable bytes keep
-nothing else (storage/outbox.md, Kept). The calls in flight and those
+nothing beyond what the outbox already holds, its local rows and `rejected` revisions restored
+(storage/outbox.md, Kept, Restored). The calls in flight and those
 taken after are carried to the reopened instance as an emptying reset carries them (sync/reset.md,
 Carried), a scheduled job's run excepted.
 Once: damage met again in an instance whose open emptied the store refuses the next open
@@ -83,7 +84,7 @@ their publications. A commit of the device's store held across a reopen answers 
 holds it: the reopen reads back every frame the log holds, an unfenced tail included, writes them again and
 syncs them before it opens unless a clean close shut the file (storage/outbox.md, Rewritten), so a failed sync or a panic
 loses none, and the commit answers as it was only once that sync made it durable. A corrupt end empties the store,
-keeping only the outbox's calls (Corrupt). A held commit of the device's store whose push the outbox
+keeping only what the outbox holds, its calls and the items its commits kept (Corrupt). A held commit of the device's store whose push the outbox
 replays (storage/outbox.md, Reconcile) answers as that replay settles: as the device answered it once
 the deployment applies it, with the deployment's typed refusal once refused, and
 `EMBEDDED_COMMIT_INDETERMINATE` (Unknown) where the deployment's outcome is not known here or the

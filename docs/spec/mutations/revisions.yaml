@@ -317,7 +317,9 @@ Kept:
   rule: >-
     A revision is kept until the application `remove`s it; nothing collects one, the active one is
     never removed, a deleted row's are kept, and a `rejected` one, which its device alone holds, is
-    carried across an emptying of a store its build reads (storage/outbox.md, Kept).
+    kept in the outbox by the commit that writes it, as a `rejected` item of its own kind and never
+    as a row of the store's revisions table, whose name and fields stay the store's layout, and
+    carried across every emptying (storage/outbox.md, Items, Kept).
   from: [principles.NoLoss]
 
 Validators:

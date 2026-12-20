@@ -109,8 +109,8 @@ restore files it again, an own insert's as the row's id mapping, so a page landi
 the reset lands it under the id its device minted (First), and an id the application holds from
 before a reset reaches its row after it, online or offline, as before. Keeping costs one walk of
 the partition's lineage entries and of its mappings under minted ids, and one kept item a pair;
-restoring, one write each way a pair, one a rename. A store this build cannot read keeps none, as
-it keeps no row, and reads hosted ids afterward.
+restoring, one write each way a pair, one a rename. A store this build cannot read keeps none, its
+lineage unreadable, and reads hosted ids afterward.
 
 ## Replayed
 

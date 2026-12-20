@@ -9,15 +9,17 @@ before it answers leaves the answer to the reopened instance (storage/end.md, Re
 
 ## Setup
 
-A store nothing laid out is written only by the setup of its first install. Before that setup
-commits, keyspace work reads it as empty and assigns no name an ordinal, and any other write is
+A store nothing laid out is written only by the setup of its first install, whose commit also
+records that the store owes a restore in every partition (storage/outbox.md, Restored). Before
+that setup commits, keyspace work reads it as empty and assigns no name an ordinal, and any other write is
 refused `EMBEDDED_INVARIANT`, writing nothing.
 
 ## Candidate
 
 Preparation finds the schema active or prepares a candidate generation; units copy the active one
 in, run the queue policy, finalize, bind and hydrate it (dropped tables keeping no rows), check
-every row against the document validator whole, and cut over in a FULL commit. The copy carries a
+every row against the document validator whole, and cut over in a FULL commit, once the store
+synced and compacted its outbox whole (storage/outbox.md, Restored). The copy carries a
 held page's memberships and not its record (sync/pages.yaml, Attempt): the candidate keeps of each
 record only the ordinal its memberships are filed under, so the page opened again on the cut-over
 store finds the rows it held.
@@ -41,8 +43,9 @@ it, each stage before that one run once more to find it done.
 
 ## Failure
 
-Any failure keeps the active generation and releases the candidate; a row the target schema
-refuses is `EMBEDDED_DEFINITION`, naming generation, table, row and remedy: as Convex refuses a
+Any failure keeps the active generation and releases the candidate; a cutover whose compaction
+fails, or that finds a file of calls left, is `EMBEDDED_STORAGE` (storage/outbox.md, Restored); a
+row the target schema refuses is `EMBEDDED_DEFINITION`, naming generation, table, row and remedy: as Convex refuses a
 schema push its documents do not match, no retry of the same definition clears it.
 
 ## Replaced

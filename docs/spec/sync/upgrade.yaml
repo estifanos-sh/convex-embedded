@@ -129,16 +129,21 @@ Carried:
   rule: >-
     A device's new code takes up its old state with nothing to review or accept: its outbox reads
     every earlier format and replays each live call as the plain Convex call it is
-    (storage/outbox.md, Frozen, Reconcile), a store of another layout is emptied with what only it
-    holds kept first (storage/outbox.md, Kept), sealed data reads in every layout
+    (storage/outbox.md, Frozen, Reconcile), a store of another layout is emptied and restores what
+    only it held from the kept files, each local-table row and `rejected` revision as its last
+    commit kept it (storage/outbox.md, Kept, Restored), sealed data reads in every layout
     (fields/sealed.yaml, Frozen), and the envelope then attaches it. What a user may review is the
-    status the hold shows; what an upgrade can lose is nothing a write was.
+    status the hold shows; what an upgrade can lose is no write's data, only what a store of another
+    layout keeps nowhere else: a file awaiting its upload, which a replayed call that stored it (`ctx.storage.store`) stores
+    again and one uploaded through an upload URL does not, and
+    the pairs of device ids, read as hosted ids after (storage/outbox.md, Kept).
   from:
     [
       Serves,
       storage/outbox.Frozen,
       storage/outbox.Reconcile,
       storage/outbox.Kept,
+      storage/outbox.Restored,
       fields/sealed.Frozen,
       principles.NoLoss,
     ]
