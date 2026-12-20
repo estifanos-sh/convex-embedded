@@ -19,6 +19,7 @@
     "@convex-dev/bundle-analyzer": "catalog:",
     "esbuild": "catalog:",
     "fallow": "catalog:",
+    "jscpd": "catalog:",
     "spec-mapper": "workspace:*",
     "tsrs": "catalog:",
     "vite": "catalog:",

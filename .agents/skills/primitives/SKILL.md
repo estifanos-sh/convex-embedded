@@ -12,7 +12,9 @@ This page exists so the next feature starts from what is already here.
 
 **The rule:** a new piece of state is a key in an existing primitive, or a variant of its owner's
 state enum, unless you can name the job no primitive below does. If you can, write that reason on
-the type.
+the type. The same holds for behaviour: find the receiver that already does the job (`rg`,
+`fallow dupes --near <path>`) and reuse or extend it; write new code only when nothing fits, and
+name what you reused in the report. The per-edit hook reports a copy as you write it.
 
 ## Before you write state, answer these
 
@@ -222,3 +224,5 @@ the type.
    shapes no rule sees are checked by reading: two maps or sets keyed alike that must agree (one
    keyed record), a value cached beside its source (a getter), a call valid only after another (a
    state or typestate), a check on one thread and a write on another.
+8. Nothing repeats code that already exists: a copy is extracted into the receiver that owns the
+   behaviour, never a second copy or a generic helper beside it.

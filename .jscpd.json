@@ -1,0 +1,25 @@
+{
+  "path": ["crates", "packages/swift", "packages/kotlin"],
+  "format": ["rust", "swift", "kotlin"],
+  "ignore": [
+    "**/target/**",
+    "**/build/**",
+    "**/.build/**",
+    "packages/swift/Bench/**",
+    "crates/binding/src/call.rs",
+    "crates/remote/src/release.rs",
+    "crates/runtime/src/contract.rs",
+    "crates/seal/src/layout.rs",
+    "crates/storage/src/contract.rs",
+    "crates/storage/src/files.rs",
+    "crates/storage/src/types/push.rs",
+    "crates/value/src/codes.rs",
+    "crates/value/src/domain.rs",
+    "crates/value/src/limits.rs",
+    "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/EmbeddedErrorCode.kt",
+    "packages/kotlin/src/main/kotlin/sh/estifanos/convex/embedded/wire/**",
+    "packages/swift/Sources/ConvexEmbedded/ErrorCode.swift",
+    "packages/swift/Sources/ConvexEmbedded/Wire/**"
+  ],
+  "gitignore": true
+}

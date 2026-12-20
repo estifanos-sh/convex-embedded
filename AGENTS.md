@@ -30,17 +30,21 @@ Claude Code under `.claude/skills`); load the ones your task touches:
 
 ## How a task runs (owner, 2026-11-26: iterate as fast as possible)
 
-1. Read the code your task names and the spec rule it cites. Write the change.
-2. Compile once, at the end: `cargo fmt`, `vp fmt`, `cargo clippy -p <touched crate>
+1. Find what already does it: load `primitives` and search the area (`rg`, `fallow dupes --near
+   <path>`, `fallow inspect --file <path>`), then reuse or extend that primitive or receiver.
+   Write new code only when nothing fits. The per-edit hook reports a copy as you write it.
+2. Read the code your task names and the spec rule it cites. Write the change.
+3. Compile once, at the end: `cargo fmt`, `vp fmt`, `cargo clippy -p <touched crate>
    --all-features`, `vp check`. A failing build is fixed and built once more.
-3. Red first, green after: the oracle's seeds (`node packages/embedded/bench/run.ts --race oracle`).
+4. Red first, green after: the oracle's seeds (`node packages/embedded/bench/run.ts --race oracle`).
    Beyond that, run only the exact rows your task names, each once before and once after, and at
    most your own domain's `--race trace --domain <d>`. A red row is reported, not chased.
-4. Never run another race, a parity or fold sweep, `vp run checks`, `node tools/generate.ts`, a
+5. Never run another race, a parity or fold sweep, `vp run checks`, `node tools/generate.ts`, a
    platform build, a simulator, a live run on cloud previews (the release audit's alone) or a deploy: the landing gate runs the checks and generate, and the
    integrator runs the scale gates and audits once on main (`lanes-and-landing`).
    A lane that changes a spec `machine` runs `node tools/spec/emit.ts` (the Lean it generates).
-5. Report what changed, what ran and its numbers, and what was not measured.
+6. Report what changed, the primitive or receiver it reused (or why nothing fit), what ran and its
+   numbers, and what was not measured.
 
 A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
 

@@ -101,6 +101,25 @@
     "~convex"
   ],
   "ignorePatterns": ["dist/**", "**/_generated/**"],
+  "duplicates": {
+    "normalization": { "ignoreIdentifiers": true, "consistentIdentifiers": true },
+    "ignore": [
+      "bench/**",
+      "packages/embedded/bench/**",
+      "**/_embedded/**",
+      "packages/embedded/src/browser/coordinator/contract.ts",
+      "packages/embedded/src/bundler/contract.ts",
+      "packages/embedded/src/contract/generated.ts",
+      "packages/embedded/src/lib/domain.ts",
+      "packages/embedded/src/lib/files.ts",
+      "packages/embedded/src/lib/icu.ts",
+      "packages/embedded/src/lib/limits.ts",
+      "packages/embedded/src/lib/sealed.ts",
+      "packages/embedded/src/native/contract.ts",
+      "packages/embedded/src/storage/call.ts",
+      "packages/embedded/src/storage/contract.ts"
+    ]
+  },
   "ignoreUnresolvedImports": [
     "**/wasm/index.wasm",
     "**/thread/browser-worker.mjs",

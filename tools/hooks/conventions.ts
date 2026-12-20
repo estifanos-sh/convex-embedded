@@ -5,12 +5,14 @@
 //
 // It runs on every save, so it stays well under a second: node builtins and Oxc's parser in
 // process, every check of every file at once, and nothing that reads the whole workspace but
-// `tools/citations.ts` for a Markdown edit. A comment or a cast is judged against the file at the lane's base, the newest
+// `tools/citations.ts` for a Markdown edit and the clone scans (fallow and jscpd, under a second
+// each). A comment, a cast or a clone is judged against the file at the lane's base, the newest
 // commit of `main` under the working copy, so it reports what the lane added, not older debt; in
 // an area of the governed code whose prose `tools/spec/baseline.json` holds at 0, every prose
 // comment of the file is reported.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseSync, Visitor } from "vite-plus";
 import { Source } from "../spec/comments.ts";
@@ -18,6 +20,10 @@ import { type Citation, Citations, Library, Spec } from "../spec/spec.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const SOURCES = new Set([".ts", ".mts", ".cts", ".tsx", ".rs"]);
+// Clones: fallow reads the TypeScript and jscpd these, each scoped by its config
+// (`.fallowrc.json` duplicates, `.jscpd.json`).
+const NATIVE = new Set([".rs", ".swift", ".kt"]);
+const HUNK = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm;
 const BASE = "heads(::@ & ::main)";
 const PATCHED = /^\*\*\* (?:Add File|Update File|Move to): (.+)$/gm;
 const GENERATED =
@@ -183,9 +189,8 @@ const allowed = (area: string): number => {
   return number(field(prose, area));
 };
 
-const judged = async (file: string): Promise<string[]> => {
+const judged = (file: string, before: string | undefined): string[] => {
   const text = readFileSync(join(ROOT, file), "utf8");
-  const before = await base(file);
   const source = new Source(file, text);
   const comments = source.comments;
   const earlier = before === undefined ? [] : new Source(file, before).comments;
@@ -234,6 +239,90 @@ const casted = (file: string, text: string, before: string | undefined): string[
   return [
     `${file} cast: ${castsBefore} → ${casts.length} \`as\` or \`!\` casts (lines ${casts.map((match) => match.line).join(", ")}); a cast papers over a type mismatch: change the types, decode at the boundary, or narrow with a check.`,
   ];
+};
+
+interface Span {
+  file: string;
+  start: number;
+  end: number;
+}
+
+// The line ranges of a file the lane added: the whole file when the base does not hold it.
+const added = async (file: string, before: string | undefined): Promise<[number, number][]> => {
+  if (before === undefined) return [[1, Number.MAX_SAFE_INTEGER]];
+  const dir = mkdtempSync(join(tmpdir(), "conventions-"));
+  try {
+    writeFileSync(join(dir, "base"), before);
+    const { out } = await output("git", [
+      "diff",
+      "--no-index",
+      "--no-color",
+      "-U0",
+      "--",
+      join(dir, "base"),
+      file,
+    ]);
+    return [...out.matchAll(HUNK)]
+      .map(([, start = "0", count = "1"]): [number, number] => [+start, +start + +count - 1])
+      .filter(([start, end]) => end >= start);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+// Every clone group the file is part of, as the spans of its copies.
+const groups = async (file: string): Promise<Span[][]> => {
+  if (!NATIVE.has(extname(file))) {
+    const { out } = await output(bin("fallow"), [
+      "dupes",
+      file,
+      "-q",
+      "--format",
+      "json",
+      "--no-fragments",
+    ]);
+    return list(field(json(out), "clone_groups")).map((group) =>
+      list(field(group, "instances")).map((copy) => ({
+        file: text(field(copy, "file")),
+        start: number(field(copy, "start_line")),
+        end: number(field(copy, "end_line")),
+      })),
+    );
+  }
+  const dir = mkdtempSync(join(tmpdir(), "conventions-"));
+  try {
+    await output(bin("jscpd"), ["-s", "-r", "json", "-o", dir]);
+    const report = join(dir, "jscpd-report.json");
+    const found = existsSync(report) ? json(readFileSync(report, "utf8")) : undefined;
+    return list(field(found, "duplicates")).map((pair) =>
+      ["firstFile", "secondFile"].map((side) => ({
+        file: text(field(field(pair, side), "name")),
+        start: number(field(field(pair, side), "start")),
+        end: number(field(field(pair, side), "end")),
+      })),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+// A clone whose copy in this file overlaps lines the lane added: the agent sees the code that
+// already does the job while it writes the copy, not when the landing gate refuses it.
+const cloned = async (file: string, before: string | undefined): Promise<string[]> => {
+  const [ranges, found] = await Promise.all([added(file, before), groups(file)]);
+  return found.flatMap((spans) => {
+    const copy = spans.find(
+      (span) =>
+        span.file === file && ranges.some(([start, end]) => span.start <= end && start <= span.end),
+    );
+    if (copy === undefined) return [];
+    const others = spans
+      .filter((span) => span !== copy)
+      .map((span) => `${span.file}:${span.start}-${span.end}`);
+    return [
+      `${file}:${copy.start}-${copy.end} clone: repeats ${others.join(", ")}; reuse or extend that code, moving it into the module that owns the behaviour, instead of copying it. Write new code only when nothing fits, and say in the report why.`,
+    ];
+  });
 };
 
 const shaped = async (files: string[]): Promise<string[]> => {
@@ -323,12 +412,19 @@ const main = async (): Promise<number> => {
   const files = touched(json(Buffer.concat(chunks).toString("utf8")));
   const generated = files.filter((file) => GENERATED.test(file));
   const sources = files.filter((file) => SOURCES.has(extname(file)) && !generated.includes(file));
+  const copied = files.filter(
+    (file) =>
+      (SOURCES.has(extname(file)) || NATIVE.has(extname(file))) && !generated.includes(file),
+  );
+  const bases = new Map(
+    await Promise.all(copied.map(async (file) => [file, await base(file)] as const)),
+  );
   const groups = await Promise.all([
     shaped(sources.filter((file) => file.endsWith(".rs"))),
     linted(sources.filter((file) => !file.endsWith(".rs"))),
     formatted(sources.filter((file) => file.endsWith(".rs"))),
     cited(files.filter((file) => HARNESS.test(file))),
-    ...sources.map((file) => judged(file)),
+    ...copied.map((file) => cloned(file, bases.get(file))),
   ]);
   const findings = [
     ...generated.map(
@@ -336,6 +432,7 @@ const main = async (): Promise<number> => {
         `${file} generated: \`node tools/generate.ts\` writes this file; change its source and regenerate.`,
     ),
     ...groups.flat(),
+    ...sources.flatMap((file) => judged(file, bases.get(file))),
     ...specified(files.filter((file) => sources.includes(file) || RULED.test(file))),
   ];
   if (findings.length === 0) return 0;
