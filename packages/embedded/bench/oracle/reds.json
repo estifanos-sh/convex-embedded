@@ -155,61 +155,27 @@
   },
   {
     "side": "oracle",
-    "class": "whole | device # shows page # with no meta",
-    "steps": [
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "trash",
-        "at": 1,
-        "page": 1
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "typed-failures (T-01a29208-74ac)",
-    "cause": "a page trashed online, its device then offline while the trash lands and its expiry purges the page and its meta: once quiet the device still shows the page with no meta (principles.Deterministic: a page appears whole)"
-  },
-  {
-    "side": "oracle",
     "class": "kept | device # shows block # the deployment does not hold",
     "steps": [
       {
         "op": "remove",
-        "at": 1,
-        "block": 0
-      },
-      {
-        "op": "split",
         "at": 0,
-        "block": 0
+        "block": 1
       },
       {
         "op": "serve",
-        "at": 1
+        "at": 0
       },
       {
-        "op": "type",
-        "at": 0,
-        "block": 0
+        "op": "reconnect",
+        "at": 0
       },
       {
         "op": "quiet"
       }
     ],
     "owner": "storage (T-01a2923c)",
-    "cause": "a block removed by the co-member while this device split and typed into it, both refused: once quiet the device still shows the block (principles.Deterministic: online, an answer is the deployment's)"
+    "cause": "a block this device removed, its push served and its connection redialed: once quiet the device still shows the block (principles.Deterministic: online, an answer is the deployment's)"
   },
   {
     "side": "oracle",
