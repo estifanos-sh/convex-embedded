@@ -298,10 +298,11 @@ type Json = Record<string, any>;
 
 const SKIP = new Set(["id", "span", "docs", "links", "crate_id", "has_body", "visibility"]);
 
-// The cfg predicates that select by the machine rustdoc runs on: an item guarded by one is absent
-// from the documentation on every other, so the surface leaves it out, and an identity derives
-// from the contract alone (docs/spec/sync/contracts.yaml, Linked).
-const MACHINE = /name: "(?:unix|windows|target_[a-z_]+)"/;
+// The cfg predicates that select by the operating system rustdoc runs on: an item guarded by one is
+// absent from the documentation on every other, so the surface leaves it out, and an identity
+// derives from the contract alone (docs/spec/sync/contracts.yaml, Derived). `target_arch` and
+// `unix` hold alike on every host, so the items they guard stay in it.
+const MACHINE = /name: "target_(?:os|vendor|env|abi)"/;
 
 // A `#[cfg]` is kept as a debug-printed `CfgTrace` string whose nodes carry `file:line:col` spans.
 const SOURCE_SPAN = /,? ?(?:span: )?[\w./-]+\.rs:\d+:\d+: \d+:\d+ \(#\d+\)/g;
@@ -346,7 +347,9 @@ export class Rustdoc {
       case "enum":
         return {
           generics: this.clean(inner.generics),
-          variants: inner.variants.map((variant: unknown) => this.item(String(variant))),
+          variants: inner.variants
+            .filter((variant: unknown) => !Rustdoc.machine(this.#index[String(variant)]))
+            .map((variant: unknown) => this.item(String(variant))),
           impls: this.impls(inner.impls),
         };
       case "variant":
@@ -432,7 +435,12 @@ export class Rustdoc {
       if (!SKIP.has(key)) cleaned[key] = this.clean(entry);
     }
     const resolved = this.#paths[String((value as Json).id)];
-    if ("path" in value && resolved !== undefined) cleaned.path = resolved.path.join("::");
+    // A type of another crate is named by that crate and its name: the module it sits in is the
+    // crate's own layout, which `libc` differs in by operating system.
+    if ("path" in value && resolved !== undefined) {
+      const path: string[] = resolved.path;
+      cleaned.path = resolved.crate_id === 0 ? path.join("::") : `${path[0]}::${path.at(-1)}`;
+    }
     return cleaned;
   }
 }
