@@ -57,7 +57,7 @@ import type {
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
-import type { Audience, Stated } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
@@ -326,11 +326,8 @@ export class Capture implements HostedWriter {
       const held = value[sealed.field];
       if (held === undefined || held instanceof ArrayBuffer) continue;
       const row = value[sealed.audience] ?? current?.[sealed.audience];
-      const keyed = this.installation.placements.keyed[sealed.table];
       const id = typeof row === "string" ? this.real.normalizeId(sealed.table, row) : null;
-      const audience = id === null ? null : await this.row(sealed.table, id);
-      const keyless =
-        keyed !== undefined && audience !== null && audience[keyed.field] !== keyed.keyed;
+      const keyless = id !== null && (await this.keyless(sealed.table, id));
       const enveloped =
         Capture.#filed(sealed.validator) && typeof held === "string"
           ? (
@@ -350,6 +347,15 @@ export class Capture implements HostedWriter {
           `${table}.${sealed.field} holds a plain value in a keyed audience: only a keyless audience's sealed field is plain.`,
         );
     }
+  }
+
+  /** {@link Rooted} */
+  async keyless(table: string, id: GenericId<string>): Promise<boolean> {
+    if (this.installation.placements.keyed[table] === undefined) return false;
+    return await this.#ask.runQuery(this.installation.component.keyrings.keyless, {
+      table,
+      row: id,
+    });
   }
 
   /** {@link Stated} */

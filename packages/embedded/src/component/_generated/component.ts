@@ -1855,6 +1855,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
+      keyless: FunctionReference<
+        "query",
+        "internal",
+        { row: string; table: string },
+        boolean,
+        Name
+      >;
       recipients: FunctionReference<
         "query",
         "internal",

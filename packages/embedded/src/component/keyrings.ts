@@ -12,6 +12,7 @@ import {
 } from "./keyring";
 import { Reaper } from "./reaper";
 import { internalMutation, mutation, query } from "./server";
+import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Appended, Invited, Retained } from "../../../../docs/spec/sync/keys.yaml";
 
 export const experimental_reuseContext = true;
@@ -129,6 +130,17 @@ export const find = query({
     return v.array(v.string());
   },
   handler: async (ctx, { principal, name, user }) => new Keyrings(ctx).find(principal, name, user),
+});
+
+/** {@link Rooted} */
+export const keyless = query({
+  get args() {
+    return { table: v.string(), row: v.string() };
+  },
+  get returns() {
+    return v.boolean();
+  },
+  handler: async (ctx, { table, row }) => await new Keyrings(ctx).keyless(table, row),
 });
 
 /** {@link Invited} */

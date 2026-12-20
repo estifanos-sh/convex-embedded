@@ -114,7 +114,7 @@ export class Mutation {
   ): Promise<{ result: unknown; capture: Capture }> {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
-    await this.declaration.sealed.ensure(run.capture, this.installation.placements.keyed, authored);
+    await this.declaration.sealed.ensure(run.capture, authored);
     try {
       const result = await run.handle(this.handler, authored);
       run.opens.unsealed();

@@ -324,6 +324,17 @@ Call:
     deployment holds.
   from: [Envelope, Blind, runtime/tabs.Receipt, principles.NoLoss]
 
+Rooted:
+  rule: >-
+    The deployment reads whether an audience row is keyed from its roots alone (sync/keys.yaml,
+    Generation), never a field of the row: the row is keyed while the component holds a root of it,
+    under its hosted id or its lineage, staged, keyed or succeeded, and keyless otherwise, a row no
+    root names included, since only a member's device writes a sealed field and it roots the row
+    it seals to first. So checking a call's or a write's plain value against its audience reads the
+    root's status by its index and never the audience row, whatever that row holds. An audience
+    table marking no `e.keyed` field is keyed, as Audience states, and reads nothing.
+  from: [Audience, sync/keys.Generation, principles.OnePath, principles.Cost]
+
 Unkeyed:
   rule: >-
     A call whose sealed argument names an audience whose verified log, newest generation or own

@@ -20,7 +20,7 @@ import {
   readWrap,
 } from "../lib/sealed";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import type { Suited } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Rooted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Homes } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Anchored,
@@ -949,6 +949,22 @@ export class Keyrings {
     }
     const head = await this.#newest(this.ctx, name.table, name.row);
     return head !== null && (await this.#seat(principal, head)) !== undefined ? [head.root] : [];
+  }
+
+  /** {@link Rooted} */
+  async keyless(table: string, row: string): Promise<boolean> {
+    const [lineage = row] = await new Lineage(this.ctx.db).of([{ table, id: row }]);
+    for (const named of new Set([row, lineage]))
+      for (const kind of ["staged", "keyed", "succeeded"] as const) {
+        const head = await this.ctx.db
+          .query("keyrings")
+          .withIndex("by_table_and_row_and_status", (q) =>
+            q.eq("table", table).eq("row", named).eq("status.kind", kind),
+          )
+          .first();
+        if (head !== null) return false;
+      }
+    return true;
   }
 
   /** {@link Succeeded}, {@link Hosted} */

@@ -6,9 +6,14 @@ import { Reader } from "../lib/reader";
 import { readHeader, readNamed } from "../lib/sealed";
 import { Suite } from "../lib/suite";
 import { encodeValidator, sealedArguments } from "../schema/meta";
-import type { EmbeddedSchemaPlacements } from "../schema/define";
 import type { Capture } from "./capture";
-import type { Audience, Call, Redacted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
+import type {
+  Audience,
+  Call,
+  Redacted,
+  Rooted,
+  Suited,
+} from "../../../../docs/spec/fields/sealed.yaml";
 
 const TAG = 16;
 
@@ -30,20 +35,15 @@ export class SealedArgs {
       }));
   }
 
-  /** {@link Redacted}, {@link Suited}, {@link Audience} */
-  async ensure(
-    capture: Capture,
-    keyed: EmbeddedSchemaPlacements["keyed"],
-    authored: Record<string, unknown>,
-  ): Promise<void> {
+  /** {@link Redacted}, {@link Suited}, {@link Audience}, {@link Rooted} */
+  async ensure(capture: Capture, authored: Record<string, unknown>): Promise<void> {
     const keyless = new Map<string, boolean>();
     for (const { name, audience, inner } of this.#named) {
       const value = authored[name];
       if (value === undefined && this.fields[name]?.isOptional === "optional") continue;
       if (SealedArgs.#envelope(value)) continue;
       const verdict =
-        keyless.get(audience) ??
-        (await this.#keyless(capture, keyed, audience, authored[audience]));
+        keyless.get(audience) ?? (await this.#keyless(capture, audience, authored[audience]));
       keyless.set(audience, verdict);
       if (verdict) {
         try {
@@ -72,21 +72,12 @@ export class SealedArgs {
   }
 
   /** {@link Audience} */
-  async #keyless(
-    capture: Capture,
-    keyed: EmbeddedSchemaPlacements["keyed"],
-    audience: string,
-    row: unknown,
-  ): Promise<boolean> {
+  async #keyless(capture: Capture, audience: string, row: unknown): Promise<boolean> {
     const validator = this.fields[audience];
     if (validator === undefined) return true;
     if (validator.kind !== "id" || typeof row !== "string") return false;
-    const table = validator.tableName;
-    const marked = keyed[table];
-    const id = capture.normalizeId(table, row);
-    if (marked === undefined || id === null) return false;
-    const doc = await capture.row(table, id);
-    return doc !== null && doc[marked.field] !== marked.keyed;
+    const id = capture.normalizeId(validator.tableName, row);
+    return id !== null && (await capture.keyless(validator.tableName, id));
   }
 
   static #envelope(this: void, value: unknown): boolean {

@@ -224,11 +224,7 @@ export class Replays {
     opened: Opened,
   ): Promise<Joined> {
     const run = new Run(ctx, this.mutation.installation, undefined, join, opened);
-    await this.mutation.declaration.sealed.ensure(
-      run.capture,
-      this.mutation.installation.placements.keyed,
-      authored,
-    );
+    await this.mutation.declaration.sealed.ensure(run.capture, authored);
     const handled = await run.handle(this.mutation.handler, authored);
     const value = handled === undefined ? null : handled;
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
@@ -357,11 +353,7 @@ export class Replays {
     }
     for (const { table, rowId, name, value } of step.left)
       run.capture.head(table, rowId, name, value);
-    await this.mutation.declaration.sealed.ensure(
-      run.capture,
-      installation.placements.keyed,
-      authored,
-    );
+    await this.mutation.declaration.sealed.ensure(run.capture, authored);
     const handed = this.handed(
       authored,
       step.argued ?? [],
