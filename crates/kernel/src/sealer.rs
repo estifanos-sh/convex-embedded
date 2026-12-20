@@ -690,15 +690,9 @@ impl Sealer {
             return Ok(borne);
         };
         let floor = i64::try_from(floor).unwrap_or(i64::MAX);
-        let mut next = envelope.after(Some((floor, "")))?;
-        if let Some(at) = next
-            .as_ref()
-            .filter(|queued| queued.push.commit_seq == floor)
-        {
-            let id = at.push.mutation_id.clone();
-            next = envelope.after(Some((floor, id.as_str())))?;
-        }
-        let held = next.map(|queued| queued.push.counter);
+        let held = envelope
+            .after(Some((floor, "")))?
+            .map(|queued| queued.push.counter);
         Ok(match (held, borne) {
             (Some(held), Some(borne)) => Some(held.min(borne)),
             (held, borne) => held.or(borne),
