@@ -471,12 +471,9 @@ private struct PageTree: UIViewRepresentable {
   final class Lines: NSObject, UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate, UITableViewDropDelegate {
     private var tree: PageTree?
     private weak var view: UITableView?
-    /// The lines the table shows, in order: the table's own copy, changed in place where the
-    /// space's lines changed, so no landing copies the whole list.
-    private var lines: [TreeItem] = []
-    /// The first line a drop moved here ahead of the space's next answer, nil while none did.
-    private var moved: Int?
-    private var opened: Set<PageID> = []
+    /// How many of the space's lines the table holds rows for: the count before a change it has
+    /// not applied yet. The lines themselves are the space's (`SpaceModel.lines`).
+    private var count = 0
     private var end: End?
     private var failure: Failure?
 
@@ -500,9 +497,8 @@ private struct PageTree: UIViewRepresentable {
         self?.measure(view)
         view.reloadData()
       }
-      lines.append(contentsOf: tree.space.lines)
+      count = tree.space.lines.count
       _ = tree.space.take()
-      opened = tree.expanded
       failure = tree.failure
       end = Self.end(tree)
       return view
@@ -528,46 +524,40 @@ private struct PageTree: UIViewRepresentable {
       return top.failed != nil ? .failed : top.more ? .ahead : .read
     }
 
-    /// Changes the table from the lines it shows to the space's: the lines before the first one the
-    /// space or a drop rewrote stay unread, of the rest those both share at their start and end
-    /// stay, the span between is replaced, and a staying line is laid again only when its own line,
-    /// its disclosure or the list's end changed. A landing page appends its lines, so what it costs
-    /// is its own rows.
+    /// Changes the table by what the space reports changed since it last read the lines: the
+    /// span between the lines both share at their start and end is replaced, and a staying line is
+    /// laid again only when its own line, its disclosure or the list's end changed. A landing page
+    /// appends its lines, so what it costs is its own rows.
     func show(_ tree: PageTree) {
       self.tree = tree
       guard let view else { return }
-      let from = min(tree.space.take(), moved ?? .max, lines.count)
-      moved = nil
-      let next = tree.space.lines
+      let change = tree.space.take()
+      let lines = tree.space.lines
       let end = Self.end(tree)
-      var changed: [Int] = []
-      func stays(_ old: TreeItem, _ new: TreeItem, at index: Int) -> Bool {
-        guard old.id == new.id else { return false }
-        if old != new {
-          changed.append(index)
-        } else if case .page(let row) = new, opened.contains(row.id) != tree.expanded.contains(row.id) {
-          changed.append(index)
-        } else if case .more(_, let depth) = new, depth == 0, end != self.end {
-          changed.append(index)
-        }
-        return true
-      }
-      var head = from
-      while head < lines.count, head < next.count, stays(lines[head], next[head], at: head) { head += 1 }
-      var tail = 0
-      while tail < lines.count - head, tail < next.count - head,
-        stays(lines[lines.count - 1 - tail], next[next.count - 1 - tail], at: next.count - 1 - tail)
-      {
-        tail += 1
-      }
-      let removed = (head..<(lines.count - tail)).map { IndexPath(row: $0, section: PageTree.pages) }
-      let inserted = (head..<(next.count - tail)).map { IndexPath(row: $0, section: PageTree.pages) }
+      let ended = end != self.end
       let failures = (failure != nil, tree.failure != nil)
       let refail = failure != nil && tree.failure != nil && failure != tree.failure
-      lines.replaceSubrange(from..., with: next[from...])
-      opened = tree.expanded
+      count = lines.count
       failure = tree.failure
       self.end = end
+      var removed: [IndexPath] = []
+      var inserted: [IndexPath] = []
+      var laid: [IndexPath] = []
+      var fresh = 0..<0
+      switch change {
+      case .none: break
+      case .whole:
+        view.reloadData()
+        return readOn(view)
+      case .span(let at, let gone, let added, let relaid):
+        removed = (at..<(at + gone)).map { IndexPath(row: $0, section: PageTree.pages) }
+        inserted = (at..<(at + added)).map { IndexPath(row: $0, section: PageTree.pages) }
+        laid = relaid.map { IndexPath(row: $0, section: PageTree.pages) }
+        fresh = at..<(at + added)
+      }
+      if ended, case .more(nil, 0)? = lines.last, !fresh.contains(lines.count - 1) {
+        laid.append(IndexPath(row: lines.count - 1, section: PageTree.pages))
+      }
       if !removed.isEmpty || !inserted.isEmpty || failures.0 != failures.1 {
         UIView.performWithoutAnimation {
           view.performBatchUpdates {
@@ -578,7 +568,6 @@ private struct PageTree: UIViewRepresentable {
           }
         }
       }
-      var laid = changed.map { IndexPath(row: $0, section: PageTree.pages) }
       if refail { laid.append(IndexPath(row: 0, section: PageTree.failed)) }
       if !laid.isEmpty { view.reconfigureRows(at: laid) }
       readOn(view)
@@ -587,8 +576,8 @@ private struct PageTree: UIViewRepresentable {
     /// The line that closes the list reads on as it shows, and one still showing once a page
     /// landed reads the next.
     private func readOn(_ view: UITableView) {
-      guard let tree, case .more(nil, 0)? = lines.last else { return }
-      let path = IndexPath(row: lines.count - 1, section: PageTree.pages)
+      guard let tree, case .more(nil, 0)? = tree.space.lines.last else { return }
+      let path = IndexPath(row: tree.space.lines.count - 1, section: PageTree.pages)
       let top = tree.space.level(nil)
       if top.status == .canLoadMore, view.indexPathsForVisibleRows?.contains(path) == true { top.loadMore() }
     }
@@ -598,7 +587,7 @@ private struct PageTree: UIViewRepresentable {
     }
 
     func tableView(_ view: UITableView, numberOfRowsInSection section: Int) -> Int {
-      section == PageTree.pages ? lines.count : 1
+      section == PageTree.pages ? count : 1
     }
 
     func tableView(_ view: UITableView, titleForFooterInSection section: Int) -> String? {
@@ -615,7 +604,7 @@ private struct PageTree: UIViewRepresentable {
         }
         return cell
       }
-      let item = lines[path.row]
+      let item = tree.space.lines[path.row]
       let open = if case .page(let row) = item { tree.expanded.contains(row.id) } else { false }
       #if DRILL
       let rendered = tree.rendered
@@ -630,11 +619,12 @@ private struct PageTree: UIViewRepresentable {
     }
 
     func tableView(_ view: UITableView, willDisplay cell: UITableViewCell, forRowAt path: IndexPath) {
-      if path.section == PageTree.pages, path.row == lines.count - 1 { readOn(view) }
+      if path.section == PageTree.pages, path.row == count - 1 { readOn(view) }
     }
 
     private func line(at path: IndexPath) -> TreeItem? {
-      path.section == PageTree.pages && path.row < lines.count ? lines[path.row] : nil
+      guard let lines = tree?.space.lines, path.section == PageTree.pages, path.row < lines.count else { return nil }
+      return lines[path.row]
     }
 
     private func page(at path: IndexPath) -> TreeRow? {
@@ -721,6 +711,7 @@ private struct PageTree: UIViewRepresentable {
     func tableView(
       _ view: UITableView, targetIndexPathForMoveFromRowAt source: IndexPath, toProposedIndexPath proposed: IndexPath
     ) -> IndexPath {
+      guard let lines = tree?.space.lines else { return proposed }
       let pages = lines.count - (lines.last.map { if case .more(nil, 0) = $0 { 1 } else { 0 } } ?? 0)
       guard proposed.section == PageTree.pages else { return IndexPath(row: max(0, pages - 1), section: PageTree.pages) }
       return IndexPath(row: min(proposed.row, max(0, pages - 1)), section: PageTree.pages)
@@ -729,9 +720,9 @@ private struct PageTree: UIViewRepresentable {
     /// A drop puts the page before the page it landed above, or after the last page when it landed
     /// at the end, as the list's own move did; the tree's next answer lays the lines again.
     func tableView(_ view: UITableView, moveRowAt source: IndexPath, to destination: IndexPath) {
-      guard let tree, case .page(let moved) = lines[source.row] else { return }
-      lines.insert(lines.remove(at: source.row), at: destination.row)
-      self.moved = min(self.moved ?? .max, source.row, destination.row)
+      guard let tree, case .page(let moved) = tree.space.lines[source.row] else { return }
+      tree.space.move(line: source.row, to: destination.row)
+      let lines = tree.space.lines
       let rows = lines.compactMap { item -> TreeRow? in
         if case .page(let row) = item, row.id != moved.id { row } else { nil }
       }
