@@ -10,10 +10,23 @@ import type { Rich } from "./rich.ts";
 export type Space = Opened<FunctionReturnType<typeof api.spaces.list>>[number];
 
 /** A page row as `pages:list`, `pages:search` and `pages:get` answer it, a private title opened. */
-export type Page = Opened<FunctionReturnType<typeof api.pages.list>>[number];
+export type Page = Opened<FunctionReturnType<typeof api.pages.list>>["page"][number];
 
 /** A block row as `blocks:search` answers it. */
 export type Hit = Opened<FunctionReturnType<typeof api.blocks.search>>["page"][number];
+
+/**
+ * A page id as a link names it, opaque to the app (Convex's `Id`): `pages:get` refuses one that
+ * names no row.
+ */
+function named(text: string): text is Id<"pages"> {
+  return text !== "";
+}
+
+/** The page id a link's text names, `undefined` for none. */
+export function decodePageId(text: string | undefined): Id<"pages"> | undefined {
+  return text !== undefined && named(text) ? text : undefined;
+}
 
 /** What the apps show in place of a sealed value this device holds no key to open. */
 export const LOCKED = "🔒 Locked";
@@ -75,114 +88,35 @@ export function spaceLocked(space: Space): boolean {
   return space.name !== null && unsealed(space.name.name) === undefined;
 }
 
-/** A space's detail line: "Sealed · Locked · View only · 3 pages", the count once it is known. */
-export function spaceDetail(space: Space, count: number | undefined): string {
+/** A space's detail line: "Sealed · Locked · View only". */
+export function spaceDetail(space: Space): string {
   return [
     space.space.kind === "private" ? "Sealed" : "Shared",
     ...(spaceLocked(space) ? ["Locked"] : []),
     ...(space.member.role === "viewer" ? ["View only"] : []),
-    ...(count === undefined || count === 0 ? [] : [count === 1 ? "1 page" : `${count} pages`]),
   ].join(" · ");
-}
-
-/** One visible row of a space's page tree, as the sidebar draws it. */
-export interface Row {
-  readonly page: Id<"pages">;
-  /** The page row once a page of `pages:list` delivered it; the tree may name it first. */
-  readonly row?: Page;
-  readonly depth: number;
-  readonly parent: Id<"pages"> | null;
-  readonly children: boolean;
 }
 
 /** Where a drag over a row would put the dragged page. */
 export type Drop = "before" | "inside" | "after";
 
+/** Where a drop puts a page: under `parent` after its sibling `after`, as `pages:move` takes it. */
+export interface Place {
+  readonly parent: Id<"pages"> | null;
+  readonly after: Id<"pages"> | null;
+}
+
 /**
- * A space's page tree as the sidebar shows it: the space row's `pages` tree in pre-order joined
- * to the page rows loaded so far, a trashed page hiding with its subpages. Built whole from one
- * answer of each, in one pass over the nodes.
+ * Where a drop `where` relative to `target` puts a page: before or after it among its siblings
+ * (`previous` the sibling shown before it), or first inside it.
  */
-export class Tree {
-  readonly rows: readonly Row[];
-  readonly #nodes: readonly { readonly page: Id<"pages">; readonly parent: Id<"pages"> | null }[];
-
-  /**
-   * @param nodes The space's `pages` tree as the space row holds it.
-   * @param pages The page rows loaded so far, by id.
-   * @param collapsed The pages whose subpages the sidebar hides.
-   */
-  constructor(
-    nodes: readonly {
-      readonly _id?: string;
-      readonly parent?: string | number;
-      readonly page: Id<"pages">;
-    }[],
-    pages: ReadonlyMap<Id<"pages">, Page>,
-    collapsed: ReadonlySet<Id<"pages">>,
-  ) {
-    const byKey = new Map<string, Id<"pages">>();
-    for (const node of nodes) if (node._id !== undefined) byKey.set(node._id, node.page);
-    this.#nodes = nodes.map((node) => ({
-      page: node.page,
-      parent: typeof node.parent === "string" ? (byKey.get(node.parent) ?? null) : null,
-    }));
-    const parents = new Set(
-      this.#nodes.flatMap((node) => (node.parent === null ? [] : [node.parent])),
-    );
-    const depth = new Map<Id<"pages">, number>();
-    const hidden = new Set<Id<"pages">>();
-    const rows: Row[] = [];
-    for (const node of this.#nodes) {
-      const row = pages.get(node.page);
-      const level = node.parent === null ? 0 : (depth.get(node.parent) ?? 0) + 1;
-      depth.set(node.page, level);
-      const under = node.parent !== null && hidden.has(node.parent);
-      if (under || row?.trashedAt !== undefined) {
-        hidden.add(node.page);
-        continue;
-      }
-      if (collapsed.has(node.page)) hidden.add(node.page);
-      rows.push({
-        page: node.page,
-        row,
-        depth: level,
-        parent: node.parent,
-        children: parents.has(node.page),
-      });
-    }
-    this.rows = rows;
-  }
-
-  /**
-   * The `pages:move` arguments that put `page` `where` relative to `target`: before or after it
-   * among its siblings, or last inside it; `undefined` when the drop would put a page inside itself.
-   */
-  moved(
-    page: Id<"pages">,
-    target: Id<"pages">,
-    where: Drop,
-  ): { parent: Id<"pages"> | null; after: Id<"pages"> | null } | undefined {
-    if (page === target || this.#beneath(page, target)) return undefined;
-    const at = this.#nodes.find((node) => node.page === target);
-    if (at === undefined) return undefined;
-    const parent = where === "inside" ? target : at.parent;
-    const siblings = this.#nodes
-      .filter((node) => node.parent === parent && node.page !== page)
-      .map((node) => node.page);
-    if (where === "inside") return { parent, after: siblings.at(-1) ?? null };
-    if (where === "after") return { parent, after: target };
-    const index = siblings.indexOf(target);
-    return { parent, after: index > 0 ? (siblings[index - 1] ?? null) : null };
-  }
-
-  /** Whether `page` lies beneath `ancestor`. */
-  #beneath(ancestor: Id<"pages">, page: Id<"pages">): boolean {
-    const parents = new Map(this.#nodes.map((node) => [node.page, node.parent]));
-    for (let at = parents.get(page) ?? null; at !== null; at = parents.get(at) ?? null)
-      if (at === ancestor) return true;
-    return false;
-  }
+export function place(
+  target: Pick<Page, "_id" | "parent">,
+  previous: Id<"pages"> | null,
+  where: Drop,
+): Place {
+  if (where === "inside") return { parent: target._id, after: null };
+  return { parent: target.parent ?? null, after: where === "after" ? target._id : previous };
 }
 
 /** A search result, grouped as the search screen shows them. */
@@ -234,8 +168,8 @@ export function results(titles: readonly Page[], hits: readonly Hit[], query: st
 
 /**
  * A private space's results: its titles are sealed, so no index of the deployment's matches them,
- * and the device matches the titles it opened, never one it holds sealed: each word of `query` a prefix of a word of the
- * title. Its cost is the space's page count.
+ * and the device matches the titles of the pages of `pages:list` loaded so far, never one it holds
+ * sealed: each word of `query` a prefix of a word of the title. Its cost is the pages loaded.
  */
 export function opened(pages: readonly Page[], query: string): Result[] {
   const words = query
@@ -251,29 +185,4 @@ export function opened(pages: readonly Page[], query: string): Result[] {
       return words.every((word) => held.some((each) => each.startsWith(word)));
     })
     .map((page): Result => ({ kind: "page", page }));
-}
-
-/**
- * The pages above `page` in a space's tree, the topmost first, as a breadcrumb names them; empty
- * for a top-level page or one the tree does not hold.
- */
-export function ancestors(
-  nodes: readonly {
-    readonly _id?: string;
-    readonly parent?: string | number;
-    readonly page: Id<"pages">;
-  }[],
-  page: Id<"pages">,
-): Id<"pages">[] {
-  const byKey = new Map<string, (typeof nodes)[number]>();
-  for (const node of nodes) if (node._id !== undefined) byKey.set(node._id, node);
-  const chain: Id<"pages">[] = [];
-  let at = nodes.find((node) => node.page === page);
-  const seen = new Set<string>();
-  while (at !== undefined && typeof at.parent === "string" && !seen.has(at.parent)) {
-    seen.add(at.parent);
-    at = byKey.get(at.parent);
-    if (at !== undefined) chain.unshift(at.page);
-  }
-  return chain;
 }

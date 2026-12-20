@@ -314,14 +314,12 @@ class Workspace(
     }
 
     suspend fun createPage(space: SpaceId, parent: PageId?, replace: Boolean) {
-        val tree = entry(space)?.let { space(space).tree(it) }
-        val after = tree?.last(parent)
         val id = call<PageId>(
             "pages:create",
             mapOf(
                 "space" to space.raw,
                 "parent" to parent?.raw,
-                "after" to after?.raw,
+                "after" to null,
                 "title" to "",
             ),
         ) ?: return
@@ -375,10 +373,9 @@ class Workspace(
 
     suspend fun purge(page: PageId) = run("pages:purge", mapOf("id" to page.raw))
 
-    suspend fun move(space: SpaceId, page: PageId, step: PageTree.Step) {
-        val entry = entry(space) ?: return
-        val (parent, after) = space(space).tree(entry).moved(page, step) ?: return
-        run("pages:move", mapOf("id" to page.raw, "parent" to parent?.raw, "after" to after?.raw))
+    suspend fun move(row: TreeRow, step: TreeRow.Step) {
+        val (parent, after) = row.moved(step) ?: return
+        run("pages:move", mapOf("id" to row.page.raw, "parent" to parent?.raw, "after" to after?.raw))
     }
 
     suspend fun unlock(value: String): Boolean =
@@ -471,26 +468,85 @@ class Workspace(
 }
 
 class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
-    val pages = workspace.client.live<List<PageRow>>(
-        workspace.scope,
-        "pages:list",
-        mapOf("space" to id.raw),
-    )
+    private var listed: Pages<PageRow>? = null
+    private val levels = HashMap<PageId?, Pages<PageRow>>()
+    private val watches = ArrayList<Job>()
+
+    /** The space's pages outside Trash, the last edited first (`pages:list`), held from the first read. */
+    val pages: Pages<PageRow>
+        get() = listed ?: workspace.client.pages<PageRow>(
+            workspace.scope,
+            "pages:list",
+            mapOf("space" to id.raw),
+            numItems = BATCH,
+        ) { it.id.raw }.also { listed = it }
 
     private var got: Live<SpaceEntry>? = null
 
-    private val _collapsed = MutableStateFlow<Set<PageId>>(emptySet())
-    val collapsed: StateFlow<Set<PageId>> = _collapsed.asStateFlow()
+    private val _expanded = MutableStateFlow<Set<PageId>>(emptySet())
 
-    fun tree(entry: SpaceEntry, collapsedIds: Set<PageId> = _collapsed.value): PageTree =
-        PageTree(entry.space.pages, pages.value.orEmpty().associateBy { it.id }, collapsedIds)
+    private val _tree = MutableStateFlow<List<TreeLine>>(emptyList())
 
-    fun toggleCollapse(page: PageId) {
-        _collapsed.update { current -> if (page in current) current - page else current + page }
+    /** The tree as the screen shows it: the top level, and under each expanded page its level. */
+    val tree: StateFlow<List<TreeLine>> = _tree.asStateFlow()
+
+    /** One level of the tree (`pages:children`), the top level when [parent] is null, held from the first read. */
+    fun level(parent: PageId?): Pages<PageRow> =
+        levels.getOrPut(parent) {
+            workspace.client.pages<PageRow>(
+                workspace.scope,
+                "pages:children",
+                mapOf("space" to id.raw, "parent" to parent?.raw),
+                numItems = BATCH,
+            ) { it.id.raw }.also { level ->
+                watches.add(workspace.scope.launch { level.state.collect { lay() } })
+            }
+        }
+
+    fun expanded(page: PageId): Boolean = page in _expanded.value
+
+    fun toggle(page: PageId) {
+        _expanded.update { current -> if (page in current) current - page else current + page }
+        lay()
     }
 
     fun expand(page: PageId) {
-        _collapsed.update { it - page }
+        _expanded.update { it + page }
+        lay()
+    }
+
+    /** The row of [page] among the pages the list or the tree loaded, null where none did. */
+    fun row(page: PageId): PageRow? =
+        listed?.results?.firstOrNull { it.id == page }
+            ?: levels.values.firstNotNullOfOrNull { level -> level.results.firstOrNull { it.id == page } }
+
+    private fun lay() {
+        val lines = ArrayList<TreeLine>()
+        lay(null, emptyList(), lines)
+        _tree.value = lines
+    }
+
+    private fun lay(parent: PageId?, above: List<PageId>, into: MutableList<TreeLine>) {
+        val level = level(parent)
+        val results = level.results
+        results.forEachIndexed { at, page ->
+            into.add(
+                TreeLine.Page(
+                    TreeRow(
+                        row = page,
+                        above = above,
+                        earlier = results.getOrNull(at - 2)?.id,
+                        previous = results.getOrNull(at - 1)?.id,
+                        next = results.getOrNull(at + 1)?.id,
+                    ),
+                ),
+            )
+            if (page.id in _expanded.value) lay(page.id, above + page.id, into)
+        }
+        val state = level.current
+        if (state is PagesState.Loaded && state.tail !is PagesState.Tail.Exhausted) {
+            into.add(TreeLine.More(parent, above.size))
+        }
     }
 
     fun heldFlow(): StateFlow<QueryState<SpaceEntry>> {
@@ -505,13 +561,21 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
     fun heldEntry(): SpaceEntry? = heldFlow().value.valueOrNull
 
     fun reopen() {
-        pages.reopen()
+        listed?.reopen()
+        levels.values.forEach { it.reopen() }
         got?.reopen()
     }
 
     fun close() {
-        pages.close()
+        watches.forEach { it.cancel() }
+        listed?.close()
+        levels.values.forEach { it.close() }
         got?.close()
+    }
+
+    private companion object {
+        /** How many pages of a list or a level of the tree the space asks for at a time. */
+        const val BATCH = 50.0
     }
 }
 
@@ -572,7 +636,10 @@ class SearchModel(private val workspace: Workspace) {
                 numItems = 16.0,
             ) { it.id.raw }
         }
-        val states = titles.map { it.second.state } + bodies.map { it.second.state }
+        val opened = workspace.spaces.value.orEmpty().filter { it.space.isPrivate }.map {
+            workspace.space(it.space.id).pages.state
+        }
+        val states = titles.map { it.second.state } + bodies.map { it.second.state } + opened
         asked = Searches(titles, bodies, workspace.scope.launch { merge(*states.toTypedArray()).collect { refresh() } })
         refresh()
     }
@@ -595,18 +662,18 @@ class SearchModel(private val workspace: Workspace) {
             found.results.filter { it.trashedAt == null }.map { PageMatch(it, space) }
         }
         val privatePages = workspace.spaces.value.orEmpty().filter { it.space.isPrivate }.flatMap { entry ->
-            workspace.space(entry.space.id).pages.value.orEmpty().filter { page ->
+            workspace.space(entry.space.id).pages.results.filter { page ->
                 val held = page.title.opened?.lowercase()?.split(Regex("\\s+"))
                 page.trashedAt == null && held != null && words.all { word -> held.any { it.startsWith(word) } }
             }.map { PageMatch(it, entry.space.id) }
         }
         val textHits = bodies.flatMap { (space, found) ->
-            val spacePages = workspace.space(space).pages.value.orEmpty().associateBy { it.id }
+            val model = workspace.space(space)
             found.results.map { hit ->
                 TextMatch(
                     hit = hit,
                     snippet = Snippet.of(hit.text, currentQuery),
-                    title = spacePages[hit.page]?.name.orEmpty(),
+                    title = model.row(hit.page)?.name.orEmpty(),
                     space = space,
                 )
             }
@@ -644,7 +711,7 @@ class TrashModel(private val workspace: Workspace) {
     val confirmPurge: StateFlow<PageRow?> = _confirmPurge.asStateFlow()
 
     /** One space's trashed pages, read while the space is in `spaces:list`. */
-    private class Held(val entry: SpaceEntry, val pages: Live<List<PageRow>>, val watch: Job)
+    private class Held(val entry: SpaceEntry, val pages: Pages<PageRow>, val watch: Job)
 
     /** Every listed space's read, by space, following the list as spaces arrive and leave. */
     private var held: Map<SpaceId, Held> = emptyMap()
@@ -677,21 +744,22 @@ class TrashModel(private val workspace: Workspace) {
     }
 
     private fun open(entry: SpaceEntry): Held {
-        val pages = workspace.client.live<List<PageRow>>(
+        val pages = workspace.client.pages<PageRow>(
             workspace.scope,
             "pages:trashed",
             mapOf("space" to entry.space.id.raw),
-        )
+            numItems = 50.0,
+        ) { it.id.raw }
         return Held(entry, pages, workspace.scope.launch(start = CoroutineStart.LAZY) { pages.state.collect { refresh() } })
     }
 
     private fun refresh() {
-        if (workspace.spaces.current is QueryState.Asked || held.values.any { it.pages.current is QueryState.Asked }) {
+        if (workspace.spaces.current is QueryState.Asked || held.values.any { it.pages.current is PagesState.LoadingFirst }) {
             _phase.value = Phase.Asked
             return
         }
         val rows = held.values
-            .flatMap { space -> space.pages.value.orEmpty().map { Item(space.entry, it) } }
+            .flatMap { space -> space.pages.results.map { Item(space.entry, it) } }
             .sortedByDescending { it.page.trashedAt ?: 0.0 }
         _phase.value = Phase.Ready(rows)
     }

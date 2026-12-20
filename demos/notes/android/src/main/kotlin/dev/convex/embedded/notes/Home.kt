@@ -393,12 +393,8 @@ private fun LazyListScope.homeSpacesSection(
 
 @Composable
 private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) {
-    val space = remember(entry.space.id) { workspace.space(entry.space.id) }
-    val pagesState by space.pages.state.collectAsStateWithLifecycle()
     val shownName = entry.name?.shown.orEmpty()
-    val count = pagesState.valueOrNull?.count { it.trashedAt == null }
     val sealedAway = entry.name?.name is Sealed.Locked
-    val failure = pagesState.failureOrNull
 
     ListItem(
         content = {
@@ -413,11 +409,9 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) 
             Text(
                 when {
                     sealedAway -> "Sealed · Locked"
-                    failure != null -> "Didn’t load · tap to retry"
                     else -> listOfNotNull(
                         if (entry.space.isPrivate) "Sealed" else "Shared",
                         if (!entry.member.role.canEdit) "View only" else null,
-                        count?.let { counted(it, "note") },
                     ).joinToString(" · ")
                 },
                 maxLines = 1,
@@ -439,19 +433,11 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) 
             }
         },
         trailingContent = {
-            if (count == null && !sealedAway && failure == null) {
-                CircularProgressIndicator(
-                    Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Glyph(
-                    Icon.disclosure,
-                    size = 20.dp,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Glyph(
+                Icon.disclosure,
+                size = 20.dp,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier.clickable { workspace.go(if (sealedAway && locked) Route.Locked else Route.Space(entry.space.id)) },
@@ -546,8 +532,9 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
     val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
     val space = remember(id) { workspace.space(id) }
     val heldState by space.heldFlow().collectAsStateWithLifecycle()
-    val pagesState by space.pages.state.collectAsStateWithLifecycle()
-    val collapsed by space.collapsed.collectAsStateWithLifecycle()
+    val top = remember(id) { space.level(null) }
+    val topState by top.state.collectAsStateWithLifecycle()
+    val tree by space.tree.collectAsStateWithLifecycle()
     val pinned by workspace.pinned.collectAsStateWithLifecycle()
 
     val entry = remember(spacesState, heldState, id) {
@@ -607,47 +594,60 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
             }
         },
     ) { padding ->
-        val tree = remember(entry, pagesState, collapsed) {
-            entry?.let { space.tree(it, collapsed) }
-        }
-        val rows = remember(tree) { tree?.rows?.filter { it.row != null }.orEmpty() }
-        val anyChildren = remember(rows) { rows.any { it.children } }
-
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = padding.calculateTopPadding() + 4.dp, bottom = 112.dp),
         ) {
             when {
-                entry == null || pagesState is QueryState.Asked -> item(key = "loading") {
+                entry == null || topState is PagesState.LoadingFirst -> item(key = "loading") {
                     Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
                 }
-                pagesState.failureOrNull != null && rows.isEmpty() -> item(key = "failed") {
-                    pagesState.failureOrNull?.let { err ->
+                topState.failureOrNull != null && tree.isEmpty() -> item(key = "failed") {
+                    topState.failureOrNull?.let { err ->
                         Empty("This space didn’t load", err, action = "Try again" to space::reopen)
                     }
                 }
-                rows.isEmpty() -> item(key = "empty") {
+                tree.isEmpty() -> item(key = "empty") {
                     Empty("No notes yet", null)
                 }
-                else -> itemsIndexed(rows, key = { _, row -> row.page.raw }) { index, row ->
-                    CardSlice(index, rows.size) {
+                else -> itemsIndexed(tree, key = { _, line -> line.key }) { index, line ->
+                    val depth = when (line) {
+                        is TreeLine.Page -> line.row.depth
+                        is TreeLine.More -> line.depth
+                    }
+                    CardSlice(index, tree.size) {
                         if (index > 0) {
                             HorizontalDivider(
-                                Modifier.padding(start = 16.dp + 16.dp * row.depth, end = 16.dp),
+                                Modifier.padding(start = 16.dp + 16.dp * depth, end = 16.dp),
                                 thickness = 0.5.dp,
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                             )
                         }
-                        TreeItem(
-                            workspace = workspace,
-                            entry = entry,
-                            space = space,
-                            tree = tree ?: space.tree(entry, collapsed),
-                            row = row,
-                            collapsed = row.page in collapsed,
-                            isPinned = row.page in pinned,
-                            showChevronSlot = anyChildren,
-                        )
+                        when (line) {
+                            is TreeLine.Page -> TreeItem(
+                                workspace = workspace,
+                                entry = entry,
+                                space = space,
+                                row = line.row,
+                                expanded = space.expanded(line.row.page),
+                                isPinned = line.row.page in pinned,
+                            )
+                            is TreeLine.More -> ListItem(
+                                content = {
+                                    Text(
+                                        "More notes",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                ),
+                                modifier = Modifier
+                                    .padding(start = 16.dp * depth)
+                                    .clickable { space.level(line.parent).loadMore() },
+                            )
+                        }
                     }
                 }
             }
@@ -660,23 +660,21 @@ private fun TreeItem(
     workspace: Workspace,
     entry: SpaceEntry,
     space: SpaceModel,
-    tree: PageTree,
     row: TreeRow,
-    collapsed: Boolean,
+    expanded: Boolean,
     isPinned: Boolean,
-    showChevronSlot: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
-    val turned by animateFloatAsState(if (collapsed) 0f else 90f, tween(Theme.motionQuick), label = "chevron")
+    val turned by animateFloatAsState(if (expanded) 90f else 0f, tween(Theme.motionQuick), label = "chevron")
     val editable = entry.member.role.canEdit
-    val untitled = row.row?.name.isNullOrEmpty()
+    val untitled = row.row.name.isEmpty()
 
     ListItem(
         content = {
             Text(
-                row.row?.name?.ifEmpty { "Untitled" }.orEmpty(),
+                row.row.name.ifEmpty { "Untitled" },
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (untitled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -688,27 +686,23 @@ private fun TreeItem(
                 Modifier.padding(start = 16.dp * row.depth),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (showChevronSlot) {
-                    Box(
-                        Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = row.children) { space.toggleCollapse(row.page) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (row.children) {
-                            Glyph(
-                                Icon.disclosure,
-                                size = 18.dp,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                description = if (collapsed) "Show subpages" else "Hide subpages",
-                                modifier = Modifier.rotate(turned),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(4.dp))
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .clickable { space.toggle(row.page) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(
+                        Icon.disclosure,
+                        size = 18.dp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        description = if (expanded) "Hide subpages" else "Show subpages",
+                        modifier = Modifier.rotate(turned),
+                    )
                 }
-                PageIcon(row.row?.icon, size = 22.dp, fallbackGlyph = true)
+                Spacer(Modifier.width(4.dp))
+                PageIcon(row.row.icon, size = 22.dp, fallbackGlyph = true)
             }
         },
         trailingContent = {
@@ -741,17 +735,17 @@ private fun TreeItem(
                             },
                         )
                         for ((step, label) in listOf(
-                            PageTree.Step.Up to "Move up",
-                            PageTree.Step.Down to "Move down",
-                            PageTree.Step.In to "Move into page above",
-                            PageTree.Step.Out to "Move out a level",
+                            TreeRow.Step.Up to "Move up",
+                            TreeRow.Step.Down to "Move down",
+                            TreeRow.Step.In to "Move into page above",
+                            TreeRow.Step.Out to "Move out a level",
                         )) {
-                            if (tree.moved(row.page, step) == null) continue
+                            if (row.moved(step) == null) continue
                             DropdownMenuItem(
                                 text = { Text(label) },
                                 onClick = {
                                     menu = false
-                                    scope.launch { workspace.move(entry.space.id, row.page, step) }
+                                    scope.launch { workspace.move(row, step) }
                                 },
                             )
                         }

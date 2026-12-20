@@ -15,7 +15,6 @@ import {
 import {
   memo,
   useCallback,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -66,7 +65,6 @@ import {
   SidebarHeader,
   SidebarMenu,
   SidebarMenuAction,
-  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSkeleton,
@@ -77,12 +75,13 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import {
+  place,
   spaceTitle,
   pageTitle,
-  Tree,
   unsealed,
   type Drop,
   type Page,
+  type Place,
   type Space,
 } from "../../lib/workspace";
 import { AddSheet, useLock } from "./keys";
@@ -96,8 +95,16 @@ import { Banner, Region } from "./ui";
 /** The drag of a page in the sidebar carries its id under this type. */
 const pageType = "application/x-convex-embedded-notes-page";
 
-/** No page tree hides its subpages: a space's pages show whole once it is open. */
-const shown: ReadonlySet<Id<"pages">> = new Set();
+/** How many pages of one level of a space's tree the sidebar asks for at a time. */
+const LEVEL = 50;
+
+/** A space's tree actions, which every level of it shares. */
+interface Actions {
+  readonly add: (parent: Id<"pages">) => void;
+  readonly drag: (page: Id<"pages">) => void;
+  /** A drop of the dragged page at `to`, `above` the pages over that place, which it must not be. */
+  readonly drop: (to: Place, above: readonly Id<"pages">[]) => void;
+}
 
 /**
  * The sidebar, as Linear's: who is signed in at the top with search and New beside them, the
@@ -294,22 +301,17 @@ function LockedSpace(): ReactElement {
   );
 }
 
-/** One space: its row opens its pages, and shows them under it. */
+/** One space: its row opens its pages, and shows its tree's top level under it. */
 function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const { space, route } = props;
   const shell = useShell();
   const id = space.space._id;
   const sealed = space.space.kind === "private";
-  const pages = useQuery(api.pages.list, { space: id });
   const create = useMutation(api.pages.create);
   const move = useMutation(api.pages.move);
-  const byId = useMemo(
-    () => new Map((pages ?? []).map((page) => [page._id, page] as const)),
-    [pages],
-  );
-  const tree = useMemo(() => new Tree(space.space.pages, byId, shown), [space.space.pages, byId]);
+  const opened = useQuery(api.pages.get, route.kind === "page" ? { id: route.id } : "skip");
   const here = route.kind === "space" && route.id === id;
-  const inside = here || (route.kind === "page" && byId.has(route.id));
+  const inside = here || (route.kind === "page" && opened?.page.space === id);
   const [open, setOpen] = useState(inside);
   // Opening a page in the space opens its tree once, in the render that sees it; the person may
   // close it again while inside.
@@ -318,13 +320,8 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     setWas(inside);
     if (inside) setOpen(true);
   }
-  const count = pages?.length ?? 0;
-  // A row's actions keep one identity across a title edit, so only the edited row renders; a drop
-  // reads the tree as it is when it lands.
-  const current = useRef(tree);
-  useLayoutEffect(() => {
-    current.current = tree;
-  }, [tree]);
+  // The page a drag carries, from its start to its drop: only this space's rows set it.
+  const dragged = useRef<Id<"pages"> | null>(null);
   const add = useCallback(
     (parent: Id<"pages"> | null): void => {
       create({
@@ -336,15 +333,21 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     },
     [create, id, shell],
   );
-  const drop = useCallback(
-    (carried: string, target: Id<"pages">, where: Drop): void => {
-      const page = current.current.rows.find((row) => row.page === carried)?.page;
-      if (page === undefined) return;
-      const to = current.current.moved(page, target, where);
-      if (to === undefined) return;
-      move({ id: page, ...to }).catch(shell.report);
-    },
-    [move, shell],
+  const actions = useMemo<Actions>(
+    () => ({
+      add,
+      drag: (page) => {
+        dragged.current = page;
+      },
+      drop: (to, above) => {
+        const page = dragged.current;
+        dragged.current = null;
+        if (page === null || page === to.parent || page === to.after || above.includes(page))
+          return;
+        move({ id: page, ...to }).catch(shell.report);
+      },
+    }),
+    [add, move, shell],
   );
   const Glyph = sealed ? ShieldCheck : Users;
   return (
@@ -353,11 +356,6 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
         <Glyph aria-label={sealed ? "Sealed" : "Shared"} />
         <span>{spaceTitle(space)}</span>
       </SidebarMenuButton>
-      {count > 0 ? (
-        <SidebarMenuBadge className="group-focus-within/menu-item:hidden group-hover/menu-item:hidden max-md:hidden">
-          {count}
-        </SidebarMenuBadge>
-      ) : null}
       <SpaceMenu
         space={space}
         onAdd={() => add(null)}
@@ -365,37 +363,85 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
           if (inside) router.go({ kind: "home" });
         }}
       />
-      {tree.rows.length === 0 ? null : (
-        <>
-          <CollapsibleTrigger
-            render={
-              <SidebarMenuAction
-                className="right-auto left-1 bg-sidebar opacity-0 group-hover/menu-item:opacity-100 focus-visible:opacity-100 data-panel-open:rotate-90"
-                aria-label={open ? "Hide pages" : "Show pages"}
-              />
-            }
-          >
-            <ChevronRight />
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <SidebarMenuSub>
-              {tree.rows.map((row) =>
-                row.row === undefined ? null : (
-                  <TreeRow
-                    key={row.page}
-                    page={row.row}
-                    depth={row.depth}
-                    active={active(route, row.page)}
-                    onAdd={add}
-                    onDrop={drop}
-                  />
-                ),
-              )}
-            </SidebarMenuSub>
-          </CollapsibleContent>
-        </>
-      )}
+      <CollapsibleTrigger
+        render={
+          <SidebarMenuAction
+            className="right-auto left-1 bg-sidebar opacity-0 group-hover/menu-item:opacity-100 focus-visible:opacity-100 data-panel-open:rotate-90"
+            aria-label={open ? "Hide pages" : "Show pages"}
+          />
+        }
+      >
+        <ChevronRight />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <SidebarMenuSub>
+          <Level space={id} parent={null} above={top} route={route} actions={actions} />
+        </SidebarMenuSub>
+      </CollapsibleContent>
     </Collapsible>
+  );
+}
+
+const top: readonly Id<"pages">[] = [];
+
+/**
+ * One level of a space's tree, a page of it at a time: the pages under `parent` (the top level
+ * when null) in their order, `above` the pages over them, the topmost first.
+ */
+function Level(
+  props: {
+    space: Id<"spaces">;
+    parent: Id<"pages"> | null;
+    above: readonly Id<"pages">[];
+    actions: Actions;
+  } & Routed,
+): ReactElement | null {
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.pages.children,
+    { space: props.space, parent: props.parent },
+    { initialNumItems: LEVEL },
+  );
+  const depth = props.above.length;
+  if (status === "LoadingFirstPage") return null;
+  if (results.length === 0)
+    return depth === 0 ? null : (
+      <SidebarMenuSubItem>
+        <span
+          className="block py-1 text-xs text-muted-foreground"
+          style={{ paddingInlineStart: 8 + depth * 12 }}
+        >
+          No pages inside
+        </span>
+      </SidebarMenuSubItem>
+    );
+  return (
+    <>
+      {results.map((page, at) => (
+        <TreeRow
+          key={page._id}
+          page={page}
+          previous={results[at - 1]?._id ?? null}
+          above={props.above}
+          route={props.route}
+          actions={props.actions}
+        />
+      ))}
+      {status === "Exhausted" ? null : (
+        <SidebarMenuSubItem>
+          <SidebarMenuSubButton
+            render={<button type="button" />}
+            className="text-muted-foreground"
+            style={{ paddingInlineStart: 8 + depth * 12 }}
+            aria-busy={status === "LoadingMore"}
+            onClick={() => {
+              if (status === "CanLoadMore") loadMore(LEVEL);
+            }}
+          >
+            <span>More pages</span>
+          </SidebarMenuSubButton>
+        </SidebarMenuSubItem>
+      )}
+    </>
   );
 }
 
@@ -476,73 +522,106 @@ function Favorite(props: { page: Id<"pages"> }): string {
     : "Add to favorites";
 }
 
-/** One page of a space's tree: a drag moves it, and its context menu holds its actions. */
-const TreeRow = memo(function TreeRow(props: {
-  page: Page;
-  depth: number;
-  active: boolean;
-  onAdd: (parent: Id<"pages">) => void;
-  /** A drop of the page a drag carries, by the id its data names; the space decodes it. */
-  onDrop: (carried: string, target: Id<"pages">, where: Drop) => void;
-}): ReactElement {
-  const { page } = props;
+/**
+ * One page of a space's tree: a drag moves it, its context menu holds its actions, and its
+ * chevron shows the level under it.
+ */
+const TreeRow = memo(function TreeRow(
+  props: {
+    page: Page;
+    /** The sibling shown before it, which a drop before it goes after. */
+    previous: Id<"pages"> | null;
+    above: readonly Id<"pages">[];
+    actions: Actions;
+  } & Routed,
+): ReactElement {
+  const { page, actions } = props;
   const shell = useShell();
   const trash = useMutation(api.pages.trash);
   const pin = useMutation(toggle);
+  const [open, setOpen] = useState(false);
+  const depth = props.above.length;
+  const under = useMemo(() => [...props.above, page._id], [props.above, page._id]);
   return (
-    <SidebarMenuSubItem>
-      <ContextMenu>
-        <ContextMenuTrigger
-          render={
-            <SidebarMenuSubButton
-              render={<button type="button" />}
-              isActive={props.active}
-              style={{ paddingInlineStart: 8 + props.depth * 12 }}
-              draggable
-              onClick={() => router.go({ kind: "page", id: page._id })}
-              onDragStart={(event) => {
-                event.dataTransfer.setData(pageType, page._id);
-                event.dataTransfer.effectAllowed = "move";
-              }}
-              onDragOver={(event) => {
-                if (!event.dataTransfer.types.includes(pageType)) return;
-                event.preventDefault();
-                event.dataTransfer.dropEffect = "move";
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                props.onDrop(event.dataTransfer.getData(pageType), page._id, zone(event));
-              }}
-            />
-          }
+    <>
+      <SidebarMenuSubItem>
+        <button
+          type="button"
+          className="absolute top-1.5 z-10 flex size-4 items-center justify-center rounded-sm text-muted-foreground hover:bg-sidebar-accent"
+          style={{ insetInlineStart: depth * 12 - 10 }}
+          aria-label={open ? "Hide pages inside" : "Show pages inside"}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
         >
-          {page.icon === undefined ? (
-            <FileText className="text-muted-foreground" />
-          ) : (
-            <span>{page.icon}</span>
-          )}
-          <span>{pageTitle(page)}</span>
-        </ContextMenuTrigger>
-        <ContextMenuContent className="w-48">
-          <ContextMenuGroup>
-            <ContextMenuItem onClick={() => props.onAdd(page._id)}>
-              Add a page inside
-            </ContextMenuItem>
-            <ContextMenuItem onClick={() => pin({ page: page._id }).catch(shell.report)}>
-              <Favorite page={page._id} />
-            </ContextMenuItem>
-          </ContextMenuGroup>
-          <ContextMenuSeparator />
-          <ContextMenuGroup>
-            <ContextMenuItem
-              variant="destructive"
-              onClick={() => trash({ id: page._id }).catch(shell.report)}
-            >
-              Move to Trash
-            </ContextMenuItem>
-          </ContextMenuGroup>
-        </ContextMenuContent>
-      </ContextMenu>
-    </SidebarMenuSubItem>
+          <ChevronRight className={open ? "size-3 rotate-90" : "size-3"} />
+        </button>
+        <ContextMenu>
+          <ContextMenuTrigger
+            render={
+              <SidebarMenuSubButton
+                render={<button type="button" />}
+                isActive={active(props.route, page._id)}
+                style={{ paddingInlineStart: 8 + depth * 12 }}
+                draggable
+                onClick={() => router.go({ kind: "page", id: page._id })}
+                onDragStart={(event) => {
+                  event.dataTransfer.setData(pageType, page._id);
+                  event.dataTransfer.effectAllowed = "move";
+                  actions.drag(page._id);
+                }}
+                onDragOver={(event) => {
+                  if (!event.dataTransfer.types.includes(pageType)) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "move";
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  const where = zone(event);
+                  actions.drop(
+                    place(page, props.previous, where),
+                    where === "inside" ? under : props.above,
+                  );
+                }}
+              />
+            }
+          >
+            {page.icon === undefined ? (
+              <FileText className="text-muted-foreground" />
+            ) : (
+              <span>{page.icon}</span>
+            )}
+            <span>{pageTitle(page)}</span>
+          </ContextMenuTrigger>
+          <ContextMenuContent className="w-48">
+            <ContextMenuGroup>
+              <ContextMenuItem onClick={() => actions.add(page._id)}>
+                Add a page inside
+              </ContextMenuItem>
+              <ContextMenuItem onClick={() => pin({ page: page._id }).catch(shell.report)}>
+                <Favorite page={page._id} />
+              </ContextMenuItem>
+            </ContextMenuGroup>
+            <ContextMenuSeparator />
+            <ContextMenuGroup>
+              <ContextMenuItem
+                variant="destructive"
+                onClick={() => trash({ id: page._id }).catch(shell.report)}
+              >
+                Move to Trash
+              </ContextMenuItem>
+            </ContextMenuGroup>
+          </ContextMenuContent>
+        </ContextMenu>
+      </SidebarMenuSubItem>
+      {open ? (
+        <Level
+          space={page.space}
+          parent={page._id}
+          above={under}
+          route={props.route}
+          actions={actions}
+        />
+      ) : null}
+    </>
   );
 });

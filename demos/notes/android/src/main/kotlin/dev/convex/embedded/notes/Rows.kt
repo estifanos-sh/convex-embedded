@@ -108,17 +108,9 @@ data class MemberRow(
 )
 
 @Serializable
-data class TreeNode(
-    @SerialName("_id") val key: String? = null,
-    val parent: JsonElement? = null,
-    val page: PageId,
-)
-
-@Serializable
 data class SpaceRow(
     @SerialName("_id") val id: SpaceId,
     val kind: SpaceKind,
-    val pages: List<TreeNode> = emptyList(),
 ) {
     val isPrivate: Boolean
         get() = kind == SpaceKind.Private
@@ -184,6 +176,8 @@ class SealedSerializer<T>(private val value: KSerializer<T>) : KSerializer<Seale
 data class PageRow(
     @SerialName("_id") val id: PageId,
     val space: SpaceId,
+    /** The page it is under in its space's tree, null at the top level. */
+    val parent: PageId? = null,
     val title: Sealed<String>,
     val icon: String? = null,
     val trashedAt: Float64? = null,
@@ -332,69 +326,51 @@ data class SavedBlock(
         get() = BlockRow(id = block, key = key, type = type, sealedProps = props, sealedContent = content, table = table)
 }
 
+/**
+ * One page of a space's tree as the space screen shows it: its row, the pages above it, the
+ * topmost first, and its neighbours among the siblings loaded so far.
+ */
 data class TreeRow(
-    val page: PageId,
-    val row: PageRow?,
-    val depth: Int,
-    val parent: PageId?,
-    val children: Boolean,
-)
+    val row: PageRow,
+    val above: List<PageId>,
+    val earlier: PageId?,
+    val previous: PageId?,
+    val next: PageId?,
+) {
+    val page: PageId
+        get() = row.id
 
-class PageTree(nodes: List<TreeNode>, pages: Map<PageId, PageRow>, collapsed: Set<PageId>) {
-    private class Node(val page: PageId, val parent: PageId?)
+    val depth: Int
+        get() = above.size
 
-    private val nodes: List<Node>
-    val rows: List<TreeRow>
+    val parent: PageId?
+        get() = above.lastOrNull()
 
-    init {
-        val byKey = HashMap<String, PageId>()
-        for (node in nodes) node.key?.let { byKey[it] = node.page }
-        this.nodes = nodes.map { node ->
-            val parentKey = when (val parent = node.parent) {
-                is JsonPrimitive -> if (parent.isString) parent.content else null
-                else -> null
-            }
-            Node(node.page, parentKey?.let(byKey::get))
-        }
-        val parents = this.nodes.mapNotNullTo(HashSet()) { it.parent }
-        val depth = HashMap<PageId, Int>()
-        val hidden = HashSet<PageId>()
-        val rows = ArrayList<TreeRow>()
-        for (node in this.nodes) {
-            val row = pages[node.page]
-            val level = node.parent?.let { (depth[it] ?: 0) + 1 } ?: 0
-            depth[node.page] = level
-            if ((node.parent != null && node.parent in hidden) || row?.trashedAt != null) {
-                hidden.add(node.page)
-                continue
-            }
-            if (node.page in collapsed) hidden.add(node.page)
-            rows.add(TreeRow(node.page, row, level, node.parent, node.page in parents))
-        }
-        this.rows = rows
-    }
-
-    fun last(parent: PageId?): PageId? = nodes.lastOrNull { it.parent == parent }?.page
-
-    fun moved(page: PageId, where: Step): Pair<PageId?, PageId?>? {
-        val node = nodes.firstOrNull { it.page == page } ?: return null
-        val siblings = nodes.filter { it.parent == node.parent }.map { it.page }
-        val at = siblings.indexOf(page)
-        return when (where) {
-            Step.Up -> if (at <= 0) null else node.parent to siblings.getOrNull(at - 2)
-            Step.Down -> if (at < 0 || at >= siblings.size - 1) null else node.parent to siblings[at + 1]
-            Step.In -> {
-                val into = siblings.getOrNull(at - 1) ?: return null
-                into to nodes.lastOrNull { it.parent == into }?.page
-            }
-            Step.Out -> {
-                val parent = node.parent ?: return null
-                nodes.firstOrNull { it.page == parent }?.parent to parent
-            }
-        }
+    /** The `pages:move` place, parent then the sibling it goes after, of `step`; null where none. */
+    fun moved(step: Step): Pair<PageId?, PageId?>? = when (step) {
+        Step.Up -> previous?.let { parent to earlier }
+        Step.Down -> next?.let { parent to it }
+        Step.In -> previous?.let { it to null }
+        Step.Out -> parent?.let { above.getOrNull(above.size - 2) to it }
     }
 
     enum class Step { Up, Down, In, Out }
+}
+
+/** A line of a space's tree: a page, or the line that reads the next page of a level. */
+sealed interface TreeLine {
+    /** The line's key in a lazy list: its page's id, or its level's. */
+    val key: String
+
+    data class Page(val row: TreeRow) : TreeLine {
+        override val key: String
+            get() = row.page.raw
+    }
+
+    data class More(val parent: PageId?, val depth: Int) : TreeLine {
+        override val key: String
+            get() = "more:${parent?.raw.orEmpty()}"
+    }
 }
 
 data class Snippet(val text: String, val from: Int, val to: Int) {

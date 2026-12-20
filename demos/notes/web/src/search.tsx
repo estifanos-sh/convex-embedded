@@ -151,9 +151,20 @@ function Shared(props: { space: Space; query: string; close: () => void }): Reac
 }
 
 function Private(props: { space: Space; query: string; close: () => void }): ReactElement | null {
-  const pages = useQuery(api.pages.list, { space: props.space.space._id });
-  if (pages === undefined) return <Loading />;
-  return <Group space={props.space} results={opened(pages, props.query)} close={props.close} />;
+  const pages = usePaginatedQuery(
+    api.pages.list,
+    { space: props.space.space._id },
+    { initialNumItems: FIRST },
+  );
+  if (pages.status === "LoadingFirstPage") return <Loading />;
+  return (
+    <Group
+      space={props.space}
+      results={opened(pages.results, props.query)}
+      further={{ status: pages.status, onMore: () => pages.loadMore(FIRST) }}
+      close={props.close}
+    />
+  );
 }
 
 function Group(props: {

@@ -199,17 +199,8 @@ private struct SpaceLine: View {
     if locked { return "Sealed · Locked" }
     var parts = [space.kind == .private ? "Sealed" : "Shared"]
     if !space.editable { parts.append("View only") }
-    if space.pages.value != nil {
-      let count = space.count
-      if count > 0 { parts.append(count == 1 ? "1 page" : "\(count) pages") }
-    }
     return parts.joined(separator: " · ")
   }
-}
-
-extension SpaceModel {
-  /// The pages the space holds outside Trash.
-  var count: Int { (pages.value ?? []).count { $0.trashedAt == nil } }
 }
 
 extension PageRow {
@@ -400,44 +391,58 @@ struct SpaceScreen: View {
   }
 
   @ViewBuilder private var content: some View {
-    if let failed = space.pages.failed {
+    let top = space.level(nil)
+    if let failed = top.failed {
       if let kind = SealedState.of(failed, lock: workspace.lock) {
         SealedState(kind: kind)
       } else {
         FailureRow(failure: failed) { space.reopen() }
       }
-    } else if space.pages.value == nil {
+    } else if top.status == .loadingFirstPage {
       ProgressView().frame(maxWidth: .infinity)
     } else {
-      let rows = space.tree.rows.filter { $0.row != nil }
-      if rows.isEmpty {
+      let items = space.tree
+      if items.isEmpty {
         ContentUnavailableView {
           Label("No pages yet", systemImage: Icon.page.symbol)
         } description: {
           Text(space.editable ? "New page starts one, and everyone in the space sees it." : "Pages appear here once a member writes one.")
         }
       }
-      let nested = rows.contains(where: \.children)
-      ForEach(rows) { row in
-        TreeLine(workspace: workspace, space: space, row: row, nested: nested)
+      ForEach(items) { item in
+        switch item {
+        case .page(let row):
+          TreeLine(workspace: workspace, space: space, row: row)
+        case .more(let parent, let depth):
+          let level = space.level(parent)
+          Button("More pages") { level.loadMore() }
+            .disabled(level.status != .canLoadMore)
+            .foregroundStyle(Theme.contentSecondary)
+            .padding(.leading, CGFloat(depth) * Theme.layoutIndent + 28)
+            .moveDisabled(true)
+        }
       }
       .onMove { from, to in
-        guard let source = from.first else { return }
-        let (target, place): (PageID, Tree.Drop) = to < rows.count ? (rows[to].page, .before) : (rows[rows.count - 1].page, .after)
-        Task { await workspace.move(rows[source].page, onto: target, place, in: space) }
+        guard let source = from.first, case .page(let moved) = items[source] else { return }
+        let rows = items.compactMap { item -> TreeRow? in
+          if case .page(let row) = item { row } else { nil }
+        }
+        guard let last = rows.last else { return }
+        let (target, place): (TreeRow, Drop) =
+          if to < items.count, case .page(let row) = items[to] { (row, .before) } else { (last, .after) }
+        Task { await workspace.move(moved.id, onto: target, place) }
       }
       .moveDisabled(!space.editable)
     }
   }
 }
 
-/// One row of a space's page tree: indented a step a level, a disclosure where it has subpages,
-/// and the disclosure's width left blank beside a row without one once any row has subpages.
+/// One row of a space's page tree: indented a step a level, its disclosure showing the level under
+/// it.
 private struct TreeLine: View {
   let workspace: Workspace
   let space: SpaceModel
-  let row: Tree.Row
-  let nested: Bool
+  let row: TreeRow
   #if DRILL
   @Environment(\.rendered) private var rendered
   #endif
@@ -446,33 +451,32 @@ private struct TreeLine: View {
     #if DRILL
     let _ = rendered?.count("tree")
     #endif
-    let open = !space.collapsed.contains(row.page)
-    let favorite = workspace.pinned.contains(row.page)
+    let page = row.id
+    let open = space.expanded.contains(page)
+    let favorite = workspace.pinned.contains(page)
     Button {
-      workspace.push(.page(row.page, space.id))
+      workspace.push(.page(page, space.id))
     } label: {
       HStack(spacing: Theme.spaceSm) {
-        if row.children {
-          Button {
-            withAnimation(.snappy) {
-              if open { space.collapsed.insert(row.page) } else { space.collapsed.remove(row.page) }
-            }
-          } label: {
-            Image(systemName: "chevron.right")
-              .font(.footnote.weight(.semibold))
-              .foregroundStyle(Theme.contentSecondary)
-              .rotationEffect(.degrees(open ? 90 : 0))
-              .frame(width: 20, height: 28)
-              .contentShape(.rect)
+        Button {
+          withAnimation(.snappy) {
+            if open { space.expanded.remove(page) } else { space.expanded.insert(page) }
           }
-          .buttonStyle(.plain)
-          .accessibilityLabel(open ? "Collapse" : "Expand")
+        } label: {
+          Image(systemName: "chevron.right")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.contentSecondary)
+            .rotationEffect(.degrees(open ? 90 : 0))
+            .frame(width: 20, height: 28)
+            .contentShape(.rect)
         }
-        Text(row.row?.label ?? "Untitled").foregroundStyle(Theme.contentPrimary).lineLimit(1)
+        .buttonStyle(.plain)
+        .accessibilityLabel(open ? "Collapse" : "Expand")
+        Text(row.row.label).foregroundStyle(Theme.contentPrimary).lineLimit(1)
         Spacer(minLength: 0)
         Chevron()
       }
-      .padding(.leading, CGFloat(row.depth) * Theme.layoutIndent + (row.children || !nested ? 0 : 28))
+      .padding(.leading, CGFloat(row.depth) * Theme.layoutIndent)
       .contentShape(.rect)
     }
     .buttonStyle(.plain)
@@ -481,27 +485,27 @@ private struct TreeLine: View {
         favorite ? "Remove from Favorites" : "Add to Favorites",
         systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
       ) {
-        Task { await workspace.toggleFavorite(row.page) }
+        Task { await workspace.toggleFavorite(page) }
       }
       .labelStyle(.iconOnly)
       .tint(.orange)
     }
-    .trashable(workspace: workspace, space: space, page: row.page) {
+    .trashable(workspace: workspace, space: space, page: page) {
       if space.editable {
         Button("New page inside", systemImage: Icon.new.symbol) {
-          Task { await workspace.create(in: space, under: row.page) }
+          Task { await workspace.create(in: space, under: page) }
         }
       }
       Button(
         favorite ? "Remove from Favorites" : "Add to Favorites",
         systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
       ) {
-        Task { await workspace.toggleFavorite(row.page) }
+        Task { await workspace.toggleFavorite(page) }
       }
       if space.editable {
         if row.depth > 0 {
           Button("Move to top level", systemImage: "arrow.up.left") {
-            Task { await workspace.lift(row.page, in: space) }
+            Task { await workspace.lift(page) }
           }
         }
       }

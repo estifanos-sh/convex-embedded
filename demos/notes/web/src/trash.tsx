@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
@@ -25,6 +25,7 @@ import { useShell } from "./shell";
 import { unheld } from "../../lib/failure";
 import { Banner, Empty, Loading, Region, when } from "./ui";
 import { ago } from "../../lib/when";
+import { PAGES } from "./space-list";
 
 /** Every space's trashed pages, newest first, each restorable or deleted for good. */
 export function Trash(): ReactElement {
@@ -106,15 +107,19 @@ function SpaceTrash(props: {
   onPurge: (page: Page) => void;
 }): ReactElement | null {
   const shell = useShell();
-  const trashed = useQuery(api.pages.trashed, { space: props.space.space._id });
+  const trashed = usePaginatedQuery(
+    api.pages.trashed,
+    { space: props.space.space._id },
+    { initialNumItems: PAGES },
+  );
   const restore = useMutation(api.pages.restore);
-  if (trashed === undefined) return <Loading />;
-  if (trashed.length === 0) return null;
+  if (trashed.status === "LoadingFirstPage") return <Loading />;
+  if (trashed.results.length === 0) return null;
   return (
     <div data-trashed="">
       <Group
         label={spaceTitle(props.space)}
-        rows={trashed.map((page) => (
+        rows={trashed.results.map((page) => (
           <Item key={page._id} size="sm">
             <ItemContent>
               <ItemTitle>

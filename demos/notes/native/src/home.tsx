@@ -148,7 +148,7 @@ function SpaceRow({ space }: { space: Space }) {
   const sealed = space.space.kind === "private";
   const keys = useQuery(keysState, {});
   const locked = spaceLocked(space);
-  const detail = spaceDetail(space, usePageCount(space));
+  const detail = spaceDetail(space);
   return (
     <Row
       chevron
@@ -173,14 +173,6 @@ function SpaceRow({ space }: { space: Space }) {
       title={name ?? ""}
     />
   );
-}
-
-/**
- * How many pages `space` holds outside Trash, once every page has arrived;
- * `undefined` until then, as Swift's and Android's Home count.
- */
-function usePageCount(space: Space): number | undefined {
-  return useQuery(api.pages.list, { space: space.space._id })?.length;
 }
 
 function Favorites() {

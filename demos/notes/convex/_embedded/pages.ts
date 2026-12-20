@@ -22,7 +22,10 @@ export const { replicated, revisions } = new Module<typeof schema>({
   contexts,
   manifest: {
     pages: {
+      ancestors: "query",
       blocks: "query",
+      cascade: "internal mutation",
+      children: "query",
       create: "mutation",
       editTitle: "mutation",
       edited: "query",
@@ -32,6 +35,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       lock: "mutation",
       move: "mutation",
       outline: "query",
+      prune: "internal mutation",
       purge: "mutation",
       restore: "mutation",
       search: "query",

@@ -5,6 +5,7 @@ import { replicated, revisions, type MutationCtx } from "./_embedded/samples";
 import type { Role } from "./lib/access";
 import { attachmentPath } from "./lib/attachments";
 import { copied, plainRich, plainText } from "./lib/blocks";
+import { between } from "./lib/order";
 import { save } from "./lib/saved";
 import { read as readTime } from "./time";
 import { defaults } from "../lib/kinds";
@@ -245,7 +246,7 @@ class Writer {
 
   async space(seed: (typeof SPACES)[number], at: number): Promise<void> {
     const { ctx } = this;
-    const space = await ctx.db.insert("spaces", { kind: "shared", pages: [] });
+    const space = await ctx.db.insert("spaces", { kind: "shared" });
     await ctx.db.insert("members", { space, ...this.owner, role: "owner" });
     for (const person of PEOPLE)
       await ctx.db.insert("members", {
@@ -255,41 +256,40 @@ class Writer {
         role: person.role,
       });
     await ctx.runMutation(internal.samples.named, { space, name: seed.name });
-    const nodes: { page: PageId; parent?: number }[] = [];
-    await this.pages(space, undefined, seed.pages, at, nodes);
-    await ctx.db.patch(space, { pages: nodes });
+    await this.pages(space, undefined, seed.pages, at);
   }
 
   private async pages(
     space: SpaceId,
-    parent: number | undefined,
+    parent: PageId | undefined,
     outlines: Outline[],
     at: number,
-    nodes: { page: PageId; parent?: number }[],
   ): Promise<void> {
+    let order: string | null = null;
     for (const [index, outline] of outlines.entries()) {
       const stamp = at - (index + 1) * 3_600_000;
-      const id = await this.page(space, outline, stamp, outline.blocks ?? []);
-      const node = nodes.length;
-      nodes.push(parent === undefined ? { page: id } : { page: id, parent });
+      order = between(order, null);
+      const id = await this.page(space, { parent, order }, outline, stamp, outline.blocks ?? []);
       if (outline.showcase === true) this.showcase = id;
       if (outline.trashed === true) {
         const trashedAt = stamp + DAY / 2;
         await this.ctx.db.patch(id, { trashedAt });
         await this.ctx.scheduler.runAfter(30 * DAY, internal.pages.expire, { id, trashedAt });
       }
-      await this.pages(space, node, outline.pages ?? [], stamp, nodes);
+      await this.pages(space, id, outline.pages ?? [], stamp);
     }
   }
 
   private async page(
     space: SpaceId,
+    place: { parent: PageId | undefined; order: string },
     outline: { icon: string; title: string },
     at: number,
     drafts: Draft[],
   ): Promise<PageId> {
     const page = await this.ctx.runMutation(internal.samples.paged, {
       space,
+      ...place,
       title: outline.title,
       icon: outline.icon,
       updatedAt: at,
@@ -463,12 +463,21 @@ export const named = replicated.internalMutation({
 
 /** A page's row, its search copy beside its title. */
 export const paged = replicated.internalMutation({
-  args: { space: v.id("spaces"), title: sealedTitle, icon: v.string(), updatedAt: v.number() },
+  args: {
+    space: v.id("spaces"),
+    parent: v.optional(v.id("pages")),
+    order: v.string(),
+    title: sealedTitle,
+    icon: v.string(),
+    updatedAt: v.number(),
+  },
   returns: v.id("pages"),
-  handler: async (ctx, { space, title, icon, updatedAt }) => {
+  handler: async (ctx, { space, parent, order, title, icon, updatedAt }) => {
     const named = await ctx.open([title], ([typed]) => typed);
     return await ctx.db.insert("pages", {
       space,
+      ...(parent === undefined ? {} : { parent }),
+      order,
       title: named,
       text: plainText(named) ?? "",
       icon,

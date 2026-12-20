@@ -40,7 +40,7 @@ async function nameOf(ctx: QueryCtx, space: GenericId<"spaces">) {
     .unique();
 }
 
-/** One space the caller is a member of, with its page tree, as `list` answers it. */
+/** One space the caller is a member of, as `list` answers it. */
 export const get = replicated.query({
   args: { id: v.id("spaces") },
   returns: v.object({ member: memberRow, space: spaceRow, name: v.union(nameRow, v.null()) }),
@@ -66,7 +66,7 @@ export const create = replicated.mutation({
   returns: v.id("spaces"),
   handler: async (ctx, { kind, name }) => {
     const owner = await caller(ctx);
-    const space = await ctx.db.insert("spaces", { kind, pages: [] });
+    const space = await ctx.db.insert("spaces", { kind });
     await ctx.db.insert("members", { space, ...owner, role: "owner" });
     await ctx.db.insert("readers", { space, user: owner.user });
     await ctx.db.insert("names", { space, name });
@@ -162,7 +162,7 @@ export const sweep = replicated.internalMutation({
       ({ continueCursor: cursor, isDone: done } = listed);
     }
     await ctx.db.delete(page._id);
-    await ctx.scheduler.runAfter(0, internal.pages.sweep, { pages: [page._id] });
+    await ctx.scheduler.runAfter(0, internal.pages.sweep, { page: page._id });
     await ctx.scheduler.runAfter(0, internal.spaces.sweep, { space });
     return null;
   },

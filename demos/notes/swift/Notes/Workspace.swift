@@ -169,7 +169,7 @@ final class Workspace {
     let args: [String: ConvexEncodable?] = ["space": space.id, "parent": parent, "after": nil, "title": ""]
     do {
       let made: PageID = try await client.mutation("pages:create", with: args)
-      if let parent { space.collapsed.remove(parent) }
+      if let parent { space.expanded.insert(parent) }
       show(.page(made, space.id))
     } catch {
       failure = Failure(error)
@@ -204,15 +204,18 @@ final class Workspace {
 
   func purge(_ page: PageID) async { await run("pages:purge", ["id": page]) }
 
-  /// A reorder in a space's page list: `page` dropped `place` `target` in `space`'s tree.
-  func move(_ page: PageID, onto target: PageID, _ place: Tree.Drop, in space: SpaceModel) async {
-    guard let moved = space.tree.moved(page, target, place) else { return }
-    await run("pages:move", ["id": page, "parent": moved.parent, "after": moved.after])
+  /// A reorder in a space's page list: `page` dropped `place` `target`, before or after it among
+  /// its siblings; nothing when the drop would put a page beneath itself.
+  func move(_ page: PageID, onto target: TreeRow, _ place: Drop) async {
+    if page == target.id || target.above.contains(page) { return }
+    let after = place == .after ? target.id : target.previous
+    if after == page { return }
+    await run("pages:move", ["id": page, "parent": target.parent, "after": after])
   }
 
-  /// Takes a page to its space's top level, last.
-  func lift(_ page: PageID, in space: SpaceModel) async {
-    await run("pages:move", ["id": page, "parent": nil, "after": space.tree.last])
+  /// Takes a page to its space's top level, first.
+  func lift(_ page: PageID) async {
+    await run("pages:move", ["id": page, "parent": nil, "after": nil])
   }
 
   /// A scanned or typed code, given to `keys.unlock`, which decides what it does: a link or
@@ -296,36 +299,70 @@ final class Workspace {
   }
 }
 
-/// One space: its row and page tree, its pages, and which of them the sidebar folds.
+/// One space: its row, its pages a page at a time, and the levels of its tree the sidebar opened.
 @MainActor @Observable
 final class SpaceModel: Identifiable {
+  /// How many pages of a list or a level of the tree the space asks for at a time.
+  static let batch = 50.0
+
   let id: SpaceID
   /// The space's row as `spaces:list` answered it when the model was made, kept for once it leaves.
   private let first: SpaceEntry
   let row: Live<SpaceRead>
-  let pages: Live<[PageRow]>
-  var collapsed: Set<PageID> = [] {
-    didSet { if collapsed != oldValue { build() } }
-  }
-  private(set) var tree = Tree(nodes: [], pages: [:], collapsed: [])
+  /// The pages whose subpages the tree shows.
+  var expanded: Set<PageID> = []
   @ObservationIgnored private weak var workspace: Workspace?
-  /// Follows the space's row and pages into its tree.
-  @ObservationIgnored private var watch: Task<Void, Never>?
+  @ObservationIgnored private let client: ConvexClient
+  @ObservationIgnored private var listed: Pages<PageRow>?
+  @ObservationIgnored private var levels: [PageID?: Pages<PageRow>] = [:]
 
   init(_ entry: SpaceEntry, workspace: Workspace) {
     id = entry.id
     first = entry
     self.workspace = workspace
+    client = workspace.client
     row = Live(workspace.client, "spaces:get", ["id": entry.id])
-    pages = Live(workspace.client, "pages:list", ["space": entry.id])
-    let row = self.row
-    let pages = self.pages
-    let spaces = workspace.spaces
-    watch = observing({
-      _ = row.state
-      _ = pages.state
-      _ = spaces.state
-    }) { [weak self] in self?.build() }
+  }
+
+  /// The space's pages outside Trash, the last edited first (`pages:list`), held from the first
+  /// read of them.
+  var pages: Pages<PageRow> {
+    if let listed { return listed }
+    let made = Pages<PageRow>(client, "pages:list", ["space": id], numItems: Self.batch)
+    listed = made
+    return made
+  }
+
+  /// One level of the tree (`pages:children`): the pages under `parent`, the top level when nil,
+  /// held from the first read of it.
+  func level(_ parent: PageID?) -> Pages<PageRow> {
+    if let held = levels[parent] { return held }
+    let made = Pages<PageRow>(
+      client, "pages:children", ["space": id, "parent": parent], numItems: Self.batch)
+    levels[parent] = made
+    return made
+  }
+
+  /// The tree as the sidebar shows it: the top level, and under each expanded page its level, each
+  /// followed by the row that reads its next page while more remain.
+  var tree: [TreeItem] {
+    var items: [TreeItem] = []
+    lay(nil, above: [], into: &items)
+    return items
+  }
+
+  private func lay(_ parent: PageID?, above: [PageID], into items: inout [TreeItem]) {
+    let level = level(parent)
+    var previous: PageID?
+    for page in level.results {
+      items.append(.page(TreeRow(row: page, above: above, previous: previous)))
+      if expanded.contains(page.id) { lay(page.id, above: above + [page.id], into: &items) }
+      previous = page.id
+    }
+    switch level.status {
+    case .canLoadMore, .loadingMore: items.append(.more(parent: parent, depth: above.count))
+    case .loadingFirstPage, .exhausted: break
+    }
   }
 
   /// The space's row as `spaces:list` answers it now.
@@ -348,106 +385,49 @@ final class SpaceModel: Identifiable {
     return nil
   }
 
-  @ObservationIgnored private var byId: [PageID: PageRow] = [:]
-
-  func row(_ page: PageID) -> PageRow? { byId[page] }
-
-  /// The pages above `page`, the top first.
-  func ancestors(_ page: PageID) -> [PageID] { tree.ancestors(page) }
-
-  private func build() {
-    byId = Dictionary((pages.value ?? []).map { ($0.id, $0) }, uniquingKeysWith: { $1 })
-    let next = Tree(nodes: (row.value?.space ?? entry.space).pages, pages: byId, collapsed: collapsed)
-    if next != tree { tree = next }
+  /// The row of `page` among the pages the list or the tree loaded, nil where none did.
+  func row(_ page: PageID) -> PageRow? {
+    listed?.results.first { $0.id == page }
+      ?? levels.values.lazy.compactMap { $0.results.first { $0.id == page } }.first
   }
 
   func reopen() {
     row.reopen()
-    pages.reopen()
+    listed?.reopen()
+    for level in levels.values { level.reopen() }
   }
 
   func close() {
-    watch?.cancel()
     row.close()
-    pages.close()
+    listed?.close()
+    for level in levels.values { level.close() }
   }
 }
 
-/// A space's page tree as the sidebar shows it, as `demos/notes/lib/workspace.ts` builds it: the
-/// space row's tree in pre-order joined to the page rows `pages:list` answered, a trashed page
-/// hiding with its subpages. Built whole from one answer of each, in one pass over the nodes.
-struct Tree: Equatable {
-  /// One visible row: the page row once `pages:list` delivered it, since the tree may name it
-  /// first.
-  struct Row: Equatable, Identifiable {
-    let page: PageID
-    let row: PageRow?
-    let depth: Int
-    let parent: PageID?
-    let children: Bool
+/// One page of a space's tree as the sidebar shows it: its row, the pages above it, the topmost
+/// first, and the sibling shown before it.
+struct TreeRow: Equatable, Identifiable {
+  let row: PageRow
+  let above: [PageID]
+  let previous: PageID?
 
-    var id: PageID { page }
-  }
+  var id: PageID { row.id }
+  var depth: Int { above.count }
+  var parent: PageID? { above.last }
+}
 
-  /// Where a drop over a row puts the dragged page.
-  enum Drop { case before, after }
+/// A line of a space's tree: a page, or the row that reads the next page of a level.
+enum TreeItem: Equatable, Identifiable {
+  case page(TreeRow)
+  case more(parent: PageID?, depth: Int)
 
-  let rows: [Row]
-  private let nodes: [(page: PageID, parent: PageID?)]
-
-  init(nodes tree: [TreeNode], pages: [PageID: PageRow], collapsed: Set<PageID>) {
-    var byKey: [String: PageID] = [:]
-    for node in tree { if let key = node._id { byKey[key] = node.page } }
-    let nodes = tree.map { node in (page: node.page, parent: node.parent.flatMap { byKey[$0] }) }
-    let parents = Set(nodes.compactMap(\.parent))
-    var depth: [PageID: Int] = [:]
-    var hidden: Set<PageID> = []
-    var rows: [Row] = []
-    for node in nodes {
-      let row = pages[node.page]
-      let level = node.parent.map { (depth[$0] ?? 0) + 1 } ?? 0
-      depth[node.page] = level
-      if node.parent.map(hidden.contains) == true || row?.trashedAt != nil {
-        hidden.insert(node.page)
-        continue
-      }
-      if collapsed.contains(node.page) { hidden.insert(node.page) }
-      rows.append(Row(page: node.page, row: row, depth: level, parent: node.parent, children: parents.contains(node.page)))
+  var id: String {
+    switch self {
+    case .page(let row): row.id.rawValue
+    case .more(let parent, _): "more:\(parent?.rawValue ?? "")"
     }
-    self.nodes = nodes
-    self.rows = rows
-  }
-
-  static func == (a: Tree, b: Tree) -> Bool { a.rows == b.rows }
-
-  /// The last page at the top level.
-  var last: PageID? { nodes.last { $0.parent == nil }?.page }
-
-  /// The `pages:move` arguments that put `page` `place` relative to `target`, before or after it
-  /// among its siblings; nil when the drop would put a page inside itself.
-  func moved(_ page: PageID, _ target: PageID, _ place: Drop) -> (parent: PageID?, after: PageID?)? {
-    if page == target || ancestors(target).contains(page) { return nil }
-    guard let at = nodes.first(where: { $0.page == target }) else { return nil }
-    let parent = at.parent
-    let siblings = nodes.filter { $0.parent == parent && $0.page != page }.map(\.page)
-    switch place {
-    case .after: return (parent, target)
-    case .before:
-      let index = siblings.firstIndex(of: target) ?? 0
-      return (parent, index > 0 ? siblings[index - 1] : nil)
-    }
-  }
-
-  /// The pages above `page`, the top first.
-  func ancestors(_ page: PageID) -> [PageID] {
-    let parents = Dictionary(nodes.map { ($0.page, $0.parent) }, uniquingKeysWith: { $1 })
-    var found: [PageID] = []
-    var seen = Set<PageID>()
-    var at = parents[page] ?? nil
-    while let next = at, seen.insert(next).inserted {
-      found.append(next)
-      at = parents[next] ?? nil
-    }
-    return found.reversed()
   }
 }
+
+/// Where a drop over a row puts the dragged page.
+enum Drop { case before, after }

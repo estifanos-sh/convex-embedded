@@ -37,6 +37,9 @@ import {
 
 const PAGE = 16;
 
+/** How many of a private space's most recently edited pages its search matches on the device. */
+const OPENED = 256;
+
 /**
  * One search over every space (§8.2 Search): page titles, then the blocks whose text matched with
  * a line around the match. A private space's titles are matched on this device, since no index of
@@ -138,8 +141,12 @@ function SharedResults({ space, spaces, query, tally }: Region) {
 }
 
 function PrivateResults({ space, spaces, query, tally }: Region) {
-  const pages = useQuery(api.pages.list, { space: space.space._id });
-  const found = pages === undefined ? undefined : opened(pages, query);
+  const pages = usePaginatedQuery(
+    api.pages.list,
+    { space: space.space._id },
+    { initialNumItems: OPENED },
+  );
+  const found = pages.status === "LoadingFirstPage" ? undefined : opened(pages.results, query);
   return <Found found={found} query={query} space={space} spaces={spaces} tally={tally} />;
 }
 

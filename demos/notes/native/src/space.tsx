@@ -1,9 +1,9 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { holds, toggle } from "$local/pins";
-import { useQuery } from "convex/react";
-import { useMemo, useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { usePaginatedQuery, useQuery } from "convex/react";
+import { Fragment, useState } from "react";
+import { Pressable, StyleSheet } from "react-native";
 
 import { client, menus, navigator, failures } from "./client";
 import { createPage, named } from "./commands";
@@ -14,7 +14,7 @@ import { Pushed } from "./screens";
 import { icon, layout, space as spacing, usePalette, useWide } from "./theme";
 import { Banner, Empty, Group, IconButton, Loading, Row } from "./ui";
 
-import { Tree, type Row as TreeRow, type Space } from "../../lib/workspace";
+import { place, type Page, type Place, type Space } from "../../lib/workspace";
 
 /**
  * One space (§8.2 Sidebar, a space's tree): its pages as a tree, a page's subpages shown until its
@@ -77,104 +77,144 @@ function Opened({ screen, space }: { screen: string; space: Space }) {
   );
 }
 
+/** How many pages of one level of a space's tree the screen asks for at a time. */
+const LEVEL = 50;
+
+const top: readonly Id<"pages">[] = [];
+
 function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure) => void }) {
+  return <Level above={top} onFailed={onFailed} parent={null} space={space} />;
+}
+
+/**
+ * One level of a space's tree, a page of it at a time: the pages under `parent` (the top level
+ * when null) in their order, `above` the pages over them, the topmost first. A page's chevron
+ * shows the level under it.
+ */
+function Level({
+  space,
+  parent,
+  above,
+  onFailed,
+}: {
+  space: Space;
+  parent: Id<"pages"> | null;
+  above: readonly Id<"pages">[];
+  onFailed: (failure: Failure) => void;
+}) {
   const wide = useWide();
-  const pages = useQuery(api.pages.list, { space: space.space._id });
-  const [folded, setFolded] = useState<ReadonlySet<Id<"pages">>>(new Set());
-  const tree = useMemo(
-    () =>
-      new Tree(space.space.pages, new Map((pages ?? []).map((page) => [page._id, page])), folded),
-    [folded, pages, space.space.pages],
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.pages.children,
+    { space: space.space._id, parent },
+    { initialNumItems: LEVEL },
   );
+  const [open, setOpen] = useState<ReadonlySet<Id<"pages">>>(new Set());
   const fail = (error: unknown) => onFailed(failures.decode(error));
   const editor = space.member.role !== "viewer";
-  const fold = (page: Id<"pages">) => {
-    const next = new Set(folded);
+  const depth = above.length;
+  const toggled = (page: Id<"pages">) => {
+    const next = new Set(open);
     if (!next.delete(page)) next.add(page);
-    setFolded(next);
+    setOpen(next);
   };
-  const move = (row: TreeRow, target: Id<"pages">, where: "before" | "after" | "inside") => {
-    const to = tree.moved(row.page, target, where);
-    if (to === undefined) return;
-    client.mutation(api.pages.move, { id: row.page, ...to }).catch(fail);
-  };
-  const actions = (row: TreeRow) =>
-    void client.query(holds, { page: row.page }).then((favorite) => menu(row, favorite), fail);
-  const menu = (row: TreeRow, favorite: boolean) => {
-    const siblings = tree.rows.filter((other) => other.parent === row.parent);
-    const index = siblings.findIndex((other) => other.page === row.page);
-    const before = siblings[index - 1];
-    const after = siblings[index + 1];
-    const page = row.row;
-    menus.show(page === undefined ? undefined : named(page), [
+  const move = (page: Id<"pages">, to: Place) =>
+    void client.mutation(api.pages.move, { id: page, ...to }).catch(fail);
+  const actions = (page: Page, at: number) =>
+    void client.query(holds, { page: page._id }).then((favorite) => menu(page, at, favorite), fail);
+  const menu = (page: Page, at: number, favorite: boolean) => {
+    const before = results[at - 1];
+    const after = results[at + 1];
+    menus.show(named(page), [
       {
         label: favorite ? "Remove from favorites" : "Add to favorites",
         glyph: favorite ? "favorited" : "favorite",
-        run: () => void client.mutation(toggle, { page: row.page }),
+        run: () => void client.mutation(toggle, { page: page._id }),
       },
       ...(editor
         ? [
             {
               label: "New page inside",
               glyph: "new" as const,
-              run: () => void createPage(space, row.page, wide).catch(fail),
+              run: () => void createPage(space, page._id, wide).catch(fail),
             },
             ...(before === undefined
               ? []
               : [
-                  { label: "Move up", run: () => move(row, before.page, "before") },
+                  {
+                    label: "Move up",
+                    run: () =>
+                      move(page._id, place(before, results[at - 2]?._id ?? null, "before")),
+                  },
                   {
                     label: "Move into the page above",
-                    run: () => move(row, before.page, "inside"),
+                    run: () => move(page._id, place(before, null, "inside")),
                   },
                 ]),
             ...(after === undefined
               ? []
-              : [{ label: "Move down", run: () => move(row, after.page, "after") }]),
-            ...(row.parent === null
+              : [{ label: "Move down", run: () => move(page._id, place(after, null, "after")) }]),
+            ...(parent === null
               ? []
-              : [{ label: "Move out", run: () => move(row, row.parent ?? row.page, "after") }]),
+              : [
+                  {
+                    label: "Move out",
+                    run: () => move(page._id, { parent: above[depth - 2] ?? null, after: parent }),
+                  },
+                ]),
             {
               label: "Move to trash",
               glyph: "trash" as const,
               destructive: true,
               run: () =>
                 menus.confirm("Move this page to Trash?", TRASHED, "Move to Trash", () => {
-                  navigator.closed(row.page);
-                  client.mutation(api.pages.trash, { id: row.page }).catch(fail);
+                  navigator.closed(page._id);
+                  client.mutation(api.pages.trash, { id: page._id }).catch(fail);
                 }),
             },
           ]
         : []),
     ]);
   };
-  if (pages === undefined) return <Loading />;
-  const rows = tree.rows.filter((row) => row.row !== undefined);
-  const parents = rows.some((row) => row.children);
-  if (rows.length === 0)
-    return <Empty body="Pages you make here appear in this list." title="No pages yet" />;
-  return (
+  if (status === "LoadingFirstPage") return depth === 0 ? <Loading /> : null;
+  if (results.length === 0)
+    return depth === 0 ? (
+      <Empty body="Pages you make here appear in this list." title="No pages yet" />
+    ) : (
+      <Row depth={depth} title="No pages inside" />
+    );
+  const rows = results.map((page, at) => (
+    <Fragment key={page._id}>
+      <Row
+        depth={depth}
+        emoji={page.icon}
+        leading={<Disclosure onPress={() => toggled(page._id)} open={open.has(page._id)} />}
+        onLongPress={() => actions(page, at)}
+        onPress={() => navigator.open(space.space._id, page._id, wide)}
+        title={named(page)}
+      />
+      {open.has(page._id) ? (
+        <Level above={[...above, page._id]} onFailed={onFailed} parent={page._id} space={space} />
+      ) : null}
+    </Fragment>
+  ));
+  const more =
+    status === "Exhausted" ? null : (
+      <Row
+        depth={depth}
+        {...(status === "CanLoadMore" ? { onPress: () => loadMore(LEVEL) } : {})}
+        title={status === "LoadingMore" ? "Loading…" : "More pages"}
+      />
+    );
+  return depth === 0 ? (
     <Group>
-      {rows.map((row) =>
-        row.row === undefined ? null : (
-          <Row
-            depth={row.depth}
-            emoji={row.row.icon}
-            key={row.page}
-            leading={
-              row.children ? (
-                <Disclosure onPress={() => fold(row.page)} open={!folded.has(row.page)} />
-              ) : parents ? (
-                <View style={styles.disclosure} />
-              ) : undefined
-            }
-            onLongPress={() => actions(row)}
-            onPress={() => navigator.open(space.space._id, row.page, wide)}
-            title={named(row.row)}
-          />
-        ),
-      )}
+      {rows}
+      {more}
     </Group>
+  ) : (
+    <>
+      {rows}
+      {more}
+    </>
   );
 }
 

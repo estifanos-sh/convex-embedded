@@ -8,7 +8,10 @@ import * as $app from "../../pages.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "pages").register([
+  "ancestors",
   "blocks",
+  "cascade",
+  "children",
   "create",
   "editTitle",
   "edited",
@@ -18,6 +21,7 @@ const $transports = new Transports($app, "pages").register([
   "lock",
   "move",
   "outline",
+  "prune",
   "purge",
   "restore",
   "search",
@@ -29,7 +33,10 @@ const $transports = new Transports($app, "pages").register([
 ]);
 
 export const {
+  ancestors,
   blocks,
+  cascade,
+  children,
   create,
   editTitle,
   edited,
@@ -39,6 +46,7 @@ export const {
   lock,
   move,
   outline,
+  prune,
   purge,
   restore,
   search,

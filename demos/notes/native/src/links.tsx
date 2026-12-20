@@ -4,20 +4,20 @@ import { useContext, useEffect, useRef } from "react";
 import { Linking } from "react-native";
 
 import { Shelf } from "./bodies";
-import { drill, joins, navigator } from "./client";
+import { client, drill, joins, navigator } from "./client";
 import type { Route } from "./navigator";
 import { useWide } from "./theme";
 
 import { decodeInvite } from "../../lib/invite";
-import type { Space } from "../../lib/workspace";
+import { decodePageId, type Space } from "../../lib/workspace";
 import { useSignal } from "./signal";
 
-/** The space and page a link names, found among the spaces this device holds. */
-function decodePage(spaces: readonly Space[], text: string | undefined) {
-  for (const space of spaces)
-    for (const node of space.space.pages)
-      if (node.page === text) return { space: space.space._id, page: node.page };
-  return undefined;
+/** The space and page a link names, as `pages:get` answers for it; `undefined` for none. */
+async function decodePage(text: string | undefined) {
+  const id = decodePageId(text);
+  if (id === undefined) return undefined;
+  const got = await client.query(api.pages.get, { id }).catch(() => null);
+  return got === null ? undefined : { space: got.page.space, page: got.page._id };
 }
 
 function decodeSpace(spaces: readonly Space[], text: string | undefined) {
@@ -29,11 +29,14 @@ function decodeSpace(spaces: readonly Space[], text: string | undefined) {
  * `comments`), a space's `share`, `search?q=`, `trash`, `settings`, `devices`, or the workspace
  * (`home`); an invite link lands on its join. An id this device holds no space or page of lands nowhere.
  */
-function routes(spaces: readonly Space[], url: string): readonly Route[] | undefined {
+async function routes(
+  spaces: readonly Space[],
+  url: string,
+): Promise<readonly Route[] | undefined> {
   const match = /^[a-z-]+:\/\/([a-z]+)(?:\/([^?#]+))?(?:\?q=([^#]*))?/.exec(url);
   if (match === null) return undefined;
   const [, where, id, query] = match;
-  const page = decodePage(spaces, id);
+  const page = await decodePage(id);
   switch (where) {
     case "home":
       return [];
@@ -98,8 +101,8 @@ export function Links() {
   useEffect(() => {
     if (held === undefined) return;
     drilled?.spaces.write(held);
-    const follow = (url: string | null | undefined) => {
-      const landed = url == null ? undefined : routes(held, url);
+    const follow = async (url: string | null | undefined) => {
+      const landed = url == null ? undefined : await routes(held, url);
       if (landed === undefined) return;
       const shown = landed.find((route) => route.kind === "page");
       if (wide && shown?.kind === "page") {
@@ -113,7 +116,7 @@ export function Links() {
       opened.current = true;
       void Linking.getInitialURL().then(follow);
     }
-    const subscription = Linking.addEventListener("url", ({ url }) => follow(url));
+    const subscription = Linking.addEventListener("url", ({ url }) => void follow(url));
     return () => subscription.remove();
   }, [drilled, held, wide]);
   return null;

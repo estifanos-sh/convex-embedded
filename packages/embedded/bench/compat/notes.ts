@@ -101,7 +101,10 @@ export const scenario: Step[] = [
   {
     name: "pages:list",
     kind: "query",
-    args: (answers) => ({ space: at(answers, 0, "space") }),
+    args: (answers) => ({
+      space: at(answers, 0, "space"),
+      paginationOpts: { numItems: 5, cursor: null },
+    }),
   },
   {
     name: "pages:search",

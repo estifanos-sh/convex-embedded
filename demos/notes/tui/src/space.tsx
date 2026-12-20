@@ -1,6 +1,6 @@
 import type { KeyEvent } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
-import { useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { api } from "../../convex/_generated/api.ts";
@@ -12,6 +12,9 @@ import { Boundary, Quiet, Row, tone } from "./ui.tsx";
 
 /** Which pane the keys drive. */
 export type Focus = "spaces" | "pages" | "note";
+
+/** How many pages of a space's list the pane asks for at a time; moving past the last asks for more. */
+const PAGES = 50;
 
 /** Which row a pane shows: the first, or the one chosen by id. */
 export type Selection<I> = { readonly kind: "first" } | { readonly kind: "chosen"; readonly id: I };
@@ -33,9 +36,10 @@ export function SpaceView(props: {
   const { space, onFocus, report } = props;
   const id = space.space._id;
   const editable = space.member.role !== "viewer";
-  const pages = useQuery(api.pages.list, { space: id });
+  const pages = usePaginatedQuery(api.pages.list, { space: id }, { initialNumItems: PAGES });
   const [selection, setSelection] = useState<Selection<Id<"pages">>>(FIRST);
-  const rows = pages ?? [];
+  const loaded = pages.status !== "LoadingFirstPage";
+  const rows = pages.results;
   const page = selection.kind === "first" ? rows[0] : rows.find((row) => row._id === selection.id);
   // The note pane holds the keys only while a page is open in it.
   const focus: Focus = props.focus === "note" && page === undefined ? "pages" : props.focus;
@@ -59,6 +63,7 @@ export function SpaceView(props: {
     if (focus !== "pages") return;
     const at = rows.findIndex((row) => row === page);
     const go = (by: number): void => {
+      if (at + by >= rows.length && pages.status === "CanLoadMore") pages.loadMore(PAGES);
       const next = rows[Math.max(0, Math.min(rows.length - 1, at + by))];
       if (next !== undefined) setSelection({ kind: "chosen", id: next._id });
     };
@@ -100,7 +105,7 @@ export function SpaceView(props: {
         border={["right"]}
         borderColor={focus === "pages" ? tone.muted : tone.faint}
       >
-        {pages === undefined ? (
+        {!loaded ? (
           <Quiet> …</Quiet>
         ) : rows.length === 0 ? (
           <Quiet>{editable ? " n new page" : " No pages"}</Quiet>
@@ -117,7 +122,7 @@ export function SpaceView(props: {
         )}
       </box>
       <box flexGrow={1} flexDirection="column">
-        {selection.kind === "chosen" && pages !== undefined && page === undefined ? (
+        {selection.kind === "chosen" && loaded && page === undefined ? (
           <Boundary fallback={() => null}>
             <Settles
               id={selection.id}

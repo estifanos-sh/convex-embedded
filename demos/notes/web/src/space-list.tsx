@@ -1,4 +1,4 @@
-import { useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { FileText, Plus, ShieldCheck, Users } from "lucide-react";
 import { memo, type ReactElement } from "react";
 
@@ -14,7 +14,10 @@ import { client, clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { Line } from "./line";
 import { useShell } from "./shell";
-import { Loading, Region } from "./ui";
+import { Loading, More, Region } from "./ui";
+
+/** How many pages of a space's list a screen asks for at a time. */
+export const PAGES = 50;
 
 /**
  * The middle pane at desktop width, as Linear's list beside an open issue: the open page's space,
@@ -26,7 +29,11 @@ export const SpaceList = memo(function SpaceList(props: {
 }): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.space });
-  const pages = useQuery(api.pages.list, { space: props.space });
+  const pages = usePaginatedQuery(
+    api.pages.list,
+    { space: props.space },
+    { initialNumItems: PAGES },
+  );
   if (answer === undefined)
     return (
       <aside className="w-75 shrink-0 border-r max-[1099px]:hidden" aria-label="Pages">
@@ -35,8 +42,7 @@ export const SpaceList = memo(function SpaceList(props: {
     );
   const sealed = answer.space.kind === "private";
   const editable = answer.member.role !== "viewer";
-  const rows = pages ?? [];
-  const detail = spaceDetail(answer, rows.length);
+  const detail = spaceDetail(answer);
   const add = (): void => {
     write(props.space).catch(shell.report);
   };
@@ -71,16 +77,21 @@ export const SpaceList = memo(function SpaceList(props: {
         ) : null}
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pb-6">
-        {pages === undefined ? (
+        {pages.status === "LoadingFirstPage" ? (
           <Loading />
-        ) : rows.length === 0 ? (
+        ) : pages.results.length === 0 ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">
             {editable
               ? "No pages yet. New page starts one, and everyone in the space sees it."
               : "No pages yet."}
           </p>
         ) : (
-          rows.map((page) => <PageLine key={page._id} page={page} open={page._id === props.open} />)
+          <>
+            {pages.results.map((page) => (
+              <PageLine key={page._id} page={page} open={page._id === props.open} />
+            ))}
+            <More status={pages.status} onMore={() => pages.loadMore(PAGES)} />
+          </>
         )}
       </div>
     </aside>

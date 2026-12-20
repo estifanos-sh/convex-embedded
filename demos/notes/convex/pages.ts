@@ -10,7 +10,7 @@ import { replicated, type DataModel, type MutationCtx, type QueryCtx } from "./_
 import { member } from "./lib/access";
 import { plainText } from "./lib/blocks";
 import { blockRow, metaRow, orderRow, pageRow } from "./lib/rows";
-import { added, beneath, dropped, moved } from "./lib/tree";
+import { between } from "./lib/order";
 import { sealedText, sealedTitle } from "./schema";
 import { read as readTime } from "./time";
 import { rebase } from "../lib/title";
@@ -94,11 +94,17 @@ export const edited = replicated.query({
   },
 });
 
-/** Every page of a space outside the trash, most recently edited first. */
+/** The pages of a space's tree under `parent` (the top level when null), in their order. */
+const SIBLINGS = "by_space_and_parent_and_trashedAt_and_order";
+
+/** How many subpages one transaction trashes, restores or deletes before scheduling the rest. */
+const BATCH = 64;
+
+/** A space's pages outside the trash, most recently edited first, a page at a time. */
 export const list = replicated.query({
-  args: { space: v.id("spaces") },
-  returns: v.array(pageRow),
-  handler: async (ctx, { space }) => {
+  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(pageRow),
+  handler: async (ctx, { space, paginationOpts }) => {
     await member(ctx, space, "viewer");
     return await ctx.db
       .query("pages")
@@ -106,15 +112,62 @@ export const list = replicated.query({
         q.eq("space", space).eq("trashedAt", undefined),
       )
       .order("desc")
-      .collect();
+      .paginate(paginationOpts);
   },
 });
 
-/** Every trashed page of a space, most recently trashed first. */
+/**
+ * One level of a space's tree: the pages under `parent` (the top level when null) outside the
+ * trash, in their order, a page at a time.
+ */
+export const children = replicated.query({
+  args: {
+    space: v.id("spaces"),
+    parent: v.union(v.id("pages"), v.null()),
+    paginationOpts: paginationOptsValidator,
+  },
+  returns: paginationResultValidator(pageRow),
+  handler: async (ctx, { space, parent, paginationOpts }) => {
+    await member(ctx, space, "viewer");
+    return await ctx.db
+      .query("pages")
+      .withIndex(SIBLINGS, (q) =>
+        q
+          .eq("space", space)
+          .eq("parent", parent ?? undefined)
+          .eq("trashedAt", undefined),
+      )
+      .paginate(paginationOpts);
+  },
+});
+
+/**
+ * The pages above a page, the topmost first, as a breadcrumb names them: empty for a top-level
+ * page, `null` once the page is gone. One read a level.
+ */
+export const ancestors = replicated.query({
+  args: { id: v.id("pages") },
+  returns: v.union(v.array(pageRow), v.null()),
+  handler: async (ctx, { id }) => {
+    const page = await ctx.db.get(id);
+    if (page === null) return null;
+    await member(ctx, page.space, "viewer");
+    const chain: Page[] = [];
+    for (let at = page.parent; at !== undefined;) {
+      const above = await ctx.db.get(at);
+      if (above === null || above.space !== page.space) break;
+      chain.unshift(above);
+      at = above.parent;
+    }
+    return chain;
+  },
+});
+
+/** A space's trashed pages, most recently trashed first, a page at a time. */
 export const trashed = replicated.query({
-  args: { space: v.id("spaces") },
-  returns: v.array(pageRow),
-  handler: async (ctx, { space }) => {
+  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(pageRow),
+  handler: async (ctx, { space, paginationOpts }) => {
     await member(ctx, space, "viewer");
     return await ctx.db
       .query("pages")
@@ -122,9 +175,41 @@ export const trashed = replicated.query({
         q.eq("space", space).gt("trashedAt", 0),
       )
       .order("desc")
-      .collect();
+      .paginate(paginationOpts);
   },
 });
+
+/**
+ * The order key that puts a page in `space` under `parent` after its sibling `after` (first when
+ * null), read from `after` and the sibling that follows it: no other row.
+ */
+async function placed(
+  ctx: MutationCtx,
+  space: GenericId<"spaces">,
+  parent: PageId | null,
+  after: PageId | null,
+): Promise<string> {
+  const under = parent ?? undefined;
+  if (after === null) {
+    const first = await ctx.db
+      .query("pages")
+      .withIndex(SIBLINGS, (q) =>
+        q.eq("space", space).eq("parent", under).eq("trashedAt", undefined),
+      )
+      .first();
+    return between(null, first?.order ?? null);
+  }
+  const prior = await ctx.db.get(after);
+  if (prior === null || prior.space !== space || prior.parent !== under)
+    throw new ConvexError({ code: "MOVED", id: after });
+  const next = await ctx.db
+    .query("pages")
+    .withIndex(SIBLINGS, (q) =>
+      q.eq("space", space).eq("parent", under).eq("trashedAt", undefined).gt("order", prior.order),
+    )
+    .first();
+  return between(prior.order, next?.order ?? null);
+}
 
 /**
  * A space's pages whose title matches `query`, most relevant first, a page at a time. A private
@@ -158,11 +243,17 @@ export const create = replicated.mutation({
   returns: v.id("pages"),
   handler: async (ctx, { space, parent, after, title, icon }) => {
     const writer = await member(ctx, space, "editor");
-    const row = await ctx.db.get(space);
-    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: space });
+    if (parent !== null) {
+      const above = await ctx.db.get(parent);
+      if (above === null || above.space !== space)
+        throw new ConvexError({ code: "NOT_FOUND", id: parent });
+    }
+    const order = await placed(ctx, space, parent, after);
     const named = await ctx.open([title], ([typed]) => typed);
     const id = await ctx.db.insert("pages", {
       space,
+      ...(parent === null ? {} : { parent }),
+      order,
       title: named,
       text: plainText(named) ?? "",
       ...(icon === undefined ? {} : { icon }),
@@ -171,7 +262,6 @@ export const create = replicated.mutation({
     });
     await ctx.db.insert("meta", { space, page: id, tags: [] });
     await ctx.db.insert("orders", { space, page: id, blocks: [] });
-    await ctx.db.patch(space, { pages: added(row.pages, id, parent, after) });
     return id;
   },
 });
@@ -267,7 +357,10 @@ export const lock = replicated.mutation({
   },
 });
 
-/** Drag in the sidebar: the page, with its subpages, under `parent` after `after`. */
+/**
+ * Drag in the sidebar: the page, with its subpages, under `parent` after `after`. It writes the
+ * page's own row; the walk up from `parent` refuses a move beneath itself.
+ */
 export const move = replicated.mutation({
   args: {
     id: v.id("pages"),
@@ -277,16 +370,23 @@ export const move = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { id, parent, after }) => {
     const page = await reach(ctx, id, "editor");
-    const space = await ctx.db.get(page.space);
-    if (space === null) throw new ConvexError({ code: "NOT_FOUND", id: page.space });
-    await ctx.db.patch(space._id, { pages: moved(space.pages, id, parent, after) });
+    for (let at = parent ?? undefined; at !== undefined;) {
+      if (at === id) throw new ConvexError({ code: "CYCLE", id });
+      const above = await ctx.db.get(at);
+      if (above === null || above.space !== page.space)
+        throw new ConvexError({ code: "NOT_FOUND", id: at });
+      at = above.parent;
+    }
+    const order = await placed(ctx, page.space, parent, after);
+    await ctx.db.patch(id, { parent: parent ?? undefined, order });
     return null;
   },
 });
 
 /**
- * Moves a page and its subpages to the trash: each keeps its place in the tree, so a restore puts
- * it back where it was, and the deployment deletes it after {@link RETENTION_MS} unless restored.
+ * Moves a page to the trash, and its subpages after it a batch a transaction ({@link cascade}):
+ * each keeps its place in the tree, so a restore puts it back where it was, and the deployment
+ * deletes it after {@link RETENTION_MS} unless restored.
  */
 export const trash = replicated.mutation({
   args: { id: v.id("pages") },
@@ -294,13 +394,9 @@ export const trash = replicated.mutation({
   handler: async (ctx, { id }) => {
     const page = await reach(ctx, id, "editor");
     if (page.trashedAt !== undefined) return null;
-    const space = await ctx.db.get(page.space);
-    if (space === null) throw new ConvexError({ code: "NOT_FOUND", id: page.space });
     const trashedAt = readTime();
-    for (const under of beneath(space.pages, id)) {
-      const row = await ctx.db.get(under);
-      if (row !== null && row.trashedAt === undefined) await ctx.db.patch(under, { trashedAt });
-    }
+    await ctx.db.patch(id, { trashedAt });
+    await ctx.scheduler.runAfter(0, internal.pages.cascade, { id, trashedAt });
     await ctx.scheduler.runAfter(RETENTION_MS, internal.pages.expire, { id, trashedAt });
     return null;
   },
@@ -313,32 +409,45 @@ export const restore = replicated.mutation({
   handler: async (ctx, { id }) => {
     const page = await reach(ctx, id, "editor");
     if (page.trashedAt === undefined) return null;
-    const space = await ctx.db.get(page.space);
-    if (space === null) throw new ConvexError({ code: "NOT_FOUND", id: page.space });
-    for (const under of beneath(space.pages, id)) {
-      const row = await ctx.db.get(under);
-      if (row !== null && row.trashedAt === page.trashedAt)
-        await ctx.db.patch(under, { trashedAt: undefined });
-    }
+    await ctx.db.patch(id, { trashedAt: undefined });
+    await ctx.scheduler.runAfter(0, internal.pages.cascade, { id, from: page.trashedAt });
     return null;
   },
 });
 
 /**
- * Deletes a page and its subpages from the tree and their rows; their blocks, files, comments and
- * savepoints follow in the deployment's {@link sweep}.
+ * Carries a trash or a restore from a page to its subpages: the next {@link BATCH} of its
+ * subpages trashed at `from` (outside the trash when absent) move to `trashedAt` (out of the trash
+ * when absent), each carrying it on to its own; the rest follow in another run. A page whose state
+ * changed since stops it.
  */
+export const cascade = replicated.internalMutation({
+  args: { id: v.id("pages"), from: v.optional(v.number()), trashedAt: v.optional(v.number()) },
+  returns: v.null(),
+  handler: async (ctx, { id, from, trashedAt }) => {
+    const page = await ctx.db.get(id);
+    if (page === null || page.trashedAt !== trashedAt) return null;
+    const batch = await ctx.db
+      .query("pages")
+      .withIndex(SIBLINGS, (q) => q.eq("space", page.space).eq("parent", id).eq("trashedAt", from))
+      .take(BATCH);
+    for (const child of batch) {
+      await ctx.db.patch(child._id, { trashedAt });
+      await ctx.scheduler.runAfter(0, internal.pages.cascade, { id: child._id, from, trashedAt });
+    }
+    if (batch.length === BATCH)
+      await ctx.scheduler.runAfter(0, internal.pages.cascade, { id, from, trashedAt });
+    return null;
+  },
+});
+
+/** Deletes a page's row and its tags; its subpages and content follow ({@link prune}, {@link sweep}). */
 async function purged(ctx: MutationCtx, page: Page): Promise<void> {
-  const space = await ctx.db.get(page.space);
-  if (space === null) throw new ConvexError({ code: "NOT_FOUND", id: page.space });
-  const gone = beneath(space.pages, page._id);
-  await ctx.db.patch(space._id, { pages: dropped(space.pages, gone) });
-  for (const id of gone) {
-    for await (const meta of ctx.db.query("meta").withIndex("by_page", (q) => q.eq("page", id)))
-      await ctx.db.delete(meta._id);
-    if ((await ctx.db.get(id)) !== null) await ctx.db.delete(id);
-  }
-  await ctx.scheduler.runAfter(0, internal.pages.sweep, { pages: [...gone] });
+  for await (const meta of ctx.db.query("meta").withIndex("by_page", (q) => q.eq("page", page._id)))
+    await ctx.db.delete(meta._id);
+  await ctx.db.delete(page._id);
+  await ctx.scheduler.runAfter(0, internal.pages.sweep, { page: page._id });
+  await ctx.scheduler.runAfter(0, internal.pages.prune, { space: page.space, id: page._id });
 }
 
 /** Delete forever: a trashed page and its subpages. */
@@ -365,15 +474,29 @@ export const expire = replicated.internalMutation({
 });
 
 /**
- * Deletes the first page's blocks, orders, files, comments and savepoints, then schedules itself
- * for the rest: one page's rows a transaction.
+ * Deletes the next {@link BATCH} subpages of a deleted page, each carrying the deletion on to its
+ * own; the rest follow in another run.
  */
-export const sweep = replicated.internalMutation({
-  args: { pages: v.array(v.id("pages")) },
+export const prune = replicated.internalMutation({
+  args: { space: v.id("spaces"), id: v.id("pages") },
   returns: v.null(),
-  handler: async (ctx, { pages }) => {
-    const [page, ...rest] = pages;
-    if (page === undefined) return null;
+  handler: async (ctx, { space, id }) => {
+    const batch = await ctx.db
+      .query("pages")
+      .withIndex(SIBLINGS, (q) => q.eq("space", space).eq("parent", id))
+      .take(BATCH);
+    for (const child of batch) await purged(ctx, child);
+    if (batch.length === BATCH)
+      await ctx.scheduler.runAfter(0, internal.pages.prune, { space, id });
+    return null;
+  },
+});
+
+/** Deletes a deleted page's blocks, orders, files, comments and savepoints. */
+export const sweep = replicated.internalMutation({
+  args: { page: v.id("pages") },
+  returns: v.null(),
+  handler: async (ctx, { page }) => {
     for await (const row of ctx.db.query("blocks").withIndex("by_page", (q) => q.eq("page", page)))
       await ctx.db.delete(row._id);
     for await (const row of ctx.db
@@ -396,7 +519,6 @@ export const sweep = replicated.internalMutation({
       .query("savedOrders")
       .withIndex("by_page_and_revId", (q) => q.eq("page", page)))
       await ctx.db.delete(row._id);
-    if (rest.length > 0) await ctx.scheduler.runAfter(0, internal.pages.sweep, { pages: rest });
     return null;
   },
 });

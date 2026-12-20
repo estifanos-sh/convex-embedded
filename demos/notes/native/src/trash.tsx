@@ -1,5 +1,5 @@
 import { api } from "$convex/_generated/api";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState } from "react";
 
 import { menus, failures } from "./client";
@@ -70,18 +70,29 @@ function Trashed({ spaces, tally, onFailed }: Spaces) {
   );
 }
 
+/** How many of a space's trashed pages the screen asks for at a time. */
+const TRASH = 50;
+
 /** One space's trashed pages, then the spaces after it (`spaces`). */
 function SpaceTrash({ space, spaces, tally, onFailed }: Spaces & { space: Space }) {
   const id = space.space._id;
-  const pages = useQuery(api.pages.trashed, { space: id });
+  const {
+    results: pages,
+    status,
+    loadMore,
+  } = usePaginatedQuery(api.pages.trashed, { space: id }, { initialNumItems: TRASH });
   const restore = useMutation(api.pages.restore);
   const purge = useMutation(api.pages.purge);
   const name = spaceTitle(space);
   const now = useNow();
   const after = (
-    <Trashed onFailed={onFailed} spaces={spaces} tally={counted(tally, pages?.length)} />
+    <Trashed
+      onFailed={onFailed}
+      spaces={spaces}
+      tally={counted(tally, status === "LoadingFirstPage" ? undefined : pages.length)}
+    />
   );
-  if (pages === undefined || pages.length === 0) return after;
+  if (pages.length === 0) return after;
   const editor = space.member.role !== "viewer";
   return (
     <>
@@ -128,6 +139,12 @@ function SpaceTrash({ space, spaces, tally, onFailed }: Spaces & { space: Space 
             }
           />
         ))}
+        {status === "Exhausted" ? null : (
+          <Row
+            {...(status === "CanLoadMore" ? { onPress: () => loadMore(TRASH) } : {})}
+            title={status === "CanLoadMore" ? "More pages" : "Loading…"}
+          />
+        )}
       </Group>
       {after}
     </>

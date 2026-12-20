@@ -1,4 +1,5 @@
 import { ShieldCheck, TriangleAlert } from "lucide-react";
+import type { PaginationStatus } from "convex/react";
 import { Component, type ReactElement, type ReactNode } from "react";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
@@ -34,6 +35,22 @@ export function Loading(props: { label?: string }): ReactElement {
     <div className="flex justify-center p-6 text-muted-foreground" role="status">
       <Spinner aria-label={props.label ?? "Loading"} />
     </div>
+  );
+}
+
+/** What stands after a paginated list: its next page loading, or the button that reads it. */
+export function More(props: { status: PaginationStatus; onMore: () => void }): ReactElement | null {
+  if (props.status === "LoadingMore") return <Loading />;
+  if (props.status !== "CanLoadMore") return null;
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="self-center text-muted-foreground"
+      onClick={props.onMore}
+    >
+      More pages
+    </Button>
   );
 }
 

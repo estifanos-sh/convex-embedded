@@ -47,7 +47,8 @@ final class Search {
     next.loading = workspace.spaces.value == nil
     for space in workspace.ordered {
       if space.kind == .private {
-        for page in space.pages.value ?? [] where page.trashedAt == nil {
+        if space.pages.status == .loadingFirstPage { next.loading = true }
+        for page in space.pages.results where page.trashedAt == nil {
           guard let name = page.title.opened else { continue }
           let held = name.lowercased().split(whereSeparator: \.isWhitespace)
           if words.allSatisfy({ word in held.contains { $0.hasPrefix(word) } }) { next.pages.append((space, page)) }

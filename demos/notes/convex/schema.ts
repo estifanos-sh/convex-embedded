@@ -43,10 +43,9 @@ const attached = { space: e.audience(v.id("spaces")), page: v.id("pages"), token
 
 const schema = defineEmbeddedSchema({
   // A space is a workspace of pages: shared (its members read it plain) or private (sealed to its
-  // `readers`). Its name is its `names` row.
+  // `readers`). Its name is its `names` row; its pages are their own rows, each naming its parent.
   spaces: replicatedTable({
     kind: e.keyed(v.union(v.literal("shared"), v.literal("private")), "private"),
-    pages: e.tree(v.object({ page: v.id("pages") })),
   }),
   // A space's name, one row a space. Apart from `spaces`, since a sealed field names its audience
   // by a required field of its own row (docs/spec/fields/sealed.yaml, Audience), which a space's
@@ -93,8 +92,13 @@ const schema = defineEmbeddedSchema({
   })
     .index("by_token", ["token"])
     .index("by_space_and_joined", ["space", "joined"]),
+  // A page of a space's tree: under `parent` (absent at the top level), placed among its siblings
+  // by `order` (`lib/order.ts`), so a create or a move writes this row alone. A trashed page's
+  // subpages are trashed with it, a batch a transaction (`pages.ts`, `cascade`).
   pages: replicatedTable({
     space: e.audience(v.id("spaces")),
+    parent: v.optional(v.id("pages")),
+    order: v.string(),
     title: sealedTitle,
     // The copy of `title` the page search reads, written with it by `pages.ts`, since a search
     // index reads no sealed field: a collaborative text, so it merges as `title` does; `""` in a
@@ -106,6 +110,7 @@ const schema = defineEmbeddedSchema({
     // Who wrote the title or icon at `updatedAt`, as `lib/access.ts` `edited` stamps it.
     editedBy: v.optional(v.string()),
   })
+    .index("by_space_and_parent_and_trashedAt_and_order", ["space", "parent", "trashedAt", "order"])
     .index("by_space_and_trashedAt_and_updatedAt", ["space", "trashedAt", "updatedAt"])
     .searchIndex("search_title", { searchField: "text", filterFields: ["space"] }),
   // A page's tags and lock, beside it so a block's write checks the lock without reading the page's

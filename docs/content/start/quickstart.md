@@ -64,13 +64,19 @@ export default app;
 
 **3. Define the schema** in `convex/schema.ts`, with `defineEmbeddedSchema` from
 `@estifanos-sh/convex-embedded/schema`. Each table says where its rows live. The demo's pages
-replicate, each with its tags and lock beside it:
+replicate, each naming its parent in the space's tree and its place among its siblings, with its
+tags and lock beside it:
 
 <!-- sample: demos/notes/convex/schema.ts -->
 
 ```ts
+  // A page of a space's tree: under `parent` (absent at the top level), placed among its siblings
+  // by `order` (`lib/order.ts`), so a create or a move writes this row alone. A trashed page's
+  // subpages are trashed with it, a batch a transaction (`pages.ts`, `cascade`).
   pages: replicatedTable({
     space: e.audience(v.id("spaces")),
+    parent: v.optional(v.id("pages")),
+    order: v.string(),
     title: sealedTitle,
     // The copy of `title` the page search reads, written with it by `pages.ts`, since a search
     // index reads no sealed field: a collaborative text, so it merges as `title` does; `""` in a
@@ -82,6 +88,7 @@ replicate, each with its tags and lock beside it:
     // Who wrote the title or icon at `updatedAt`, as `lib/access.ts` `edited` stamps it.
     editedBy: v.optional(v.string()),
   })
+    .index("by_space_and_parent_and_trashedAt_and_order", ["space", "parent", "trashedAt", "order"])
     .index("by_space_and_trashedAt_and_updatedAt", ["space", "trashedAt", "updatedAt"])
     .searchIndex("search_title", { searchField: "text", filterFields: ["space"] }),
   // A page's tags and lock, beside it so a block's write checks the lock without reading the page's
@@ -144,16 +151,17 @@ when the write reaches it. A module imports `replicated` (and `revisions`) from 
 builders, `convex/_embedded/<module>.ts`, which the bundler writes in step 9
 over that module's functions and the ones its handlers can call, so a change to one module leaves
 every other module's deployed bundle as it was; a module that imports `convex/embedded.ts`
-instead fails the build. In `convex/pages.ts`, which imports `./_embedded/pages`:
+instead fails the build. A list grows a page at a time with Convex's own pagination. In
+`convex/pages.ts`, which imports `./_embedded/pages`:
 
 <!-- sample: demos/notes/convex/pages.ts -->
 
 ```ts
-/** Every page of a space outside the trash, most recently edited first. */
+/** A space's pages outside the trash, most recently edited first, a page at a time. */
 export const list = replicated.query({
-  args: { space: v.id("spaces") },
-  returns: v.array(pageRow),
-  handler: async (ctx, { space }) => {
+  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(pageRow),
+  handler: async (ctx, { space, paginationOpts }) => {
     await member(ctx, space, "viewer");
     return await ctx.db
       .query("pages")
@@ -161,7 +169,7 @@ export const list = replicated.query({
         q.eq("space", space).eq("trashedAt", undefined),
       )
       .order("desc")
-      .collect();
+      .paginate(paginationOpts);
   },
 });
 ```

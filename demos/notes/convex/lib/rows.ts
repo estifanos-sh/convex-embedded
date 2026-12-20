@@ -21,13 +21,6 @@ export const spaceRow = v.object({
   _id: v.id("spaces"),
   _creationTime: v.number(),
   kind: v.union(v.literal("shared"), v.literal("private")),
-  pages: v.array(
-    v.object({
-      _id: v.optional(v.string()),
-      parent: v.optional(v.union(v.string(), v.number())),
-      page: v.id("pages"),
-    }),
-  ),
 });
 
 export const nameRow = v.object({
@@ -67,6 +60,8 @@ export const pageRow = v.object({
   _id: v.id("pages"),
   _creationTime: v.number(),
   space: v.id("spaces"),
+  parent: v.optional(v.id("pages")),
+  order: v.string(),
   title: sealedTitle,
   text: v.string(),
   icon: v.optional(v.string()),

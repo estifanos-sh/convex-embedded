@@ -217,7 +217,7 @@ object Drill {
         val entries = workspace.spaces.state.map { it.valueOrNull.orEmpty() }.first { it.isNotEmpty() }
         val flows = entries.map { entry ->
             workspace.space(entry.space.id).pages.state.map { state ->
-                state.valueOrNull.orEmpty().firstOrNull { it.name == title && it.trashedAt == null }?.let { entry.space.id to it.id }
+                state.items.firstOrNull { it.name == title && it.trashedAt == null }?.let { entry.space.id to it.id }
             }
         }
         return combine(flows) { matches -> matches.firstNotNullOfOrNull { it } }.filterNotNull().first()
@@ -366,8 +366,8 @@ object Drill {
         for (title in listOf("Launch plan", "Roadmap")) {
             for (each in workspace.spaces.value.orEmpty()) {
                 val space = workspace.space(each.space.id)
-                space.pages.state.first { it !is QueryState.Asked }
-                space.pages.value.orEmpty().firstOrNull { it.name == title }?.let {
+                space.pages.state.first { it !is PagesState.LoadingFirst }
+                space.pages.results.firstOrNull { it.name == title }?.let {
                     if (it.id !in workspace.pinned.value) {
                         client.mutation<Boolean>("local/pins:toggle", mapOf("page" to it.id.raw))
                     }
@@ -485,10 +485,10 @@ object Drill {
         val client = workspace.client
         val all = mapOf("numItems" to 200.0, "cursor" to null)
         for (entry in workspace.spaces.value.orEmpty().filter { !it.space.isPrivate }) {
-            val pages = client.subscribe<List<PageRow>>(
+            val pages = client.subscribe<PageResult<PageRow>>(
                 "pages:list",
-                mapOf("space" to entry.space.id.raw),
-            ).first().getOrNull() ?: continue
+                mapOf("space" to entry.space.id.raw, "paginationOpts" to all),
+            ).first().getOrNull()?.page ?: continue
             val shown = pages.map { page ->
                 val outline = client.subscribe<List<OrderRow>>("pages:outline", mapOf("id" to page.id.raw)).first()
                 val blocks = client.subscribe<PageResult<BlockRow>>(

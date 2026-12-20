@@ -59,7 +59,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 
 import {
-  ancestors,
   spaceDetail,
   spaceLocked,
   spaceTitle,
@@ -80,11 +79,11 @@ import { clock, router, titles } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { Line } from "./line";
 import { FirstSpace } from "./new-space";
-import { PageLine, SpaceList, write } from "./space-list";
+import { PAGES, PageLine, SpaceList, write } from "./space-list";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
-import { Banner, Details, Empty, Loading, Region, SealedRow, when } from "./ui";
+import { Banner, Details, Empty, Loading, More, Region, SealedRow, when } from "./ui";
 import { ago } from "../../lib/when";
 
 const ICONS = [
@@ -213,7 +212,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
 export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.id });
-  const pages = useQuery(api.pages.list, { space: props.id });
+  const pages = usePaginatedQuery(api.pages.list, { space: props.id }, { initialNumItems: PAGES });
   if (answer === undefined)
     return (
       <div className={canvas}>
@@ -242,9 +241,9 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
       </TopBar>
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="mx-auto flex w-full max-w-3xl flex-col px-3 pt-2 pb-24">
-          {pages === undefined ? (
+          {pages.status === "LoadingFirstPage" ? (
             <Loading />
-          ) : pages.length === 0 ? (
+          ) : pages.results.length === 0 ? (
             <Empty
               title="No pages yet"
               body={
@@ -260,7 +259,12 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
               ) : undefined}
             </Empty>
           ) : (
-            pages.map((page) => <PageLine key={page._id} page={page} open={false} />)
+            <>
+              {pages.results.map((page) => (
+                <PageLine key={page._id} page={page} open={false} />
+              ))}
+              <More status={pages.status} onMore={() => pages.loadMore(PAGES)} />
+            </>
           )}
         </div>
       </div>
@@ -411,8 +415,8 @@ function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
 type Crumbs = { readonly space: Space; readonly above: readonly Id<"pages">[] };
 
 function useCrumbs(page: Id<"pages">, space: Space): Crumbs {
-  const nodes = space.space.pages;
-  const above = useMemo(() => ancestors(nodes, page), [nodes, page]);
+  const chain = useQuery(api.pages.ancestors, { id: page });
+  const above = useMemo(() => (chain ?? []).map((row) => row._id), [chain]);
   return { space, above };
 }
 
@@ -877,8 +881,7 @@ function SpaceLine(props: { space: Space }): ReactElement {
   const lock = useLock();
   const locked = spaceLocked(props.space);
   const [adding, setAdding] = useState(false);
-  const pages = useQuery(api.pages.list, { space: space._id });
-  const detail = spaceDetail(props.space, pages?.length);
+  const detail = spaceDetail(props.space);
   return (
     <>
       <Line

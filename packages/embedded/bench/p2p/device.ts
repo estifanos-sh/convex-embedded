@@ -28,6 +28,8 @@ const SPACE = "P2P";
 
 type Args = Record<string, Value>;
 
+/** The first page of `pages:list` a device reads, which holds every page a run makes. */
+const LISTED = { numItems: 200, cursor: null };
 class Device {
   private readonly client: ConvexEmbeddedClient;
   private session: Session;
@@ -174,7 +176,7 @@ class Device {
   }
 
   async pages(space: string): Promise<Array<{ id: string; title: string }>> {
-    const listed = await this.answer("pages:list", { space });
+    const listed = record(await this.answer("pages:list", { space, paginationOpts: LISTED }))?.page;
     return (Array.isArray(listed) ? listed : []).flatMap((row: unknown) => {
       const id = text(record(row)?._id);
       const title = text(record(row)?.title);
@@ -185,9 +187,11 @@ class Device {
   /** The page titled `title` in a shared space, once an answer of its list names it. */
   async find(title: string): Promise<{ space: string; page: string }> {
     const space = await this.space(SPACE);
-    this.hold("pages:list", { space: space.id });
-    const page = await this.until("pages:list", { space: space.id }, (answer) => {
-      const row = (Array.isArray(answer) ? answer : []).find(
+    const args = { space: space.id, paginationOpts: LISTED };
+    this.hold("pages:list", args);
+    const page = await this.until("pages:list", args, (answer) => {
+      const rows = record(answer)?.page;
+      const row = (Array.isArray(rows) ? rows : []).find(
         (one: unknown) => text(record(one)?.title) === title,
       );
       return text(record(row)?._id);

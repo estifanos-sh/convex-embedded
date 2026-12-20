@@ -138,8 +138,8 @@ final class Drill {
   private func find(_ title: String, _ workspace: Workspace) async -> (SpaceModel, PageID)? {
     await loaded(workspace)
     for space in workspace.ordered {
-      await until { space.pages.value != nil || space.pages.failed != nil }
-      if let page = space.pages.value?.first(where: { $0.name == title }) { return (space, page.id) }
+      await until { space.pages.status != .loadingFirstPage || space.pages.failed != nil }
+      if let page = space.pages.results.first(where: { $0.name == title }) { return (space, page.id) }
     }
     return nil
   }
@@ -213,8 +213,8 @@ final class Drill {
   private func measure(_ app: AppModel, _ workspace: Workspace) async {
     await loaded(workspace)
     guard let space = workspace.ordered.first(where: { $0.kind == .shared }) else { return }
-    await until { space.pages.value != nil || space.pages.failed != nil }
-    guard let first = space.pages.value?.first else { return }
+    await until { space.pages.status != .loadingFirstPage || space.pages.failed != nil }
+    guard let first = space.pages.results.first else { return }
     let page = workspace.page(first.id, in: space)
     still { workspace.show(.page(first.id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
@@ -419,9 +419,9 @@ final class Drill {
     await loaded(workspace)
     await until { workspace.ordered.contains { $0.name == parts[0] } }
     guard let space = workspace.ordered.first(where: { $0.name == parts[0] }) else { return }
-    await until { space.pages.value != nil || space.pages.failed != nil }
+    await until { space.pages.status != .loadingFirstPage || space.pages.failed != nil }
     let client = workspace.client
-    if let made = space.pages.value?.first(where: { $0.name == parts[1] }) {
+    if let made = space.pages.results.first(where: { $0.name == parts[1] }) {
       hold(client, made.id)
       return
     }
@@ -523,7 +523,7 @@ final class Drill {
     let client = workspace.client
     let all = JSON.object(["numItems": .number(200), "cursor": .null])
     for space in workspace.ordered where space.kind == .shared {
-      guard case .array(let pages)? = await answer(client, "pages:list", ["space": space.id]) else { continue }
+      guard case .array(let pages)? = await answer(client, "pages:list", ["space": space.id, "paginationOpts": all])?["page"] else { continue }
       var shown: [String] = []
       for page in pages {
         guard case .string(let id)? = page["_id"] else { continue }
@@ -744,10 +744,10 @@ extension Drill {
       _ = await ticker.next()
       log.notice("drill scale home shown \(Self.sinceLaunch(), format: .fixed(precision: 1), privacy: .public) mem \(Self.footprint(), privacy: .public)")
       let models = workspace.ordered
-      await until { models.allSatisfy { $0.pages.value != nil || $0.pages.failed != nil } }
+      await until { models.allSatisfy { $0.row.value != nil || $0.row.failed != nil } }
       _ = await ticker.next()
       ticker.stop()
-      log.notice("drill scale home counted \(Self.sinceLaunch(), format: .fixed(precision: 1), privacy: .public) failed \(models.count { $0.pages.failed != nil }, privacy: .public) mem \(Self.footprint(), privacy: .public)")
+      log.notice("drill scale home counted \(Self.sinceLaunch(), format: .fixed(precision: 1), privacy: .public) failed \(models.count { $0.row.failed != nil }, privacy: .public) mem \(Self.footprint(), privacy: .public)")
     case "spaces":
       // `<prefix>|<n>`: n shared spaces named `<prefix><i>`, made as New space makes one.
       var made: [Double] = []
@@ -765,18 +765,19 @@ extension Drill {
       }
       let start = ContinuousClock.now
       still { workspace.show(.space(space.id)) }
-      await until { space.pages.value != nil || space.pages.failed != nil }
+      let top = space.level(nil)
+      await until { top.status != .loadingFirstPage || top.failed != nil }
       let answered = Self.ms(start)
       let ticker = Ticker()
       _ = await ticker.next()
       _ = await ticker.next()
       ticker.stop()
-      log.notice("drill scale list \(argument, privacy: .public) answered \(answered, format: .fixed(precision: 1), privacy: .public) shown \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) rows \(space.tree.rows.count, privacy: .public) failed \(space.pages.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
+      log.notice("drill scale list \(argument, privacy: .public) answered \(answered, format: .fixed(precision: 1), privacy: .public) shown \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) rows \(space.tree.count, privacy: .public) failed \(top.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
     case "scroll":
       await scroll(CGFloat(Double(argument) ?? 40))
     case "create":
       guard let space = workspace.ordered.first(where: { $0.name == pair[0] }) else { return }
-      await until { space.pages.value != nil }
+      await until { space.level(nil).status != .loadingFirstPage }
       for index in 0..<count {
         let start = ContinuousClock.now
         do {
@@ -796,24 +797,25 @@ extension Drill {
       }
     case "open":
       guard let space = workspace.ordered.first(where: { $0.name == pair[0] }) else { return }
-      await until { space.pages.value != nil }
-      let rows = space.tree.rows
+      await until { space.level(nil).status != .loadingFirstPage }
+      let rows = space.level(nil).results
       guard !rows.isEmpty else { return }
       for index in 0..<count {
         let row = rows[(index * 7919) % rows.count]
         let start = ContinuousClock.now
-        let page = workspace.page(row.page, in: space)
-        still { workspace.show(.page(row.page, space.id)) }
+        let page = workspace.page(row.id, in: space)
+        still { workspace.show(.page(row.id, space.id)) }
         await until { page.loaded || page.unavailable != nil }
         log.notice("drill scale open \(index, privacy: .public) loaded \(Self.ms(start), format: .fixed(precision: 1), privacy: .public)")
         still { workspace.path = [.space(space.id)] }
       }
     case "keys":
       guard let space = workspace.ordered.first(where: { $0.name == pair[0] }) else { return }
-      await until { space.pages.value != nil }
-      guard let first = space.tree.rows.first else { return }
-      let page = workspace.page(first.page, in: space)
-      still { workspace.show(.page(first.page, space.id)) }
+      let top = space.level(nil)
+      await until { top.status != .loadingFirstPage }
+      guard let first = top.results.first else { return }
+      let page = workspace.page(first.id, in: space)
+      still { workspace.show(.page(first.id, space.id)) }
       await until { page.loaded || page.unavailable != nil }
       await until { app.connection.stance.unsent == 0 }
       for index in 0..<count {
@@ -821,18 +823,19 @@ extension Drill {
         let start = ContinuousClock.now
         page.type(page.title.draft + "k")
         await page.title.settle()
-        let answered = space.pages.answers
+        let answered = top.answers
         await until { app.connection.stance.unsent == 0 }
-        log.notice("drill scale key \(index, privacy: .public) settled \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) answers \(space.pages.answers - answered, privacy: .public) renders \(self.rendered.delta(before), privacy: .public)")
+        log.notice("drill scale key \(index, privacy: .public) settled \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) answers \(top.answers - answered, privacy: .public) renders \(self.rendered.delta(before), privacy: .public)")
       }
     case "remote":
       guard let space = workspace.ordered.first(where: { $0.name == pair[0] }) else { return }
-      await until { space.pages.value != nil }
+      let top = space.level(nil)
+      await until { top.status != .loadingFirstPage }
       log.notice("drill scale remote ready")
       for index in 0..<count {
         let before = rendered.counts
-        let answers = space.pages.answers
-        await until { space.pages.answers > answers }
+        let answers = top.answers
+        await until { top.answers > answers }
         let ticker = Ticker()
         _ = await ticker.next()
         _ = await ticker.next()

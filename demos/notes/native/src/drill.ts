@@ -24,7 +24,7 @@ import { wideWidth } from "./theme";
 import { decodeInvite } from "../../lib/invite";
 import { solid } from "../../lib/kinds";
 import { Signal } from "../../lib/signal";
-import { body, readable, spaceName, title, type Space } from "../../lib/workspace";
+import { body, decodePageId, readable, spaceName, title, type Space } from "../../lib/workspace";
 
 /**
  * What a `convex-embedded-demo://drill/<steps>` link asks the app to do by itself, through the
@@ -263,9 +263,12 @@ export class Drill {
       const spaces = await this.#answer(api.spaces.list, {}, (list) => list);
       for (const held of spaces) {
         if (held.space.kind === "private") continue;
-        const pages = await this.client.query(api.pages.list, { space: held.space._id });
+        const pages = await this.client.query(api.pages.list, {
+          space: held.space._id,
+          paginationOpts: all,
+        });
         const shown: string[] = [];
-        for (const page of pages) {
+        for (const page of pages.page) {
           const blocks = await this.client.query(api.pages.blocks, {
             id: page._id,
             paginationOpts: all,
@@ -314,11 +317,13 @@ export class Drill {
       await this.client.mutation(api.spaces.create, { kind, name: "" });
       return;
     }
-    const holds = (held: Space) => held.space.pages.some((node) => node.page === id);
-    await until(this.spaces, (spaces) => spaces.some(holds));
-    const space = this.spaces.get().find(holds);
-    const page = space?.space.pages.find((node) => node.page === id)?.page;
-    if (space === undefined || page === undefined) return;
+    const named = decodePageId(id);
+    if (named === undefined) return;
+    const got = await this.#answer(api.pages.get, { id: named }, (answer) => answer ?? undefined);
+    await until(this.spaces, (spaces) => spaces.some((held) => held.space._id === got.page.space));
+    const space = this.spaces.get().find((held) => held.space._id === got.page.space);
+    const page = got.page._id;
+    if (space === undefined) return;
     if (verb === "enter") this.navigator.open(space.space._id, page, wide());
     const body = bodies.open(space.space._id, page);
     await until(body.phase, (phase) => phase.kind === "shown");
@@ -406,8 +411,11 @@ export class Drill {
     const held = await this.#named(spaceName);
     if (held === undefined) return device.log(`drill image failed: space ${spaceName} not found`);
     const space = held.space._id;
-    const pages = await this.client.query(api.pages.list, { space });
-    const page = pages.find((row) => title(row) === pageTitle)?._id;
+    const pages = await this.client.query(api.pages.list, {
+      space,
+      paginationOpts: { numItems: 200, cursor: null },
+    });
+    const page = pages.page.find((row) => title(row) === pageTitle)?._id;
     if (page === undefined) return device.log(`drill image failed: page ${pageTitle} not found`);
     const token = crypto.randomUUID();
     const url = await this.client.mutation(api.files.generateUploadUrl, {});
@@ -471,10 +479,14 @@ export class Drill {
       shared.map(
         (held) =>
           new Promise<{ space: Id<"spaces">; page: Id<"pages"> }>((resolve) =>
-            this.#hold(api.pages.list, { space: held.space._id }, (pages) => {
-              const page = pages.find((row) => title(row) === name);
-              if (page !== undefined) resolve({ space: held.space._id, page: page._id });
-            }),
+            this.#hold(
+              api.pages.list,
+              { space: held.space._id, paginationOpts: { numItems: 200, cursor: null } },
+              (pages) => {
+                const page = pages.page.find((row) => title(row) === name);
+                if (page !== undefined) resolve({ space: held.space._id, page: page._id });
+              },
+            ),
           ),
       ),
     );

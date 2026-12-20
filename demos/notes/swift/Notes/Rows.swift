@@ -40,10 +40,13 @@ enum Sealed<Value: Decodable & Equatable>: Decodable, Equatable {
 /// What a sealed text this device cannot open reads as.
 let lockedText = "🔒 Locked"
 
-/// A page as `pages:list`, `pages:search`, `pages:get` and `local/pins:pinned` answer it.
+/// A page as `pages:list`, `pages:children`, `pages:search`, `pages:get` and `local/pins:pinned`
+/// answer it.
 struct PageRow: Decodable, Equatable, Identifiable, Hashable {
   let _id: PageID
   let space: SpaceID
+  /// The page it is under in its space's tree, nil at the top level.
+  let parent: PageID?
   let title: Sealed<String>
   let icon: String?
   @ConvexFloat var updatedAt: Double
@@ -112,23 +115,6 @@ struct MemberRow: Decodable, Equatable, Identifiable {
   var id: DocumentID<MemberRow> { _id }
 }
 
-/// One node of a space's page tree as the `e.tree` field holds it: its parent is another node's
-/// `_id`, or none at the top level.
-struct TreeNode: Decodable, Equatable {
-  let _id: String?
-  let parent: String?
-  let page: PageID
-
-  private enum CodingKeys: String, CodingKey { case _id, parent, page }
-
-  init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    _id = try container.decodeIfPresent(String.self, forKey: ._id)
-    parent = try? container.decodeIfPresent(String.self, forKey: .parent)
-    page = try container.decode(PageID.self, forKey: .page)
-  }
-}
-
 enum SpaceKind: String, Decodable {
   case shared
   case `private`
@@ -137,7 +123,6 @@ enum SpaceKind: String, Decodable {
 struct SpaceRow: Decodable, Equatable {
   let _id: SpaceID
   let kind: SpaceKind
-  let pages: [TreeNode]
 }
 
 /// A space's name row.
