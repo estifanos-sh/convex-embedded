@@ -2120,6 +2120,11 @@ impl RemoteDriver {
         };
         let accepted = answer.is_ok();
         self.answer(call, answer.map(Answered::Identity));
+        // docs/spec/mutations/admission.yaml, Unbound
+        if accepted {
+            self.pushes.rebind();
+            self.uploads.rebind();
+        }
         if accepted
             && let Identity::Paused { held } | Identity::Unaccepted { held } =
                 std::mem::replace(&mut self.identity, Identity::Accepted)

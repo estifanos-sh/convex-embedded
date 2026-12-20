@@ -52,8 +52,9 @@ PartitionedLane:
     A push or an upload names the partition its store stands in, and the deployment files it only
     when that partition is the caller's identity key (the unauthenticated one for none); any other
     is answered `unbound`, writing nothing, so nothing is filed under an identity its device's
-    store does not hold, and the lane sends nothing more until the session authenticates again or
-    opens a socket anew, or its store leaves the partition.
+    store does not hold, and the lane sends nothing more until the session authenticates again, an
+    identity is accepted in the partition (an answer to a call a token before it ran lands after the
+    sign-in began), or the session opens a socket anew, or its store leaves the partition.
   from: [mutations/admission.Bound, sync/auth/partitions.Partition, principles.Authorization]
 
 Refreshed:

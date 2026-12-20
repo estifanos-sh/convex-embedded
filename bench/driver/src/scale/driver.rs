@@ -2690,6 +2690,72 @@ fn uploaded(dir: &Path) -> Result<usize, String> {
         .count())
 }
 
+/// The pushes a driver sends once its in-place authentication's identity is accepted in the
+/// partition it stood in, when the push on the wire was answered `unbound` during the pause, as a
+/// token authenticated between two in-place sign-ins runs it (docs/spec/mutations/admission.yaml,
+/// Unbound; docs/spec/sync/auth/switch.yaml, Paused).
+fn rebound(dir: &Path) -> Result<usize, String> {
+    let (store, entropy) = store(dir, "rebound")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)?;
+        queue(&store, "pushed", None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    let request = requested(&flight).ok_or("the driver sent no push")?;
+    let now = value::Time::ZERO;
+    driver.input(
+        now,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: None },
+        },
+    );
+    let effects = driver.effects();
+    let (query, version) = identity_read(&effects).ok_or("the session read no identity")?;
+    let text = format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{{"outcome":"unbound","readyThrough":-1,"rows":[]}}],"room":8192,"unbound":true,{TRACE}}}}}"#
+    );
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    if mutations(&driver.effects()) != 0 {
+        return Err("the driver pushed again before its identity was accepted".to_owned());
+    }
+    let (_, opened) = identity_read(&flight).ok_or("the session read no identity")?;
+    let text = format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":{opened},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":1,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}]}}"#,
+        timestamp(1),
+        timestamp(2),
+        storage::CURRENT_WIRE_CONTRACT_ID
+    );
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    let effects = driver.effects();
+    if !effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Answer {
+                call: 3,
+                answer: Ok(_)
+            }
+        )
+    }) {
+        return Err("the authentication's read went unanswered".to_owned());
+    }
+    Ok(mutations(&effects))
+}
+
 /// docs/spec/sync/auth/switch.yaml, Ends: an identity read, in place or not, answering another
 /// partition while the store withdraws its write of it (docs/spec/storage/outbox.md, Withdrawn):
 /// whether the driver ended with the failure, the store stayed in its partition, and the next
@@ -3832,6 +3898,16 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         as_i64(uploads),
         "one",
         uploads == 1,
+    );
+    let rebound = rebound(dir)?;
+    held &= report(
+        "authenticate: a push answered unbound before the identity",
+        "pushes after it",
+        1,
+        as_i64(rebound),
+        as_i64(rebound),
+        "one",
+        rebound == 1,
     );
     let (failed, stayed, waits) = unadopted(dir)?;
     held &= report(
