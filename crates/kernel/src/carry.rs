@@ -32,7 +32,7 @@ pub(super) enum Reconcile {
 pub(super) enum Carry {
     Requeue,
     Replay(VecDeque<Carried>),
-    Unleave,
+    Land,
     Open,
     Restore(Box<Opened>),
     Shelve(Box<Opened>),
@@ -245,7 +245,7 @@ impl Core {
                     self.bar(call);
                 }
                 if requeued.replays.is_empty() {
-                    Carry::Unleave
+                    Carry::Land
                 } else {
                     self.replication.owe();
                     Carry::Replay(requeued.replays.into())
@@ -255,12 +255,12 @@ impl Core {
                 self.replication.owe();
                 left.pop_front();
                 if left.is_empty() {
-                    Carry::Unleave
+                    Carry::Land
                 } else {
                     Carry::Replay(left)
                 }
             }
-            (Carry::Unleave, Landed::Done) => Carry::Open,
+            (Carry::Land, Landed::Done) => Carry::Open,
             (Carry::Open, Landed::Opened(Some(restoring))) => Carry::Restore(restoring),
             (Carry::Open, Landed::Opened(None)) => Carry::Place,
             (Carry::Restore(mut restoring), Landed::Batch(batch)) => {
@@ -501,9 +501,9 @@ fn carried(
                 .replay(handlers.replayed(call)?)
                 .map(|()| Landed::Done)
         }
-        Carry::Unleave => {
+        Carry::Land => {
             outbox.carried()?;
-            outbox.unleave().map(|()| Landed::Done)
+            outbox.land().map(|()| Landed::Done)
         }
         Carry::Open => outbox
             .open()

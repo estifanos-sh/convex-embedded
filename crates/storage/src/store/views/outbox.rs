@@ -96,11 +96,8 @@ impl Outbox<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub fn unleave(&self) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read().as_ref().to_owned();
-            txn.driver.outbox_unleave(&identity)
-        })
+    pub fn land(&self) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.driver.outbox_land())
     }
 
     /// docs/spec/storage/outbox.md, Restored
@@ -150,7 +147,7 @@ impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Restored
     #[cfg(feature = "counters")]
     pub fn restore_all(&self) -> Result<Restored, StorageError> {
-        self.unleave()?;
+        self.land()?;
         let Some(mut restoring) = self.open()? else {
             return Ok(Restored::default());
         };

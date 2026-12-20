@@ -30,17 +30,7 @@ use crate::push::Image;
 
 /// docs/spec/storage/outbox.md, Version
 const VERSION: u8 = 11;
-/// docs/spec/storage/outbox.md, Version
-const PAIRED: u8 = 10;
-/// docs/spec/storage/outbox.md, Version
-const RECORDED: u8 = 9;
-/// docs/spec/storage/outbox.md, Version
-const SEALED: u8 = 8;
-/// docs/spec/storage/outbox.md, Version
-const SUMMED: [u8; 2] = [6, 7];
 /// docs/spec/storage/outbox.md, Records
-const CALL: u8 = 1;
-const BASE: u8 = 2;
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
 const BOUND: u8 = 4;
@@ -126,29 +116,6 @@ impl Seal {
     }
 }
 
-/// docs/spec/storage/outbox.md, Version
-#[derive(Clone)]
-pub enum Form {
-    Summed,
-    Sealed(Seal),
-}
-
-impl Form {
-    const fn head(&self) -> usize {
-        match self {
-            Self::Summed => 8,
-            Self::Sealed(_) => HEAD,
-        }
-    }
-
-    const fn tail(&self) -> usize {
-        match self {
-            Self::Summed => 0,
-            Self::Sealed(_) => TAG,
-        }
-    }
-}
-
 pub struct Laid<'a> {
     at: u64,
     pub bytes: &'a [u8],
@@ -170,27 +137,6 @@ impl<'a> Laid<'a> {
 #[must_use]
 pub fn names(path: &str) -> [String; 4] {
     crate::files::Files::OUTBOX.map(|suffix| format!("{path}-{suffix}"))
-}
-
-/// docs/spec/storage/outbox.md, Version, Key
-const fn seals(version: u8) -> bool {
-    version >= SEALED
-}
-
-/// docs/spec/storage/outbox.md, Version; docs/spec/storage/lifecycle.yaml, Shut
-const fn shuts(version: u8) -> bool {
-    version >= VERSION
-}
-
-/// docs/spec/storage/outbox.md, Version
-const fn headed(version: u8) -> usize {
-    if shuts(version) {
-        SHUT_HEADER
-    } else if seals(version) {
-        SEALED_HEADER
-    } else {
-        HEADER
-    }
 }
 
 /// docs/spec/storage/lifecycle.yaml, Shut
@@ -252,9 +198,19 @@ fn unreplayed() -> StorageError {
 fn unrenewed() -> StorageError {
     StorageError::Engine(lsm::Error::Io {
         file: "outbox".to_owned(),
-        detail: "a read of each file of calls fails, or of one beside a file of an earlier format"
+        detail: "a read of each file of calls fails, or of one beside a file of another format"
             .to_owned(),
     })
+}
+
+/// docs/spec/storage/outbox.md, Frozen; docs/spec/storage/layout.md, Emptied
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn reformatted() -> StorageError {
+    StorageError::Layout(
+        "the outbox is of another format, emptied with the store before 1.0".to_owned(),
+    )
 }
 
 /// docs/spec/storage/end.md, Torn
@@ -267,13 +223,6 @@ fn lost() -> StorageError {
         detail: "a frame of the outbox that does not read may hold a batch the store replays"
             .to_owned(),
     })
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unupgraded() -> StorageError {
-    StorageError::Invariant("a write before the outbox's upgrade ran".to_owned())
 }
 
 #[cold]
@@ -293,7 +242,7 @@ fn aborted(error: StorageError) -> StorageError {
     }
     StorageError::Engine(lsm::Error::Io {
         file: "outbox".to_owned(),
-        detail: format!("its upgrade failed: {error}"),
+        detail: format!("its open's rewrite failed: {error}"),
     })
 }
 
@@ -744,7 +693,7 @@ fn uncoded() -> StorageError {
 
 /// docs/spec/storage/outbox.md, Records
 enum Record<'a> {
-    Written(Written<'a>),
+    Plain(Plain<'a>),
     /// docs/spec/storage/outbox.md, Coded
     Coded {
         id: &'a str,
@@ -767,13 +716,6 @@ enum Record<'a> {
 
 /// docs/spec/storage/outbox.md, Records, Incompatible
 fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageError> {
-    if payload.first() == Some(&b'{') {
-        return Ok(vec![(
-            Record::Written(Written::decode(payload)?),
-            0,
-            payload.len(),
-        )]);
-    }
     let mut out = Vec::new();
     let mut at = 0;
     while at < payload.len() {
@@ -787,12 +729,12 @@ fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageErr
             .ok_or_else(|| unreadable("a record is cut short"))?;
         at = from + size;
         let record = match kind {
-            CALL..=KEPT => {
-                let written = Written::decode(body)?;
-                if written.kind() != kind {
+            SETTLED..=KEPT => {
+                let plain = Plain::decode(body)?;
+                if plain.kind() != kind {
                     return Err(unreadable("a record's body is of another kind"));
                 }
-                Record::Written(written)
+                Record::Plain(plain)
             }
             CODED => {
                 let (id, identity) = Called::head(body)?;
@@ -862,21 +804,16 @@ pub struct Run {
 pub struct Kept {
     pub file: usize,
     pub runs: Vec<Run>,
-    left: Vec<Run>,
 }
 
 impl Kept {
     /// docs/spec/storage/outbox.md, Compact
     const fn names(&self, file: usize) -> bool {
-        if file == self.file {
-            !self.runs.is_empty()
-        } else {
-            !self.left.is_empty()
-        }
+        file == self.file && !self.runs.is_empty()
     }
 
     const fn any(&self) -> bool {
-        !self.runs.is_empty() || !self.left.is_empty()
+        !self.runs.is_empty()
     }
 }
 
@@ -914,27 +851,6 @@ fn runs_decode(raw: &str) -> Result<Vec<Run>, StorageError> {
         .collect()
 }
 
-enum Written<'a> {
-    /// docs/spec/storage/outbox.md, Images, Call
-    Call {
-        id: Cow<'a, str>,
-        identity: Cow<'a, str>,
-        path: Cow<'a, str>,
-        args: Cow<'a, str>,
-        inserts: Cow<'a, [(String, String)]>,
-        images: Cow<'a, str>,
-        receipt: Option<Cow<'a, str>>,
-    },
-    /// docs/spec/storage/outbox.md, Base
-    Base {
-        identity: Cow<'a, str>,
-        table: Cow<'a, str>,
-        row: Cow<'a, str>,
-        value: Object,
-    },
-    Plain(Plain<'a>),
-}
-
 /// docs/spec/storage/outbox.md, Records
 enum Plain<'a> {
     Settled(Cow<'a, [String]>),
@@ -943,16 +859,6 @@ enum Plain<'a> {
         pairs: Cow<'a, [(String, String)]>,
     },
     Kept(Cow<'a, Kept>),
-}
-
-impl Written<'_> {
-    const fn kind(&self) -> u8 {
-        match self {
-            Self::Call { .. } => CALL,
-            Self::Base { .. } => BASE,
-            Self::Plain(plain) => plain.kind(),
-        }
-    }
 }
 
 impl Plain<'_> {
@@ -982,10 +888,6 @@ impl Plain<'_> {
                 runs_payload(&kept.runs, out);
                 out.push_str(",\"in\":");
                 out.push(if kept.file == 0 { '0' } else { '1' });
-                if !kept.left.is_empty() {
-                    out.push_str(",\"left\":");
-                    runs_payload(&kept.left, out);
-                }
                 out.push('}');
             }
         }
@@ -1003,38 +905,12 @@ fn settled_payload(ids: &mut dyn Iterator<Item = &str>, out: &mut String) {
     out.push_str("]}");
 }
 
-impl Written<'_> {
-    fn decode(payload: &[u8]) -> Result<Written<'_>, StorageError> {
+impl Plain<'_> {
+    fn decode(payload: &[u8]) -> Result<Plain<'_>, StorageError> {
         let text = std::str::from_utf8(payload).map_err(|_| unreadable("a frame is not UTF-8"))?;
         let fields = json::object(text).map_err(|_| unreadable("a frame is not a JSON object"))?;
         let field = |name: &str| fields.get(name).copied().map(json::Raw::get);
         let required = |name: &str| field(name).ok_or_else(|| unreadable("a frame lacks a field"));
-        if let Some(id) = field("call") {
-            return Ok(Written::Call {
-                id: Cow::Owned(string(id)?),
-                identity: Cow::Owned(string(required("identity")?)?),
-                path: Cow::Owned(string(required("path")?)?),
-                args: Cow::Borrowed(required("args")?),
-                inserts: Cow::Owned(pairs_decode(required("inserts")?)?),
-                images: Cow::Borrowed(required("images")?),
-                receipt: field("receipt").map(Cow::Borrowed),
-            });
-        }
-        if let Some(base) = field("base") {
-            let parts = json::array(base)?;
-            let [table, row, value] = parts.as_slice() else {
-                return Err(unreadable("a base is not [table, row, value]"));
-            };
-            let Value::Object(value) = json::value(value.get())? else {
-                return Err(unreadable("a base is not an object"));
-            };
-            return Ok(Written::Base {
-                identity: Cow::Owned(string(required("identity")?)?),
-                table: Cow::Owned(string(table.get())?),
-                row: Cow::Owned(string(row.get())?),
-                value,
-            });
-        }
         if let Some(ids) = field("settled") {
             let json::Json::Array(items) = json::read(ids)? else {
                 return Err(unreadable("a settled frame names no list"));
@@ -1046,13 +922,13 @@ impl Written<'_> {
                     _ => Err(unreadable("a settled id is not a string")),
                 })
                 .collect::<Result<Vec<_>, _>>()
-                .map(|ids| Written::Plain(Plain::Settled(Cow::Owned(ids))));
+                .map(|ids| Plain::Settled(Cow::Owned(ids)));
         }
         if let Some(bound) = field("bound") {
-            return Ok(Written::Plain(Plain::Bound {
+            return Ok(Plain::Bound {
                 identity: Cow::Owned(string(required("identity")?)?),
                 pairs: Cow::Owned(pairs_decode(bound)?),
-            }));
+            });
         }
         if let Some(runs) = field("kept") {
             let file = match required("in")? {
@@ -1060,14 +936,10 @@ impl Written<'_> {
                 "1" => 1,
                 _ => return Err(unreadable("a kept index names no kept file")),
             };
-            return Ok(Written::Plain(Plain::Kept(Cow::Owned(Kept {
+            return Ok(Plain::Kept(Cow::Owned(Kept {
                 file,
                 runs: runs_decode(runs)?,
-                left: field("left")
-                    .map(runs_decode)
-                    .transpose()?
-                    .unwrap_or_default(),
-            }))));
+            })));
         }
         Err(unreadable("a frame of a kind this version does not hold"))
     }
@@ -1168,37 +1040,6 @@ fn zero(file: &dyn lsm::File, at: u64, length: u64) -> Result<(), lsm::Error> {
         done += take as u64;
     }
     Ok(())
-}
-
-#[cfg(feature = "counters")]
-pub fn call_head(id: &str, identity: &str, path: &str, out: &mut String) {
-    out.push_str("{\"call\":");
-    json::write_text(id, out);
-    out.push_str(",\"identity\":");
-    json::write_text(identity, out);
-    out.push_str(",\"path\":");
-    json::write_text(path, out);
-    out.push_str(",\"args\":");
-}
-
-#[cfg(feature = "counters")]
-pub fn call_inserts(inserts: &[(String, String)], out: &mut String) {
-    out.push_str(",\"inserts\":");
-    pairs(inserts, out);
-    out.push_str(",\"images\":");
-}
-
-#[cfg(feature = "counters")]
-pub fn base_payload(identity: &str, table: &str, row: &str, value: &Object, out: &mut String) {
-    out.push_str("{\"base\":[");
-    json::write_text(table, out);
-    out.push(',');
-    json::write_text(row, out);
-    out.push(',');
-    json::write_object(value, out);
-    out.push_str("],\"identity\":");
-    json::write_text(identity, out);
-    out.push('}');
 }
 
 fn pair_payload(identity: &str, table: &str, from: &str, to: &str, out: &mut String) {
@@ -1308,7 +1149,6 @@ fn pairs_decode(raw: &str) -> Result<Vec<(String, String)>, StorageError> {
 }
 
 pub struct Header {
-    version: u8,
     epoch: u64,
     pub region: u64,
     pub sum: u32,
@@ -1321,11 +1161,6 @@ pub struct Header {
 }
 
 impl Header {
-    /// docs/spec/storage/outbox.md, Version
-    const fn frames(&self) -> u64 {
-        (COPY + self.size()) as u64
-    }
-
     /// docs/spec/storage/outbox.md, Version
     fn new(
         cipher: &Cipher,
@@ -1351,10 +1186,9 @@ impl Header {
         bytes[HEADER..HEADER + 16].copy_from_slice(&id);
         let nonce = cipher.nonce();
         bytes[HEADER + 16..HEADER + 16 + NONCE].copy_from_slice(&nonce);
-        let tag = cipher.seal(&Self::data(VERSION, &id, &bytes), &nonce, &mut []);
+        let tag = cipher.seal(&Self::data(&id, &bytes), &nonce, &mut []);
         bytes[HEADER + 16 + NONCE..SEALED_HEADER].copy_from_slice(&tag);
         Self {
-            version: VERSION,
             epoch,
             region,
             sum,
@@ -1365,28 +1199,23 @@ impl Header {
         }
     }
 
-    fn data(version: u8, id: &[u8; 16], bytes: &[u8]) -> Data {
-        let shut = if shuts(version) {
-            &bytes[SEALED_HEADER..SHUT_HEADER]
-        } else {
-            &[]
-        };
-        Data::new(Kind::Outbox, id, &[&[0], &bytes[8..HEADER], shut])
-    }
-
-    const fn size(&self) -> usize {
-        headed(self.version)
+    fn data(id: &[u8; 16], bytes: &[u8]) -> Data {
+        Data::new(
+            Kind::Outbox,
+            id,
+            &[&[0], &bytes[8..HEADER], &bytes[SEALED_HEADER..SHUT_HEADER]],
+        )
     }
 
     fn write(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
-        let bytes = &self.bytes[..self.size()];
+        let bytes = &self.bytes;
         file.write(0, bytes)?;
         file.write(COPY as u64, bytes)
     }
 
     /// docs/spec/storage/outbox.md, Current; docs/spec/storage/lifecycle.yaml, Shut
     fn lay(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
-        let bytes = &self.bytes[..self.size()];
+        let bytes = &self.bytes;
         file.write(0, bytes)?;
         file.order()?;
         file.write(COPY as u64, bytes)?;
@@ -1395,7 +1224,7 @@ impl Header {
 
     /// docs/spec/storage/lifecycle.yaml, Shut
     fn twin(&self, file: &dyn lsm::File) -> bool {
-        let bytes = &self.bytes[..self.size()];
+        let bytes = &self.bytes;
         [0, COPY as u64].iter().all(|&at| {
             let mut head = [0; SHUT_HEADER];
             let head = &mut head[..bytes.len()];
@@ -1405,7 +1234,7 @@ impl Header {
 
     /// docs/spec/storage/outbox.md, Compact
     fn whole(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
-        let header = &self.bytes[..self.size()];
+        let header = &self.bytes;
         let mut bytes = vec![0; COPY + header.len()];
         bytes[..header.len()].copy_from_slice(header);
         bytes[COPY..].copy_from_slice(header);
@@ -1415,81 +1244,80 @@ impl Header {
     /// docs/spec/storage/outbox.md, Current
     pub fn read(file: &dyn lsm::File, cipher: &Cipher) -> Result<Headed, StorageError> {
         let mut unread = false;
+        let mut other = false;
+        let mut holds = None;
         for (at, holding) in [(0, Held::First), (COPY as u64, Held::Second)] {
             let mut head = [0; SHUT_HEADER];
             match file.read(at, &mut head) {
-                Ok(read) => {
-                    if let Some(header) = Self::decode(&head[..read], cipher)? {
-                        return Ok(Headed::Holds(header, holding));
+                Ok(read) => match Self::decode(&head[..read], cipher)? {
+                    Decoded::Holds(header) => {
+                        if holds.is_none() {
+                            holds = Some(Headed::Holds(header, holding));
+                        }
                     }
-                }
+                    Decoded::Other => other = true,
+                    Decoded::Absent => {}
+                },
                 Err(_) => unread = true,
             }
         }
-        Ok(if unread {
+        // docs/spec/storage/outbox.md, Version
+        Ok(if other {
+            Headed::Other
+        } else if let Some(holds) = holds {
+            holds
+        } else if unread {
             Headed::Unread
         } else {
             Headed::Absent
         })
     }
 
-    /// docs/spec/storage/outbox.md, Key
-    fn decode(bytes: &[u8], cipher: &Cipher) -> Result<Option<Self>, StorageError> {
+    /// docs/spec/storage/outbox.md, Key, Version
+    fn decode(bytes: &[u8], cipher: &Cipher) -> Result<Decoded, StorageError> {
         let Some(head) = bytes.get(..HEADER) else {
-            return Ok(None);
+            return Ok(Decoded::Absent);
         };
         let word =
             |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
         let long = |at: usize| (u64::from(word(at)) << 32) | u64::from(word(at + 4));
         if &head[..8] != MAGIC || checksum(&head[..32]) != word(32) {
-            return Ok(None);
+            return Ok(Decoded::Absent);
         }
-        let version = head[8];
-        if !(version == VERSION
-            || version == PAIRED
-            || version == RECORDED
-            || version == SEALED
-            || SUMMED.contains(&version))
-            || head[9] > u8::from(seals(version))
-            || head[10] > u8::from(shuts(version))
-            || head[11] != 0
-        {
-            return Err(unreadable(&format!(
-                "version {version} is not one this build reads"
-            )));
+        // docs/spec/storage/outbox.md, Frozen
+        if head[8] != VERSION {
+            return Ok(Decoded::Other);
         }
+        if head[9] > 1 || head[10] > 1 || head[11] != 0 {
+            return Err(unreadable("a header's flags are not its format's"));
+        }
+        let Some(sealed) = bytes.get(..SHUT_HEADER) else {
+            return Ok(Decoded::Absent);
+        };
         let mut copy = [0u8; SHUT_HEADER];
+        copy.copy_from_slice(sealed);
         let mut id = [0u8; 16];
-        let mut shut = Shut::Open;
-        if seals(version) {
-            let size = headed(version);
-            let Some(sealed) = bytes.get(..size) else {
-                return Ok(None);
-            };
-            copy[..size].copy_from_slice(sealed);
-            id.copy_from_slice(&sealed[HEADER..HEADER + 16]);
-            let mut nonce = [0u8; NONCE];
-            nonce.copy_from_slice(&sealed[HEADER + 16..HEADER + 16 + NONCE]);
-            if !cipher.open(
-                &Self::data(version, &id, sealed),
-                &nonce,
-                &mut [],
-                &sealed[HEADER + 16 + NONCE..SEALED_HEADER],
-            ) {
-                return Ok(None);
-            }
-            if head[10] == 1 {
-                let mut end = [0u8; 8];
-                end.copy_from_slice(&sealed[SEALED_HEADER..SHUT_HEADER]);
-                shut = Shut::Closed {
-                    end: u64::from_be_bytes(end),
-                };
+        id.copy_from_slice(&sealed[HEADER..HEADER + 16]);
+        let mut nonce = [0u8; NONCE];
+        nonce.copy_from_slice(&sealed[HEADER + 16..HEADER + 16 + NONCE]);
+        if !cipher.open(
+            &Self::data(&id, sealed),
+            &nonce,
+            &mut [],
+            &sealed[HEADER + 16 + NONCE..SEALED_HEADER],
+        ) {
+            return Ok(Decoded::Absent);
+        }
+        let shut = if head[10] == 1 {
+            let mut end = [0u8; 8];
+            end.copy_from_slice(&sealed[SEALED_HEADER..SHUT_HEADER]);
+            Shut::Closed {
+                end: u64::from_be_bytes(end),
             }
         } else {
-            copy[..HEADER].copy_from_slice(head);
-        }
-        Ok(Some(Self {
-            version,
+            Shut::Open
+        };
+        Ok(Decoded::Holds(Self {
             epoch: long(12),
             region: long(20),
             sum: word(28),
@@ -1506,6 +1334,15 @@ pub enum Headed {
     Holds(Header, Held),
     Absent,
     Unread,
+    /// docs/spec/storage/outbox.md, Frozen
+    Other,
+}
+
+/// docs/spec/storage/outbox.md, Version
+enum Decoded {
+    Holds(Header),
+    Absent,
+    Other,
 }
 
 /// docs/spec/storage/outbox.md, Rewritten
@@ -1520,14 +1357,14 @@ impl Headed {
     pub fn header(self) -> Option<Header> {
         match self {
             Self::Holds(header, _) => Some(header),
-            Self::Absent | Self::Unread => None,
+            Self::Absent | Self::Unread | Self::Other => None,
         }
     }
 }
 
 pub struct Reader {
     file: Arc<dyn lsm::File>,
-    form: Form,
+    form: Seal,
     buffer: Vec<u8>,
     from: u64,
     start: usize,
@@ -1543,7 +1380,7 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn new(file: Arc<dyn lsm::File>, form: Form, at: u64, limit: u64) -> Self {
+    pub fn new(file: Arc<dyn lsm::File>, form: Seal, at: u64, limit: u64) -> Self {
         Self {
             file,
             form,
@@ -1621,7 +1458,7 @@ impl Reader {
         let Some(length) = self.head()? else {
             return Ok(None);
         };
-        let (head, tail) = (self.form.head(), self.form.tail());
+        let (head, tail) = (HEAD, TAG);
         let total = head + length + tail;
         if !self.fill(total)? {
             return Ok(None);
@@ -1634,18 +1471,14 @@ impl Reader {
         {
             sum.feed(frame);
         }
-        let holds = match &self.form {
-            Form::Summed => {
-                let sum = u32::from_be_bytes([frame[4], frame[5], frame[6], frame[7]]);
-                checksum(&frame[head..]) == sum
-            }
-            Form::Sealed(sealing) => {
-                let (top, rest) = frame.split_at_mut(head);
-                let (payload, tag) = rest.split_at_mut(length);
-                let mut nonce = [0; NONCE];
-                nonce.copy_from_slice(&top[4..]);
-                sealing.cipher.open(&sealing.data(at), &nonce, payload, tag)
-            }
+        let holds = {
+            let (top, rest) = frame.split_at_mut(head);
+            let (payload, tag) = rest.split_at_mut(length);
+            let mut nonce = [0; NONCE];
+            nonce.copy_from_slice(&top[4..]);
+            self.form
+                .cipher
+                .open(&self.form.data(at), &nonce, payload, tag)
         };
         if !holds {
             return Ok(None);
@@ -1668,7 +1501,7 @@ impl Reader {
         let Some(length) = self.head()? else {
             return Ok(false);
         };
-        let at = self.at() + (self.form.head() + length + self.form.tail()) as u64;
+        let at = self.at() + (HEAD + length + TAG) as u64;
         if at > self.limit {
             return Ok(false);
         }
@@ -1677,7 +1510,7 @@ impl Reader {
     }
 
     fn head(&mut self) -> Result<Option<usize>, StorageError> {
-        if !self.fill(self.form.head())? {
+        if !self.fill(HEAD)? {
             return Ok(None);
         }
         let head = &self.buffer[self.start..self.start + 4];
@@ -1964,7 +1797,7 @@ pub struct Items {
 }
 
 impl Items {
-    fn new(file: Arc<dyn lsm::File>, form: Form, runs: Vec<(u64, u64)>, identity: &str) -> Self {
+    fn new(file: Arc<dyn lsm::File>, form: Seal, runs: Vec<(u64, u64)>, identity: &str) -> Self {
         let reader = Reader::new(file, form, 0, 0);
         Self {
             reader,
@@ -2040,7 +1873,7 @@ impl Items {
                     self.end = at;
                     return Ok((self.from, at - self.from));
                 }
-                let around = (self.reader.form.head() + self.reader.form.tail()) as u64;
+                let around = AROUND as u64;
                 self.rest = self.rest.saturating_sub(self.reader.at() - at - around);
             }
             self.open = false;
@@ -2108,15 +1941,7 @@ struct Call {
     id: String,
     identity: String,
     spot: Spot,
-    bases: Vec<usize>,
     stands: Vec<Option<usize>>,
-    coded: bool,
-}
-
-/// docs/spec/storage/outbox.md, Base
-struct Base {
-    spot: Spot,
-    uses: usize,
 }
 
 /// docs/spec/storage/outbox.md, Base
@@ -2140,8 +1965,6 @@ struct Part {
 pub struct Rows {
     calls: Vec<Option<Call>>,
     at: FxHashMap<String, usize>,
-    bases: Vec<Base>,
-    newest: FxHashMap<Row, usize>,
     stood: Vec<Stood>,
     /// docs/spec/storage/outbox.md, Base
     keys: FxHashMap<Row, usize>,
@@ -2265,7 +2088,10 @@ impl Index {
 
     fn record(&mut self, record: Record<'_>, spot: Spot) -> Result<(), StorageError> {
         match record {
-            Record::Written(written) => self.take(written, spot),
+            Record::Plain(plain) => {
+                self.take(plain, spot);
+                Ok(())
+            }
             Record::Coded { id, identity, body } => self.take_coded(id, identity, body, spot),
             Record::Based {
                 identity,
@@ -2286,50 +2112,13 @@ impl Index {
         }
     }
 
-    fn take(&mut self, frame: Written<'_>, spot: Spot) -> Result<(), StorageError> {
+    fn take(&mut self, frame: Plain<'_>, spot: Spot) {
         match frame {
-            Written::Call {
-                id,
-                identity,
-                images,
-                ..
-            } => {
-                let rows = rows(&images)?;
-                self.take_call(
-                    &id,
-                    &identity,
-                    &mut rows
-                        .iter()
-                        .map(|(table, row, based)| (table.as_str(), row.as_str(), *based)),
-                    &[],
-                    spot,
-                    false,
-                )
-            }
-            Written::Base {
-                identity,
-                table,
-                row,
-                ..
-            } => {
-                self.take_base(
-                    (identity.into_owned(), table.into_owned(), row.into_owned()),
-                    spot,
-                );
-                Ok(())
-            }
-            Written::Plain(Plain::Settled(ids)) => {
+            Plain::Settled(ids) => {
                 self.take_settled(ids.len(), &mut ids.iter().map(String::as_str), spot.weight);
-                Ok(())
             }
-            Written::Plain(Plain::Bound { identity, pairs }) => {
-                self.take_bound(&identity, &pairs, spot.weight);
-                Ok(())
-            }
-            Written::Plain(Plain::Kept(kept)) => {
-                self.take_kept(kept.into_owned(), spot.weight);
-                Ok(())
-            }
+            Plain::Bound { identity, pairs } => self.take_bound(&identity, &pairs, spot.weight),
+            Plain::Kept(kept) => self.take_kept(kept.into_owned(), spot.weight),
         }
     }
 
@@ -2373,45 +2162,21 @@ impl Index {
         } else {
             Vec::new()
         };
-        self.take_call(id, identity, &mut std::iter::empty(), &stands, spot, true)
+        self.take_call(id, identity, &stands, spot);
+        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Coded
-    fn take_call(
-        &mut self,
-        id: &str,
-        identity: &str,
-        rows: &mut dyn Iterator<Item = (&str, &str, bool)>,
-        stands: &[(String, String)],
-        spot: Spot,
-        coded: bool,
-    ) -> Result<(), StorageError> {
+    fn take_call(&mut self, id: &str, identity: &str, stands: &[(String, String)], spot: Spot) {
         let Some(held) = self.rows.rows_mut() else {
             self.called += spot.weight;
             self.calls += 1;
-            return Ok(());
+            return;
         };
         // docs/spec/storage/outbox.md, Live
         if held.at.contains_key(id) {
             self.dead += spot.weight;
-            return Ok(());
-        }
-        let mut bases = Vec::new();
-        for (table, row, based) in rows {
-            if !based {
-                continue;
-            }
-            let base = *held
-                .newest
-                .get(&(identity.to_owned(), table.to_owned(), row.to_owned()))
-                .ok_or_else(|| unreadable("an image stands on no base"))?;
-            let stood = &mut held.bases[base];
-            stood.uses += 1;
-            if stood.uses == 1 {
-                self.dead -= stood.spot.weight;
-                self.called += stood.spot.weight;
-            }
-            bases.push(base);
+            return;
         }
         let part = held.parts.entry(identity.to_owned()).or_default();
         part.calls += 1;
@@ -2444,11 +2209,8 @@ impl Index {
             id: id.to_owned(),
             identity: identity.to_owned(),
             spot,
-            bases,
             stands: stood,
-            coded,
         }));
-        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Base
@@ -2475,16 +2237,6 @@ impl Index {
         }
         held.parts.entry(identity).or_default().bases.push(base);
         held.weigh(base, &mut self.called, &mut self.dead);
-    }
-
-    fn take_base(&mut self, row: Row, spot: Spot) {
-        let Some(held) = self.rows.rows_mut() else {
-            self.called += spot.weight;
-            return;
-        };
-        self.dead += spot.weight;
-        held.newest.insert(row, held.bases.len());
-        held.bases.push(Base { spot, uses: 0 });
     }
 
     fn take_settled(&mut self, count: usize, ids: &mut dyn Iterator<Item = &str>, weight: u64) {
@@ -2514,14 +2266,6 @@ impl Index {
             self.calls -= 1;
             self.called -= call.spot.weight;
             self.dead += call.spot.weight;
-            for base in call.bases {
-                let stood = &mut held.bases[base];
-                stood.uses -= 1;
-                if stood.uses == 0 {
-                    self.called -= stood.spot.weight;
-                    self.dead += stood.spot.weight;
-                }
-            }
             for base in call.stands.into_iter().flatten() {
                 if let Some(stood) = held.stood.get_mut(base) {
                     stood.uses -= 1;
@@ -2638,7 +2382,6 @@ impl Index {
     fn rewriting(&self, kept: &Kept) -> u64 {
         kept.runs
             .iter()
-            .chain(&kept.left)
             .filter(|run| self.renamed.contains_key(&run.identity))
             .map(|run| run.length)
             .sum()
@@ -2687,13 +2430,10 @@ fn entered(
 
 fn know(known: &mut FxHashSet<String>, record: &Record<'_>) {
     match record {
-        Record::Written(Written::Call { id, .. }) => {
-            known.insert(id.clone().into_owned());
-        }
         Record::Coded { id, .. } => {
             known.insert((*id).to_owned());
         }
-        Record::Written(Written::Plain(Plain::Settled(ids))) => {
+        Record::Plain(Plain::Settled(ids)) => {
             known.extend(ids.iter().cloned());
         }
         _ => {}
@@ -2702,7 +2442,7 @@ fn know(known: &mut FxHashSet<String>, record: &Record<'_>) {
 
 /// docs/spec/storage/outbox.md, Rewritten
 fn repaired(file: &dyn lsm::File, header: &Header) -> Result<(), StorageError> {
-    file.write(0, &header.bytes[..header.size()]).map_err(io)?;
+    file.write(0, &header.bytes).map_err(io)?;
     file.order().map_err(io)
 }
 
@@ -2715,7 +2455,7 @@ fn written_again(
     holding: Held,
 ) -> Result<(), StorageError> {
     let mut buffer = vec![0; COPY];
-    let mut at = header.frames();
+    let mut at = FRAMES as u64;
     while at < end {
         let length = usize::try_from(end - at).map_or(COPY, |left| left.min(COPY));
         let piece = buffer.get_mut(..length).ok_or_else(oversized)?;
@@ -2727,7 +2467,7 @@ fn written_again(
         file.write(at, piece).map_err(io)?;
         at += read as u64;
     }
-    let bytes = &header.bytes[..header.size()];
+    let bytes = &header.bytes;
     file.write(COPY as u64, bytes).map_err(io)?;
     if holding == Held::First {
         file.order().map_err(io)?;
@@ -2738,12 +2478,12 @@ fn written_again(
 
 fn scan(
     file: &Arc<dyn lsm::File>,
-    form: Form,
+    form: Seal,
     header: &Header,
     size: u64,
     knowing: bool,
 ) -> Result<Scan, StorageError> {
-    let start = header.frames();
+    let start = FRAMES as u64;
     let region = start.saturating_add(header.region);
     let mut reader = Reader::new(Arc::clone(file), form, start, size);
     reader.scanning = true;
@@ -2847,8 +2587,6 @@ pub struct Outbox {
     pub cipher: Arc<Cipher>,
     /// docs/spec/storage/outbox.md, Version
     id: [u8; 16],
-    version: u8,
-    shelved: u8,
     pub current: usize,
     pub epoch: u64,
     pub end: u64,
@@ -3164,7 +2902,6 @@ pub struct Region {
     kept: Kept,
     unbound: Vec<String>,
     moved: Option<usize>,
-    leaves: bool,
     rekept: bool,
     held: bool,
     store: Option<[u8; 16]>,
@@ -3198,7 +2935,7 @@ enum Next {
 /// docs/spec/storage/outbox.md, Left
 struct Rejoin {
     file: usize,
-    form: Form,
+    form: Seal,
     index: Index,
     known: FxHashSet<String>,
 }
@@ -3223,26 +2960,27 @@ impl Outbox {
         let shelves = [kept, other];
         let mut headers = Vec::with_capacity(2);
         let mut unread = [false; 2];
+        let mut other = false;
         for (index, file) in files.iter().enumerate() {
             match Header::read(file.as_ref(), &cipher)? {
                 Headed::Holds(header, holding) => headers.push((index, header, holding)),
                 Headed::Unread => unread[index] = true,
+                Headed::Other => other = true,
                 Headed::Absent => {}
             }
         }
         headers
             .sort_unstable_by_key(|(_, header, _)| std::cmp::Reverse((header.left, header.epoch)));
-        let mut versions = [None; 2];
-        let mut epochs = [0; 2];
+        let mut epochs = [None; 2];
         for (index, header, _) in &headers {
-            versions[*index] = Some(header.version);
-            epochs[*index] = header.epoch;
+            epochs[*index] = Some(header.epoch);
         }
         let filled = [
             shelves[0].size().map_err(io)?,
             shelves[1].size().map_err(io)?,
         ];
-        let mut outbox = Self::new(files, shelves, cipher, filled, epochs[0].max(epochs[1]));
+        let floor = epochs[0].max(epochs[1]).unwrap_or(0);
+        let mut outbox = Self::new(files, shelves, cipher, filled, floor);
         let mut headers: Vec<Option<(usize, Header, Held)>> =
             headers.into_iter().map(Some).collect();
         for slot in 0..headers.len() {
@@ -3251,8 +2989,7 @@ impl Outbox {
             };
             let size = outbox.files[index].size().map_err(io)?;
             outbox.id = header.id;
-            outbox.version = header.version;
-            let form = outbox.form(Place::Calls(header.epoch));
+            let form = outbox.sealing(Place::Calls(header.epoch));
             let scanned = match scan(&outbox.files[index], form, &header, size, header.left)? {
                 Scan::Holds(scanned) => *scanned,
                 Scan::Unread => {
@@ -3263,7 +3000,6 @@ impl Outbox {
             };
             let other = 1 - index;
             outbox.current = index;
-            outbox.shelved = header.version;
             outbox.epoch = header.epoch;
             outbox.region = (header.region, header.sum);
             outbox.end = scanned.end;
@@ -3272,9 +3008,6 @@ impl Outbox {
             outbox.index = scanned.index;
             outbox.index.rows.hold();
             let left = header.left || unread[other];
-            if left && header.version != VERSION {
-                return Err(unrenewed());
-            }
             if scanned.unread {
                 if left {
                     return Err(unrenewed());
@@ -3299,16 +3032,18 @@ impl Outbox {
                 .iter_mut()
                 .find_map(|slot| slot.take_if(|(index, _, _)| *index == other))
                 .map(|(_, header, _)| header);
-            let found = versions[other].map(|version| (version, epochs[other]));
+            let found = epochs[other];
             outbox.other =
                 outbox.beside(&header, left, (unread[other], found), read, scanned.known)?;
             return Ok(outbox);
         }
-        if unread[0] && unread[1] {
+        if unread[0] && unread[1] || other && unread.contains(&true) {
             return Err(unrenewed());
         }
+        if other {
+            return Err(outbox.reformat()?);
+        }
         outbox.id = outbox.cipher.id();
-        outbox.version = VERSION;
         if unread.contains(&true) {
             outbox.other = Other::Left {
                 ahead: false,
@@ -3320,19 +3055,26 @@ impl Outbox {
         Ok(outbox)
     }
 
+    /// docs/spec/storage/outbox.md, Frozen
+    fn reformat(&self) -> Result<StorageError, StorageError> {
+        for file in self.files.iter().chain(&self.shelves) {
+            file.truncate(0).and_then(|()| file.sync()).map_err(io)?;
+        }
+        Ok(reformatted())
+    }
+
     /// docs/spec/storage/outbox.md, Key; docs/spec/storage/outbox.md, Left
     fn beside(
         &self,
         header: &Header,
         left: bool,
-        (unread, found): (bool, Option<(u8, u64)>),
+        (unread, found): (bool, Option<u64>),
         read: Option<Header>,
         known: FxHashSet<String>,
     ) -> Result<Other, StorageError> {
         let other = 1 - self.current;
         if left {
-            let ahead =
-                unread && !header.left && found.is_none_or(|(_, epoch)| epoch > header.epoch);
+            let ahead = unread && !header.left && found.is_none_or(|epoch| epoch > header.epoch);
             let rejoin = if header.left && !unread {
                 self.reread(other, read, known)?.map(Box::new)
             } else {
@@ -3341,7 +3083,7 @@ impl Outbox {
             return Ok(Other::Left { ahead, rejoin });
         }
         let earlier = match found {
-            Some((version, epoch)) => version != VERSION || epoch > header.epoch,
+            Some(epoch) => epoch > header.epoch,
             None => self.files[other].size().map_err(io)? > 0,
         };
         Ok(if earlier {
@@ -3363,8 +3105,6 @@ impl Outbox {
             shelves,
             cipher,
             id: [0; 16],
-            version: VERSION,
-            shelved: VERSION,
             current: 0,
             epoch: 0,
             end: 0,
@@ -3404,7 +3144,7 @@ impl Outbox {
     ) -> Result<Option<Rejoin>, StorageError> {
         let mut rejoin = Rejoin {
             file,
-            form: Form::Summed,
+            form: self.sealing(Place::Calls(self.epoch)),
             index: Index::scanning(),
             known,
         };
@@ -3412,14 +3152,11 @@ impl Outbox {
             return Ok(Some(rejoin));
         };
         let size = self.files[file].size().map_err(io)?;
-        rejoin.form = Self::formed(
-            header.version,
-            Seal {
-                cipher: Arc::clone(&self.cipher),
-                id: header.id,
-                place: Place::Calls(header.epoch),
-            },
-        );
+        rejoin.form = Seal {
+            cipher: Arc::clone(&self.cipher),
+            id: header.id,
+            place: Place::Calls(header.epoch),
+        };
         match scan(&self.files[file], rejoin.form.clone(), &header, size, false)? {
             Scan::Holds(scanned) if !scanned.unread => {
                 rejoin.index = scanned.index;
@@ -3430,15 +3167,13 @@ impl Outbox {
         Ok(Some(rejoin))
     }
 
-    /// docs/spec/storage/outbox.md, Key
+    /// docs/spec/storage/outbox.md, Left
     pub fn upgrade(&mut self) -> Result<bool, StorageError> {
         if self.renew == Renew::Mark {
             self.mark(true).map_err(aborted)?;
         }
         if self.renew != Renew::Relay {
             self.renew = Renew::Nothing;
-        }
-        if self.renew == Renew::Nothing && self.version == VERSION {
             return Ok(false);
         }
         self.rewrite().map_err(aborted)?;
@@ -3447,33 +3182,13 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Left
     fn rewrite(&mut self) -> Result<(), StorageError> {
-        let relaying = self.renew == Renew::Relay;
-        // docs/spec/storage/outbox.md, Version
-        let upgrading = !seals(self.version);
-        if upgrading {
-            self.id = self.cipher.id();
-        }
-        if relaying {
-            self.other = Other::Left {
-                ahead: false,
-                rejoin: None,
-            };
-        }
+        self.other = Other::Left {
+            ahead: false,
+            rejoin: None,
+        };
         self.sync()?;
-        let kept = self.index.kept.clone();
-        if upgrading && !kept.runs.is_empty() {
-            let moved = self.move_runs(&kept, true)?;
-            if moved.left.is_empty() {
-                self.retire[kept.file] = self.retire[kept.file].unnamed();
-            }
-            self.naming = Some(moved);
-        }
-        self.shelved = VERSION;
-        self.compact(false)?;
+        self.compact()?;
         self.renew = Renew::Nothing;
-        if !relaying {
-            self.other = Other::Earlier;
-        }
         self.sync()
     }
 
@@ -3518,7 +3233,7 @@ impl Outbox {
 
     /// docs/spec/storage/lifecycle.yaml, Shut
     pub(crate) fn shut(&mut self) -> Result<(), StorageError> {
-        if self.end == 0 || self.version != VERSION || self.shut != Shut::Open {
+        if self.end == 0 || self.shut != Shut::Open {
             return Ok(());
         }
         self.sync()?;
@@ -3590,7 +3305,7 @@ impl Outbox {
     fn rejoining_lay(
         index: &mut Index,
         rejoin: &Rejoin,
-        source: &(Arc<dyn lsm::File>, Form),
+        source: &(Arc<dyn lsm::File>, Seal),
         writer: &mut Writer<'_>,
     ) -> Result<(), StorageError> {
         for (identity, renamed) in &rejoin.index.renamed {
@@ -3613,7 +3328,7 @@ impl Outbox {
                 pairs: Cow::Owned(pairs),
             };
             let spot = writer.written(&frame)?;
-            index.take(Written::Plain(frame), spot)?;
+            index.take(frame, spot);
         }
         let Some(left) = rejoin.index.rows.rows() else {
             return Ok(());
@@ -3637,7 +3352,7 @@ impl Outbox {
                 })
             };
             let body = if call.stands.iter().flatten().any(held) {
-                let mut called = Self::called(source, left, call)?;
+                let mut called = Self::called(source, call)?;
                 called.whole(&mut |nth| Self::stood_whole(source, left, call, nth))?;
                 called.rename(&index.bound);
                 called.body()
@@ -3650,7 +3365,7 @@ impl Outbox {
                     let spot = writer.record(BASED, &body)?;
                     index.take_based(row, spot);
                 }
-                Self::call_body(source, left, &index.bound, call)?
+                Self::call_body(source, &index.bound, call)?
             };
             let spot = writer.record(CODED, &body)?;
             index.take_coded(&call.id, &call.identity, &body, spot)?;
@@ -3660,7 +3375,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Base
     fn based_body(
-        source: &(Arc<dyn lsm::File>, Form),
+        source: &(Arc<dyn lsm::File>, Seal),
         rows: &Rows,
         base: usize,
         bound: &FxHashMap<String, String>,
@@ -3678,7 +3393,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Base
     fn stood_whole(
-        source: &(Arc<dyn lsm::File>, Form),
+        source: &(Arc<dyn lsm::File>, Seal),
         rows: &Rows,
         call: &Call,
         nth: usize,
@@ -3715,29 +3430,12 @@ impl Outbox {
         }
     }
 
-    pub fn form(&self, place: Place) -> Form {
-        Self::formed(self.version, self.sealing(place))
-    }
-
-    /// docs/spec/storage/outbox.md, Version
-    fn shelf(&self, file: usize) -> Form {
-        Self::formed(self.shelved, self.sealing(Place::Kept(Self::kept(file))))
-    }
-
-    fn formed(version: u8, sealing: Seal) -> Form {
-        if seals(version) {
-            Form::Sealed(sealing)
-        } else {
-            Form::Summed
-        }
+    fn shelf(&self, file: usize) -> Seal {
+        self.sealing(Place::Kept(Self::kept(file)))
     }
 
     pub const fn kept(file: usize) -> u8 {
         if file == 0 { 0 } else { 1 }
-    }
-
-    const fn begin(&self) -> u64 {
-        (COPY + headed(self.version)) as u64
     }
 
     /// docs/spec/storage/lifecycle.yaml, Shut; docs/spec/storage/outbox.md, Rewritten, Order
@@ -3937,9 +3635,6 @@ impl Outbox {
         if empty && self.naming.is_none() {
             return Ok(self.end);
         }
-        if self.version != VERSION {
-            return Err(unupgraded());
-        }
         self.opened()?;
         if self.end == 0 {
             self.start()?;
@@ -4059,9 +3754,6 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Compact
     pub fn tidy(&mut self) -> Result<(), StorageError> {
-        if self.version != VERSION {
-            return Err(unupgraded());
-        }
         if self.end == 0 || self.other.left() {
             return Ok(());
         }
@@ -4089,8 +3781,6 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Compact
     fn settled(&mut self) -> Result<(), StorageError> {
         if self.renew != Renew::Nothing
-            || self.version != VERSION
-            || self.shelved != VERSION
             || self.other.left()
             || self.naming.is_some()
             || self.end == 0
@@ -4099,7 +3789,7 @@ impl Outbox {
             return Ok(());
         }
         let synced = if self.unkept() { self.sync() } else { Ok(()) };
-        match synced.and_then(|()| self.compact(true)) {
+        match synced.and_then(|()| self.compact()) {
             Err(error @ StorageError::CommitIndeterminate(_)) => Err(error),
             Ok(()) | Err(_) => Ok(()),
         }
@@ -4113,15 +3803,15 @@ impl Outbox {
             index,
             reader: Reader::new(
                 Arc::clone(&self.files[self.current]),
-                self.form(Place::Calls(self.epoch)),
-                self.begin(),
+                self.sealing(Place::Calls(self.epoch)),
+                FRAMES as u64,
                 self.end,
             ),
             pace: Pace::new(
                 self.index
                     .rows
                     .rows()
-                    .map_or_else(|| self.end - self.begin(), |_| 0)
+                    .map_or_else(|| self.end - FRAMES as u64, |_| 0)
                     + self.index.live(),
                 self.index.live(),
             ),
@@ -4150,7 +3840,7 @@ impl Outbox {
         if self.unkept() || self.draining() {
             return Ok(());
         }
-        self.region_begin(true)
+        self.region_begin()
     }
 
     /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Index
@@ -4331,14 +4021,14 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Compact
-    pub fn compact(&mut self, retry: bool) -> Result<(), StorageError> {
+    pub fn compact(&mut self) -> Result<(), StorageError> {
         if let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
             self.forget(&region);
         }
         if self.index.rows.rows().is_none() {
             self.look()?;
         }
-        self.region_begin(retry)?;
+        self.region_begin()?;
         while let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
             self.region_share(region, u64::MAX)?;
         }
@@ -4346,25 +4036,14 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Compact
-    fn region_begin(&mut self, retry: bool) -> Result<(), StorageError> {
-        if self.shelved != VERSION {
-            return Err(unupgraded());
-        }
+    fn region_begin(&mut self) -> Result<(), StorageError> {
         let kept = self
             .naming
             .clone()
             .unwrap_or_else(|| self.index.kept.clone());
-        let leaves = !kept.left.is_empty();
-        let rebound = if retry && leaves && !self.still() {
-            self.unleave(kept, None).map(|(kept, _)| kept)
-        } else {
-            Ok(kept)
-        }
-        .and_then(|kept| {
-            Ok(match self.rebind(&kept)? {
-                Some((kept, unbound)) => (kept, unbound, true),
-                None => (kept, Vec::new(), leaves),
-            })
+        let rebound = self.rebind(&kept).map(|rebound| match rebound {
+            Some((kept, unbound)) => (kept, unbound, true),
+            None => (kept, Vec::new(), false),
         });
         let (kept, unbound, rekept) = match rebound {
             Ok(rebound) => rebound,
@@ -4389,7 +4068,6 @@ impl Outbox {
             kept,
             unbound,
             moved,
-            leaves,
             rekept,
             held,
             store: self.index.store,
@@ -4551,7 +4229,7 @@ impl Outbox {
                 if region.kept.any() {
                     let frame = Plain::Kept(Cow::Borrowed(&region.kept));
                     let spot = writer.written(&frame)?;
-                    region.index.take(Written::Plain(frame), spot)?;
+                    region.index.take(frame, spot);
                     spent += spot.weight;
                 } else {
                     region.index.kept.file = region.kept.file;
@@ -4596,7 +4274,7 @@ impl Outbox {
         region: &mut Region,
         writer: &mut Writer<'_>,
         held: &Rows,
-        here: &(Arc<dyn lsm::File>, Form),
+        here: &(Arc<dyn lsm::File>, Seal),
         call: &Call,
     ) -> Result<u64, StorageError> {
         let mut spent = 0;
@@ -4605,7 +4283,7 @@ impl Outbox {
                 spent += self.region_base(region, writer, held, here, base)?;
             }
         }
-        let body = Self::call_body(here, held, &self.index.bound, call)?;
+        let body = Self::call_body(here, &self.index.bound, call)?;
         let spot = writer.record(CODED, &body)?;
         region
             .index
@@ -4619,7 +4297,7 @@ impl Outbox {
         region: &mut Region,
         writer: &mut Writer<'_>,
         held: &Rows,
-        here: &(Arc<dyn lsm::File>, Form),
+        here: &(Arc<dyn lsm::File>, Seal),
         base: usize,
     ) -> Result<u64, StorageError> {
         region.laid[base] = true;
@@ -4654,7 +4332,7 @@ impl Outbox {
             pairs: Cow::Owned(pairs),
         };
         let spot = writer.written(&frame)?;
-        region.index.take(Written::Plain(frame), spot)?;
+        region.index.take(frame, spot);
         Ok(spot.weight)
     }
 
@@ -4663,7 +4341,7 @@ impl Outbox {
         &self,
         region: &mut Region,
         writer: &mut Writer<'_>,
-        (file, form): &(Arc<dyn lsm::File>, Form),
+        (file, form): &(Arc<dyn lsm::File>, Seal),
     ) -> Result<(), StorageError> {
         let end = writer.end();
         let other = self.files[1 - self.current].as_ref();
@@ -4688,9 +4366,7 @@ impl Outbox {
     fn switch(&mut self, region: Region, (length, sum): (u64, u32)) {
         let Region {
             mut index,
-            kept,
             moved,
-            leaves,
             held,
             zeroed,
             ..
@@ -4711,15 +4387,11 @@ impl Outbox {
         }
         self.epoch = self.next();
         self.region = (length, sum);
-        self.version = VERSION;
         self.end = FRAMES as u64 + length;
         self.started = self.end;
         self.held = self.end.max(zeroed);
         if let Some(from) = moved {
             self.retire[from] = self.retire[from].unnamed();
-        }
-        if leaves && kept.left.is_empty() {
-            self.retire[1 - kept.file] = self.retire[1 - kept.file].unnamed();
         }
         self.named();
         self.durability = Durability::Unsynced { epoch: self.epoch };
@@ -4755,19 +4427,19 @@ impl Outbox {
         }
     }
 
-    fn here(&self) -> (Arc<dyn lsm::File>, Form) {
+    fn here(&self) -> (Arc<dyn lsm::File>, Seal) {
         (
             Arc::clone(&self.files[self.current]),
-            self.form(Place::Calls(self.epoch)),
+            self.sealing(Place::Calls(self.epoch)),
         )
     }
 
     fn read_at(
-        (file, form): &(Arc<dyn lsm::File>, Form),
+        (file, form): &(Arc<dyn lsm::File>, Seal),
         spot: Spot,
     ) -> Result<Vec<u8>, StorageError> {
         let (file, form) = (Arc::clone(file), form.clone());
-        let (head, tail) = (form.head(), form.tail());
+        let (head, tail) = (HEAD, TAG);
         let mut reader = Reader::new(file, form, spot.at, spot.at.saturating_add(spot.length));
         let total = match reader.frame()? {
             Some(frame) if frame.length() == spot.length => frame.bytes.len(),
@@ -4783,29 +4455,12 @@ impl Outbox {
         Ok(bytes)
     }
 
-    fn base_value(
-        source: &(Arc<dyn lsm::File>, Form),
-        base: &Base,
-    ) -> Result<Object, StorageError> {
-        let bytes = Self::read_at(source, base.spot)?;
-        match Written::decode(&bytes)? {
-            Written::Base { value, .. } => Ok(value),
-            _ => Err(unreadable("a base's frame holds another kind")),
-        }
-    }
-
     /// docs/spec/storage/outbox.md, Coded
     fn call_body(
-        source: &(Arc<dyn lsm::File>, Form),
-        rows: &Rows,
+        source: &(Arc<dyn lsm::File>, Seal),
         bound: &FxHashMap<String, String>,
         call: &Call,
     ) -> Result<Vec<u8>, StorageError> {
-        if !call.coded {
-            let mut called = Self::called(source, rows, call)?;
-            called.rename(bound);
-            return Ok(called.body());
-        }
         let bytes = Self::read_at(source, call.spot)?;
         if bound.is_empty() {
             return Ok(bytes);
@@ -4818,44 +4473,9 @@ impl Outbox {
         })
     }
 
-    /// docs/spec/storage/outbox.md, Base
-    fn called(
-        source: &(Arc<dyn lsm::File>, Form),
-        rows: &Rows,
-        call: &Call,
-    ) -> Result<Called, StorageError> {
-        let bytes = Self::read_at(source, call.spot)?;
-        if call.coded {
-            return Called::decode(&bytes);
-        }
-        let Written::Call {
-            id,
-            identity,
-            path,
-            args,
-            inserts,
-            images,
-            receipt,
-        } = Written::decode(&bytes)?
-        else {
-            return Err(unreadable("a call's frame holds another kind"));
-        };
-        Ok(Called {
-            id: id.into_owned(),
-            identity: identity.into_owned(),
-            path: path.into_owned(),
-            args: json::value(&args)?,
-            inserts: inserts.into_owned(),
-            images: Self::images(source, rows, call, &images)?,
-            patches: Vec::new(),
-            receipt: receipt.map(|receipt| received(&receipt)).transpose()?.map(
-                |(owner, mutation, result)| Receipt {
-                    owner,
-                    mutation,
-                    result,
-                },
-            ),
-        })
+    /// docs/spec/storage/outbox.md, Coded
+    fn called(source: &(Arc<dyn lsm::File>, Seal), call: &Call) -> Result<Called, StorageError> {
+        Called::decode(&Self::read_at(source, call.spot)?)
     }
 
     /// docs/spec/storage/outbox.md, Renames
@@ -4865,7 +4485,6 @@ impl Outbox {
         let mut partitions: Vec<&str> = kept
             .runs
             .iter()
-            .chain(&kept.left)
             .filter(|run| renamed.contains_key(&run.identity))
             .map(|run| run.identity.as_str())
             .collect();
@@ -4893,18 +4512,17 @@ impl Outbox {
         let mut unbound = Vec::new();
         for identity in partitions {
             let own = || kept.runs.iter().filter(move |run| run.identity == identity);
-            let rewritten = !kept.left.iter().any(|run| run.identity == identity)
-                && Self::rewritten(
-                    Items::new(
-                        Arc::clone(&source),
-                        self.shelf(kept.file),
-                        own().map(|run| (run.at, run.length)).collect(),
-                        identity,
-                    ),
-                    bound,
-                    &mut writer,
-                    &mut runs,
-                )?;
+            let rewritten = Self::rewritten(
+                Items::new(
+                    Arc::clone(&source),
+                    self.shelf(kept.file),
+                    own().map(|run| (run.at, run.length)).collect(),
+                    identity,
+                ),
+                bound,
+                &mut writer,
+                &mut runs,
+            )?;
             if !rewritten {
                 runs.extend(own().cloned());
                 unbound.push(identity.to_owned());
@@ -4918,7 +4536,6 @@ impl Outbox {
             Kept {
                 file: kept.file,
                 runs,
-                left: kept.left.clone(),
             },
             unbound,
         )))
@@ -5041,9 +4658,6 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep_begin(&mut self) -> Result<(), StorageError> {
-        if self.version != VERSION {
-            return Err(unupgraded());
-        }
         self.stash = Stash::Idle;
         self.abandon();
         if self.naming.is_some() {
@@ -5231,7 +4845,6 @@ impl Outbox {
         let kept = Kept {
             file: kept.file,
             runs,
-            left: kept.left,
         };
         if kept.runs.is_empty() {
             for (file, shelf) in self.retire.iter_mut().enumerate() {
@@ -5247,15 +4860,14 @@ impl Outbox {
     fn reclaim(&mut self, kept: Kept) -> (Kept, Option<usize>) {
         let live: u64 = kept.runs.iter().map(|run| run.length).sum();
         let from = kept.file;
-        if !kept.left.is_empty()
-            || self.other.left()
+        if self.other.left()
             || self.still()
             || self.copied.names(1 - from)
             || self.filled[from].saturating_sub(live) < live.max(RESERVE as u64)
         {
             return (kept, None);
         }
-        if let Ok(moved) = self.move_runs(&kept, false) {
+        if let Ok(moved) = self.move_runs(&kept) {
             (moved, Some(from))
         } else {
             self.retire[1 - from] = Shelf::Retired;
@@ -5264,7 +4876,7 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Frame, Damaged
-    pub fn move_runs(&mut self, kept: &Kept, leaving: bool) -> Result<Kept, StorageError> {
+    pub fn move_runs(&mut self, kept: &Kept) -> Result<Kept, StorageError> {
         let from = kept.file;
         let to = 1 - from;
         let mut runs = kept.runs.clone();
@@ -5280,10 +4892,9 @@ impl Outbox {
         let into = Self::kept(to);
         let mut writer = Writer::new(target.as_ref(), 0, self.sealing(Place::Kept(into)));
         let mut piece = Vec::new();
-        let (mut moved, mut left) = (Vec::with_capacity(runs.len()), Vec::new());
+        let mut moved = Vec::with_capacity(runs.len());
         for partition in runs.chunk_by(|one, two| one.identity == two.identity) {
-            let (begin, from) = (moved.len(), writer.end());
-            let copied = copy(
+            copy(
                 &mut reader,
                 source.as_ref(),
                 partition,
@@ -5291,15 +4902,7 @@ impl Outbox {
                 into,
                 &mut piece,
                 &mut moved,
-            )?;
-            if let Err(error) = copied {
-                if !leaving {
-                    return Err(error);
-                }
-                moved.truncate(begin);
-                writer.rewind(from);
-                left.extend_from_slice(partition);
-            }
+            )??;
         }
         writer.flush()?;
         target.order().map_err(io)?;
@@ -5307,107 +4910,7 @@ impl Outbox {
         Ok(Kept {
             file: to,
             runs: moved,
-            left,
         })
-    }
-
-    /// docs/spec/storage/outbox.md, Shelved
-    fn unleave(
-        &mut self,
-        mut kept: Kept,
-        identity: Option<&str>,
-    ) -> Result<(Kept, Option<StorageError>), StorageError> {
-        let mut left = std::mem::take(&mut kept.left);
-        sorted(&mut left);
-        let (into, from) = (kept.file, 1 - kept.file);
-        let (source, target) = (
-            Arc::clone(&self.shelves[from]),
-            Arc::clone(&self.shelves[into]),
-        );
-        let mut summed = Reader::new(Arc::clone(&source), Form::Summed, 0, 0);
-        let mut sealed = Reader::new(Arc::clone(&target), self.shelf(into), 0, 0);
-        let place = Self::kept(into);
-        let mut writer = Writer::new(
-            target.as_ref(),
-            self.filled[into],
-            self.sealing(Place::Kept(place)),
-        );
-        let mut piece = Vec::new();
-        let (mut stays, mut unread) = (Vec::new(), None);
-        for partition in left.chunk_by(|one, two| one.identity == two.identity) {
-            let named = partition[0].identity.as_str();
-            if identity.is_some_and(|identity| identity != named) {
-                stays.extend_from_slice(partition);
-                continue;
-            }
-            let own: Vec<Run> = kept
-                .runs
-                .iter()
-                .filter(|run| run.identity == named)
-                .cloned()
-                .collect();
-            let mut moved = Vec::new();
-            let from = writer.end();
-            let mut copied = copy(
-                &mut summed,
-                source.as_ref(),
-                partition,
-                &mut writer,
-                place,
-                &mut piece,
-                &mut moved,
-            )?;
-            if copied.is_ok() {
-                copied = copy(
-                    &mut sealed,
-                    target.as_ref(),
-                    &own,
-                    &mut writer,
-                    place,
-                    &mut piece,
-                    &mut moved,
-                )?;
-            }
-            match copied {
-                Ok(()) => {
-                    kept.runs.retain(|run| run.identity != named);
-                    kept.runs.append(&mut moved);
-                }
-                Err(error) => {
-                    writer.rewind(from);
-                    stays.extend_from_slice(partition);
-                    unread.get_or_insert(error);
-                }
-            }
-        }
-        writer.flush()?;
-        if writer.end() > self.filled[into] {
-            target.order().map_err(io)?;
-            self.filled[into] = writer.end();
-        }
-        sorted(&mut kept.runs);
-        kept.left = stays;
-        Ok((kept, unread))
-    }
-
-    /// docs/spec/storage/outbox.md, Shelved
-    pub(crate) fn unleft(&mut self, identity: &str) -> Result<(), StorageError> {
-        let kept = self.kept_now();
-        if !kept.left.iter().any(|run| run.identity == identity) {
-            return Ok(());
-        }
-        self.abandon();
-        let kept = self.kept_now();
-        let (from, kept) = (1 - kept.file, kept.clone());
-        let (moved, unread) = self.unleave(kept, Some(identity))?;
-        if let Some(error) = unread {
-            return Err(error);
-        }
-        if moved.left.is_empty() {
-            self.retire[from] = self.retire[from].unnamed();
-        }
-        self.naming = Some(moved);
-        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Order, Compact
@@ -5561,7 +5064,7 @@ impl Outbox {
             return Ok(None);
         };
         let here = self.here();
-        let mut called = Self::called(&here, rows, call)?;
+        let mut called = Self::called(&here, call)?;
         called.whole(&mut |nth| Self::stood_whole(&here, rows, call, nth))?;
         called.rename(&self.index.bound);
         Ok(Some(Carried {
@@ -5574,60 +5077,6 @@ impl Outbox {
                 .receipt
                 .map(|receipt| (receipt.owner, receipt.mutation, receipt.result)),
         }))
-    }
-
-    /// docs/spec/storage/outbox.md, Base
-    fn images(
-        source: &(Arc<dyn lsm::File>, Form),
-        rows: &Rows,
-        call: &Call,
-        images: &str,
-    ) -> Result<Vec<Image>, StorageError> {
-        let mut bases = call.bases.iter();
-        json::array(images)?
-            .into_iter()
-            .map(|item| {
-                let parts = json::array(item.get())?;
-                let (table, row_id) = match (parts.first(), parts.get(1)) {
-                    (Some(table), Some(row)) => (string(table.get())?, string(row.get())?),
-                    _ => return Err(shapeless()),
-                };
-                let (time, whole) = match parts.as_slice() {
-                    [_, _] => return Ok(Image::Deleted { table, row_id }),
-                    [_, _, time, value] => {
-                        let Value::Object(whole) = json::value(value.get())? else {
-                            return Err(shapeless());
-                        };
-                        (time, whole)
-                    }
-                    [_, _, time, set, unset] => {
-                        let base = bases.next().ok_or_else(shapeless)?;
-                        let mut whole = Self::base_value(source, &rows.bases[*base])?;
-                        for field in json::array(unset.get())? {
-                            whole.remove(&string(field.get())?);
-                        }
-                        let Value::Object(set) = json::value(set.get())? else {
-                            return Err(shapeless());
-                        };
-                        for (field, value) in set {
-                            whole.insert(field, value);
-                        }
-                        (time, whole)
-                    }
-                    _ => return Err(shapeless()),
-                };
-                let json::Json::Number(time) = json::read(time.get())? else {
-                    return Err(shapeless());
-                };
-                Ok(Image::Value {
-                    table,
-                    row_id,
-                    value: Value::Object(whole),
-                    collaborative: Vec::new(),
-                    creation_time: time.as_f64().ok_or_else(shapeless)?,
-                })
-            })
-            .collect()
     }
 }
 
@@ -5697,7 +5146,7 @@ fn copy(
     piece: &mut Vec<u8>,
     moved: &mut Vec<Run>,
 ) -> Result<Result<(), StorageError>, StorageError> {
-    let (lead, around) = (reader.form.head(), reader.form.head() + reader.form.tail());
+    let (lead, around) = (HEAD, AROUND);
     for run in runs {
         let begin = writer.end();
         reader.seek(run.at, run.at + run.length);
@@ -5907,44 +5356,6 @@ enum Taken<'a> {
     Bound(&'a str, &'a [(String, String)]),
     Store([u8; 16]),
     Batch(u64),
-}
-
-/// docs/spec/storage/outbox.md, Images, Base
-fn rows(images: &str) -> Result<Vec<(String, String, bool)>, StorageError> {
-    json::array(images)?
-        .into_iter()
-        .map(|item| {
-            let parts = json::array(item.get())?;
-            match parts.as_slice() {
-                [table, row] | [table, row, _, _] => {
-                    Ok((string(table.get())?, string(row.get())?, false))
-                }
-                [table, row, _, _, _] => Ok((string(table.get())?, string(row.get())?, true)),
-                _ => Err(shapeless()),
-            }
-        })
-        .collect()
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn shapeless() -> StorageError {
-    unreadable(
-        "an image is not [table, row], [table, row, time, value] or [table, row, time, set, unset]",
-    )
-}
-
-fn received(receipt: &str) -> Result<(String, String, Value), StorageError> {
-    let parts = json::array(receipt)?;
-    let [owner, mutation, result] = parts.as_slice() else {
-        return Err(unreadable("a receipt is not [owner, mutation, result]"));
-    };
-    Ok((
-        string(owner.get())?,
-        string(mutation.get())?,
-        json::value(result.get())?,
-    ))
 }
 
 /// docs/spec/storage/outbox.md, Chained

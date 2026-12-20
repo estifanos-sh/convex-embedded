@@ -21,7 +21,8 @@
 //! - F6 to F13, `n` and `10n` calls each (F6 the instance a withdrawn settlement ends, the
 //!   calls it leaves live the outbox trace's): `Order`, storage/migration.md Policy,
 //!   sync/auth/partitions.yaml Clear (pushes the clear keeps queued land once; with none queued
-//!   the carry queues the unsent calls, Unpushed), `Incompatible`, `Stale` across a clear, and a store whose disk fills answering its commits failure, serving on
+//!   the carry queues the unsent calls, Unpushed), `Frozen` (an outbox of a later format empties
+//!   with the store, nothing of it replayed), `Stale` across a clear, and a store whose disk fills answering its commits failure, serving on
 //!   and reopening (`Withdrawn`: a commit's batch rides its outbox frame, so it is withdrawn whole).
 //! - F63: 8 KiB rows committed `n` and `10n` a turn on a disk whose segment writes fail, each
 //!   turn's maintenance stepped and owed as the core owes it: the failed payment surfaces as the
@@ -76,24 +77,16 @@
 //! - F31: `n` and `10n` calls and kept rows sealed (`Key`, `Frame`): no plaintext in the four
 //!   files, every call and row read back, none under another key, a flipped frame passed as rot
 //!   (`Rot`) and every call after it read, a flipped header copy's tag no file; the bytes a
-//!   record spans and the AEAD calls a write and a replay make, printed. F32: a format 7 outbox of
-//!   `n` and `10n` calls and kept rows, its plaintext found before the open and none after its sync, every call and
-//!   row read back, then by a reopen (`Key`); two such outboxes' ids apart, neither zeros; once a
-//!   power cut kept its format 7 files beside the new ones, no plaintext after the next open's
-//!   sync. F34: a move of `n` and `10n` kept rows failing at a
-//!   read loses none (`Compact`). F35: a format 7 run whose second row rotted, its checksum or
-//!   its length: every other row reads after the upgrade, no plaintext (`Damaged`). F36: an
-//!   upgrade failing at each of its writes in turn refuses the open `EMBEDDED_STORAGE`, and the
-//!   retry opens with nothing lost (`Key`). F37: two lays of one epoch a power cut mixed: no
-//!   settled call read live (`Current`). F38-F44: review-wsealoutbox2's N1-N3, L1-L3 and I1;
-//!   F39 a format 7 kept row whose read fails through the upgrade: no open refused, its partition
-//!   left unsealed until a compaction reads it (`Shelved`). F45-F50, review-wsealoutbox3: a rewrite
-//!   and a keep beside a damaged run join nothing to it (`Damaged`), a failed read of the current
-//!   file of calls refuses no open and revives no settled call (`Current`, `Tail`), a fence empties
-//!   a retired kept file (`Compact`), one bad byte costs one failing read, and nothing compacts
-//!   before the upgrade (`Key`). All alone as `sealed`; F26's 256 round trips of a failing kept
+//!   record spans and the AEAD calls a write and a replay make, printed. F34: a move of `n` and
+//!   `10n` kept rows failing at a read loses none (`Compact`). F37: two lays of one epoch a power
+//!   cut mixed: no settled call read live (`Current`). F41-F43: review-wsealoutbox2's L3, N3 and L1.
+//!   F45-F48, review-wsealoutbox3: a rewrite and a keep beside a damaged run join nothing to it
+//!   (`Damaged`), a failed read of the current file of calls refuses no open and revives no
+//!   settled call (`Current`, `Tail`), and a fence empties a retired kept file (`Compact`). All
+//!   alone as `sealed`; F26's 256 round trips of a failing kept
 //!   read alone as `unread` (`Renames`).
-//! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
+//! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
+//!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
 //!   packed behind themselves in one buffer as the outbox packs a batch (`Packer::pack_behind`)
 //!   and by `Packer::pack` into a buffer of its own, each by one packer kept across the batches as
@@ -785,12 +778,12 @@ fn store(n: usize) -> Result<bool, String> {
     );
     pass &= each(
         "F11",
-        "outbox of a later version: open refused",
+        "outbox of a later format: the open serves, the store emptied",
         (small.0, large.0),
     );
     pass &= super::none(
         "F11",
-        "outbox of a later version: calls the refused open emptied from the store",
+        "outbox of a later format: calls the emptied store replayed",
         "calls",
         n as u64,
         small.1,
@@ -1747,7 +1740,6 @@ fn sealed(n: usize) -> Result<bool, String> {
     );
     for gate in [
         mixed()?,
-        misread(n)?,
         misbound(n)?,
         misjoined(n)?,
         guessed(n)?,
@@ -1921,78 +1913,17 @@ fn unjoined(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
-/// docs/spec/storage/outbox.md, Compact: L5, L7 and I2 of review-wsealoutbox3.
+/// docs/spec/storage/outbox.md, Compact: L5 of review-wsealoutbox3.
 fn retired(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
-    let size = n as u64;
-    let mut pass = super::none(
+    Ok(super::none(
         "F48",
         "unretired: bytes the kept files hold after the fence that follows an index naming none",
         "bytes",
-        size,
+        n as u64,
         crate::probe::unretired(n).map_err(fail)?,
         crate::probe::unretired(10 * n).map_err(fail)?,
-    );
-    pass &= equal(
-        "F49",
-        "missed: reads failing for one bad byte through an upgrade",
-        "reads",
-        size,
-        (
-            crate::probe::missed(n).map_err(fail)?,
-            crate::probe::missed(10 * n).map_err(fail)?,
-        ),
-        (1, 1),
-    );
-    let (small, large) = (
-        crate::probe::unguarded(n).map_err(fail)?,
-        crate::probe::unguarded(10 * n).map_err(fail)?,
-    );
-    pass &= super::none(
-        "F50",
-        "unguarded: a tidy, a keep and a compaction a format 7 outbox took before its upgrade",
-        "calls",
-        size,
-        small.0,
-        large.0,
-    );
-    Ok(whole(
-        "F50",
-        "unguarded: calls and kept rows a reopen after the upgrade reads",
-        "items",
-        2 * size,
-        (small.1, large.1),
-    ) && pass)
-}
-
-/// docs/spec/storage/outbox.md, Key: L2 of review-wsealoutbox2.
-fn misread(n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        crate::probe::misread(n).map_err(fail)?,
-        crate::probe::misread(10 * n).map_err(fail)?,
-    );
-    let size = n as u64;
-    let other = |code: &str| u64::from(code != "EMBEDDED_STORAGE");
-    let mut pass = super::none(
-        "F40",
-        &format!(
-            "misread: upgrades refused with another code than EMBEDDED_STORAGE ({} and {})",
-            small.0, large.0
-        ),
-        "codes",
-        size,
-        other(small.0),
-        other(large.0),
-    );
-    pass &= whole(
-        "F40",
-        "misread: calls the retry read back",
-        "calls",
-        size,
-        (small.1, large.1),
-    );
-    Ok(pass)
+    ))
 }
 
 /// docs/spec/storage/outbox.md, Renames and Damaged: L3 of review-wsealoutbox2.

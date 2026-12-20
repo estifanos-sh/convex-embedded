@@ -286,7 +286,7 @@ impl Play {
         let mut ids = Vec::new();
         let mut from = 0;
         let restored = (|| {
-            self.driver.outbox_unleave(identity)?;
+            self.driver.outbox_land()?;
             let Some((mut items, _, pinned)) = self.driver.outbox_open(identity)? else {
                 return Ok(());
             };

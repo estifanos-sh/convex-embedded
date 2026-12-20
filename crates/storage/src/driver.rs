@@ -1253,12 +1253,6 @@ impl Driver {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub fn outbox_unleave(&self, identity: &str) -> Result<(), StorageError> {
-        self.outbox_keep(&mut |outbox| outbox.unleft(identity))?;
-        self.outbox_land()
-    }
-
-    /// docs/spec/storage/outbox.md, Restored
     pub fn outbox_open(
         &self,
         identity: &str,
@@ -1288,7 +1282,7 @@ impl Driver {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn outbox_land(&self) -> Result<(), StorageError> {
+    pub fn outbox_land(&self) -> Result<(), StorageError> {
         if self.outbox.lock().naming() {
             self.outbox_write(&[])?;
         }

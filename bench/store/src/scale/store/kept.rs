@@ -1010,7 +1010,7 @@ fn again<T>(work: &mut dyn FnMut() -> Result<T, StorageError>) -> Result<T, Stor
 
 /// The carry's restore steps in turn, each landing's count summed.
 fn stepped(store: &EmbeddedStore) -> Result<u64, StorageError> {
-    again(&mut || store.outbox().unleave())?;
+    again(&mut || store.outbox().land())?;
     let Some(mut restoring) = again(&mut || store.outbox().open())? else {
         return Ok(0);
     };

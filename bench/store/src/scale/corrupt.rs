@@ -1,8 +1,10 @@
 //! `corrupt`: a segment block flipped after open, rot in a frame of the outbox with frames after
-//! it, a torn tail, an arena record, and store records their codec refuses (a document's stored
+//! it, a torn tail, an arena record, store records their codec refuses (a document's stored
 //! value, a document's fields past its creation time, a kept room frame, a revision snapshot that
-//! is no object), each with `n` and `10n` calls queued and as many applied
-//! (docs/spec/storage/end.md, Corrupt and Torn; docs/spec/storage/outbox.md, Rot).
+//! is no object), an outbox header of another format and one whose two copies disagree on the
+//! format, each with `n` and `10n` calls queued and as many applied (docs/spec/storage/end.md,
+//! Corrupt and Torn; docs/spec/storage/outbox.md, Rot and Frozen: an outbox of another format
+//! empties with the store, its queued calls not replayed).
 use std::path::Path;
 
 use super::store::{Flaw, Recovery, corrupt as probe};
@@ -25,7 +27,8 @@ fn equal(
 }
 
 /// Each flaw: the calls queued, the flaw, its name, what the call that met it answers, the opens
-/// to serve again, whether the store opened emptied, and whether damage again refuses the open. A
+/// to serve again, whether its queued calls are replayed, and whether the store opened emptied and
+/// damage again refuses the open. A
 /// flipped block is met only by a read the block cache does not serve: at 8 calls the segment is
 /// one data block, which the open decodes and keeps, so the block row starts at 80, whose segment
 /// spans blocks the open has not read.
@@ -39,9 +42,11 @@ type Case = (
     bool,
 );
 
-const CASES: [Case; 8] = [
+const CASES: [Case; 10] = [
     (8, Flaw::Frame, "frame", None, 1, true, true),
     (8, Flaw::Tail, "tail", None, 1, false, false),
+    (8, Flaw::Format, "format", None, 1, false, true),
+    (8, Flaw::Mixed, "mixed", None, 1, false, true),
     (
         8,
         Flaw::Arena,
@@ -100,7 +105,7 @@ const CASES: [Case; 8] = [
 
 pub fn run(dir: &Path) -> Result<bool, String> {
     let mut pass = true;
-    for (n, flaw, name, answered, opens, emptied, refused) in CASES {
+    for (n, flaw, name, answered, opens, replayed, refused) in CASES {
         let run = |n: usize| -> Result<Recovery, String> {
             probe(dir, n, flaw).map_err(|error| format!("corrupt {name}: {error}"))
         };
@@ -137,7 +142,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             (small.opens, large.opens),
             (opens, opens),
         );
-        let held = if emptied { (size, 10 * size) } else { (0, 0) };
+        let held = if replayed { (size, 10 * size) } else { (0, 0) };
         pass &= equal(
             item,
             &format!("corrupt {name}: queued calls replayed"),
@@ -153,6 +158,16 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             size,
             small.applied,
             large.applied,
+        );
+        let emptied = (u64::from(small.emptied), u64::from(large.emptied));
+        let want = if refused { (1, 1) } else { (0, 0) };
+        pass &= equal(
+            item,
+            &format!("corrupt {name}: the instance that served again opened emptied"),
+            "opens",
+            size,
+            emptied,
+            want,
         );
         let again = (u64::from(small.refused), u64::from(large.refused));
         let want = if refused { (1, 1) } else { (0, 0) };

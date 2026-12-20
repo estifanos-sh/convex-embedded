@@ -31,6 +31,29 @@ pub enum Flaw {
     Room,
     /// A row's revision snapshot that decodes as no object.
     Snapshot,
+    /// The outbox's current file of calls with a header of another format (docs/spec/storage/outbox.md,
+    /// Frozen).
+    Format,
+    /// The same file with its first header copy left of format 11 and only its second written as
+    /// another format's: copies that disagree on the format (docs/spec/storage/outbox.md, Version).
+    Mixed,
+}
+
+impl Flaw {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Frame => "frame",
+            Self::Tail => "tail",
+            Self::Arena => "arena",
+            Self::Record => "record",
+            Self::Fields => "fields",
+            Self::Room => "room",
+            Self::Snapshot => "snapshot",
+            Self::Format => "format",
+            Self::Mixed => "mixed",
+        }
+    }
 }
 
 pub struct Recovery {
@@ -96,6 +119,8 @@ pub(super) fn flip(file: &str, bytes: &mut [u8], at: usize) -> Result<(), Storag
 }
 
 pub(super) const SLOT: usize = 4096;
+/// docs/spec/storage/outbox.md, Version: the second header copy's offset.
+const COPY: usize = 16 * 1024;
 
 /// The current file of calls beside the store at `path`, the one whose header names the later
 /// epoch, and where each of its frames starts (docs/spec/storage/outbox.md, Version and Frame).
@@ -124,6 +149,22 @@ fn calls(path: &str) -> Result<(String, Vec<u8>, Vec<usize>), StorageError> {
         at += 4 + lsm::NONCE + length as usize + lsm::TAG;
     }
     Ok((file, bytes, frames))
+}
+
+/// Writes the current file of calls' header copies at `copies` as format 10's: byte 8 `0x0A`, the
+/// checksum of bytes 0–31 taken again, so each is a valid copy of another format
+/// (docs/spec/storage/outbox.md, Version, Frozen).
+fn reformat(path: &str, copies: &[usize]) -> Result<(), StorageError> {
+    let (file, mut bytes, _) = calls(path)?;
+    for &at in copies {
+        let header = bytes.get_mut(at..at + 36).ok_or_else(|| {
+            StorageError::Invariant("the file of calls lacks a header copy".to_owned())
+        })?;
+        header[8] = 0x0A;
+        let sum = lsm::checksum(&header[..32]);
+        header[32..].copy_from_slice(&sum.to_be_bytes());
+    }
+    std::fs::write(file, &bytes).map_err(|error| io(&error))
 }
 
 pub(super) fn arena(path: &str) -> Result<(), StorageError> {
@@ -203,6 +244,8 @@ pub(super) fn damage(
             flip(&file, &mut bytes, target + 4 + lsm::NONCE)?;
         }
         Flaw::Arena => arena(&path)?,
+        Flaw::Format => reformat(&path, &[0, COPY])?,
+        Flaw::Mixed => reformat(&path, &[COPY])?,
         Flaw::Block | Flaw::Record | Flaw::Fields | Flaw::Room | Flaw::Snapshot => {}
     }
     Ok(path)
@@ -291,7 +334,7 @@ fn meet(
                 })
                 .err()
         }
-        Flaw::Frame | Flaw::Tail => None,
+        Flaw::Frame | Flaw::Tail | Flaw::Format | Flaw::Mixed => None,
     })
 }
 
@@ -322,16 +365,7 @@ fn room(store: &Arc<EmbeddedStore>) -> remote::link::room::Stream {
 
 /// The core's close and reopen of an ended instance, played with the instance still held.
 pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageError> {
-    let label = match flaw {
-        Flaw::Block => "block",
-        Flaw::Frame => "frame",
-        Flaw::Tail => "tail",
-        Flaw::Arena => "arena",
-        Flaw::Record => "record",
-        Flaw::Fields => "fields",
-        Flaw::Room => "room",
-        Flaw::Snapshot => "snapshot",
-    };
+    let label = flaw.label();
     let written = fresh(dir, &format!("scale-corrupt-{label}-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&written)?;
     let mut entropy = value::Entropy::new(inputs.entropy);

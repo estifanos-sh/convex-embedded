@@ -345,21 +345,24 @@ pub(super) fn typed(
     Ok((path, store))
 }
 
-/// docs/spec/storage/outbox.md, Incompatible: whether a later version's outbox refused the open,
-/// and the writes a carry queues once it is put back, each one the refusal emptied from the store.
+/// docs/spec/storage/outbox.md, Frozen: whether the open of a store whose outbox's header copies
+/// both name a later format serves, emptied, and the writes the emptied store's carry queues:
+/// none, the outbox emptied with the store.
 pub fn foreign(dir: &Path, held: usize) -> Result<(bool, u64), StorageError> {
+    const COPY: usize = 16 * 1024;
     let (path, store, _) = unanswered(dir, &format!("scale-foreign-{held}"), held)?;
     store.close()?;
     drop(store);
-    let (name, bytes) = newer(&path)?;
-    let mut later = bytes.clone();
-    later[8] = bytes[8].saturating_add(1);
-    let sum = lsm::checksum(&later[..32]).to_be_bytes();
-    later[32..36].copy_from_slice(&sum);
-    std::fs::write(&name, &later).map_err(|error| io(&error))?;
-    let refused = reopen(&path, false)
-        .err()
-        .is_some_and(|error| error.code() == "EMBEDDED_STORE_INCOMPATIBLE");
+    let (name, mut bytes) = newer(&path)?;
+    for at in [0, COPY] {
+        let header = bytes.get_mut(at..at + 36).ok_or_else(|| {
+            StorageError::Invariant("the file of calls lacks a header copy".to_owned())
+        })?;
+        header[8] = header[8].saturating_add(1);
+        let sum = lsm::checksum(&header[..32]).to_be_bytes();
+        header[32..].copy_from_slice(&sum);
+    }
     std::fs::write(&name, &bytes).map_err(|error| io(&error))?;
-    Ok((refused, requeued(&reopen(&path, false)?)?))
+    let store = reopen(&path, false)?;
+    Ok((store.emptied(), requeued(&store)?))
 }
