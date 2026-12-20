@@ -35,7 +35,10 @@ fn unwritten() -> RemotePageWriteResult {
 #[optimize(size)]
 #[inline(never)]
 pub(in crate::store) fn missing_envelope() -> StorageError {
-    StorageError::IncompatibleStore("a queued push names no envelope".to_owned())
+    StorageError::corrupt(
+        "a queued push record",
+        "a queued push names no envelope".to_owned(),
+    )
 }
 
 scoped! { Remote, Session, Barrier, Subscription, Envelope, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Settled }
@@ -525,7 +528,10 @@ impl Txn<'_> {
         let receipt = receipt.map(|page_id| RemotePageReceipt { page_id });
         if let Some(receipt) = &receipt {
             receipt.decode().map_err(|_| {
-                StorageError::IncompatibleStore("invalid remote page receipt".to_owned())
+                StorageError::corrupt(
+                    "a queued push record",
+                    "invalid remote page receipt".to_owned(),
+                )
             })?;
         }
         Ok((receipt, attempt))
@@ -875,7 +881,8 @@ impl PageAttempt<'_> {
                 } else if receipt == attempt.previous_page_id {
                     RemotePageAttemptResolution::NotApplied
                 } else {
-                    return Err(StorageError::IncompatibleStore(
+                    return Err(StorageError::corrupt(
+                        "a queued push record",
                         "remote page attempt receipt differs from both attempted and previous page"
                             .to_owned(),
                     ));

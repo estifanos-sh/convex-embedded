@@ -19,7 +19,10 @@ const OWED: i64 = 2;
 #[optimize(size)]
 #[inline(never)]
 fn corrupt() -> StorageError {
-    StorageError::IncompatibleStore("a kept room record does not decode".to_owned())
+    StorageError::corrupt(
+        "a kept room record",
+        "a kept room record does not decode".to_owned(),
+    )
 }
 
 impl Keys<'_> {

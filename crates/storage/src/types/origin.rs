@@ -484,14 +484,20 @@ impl OriginDisposition {
 #[optimize(size)]
 #[inline(never)]
 fn unwritten() -> StorageError {
-    StorageError::IncompatibleStore("a queued push's write set does not decode".to_owned())
+    StorageError::corrupt(
+        "an origin record",
+        "a queued push's write set does not decode".to_owned(),
+    )
 }
 
 #[cold]
 #[optimize(size)]
 #[inline(never)]
 fn unframed() -> StorageError {
-    StorageError::IncompatibleStore("a queued push's room frame holds a partial key".to_owned())
+    StorageError::corrupt(
+        "an origin record",
+        "a queued push's room frame holds a partial key".to_owned(),
+    )
 }
 
 /// docs/spec/fields/sealed.yaml, Image

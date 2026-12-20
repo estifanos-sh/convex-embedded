@@ -37,6 +37,8 @@ pub enum Flaw {
     /// The same file with its first header copy left of format 11 and only its second written as
     /// another format's: copies that disagree on the format (docs/spec/storage/outbox.md, Version).
     Mixed,
+    /// A queued push's envelope record its codec refuses, met as the push settles.
+    Envelope,
 }
 
 impl Flaw {
@@ -52,6 +54,7 @@ impl Flaw {
             Self::Snapshot => "snapshot",
             Self::Format => "format",
             Self::Mixed => "mixed",
+            Self::Envelope => "envelope",
         }
     }
 }
@@ -246,7 +249,12 @@ pub(super) fn damage(
         Flaw::Arena => arena(&path)?,
         Flaw::Format => reformat(&path, &[0, COPY])?,
         Flaw::Mixed => reformat(&path, &[COPY])?,
-        Flaw::Block | Flaw::Record | Flaw::Fields | Flaw::Room | Flaw::Snapshot => {}
+        Flaw::Block
+        | Flaw::Record
+        | Flaw::Fields
+        | Flaw::Room
+        | Flaw::Snapshot
+        | Flaw::Envelope => {}
     }
     Ok(path)
 }
@@ -328,6 +336,27 @@ fn meet(
                                 local_document_id: note(at).into(),
                                 retain: true,
                             }],
+                            projections: Vec::new(),
+                        },
+                    )
+                })
+                .err()
+        }
+        Flaw::Envelope => {
+            store.migration().prepare(&notes())?;
+            let at = 1 << 20;
+            let seq = put(store, "envelope", at)?;
+            store.unenveloped("envelope")?;
+            store
+                .step(&mut |_| {
+                    settle(
+                        store,
+                        "envelope",
+                        seq,
+                        RemoteSettlementOutcome::Rejected {
+                            rejection: Rejection::Rejected,
+                            schedules: Vec::new(),
+                            targets: Vec::new(),
                             projections: Vec::new(),
                         },
                     )

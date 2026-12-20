@@ -419,11 +419,7 @@ fn slot(entry: &[u8]) -> Result<Slot<'_>, StorageError> {
 #[optimize(size)]
 #[inline(never)]
 fn corrupt() -> StorageError {
-    StorageError::Decode {
-        expected: "a vector index entry",
-        index: 0,
-        got: "a malformed entry".to_owned(),
-    }
+    StorageError::corrupt("a vector index entry", "a malformed entry".to_owned())
 }
 
 impl<'k, 't> Vectors<'k, 't> {

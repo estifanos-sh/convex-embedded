@@ -54,19 +54,22 @@ pub(super) fn origin_disposition_decode(
         record.flags,
         ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED
     ) {
-        return Err(StorageError::IncompatibleStore(
+        return Err(StorageError::corrupt(
+            "an origin record",
             "originated disposition has unsupported flags".to_owned(),
         ));
     }
     let disposition = OriginDisposition::decode(&record.payload)?;
     if record.flags == ORIGIN_FLAG_QUARANTINED {
         if disposition.prior_payload.is_none() {
-            return Err(StorageError::IncompatibleStore(
+            return Err(StorageError::corrupt(
+                "an origin record",
                 "quarantine disposition has no retained payload".to_owned(),
             ));
         }
     } else if disposition.prior_payload.is_some() {
-        return Err(StorageError::IncompatibleStore(
+        return Err(StorageError::corrupt(
+            "an origin record",
             "discarded originated record unexpectedly retained its payload".to_owned(),
         ));
     }
@@ -83,9 +86,10 @@ pub(super) fn origin_record_check(record: &OriginRecord) -> Result<(), StorageEr
                 Origin::decode(record.kind, &prior).map(|_| ())
             })
         }
-        flags => Err(StorageError::IncompatibleStore(format!(
-            "unknown originated record flags {flags}; candidate copy stopped"
-        ))),
+        flags => Err(StorageError::corrupt(
+            "an origin record",
+            format!("unknown originated record flags {flags}; candidate copy stopped"),
+        )),
     }
 }
 
@@ -121,7 +125,9 @@ pub(super) fn push_decode(
     let mut input = value::Reader::new(bytes);
     let mut push = crate::push::Push::decode(&mut input)
         .and_then(|push| input.finish().map(|()| push))
-        .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))?;
+        .map_err(|refusal| {
+            StorageError::corrupt("an origin record", format!("queued push: {refusal}"))
+        })?;
     mutation_id.clone_into(&mut push.mutation_id);
     Ok(push)
 }
@@ -132,14 +138,18 @@ pub(super) fn push_seq(bytes: &[u8]) -> Result<i64, StorageError> {
         .str()
         .and_then(|_| input.str())
         .and_then(|_| input.i64())
-        .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))
+        .map_err(|refusal| {
+            StorageError::corrupt("an origin record", format!("queued push: {refusal}"))
+        })
 }
 
 pub(super) fn push_view(bytes: &[u8]) -> Result<crate::push::PushView<'_>, StorageError> {
     let mut input = value::Reader::new(bytes);
     crate::push::PushView::read(&mut input)
         .and_then(|push| input.finish().map(|()| push))
-        .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))
+        .map_err(|refusal| {
+            StorageError::corrupt("an origin record", format!("queued push: {refusal}"))
+        })
 }
 
 pub(super) fn record_mutation(record: &OriginRecord) -> Result<&str, StorageError> {
@@ -150,5 +160,8 @@ pub(super) fn record_mutation(record: &OriginRecord) -> Result<&str, StorageErro
 #[optimize(size)]
 #[inline(never)]
 fn unnamed_push() -> StorageError {
-    StorageError::IncompatibleStore("a queued push's record names no mutation id".to_owned())
+    StorageError::corrupt(
+        "an origin record",
+        "a queued push's record names no mutation id".to_owned(),
+    )
 }

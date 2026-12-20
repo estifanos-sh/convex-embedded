@@ -47,7 +47,10 @@ pub(super) enum Wired {
 #[optimize(size)]
 #[inline(never)]
 pub(super) fn undecoded() -> StorageError {
-    StorageError::IncompatibleStore("a kept room frame does not decode".to_owned())
+    StorageError::corrupt(
+        "a kept room frame",
+        "a kept room frame does not decode".to_owned(),
+    )
 }
 
 pub(super) fn author_encode(out: &mut Writer, author: Author) {

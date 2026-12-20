@@ -89,7 +89,7 @@ fn reverse(kind: Kind) -> Key {
 #[optimize(size)]
 #[inline(never)]
 fn corrupt() -> StorageError {
-    StorageError::IncompatibleStore("a name's ordinal is malformed".to_owned())
+    StorageError::corrupt("a name record", "a name's ordinal is malformed".to_owned())
 }
 
 impl Keys<'_> {

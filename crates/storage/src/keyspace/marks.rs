@@ -18,7 +18,9 @@ fn decode(bytes: &[u8]) -> Result<u64, StorageError> {
     reader
         .u64()
         .and_then(|value| reader.finish().map(|()| value))
-        .map_err(|_| StorageError::IncompatibleStore("a store mark is not a varint".to_owned()))
+        .map_err(|_| {
+            StorageError::corrupt("a store mark", "a store mark is not a varint".to_owned())
+        })
 }
 
 impl Keys<'_> {

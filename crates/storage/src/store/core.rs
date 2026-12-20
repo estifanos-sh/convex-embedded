@@ -385,6 +385,24 @@ impl EmbeddedStore {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
+    pub fn unenveloped(&self, mutation_id: &str) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.origin_put(
+            crate::types::OriginKind::PushEnvelope,
+            mutation_id.as_bytes(),
+            &|record| {
+                record.written(&|out| {
+                    out.i64(0);
+                    out.count(4);
+                    out.count(3);
+                    out.raw(&[0xff; 3]);
+                })
+            },
+        )
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
     pub fn misframed(&self, room: &str) -> Result<(), StorageError> {
         let txn = self.lock();
         let identity = txn.identity_key.read();

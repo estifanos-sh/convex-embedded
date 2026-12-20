@@ -42,7 +42,10 @@ impl Header {
 #[optimize(size)]
 #[inline(never)]
 fn print_corrupt() -> StorageError {
-    StorageError::IncompatibleStore("a held page's fingerprint is not 8 bytes".to_owned())
+    StorageError::corrupt(
+        "a held page record",
+        "a held page's fingerprint is not 8 bytes".to_owned(),
+    )
 }
 
 #[cold]
@@ -56,7 +59,10 @@ fn prints_unordered() -> StorageError {
 #[optimize(size)]
 #[inline(never)]
 fn invalid_attempt() -> StorageError {
-    StorageError::IncompatibleStore("invalid remote page attempt".to_owned())
+    StorageError::corrupt(
+        "a held page record",
+        "invalid remote page attempt".to_owned(),
+    )
 }
 
 const PAGE_ID: usize = 32;

@@ -205,7 +205,7 @@ impl StorageError {
     #[optimize(size)]
     #[inline(never)]
     #[must_use]
-    pub(crate) fn corrupt(what: &'static str, detail: String) -> Self {
+    pub fn corrupt(what: &'static str, detail: String) -> Self {
         Self::Engine(lsm::Error::Corrupt { what, detail })
     }
 

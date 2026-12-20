@@ -65,7 +65,10 @@ fn decode(bytes: &[u8]) -> Result<Vec<SocketAddr>, StorageError> {
 #[optimize(size)]
 #[inline(never)]
 fn truncated() -> StorageError {
-    StorageError::IncompatibleStore("an address book entry holds a partial address".to_owned())
+    StorageError::corrupt(
+        "an address book entry",
+        "an address book entry holds a partial address".to_owned(),
+    )
 }
 
 impl Keys<'_> {

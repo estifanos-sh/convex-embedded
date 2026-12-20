@@ -10,9 +10,10 @@ impl Deployment<'_> {
             txn.bootstrap_read(DEPLOYMENT_KEY)?
                 .map(|bytes| {
                     value::Value::decode(&bytes).map_err(|error| {
-                        StorageError::IncompatibleStore(format!(
-                            "the deployment's metadata is corrupt: {error}"
-                        ))
+                        StorageError::corrupt(
+                            "a deployment record",
+                            format!("the deployment's metadata is corrupt: {error}"),
+                        )
                     })
                 })
                 .transpose()
@@ -83,5 +84,8 @@ impl Epoch {
 #[optimize(size)]
 #[inline(never)]
 fn corrupt_epoch() -> StorageError {
-    StorageError::IncompatibleStore("the deployment's epoch is corrupt".to_owned())
+    StorageError::corrupt(
+        "a deployment record",
+        "the deployment's epoch is corrupt".to_owned(),
+    )
 }

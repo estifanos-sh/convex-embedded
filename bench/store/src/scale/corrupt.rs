@@ -1,7 +1,7 @@
 //! `corrupt`: a segment block flipped after open, rot in a frame of the outbox with frames after
 //! it, a torn tail, an arena record, store records their codec refuses (a document's stored
 //! value, a document's fields past its creation time, a kept room frame, a revision snapshot that
-//! is no object), an outbox header of another format and one whose two copies disagree on the
+//! is no object, a queued push's envelope), an outbox header of another format and one whose two copies disagree on the
 //! format, each with `n` and `10n` calls queued and as many applied (docs/spec/storage/end.md,
 //! Corrupt and Torn; docs/spec/storage/outbox.md, Rot and Frozen: an outbox of another format
 //! empties with the store, its queued calls not replayed).
@@ -42,7 +42,7 @@ type Case = (
     bool,
 );
 
-const CASES: [Case; 10] = [
+const CASES: [Case; 11] = [
     (8, Flaw::Frame, "frame", None, 1, true, true),
     (8, Flaw::Tail, "tail", None, 1, false, false),
     (8, Flaw::Format, "format", None, 1, false, true),
@@ -87,6 +87,15 @@ const CASES: [Case; 10] = [
         8,
         Flaw::Snapshot,
         "snapshot",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Envelope,
+        "envelope",
         Some("EMBEDDED_STORE_ENDED"),
         2,
         true,

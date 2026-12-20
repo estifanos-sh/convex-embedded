@@ -284,7 +284,10 @@ impl KeyringsHeld {
 #[optimize(size)]
 #[inline(never)]
 fn malformed() -> StorageError {
-    StorageError::IncompatibleStore("a keyring entry is not its layout".to_owned())
+    StorageError::corrupt(
+        "a keyring entry",
+        "a keyring entry is not its layout".to_owned(),
+    )
 }
 
 /// docs/spec/sync/keys.yaml, Condition
