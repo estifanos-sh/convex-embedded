@@ -215,37 +215,41 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          entry?: { counter: number; nonce: string };
-          field: string;
+          fields: Array<{
+            entry?: { counter: number; nonce: string };
+            field: string;
+            kind: any;
+            name: string;
+            rest: number;
+            rowId: string;
+            seen?: number;
+            table: string;
+            value: any;
+            written: any;
+          }>;
           handles?: { remint: string; run: string };
-          kind: any;
-          name: string;
-          rest: number;
-          rowId: string;
-          seen?: number;
-          table: string;
-          value: any;
-          written: any;
         },
-        | "unchanged"
         | "reset"
-        | {
-            folded:
-              | { kind: "idle" }
-              | {
-                  entered: boolean;
-                  flipped: number;
-                  kind: "folded";
-                  more: boolean;
-                  records: number;
-                  shown: boolean;
-                  value?: any;
-                  version: { counter: number; nonce: string };
-                }
-              | { flipped: number; kind: "collected"; more: boolean };
-            row: { index: number; records: ArrayBuffer; writer: string };
-          }
-        | { reminting: number },
+        | { reminting: number }
+        | Array<
+            | "unchanged"
+            | {
+                folded:
+                  | { kind: "idle" }
+                  | {
+                      entered: boolean;
+                      flipped: number;
+                      kind: "folded";
+                      more: boolean;
+                      records: number;
+                      shown: boolean;
+                      value?: any;
+                      version: { counter: number; nonce: string };
+                    }
+                  | { flipped: number; kind: "collected"; more: boolean };
+                row: { index: number; records: ArrayBuffer; writer: string };
+              }
+          >,
         Name
       >;
       hostedView: FunctionReference<

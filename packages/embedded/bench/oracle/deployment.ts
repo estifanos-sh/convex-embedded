@@ -357,11 +357,13 @@ export class Deployment {
     }
   }
 
-  /** A server mutation's write of the field, as `server/mutation.ts` calls the component's. */
+  /** A server mutation's write of the field, as `server/mutation.ts` calls the component's:
+   * its one field's answer, or the write's `reset` or `reminting`. */
   async hosted(ctx: Ctx, stale: number, args: Record<string, unknown>): Promise<unknown> {
-    return await this.#handler(makeFunctionReference<"mutation">("chunks:hosted"))(
+    const answer: unknown = await this.#handler(makeFunctionReference<"mutation">("chunks:hosted"))(
       this.ctx(ctx, stale),
-      args,
+      { fields: [args] },
     );
+    return Array.isArray(answer) ? answer[0] : answer;
   }
 }

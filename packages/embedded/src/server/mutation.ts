@@ -208,14 +208,18 @@ export class Mutation {
     const renders: Render[] = [];
     const rows: HostedRow[] = [];
     const entries = new Map<string, { table: string; rowId: string; value: Embedded }>();
+    const held = [];
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
       const kind = HeldKind.decode(declared);
       if (inserted || kind === undefined) continue;
       const row = await capture.found(table, rowId);
+      held.push({ table, rowId, field, ref, value, kind, row });
+    }
+    if (held.length === 0) return { renders, hosted: rows };
+    const asked = held.map(({ table, rowId, field, ref, value, kind, row }) => {
       const entry = entryOf(row, field);
-      const written = value ?? emptyValue(kind) ?? null;
       const seen = capture.views?.seen(ref);
-      const hosted = await ctx.runMutation(component.chunks.hosted, {
+      return {
         field: ref,
         table,
         rowId,
@@ -224,43 +228,55 @@ export class Mutation {
         value: valueOf(row, field, kind),
         rest: Folds.rest(row, field),
         ...(entry === undefined ? {} : { entry }),
-        written,
+        written: value ?? emptyValue(kind) ?? null,
         ...(seen === undefined ? {} : { seen }),
-        ...(handles === undefined ? {} : { handles }),
-      });
-      const key = `${table}\u0000${rowId}`;
-      if (hosted === "reset") renders.push({ table, rowId, field, value });
-      else if (typeof hosted === "object" && "reminting" in hosted)
+      };
+    });
+    const answers = await ctx.runMutation(component.chunks.hosted, {
+      fields: asked,
+      ...(handles === undefined ? {} : { handles }),
+    });
+    for (const [at, { table, rowId, field, ref, value, kind, row }] of held.entries()) {
+      if (answers === "reset") {
+        renders.push({ table, rowId, field, value });
+        continue;
+      }
+      if (!Array.isArray(answers)) {
         renders.push({
           table,
           rowId,
           field,
-          value: value === undefined ? value : Remint.value(kind, value, hosted.reminting),
+          value: value === undefined ? value : Remint.value(kind, value, answers.reminting),
         });
-      else if (typeof hosted === "object") {
-        const { folded } = hosted;
-        rows.push({
-          field: ref,
-          table,
-          rowId,
-          name: field,
-          value: folded.kind === "folded" && folded.value !== undefined ? folded.value : written,
-          writer: hosted.row.writer,
-          index: hosted.row.index,
-          records: hosted.row.records,
-        });
-        if (folded.kind !== "folded" || !folded.entered) continue;
-        if (
-          folded.shown &&
-          folded.value !== undefined &&
-          (value !== undefined ||
-            shows(await capture.known(table, rowId), field, kind, folded.value))
-        )
-          renders.push({ table, rowId, field, value: folded.value });
-        const held = entries.get(key) ?? { table, rowId, value: Embedded.decode(row) };
-        held.value = held.value.with({ ...held.value.versions, [field]: folded.version });
-        entries.set(key, held);
+        continue;
       }
+      const hosted = answers[at];
+      if (hosted === undefined || hosted === "unchanged") continue;
+      const { folded } = hosted;
+      rows.push({
+        field: ref,
+        table,
+        rowId,
+        name: field,
+        value:
+          folded.kind === "folded" && folded.value !== undefined
+            ? folded.value
+            : asked[at]?.written,
+        writer: hosted.row.writer,
+        index: hosted.row.index,
+        records: hosted.row.records,
+      });
+      if (folded.kind !== "folded" || !folded.entered) continue;
+      if (
+        folded.shown &&
+        folded.value !== undefined &&
+        (value !== undefined || shows(await capture.known(table, rowId), field, kind, folded.value))
+      )
+        renders.push({ table, rowId, field, value: folded.value });
+      const key = `${table}\u0000${rowId}`;
+      const entered = entries.get(key) ?? { table, rowId, value: Embedded.decode(row) };
+      entered.value = entered.value.with({ ...entered.value.versions, [field]: folded.version });
+      entries.set(key, entered);
     }
     for (const { table, rowId, value } of entries.values())
       renders.push({ table, rowId, field: EMBEDDED, value: value.value ?? {} });
