@@ -641,7 +641,7 @@ impl View {
             match self
                 .router
                 .cmp(&Key::char(run, off + i64::from(item)), key)
-                .map_err(crate::fields::engine)?
+                .map_err(|error| self.unranked(key, &error))?
             {
                 Ordering::Less => lo = mid + 1,
                 Ordering::Equal => {
@@ -655,6 +655,17 @@ impl View {
         #[cfg(feature = "counters")]
         LOOKED.fetch_add(compared, std::sync::atomic::Ordering::Relaxed);
         Ok((lo, equal))
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn unranked(&self, key: &Key<'_>, error: &sequence::Error) -> StorageError {
+        match key.inc().map(|inc| self.router.rank(inc)) {
+            Some(Err(refused)) => crate::fields::engine(refused),
+            _ => StorageError::corrupt("a held field's cell", error.to_string()),
+        }
     }
 
     pub fn held(&mut self, run: &Run, off: i64) -> Result<Option<Keyed>, StorageError> {

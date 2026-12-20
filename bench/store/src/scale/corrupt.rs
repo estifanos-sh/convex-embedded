@@ -12,6 +12,16 @@
 //! Corrupt and Torn; docs/spec/storage/outbox.md, Rot and Frozen: an outbox of another format
 //! empties with the store, its queued calls not replayed).
 use std::path::Path;
+use std::rc::Rc;
+
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::fold::Edited;
+use sequence::chunk::key::{El, Run};
+use sequence::chunk::map::Maps;
+use sequence::chunk::op::{Landed, Op};
+use sequence::chunk::router::{Entry, Router};
+use sequence::chunk::text::{Seg, Span, Text};
+use storage::held::Chars;
 
 use super::store::{Flaw, Recovery, corrupt as probe};
 
@@ -262,8 +272,60 @@ const CASES: [Case; 27] = [
     ),
 ];
 
+/// A held text whose stored cell names an incarnation its router does not rank: the follow that
+/// reads the routed chunk beside it meets the store's own bytes contradicting each other, which
+/// end the instance (docs/spec/storage/end.md, Corrupt).
+fn followed() -> Result<bool, String> {
+    let run = |inc| -> Run { Rc::from([El::inc(inc)].as_slice()) };
+    let router = Router::new(vec![Entry {
+        inc: 1,
+        version: 0,
+        chars: 1,
+    }]);
+    let stray = Chunk::new(2, Text::new(vec![Seg::new(run(2), 0, "x".to_owned())]));
+    let mut chars =
+        Chars::install(router, &[stray], Maps::default()).map_err(|error| error.to_string())?;
+    let records = [Landed {
+        writer: sequence::Writer([0; sequence::WRITER]),
+        index: 0,
+        counter: 1,
+        edits: vec![Edited {
+            address: Vec::new(),
+            ops: vec![Op::Delete {
+                spans: vec![Span {
+                    run: run(1),
+                    off: 0,
+                    len: 1,
+                }],
+            }],
+        }],
+        rank: None,
+    }];
+    let answered = chars
+        .replay(&records, (&mut 2, 1))
+        .err()
+        .map(|error| error.code());
+    let met = answered == Some("EMBEDDED_STORE_ENDED");
+    println!(
+        "{}",
+        super::gate(
+            "D5",
+            &format!(
+                "corrupt followed: a follow over a cell its router does not rank answered {}",
+                answered.unwrap_or("nothing")
+            ),
+            "calls",
+            (1, 1),
+            (u64::from(met), u64::from(met)),
+            "= 1",
+            met
+        )
+    );
+    Ok(met)
+}
+
 pub fn run(dir: &Path) -> Result<bool, String> {
-    let mut pass = true;
+    let mut pass = followed()?;
     for (n, flaw, name, answered, opens, replayed, refused) in CASES {
         let run = |n: usize| -> Result<Recovery, String> {
             probe(dir, n, flaw).map_err(|error| format!("corrupt {name}: {error}"))

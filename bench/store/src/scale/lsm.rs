@@ -1284,6 +1284,16 @@ fn clear(
             )
             .is_err();
     }
+    // docs/spec/storage/segments.md, Clear
+    if scripted == Scripted::Landed {
+        let mut txn = engine.transaction();
+        let mut next = rows.clone();
+        for at in 0..4 {
+            txn.write(key(at), vec![1; lsm::STEP]);
+            next.insert(key(at), vec![1; lsm::STEP]);
+        }
+        made.commit(txn, rows, next);
+    }
     let mut steps = 0;
     let mut halted = false;
     let sliced = matches!(
