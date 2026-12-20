@@ -87,6 +87,22 @@ pub enum Out {
     Fault {
         link: u32,
     },
+    /// docs/spec/storage/end.md, Failed
+    Undecoded {
+        link: u32,
+    },
+}
+
+impl Out {
+    // docs/spec/errors/codes.yaml, PeerRefused
+    #[must_use]
+    pub const fn refusal(&self) -> Option<&'static str> {
+        match self {
+            Self::Refuse { .. } | Self::Fault { .. } => Some("identity"),
+            Self::Undecoded { .. } => Some("contract"),
+            Self::Send { .. } | Self::Fence | Self::Dial { .. } => None,
+        }
+    }
 }
 
 /// docs/spec/sync/peers.yaml, Carried

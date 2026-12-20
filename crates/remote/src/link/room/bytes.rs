@@ -135,8 +135,17 @@ impl Stream {
                     stream.out.edit(Effect::Consumed(link, at));
                 })?
                 .1)
-        })?;
-        Ok((moved, reading.finish()))
+        });
+        match moved {
+            Ok(moved) => Ok((moved, reading.finish())),
+            // docs/spec/storage/end.md, Failed; docs/spec/errors/codes.yaml, PeerRefused
+            Err(StorageError::Decode { .. }) => {
+                let mut refused = self.reading();
+                refused.undecoded(link);
+                Ok((Moved::default(), refused.finish()))
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -145,6 +154,14 @@ impl Draft<'_> {
     pub(super) fn part(&mut self, link: u32) {
         if self.connected(link) {
             self.out.push(Out::Fault { link });
+            self.unlinked(link);
+        }
+    }
+
+    /// docs/spec/storage/end.md, Failed
+    fn undecoded(&mut self, link: u32) {
+        if self.connected(link) {
+            self.out.push(Out::Undecoded { link });
             self.unlinked(link);
         }
     }

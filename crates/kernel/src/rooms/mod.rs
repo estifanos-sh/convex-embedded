@@ -530,6 +530,7 @@ impl Rooms {
         }
         let outs: Vec<Out> = stream.effects().collect();
         for out in outs {
+            let refusal = out.refusal().map(str::to_owned);
             match out {
                 Out::Fence => {}
                 Out::Send { link, message } => match carried.get(&link) {
@@ -540,11 +541,11 @@ impl Rooms {
                     }),
                     None => *unsent = unsent.saturating_add(1),
                 },
-                Out::Refuse { link } | Out::Fault { link } => {
+                Out::Refuse { link } | Out::Fault { link } | Out::Undecoded { link } => {
                     if let Some(carried) = carried.get(&link) {
                         effects.push(CoreEffect::Unlink {
                             link: carried.link,
-                            refusal: Some("identity".to_owned()),
+                            refusal,
                         });
                     }
                 }
