@@ -1,9 +1,9 @@
 /**
  * `oracle growth [kind] [axis]`: the growth sweep, the quadratic gate (AGENTS.md, Principle 7).
- * Each size axis grows from `s` to `10s` alone, the others held at their base, over the same
- * seeded history built by {@link Growth.history}: the items of the field, the operations already
- * applied (history), the records one push carries, the records a device holds unsent (queued),
- * and the writers the field's dictionary names; and through {@link Carry}, the rows and the fields
+ * Each size axis grows from an `s` of at least 100 to `10s` alone, the others held at their base,
+ * over the same seeded history built by {@link Growth.history}: the items of the field, the
+ * operations already applied (history), the records one push carries, the records a device holds
+ * unsent (queued), and the writers the field's dictionary names; and through {@link Carry}, the rows and the fields
  * of a row one record names. Every probed operation's counted work is attributed to its kind
  * (`Versions.metered`: index ranges, point reads, documents read and written, bytes written,
  * component calls and the bytes crossing them) and divided by what it carries: the records of a
@@ -41,17 +41,19 @@ export type Axis = "items" | "history" | "records" | "queued" | "writers";
  * past it grows. */
 export const AXES: readonly (readonly [Axis, number])[] = [
   ["items", 400],
-  ["history", 20],
-  ["records", 20],
-  ["queued", 20],
-  ["writers", 20],
+  ["history", 100],
+  ["records", 100],
+  ["queued", 100],
+  ["writers", 100],
 ];
 /** {@link Growth.answered}'s records a call, and its order's `s` in blocks: two chunks' worth of
  * ids at `s`. */
 const ANSWERED = 8;
 const ORDER = 200;
+/** {@link Growth.carried}'s rows, and fields of a row, one record names, at `s`. */
+const CARRIED = 100;
 /** {@link Growth.judged}'s chain of records one call carries, at `s`. */
-const CHAINED = 8;
+const CHAINED = 100;
 /** The transports the records of {@link Growth.answered} run through: each alone, or the module's
  * run of several. */
 const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
@@ -59,7 +61,7 @@ const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${
 const CHARACTERS = 5000;
 /** A map's `s` on the items axis, in keys: its `10s` stays under Convex's 1,024 fields an
  * object. */
-const KEYED = 40;
+const KEYED = 100;
 const BASE: Readonly<Record<Axis, number>> = {
   items: 20,
   history: 0,
@@ -422,9 +424,9 @@ export class Growth {
             written: Object.values(wide.written).reduce((sum, each) => sum + each, 0),
           };
         };
-        const [small, big] = [await counted(20), await counted(200)];
+        const [small, big] = [await counted(CARRIED), await counted(10 * CARRIED)];
         for (const counter of ["ranges", "gets", "written"] as const) {
-          const judged = new Judged([[small[counter], 20]], [[big[counter], 200]]);
+          const judged = new Judged([[small[counter], CARRIED]], [[big[counter], 10 * CARRIED]]);
           if (judged.small === 0 && judged.big === 0) continue;
           pairs += 1;
           const red: Red = {
@@ -765,7 +767,7 @@ export class Growth {
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const carried = await Growth.carried(report);
       print(
-        `growth: deployment rows and fields 20 -> 200 (carry wide): ${carried.pairs} pairs judged; largest ${carried.worst === undefined ? "none" : `${carried.worst.axis} ${carried.worst.op} ${carried.worst.counter} ${carried.worst.growth.toFixed(2)}x a unit`}`,
+        `growth: deployment rows and fields ${CARRIED} -> ${10 * CARRIED} (carry wide): ${carried.pairs} pairs judged; largest ${carried.worst === undefined ? "none" : `${carried.worst.axis} ${carried.worst.op} ${carried.worst.counter} ${carried.worst.growth.toFixed(2)}x a unit`}`,
       );
     }
     for (const row of baseline.stale(kinds, axes, failures)) {

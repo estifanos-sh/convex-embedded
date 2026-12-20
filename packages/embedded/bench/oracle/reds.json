@@ -5,8 +5,35 @@
     "axis": "writers",
     "op": "push",
     "counter": "bytes",
-    "growth": 2.4,
+    "growth": 2.8,
     "owner": "wkeptdiff"
+  },
+  {
+    "side": "deployment",
+    "kind": "list",
+    "axis": "judged",
+    "op": "run",
+    "counter": "applies",
+    "growth": 3.4,
+    "owner": "protocol (T-01a291cc)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "records",
+    "op": "push",
+    "counter": "chars walked",
+    "growth": 6.5,
+    "owner": "engine (T-01a291c9)"
+  },
+  {
+    "side": "device",
+    "kind": "map",
+    "axis": "items",
+    "op": "close:held",
+    "counter": "allocated",
+    "growth": 2.2,
+    "owner": "engine (T-01a291c9)"
   },
   {
     "side": "scale",

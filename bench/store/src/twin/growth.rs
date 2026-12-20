@@ -50,14 +50,14 @@ impl Axis {
 /// [`CHARACTERS`].
 const AXES: [(Axis, usize); 5] = [
     (Axis::Items, 400),
-    (Axis::History, 20),
-    (Axis::Records, 20),
-    (Axis::Queued, 20),
-    (Axis::Writers, 20),
+    (Axis::History, 100),
+    (Axis::Records, 100),
+    (Axis::Queued, 100),
+    (Axis::Writers, 100),
 ];
 const CHARACTERS: usize = 5000;
 /// A map's `s` on the items axis, in keys (`growth.ts`, `KEYED`).
-const KEYED: usize = 40;
+const KEYED: usize = 100;
 const KINDS: [Kind; 7] = [
     Kind::Text,
     Kind::List,
@@ -85,6 +85,8 @@ const CLOSE: &str = "close:held";
 /// The held device's open after its close, which runs a due compaction of the outbox whole, its
 /// writes within the bytes the open read (docs/spec/storage/outbox.md, Compact).
 const REOPEN: &str = "reopen:held";
+/// The held device's write, one unit.
+const WRITTEN: &str = "write:held";
 /// A maintenance step a device's commits handed out, run as its own unit after the operation
 /// whose commits owed it, as the kernel runs it (`crates/kernel/src/instance.rs`, `maintain`).
 /// Judged by its bound in `twin tails`, never by the growth sweep: its size is its budget's, not
@@ -101,10 +103,11 @@ const FETCHED: &str = "file fetched";
 const WALL: &str = "wall ns";
 /// The chars a held text's split walks to find its cut, which a reopen counts a unit.
 const WALKED: &str = "chars walked";
-/// A reopen's chars walked a unit, a pending record or kept landing span it places again, is
-/// judged by its bound, not its growth: a unit placed cuts at most the two pieces at its ends, and
-/// each cut walks from the nearer end of a piece that holds at most a chunk's chars
-/// (docs/spec/fields/log.yaml, Paged), half of them.
+/// A reopen's chars walked a unit, a pending record or kept landing span it places again, and a
+/// held write's ([`WRITTEN`]), are judged by their bound, not their growth: a unit placed cuts at
+/// most the two pieces at its ends, and each cut walks from the nearer end of a piece that holds at
+/// most a chunk's chars (docs/spec/fields/log.yaml, Paged), half of them. A write's count is a few
+/// characters whatever the axis, so a growth judged from a count of 0 is no signal.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a chunk's chars, far below 2^52"
@@ -424,7 +427,7 @@ fn history(
         let at = refused.next();
         built.take(Step::Refuse { d: 0, pick, at }, Some("refuse"));
         built.take(Step::Idle { d: 0 }, None);
-        built.write(1, Some("write:held"));
+        built.write(1, Some(WRITTEN));
         built.take(Step::Ranked { d: 1 }, Some("rank:held"));
         built.take(Step::Idle { d: 1 }, None);
         built.take(Step::Sync { d: 1 }, Some("sync:held"));
@@ -548,7 +551,7 @@ fn judge(
                     .collect()
             };
             let judged = Judged::new(&pick(at), &pick(grown));
-            let judged = if *op == REOPEN && *counter == WALKED {
+            let judged = if (*op == REOPEN || *op == WRITTEN) && *counter == WALKED {
                 let placed: Vec<(f64, f64)> = at
                     .iter()
                     .chain(grown)
