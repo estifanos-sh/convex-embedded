@@ -22,9 +22,11 @@ Watch:
     One change costs the deployment at most plain Convex's rerun of each query it touches, once for
     every device holding the same read, and never grows with what a device holds that the change did
     not touch. So a page is one standing read of its span (`embedded:pull` `rows`) whose arguments
-    name the query, its arguments, the cursor, pinned end, bounds and owed count, and nothing the
-    device holds of it, its feeds following on their own (fields/log.yaml, Feed): devices holding one span share one subscription key
-    (Caller), a device subscribes a page once, and Convex runs it again only when a document or
+    name the query, its arguments, the cursor, pinned end, bounds and owed count, and of what the
+    device holds only its rows' fingerprints (`known`), so the answer carries only the rows they
+    do not name (Fingerprint, Unchanged), its feeds following on their own (fields/log.yaml, Feed):
+    devices holding the same rows of one span share one subscription key (Caller), a device
+    subscribes a page once, and Convex runs it again only when a document or
     range its run read changes, never adding or removing a subscription for a change. Each answer
     is the run's whole result at its snapshot, as a Convex query's is (Stateless): every row in page
     order with its fingerprint, a withheld row as Withholds says, or `split`. The device lands it
