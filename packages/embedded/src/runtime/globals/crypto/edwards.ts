@@ -1,7 +1,7 @@
 import type { NativeCrypto, OkpCurve } from "../../engine";
 import { Jwk } from "./jwk";
 import type { Held, Material, Usage } from "./key";
-import type { Format, KeyData, Made } from "./secret";
+import { type Format, type KeyData, type Made, MODERN } from "./secret";
 import { Usages } from "./usages";
 import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
@@ -23,6 +23,9 @@ export class Edwards {
     usages: Usage[],
   ): Made {
     const allowed = roles(curve);
+    if (MODERN.includes(format)) {
+      throw new DOMException("unsupported import format", "NotSupportedError");
+    }
     if (data instanceof Jwk) return this.jwk(data, curve, extractable, usages);
     if (format === "pkcs8") {
       Usages.subset(usages, allowed.private);
@@ -101,6 +104,9 @@ export class Edwards {
     const alg = curve === "Ed25519" ? "Ed25519" : undefined;
     const members = { kty: "OKP", ...(alg === undefined ? {} : { alg }), crv: curve };
     if (material.kind === "ed25519-private" || material.kind === "x25519-private") {
+      if (MODERN.includes(format)) {
+        throw new DOMException("unsupported export format", "NotSupportedError");
+      }
       if (format === "raw" || format === "spki") {
         throw new DOMException(
           `invalid export format for ${curve} private key`,
@@ -115,6 +121,9 @@ export class Edwards {
       });
     }
     if (material.kind !== "ed25519-public" && material.kind !== "x25519-public") return {};
+    if (MODERN.includes(format)) {
+      throw new DOMException("unsupported export format", "NotSupportedError");
+    }
     if (format === "pkcs8") {
       throw new DOMException(`invalid export format for ${curve} public key`, "InvalidAccessError");
     }

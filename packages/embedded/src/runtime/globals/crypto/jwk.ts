@@ -26,6 +26,8 @@ export class Jwk {
     readonly qi: string | undefined,
     readonly oth: boolean,
     readonly k: string | undefined,
+    readonly pub: string | undefined,
+    readonly priv: string | undefined,
   ) {}
 
   /** {@link Keyed} */
@@ -62,6 +64,8 @@ export class Jwk {
       ),
     );
     const k = member("k");
+    const pub = member("pub");
+    const priv = member("priv");
     return new Jwk(
       kty,
       use,
@@ -81,10 +85,12 @@ export class Jwk {
       qi,
       oth !== undefined,
       k,
+      pub,
+      priv,
     );
   }
 
-  check(member: "kty" | "crv", expected: string): void {
+  check(member: "kty" | "crv" | "alg", expected: string): void {
     if (this[member] !== expected) {
       throw new DOMException(`JWK "${member}" must be ${JSON.stringify(expected)}`, "DataError");
     }
@@ -149,6 +155,8 @@ export class Jwk {
       "dq",
       "qi",
       "k",
+      "pub",
+      "priv",
     ]) {
       if (name === "key_ops") out[name] = [...usages];
       else if (name === "ext") out[name] = extractable;

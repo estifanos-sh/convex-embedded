@@ -9,6 +9,7 @@ use crate::sys::{self, JSValue};
 mod curve;
 mod document;
 mod edwards;
+mod lattice;
 mod rsa;
 mod secret;
 
@@ -54,6 +55,15 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"edSign", 2, edwards::sign),
     entry(c"edVerify", 3, edwards::verify),
     entry(c"xDerive", 2, edwards::derive),
+    entry(c"latticeSeed", 2, lattice::seed),
+    entry(c"latticeRaw", 2, lattice::raw),
+    entry(c"latticeSpki", 2, lattice::spki),
+    entry(c"latticePkcs8", 2, lattice::pkcs8),
+    entry(c"latticeExport", 3, lattice::export),
+    entry(c"latticeSign", 4, lattice::sign),
+    entry(c"latticeVerify", 5, lattice::verify),
+    entry(c"latticeEncapsulate", 2, lattice::encapsulate),
+    entry(c"latticeDecapsulate", 3, lattice::decapsulate),
 ];
 
 /// docs/spec/runtime/engine.yaml, Crypto

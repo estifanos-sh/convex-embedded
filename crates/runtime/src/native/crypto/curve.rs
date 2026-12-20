@@ -95,7 +95,7 @@ where
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-fn scalar<C>(d: &[u8]) -> Option<(NonZeroScalar<C>, Vec<u8>)>
+pub(super) fn scalar<C>(d: &[u8]) -> Option<(NonZeroScalar<C>, Vec<u8>)>
 where
     C: CurveArithmetic,
     FieldBytesSize<C>: ModulusSize,
@@ -310,7 +310,7 @@ pub(super) fn verify(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(Call::boolean_value(valid))
 }
 
-fn shared<C>(d: &[u8], point: &[u8]) -> Option<Vec<u8>>
+pub(super) fn shared<C>(d: &[u8], point: &[u8]) -> Option<Vec<u8>>
 where
     C: CurveArithmetic,
     FieldBytesSize<C>: ModulusSize,

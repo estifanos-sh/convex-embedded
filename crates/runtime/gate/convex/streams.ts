@@ -227,3 +227,30 @@ export const transforms = query(() =>
     () => new CountQueuingStrategy(undefined as unknown as QueuingStrategyInit),
   ]),
 );
+
+export const transformWriteReleasedByReadThenCancelled = query(async () => {
+  const stream = new TransformStream<string, string>({
+    transform(chunk, controller) {
+      controller.enqueue(chunk);
+    },
+  });
+  const writer = stream.writable.getWriter();
+  const reader = stream.readable.getReader();
+  const first = writer.write("a");
+  const read = await reader.read();
+  await first;
+  const write = writer.write("b");
+  void reader.read();
+  void reader.cancel("stop");
+  return [
+    read,
+    await write.then(
+      () => "resolved",
+      (error: unknown) => `rejected ${String(error)}`,
+    ),
+    await writer.closed.then(
+      () => "closed",
+      (error: unknown) => `closed rejected ${String(error)}`,
+    ),
+  ];
+});

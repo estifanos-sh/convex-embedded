@@ -20,7 +20,7 @@ catalog:
   # at config load without it.
   "@vitest/browser-playwright": ^5.1.1
   playwright: ^1.65.1
-  convex: ^1.51.0
+  convex: ^1.52.0
   convex-helpers: ^0.1.136
   # Convex's bundle report for the deployment-side modules: `vp exec bundle-analyzer summary`.
   "@convex-dev/bundle-analyzer": ^0.1.1
@@ -145,3 +145,8 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - convex
   - "@convex-dev/bundle-analyzer"
+# Convex's own patch to the polyfill's `browser` build, the file its runtime bundles: a
+# TransformStream write released by read() resolves when the readable side is cancelled in the
+# same turn (`npm-packages/pnpm-workspace.yaml` in convex-backend). It goes when Convex's does.
+patchedDependencies:
+  web-streams-polyfill@3.3.3: patches/web-streams-polyfill@3.3.3.patch

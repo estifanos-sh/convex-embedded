@@ -1,18 +1,10 @@
+import { inspect } from "../chunks";
+
 import type { NativeUrl, UrlPart, UrlParts } from "../engine";
 import type { Globals } from "./globals";
-import { Uncatchable } from "./uncatchable";
 import type { Parsed } from "../../../../../docs/spec/runtime/shim.yaml";
 
 type Pair = [string, string];
-
-/** {@link Parsed} */
-const ESCAPES = new Map([
-  [8, "b"],
-  [9, "t"],
-  [10, "n"],
-  [12, "f"],
-  [13, "r"],
-]);
 
 /** {@link Parsed} */
 export class Urls {
@@ -20,7 +12,6 @@ export class Urls {
 
   install(): void {
     const native: NativeUrl = this.globals.engine.natives.url;
-    const uncatchable = new Uncatchable(this.globals.engine.natives.run);
     const pairsKey = Symbol("_searchParamPairs");
     const updateKey = Symbol("_urlObjectUpdate");
 
@@ -65,6 +56,23 @@ export class Urls {
     class URLSearchParams {
       [pairsKey]: Pair[] = [];
       [updateKey]: ((update: { searchParams: Pair[] }) => void) | undefined = undefined;
+      // docs/spec/runtime/shim.yaml, Parsed
+      static #iterate<T>(
+        params: URLSearchParams,
+        map: (key: string, value: string) => T,
+      ): URLSearchParamsIterator<T> {
+        if (params === undefined || params === null) {
+          throw new TypeError(`Cannot read properties of ${String(params)} (reading 'anonymous')`);
+        }
+        if (!(#createIterator in Object(params))) {
+          throw new TypeError("Receiver must be an instance of class anonymous");
+        }
+        return params.#createIterator(map);
+      }
+
+      #createIterator<T>(map: (key: string, value: string) => T): URLSearchParamsIterator<T> {
+        return new URLSearchParamsIterator(this, map);
+      }
 
       constructor(init?: unknown) {
         this[pairsKey] = [];
@@ -124,7 +132,7 @@ export class Urls {
       }
 
       entries(): URLSearchParamsIterator<Pair> {
-        return new URLSearchParamsIterator(this, (key, value) => [key, value]);
+        return URLSearchParams.#iterate(this, (key, value) => [key, value]);
       }
 
       forEach(callbackFn: (value: string, key: string, parent: URLSearchParams) => void): void {
@@ -140,7 +148,10 @@ export class Urls {
       getAll(name: unknown): string[] {
         const key = usv(name);
         const values: string[] = [];
-        for (const [held, value] of this[pairsKey]) {
+        const pairs: unknown = this[pairsKey];
+        // docs/spec/runtime/shim.yaml, Parsed
+        if (!Array.isArray(pairs)) throw new TypeError("this[Q] is not iterable");
+        for (const [held, value] of pairs) {
           if (held === key) values.push(value);
         }
         return values;
@@ -155,7 +166,7 @@ export class Urls {
       }
 
       keys(): URLSearchParamsIterator<string> {
-        return new URLSearchParamsIterator(this, (key) => key);
+        return URLSearchParams.#iterate(this, (key) => key);
       }
 
       set(name: unknown, value: unknown): void {
@@ -191,11 +202,11 @@ export class Urls {
       }
 
       [Symbol.iterator](): URLSearchParamsIterator<Pair> {
-        return new URLSearchParamsIterator(this, (key, value) => [key, value]);
+        return URLSearchParams.#iterate(this, (key, value) => [key, value]);
       }
 
       values(): URLSearchParamsIterator<string> {
-        return new URLSearchParamsIterator(this, (_key, value) => value);
+        return URLSearchParams.#iterate(this, (_key, value) => value);
       }
 
       inspect(): string {
@@ -203,7 +214,7 @@ export class Urls {
         const inner =
           pairs.length === 0
             ? ""
-            : ` ${pairs.map(([key, value]) => `${quote(key)} => ${quote(value)}`).join(", ")} `;
+            : ` ${pairs.map(([key, value]) => `${inspect(key)} => ${inspect(value)}`).join(", ")} `;
         return `${this.constructor.name} {${inner}}`;
       }
     }
@@ -214,7 +225,10 @@ export class Urls {
 
       // docs/spec/runtime/shim.yaml, Parsed
       static #parts(url: URL): UrlParts {
-        if (!(#urlInfo in url)) {
+        if (url === undefined || url === null) {
+          throw new TypeError(`Cannot read properties of ${String(url)} (reading '#e')`);
+        }
+        if (!(#urlInfo in Object(url))) {
           throw new TypeError(
             "Cannot read private member #e from an object whose class did not declare it",
           );
@@ -223,7 +237,10 @@ export class Urls {
       }
 
       static #params(url: URL): URLSearchParams {
-        if (!(#searchParams in url)) {
+        if (url === undefined || url === null) {
+          throw new TypeError(`Cannot read properties of ${String(url)} (reading '#t')`);
+        }
+        if (!(#searchParams in Object(url))) {
           throw new TypeError(
             "Cannot read private member #t from an object whose class did not declare it",
           );
@@ -264,15 +281,15 @@ export class Urls {
       }
 
       set hash(hash: unknown) {
-        this.#change("hash", hash);
+        URL.#change(this, "hash", hash);
       }
 
       get host(): string {
         return URL.#parts(this).host;
       }
 
-      set host(_host: unknown) {
-        uncatchable.unimplemented("set host", "URL");
+      set host(host: unknown) {
+        URL.#change(this, "host", host);
       }
 
       get hostname(): string {
@@ -280,7 +297,7 @@ export class Urls {
       }
 
       set hostname(hostname: unknown) {
-        this.#change("hostname", hostname);
+        URL.#change(this, "hostname", hostname);
       }
 
       get href(): string {
@@ -288,7 +305,7 @@ export class Urls {
       }
 
       set href(href: unknown) {
-        this.#change("href", href);
+        URL.#change(this, "href", href);
       }
 
       get origin(): string {
@@ -300,7 +317,7 @@ export class Urls {
       }
 
       set password(password: unknown) {
-        this.#change("password", password);
+        URL.#change(this, "password", password);
       }
 
       get pathname(): string {
@@ -308,7 +325,7 @@ export class Urls {
       }
 
       set pathname(pathname: unknown) {
-        this.#change("pathname", pathname);
+        URL.#change(this, "pathname", pathname);
       }
 
       get port(): string {
@@ -316,7 +333,7 @@ export class Urls {
       }
 
       set port(port: unknown) {
-        this.#change("port", port);
+        URL.#change(this, "port", port);
       }
 
       get protocol(): string {
@@ -324,7 +341,7 @@ export class Urls {
       }
 
       set protocol(protocol: unknown) {
-        this.#change("protocol", protocol);
+        URL.#change(this, "protocol", protocol);
       }
 
       get search(): string {
@@ -332,7 +349,7 @@ export class Urls {
       }
 
       set search(search: unknown) {
-        this.#change("search", search);
+        URL.#change(this, "search", search);
       }
 
       get searchParams(): URLSearchParams {
@@ -344,7 +361,7 @@ export class Urls {
       }
 
       set username(username: unknown) {
-        this.#change("username", username);
+        URL.#change(this, "username", username);
       }
 
       toString(): string {
@@ -355,8 +372,15 @@ export class Urls {
         return this.href;
       }
 
-      #change(part: UrlPart, value: unknown): void {
-        this.#apply(part, usv(value));
+      // docs/spec/runtime/shim.yaml, Parsed
+      static #change(url: URL, part: UrlPart, value: unknown): void {
+        if (url === undefined || url === null) {
+          throw new TypeError(`Cannot read properties of ${String(url)} (reading 'r')`);
+        }
+        if (!(#urlInfo in Object(url))) {
+          throw new TypeError("Receiver must be an instance of class r");
+        }
+        url.#apply(part, usv(value));
       }
 
       #updateUrl(update: { searchParams: Pair[] }): void {
@@ -382,10 +406,7 @@ export class Urls {
           hash: this.hash,
           search: this.search,
         };
-        const body = Object.entries(fields)
-          .map(([key, value]) => `${key}: ${quote(value)}`)
-          .join(", ");
-        return `${this.constructor.name} { ${body} }`;
+        return `${this.constructor.name} ${inspect(fields)}`;
       }
     }
 
@@ -457,23 +478,4 @@ function spread(value: unknown): unknown[] {
     value === null || value === undefined ? undefined : Reflect.get(Object(value), Symbol.iterator);
   if (typeof method !== "function") throw new TypeError("u is not iterable");
   return [...steps(Reflect.apply(method, value, []))];
-}
-
-/** {@link Parsed} */
-function quote(text: string): string {
-  const escaped: string[] = [];
-  for (const char of text) {
-    const code = char.charCodeAt(0);
-    if (char === "'" || char === "\\") escaped.push(`\\${char}`);
-    else if (code >= 0x20) escaped.push(char);
-    else {
-      const short = ESCAPES.get(code);
-      escaped.push(
-        short === undefined
-          ? `\\x${code < 0x10 ? "0" : ""}${code.toString(16).toUpperCase()}`
-          : `\\${short}`,
-      );
-    }
-  }
-  return `'${escaped.join("")}'`;
 }

@@ -216,6 +216,8 @@ elliptic-curve = { version = "0.14", default-features = false, features = [
 ghash = "0.6"
 hkdf = "0.13"
 hmac = "0.13"
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "rand_core"] }
+ml-kem = { version = "0.3.7", default-features = false, features = ["alloc"] }
 p256 = { version = "0.14", default-features = false, features = [
   "arithmetic",
   "ecdsa",
@@ -245,6 +247,8 @@ rsa = { version = "0.10", default-features = false, features = [
 ] }
 sec1 = { version = "0.8", default-features = false, features = ["der"] }
 sha1 = "0.11"
+sha3 = { version = "0.12", default-features = false }
+shake = { version = "0.1", default-features = false }
 spki = { version = "0.8", features = ["alloc"] }
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
 

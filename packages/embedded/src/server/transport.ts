@@ -23,12 +23,10 @@ export class Transport {
   /** {@link Rekeyed} */
   static readonly REKEY = "embeddedRekey";
 
-  static readonly BENCH_WHY = Transport.flag("EMBEDDED_BENCH_WHY");
-
   constructor(readonly name: string) {}
 
   static why(this: void, ...parts: readonly (string | number)[]): void {
-    if (Transport.BENCH_WHY) console.log("embedded-bench-why", ...parts);
+    if (Transport.flag("EMBEDDED_BENCH_WHY")) console.log("embedded-bench-why", ...parts);
   }
 
   static flag(this: void, name: string): boolean {

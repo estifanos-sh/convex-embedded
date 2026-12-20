@@ -12,6 +12,10 @@ export const USAGES = [
   "deriveBits",
   "wrapKey",
   "unwrapKey",
+  "encapsulateKey",
+  "encapsulateBits",
+  "decapsulateKey",
+  "decapsulateBits",
 ] as const;
 export type Usage = (typeof USAGES)[number];
 
@@ -21,6 +25,18 @@ export type Curve = (typeof CURVES)[number];
 export type AesName = "AES-CTR" | "AES-CBC" | "AES-GCM";
 export type RsaName = "RSASSA-PKCS1-v1_5" | "RSA-PSS" | "RSA-OAEP";
 export type EcName = "ECDSA" | "ECDH";
+
+/** {@link Keyed} */
+export type LatticeName =
+  | "ML-DSA-44"
+  | "ML-DSA-65"
+  | "ML-DSA-87"
+  | "ML-KEM-512"
+  | "ML-KEM-768"
+  | "ML-KEM-1024"
+  | "MLKEM768-P256"
+  | "MLKEM768-X25519"
+  | "MLKEM1024-P384";
 
 /** {@link Keyed} */
 export type Material =
@@ -43,7 +59,9 @@ export type Material =
   | { kind: "ed25519-private"; secret: Uint8Array; x: Uint8Array }
   | { kind: "ed25519-public"; x: Uint8Array }
   | { kind: "x25519-private"; secret: Uint8Array; x: Uint8Array }
-  | { kind: "x25519-public"; x: Uint8Array };
+  | { kind: "x25519-public"; x: Uint8Array }
+  | { kind: "lattice-private"; name: LatticeName; seed: Uint8Array; pub: Uint8Array }
+  | { kind: "lattice-public"; name: LatticeName; pub: Uint8Array };
 
 export type KeyType = "secret" | "private" | "public";
 

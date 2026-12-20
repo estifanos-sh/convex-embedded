@@ -21,8 +21,8 @@ Defined:
     attributes, symbol-keyed state, brand checks, key order and visible quirks), its deterministic
     `Date`, `Math.random` and `performance`, and nothing it leaves out: QuickJS's own globals V8
     lacks are removed (`global`, `queueMicrotask`, the global object's `global` tag, call-site
-    tags), `self` is the global object, and the global object is an untagged `Window`, an event
-    target. A class keeps its source name as Convex's bundle does with esbuild's `keepNames`, and a
+    tags), and so is `Atomics`, which Convex's runtime removes; `self` is the global object, and
+    the global object is an untagged `Window`, an event target. A class keeps its source name as Convex's bundle does with esbuild's `keepNames`, and a
     global is installed by its key, so the shim's own bundler renaming a local cannot rename it.
   from: [runtime/handlers.Engine, principles.Convex]
   source:
@@ -47,10 +47,11 @@ Chunked:
     streams' `inspect()` format through) and `web-streams-polyfill` 3.3's thirteen Web Streams
     classes, are chunks of the shim evaluated when first reached: each stream class is a global,
     writable, configurable and not enumerable as the polyfill defines it, whose first read
-    evaluates the chunk. The chunk is the ponyfill, whose evaluation defines no global that would
-    read them again, in its ES2018 build, which QuickJS-ng runs faster and compiles smaller than
-    the default ES5 one, and a check that a value is a stream evaluates no chunk, since before it
-    evaluates no stream exists.
+    evaluates the chunk. The chunk is the polyfill's `browser` build that Convex's runtime bundles,
+    with Convex's patch (a TransformStream write that `read()` released resolves when the readable
+    side is cancelled in the same turn), bundled with no global object, so its evaluation writes
+    none of the globals whose read evaluates it; a check that a value is a stream evaluates no
+    chunk, since before it evaluates no stream exists.
   from: [Defined, principles.Cost, runtime/modules.Lazy]
   source:
     - name: web-streams-polyfill
@@ -78,7 +79,7 @@ Surfaced:
   rule: >-
     `ctx`, `ctx.db`, `ctx.storage` and `ctx.scheduler` are built as Convex's `invokeQuery`,
     `invokeMutation` and `invokeAction`, `setupReader`, `setupWriter`, the storage and scheduler
-    setups build them (convex 1.51), with their texts, call shapes (`get(id)` and
+    setups build them (convex 1.52), with their texts, call shapes (`get(id)` and
     `get(table, id)`) and key order: each a plain object of functions made once, so a run gets new
     objects an application may spread, wrap or replace without changing a later run. A query reads,
     a mutation also writes, schedules, deletes files and stores and gets file bytes inside its
@@ -178,8 +179,10 @@ Cloned:
     `structuredClone` computes as V8's serializer and deserializer do in Convex's op, as one walk:
     each object is cloned once, so sharing and cycles are kept and a typed array clones its whole
     buffer; data properties are read as V8's `GetDataProperty` reads them and own enumerable string
-    keys once each in order; an error by its name, message, stack and cause; what V8 refuses (a
-    `Proxy`, a transfer, a refused builtin told by its prototype's tag, a detached buffer, a
+    keys once each in order; an error by its name, message, stack and cause; its options converted
+    as WebIDL's `StructuredSerializeOptions`, an empty or absent transfer list cloning and any other
+    refused as Convex's runtime refuses it (a `DataCloneError`); what V8 refuses (a
+    `Proxy`, a refused builtin told by its prototype's tag, a detached buffer, a
     `SharedArrayBuffer`'s plain `Error`) is refused with V8's text, through intrinsics an
     application cannot replace.
   from: [Defined, runtime/globals.Clone]
@@ -227,7 +230,7 @@ Keyed:
     `CryptoKey` constructs nothing, and a key's material is held where only the shim reads it, its
     `type`, `extractable`, `algorithm` and `usages` read-only permanent own properties.
     `getRandomValues` and `randomUUID` draw from the run's seeded generator, while cryptographic
-    randomness (a generated key, a signature's nonce or salt) is refused outside an action where
+    randomness (a generated key, a signature's nonce or salt, an encapsulation) is refused outside an action where
     Convex's `crypto_rng` refuses it, before what Convex checks after drawing.
   from: [Defined, Computed, runtime/globals.Drawn, runtime/modules.Kind]
 
@@ -236,7 +239,9 @@ Fetched:
     `Headers`, `FormData`, `Request`, `Response` and `fetch` are Convex's: headers a list of pairs
     in insertion order, names lowercased and checked as the `http` crate checks them; a body of a
     known length kept as its stream, locked at once and read later, any other read whole; a
-    multipart body parsed by the deployment's parser and an url-encoded one by the `url` crate.
+    multipart body parsed by the deployment's parser and an url-encoded one by the `url` crate; a
+    request's `init` read member by member in WebIDL's order, keeping its `redirect`, `referrer`
+    and `keepalive`, which only its getters report.
     `fetch` exists in every function and works in an action alone, one request at a time through
     the port's effect, following up to 20 redirects itself; a query or mutation is refused it as
     Convex refuses the async operation, in a `TypeError` naming the target without its query or
@@ -256,7 +261,8 @@ Timed:
     `performance.now()` and `timeOrigin` read the engine's clock at Convex's 0.1 ms precision, which
     holds a query's `now()` at its start and advances a mutation's and an action's, and a bare
     `Date` reads the run's wall clock. A timer sleeps through the port's `sleep` effect until the
-    wall-clock time it wakes at, whole milliseconds past now, and runs its handler unless cleared;
+    wall-clock time it wakes at, whole milliseconds past now, and runs its handler unless cleared,
+    clearing releasing the handler at once;
     ids count up and are never reused, and a query's or a mutation's sleep rejects, failing it as
     Convex's does.
   from: [Defined, runtime/handlers.Action, runtime/globals.Drawn, principles.Deterministic]

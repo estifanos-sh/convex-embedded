@@ -2,5 +2,8 @@
   "functions": "demos/notes/convex/",
   "codegen": {
     "fileType": "ts"
+  },
+  "aiFiles": {
+    "enabled": false
   }
 }

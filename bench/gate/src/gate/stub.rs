@@ -40,6 +40,7 @@ mod op {
     pub(super) const UNNEST: u32 = 25;
     pub(super) const REWIND: u32 = 26;
     pub(super) const LOG: u32 = 27;
+    pub(super) const SIGN_JWT: u32 = 35;
 }
 
 /// How a run ended, as the harness reports it.
@@ -457,6 +458,13 @@ impl Stub {
                     _ => {}
                 }
                 Value::Null
+            }
+            // docs/spec/errors/unsupported.yaml, Jwt
+            op::SIGN_JWT if matches!(self.frames.last(), Some(Some(_))) => {
+                return Err(
+                    "signJwt() can't be called from a query. Call it from a mutation or action."
+                        .to_owned(),
+                );
             }
             _ => return Err(format!("no read {op}")),
         })

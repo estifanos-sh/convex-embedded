@@ -1,5 +1,7 @@
 // docs/spec/runtime/engine.yaml, Returned; docs/spec/runtime/engine.yaml, Gate
-import { each, query } from "./lib.ts";
+import { signJwt } from "convex/server";
+
+import { caught, each, query } from "./lib.ts";
 
 type Loose = Record<string, any>;
 
@@ -131,4 +133,21 @@ export const thrownString = query(() => {
 
 export const thrownObject = query(() => {
   throw { code: 7 };
+});
+
+export const signedInQuery = query(async () => {
+  const Before = Error;
+  let thrown: unknown;
+  try {
+    await signJwt({ claims: { sub: "gate", aud: "gate" }, expiresInSeconds: 60 });
+  } catch (error) {
+    thrown = error;
+  }
+  return [
+    caught(thrown),
+    thrown instanceof Error && Object.getPrototypeOf(thrown) === Error.prototype,
+    typeof thrown === "object" && thrown !== null ? Object.keys(thrown) : typeof thrown,
+    Error === Before,
+    new Error("after") instanceof Before,
+  ];
 });

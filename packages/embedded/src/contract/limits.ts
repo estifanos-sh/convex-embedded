@@ -120,7 +120,7 @@ export const CLOCKS_DECLARATION = {
     SearchIndexesUnavailable: 1000,
     TableSummariesUnavailable: 1000,
     VectorIndexTooLarge: 3000,
-    SearchIndexTooLarge: 3000,
+    TextIndexTooLarge: 3000,
     TooManyWritesInTimePeriod: 3000,
   },
 } as const;

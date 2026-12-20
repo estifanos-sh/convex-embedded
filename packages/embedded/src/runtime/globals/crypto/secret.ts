@@ -12,7 +12,10 @@ import {
 import { Usages } from "./usages";
 import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-export type Format = "raw" | "pkcs8" | "spki" | "jwk";
+export type Format = "raw" | "pkcs8" | "spki" | "jwk" | "raw-public" | "raw-seed";
+
+/** {@link Keyed} */
+export const MODERN: readonly Format[] = ["raw-public", "raw-seed"];
 
 /** {@link Keyed} */
 export type KeyData = Uint8Array | Jwk;
@@ -95,7 +98,7 @@ export class Secrets {
     usages: Usage[],
   ): Made {
     Usages.subset(usages, ["sign", "verify"]);
-    if (format === "pkcs8" || format === "spki") {
+    if (format === "pkcs8" || format === "spki" || MODERN.includes(format)) {
       throw new DOMException("unsupported import format", "NotSupportedError");
     }
     const secret = this.secret(data, (jwk) => {
@@ -142,7 +145,7 @@ export class Secrets {
     usages: Usage[],
   ): Made {
     Usages.subset(usages, AES_USAGES);
-    if (format === "pkcs8" || format === "spki") {
+    if (format === "pkcs8" || format === "spki" || MODERN.includes(format)) {
       throw new DOMException("unsupported import format", "NotSupportedError");
     }
     const secret = this.secret(data, (jwk) => {
@@ -218,7 +221,7 @@ export class Secrets {
   export(format: Format, held: Held): ArrayBuffer | Record<string, unknown> {
     const material = held.material;
     if (material.kind !== "hmac" && material.kind !== "aes") return {};
-    if (format === "pkcs8" || format === "spki") {
+    if (format === "pkcs8" || format === "spki" || MODERN.includes(format)) {
       throw new DOMException("unsupported export format", "NotSupportedError");
     }
     if (format === "raw") return material.secret.slice().buffer;

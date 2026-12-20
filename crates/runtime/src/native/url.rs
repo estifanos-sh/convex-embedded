@@ -59,6 +59,7 @@ fn update(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let value = value.str();
     match part.str() {
         "hash" => quirks::set_hash(&mut url, value),
+        "host" => quirks::set_host(&mut url, value).unwrap_or_default(),
         "hostname" => quirks::set_hostname(&mut url, value).unwrap_or_default(),
         "href" => quirks::set_href(&mut url, value).map_err(|_| invalid(value))?,
         "password" => quirks::set_password(&mut url, value).unwrap_or_default(),

@@ -14,7 +14,7 @@ const BINARIES = join(homedir(), ".cache/convex/binaries");
  * The one Convex backend release every check compares against, so a gate's verdict names a known
  * Convex and moves only when this line does.
  */
-const RELEASE = "precompiled-2026-11-30-e48d3c8";
+const RELEASE = "precompiled-2026-12-17-eff3605";
 const PINNED = join(BINARIES, RELEASE, "convex-local-backend");
 /** The line the backend logs once its HTTP port is bound. */
 const LISTENING = /\bbackend listening on /;
@@ -60,9 +60,14 @@ export class Backend {
     this.#state = { kind: "started", process: start() };
   }
 
-  /** What points the Convex CLI at this backend instead of `.env.local`'s deployment. */
+  /**
+   * What points the Convex CLI at this backend instead of `.env.local`'s deployment. `CI` marks
+   * the run scripted, so the CLI writes no docs block into an `AGENTS.md` or `CLAUDE.md` when an
+   * agent runs it (convex 1.51.2).
+   */
   get env(): Record<string, string> {
     return {
+      CI: "1",
       CONVEX_DEPLOYMENT: "",
       CONVEX_DEPLOY_KEY: "",
       CONVEX_SELF_HOSTED_URL: this.url,

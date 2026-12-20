@@ -138,7 +138,13 @@ export class Device {
     // docs/spec/runtime/bundler.yaml, Bundled
     const chunks = await build({
       ...options,
-      define: { AbortController: "undefined", WeakRef: "undefined" },
+      define: {
+        AbortController: "undefined",
+        WeakRef: "undefined",
+        globalThis: "undefined",
+        self: "undefined",
+        global: "undefined",
+      },
       entryPoints: Object.fromEntries(
         CHUNKS.map((name) => [
           `shim/${name}`,

@@ -236,6 +236,48 @@ export const requestInterplay = query(() =>
   ]),
 );
 
+export const requestModes = query(() =>
+  each([
+    () => {
+      const request = new Request("https://e.com");
+      return [request.redirect, request.referrer, request.keepalive];
+    },
+    () => {
+      const request = new Request("https://e.com", {
+        redirect: "manual",
+        referrer: "https://r.example/p?q",
+        keepalive: true,
+      });
+      const copy = new Request(request);
+      const cloned = request.clone();
+      return [
+        [request.redirect, request.referrer, request.keepalive],
+        [copy.redirect, copy.referrer, copy.keepalive],
+        [cloned.redirect, cloned.referrer, cloned.keepalive],
+        new Request(request, { method: "GET" }).referrer,
+      ];
+    },
+    () => new Request("https://e.com", { referrer: "" }).referrer,
+    () => new Request("https://e.com", { referrer: "about:client" }).referrer,
+    () => new Request("https://e.com", { referrer: "not a url" }).referrer,
+    () => Reflect.construct(Request, ["https://e.com", { redirect: "sideways" }]).redirect,
+    () => new Request("https://e.com", { method: "patch" }).method,
+    () =>
+      new Request("https://e.com", {
+        method: "POST",
+        keepalive: true,
+        body: new ReadableStream(),
+      }).keepalive,
+    () => {
+      try {
+        return Reflect.get(Request.prototype, "redirect", {});
+      } catch (error) {
+        return error instanceof TypeError;
+      }
+    },
+  ]),
+);
+
 export const requestUnimplemented = query(() => each([() => new Request("https://e.com").mode]));
 
 export const responses = query(() =>

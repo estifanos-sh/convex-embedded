@@ -5,7 +5,8 @@ import type { Timed } from "../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Timed} */
 export class Timers {
-  private readonly active = new Map<unknown, number>();
+  /** {@link Timed} */
+  private readonly active = new Map<unknown, () => void>();
   private next = 1;
   /** {@link Timed} */
   private readonly date = Date;
@@ -45,7 +46,6 @@ export class Timers {
     let delay = timeoutMs ? Number(timeoutMs) : 0;
     if (delay < 0) delay = 0;
     const task = (): void => {
-      if (!this.active.has(id)) return;
       if (typeof handler !== "function") throw new TypeError("handler is not a function");
       Reflect.apply(handler, undefined, args);
       if (!this.active.has(id)) return;
@@ -56,8 +56,8 @@ export class Timers {
       }
     };
     const now = new this.date().getTime();
-    this.active.set(id, now + delay);
-    void this.sleep(name, delay, now).then(task);
+    this.active.set(id, task);
+    void this.sleep(name, delay, now).then(() => this.active.get(id)?.());
     return id;
   }
 

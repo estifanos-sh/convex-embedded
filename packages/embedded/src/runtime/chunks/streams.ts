@@ -1,4 +1,4 @@
-import * as polyfill from "web-streams-polyfill/ponyfill/es2018";
+import * as polyfill from "web-streams-polyfill";
 
 import { named } from "../globals/events/name";
 

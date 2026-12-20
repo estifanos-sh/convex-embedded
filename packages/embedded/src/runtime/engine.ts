@@ -4,6 +4,7 @@ import type { NativeShim } from "./chunks";
 import type { Described } from "./registry";
 import type { IntlNatives } from "./globals/intl/natives";
 import type { Handles } from "../../../../docs/spec/errors/unsupported.yaml";
+import type { Rethrown } from "../../../../docs/spec/errors/codes.yaml";
 import type {
   Asked,
   Cloned,
@@ -59,6 +60,8 @@ export interface NativeRun {
   fail(message: string): never;
   /** {@link Handles} */
   unsupported(message: string): never;
+  /** {@link Rethrown} */
+  carry(from: unknown, to: unknown): void;
   /** {@link Cloned} */
   proxy(value: unknown): boolean;
 }
@@ -114,6 +117,7 @@ export interface UrlParts {
 /** {@link Parsed} */
 export type UrlPart =
   | "hash"
+  | "host"
   | "hostname"
   | "href"
   | "password"
@@ -266,6 +270,35 @@ export interface NativeCrypto {
   edSign(secret: Uint8Array, data: Uint8Array): ArrayBuffer;
   edVerify(x: Uint8Array, signature: Uint8Array, data: Uint8Array): boolean;
   xDerive(secret: Uint8Array, x: Uint8Array): ArrayBuffer;
+  /** {@link Keyed} */
+  latticeSeed(name: string, seed: Uint8Array): Uint8Array;
+  /** {@link Keyed} */
+  latticeRaw(name: string, bytes: Uint8Array): Uint8Array;
+  /** {@link Keyed} */
+  latticeSpki(name: string, der: Uint8Array): Uint8Array;
+  /** {@link Keyed} */
+  latticePkcs8(name: string, der: Uint8Array): Uint8Array;
+  latticeExport(name: string, format: "pkcs8" | "spki", bytes: Uint8Array): ArrayBuffer;
+  /** {@link Keyed} */
+  latticeSign(name: string, seed: Uint8Array, context: Uint8Array, data: Uint8Array): ArrayBuffer;
+  /** {@link Keyed} */
+  latticeVerify(
+    name: string,
+    pub: Uint8Array,
+    context: Uint8Array,
+    data: Uint8Array,
+    signature: Uint8Array,
+  ): boolean;
+  /** {@link Keyed} */
+  latticeEncapsulate(name: string, pub: Uint8Array): NativeEncapsulated;
+  /** {@link Keyed} */
+  latticeDecapsulate(name: string, seed: Uint8Array, ciphertext: Uint8Array): ArrayBuffer;
+}
+
+/** {@link Keyed} */
+export interface NativeEncapsulated {
+  sharedKey: Uint8Array;
+  ciphertext: Uint8Array;
 }
 
 export type OkpCurve = "Ed25519" | "X25519";

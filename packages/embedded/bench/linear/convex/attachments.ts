@@ -1,4 +1,4 @@
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, signJwt } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { AUDIENCE } from "../../../../../demos/notes/lib/signin";
@@ -165,6 +165,6 @@ export const read = replicated.mutation({
 /** A token this deployment signs for `subject`. */
 export const sign = replicated.mutation({
   args: { subject: v.string() },
-  handler: async (ctx, { subject }) =>
-    await ctx.auth.signJwt({ claims: { sub: subject, aud: AUDIENCE }, expiresInSeconds: 60 }),
+  handler: async (_ctx, { subject }) =>
+    await signJwt({ claims: { sub: subject, aud: AUDIENCE }, expiresInSeconds: 60 }),
 });

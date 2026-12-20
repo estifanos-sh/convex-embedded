@@ -18,6 +18,15 @@ Forged:
     steers the host's recovery (a reopen on `EMBEDDED_COMMIT_INDETERMINATE`) with a code.
   from: [Typed, principles.Convex]
 
+Rethrown:
+  rule: >-
+    A port's refusal keeps its code through convex-js's rethrow of a failed syscall
+    (`performAsyncSyscall` throws `new Error(e.message)`): the error that rethrow builds, in the
+    same run and with nothing of the application's running between the refusal's catch and its
+    construction, is recorded with the refusal's name, code and refusal as the refusal itself is
+    (Forged), so a typed failure never reaches a handler untyped.
+  from: [Forged, principles.Typed, principles.Convex]
+
 Bridged:
   rule: >-
     No internal failure reaches an application without a code. Every function of the component

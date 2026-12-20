@@ -119,6 +119,59 @@ export class Cryptography {
         return operations.verify(algorithm, key, signature, data);
       }
 
+      async encapsulateKey(
+        encapsulationAlgorithm: unknown,
+        encapsulationKey: unknown,
+        sharedKeyAlgorithm: unknown,
+        extractable: unknown,
+        keyUsages: unknown,
+      ): Promise<Record<string, object>> {
+        required(arguments.length, 5, "Failed to execute 'encapsulateKey' on 'SubtleCrypto'");
+        return operations.encapsulateKey(
+          encapsulationAlgorithm,
+          encapsulationKey,
+          sharedKeyAlgorithm,
+          Boolean(extractable),
+          keyUsages,
+        );
+      }
+
+      async encapsulateBits(
+        encapsulationAlgorithm: unknown,
+        encapsulationKey: unknown,
+      ): Promise<Record<string, ArrayBuffer>> {
+        required(arguments.length, 2, "Failed to execute 'encapsulateBits' on 'SubtleCrypto'");
+        return operations.encapsulateBits(encapsulationAlgorithm, encapsulationKey);
+      }
+
+      async decapsulateKey(
+        decapsulationAlgorithm: unknown,
+        decapsulationKey: unknown,
+        ciphertext: unknown,
+        sharedKeyAlgorithm: unknown,
+        extractable: unknown,
+        keyUsages: unknown,
+      ): Promise<object> {
+        required(arguments.length, 6, "Failed to execute 'decapsulateKey' on 'SubtleCrypto'");
+        return operations.decapsulateKey(
+          decapsulationAlgorithm,
+          decapsulationKey,
+          ciphertext,
+          sharedKeyAlgorithm,
+          Boolean(extractable),
+          keyUsages,
+        );
+      }
+
+      async decapsulateBits(
+        decapsulationAlgorithm: unknown,
+        decapsulationKey: unknown,
+        ciphertext: unknown,
+      ): Promise<ArrayBuffer> {
+        required(arguments.length, 3, "Failed to execute 'decapsulateBits' on 'SubtleCrypto'");
+        return operations.decapsulateBits(decapsulationAlgorithm, decapsulationKey, ciphertext);
+      }
+
       async wrapKey(): Promise<never> {
         return uncatchable.unimplemented("wrapKey", "SubtleCrypto");
       }
@@ -159,6 +212,10 @@ export class Cryptography {
       exportKey: METHOD,
       wrapKey: METHOD,
       unwrapKey: METHOD,
+      encapsulateKey: METHOD,
+      encapsulateBits: METHOD,
+      decapsulateKey: METHOD,
+      decapsulateBits: METHOD,
     });
     const subtle: object = Object.create(SubtleCrypto.prototype);
 

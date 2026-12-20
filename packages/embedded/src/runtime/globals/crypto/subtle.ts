@@ -12,23 +12,28 @@ import {
   HASHES,
   type Held,
   Keyring,
+  type LatticeName,
   type Material,
   type RsaName,
   type Usage,
 } from "./key";
+import { KEMS, LATTICES, Lattices, SIGNERS } from "./lattice";
 import { Rsa } from "./rsa";
 import { type Format, type KeyData, type Made, Secrets } from "./secret";
 import { Serde, type Struct } from "./serde";
 import { Usages } from "./usages";
 import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-const FORMATS = ["raw", "pkcs8", "spki", "jwk"] as const;
+const FORMATS = ["raw", "pkcs8", "spki", "jwk", "raw-public", "raw-seed"] as const;
 const FORMAT_NAMES: Record<Format, string> = {
   raw: "Raw",
   pkcs8: "Pkcs8",
   spki: "Spki",
   jwk: "Jwk",
+  "raw-public": "RawPublic",
+  "raw-seed": "RawSeed",
 };
+const NO_CONTEXT = new Uint8Array();
 const AES_NAMES: Record<string, AesName> = {
   "aes-ctr": "AES-CTR",
   "aes-cbc": "AES-CBC",
@@ -55,7 +60,8 @@ type KeyAlgorithm =
   | { kind: "aes"; name: AesName; length: number }
   | { kind: "aes-kw" }
   | { kind: "pbkdf2" | "hkdf" }
-  | { kind: "okp"; curve: OkpCurve };
+  | { kind: "okp"; curve: OkpCurve }
+  | { kind: "lattice"; name: LatticeName };
 
 /** {@link Keyed} */
 type Derivation =
@@ -79,7 +85,8 @@ type Cipher =
 type Scheme =
   | { kind: "RSASSA-PKCS1-v1_5" | "RSA-PSS"; salt: number }
   | { kind: "ecdsa"; hash: Hash }
-  | { kind: "hmac" | "ed25519" };
+  | { kind: "hmac" | "ed25519" }
+  | { kind: "lattice"; name: LatticeName; context: Uint8Array };
 
 /** {@link Keyed} */
 type Derived =
@@ -102,6 +109,7 @@ export class Subtle {
   readonly rsa: Rsa;
   readonly curves: Curves;
   readonly edwards: Edwards;
+  readonly lattices: Lattices;
 
   constructor(
     readonly native: NativeCrypto,
@@ -111,6 +119,7 @@ export class Subtle {
     this.rsa = new Rsa(native);
     this.curves = new Curves(native);
     this.edwards = new Edwards(native);
+    this.lattices = new Lattices(native);
   }
 
   /** {@link Keyed} */
@@ -185,6 +194,8 @@ export class Subtle {
     if (!generate && (name === "pbkdf2" || name === "hkdf")) return { kind: name };
     if (name === "ed25519") return { kind: "okp", curve: "Ed25519" };
     if (name === "x25519") return { kind: "okp", curve: "X25519" };
+    const lattice = LATTICES[name];
+    if (lattice !== undefined) return { kind: "lattice", name: lattice };
     return unrecognized(name);
   }
 
@@ -263,6 +274,8 @@ export class Subtle {
         return this.secrets.importDerivation(algorithm.kind, format, data, extractable, usages);
       case "okp":
         return this.edwards.import(format, data, algorithm.curve, extractable, usages);
+      case "lattice":
+        return this.lattices.import(format, data, algorithm.name, extractable, usages);
     }
   }
 
@@ -288,6 +301,9 @@ export class Subtle {
       case "x25519-private":
       case "x25519-public":
         return this.edwards.export(form, held, "X25519");
+      case "lattice-private":
+      case "lattice-public":
+        return this.lattices.export(form, held);
       default:
         return this.secrets.export(form, held);
     }
@@ -313,6 +329,8 @@ export class Subtle {
         return this.pair(this.curves.generate(parsed.name, parsed.curve, extractable, usages));
       case "okp":
         return this.pair(this.edwards.generate(parsed.curve, extractable, usages));
+      case "lattice":
+        return this.pair(this.lattices.generate(parsed.name, extractable, usages));
       case "hmac":
         return this.single(
           this.secrets.generateHmac(parsed.hash, parsed.length, extractable, usages),
@@ -428,6 +446,14 @@ export class Subtle {
     }
     if (name === "ecdsa") return { kind: "ecdsa", hash: Subtle.hash(Serde.struct(value)) };
     if (name === "hmac" || name === "ed25519") return { kind: name };
+    const signer = SIGNERS[name];
+    if (signer !== undefined) {
+      const context =
+        typeof value === "string"
+          ? undefined
+          : Serde.struct(value).read("context", (inner) => Serde.optional(inner, Serde.buffer));
+      return { kind: "lattice", name: signer, context: context ?? NO_CONTEXT };
+    }
     return invalid();
   }
 
@@ -450,6 +476,8 @@ export class Subtle {
       case "ed25519":
         if (material.kind !== "ed25519-private") return invalid();
         return this.native.edSign(material.secret, bytes);
+      case "lattice":
+        return this.lattices.sign(material, params.name, params.context, bytes);
     }
   }
 
@@ -473,6 +501,8 @@ export class Subtle {
       case "ed25519":
         if (material.kind !== "ed25519-public") return invalid();
         return this.native.edVerify(material.x, signed, bytes);
+      case "lattice":
+        return this.lattices.verify(material, params.name, params.context, signed, bytes);
     }
   }
 
@@ -598,5 +628,81 @@ export class Subtle {
         : this.secrets.importAes("raw", secret, derived.name, extractable, usages);
     Usages.useless(made.held.type, made.held.usages);
     return this.keyring.mint(made.held, made.shown);
+  }
+
+  private static kem(value: unknown): LatticeName {
+    const name = Subtle.named(value);
+    return KEMS[name] ?? unrecognized(name);
+  }
+
+  /** {@link Keyed} */
+  private shared(
+    secret: Uint8Array,
+    algorithm: KeyAlgorithm,
+    extractable: boolean,
+    usages: Usage[],
+  ): object {
+    if (
+      algorithm.kind !== "hmac" &&
+      algorithm.kind !== "aes" &&
+      algorithm.kind !== "aes-kw" &&
+      algorithm.kind !== "pbkdf2" &&
+      algorithm.kind !== "hkdf"
+    ) {
+      throw new DOMException("shared key algorithm does not have secret keys", "NotSupportedError");
+    }
+    return this.single(this.imported("raw", secret, algorithm, extractable, usages));
+  }
+
+  encapsulateBits(algorithm: unknown, key: unknown): Record<string, ArrayBuffer> {
+    const name = Subtle.kem(algorithm);
+    const held = this.keyring.read(key);
+    const encapsulated = this.lattices.encapsulate(held, name, "encapsulateBits");
+    return {
+      sharedKey: encapsulated.sharedKey.slice().buffer,
+      ciphertext: encapsulated.ciphertext.slice().buffer,
+    };
+  }
+
+  encapsulateKey(
+    algorithm: unknown,
+    key: unknown,
+    sharedKeyAlgorithm: unknown,
+    extractable: boolean,
+    keyUsages: unknown,
+  ): Record<string, object> {
+    const name = Subtle.kem(algorithm);
+    const held = this.keyring.read(key);
+    const shared = this.keyAlgorithm(sharedKeyAlgorithm, false);
+    const usages = Usages.decode(keyUsages);
+    const encapsulated = this.lattices.encapsulate(held, name, "encapsulateKey");
+    return {
+      sharedKey: this.shared(encapsulated.sharedKey, shared, extractable, usages),
+      ciphertext: encapsulated.ciphertext.slice().buffer,
+    };
+  }
+
+  decapsulateBits(algorithm: unknown, key: unknown, ciphertext: unknown): ArrayBuffer {
+    const name = Subtle.kem(algorithm);
+    const held = this.keyring.read(key);
+    const bytes = Serde.buffer(ciphertext);
+    return this.lattices.decapsulate(held, name, "decapsulateBits", bytes).slice().buffer;
+  }
+
+  decapsulateKey(
+    algorithm: unknown,
+    key: unknown,
+    ciphertext: unknown,
+    sharedKeyAlgorithm: unknown,
+    extractable: boolean,
+    keyUsages: unknown,
+  ): object {
+    const name = Subtle.kem(algorithm);
+    const held = this.keyring.read(key);
+    const bytes = Serde.buffer(ciphertext);
+    const shared = this.keyAlgorithm(sharedKeyAlgorithm, false);
+    const usages = Usages.decode(keyUsages);
+    const secret = this.lattices.decapsulate(held, name, "decapsulateKey", bytes);
+    return this.shared(secret, shared, extractable, usages);
   }
 }

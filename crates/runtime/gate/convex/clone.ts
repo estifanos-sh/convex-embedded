@@ -338,4 +338,22 @@ export const withTransfer = query(() => {
   return each([() => structuredClone(buffer, { transfer: [buffer] })]);
 });
 
-export const withOptions = query(() => each([() => structuredClone(1, {})]));
+export const withOptions = query(() =>
+  each([
+    () => structuredClone(1, {}),
+    () => structuredClone({ a: 1 }, { transfer: [] }),
+    () => Reflect.apply(structuredClone, undefined, [1, null]),
+    () => Reflect.apply(structuredClone, undefined, [1, { transfer: new Set() }]),
+    () => Reflect.apply(structuredClone, undefined, [1, 5]),
+    () => Reflect.apply(structuredClone, undefined, [1, { transfer: 5 }]),
+    () => Reflect.apply(structuredClone, undefined, [1, { transfer: [1] }]),
+    () => {
+      try {
+        structuredClone(1, { transfer: [new ArrayBuffer(1)] });
+        return "cloned";
+      } catch (error) {
+        return [error instanceof DOMException, (error as DOMException).name];
+      }
+    },
+  ]),
+);

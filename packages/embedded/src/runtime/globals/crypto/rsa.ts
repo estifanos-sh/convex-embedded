@@ -1,7 +1,7 @@
 import type { NativeCrypto, NativeRsaKey } from "../../engine";
 import { Jwk } from "./jwk";
 import { type Hash, type Held, type Material, type RsaName, type Shown, type Usage } from "./key";
-import { type Format, type KeyData, type Made, Secrets } from "./secret";
+import { type Format, type KeyData, type Made, MODERN, Secrets } from "./secret";
 import { Usages } from "./usages";
 import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
@@ -50,7 +50,9 @@ export class Rsa {
     usages: Usage[],
   ): Made {
     const allowed = roles(name);
-    if (format === "raw") throw new DOMException("unsupported import format", "NotSupportedError");
+    if (format === "raw" || MODERN.includes(format)) {
+      throw new DOMException("unsupported import format", "NotSupportedError");
+    }
     if (data instanceof Jwk) return this.jwk(data, name, hash, extractable, usages);
     if (format === "spki") {
       Usages.subset(usages, allowed.public);
@@ -154,7 +156,7 @@ export class Rsa {
       if (format === "spki") {
         throw new DOMException("invalid export format for RSA private key", "InvalidAccessError");
       }
-      if (format === "raw")
+      if (format === "raw" || MODERN.includes(format))
         throw new DOMException("invalid export format for RSA", "NotSupportedError");
       if (format === "pkcs8")
         return this.native.rsaExport("pkcs8", material.der, material.n, material.e);
@@ -170,7 +172,7 @@ export class Rsa {
     if (format === "pkcs8") {
       throw new DOMException("invalid export format for RSA public key", "InvalidAccessError");
     }
-    if (format === "raw")
+    if (format === "raw" || MODERN.includes(format))
       throw new DOMException("invalid export format for RSA", "NotSupportedError");
     if (format === "spki")
       return this.native.rsaExport("spki", new Uint8Array(), material.n, material.e);

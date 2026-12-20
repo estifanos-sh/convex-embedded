@@ -187,13 +187,22 @@ const device = defineConfig({
   format: "esm",
 });
 
-/** The shim's chunks (`src/runtime/chunks.ts`), each its own module the engine evaluates on first use. */
+/**
+ * The shim's chunks (`src/runtime/chunks.ts`), each its own module the engine evaluates on first use.
+ * `streams` takes web-streams-polyfill's `browser` build, the patched file Convex's runtime bundles
+ * (`patches/web-streams-polyfill@3.3.3.patch`).
+ */
 const chunks = ["streams", "inspect"].map((name) =>
   defineConfig({
     clean: false,
     dts: false,
     entry: { [`runtime/chunks/${name}`]: `src/runtime/chunks/${name}.ts` },
     format: "esm",
+    ...(name === "streams"
+      ? {
+          inputOptions: { resolve: { mainFields: ["browser", "module", "main"] } },
+        }
+      : {}),
   }),
 );
 

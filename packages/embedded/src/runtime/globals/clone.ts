@@ -1,7 +1,6 @@
 import type { NativeRun } from "../engine";
 import type { Globals } from "./globals";
 import { intrinsic, type Intrinsic } from "./intrinsic";
-import { Uncatchable } from "./uncatchable";
 import type { Cloned } from "../../../../../docs/spec/runtime/shim.yaml";
 
 const getter = (target: object, name: PropertyKey): Intrinsic => intrinsic(target, name, "get");
@@ -327,13 +326,45 @@ class Walk {
 export class Clone {
   constructor(readonly globals: Globals) {}
 
+  /** {@link Cloned} */
+  static transfers(options: unknown): number {
+    if (options === undefined || options === null) return 0;
+    if (typeof options !== "object" && typeof options !== "function") {
+      throw new TypeError(
+        "Failed to execute 'structuredClone': The provided value is not of type 'StructuredSerializeOptions'.",
+      );
+    }
+    const transfer: unknown = Reflect.get(options, "transfer");
+    if (transfer === undefined) return 0;
+    const iterator: unknown =
+      transfer !== null && (typeof transfer === "object" || typeof transfer === "function")
+        ? Reflect.get(transfer, Symbol.iterator)
+        : undefined;
+    if (typeof iterator !== "function") {
+      throw new TypeError(
+        "Failed to execute 'structuredClone': The provided value cannot be converted to a sequence.",
+      );
+    }
+    let count = 0;
+    for (const item of { [Symbol.iterator]: () => Reflect.apply(iterator, transfer, []) }) {
+      if (item === null || (typeof item !== "object" && typeof item !== "function")) {
+        throw new TypeError(
+          "Failed to execute 'structuredClone': Iterator value is not an object.",
+        );
+      }
+      count += 1;
+    }
+    return count;
+  }
+
   install(): void {
     const run = this.globals.engine.natives.run;
-    const uncatchable = new Uncatchable(run);
     // docs/spec/runtime/shim.yaml, Defined
     Object.assign(globalThis, {
       structuredClone: function (value: unknown, options?: unknown): unknown {
-        if (options !== undefined) uncatchable.fail("structuredClone with transfer not supported");
+        if (Clone.transfers(options) > 0) {
+          throw new DOMException("structuredClone with transfer not supported", "DataCloneError");
+        }
         return new Walk(run).clone(value);
       },
     });

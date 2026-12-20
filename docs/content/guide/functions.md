@@ -168,10 +168,10 @@ globals and Convex's errors for what Convex refuses. Four differences are delibe
 - **No WebAssembly.** `WebAssembly` is absent on the device, and the build refuses
   `EMBEDDED_DEFINITION` an application whose device functions import a `.wasm` file or read the `WebAssembly` global.
   Put such work in a plain Convex function.
-- **No signing key.** `ctx.auth.signJwt` signs with the deployment's key, which never ships to
+- **No signing key.** `signJwt` (from `convex/server`, or the deprecated `ctx.auth.signJwt`) signs with the deployment's key, which never ships to
   a device: a replicated mutation that calls it commits nothing on the device and the deployment
-  runs the call, signing as Convex's does (offline, once it is reached); any other device run that
-  calls it is refused `EMBEDDED_UNSUPPORTED`.
+  runs the call, signing as Convex's does (offline, once it is reached); a query that calls it fails
+  as Convex's does, and a local mutation or action that calls it is refused `EMBEDDED_UNSUPPORTED`.
 - **No function handles.** A handle names a function the deployment holds:
   `createFunctionHandle` (and `log.audit`, whose log is the deployment's) in a device run is
   refused `EMBEDDED_UNSUPPORTED`, and the deployment's run answers as Convex's does. A

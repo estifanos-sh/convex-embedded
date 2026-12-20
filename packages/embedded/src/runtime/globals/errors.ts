@@ -20,6 +20,7 @@ export class Errors {
 
   install(): void {
     Reflect.deleteProperty(globalThis, "InternalError");
+    Reflect.deleteProperty(globalThis, "Atomics");
     const site = Errors.site();
     const shim = site?.getFileName() ?? null;
     const prototype: unknown = site === undefined ? undefined : Object.getPrototypeOf(site);

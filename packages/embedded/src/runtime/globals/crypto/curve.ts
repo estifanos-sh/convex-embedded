@@ -1,7 +1,7 @@
 import type { NativeCrypto, NativeEcKey } from "../../engine";
 import { Jwk } from "./jwk";
 import { type Curve, type EcName, type Hash, type Held, type Material, type Usage } from "./key";
-import type { Format, KeyData, Made } from "./secret";
+import { type Format, type KeyData, type Made, MODERN } from "./secret";
 import { Usages } from "./usages";
 import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
@@ -27,6 +27,9 @@ export class Curves {
     usages: Usage[],
   ): Made {
     const allowed = roles(name);
+    if (MODERN.includes(format)) {
+      throw new DOMException("unsupported import format", "NotSupportedError");
+    }
     if (data instanceof Jwk) return this.jwk(data, name, curve, extractable, usages);
     if (format === "pkcs8") {
       Usages.subset(usages, allowed.private);
@@ -94,6 +97,9 @@ export class Curves {
   export(format: Format, held: Held): ArrayBuffer | Record<string, unknown> {
     const material = held.material;
     if (material.kind === "ec-private") {
+      if (MODERN.includes(format)) {
+        throw new DOMException("unsupported export format", "NotSupportedError");
+      }
       if (format === "spki" || format === "raw") {
         throw new DOMException("invalid export format for EC private key", "InvalidAccessError");
       }
@@ -106,6 +112,9 @@ export class Curves {
       });
     }
     if (material.kind !== "ec-public") return {};
+    if (MODERN.includes(format)) {
+      throw new DOMException("unsupported export format", "NotSupportedError");
+    }
     if (format === "pkcs8") {
       throw new DOMException("invalid export format for EC public key", "InvalidAccessError");
     }

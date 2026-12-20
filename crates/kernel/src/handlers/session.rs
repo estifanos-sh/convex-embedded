@@ -329,6 +329,24 @@ impl<'a, 'e> Session<'a, 'e> {
         )))
     }
 
+    /// docs/spec/errors/unsupported.yaml, Jwt
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn sign_jwt(&mut self) -> Fault {
+        let query = self
+            .state
+            .top()
+            .and_then(|frame| self.env.registry.get(canonical(&frame.name)))
+            .is_some_and(|function| function.kind == runtime::Kind::Query);
+        if query {
+            return invalid(
+                "signJwt() can't be called from a query. Call it from a mutation or action.",
+            );
+        }
+        self.deployment("signJwt(), the deployment's key")
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn view(&self, def: &TableDef) -> Result<(), Fault> {
         if !self.state.device && def.placement != TablePlacement::Replicated {
@@ -494,8 +512,7 @@ impl<'a, 'e> Session<'a, 'e> {
             op::KEYS => self.keys(argument)?,
             op::OPEN => self.open(argument)?,
             op::OPENED => self.opened(argument)?,
-            // docs/spec/errors/unsupported.yaml, Jwt
-            op::SIGN_JWT => return Err(self.deployment("ctx.auth.signJwt(), the deployment's key")),
+            op::SIGN_JWT => return Err(self.sign_jwt()),
             _ => {
                 return Err(fault(
                     "EMBEDDED_INVARIANT",

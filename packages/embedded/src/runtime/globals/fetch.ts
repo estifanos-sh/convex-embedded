@@ -100,7 +100,8 @@ class Fetcher {
     let options = init;
     let request = new this.Request(resource, options);
     let response = await this.once(request);
-    const mode = options?.redirect ?? "follow";
+    // docs/spec/runtime/shim.yaml, Fetched
+    const mode = request.redirect;
     if (mode === "manual") return response;
     let redirects = 0;
     while (redirects < MOST_REDIRECTS) {

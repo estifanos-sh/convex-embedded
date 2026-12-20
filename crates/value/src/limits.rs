@@ -105,7 +105,7 @@ impl Clocks {
         ("SearchIndexesUnavailable", 1_000),
         ("TableSummariesUnavailable", 1_000),
         ("VectorIndexTooLarge", 3_000),
-        ("SearchIndexTooLarge", 3_000),
+        ("TextIndexTooLarge", 3_000),
         ("TooManyWritesInTimePeriod", 3_000),
     ];
 }

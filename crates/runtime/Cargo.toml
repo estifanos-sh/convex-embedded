@@ -43,6 +43,8 @@ hkdf = { workspace = true }
 hmac = { workspace = true }
 icu = { workspace = true }
 mime = { workspace = true }
+ml-dsa = { workspace = true }
+ml-kem = { workspace = true }
 multer = { workspace = true }
 p256 = { workspace = true }
 p384 = { workspace = true }
@@ -56,6 +58,8 @@ rustc-hash = { workspace = true }
 sec1 = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
+sha3 = { workspace = true }
+shake = { workspace = true }
 spki = { workspace = true }
 temporal_rs = { workspace = true }
 url = { workspace = true }

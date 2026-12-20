@@ -317,6 +317,7 @@ Crypto:
     `crypto.subtle`'s arithmetic is what Convex's ops compute with aws-lc, computed with the
     RustCrypto crates. Keys cross to the shim as plain bytes (an EC private key its scalar of the
     curve's size and uncompressed point, a public one the point; Ed25519 and X25519 their 32 bytes;
+    ML-DSA, ML-KEM and the hybrid KEMs a private key its seed, a public one its encoding;
     RSA's private key its PKCS #1 `RSAPrivateKey`, a public one its modulus and exponent, taken
     unchecked as OpenSSL takes them), the key documents written byte for byte as OpenSSL writes
     them, a JWK member read as base64url forgiving trailing bits, and each refusal worded as aws-lc

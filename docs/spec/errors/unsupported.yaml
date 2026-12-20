@@ -21,15 +21,19 @@ Url:
 
 Jwt:
   rule: >-
-    No device holds the deployment's key: a replicated mutation's `ctx.auth.signJwt` is the
-    deployment's to decide (mutations/replay.yaml, Deployment), and any other device run's is
-    refused; the deployment's run signs as Convex does.
+    No device holds the deployment's key: a replicated mutation's `signJwt`, convex/server's or
+    `ctx.auth`'s, is the deployment's to decide (mutations/replay.yaml, Deployment); a query's,
+    replicated or local, fails in Convex's words (`JwtSignInQuery`) as Convex's does; and a local
+    mutation's or action's, which Convex answers but no device can, is refused. convex/server's
+    reaches the port's `signJwt` through `Convex.asyncSyscall` in every run, its refusal typed
+    through convex-js's rethrow (errors/codes.yaml, Rethrown); the deployment's run signs as
+    Convex does.
   from: [principles.Authorization, mutations/replay.Deployment]
 
 Handles:
   rule: >-
     A device refuses every syscall convex-js makes outside `ctx` (`createFunctionHandle`,
-    `log.audit`): a handle names a row of the deployment's, and the audit log is the deployment's;
+    `log.audit`) but `signJwt` (Jwt): a handle names a row of the deployment's, and the audit log is the deployment's;
     the deployment's run answers as Convex does. One a device run reaches throws
     `EMBEDDED_UNSUPPORTED`, an error the engine builds, so no application forges that code
     (errors/codes.yaml, Forged).

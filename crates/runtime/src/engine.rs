@@ -1559,6 +1559,43 @@ pub(crate) fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
     value
 }
 
+/// docs/spec/errors/codes.yaml, Rethrown
+pub(crate) fn carried(ctx: *mut JSContext, from: JSValue, to: JSValue) {
+    let state = state(ctx);
+    let run = state.segment.run;
+    let Some((code, refusal)) = state
+        .coded
+        .iter()
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        .find(|coded| coded.run == run && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, from) })
+        .map(|coded| (coded.code.clone(), coded.refusal.clone()))
+    else {
+        return;
+    };
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    unsafe {
+        let name = sys::JS_GetPropertyStr(ctx, from, c"name".as_ptr());
+        if name.is_exception() {
+            sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
+        } else {
+            define(ctx, to, c"name", name);
+        }
+        for (key, text) in [(c"code", Some(&*code)), (c"refusal", refusal.as_deref())] {
+            if let Some(text) = text {
+                let text = sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len());
+                define(ctx, to, key, text);
+            }
+        }
+    }
+    self::state(ctx).coded.push(Coded {
+        run,
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        error: unsafe { sys::JS_DupValue(ctx, to) },
+        code,
+        refusal,
+    });
+}
+
 fn throw(ctx: *mut JSContext, message: &str) -> JSValue {
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe { sys::JS_Throw(ctx, error(ctx, message)) }
