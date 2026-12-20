@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -379,12 +380,11 @@ private fun LazyListScope.homeSpacesSection(
                 }
             }
         } else {
-            item(key = "spaces-card") {
-                SectionCard(Modifier.padding(top = 4.dp)) {
-                    spacesState.value.forEachIndexed { index, entry ->
-                        if (index > 0) CardHairline()
-                        SpaceItem(workspace, entry, locked)
-                    }
+            val spaces = spacesState.value
+            itemsIndexed(spaces, key = { _, entry -> entry.space.id.raw }) { index, entry ->
+                CardSlice(index, spaces.size, if (index == 0) Modifier.padding(top = 4.dp) else Modifier) {
+                    if (index > 0) CardHairline()
+                    SpaceItem(workspace, entry, locked)
                 }
             }
         }
@@ -629,27 +629,25 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
                 rows.isEmpty() -> item(key = "empty") {
                     Empty("No notes yet", null)
                 }
-                else -> item(key = "tree-card") {
-                    SectionCard {
-                        rows.forEachIndexed { index, row ->
-                            if (index > 0) {
-                                HorizontalDivider(
-                                    Modifier.padding(start = 16.dp + 16.dp * row.depth, end = 16.dp),
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                )
-                            }
-                            TreeItem(
-                                workspace = workspace,
-                                entry = entry,
-                                space = space,
-                                tree = tree ?: space.tree(entry, collapsed),
-                                row = row,
-                                collapsed = row.page in collapsed,
-                                isPinned = row.page in pinned,
-                                showChevronSlot = anyChildren,
+                else -> itemsIndexed(rows, key = { _, row -> row.page.raw }) { index, row ->
+                    CardSlice(index, rows.size) {
+                        if (index > 0) {
+                            HorizontalDivider(
+                                Modifier.padding(start = 16.dp + 16.dp * row.depth, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                             )
                         }
+                        TreeItem(
+                            workspace = workspace,
+                            entry = entry,
+                            space = space,
+                            tree = tree ?: space.tree(entry, collapsed),
+                            row = row,
+                            collapsed = row.page in collapsed,
+                            isPinned = row.page in pinned,
+                            showChevronSlot = anyChildren,
+                        )
                     }
                 }
             }

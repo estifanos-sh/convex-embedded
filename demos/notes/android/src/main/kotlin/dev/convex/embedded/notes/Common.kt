@@ -346,6 +346,24 @@ fun SectionCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.
     }
 }
 
+/**
+ * Row `index` of `count` in a card a lazy list lays one row an item, so only the rows on screen
+ * compose: its first row rounds the card's top and its last its bottom.
+ */
+@Composable
+fun CardSlice(index: Int, count: Int, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val top = if (index == 0) 16.dp else 0.dp
+    val bottom = if (index == count - 1) 16.dp else 0.dp
+    val shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = shape,
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(shape),
+    ) {
+        Column(content = content)
+    }
+}
+
 @Composable
 fun Qr(text: String, modifier: Modifier = Modifier, size: Dp = 240.dp, mark: String? = null) {
     val level = if (mark != null) ErrorCorrectionLevel.H else ErrorCorrectionLevel.M
