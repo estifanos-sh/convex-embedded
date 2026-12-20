@@ -29,6 +29,7 @@ import type {
   Superseded,
   Suspended,
 } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Tabs } from "../../../../docs/spec/sync/upgrade.yaml";
 import { Signal } from "../../src/lib/signal";
 import { Trace } from "../../src/client/trace";
 import type { WorkerPage } from "../../src/worker/runtime";
@@ -491,7 +492,10 @@ class Thread {
   /** A carrier's worker, which no page's generation counts (docs/spec/runtime/tabs.yaml, Carried). */
   carries = false;
 
-  constructor(private readonly world: World) {}
+  constructor(
+    private readonly world: World,
+    private readonly bundle = BUNDLE,
+  ) {}
 
   get alive(): boolean {
     return !this.ended;
@@ -580,7 +584,7 @@ class Thread {
     };
     this.coordinator = new Coordinator(
       init,
-      BUNDLE,
+      this.bundle,
       global,
       this.world.locks.worker(this.id),
       { open: (name) => this.world.channels.handle(name, this.id) },
@@ -615,9 +619,12 @@ class Follower {
   private inbox: WorkerRequest[] | undefined;
   private outbox: Array<() => void> | undefined;
 
-  constructor(private readonly world: World) {
+  constructor(
+    private readonly world: World,
+    bundle = BUNDLE,
+  ) {
     this.inline = new Inline(
-      BUNDLE,
+      bundle,
       {
         request: (name, options, callback) =>
           world.locks.request(this.id, name, options, () => callback()),
@@ -718,10 +725,11 @@ class Tab {
     private readonly world: World,
     readonly name: string,
     stalled = false,
+    bundle = BUNDLE,
   ) {
     this.owner = `page:${name}`;
     if (stalled) world.locks.stall("client", this.owner);
-    this.runner = new WorkerRunner({ bundle: BUNDLE, functions: FUNCTIONS });
+    this.runner = new WorkerRunner({ bundle, functions: FUNCTIONS });
     const { channels } = world;
     const { owner } = this;
     const global: BrowserGlobal = {
@@ -737,8 +745,8 @@ class Tab {
       navigator: { locks: world.locks.page(this.owner), onLine: true },
     };
     Reflect.set(this.runner, "global", global);
-    Reflect.set(this.runner, "worker", () => this.adopt(new Thread(world)));
-    Reflect.set(this.runner, "inline", () => this.adopt(new Follower(world)));
+    Reflect.set(this.runner, "worker", () => this.adopt(new Thread(world, bundle)));
+    Reflect.set(this.runner, "inline", () => this.adopt(new Follower(world, bundle)));
     Reflect.set(globalThis, "window", {
       addEventListener: (_: string, warn: (event: { preventDefault(): void }) => void) => {
         this.warn = warn;
@@ -1788,6 +1796,33 @@ export class CarryCost {
     return failures;
   }
 
+  /**
+   * {@link Tabs}: a tab of another build than its leader's fails nothing; its writes wait, its
+   * `protocol` says `tabs`, and once the leader's tab leaves it leads and every write applies once.
+   */
+  private static async apart(n: number): Promise<number> {
+    const world = new World();
+    const leader = await world.tab("a");
+    const page = new Tab(world, "b", false, new BundleIdentity("m-next", "s"));
+    world.tabs.push(page);
+    const refused = page.opened.then(
+      () => false,
+      () => true,
+    );
+    await world.tasks.quiet();
+    page.call(n);
+    await world.tasks.quiet();
+    let failures = page.writes.filter(({ outcome }) => outcome !== "unanswered").length;
+    if (page.client.protocol() !== "tabs") failures += 1;
+    await leader.leave();
+    if (await refused) failures += 1;
+    await world.tasks.quiet();
+    for (const write of page.writes)
+      if (write.outcome !== "answered" || world.disk.applied.get(write.name) !== 1) failures += 1;
+    if (page.client.protocol() !== "current") failures += 1;
+    return failures;
+  }
+
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const n = 20;
     const lines: string[] = [];
@@ -1817,6 +1852,14 @@ export class CarryCost {
           `gate ${JSON.stringify({ item: "L4", gate: `carry stranded: ${name}: ${key}`, unit: "writes", n, m: 10 * n, at: small[key], atM: large[key], bound: "= 0", pass })}`,
         );
       }
+    }
+    for (const [at, count] of [n, 10 * n].entries()) {
+      const failures = await CarryCost.apart(count);
+      const pass = failures === 0;
+      held &&= pass;
+      lines.push(
+        `gate ${JSON.stringify({ item: "L4", gate: `carry another build's tab holds, then leads (${at === 0 ? "n" : "m"})`, unit: "failures", n: count, m: count, at: failures, atM: failures, bound: "= 0", pass })}`,
+      );
     }
     const offlineFailures = await CarryCost.offlineBoot();
     const offlinePass = offlineFailures === 0;
