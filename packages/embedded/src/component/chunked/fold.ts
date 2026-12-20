@@ -235,11 +235,11 @@ export class Folder {
   }
 
   /** {@link Placed} */
-  async #fold(field: string, version: number): Promise<void> {
+  async #fold(field: string): Promise<void> {
     for (const [writer, folded] of this.#fed) {
       const id = this.#names.get(writer) ?? (await this.store.name(field, writer))?._id;
       if (id === undefined) throw new EmbeddedInvariantError("chunked: a folded writer unnamed");
-      await this.store.patch("chunkNames", id, { folded, foldedAt: version });
+      await this.store.patch("chunkNames", id, { folded });
     }
     this.#fed.clear();
   }
@@ -561,7 +561,7 @@ export class Folder {
     const entered = shown || stored !== null;
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies, counter);
-    await this.#fold(asked.field, counter);
+    await this.#fold(asked.field);
     const state = bodies.state(placed.encode(), control.parts);
     weight += (await bodies.flush()) + state.state.byteLength;
     const folds = new Folds(this.store);

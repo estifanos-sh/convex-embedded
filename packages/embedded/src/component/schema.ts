@@ -446,8 +446,6 @@ export default defineSchema({
     index: v.number(),
     /** docs/spec/sync/peers.yaml, Placed */
     folded: v.optional(v.number()),
-    /** docs/spec/sync/peers.yaml, Placed */
-    foldedAt: v.optional(v.number()),
   })
     .index("by_writer", ["field", "writer"])
     .index("by_index", ["field", "index"])

@@ -23,7 +23,7 @@
 import type { Value } from "convex/values";
 
 import type { Owner } from "../../../../docs/spec/fields/ids.yaml";
-import type { Indexed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Indexed, Placed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Settled } from "../../../../docs/spec/fields/log.yaml";
 
 import { Addressed } from "../../src/component/chunked/addressed";
@@ -1525,6 +1525,43 @@ export class System {
         "read",
         `d${d + 1}'s chunk answer at ${JSON.stringify(held.version)}: chunks ${missed.join(", ")} differ from its version's and are not carried`,
       );
+    await this.#roomed(d, to);
+  }
+
+  /** {@link Placed}: an answer at the field's own version, naming every other device's writer as
+   * one whose room records it holds, carries each counter the deployment folded of that writer,
+   * which a room frame landing after the device reached that version forgets by. */
+  async #roomed(d: number, to: number): Promise<void> {
+    const roomed = this.#devices.filter((_, at) => at !== d).map(({ writer }) => writer);
+    const dropped = await this.#store.read(to, async (ctx) => {
+      const reads = queried(ctx);
+      const value = this.#rows[to]?.value ?? null;
+      const opened = await Field.open(reads, FIELD, this.#shape, { kind: "value", value });
+      if (opened === undefined || opened.first !== undefined) return [];
+      const version = opened.control.version;
+      const answer = await new Answers(queried(ctx)).chunks(
+        FIELD,
+        this.#shape,
+        value,
+        undefined,
+        version,
+        undefined,
+        [],
+        undefined,
+        roomed,
+      );
+      if (answer.kind === "unstarted") return [];
+      const told = new Map((answer.members ?? []).map((each) => [each.writer, each.folded]));
+      const out: string[] = [];
+      for (const writer of roomed) {
+        const folded = (await reads.name(FIELD, writer))?.folded;
+        if (folded !== undefined && told.get(writer) !== folded)
+          out.push(`${writer} folded through ${folded}, told ${told.get(writer)}`);
+      }
+      return out.map((each) => `at ${JSON.stringify(version)}: ${each}`);
+    });
+    if (dropped.length > 0)
+      this.#fail("read", `d${d + 1}'s follow naming its room writers: ${dropped.join("; ")}`);
   }
 
   static async #chunks(field: Field): Promise<Map<number, Uint8Array>> {
