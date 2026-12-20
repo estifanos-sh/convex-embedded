@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The bench build is release's code, so it is not debuggable: profileable lets simpleperf and
+     Perfetto's callstack sampling read the build the benches measure. Release stays without it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <profileable android:shell="true" />
+    </application>
+</manifest>

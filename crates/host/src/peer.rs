@@ -208,7 +208,7 @@ impl Peer {
                 reason = "a resolve whose thread cannot start leaves the relay down, as a failed one does"
             )]
             std::thread::Builder::new()
-                .name("convex-embedded-resolve".to_owned())
+                .name("embedded-lookup".to_owned())
                 .spawn(move || {
                     if events.send(Event::Resolved(resolve.run())).is_ok() {
                         #[expect(

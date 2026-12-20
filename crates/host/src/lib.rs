@@ -101,7 +101,7 @@ impl Host {
                 closed"
         )]
         std::thread::Builder::new()
-            .name("convex-embedded-host".to_owned())
+            .name("embedded-host".to_owned())
             .spawn(move || {
                 let (inbox, events) = mpsc::channel();
                 let core = Clock::open().and_then(|(clock, entropy)| {
@@ -405,7 +405,7 @@ pub fn delete(path: String, deleted: Settled<()>) {
             closed"
     )]
     std::thread::Builder::new()
-        .name("convex-embedded-delete".to_owned())
+        .name("embedded-delete".to_owned())
         .spawn(move || {
             deleted.send(storage::EmbeddedStore::delete(&path).map_err(Failure::from));
         })
@@ -423,7 +423,7 @@ pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<
             closed"
     )]
     std::thread::Builder::new()
-        .name("convex-embedded-place".to_owned())
+        .name("embedded-place".to_owned())
         .spawn(move || {
             let held = PLACING.lock().unwrap_or_else(PoisonError::into_inner);
             let result = kernel::place(&*origin, &dir);
@@ -441,7 +441,7 @@ pub fn map(root: String, placed: Settled<kernel::Placed>) {
             closed"
     )]
     std::thread::Builder::new()
-        .name("convex-embedded-map".to_owned())
+        .name("embedded-map".to_owned())
         .spawn(move || placed.send(kernel::mapped(&root)))
         .ok();
 }

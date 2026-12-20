@@ -6,12 +6,12 @@ mod hold;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use jni::{
-    Env, EnvUnowned, Outcome,
+    AttachConfig, DEFAULT_LOCAL_FRAME_CAPACITY, Env, EnvUnowned, JavaVM, Outcome,
     errors::JniError,
     jni_sig, jni_str,
     objects::{JByteArray, JByteBuffer, JClass, JObject, JString, JValue},
     refs::Reference as _,
-    strings::JNIString,
+    strings::{JNIStr, JNIString},
     sys::{jboolean, jbyte, jint, jlong, jobject, jstring},
 };
 
@@ -130,18 +130,17 @@ struct Kotlin {
 
 impl Kotlin {
     fn deliver(&self, reply: &[u8]) -> Result<(), Failure> {
-        self.vm
-            .attach_current_thread(|env| -> jni::errors::Result<()> {
-                let buffer = direct(env, reply)?;
-                env.call_method(
-                    &self.target,
-                    jni_str!("perform"),
-                    jni_sig!("(Ljava/nio/ByteBuffer;)V"),
-                    &[JValue::Object(&buffer)],
-                )?;
-                Ok(())
-            })
-            .map_err(|error| undelivered(&error))
+        attach(&self.vm, HOST, |env| -> jni::errors::Result<()> {
+            let buffer = direct(env, reply)?;
+            env.call_method(
+                &self.target,
+                jni_str!("perform"),
+                jni_sig!("(Ljava/nio/ByteBuffer;)V"),
+                &[JValue::Object(&buffer)],
+            )?;
+            Ok(())
+        })
+        .map_err(|error| undelivered(&error))
     }
 }
 
@@ -168,6 +167,22 @@ impl Performer for Kotlin {
         )]
         self.deliver(&Reply::failed(failure)).ok();
     }
+}
+
+const HOST: &JNIStr = jni_str!("embedded-host");
+#[cfg(target_os = "android")]
+const MAP: &JNIStr = jni_str!("embedded-map");
+
+fn attach<T>(
+    vm: &JavaVM,
+    name: &JNIStr,
+    callback: impl FnOnce(&mut Env<'_>) -> jni::errors::Result<T>,
+) -> jni::errors::Result<T> {
+    vm.attach_current_thread_with_config(
+        || AttachConfig::new().thread_name(name),
+        Some(DEFAULT_LOCAL_FRAME_CAPACITY),
+        callback,
+    )
 }
 
 #[cold]
@@ -203,7 +218,7 @@ fn settle_into<T: Send + 'static>(
                 reason = "the settle call is the only way back to the JVM: one it cannot take \
                     leaves its exception pending there"
             )]
-            vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            attach(&vm, HOST, |env| -> jni::errors::Result<()> {
                 let error = error.map(|message| env.new_string(message)).transpose()?;
                 let none = JObject::null();
                 let error = error.as_deref().unwrap_or(&none);
@@ -331,7 +346,7 @@ pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_post<'local
                     reason = "the settle call is the only way back to the JVM: one it cannot take \
                         leaves its exception pending there"
                 )]
-                vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                attach(&vm, HOST, |env| -> jni::errors::Result<()> {
                     let buffer = direct_with(env, reply.len(), &mut |out| reply.write_to(out))?;
                     env.call_method(
                         &settle,
@@ -590,7 +605,7 @@ fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<crate::Pla
                 clippy::unused_result_ok,
                 reason = "docs/spec/runtime/host.yaml, Placed"
             )]
-            vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            attach(&vm, MAP, |env| -> jni::errors::Result<()> {
                 let (graph, schema, store, error) = match &result {
                     Ok(placed) => (
                         Some(env.new_string(&placed.graph)?),

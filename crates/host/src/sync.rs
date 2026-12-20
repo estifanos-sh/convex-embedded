@@ -12,7 +12,7 @@ impl SyncThread {
     pub fn open(woken: impl Fn() + Send + 'static) -> Result<Self, Failure> {
         let (fences, handed) = mpsc::channel::<storage::Fence>();
         std::thread::Builder::new()
-            .name("convex-embedded-sync".to_owned())
+            .name("embedded-sync".to_owned())
             .spawn(move || {
                 for fence in handed {
                     fence.sync();
