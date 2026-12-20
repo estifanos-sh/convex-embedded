@@ -391,6 +391,11 @@ impl Held {
             op: u32::try_from(op).unwrap_or(u32::MAX),
         }
     }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    fn absorbed(&self) -> bool {
+        self.under > 0 && self.principal != Principal::Owed
+    }
 }
 
 #[derive(Default)]
@@ -978,16 +983,23 @@ impl Room {
         let Some(frame) = self.frames.get_mut(&record) else {
             return;
         };
-        let held = frame.under;
+        let was = frame.absorbed();
         frame.under = if below {
-            held.saturating_add(1)
+            frame.under.saturating_add(1)
         } else {
-            held.saturating_sub(1)
+            frame.under.saturating_sub(1)
         };
-        let now = frame.under;
-        if (held == 0) == (now == 0) {
-            return;
+        if frame.absorbed() != was {
+            self.lodge(record);
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    fn lodge(&mut self, record: (Author, u32)) {
+        let Some(frame) = self.frames.get(&record) else {
+            return;
+        };
+        let absorbed = frame.absorbed();
         let mut moved = 0;
         for (op, write) in frame.writes.iter().enumerate() {
             if write.effect != Effect::Reset {
@@ -1004,10 +1016,10 @@ impl Room {
             if !self.moved.contains(&write.cell) {
                 self.moved.insert(write.cell.clone());
             }
-            if now == 0 {
-                cell.live.insert(rank);
-            } else {
+            if absorbed {
                 cell.live.remove(&rank);
+            } else {
+                cell.live.insert(rank);
             }
         }
         count(FLOORED, moved);
@@ -1351,10 +1363,14 @@ impl Room {
         if let Some(key) = self.principals.get(&(*writer, counter)).copied()
             && let Some(held) = self.frames.get_mut(&key)
         {
+            let lodged = held.principal == Principal::Owed && held.under > 0;
             if held.principal == Principal::Owed {
                 held.principal = Principal::Named;
             }
             self.unsettled.insert(key);
+            if lodged {
+                self.lodge(key);
+            }
         }
     }
 
@@ -1372,6 +1388,9 @@ impl Room {
             && held.principal == Principal::Named
         {
             held.principal = Principal::Owed;
+            if held.under > 0 {
+                self.lodge((author, turn));
+            }
         }
     }
 
@@ -1558,9 +1577,7 @@ impl Room {
     }
 
     pub(super) fn absorbed(&self, author: Author, turn: u32) -> bool {
-        self.frames
-            .get(&(author, turn))
-            .is_some_and(|held| held.under > 0)
+        self.frames.get(&(author, turn)).is_some_and(Held::absorbed)
     }
 
     /// docs/spec/sync/peers.yaml, Link

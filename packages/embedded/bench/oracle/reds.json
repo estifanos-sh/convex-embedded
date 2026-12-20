@@ -170,37 +170,6 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # blocks:type:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
-    "steps": [
-      {
-        "op": "type",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "split",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "serve",
-        "at": 1
-      },
-      {
-        "op": "moved",
-        "at": 0
-      },
-      {
-        "op": "retype",
-        "at": 0,
-        "block": 2
-      }
-    ],
-    "owner": "typed-failures (T-01a29208-74ac)",
-    "cause": "a block this device split off and has not pushed is not found by its own next keystroke, once the co-member's keystroke in the split block landed and this device took the moved queries (principles.NoLoss)"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD blocks.content of # is not held on this device; its state has not been loaded",
     "steps": [
       {

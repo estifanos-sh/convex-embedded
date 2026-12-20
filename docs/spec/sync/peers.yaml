@@ -1562,7 +1562,12 @@ Ranked:
     leaves, with the sums ranked above it, every placed sum where none stands, so a render walks
     no sum and its cost is flat in the frames the end holds. A placed record a source
     outranks at any cell it resets, that cell's snapshot leaving it undecided, is absorbed at every
-    cell it resets, its sums still adding: the record floor. A reset ranked at or below the cell's
+    cell it resets, its sums still adding: the record floor. An own record whose push the
+    deployment has not answered, flagged owed (Forked), goes under no record floor until that
+    answer, each of its resets standing or absorbed at its own cell alone: Convex commits it after
+    everything the outranking snapshot holds, so its insert of another row never leaves the device
+    for a snapshot that predates it (mutations/settlement.yaml, Written; principles.NoLoss), and
+    its answer puts it under every floor still crossed. A reset ranked at or below the cell's
     floor, its source's rank or the greatest placed reset's above it, is absorbed, one above it is
     the new floor, and a sum always adds, for under Convex's order it commits after everything the
     answer holds. So two ends holding one answer and one set of frames render one value on every
@@ -1595,8 +1600,11 @@ Ranked:
       Projected,
       Released,
       Stamp,
+      Forked,
       fields/conflicts.Framed,
+      mutations/settlement.Written,
       principles.Deterministic,
+      principles.NoLoss,
       principles.Cost,
     ]
   source:
