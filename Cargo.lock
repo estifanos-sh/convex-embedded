@@ -1057,7 +1057,6 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "bytes",
- "getrandom 0.4.3",
  "noq-proto",
  "ring",
  "rustls",

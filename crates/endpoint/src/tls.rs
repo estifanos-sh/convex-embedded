@@ -19,6 +19,7 @@ use super::Key;
 /// docs/spec/sync/contracts.yaml, Linked; docs/spec/sync/peers.yaml, Gated
 pub static GROUPS: [&dyn SupportedKxGroup; 1] = [X25519MLKEM768];
 
+/// docs/spec/sync/peers.yaml, Connection
 const TICKETS: usize = 256;
 
 #[cfg(feature = "stream")]

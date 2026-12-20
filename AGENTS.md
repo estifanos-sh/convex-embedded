@@ -95,10 +95,12 @@ service or credential, or shared infrastructure goes to the owner.
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a
    store completion. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own
    client (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on.
-   Exactly three clocks remain, each Convex's own and on its constants: the reconnect backoff
+   Three of Convex's own clocks remain, each on its constants: the reconnect backoff
    while the network is up and the deployment unreachable, a wake at the store's next deadline (a
    scheduled job's run time, or a finished job's expiry at Convex's retention), and the 60 s
-   inactivity close of a silent socket.
+   inactivity close of a silent socket. The peer transport keeps the two its protocols impose:
+   QUIC's own timers (RFC 9000, RFC 9002) and the relay socket's reconnect on Convex's backoff
+   (`docs/spec/principles.yaml`, Events).
 4. **Reads are deterministic.** Online, an answer is the deployment's copy, loading (`undefined`)
    until it lands; offline, the store is the device's whole truth. A page appears whole, a list is
    the in-order prefix of loaded pages, and nothing renders a stand-in that later swaps. A field

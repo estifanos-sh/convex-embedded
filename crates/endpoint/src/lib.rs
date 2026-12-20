@@ -32,16 +32,22 @@ use peer::{Connected, Effect, Side, State};
 use relay::{Received, Relay};
 use tls::Tls;
 
+/// docs/spec/sync/peers.yaml, Dialed
 const PATHS: u32 = 8;
+/// docs/spec/sync/peers.yaml, Dialed
 const CANDIDATES: u8 = 32;
 
+/// docs/spec/sync/peers.yaml, Reflected
 #[cfg(feature = "stream")]
 const QAD_PORT: u16 = 7842;
 
 /// docs/spec/sync/peers.yaml, Connection
 const RESET: &str = "convex-embedded endpoint 2026-12-10 stateless reset";
 const CIDS: &str = "convex-embedded endpoint 2026-12-10 connection ids";
+/// docs/spec/sync/peers.yaml, Relayed
+const JITTER: &str = "convex-embedded endpoint 2026-12-20 relay backoff jitter";
 
+/// docs/spec/sync/peers.yaml, Reflected
 const QAD_CLOSE: u32 = 1;
 const QAD_REASON: &[u8] = b"finished";
 
@@ -413,6 +419,8 @@ struct Route {
 pub struct Endpoint {
     key: Key,
     full: Vec<u8>,
+    /// docs/spec/sync/peers.yaml, Relayed
+    jitter: ([u8; 32], u64),
     quic: noq_proto::Endpoint,
     tls: Tls,
     transport: Arc<TransportConfig>,
@@ -523,6 +531,7 @@ fn transport() -> TransportConfig {
     config
 }
 
+/// docs/spec/sync/peers.yaml, Reflected
 #[cfg(feature = "stream")]
 fn qad_transport() -> TransportConfig {
     let mut config = TransportConfig::default();
@@ -578,6 +587,7 @@ impl Endpoint {
         Some(Self {
             key,
             full,
+            jitter: (blake3::derive_key(JITTER, secret), 0),
             quic: noq_proto::Endpoint::new(Arc::new(endpoint), Some(Arc::new(server)), true),
             tls,
             transport,
@@ -649,6 +659,21 @@ impl Endpoint {
     #[must_use]
     pub fn relay_served(&self) -> bool {
         self.relay.as_ref().is_some_and(Relay::served)
+    }
+
+    /// docs/spec/sync/peers.yaml, Relayed
+    pub(crate) fn draw(&mut self) -> u64 {
+        let (key, drawn) = &mut self.jitter;
+        let mut hash = blake3::Hasher::new_keyed(key);
+        hash.update(&drawn.to_le_bytes());
+        *drawn = drawn.wrapping_add(1);
+        u64::from_le_bytes(
+            hash.finalize()
+                .as_bytes()
+                .first_chunk()
+                .copied()
+                .unwrap_or_default(),
+        )
     }
 
     #[must_use]

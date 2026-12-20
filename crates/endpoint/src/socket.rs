@@ -76,7 +76,7 @@ impl Socket {
         let reached = endpoint.relayed();
         endpoint.relay_closed();
         self.held = if reached {
-            Held::Backoff(now + self.backoff.wait())
+            Held::Backoff(now + self.backoff.wait(endpoint.draw()))
         } else {
             Held::Down
         };

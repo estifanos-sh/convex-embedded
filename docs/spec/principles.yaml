@@ -19,8 +19,22 @@ Events:
   rule: >-
     An outcome is decided by causal facts, counts or explicit state, and every wait ends when its
     event arrives; the only clocks are Convex's three: the reconnect backoff, a wake at the store's
-    next deadline, and the 60 s inactivity close of a silent socket.
+    next deadline, and the 60 s inactivity close of a silent socket; and the two of the peer
+    transport, each one its protocol imposes because no event ends its wait: QUIC's own timers
+    (loss detection and the probe timeout, RFC 9002 6; path validation, RFC 9000 8.2.4; the closing
+    and draining periods, RFC 9000 10.2; and the idle timeout, RFC 9000 10.1, which only the
+    relay's address-discovery connection keeps, sync/peers.yaml, Reflected), as a lost datagram
+    sends no event; and the relay socket's reconnect, Convex's backoff on Convex's constants, as a
+    relay lost while the network is up, like a deployment, sends no event when it returns
+    (sync/peers.yaml, Relayed).
   from: []
+  source:
+    - name: RFC 9002, QUIC Loss Detection and Congestion Control, section 6
+      what: loss detection and the probe timeout, the timers a lost packet needs since nothing reports its loss
+      url: https://www.rfc-editor.org/rfc/rfc9002#section-6
+    - name: RFC 9000, QUIC, sections 8.2.4, 10.1 and 10.2
+      what: path validation's abandonment, the idle timeout, and the closing and draining periods
+      url: https://www.rfc-editor.org/rfc/rfc9000#section-10
 
 Deterministic:
   rule: >-

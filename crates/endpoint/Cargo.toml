@@ -20,7 +20,6 @@ stream = ["dep:webpki-roots"]
 [dependencies]
 blake3 = { workspace = true }
 bytes = { workspace = true }
-getrandom04 = { workspace = true }
 noq-proto = { workspace = true }
 ring = { workspace = true }
 rustls = { workspace = true }

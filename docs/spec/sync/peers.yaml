@@ -356,7 +356,9 @@ Dialed:
     relay's among them. A path whose validation nothing
     answers ends after three probe timeouts, QUIC's own path validation (RFC 9000 8.2.4), and a
     path that validated keeps no idle deadline, so an address nothing answers costs a few
-    datagrams and never a probe for the life of the link. A QUIC connection
+    datagrams and never a probe for the life of the link. A link opens at most 8 paths at once and
+    takes at most 32 NAT traversal addresses from its far end, iroh's own limits, so an iroh
+    endpoint and this one offer each other what both accept. A QUIC connection
     opens a path only once its handshake completes (noq-proto 1.7.0, `open_path`), so one dial cannot
     try every address at once, and a dial at an address nothing answers, an emulator's view of its
     host behind its NAT among them, would wait on a handshake no event ends (principles.Events): the
@@ -403,6 +405,9 @@ Dialed:
     - name: iroh-relay 1.7.0, relay protocol v3
       what: the relay's challenge signed with the relay URL the client dialed, so no relay can replay it to another
       url: https://github.com/n0-computer/iroh/commit/d8673c65d4a6abe35d4e441662851adc057b6345
+    - name: iroh 1.7.0, src/socket.rs, MAX_MULTIPATH_PATHS and MAX_QNT_ADDRESSES
+      what: the 8 concurrent paths and 32 NAT traversal addresses iroh's endpoints set
+      url: https://docs.rs/crate/iroh/1.7.0/source/src/socket.rs
 
 Admitted:
   rule: >-
@@ -2127,12 +2132,17 @@ Connection:
     until one of these events. An endpoint that stops (its session's last handle closed, or its
     relay moved) closes every link it holds before it goes, in the turn that stops it, so each far
     end hears the close; and its core takes the stop as every link's end, so a session opened again
-    dials anew and no link outlives the endpoint that held it.
+    dials anew and no link outlives the endpoint that held it. Early data rides a TLS session ticket
+    an earlier link to that key issued; the endpoint keeps tickets for at most 256 far ends in
+    memory, rustls's own default, so a restarted endpoint's first dial to each key sends none.
   from: [Gated, Dialed, Room, principles.Events, principles.Explicit, principles.OnePath]
   source:
     - name: RFC 9000, 10.1 Idle Timeout and 10.3 Stateless Reset
       what: an absent idle timeout disables it, and a static key keeps a restarted end's resets valid
       url: https://www.rfc-editor.org/rfc/rfc9000#section-10.3
+    - name: rustls 0.23, Resumption::default
+      what: an in-memory store of session tickets for 256 servers
+      url: https://docs.rs/rustls/0.23.46/rustls/client/struct.Resumption.html#impl-Default-for-Resumption
   machine:
     states:
       Handshake: { holds: { dialed: opaque?, early: bool, kept: opaque } }
@@ -2145,6 +2155,44 @@ Connection:
       Handshake: { Connected: [Opened, Withheld, Ended, Dropped], Ended: [Ended, Dropped] }
       Withheld: { Confirmed: Ended, Ended: Ended }
       Opened: { Ended: Ended }
+
+Relayed:
+  rule: >-
+    The relay's socket is down, dialed, open, or waiting out a backoff. It is dialed when the
+    network comes online, when the device's page becomes visible, when a link is dialed through the
+    relay while the socket is down, and when its backoff is due. A socket that ends after its
+    handshake with the relay completed waits Convex's reconnect backoff before it is dialed again:
+    one second doubled for each end since the relay last served it, at most 16 seconds, each wait
+    drawn uniformly from half to one and a half times that, as Convex's own client draws it, from a
+    key the endpoint derives from the device's secret, so the endpoints of a relay that restarts
+    spread their returns and no draw can fail. A relay lost while the network is up, like a
+    deployment, sends no event when it returns, so this is the reconnect clock Convex's client keeps
+    (principles.Events). A socket that ends before its handshake completed waits for one of the
+    events above, and the network going offline drops the socket and its backoff.
+  from: [Dialed, principles.Events, principles.OnePath]
+
+Reflected:
+  rule: >-
+    A native endpoint whose relay it reaches over TLS learns the address its network shows the
+    world by QUIC address discovery at the relay's host, on iroh-relay's QUIC port 7842: it opens
+    one connection there when its relay's socket opens and when its network changes, never a second
+    while one stands, takes the address the relay observes as its reflexive address, which every
+    opened link it dialed takes as a NAT traversal candidate (Dialed), and closes the connection
+    with iroh-relay's own code 1 and reason `finished`. Its initial round-trip estimate is
+    iroh-relay's client's 111 ms, so a lost first packet is sent again within a second (RFC 9002
+    6.2), and a relay whose QUIC port nothing answers ends the connection at QUIC's idle timeout,
+    noq-proto's default of 30 seconds (principles.Events). A browser has no UDP and asks nothing.
+  from: [Dialed, Relayed, principles.Events]
+  source:
+    - name: iroh-relay 1.7.0, src/defaults.rs, DEFAULT_RELAY_QUIC_PORT
+      what: the relay's QUIC address discovery port, 7842
+      url: https://docs.rs/crate/iroh-relay/1.7.0/source/src/defaults.rs
+    - name: iroh-relay 1.7.0, src/quic.rs, QUIC_ADDR_DISC_CLOSE_CODE and QuicClient::new
+      what: the close code 1 with reason `finished`, and the client's 111 ms initial RTT
+      url: https://docs.rs/crate/iroh-relay/1.7.0/source/src/quic.rs
+    - name: noq-proto 1.7.0, TransportConfig::default
+      what: a 30 second idle timeout
+      url: https://docs.rs/crate/noq-proto/1.7.0/source/src/config/transport.rs
 
 Seat:
   rule: >-
