@@ -65,7 +65,8 @@ Clock:
     block number), bounded together by the bytes they hold. Its entries are linked in two lists in
     the order they joined them, each join taking the next ticket: a cold list of entries no read
     has hit since they last aged, and a warm list of entries a read hit or a merge carried. A hit
-    moves its entry to the warm list's back. Making room evicts the cold list's front, first aging
+    moves a cold or carried entry to the warm list's back and a warm one nowhere, its place CLOCK's
+    reference bit, so a hit costs one lookup. Making room evicts the cold list's front, first aging
     the warm list's front to the cold list's back when its ticket is older, as CLOCK's hand would
     have passed it first; one eviction ages at most one entry, so admitting a block costs the
     entries its bytes displace, never a pass over the cache. A block a long scan read enters at the
@@ -279,7 +280,10 @@ Scanned:
     double from one entry to a restart run's, descending a restart run at a time, so a scan that
     stops early parses about what it returns. Its first read of uncached blocks takes one block and
     each later one doubles, within one partition, the segments read together sharing one 512 KiB
-    readahead; past its first two blocks a scan caches what it reads cold. What scans set up (each
+    readahead; past its first two blocks a scan caches what it reads cold. While one segment holds
+    an ascending scan's next keys, up to the next key another source or a range edge holds, the
+    scan parses that segment's blocks in place, with no merge step or key copy an entry, and seeks
+    its lower bound in the first block alone. What scans set up (each
     segment's lane and reader, the merge's members and heap, key buffers and walks) is lent from
     one transaction to the next, holding no block or bytes once taken back, so a scan after the
     first allocates none of it; a merge keeps each member's reader across its slices and never

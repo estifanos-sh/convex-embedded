@@ -222,6 +222,40 @@ impl<'a> Merge<'a> {
         }
     }
 
+    /// docs/spec/storage/lsm.yaml, Scanned
+    pub(crate) fn sole(
+        &mut self,
+        stop: &mut Vec<u8>,
+    ) -> Option<(&mut crate::segment::Entries<'a>, bool)> {
+        let Heads::Read {
+            taken: Some(winner),
+        } = self.heads
+        else {
+            return None;
+        };
+        if self.descending || self.shaded.first().is_some_and(|&first| first < winner) {
+            return None;
+        }
+        stop.clear();
+        let next = self.heap.first().map(|&at| self.members[at].head.key());
+        let edge = self.edges.first().map(|&(edge, _)| edge);
+        let bounded = match (next, edge) {
+            (Some(a), Some(b)) => {
+                stop.extend_from_slice(a.min(b));
+                true
+            }
+            (Some(a), None) | (None, Some(a)) => {
+                stop.extend_from_slice(a);
+                true
+            }
+            (None, None) => false,
+        };
+        match &mut self.members[winner].source {
+            Source::Segment(entries) => Some((entries, bounded)),
+            _ => None,
+        }
+    }
+
     fn step(&mut self) -> Result<Option<Item<'a>>, Error> {
         if let Heads::Unread = self.heads {
             self.heads = Heads::Read { taken: None };

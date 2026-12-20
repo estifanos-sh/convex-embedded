@@ -256,12 +256,14 @@ impl Cache {
     fn find(&self, key: (u64, usize), touch: bool) -> Option<Unit> {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = held.entry(key)?;
+        let warm = entry.mark == Mark::Hit;
         let unit = match &entry.unit {
             Unit::Block(block) => Unit::Block(Arc::clone(block)),
             Unit::Part(part) => Unit::Part(Arc::clone(part)),
             Unit::Filter(filter) => Unit::Filter(Arc::clone(filter)),
         };
-        if touch {
+        // docs/spec/storage/lsm.yaml, Clock
+        if touch && !warm {
             held.mark(key, Mark::Hit);
         }
         Some(unit)

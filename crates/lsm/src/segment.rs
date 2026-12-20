@@ -873,6 +873,9 @@ fn short(key: &[u8], lower: Bound<&[u8]>) -> bool {
 }
 
 /// docs/spec/storage/lsm.yaml, Scanned
+pub(crate) type Taken<'v> = dyn FnMut(&[u8], Option<&[u8]>) -> std::ops::ControlFlow<()> + 'v;
+
+/// docs/spec/storage/lsm.yaml, Scanned
 enum Place {
     /// docs/spec/storage/lsm.yaml, Scanned
     Next,
@@ -898,6 +901,8 @@ pub(crate) struct Entries<'a> {
     end: End,
     /// docs/spec/storage/lsm.yaml, Scanned
     bounded: bool,
+    /// docs/spec/storage/lsm.yaml, Scanned
+    passed: bool,
 }
 
 /// docs/spec/storage/reads.md
@@ -924,10 +929,13 @@ impl Entries<'_> {
             };
             run.map_or(Place::Next, |run| Place::Below(run + 1))
         } else {
+            // docs/spec/storage/lsm.yaml, Scanned
             let run = match self.lower {
+                Bound::Included(_) | Bound::Excluded(_) if self.passed => None,
                 Bound::Included(bound) | Bound::Excluded(bound) => block.run(bound)?,
                 Bound::Unbounded => None,
             };
+            self.passed = true;
             Place::At(run.map_or_default(|run| block.restart(run)))
         };
         self.block = Some(block);
@@ -997,6 +1005,92 @@ impl Entries<'_> {
             self.block = None;
         }
         Ok(parsed)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Scanned
+    pub(crate) fn drain(
+        &mut self,
+        stop: Option<&[u8]>,
+        visit: &mut Taken<'_>,
+    ) -> Result<bool, Error> {
+        if let Some(current) = &self.current {
+            while self.slot < current.len() {
+                let at = self.slot;
+                if stop.is_some_and(|stop| current.key(at) >= stop) {
+                    return Ok(false);
+                }
+                self.slot += 1;
+                if visit(current.key(at), current.value(at)).is_break() {
+                    return Ok(true);
+                }
+            }
+        }
+        if let End::Failed(_) = self.end
+            && let End::Failed(error) = std::mem::replace(&mut self.end, End::Reached)
+        {
+            return Err(error);
+        }
+        loop {
+            if self.block.is_none() {
+                self.bound()?;
+                if self.end.reached() {
+                    return Ok(false);
+                }
+                match self.blocks.next() {
+                    None => return Ok(false),
+                    Some(block) => self.enter(block?)?,
+                }
+            }
+            let Place::At(mut at) = self.place else {
+                return Ok(false);
+            };
+            let Some(block) = self.block.take() else {
+                return Ok(false);
+            };
+            let mut parsed = 0;
+            while at < block.end {
+                let (entry, next) = block.entry(at)?;
+                if let Some(stop) = stop {
+                    let prefix = self
+                        .key
+                        .get(..entry.shared)
+                        .ok_or_else(|| malformed("a prefix longer than the key before it"))?;
+                    let head = stop.get(..prefix.len().min(stop.len())).unwrap_or_default();
+                    let reached = match prefix.cmp(head) {
+                        std::cmp::Ordering::Equal => {
+                            prefix.len() > stop.len() || entry.suffix >= &stop[prefix.len()..]
+                        }
+                        order => order == std::cmp::Ordering::Greater,
+                    };
+                    if reached {
+                        self.place = Place::At(at);
+                        self.block = Some(block);
+                        self.blocks.segment.cache.decoded(parsed);
+                        return Ok(false);
+                    }
+                }
+                parsed += 1;
+                rebuild(self.key, &entry)?;
+                at = next;
+                if past(self.key, self.upper) {
+                    self.end = End::Reached;
+                    self.blocks.segment.cache.decoded(parsed);
+                    return Ok(false);
+                }
+                if short(self.key, self.lower) {
+                    continue;
+                }
+                let value = entry.value.map(|range| &block.entries()[range]);
+                if visit(self.key, value).is_break() {
+                    self.place = Place::At(at);
+                    self.block = Some(block);
+                    self.blocks.segment.cache.decoded(parsed);
+                    return Ok(true);
+                }
+            }
+            self.blocks.segment.cache.decoded(parsed);
+            self.place = Place::Next;
+        }
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
@@ -1111,6 +1205,7 @@ impl<'a> Entries<'a> {
                 return Ok(());
             }
             self.lower = Bound::Included(key);
+            self.passed = false;
             let floor = if self.block.is_some() {
                 blocks.last
             } else {
@@ -1874,6 +1969,7 @@ impl Segment {
             take: 1,
             end: End::Open,
             bounded: false,
+            passed: false,
         })
     }
 }

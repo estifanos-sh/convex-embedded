@@ -1,6 +1,6 @@
 //! docs/spec/storage/lsm.yaml, Versioned
 
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
 use crate::Error;
@@ -11,7 +11,7 @@ use crate::memtable::Memtable;
 use crate::merge::{Member, Merge};
 use crate::notes::Notes;
 use crate::ranged::Ranged;
-use crate::segment::{Lane, Near, RESTART, Reach, Segment};
+use crate::segment::{Lane, Near, RESTART, Reach, Segment, Taken};
 use crate::sorted::{Draft, Kept, Sorted};
 use crate::staged::{Layer, Staged};
 
@@ -585,6 +585,7 @@ impl Version {
             first,
             last,
             runs,
+            stop,
         } = scratch;
         runs.begin();
         for lane in lanes.iter_mut().take(segments) {
@@ -617,32 +618,30 @@ impl Version {
         let mut visited = 0;
         let mut stepped = 0;
         let mut dead = 0;
-        let mut ended = true;
-        for item in merge.by_ref() {
+        let mut take = |key: &[u8], value: Option<&[u8]>| {
             if visited >= limit {
-                ended = false;
-                break;
+                return ControlFlow::Break(());
             }
-            let item = item?;
             stepped += 1;
-            if let Some(value) = item.value() {
+            if let Some(value) = value {
                 visited += 1;
-                runs.live(item.key(), (lower, upper), descending);
-                if visit(item.key(), value).is_break() || visited >= limit {
-                    ended = false;
-                    break;
+                runs.live(key, (lower, upper), descending);
+                if visit(key, value).is_break() || visited >= limit {
+                    return ControlFlow::Break(());
                 }
             } else {
-                runs.dead(item.key());
+                runs.dead(key);
                 if dead == 0 {
                     first.clear();
-                    first.extend_from_slice(item.key());
+                    first.extend_from_slice(key);
                 }
                 dead += 1;
                 last.clear();
-                last.extend_from_slice(item.key());
+                last.extend_from_slice(key);
             }
-        }
+            ControlFlow::Continue(())
+        };
+        let ended = drained(&mut merge, stop, &mut take)?;
         if ended {
             runs.end((lower, upper), descending);
         }
@@ -665,6 +664,24 @@ impl Version {
                 .then(|| (std::mem::take(first), std::mem::take(last))),
             run: runs.found(),
         })
+    }
+}
+
+/// docs/spec/storage/lsm.yaml, Scanned
+fn drained(merge: &mut Merge<'_>, stop: &mut Vec<u8>, take: &mut Taken<'_>) -> Result<bool, Error> {
+    loop {
+        if let Some((entries, bounded)) = merge.sole(stop)
+            && entries.drain(bounded.then_some(stop.as_slice()), take)?
+        {
+            return Ok(false);
+        }
+        let Some(item) = merge.next() else {
+            return Ok(true);
+        };
+        let item = item?;
+        if take(item.key(), item.value()).is_break() {
+            return Ok(false);
+        }
     }
 }
 
@@ -699,6 +716,8 @@ pub struct Scratch {
     first: Vec<u8>,
     last: Vec<u8>,
     runs: Runs,
+    /// docs/spec/storage/lsm.yaml, Scanned
+    stop: Vec<u8>,
 }
 
 /// docs/spec/storage/lsm.yaml, Buried
