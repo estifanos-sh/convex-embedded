@@ -105,7 +105,7 @@ internal class Device private constructor(
   private var cache: String? = null
   private var platform: Platform? = null
 
-  override val executor = Executors.newSingleThreadExecutor { Thread(it, "convex-embedded-host") }
+  override val executor = Executors.newSingleThreadExecutor { Thread(it, "embedded-device") }
   override val host = executor.asCoroutineDispatcher()
   override val scope = CoroutineScope(SupervisorJob() + host)
 
