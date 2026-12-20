@@ -1,0 +1,1137 @@
+// node --import ./packages/embedded/bench/p2p/hook.ts packages/embedded/bench/scale.ts [options]
+//
+// The notes demo at enterprise scale: a private local backend (`tools/backend.ts`) holding the
+// demo, seeded through the deployment's own functions as a signed-in user calls them, and Node
+// devices on the addon (`bench/scale/device.ts`) that join, scroll, open, type and create the way
+// the apps do. Each size axis runs at N and at 10N, so each operation's counted work a unit at
+// both sizes says whether it grows (Principle 8: more than twofold at tenfold is red). Every timed
+// operation is reported as p50, p99 and worst; the backend's runs, documents read and written per
+// operation come from its function log (`runner/functions.ts`). Reports land in
+// `target/bench/scale/`. Never shipped.
+//
+//   --axes pages,blocks,history,spaces,devices   the axes to run (default all)
+//   --pages 800,8000        pages in one space
+//   --blocks 400,4000       blocks on one page, scrolled 64 a page
+//   --history 1000,10000    edits of one block, and a body of 64 KiB beside it
+//   --spaces 10,100         spaces of one user, 10 pages each
+//   --devices 5,50          devices holding one space while another writes
+//   --web 300,3000          pages in a space the web demo shows, scrolls and adds to
+//   --samples 50            creates, keystrokes and remote changes measured a size
+//   --out target/bench/scale  where the report goes
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
+
+import { Backend } from "../../../tools/backend.ts";
+import { signingKey } from "./benchkey.ts";
+import { LogTail } from "./logtail.ts";
+import { exec } from "./p2p/host.ts";
+import { Passkey, type Tokens } from "./p2p/passkey.ts";
+import { Functions, type Window } from "./runner/functions.ts";
+import { MUTATIONS, SCROLL, Web } from "./scale/web.ts";
+import { record, text } from "../src/lib/record.ts";
+
+const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const CONVEX = join(ROOT, "node_modules/.bin/convex");
+
+/** The relying party the deployment takes when `RP_ID` and `RP_ORIGINS` are unset. */
+const ORIGIN = "http://localhost:5173";
+const USER = "scale";
+
+const { values } = parseArgs({
+  options: {
+    axes: { type: "string", default: "pages,blocks,history,spaces,devices" },
+    pages: { type: "string", default: "800,8000" },
+    blocks: { type: "string", default: "400,4000" },
+    history: { type: "string", default: "1000,10000" },
+    spaces: { type: "string", default: "10,100" },
+    devices: { type: "string", default: "5,50" },
+    web: { type: "string", default: "300,3000" },
+    samples: { type: "string", default: "50" },
+    keep: { type: "boolean", default: false },
+    out: { type: "string", default: "target/bench/scale" },
+    hold: { type: "boolean", default: false },
+  },
+});
+const OUT = join(ROOT, values.out);
+const sizes = (list: string): number[] => list.split(",").map(Number);
+const axes = new Set(values.axes.split(","));
+if (values.axes === "pages,blocks,history,spaces,devices") axes.add("web");
+const SAMPLES = Number(values.samples);
+
+// ---- numbers ---------------------------------------------------------------------------------
+
+interface Spread {
+  n: number;
+  p50: number;
+  p99: number;
+  max: number;
+}
+
+const spread = (samples: readonly number[]): Spread => {
+  const sorted = [...samples].sort((a, b) => a - b);
+  const at = (q: number): number =>
+    sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)] ?? NaN;
+  const round = (value: number): number => Math.round(value * 10) / 10;
+  return { n: sorted.length, p50: round(at(0.5)), p99: round(at(0.99)), max: round(at(1)) };
+};
+
+/** Every measured row: an axis at a size, an operation, its times and its counted work. */
+interface Row {
+  axis: string;
+  size: number;
+  operation: string;
+  ms?: Spread;
+  counted?: Record<string, number>;
+}
+const rows: Row[] = [];
+const windows: Window[] = [];
+/** Which window each row's counted work is read from, and how many operations it held. */
+const counting = new Map<Row, { window: string; units: number }>();
+
+const timed = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+  const first = Date.now() / 1000;
+  try {
+    return await run();
+  } finally {
+    windows.push({ name, first, last: Date.now() / 1000 + 0.05 });
+  }
+};
+
+const report = (row: Row, window?: string, units = 1): void => {
+  rows.push(row);
+  if (window !== undefined) counting.set(row, { window, units });
+  const ms = row.ms === undefined ? "" : ` p50 ${row.ms.p50} p99 ${row.ms.p99} max ${row.ms.max}`;
+  console.log(`${row.axis} ${row.size} ${row.operation}${ms} ${JSON.stringify(row.counted ?? {})}`);
+};
+
+// ---- deployment ------------------------------------------------------------------------------
+
+const scratch = mkdtempSync(join(tmpdir(), "scale-"));
+const fetching = join(scratch, "fetch");
+mkdirSync(fetching);
+writeFileSync(
+  join(fetching, "package.json"),
+  JSON.stringify({ private: true, dependencies: { convex: "*" } }),
+);
+const backend = await Backend.open(`scale-${process.pid}`, CONVEX, fetching);
+const project = join(scratch, "project");
+mkdirSync(project);
+writeFileSync(
+  join(project, "package.json"),
+  JSON.stringify({ private: true, dependencies: { convex: "*" } }),
+);
+writeFileSync(
+  join(project, "convex.json"),
+  JSON.stringify({ functions: relative(project, join(ROOT, "demos/notes/convex")) }),
+);
+const options = { cwd: project, env: backend.env };
+await exec(CONVEX, ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"], options);
+mkdirSync(OUT, { recursive: true });
+const logPath = join(OUT, "functions.jsonl");
+const logs = LogTail.open(
+  CONVEX,
+  ["logs", "--jsonl", "--success", "--history"],
+  { cwd: project, env: { ...process.env, ...backend.env } },
+  logPath,
+);
+
+// The demo's generated module with its device-only modules by absolute URL, as `bench/p2p.ts`
+// packs it for its Node device.
+const keyFile = join(scratch, "pack.pem");
+writeFileSync(keyFile, signingKey);
+const packed = join(scratch, "app");
+await exec(
+  process.execPath,
+  [
+    join(ROOT, "node_modules/@estifanos-sh/convex-embedded/dist/internal/platform.mjs"),
+    "pack",
+    join(ROOT, "demos/notes"),
+    packed,
+    "contract",
+  ],
+  { env: { CONVEX_EMBEDDED_SIGNING_KEY_FILE: keyFile } },
+);
+const application = join(packed, "contract.ts");
+const local = (name: string) => pathToFileURL(join(ROOT, `demos/notes/local/${name}.ts`)).href;
+writeFileSync(
+  application,
+  [
+    `export * from ${JSON.stringify(pathToFileURL(join(ROOT, "demos/notes/convex/_embedded/contract.ts")).href)};`,
+    `export const localModules = ${JSON.stringify(Object.fromEntries(["attachments", "pins", "recent"].map((n) => [`local/${n}`, local(n)])))};`,
+  ].join("\n"),
+);
+
+// ---- the hosted writer: the deployment's functions as a signed-in client calls them ----------
+
+const passkeyFile = join(scratch, "scale.passkey");
+const passkey = new Passkey(passkeyFile, ORIGIN);
+let tokens: Tokens = await passkey.signIn(backend.url, USER);
+
+class Hosted {
+  private client = new ConvexHttpClient(backend.url);
+  private tokens: Tokens;
+  constructor(signed: Tokens) {
+    this.tokens = signed;
+    this.client.setAuth(signed.access);
+  }
+
+  private async refresh(): Promise<void> {
+    this.tokens = (await Passkey.refreshed(backend.url, this.tokens.refresh)) ?? this.tokens;
+    this.client.setAuth(this.tokens.access);
+  }
+  async query(name: string, args: Record<string, Value>): Promise<unknown> {
+    try {
+      return await this.client.query(makeFunctionReference<"query">(name), args);
+    } catch (error) {
+      if (!/Unauthenticated|NOT_SIGNED|InvalidAuthHeader|expired/.test(String(error))) throw error;
+      await this.refresh();
+      return await this.client.query(makeFunctionReference<"query">(name), args);
+    }
+  }
+
+  async mutation(name: string, args: Record<string, Value>): Promise<unknown> {
+    try {
+      return await this.client.mutation(makeFunctionReference<"mutation">(name), args);
+    } catch (error) {
+      if (!/Unauthenticated|NOT_SIGNED|InvalidAuthHeader|expired/.test(String(error))) throw error;
+      await this.refresh();
+      return await this.client.mutation(makeFunctionReference<"mutation">(name), args);
+    }
+  }
+}
+const hosted = new Hosted(tokens);
+
+// ---- devices ---------------------------------------------------------------------------------
+
+class Device {
+  private readonly child: ChildProcess;
+  private readonly pending = new Map<number, PromiseWithResolvers<unknown>>();
+  private next = 0;
+  readonly store: string;
+
+  constructor(store: string) {
+    this.store = store;
+    this.child = spawn(
+      process.execPath,
+      [
+        "--import",
+        join(ROOT, "packages/embedded/bench/p2p/hook.ts"),
+        join(ROOT, "packages/embedded/bench/scale/device.ts"),
+        application,
+        backend.url,
+        passkeyFile,
+        ORIGIN,
+        USER,
+      ],
+      { stdio: ["pipe", "pipe", "inherit"], cwd: ROOT },
+    );
+    this.child.once("exit", (code) => {
+      for (const waiting of this.pending.values())
+        waiting.reject(new Error(`device exited ${String(code)}`));
+      this.pending.clear();
+    });
+    createInterface({ input: this.child.stdout ?? process.stdin }).on("line", (line) => {
+      let said: Record<string, unknown> | undefined;
+      try {
+        said = record(JSON.parse(line));
+      } catch {
+        return;
+      }
+      const waiting = this.pending.get(Number(said?.id));
+      if (waiting === undefined) return;
+      this.pending.delete(Number(said?.id));
+      if (said?.error !== undefined) waiting.reject(new Error(String(said.error)));
+      else waiting.resolve(said?.answer);
+    });
+  }
+
+  ask<T = Record<string, number>>(op: string, request: Record<string, unknown> = {}): Promise<T> {
+    const id = this.next++;
+    const waiting = Promise.withResolvers<unknown>();
+    // A device that exits fails what it was asked; a caller that stopped waiting never hears it.
+    waiting.promise.catch(() => undefined);
+    this.pending.set(id, waiting);
+    this.child.stdin?.write(`${JSON.stringify({ id, op, ...request })}\n`);
+    return waiting.promise as Promise<T>;
+  }
+
+  start(online = true) {
+    return this.ask("start", { path: join(this.store, "store.db"), online });
+  }
+
+  hold(tag: string, name: string, args: Record<string, Value> = {}) {
+    return this.ask<{ ms: number; bytes: number; rows: number }>("hold", {
+      tag,
+      name,
+      args,
+      parallel: true,
+    });
+  }
+
+  until(tag: string, needle: string) {
+    return this.ask<{ ms: number; answers: number }>("until", { tag, needle, parallel: true });
+  }
+
+  mutate(name: string, args: Record<string, Value>) {
+    return this.ask<{ ms: number; value: unknown }>("mutate", { name, args });
+  }
+
+  async end(): Promise<void> {
+    if (this.child.exitCode !== null) return;
+    const exited = new Promise((resolve) => this.child.once("exit", resolve));
+    this.child.stdin?.write(`${JSON.stringify({ id: -1, op: "exit" })}\n`);
+    await exited;
+  }
+}
+
+let stores = 0;
+const started: Device[] = [];
+const device = (): Device => {
+  const made = new Device(join(scratch, `store-${stores++}`));
+  started.push(made);
+  return made;
+};
+
+/**
+ * The user's first device, which minted the account's key and so writes every space's keyring:
+ * every axis's writes are its, as one person's laptop. A second device of the account reads.
+ */
+let writer: Device | undefined;
+const writing = async (): Promise<Device> => {
+  if (writer !== undefined) return writer;
+  writer = device();
+  await writer.start();
+  return writer;
+};
+
+// ---- seeding ---------------------------------------------------------------------------------
+
+/**
+ * A shared space made by a device (its `readers` row is a keyring's, which only a device writes),
+ * by the id the deployment gave it once the device's push landed.
+ */
+const space = async (owner: Device, name: string): Promise<string> => {
+  await owner.mutate("spaces:create", { kind: "shared", name });
+  await owner.ask("idle");
+  const listed = await hosted.query("spaces:list", {});
+  for (const row of Array.isArray(listed) ? listed : []) {
+    const id = text(record(record(row)?.space)?._id);
+    if (text(record(record(row)?.name)?.name) === name && id !== undefined) return id;
+  }
+  throw new Error(`no space ${name} on the deployment`);
+};
+
+/** `count` pages in `space` through `pages:create`, a hosted call each: their ids and times. */
+const seedPages = async (
+  space: string,
+  count: number,
+  from = 0,
+  writer = hosted,
+): Promise<{ ids: string[]; ms: number[]; refused?: string }> => {
+  const ids: string[] = [];
+  const ms: number[] = [];
+  for (let at = from; at < from + count; at++) {
+    const began = performance.now();
+    try {
+      ids.push(
+        text(
+          await writer.mutation("pages:create", {
+            space,
+            parent: null,
+            after: null,
+            title: `Note ${at} ${"lorem ipsum ".repeat(3)}`,
+          }),
+        ) ?? "",
+      );
+    } catch (error) {
+      return { ids, ms, refused: `${at}: ${String(error).slice(0, 300)}` };
+    }
+    ms.push(performance.now() - began);
+  }
+  return { ids, ms };
+};
+
+// ---- axes ------------------------------------------------------------------------------------
+
+const memory = async (at: Device): Promise<number> =>
+  Math.round(((await at.ask("memory")).rss ?? 0) / 2 ** 20);
+
+/**
+ * One space of `size` pages: seeding each page, a cold device joining it as the sidebar does, a
+ * warm reopen, a note created on the device, and a remote title change reaching it.
+ */
+const pagesAxis = async (size: number): Promise<void> => {
+  const owner = await writing();
+  const id = await space(owner, `Pages ${size}`);
+  const seeded = await timed(`pages ${size} seed`, () => seedPages(id, size));
+  report(
+    { axis: "pages", size, operation: "seed pages:create (hosted)", ms: spread(seeded.ms) },
+    `pages ${size} seed`,
+    seeded.ms.length,
+  );
+  if (seeded.refused !== undefined) console.log(`pages ${size}: refused at ${seeded.refused}`);
+
+  const cold = device();
+  const opened = await timed(`pages ${size} cold`, async () => {
+    const start = await cold.start();
+    const shown = await Promise.all([
+      cold.hold("me", "people:me"),
+      cold.hold("spaces", "spaces:list"),
+      cold.hold("space", "spaces:get", { id }),
+      cold.hold("pages", "pages:list", { space: id }),
+    ]);
+    return { start, shown };
+  });
+  report({ axis: "pages", size, operation: "cold store open", ms: spread([opened.start.ms]) });
+  report(
+    {
+      axis: "pages",
+      size,
+      operation: "cold join: pages:list first answer",
+      ms: spread([opened.shown[3]?.ms ?? NaN]),
+      counted: { bytes: opened.shown[3]?.bytes ?? 0, rows: opened.shown[3]?.rows ?? 0 },
+    },
+    `pages ${size} cold`,
+  );
+  report({
+    axis: "pages",
+    size,
+    operation: "cold join: device memory MiB",
+    counted: { rss: await memory(cold) },
+  });
+
+  // The device that made the space, which holds its keys, writes; it catches up first.
+  const caught = await owner.hold("pages", "pages:list", { space: id });
+  await owner.hold("space", "spaces:get", { id });
+  report({ axis: "pages", size, operation: "owner catch-up: pages:list", ms: spread([caught.ms]) });
+  const creates: number[] = [];
+  const shownAfter: number[] = [];
+  await timed(`pages ${size} create`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const title = `Fresh ${size}-${at}`;
+      const made = await owner.mutate("pages:create", {
+        space: id,
+        parent: null,
+        after: null,
+        title,
+      });
+      creates.push(made.ms);
+      // The new row reaching the list the sidebar holds: what a person sees after New page.
+      shownAfter.push((await owner.until("pages", text(made.value) ?? title)).ms + made.ms);
+    }
+    await owner.ask("idle");
+  });
+  report(
+    { axis: "pages", size, operation: "create note on device (call)", ms: spread(creates) },
+    `pages ${size} create`,
+    SAMPLES,
+  );
+  report({ axis: "pages", size, operation: "create note shown in list", ms: spread(shownAfter) });
+  await owner.ask("release");
+  await cold.ask("answers");
+
+  const changes: number[] = [];
+  const answered: number[] = [];
+  await timed(`pages ${size} remote`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const page = seeded.ids[(at * 7919) % seeded.ids.length] ?? "";
+      const needle = `Moved ${size}-${at}`;
+      const shown = cold.until("pages", needle);
+      const began = performance.now();
+      await hosted.mutation("pages:editTitle", { space: id, id: page, title: needle });
+      const seen = await shown;
+      changes.push(performance.now() - began);
+      answered.push(seen.answers);
+    }
+  });
+  report(
+    {
+      axis: "pages",
+      size,
+      operation: "remote title change shown",
+      ms: spread(changes),
+      counted: { answersPerChange: spread(answered).p50 },
+    },
+    `pages ${size} remote`,
+    SAMPLES,
+  );
+  await cold.ask("close");
+
+  const warm = await timed(`pages ${size} warm`, async () => {
+    const start = await cold.start();
+    const list = await cold.hold("pages", "pages:list", { space: id });
+    return { start, list };
+  });
+  report({ axis: "pages", size, operation: "warm store open", ms: spread([warm.start.ms]) });
+  report(
+    {
+      axis: "pages",
+      size,
+      operation: "warm reopen: pages:list first answer",
+      ms: spread([warm.list.ms]),
+    },
+    `pages ${size} warm`,
+  );
+  await cold.ask("close");
+  const offline = await (async () => {
+    const start = await cold.start(false);
+    const list = await cold.hold("pages", "pages:list", { space: id });
+    return { start, list };
+  })();
+  report({
+    axis: "pages",
+    size,
+    operation: "offline reopen: pages:list first answer",
+    ms: spread([offline.list.ms]),
+  });
+  await cold.end();
+};
+
+/** One page of `size` blocks: seeding, scrolling it 64 a page, opening it, and typing in it. */
+const blocksAxis = async (size: number): Promise<void> => {
+  const owner = await writing();
+  const id = await space(owner, `Blocks ${size}`);
+  const page = text(
+    await hosted.mutation("pages:create", { space: id, parent: null, after: null, title: "Long" }),
+  );
+  if (page === undefined) throw new Error("no page");
+  const ms: number[] = [];
+  let after: string | null = null;
+  const keys: string[] = [];
+  await timed(`blocks ${size} seed`, async () => {
+    for (let at = 0; at < size; at++) {
+      const key = crypto.randomUUID();
+      const began = performance.now();
+      await hosted.mutation("blocks:insert", {
+        space: id,
+        page,
+        parent: null,
+        after,
+        key,
+        type: "paragraph",
+        props: {},
+        text: `Paragraph ${at}: ${"the quick brown fox jumps over the lazy dog ".repeat(4)}`,
+      });
+      ms.push(performance.now() - began);
+      after = key;
+      keys.push(key);
+    }
+  });
+  report(
+    { axis: "blocks", size, operation: "seed blocks:insert (hosted)", ms: spread(ms) },
+    `blocks ${size} seed`,
+    size,
+  );
+
+  const reader = device();
+  await reader.start();
+  await reader.ask("counters");
+  // A note's view, as the web editor opens it: each query alone, so one refused names itself, and
+  // each also asked of the deployment as plain Convex runs it, so a device-only refusal shows.
+  const queries: [string, string, Record<string, Value>][] = [
+    ["get", "pages:get", { id: page }],
+    ["edited", "pages:edited", { id: page }],
+    ["outline", "pages:outline", { id: page }],
+    ...(process.env.SKIP_NEWEST === "1"
+      ? []
+      : [["newest", "rev:newest", { id: page }] as [string, string, Record<string, Value>]]),
+    ["first", "pages:blocks", { id: page, paginationOpts: { numItems: 64, cursor: null } }],
+  ];
+  const open = await timed(`blocks ${size} open`, () =>
+    Promise.all(
+      queries.map(([tag, name, args]) =>
+        reader.hold(tag, name, args).then(
+          (answer) => ({ tag, ...answer, error: undefined }),
+          (error: unknown) => ({ tag, ms: NaN, bytes: 0, rows: 0, error: String(error) }),
+        ),
+      ),
+    ),
+  );
+  // Where the device spent the open: the client's spans by name, summed.
+  writeFileSync(
+    join(OUT, `blocks-${size}-open-spans.json`),
+    JSON.stringify(await reader.ask("counters"), null, 2),
+  );
+  for (const [tag, name, args] of queries) {
+    const began = performance.now();
+    const deployed = await hosted.query(name, args).then(
+      () => undefined,
+      (error: unknown) => String(error).slice(0, 200),
+    );
+    const held = open.find((one) => one.tag === tag);
+    report({
+      axis: "blocks",
+      size,
+      operation: `open ${name}: device ${held?.error === undefined ? "answered" : `refused (${held.error.slice(0, 160)})`}; deployment ${deployed === undefined ? "answered" : `refused (${deployed})`}`,
+      ms: spread([held?.ms ?? NaN]),
+      counted: { deploymentMs: Math.round(performance.now() - began) },
+    });
+  }
+  report(
+    {
+      axis: "blocks",
+      size,
+      operation: "note open (all five queries answered)",
+      ms: spread([Math.max(...open.map((one) => one.ms))]),
+      counted: { bytes: open.reduce((sum, one) => sum + one.bytes, 0) },
+    },
+    `blocks ${size} open`,
+  );
+  const scrolled = await timed(`blocks ${size} scroll`, () =>
+    reader.ask<{ pages: number[]; bytes: number[]; rows: number }>("scroll", {
+      tag: "scroll",
+      name: "pages:blocks",
+      args: { id: page },
+      numItems: 64,
+    }),
+  );
+  report(
+    {
+      axis: "blocks",
+      size,
+      operation: "scroll: each next page (64 rows)",
+      ms: spread(scrolled.pages.slice(1)),
+      counted: { pages: scrolled.pages.length, rows: scrolled.rows },
+    },
+    `blocks ${size} scroll`,
+    scrolled.pages.length,
+  );
+  report({
+    axis: "blocks",
+    size,
+    operation: "scroll: first page",
+    ms: spread(scrolled.pages.slice(0, 1)),
+  });
+  report({
+    axis: "blocks",
+    size,
+    operation: "scrolled to the end: device memory MiB",
+    counted: { rss: await memory(reader) },
+  });
+  await reader.end();
+  // The editor as the space's maker holds it: the sidebar's spaces, the page and its first 64
+  // blocks.
+  await Promise.all([
+    owner.hold("spaces", "spaces:list"),
+    owner.hold("get", "pages:get", { id: page }),
+    owner.hold("outline", "pages:outline", { id: page }),
+    owner.hold("first", "pages:blocks", {
+      id: page,
+      paginationOpts: { numItems: 64, cursor: null },
+    }),
+  ]);
+  await owner.ask("answers");
+  await owner.ask("counters");
+  const keystrokes: number[] = [];
+  const key = keys[0] ?? "";
+  let typed = "";
+  await timed(`blocks ${size} keystroke`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const base = typed;
+      typed += "abcdefghij"[at % 10];
+      keystrokes.push(
+        (await owner.mutate("blocks:type", { space: id, block: key, text: typed, base })).ms,
+      );
+    }
+    await owner.ask("idle");
+  });
+  writeFileSync(
+    join(OUT, `blocks-${size}-keystroke-spans.json`),
+    JSON.stringify(await owner.ask("counters"), null, 2),
+  );
+  const answers = await owner.ask("answers");
+  const rerenders = Object.values(answers).reduce((sum, count) => sum + count, 0);
+  report(
+    {
+      axis: "blocks",
+      size,
+      operation: "keystroke on device (call)",
+      ms: spread(keystrokes),
+      counted: { answersPerKeystroke: Math.round((rerenders / SAMPLES) * 10) / 10 },
+    },
+    `blocks ${size} keystroke`,
+    SAMPLES,
+  );
+  await owner.ask("release");
+};
+
+/** One block edited `size` times beside a 64 KiB body: opening its page, and typing on. */
+const historyAxis = async (size: number): Promise<void> => {
+  const owner = await writing();
+  const id = await space(owner, `History ${size}`);
+  const page = text(
+    await hosted.mutation("pages:create", {
+      space: id,
+      parent: null,
+      after: null,
+      title: "Edited",
+    }),
+  );
+  if (page === undefined) throw new Error("no page");
+  const body = crypto.randomUUID();
+  const large = "All work and no play makes a long body. ".repeat(1600);
+  await hosted.mutation("blocks:insert", {
+    space: id,
+    page,
+    parent: null,
+    after: null,
+    key: body,
+    type: "paragraph",
+    props: {},
+    text: large,
+  });
+  const key = crypto.randomUUID();
+  await hosted.mutation("blocks:insert", {
+    space: id,
+    page,
+    parent: null,
+    after: body,
+    key,
+    type: "paragraph",
+    props: {},
+    text: "",
+  });
+  const ms: number[] = [];
+  let typed = "";
+  await timed(`history ${size} seed`, async () => {
+    for (let at = 0; at < size; at++) {
+      // A typist's run: append, and every eighth keystroke delete back one.
+      typed = at % 8 === 7 ? typed.slice(0, -1) : typed + "etaoin shrdlu"[at % 13];
+      const began = performance.now();
+      await hosted.mutation("blocks:type", { space: id, block: key, text: typed });
+      ms.push(performance.now() - began);
+    }
+  });
+  report(
+    { axis: "history", size, operation: "seed blocks:type (hosted)", ms: spread(ms) },
+    `history ${size} seed`,
+    size,
+  );
+  console.log(`history ${size}: space ${id} page ${page} block ${key}`);
+  const reader = device();
+  await reader.start();
+  const open = await timed(`history ${size} open`, async () =>
+    Promise.all([
+      reader.hold("get", "pages:get", { id: page }),
+      reader.hold("outline", "pages:outline", { id: page }),
+      reader.hold("first", "pages:blocks", {
+        id: page,
+        paginationOpts: { numItems: 64, cursor: null },
+      }),
+    ]),
+  );
+  report(
+    {
+      axis: "history",
+      size,
+      operation: "note open, long history + 64 KiB body",
+      ms: spread([Math.max(...open.map((one) => one.ms))]),
+      counted: { bytes: open.reduce((sum, one) => sum + one.bytes, 0) },
+    },
+    `history ${size} open`,
+  );
+  report({
+    axis: "history",
+    size,
+    operation: "reader memory MiB",
+    counted: { rss: await memory(reader) },
+  });
+  await reader.end();
+  await Promise.all([
+    owner.hold("get", "pages:get", { id: page }),
+    owner.hold("first", "pages:blocks", {
+      id: page,
+      paginationOpts: { numItems: 64, cursor: null },
+    }),
+  ]);
+  const keystrokes: number[] = [];
+  await timed(`history ${size} keystroke`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const base = typed;
+      typed += "x";
+      keystrokes.push(
+        (await owner.mutate("blocks:type", { space: id, block: key, text: typed, base })).ms,
+      );
+    }
+    await owner.ask("idle");
+  });
+  report(
+    { axis: "history", size, operation: "keystroke on device (call)", ms: spread(keystrokes) },
+    `history ${size} keystroke`,
+    SAMPLES,
+  );
+  await owner.ask("release");
+};
+
+/** One user in `size` spaces of 10 pages each: a cold device listing them and every space's pages. */
+const spacesAxis = async (size: number): Promise<void> => {
+  const owner = await writing();
+  const ids: string[] = [];
+  await timed(`spaces ${size} seed`, async () => {
+    for (let at = 0; at < size; at++) {
+      const id = await space(owner, `Team ${size}-${at}`);
+      ids.push(id);
+      await seedPages(id, 10);
+    }
+    await owner.ask("idle");
+  });
+  await owner.ask("release");
+  const cold = device();
+  const start = await cold.start();
+  const listed = await timed(`spaces ${size} list`, () => cold.hold("spaces", "spaces:list"));
+  report(
+    {
+      axis: "spaces",
+      size,
+      operation: "cold: spaces:list first answer",
+      ms: spread([listed.ms]),
+      counted: { bytes: listed.bytes, open: Math.round(start.ms) },
+    },
+    `spaces ${size} list`,
+  );
+  // The sidebar: every space's pages, held at once.
+  const sidebar = await timed(`spaces ${size} sidebar`, () =>
+    Promise.all(ids.map((id, at) => cold.hold(`pages-${at}`, "pages:list", { space: id }))),
+  );
+  report(
+    {
+      axis: "spaces",
+      size,
+      operation: "sidebar: every space's pages:list answered",
+      ms: spread([Math.max(...sidebar.map((one) => one.ms))]),
+    },
+    `spaces ${size} sidebar`,
+    size,
+  );
+  report({
+    axis: "spaces",
+    size,
+    operation: "device memory MiB",
+    counted: { rss: await memory(cold) },
+  });
+  await cold.end();
+};
+
+/** `size` devices holding one space's list while a hosted writer retitles its pages. */
+const devicesAxis = async (size: number): Promise<void> => {
+  const owner = await writing();
+  const id = await space(owner, `Devices ${size}`);
+  await owner.ask("release");
+  const seeded = await seedPages(id, 200);
+  const devices = Array.from({ length: size }, device);
+  // One user's simultaneous sign-ins contend on Convex Auth's `sessions` row until its retries
+  // run out, so devices sign in one after another, as people's devices do.
+  for (const one of devices) await one.start();
+  await Promise.all(devices.map((one) => one.hold("pages", "pages:list", { space: id })));
+  const latencies: number[] = [];
+  await timed(`devices ${size} remote`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const needle = `Fan ${size}-${at}`;
+      const shown = devices.map((one) => one.until("pages", needle));
+      const began = performance.now();
+      await hosted.mutation("pages:editTitle", {
+        space: id,
+        id: seeded.ids[at % seeded.ids.length] ?? "",
+        title: needle,
+      });
+      for (const each of shown) {
+        await each;
+        latencies.push(performance.now() - began);
+      }
+    }
+  });
+  report(
+    {
+      axis: "devices",
+      size,
+      operation: "remote change shown on every device",
+      ms: spread(latencies),
+    },
+    `devices ${size} remote`,
+    SAMPLES,
+  );
+  const rss = await Promise.all(devices.map(memory));
+  report({
+    axis: "devices",
+    size,
+    operation: "device memory MiB (max)",
+    counted: { rss: Math.max(...rss) },
+  });
+  await Promise.all(devices.map((one) => one.end()));
+};
+
+/** The browser, signed in as a user of its own whose first device it is, and that user's calls. */
+let browsing: { web: Web; hosted: Hosted } | undefined;
+
+/** The web list's rows and its scroller (`web/src/page.tsx`, `SpaceView`). */
+const ROWS = `(document.querySelector(".max-w-3xl.flex-col")?.children.length ?? 0)`;
+const SCROLLER = `document.querySelector(".max-w-3xl.flex-col").parentElement`;
+const SIDEBAR = `document.querySelector('[data-sidebar="content"]')`;
+
+/**
+ * One space of `size` pages in the web demo: its list shown on a reload, scrolled top to bottom
+ * and back (the list and the sidebar's tree), a remote retitle landing, and New page pressed.
+ */
+const webAxis = async (size: number): Promise<void> => {
+  if (browsing === undefined) {
+    const web = await Web.open(ROOT, backend.url, keyFile, 5173);
+    const signed = await new Passkey(join(scratch, "web.passkey"), ORIGIN).signIn(
+      backend.url,
+      "web",
+    );
+    await web.signIn(backend.url, signed.access, signed.refresh);
+    await web.until(`document.body.innerText.includes("New space")`, 60_000);
+    browsing = { web, hosted: new Hosted(signed) };
+  }
+  const { web, hosted: writer } = browsing;
+  const name = `Web ${size}`;
+  await web.cli("find", "role", "button", "click", "--name", "New space");
+  await web.cli("fill", "#space-name", name);
+  await web.cli("find", "role", "button", "click", "--name", "Create space");
+  let id: string | undefined;
+  while (id === undefined) {
+    const listed = await writer.query("spaces:list", {});
+    for (const row of Array.isArray(listed) ? listed : [])
+      if (text(record(record(row)?.name)?.name) === name)
+        id = text(record(record(row)?.space)?._id);
+    if (id === undefined) await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  const seeded = await timed(`web ${size} seed`, () => seedPages(id, size, 0, writer));
+  if (seeded.refused !== undefined) console.log(`web ${size}: refused at ${seeded.refused}`);
+  const rows = seeded.ids.length;
+  const route = `#/space/${encodeURIComponent(id)}`;
+  // Each load is a reload of a tab that holds the space: a warm store, as a person's open laptop.
+  const shown: number[] = [];
+  for (let at = 0; at < 5; at++) {
+    await web.cli("open", `${web.origin}/${route}`);
+    await web.cli("reload");
+    shown.push(await web.until(`${ROWS} >= ${rows}`));
+  }
+  report({
+    axis: "web",
+    size,
+    operation: "reload: every row of the space list rendered (ms since navigation)",
+    ms: spread(shown),
+  });
+  for (const [what, scroller, step] of [
+    ["list", SCROLLER, 600],
+    ["sidebar", SIDEBAR, 600],
+  ] as const) {
+    const scrolled = await web.eval<{
+      frames: number[];
+      long: number[];
+      height: number;
+      nodes: number;
+      heap: number;
+    }>(SCROLL(scroller, step));
+    report({
+      axis: "web",
+      size,
+      operation: `scroll the ${what} top to bottom and back: frame ms`,
+      ms: spread(scrolled.frames),
+      counted: {
+        frames: scrolled.frames.length,
+        dropped: scrolled.frames.filter((frame) => frame > 25).length,
+        longTasks: scrolled.long.length,
+        longestTask: Math.round(Math.max(0, ...scrolled.long)),
+        domNodes: scrolled.nodes,
+        heapMiB: Math.round(scrolled.heap / 2 ** 20),
+      },
+    });
+  }
+  const remote: number[] = [];
+  const records: number[] = [];
+  await timed(`web ${size} remote`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const needle = `Retitled ${size}-${at}`;
+      const watching = web.eval<{ ms: number; records: number }>(
+        MUTATIONS(`document.body.innerText.includes(${JSON.stringify(needle)})`),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const began = performance.now();
+      await writer.mutation("pages:editTitle", {
+        space: id,
+        id: seeded.ids[(at * 7919) % rows] ?? "",
+        title: needle,
+      });
+      const seen = await watching;
+      remote.push(performance.now() - began);
+      records.push(seen.records);
+    }
+  });
+  report(
+    {
+      axis: "web",
+      size,
+      operation: "remote retitle rendered in the list",
+      ms: spread(remote),
+      counted: { domMutationsPerChange: spread(records).p50 },
+    },
+    `web ${size} remote`,
+    SAMPLES,
+  );
+  const created: number[] = [];
+  await timed(`web ${size} create`, async () => {
+    for (let at = 0; at < Math.min(SAMPLES, 20); at++) {
+      await web.eval(`(location.hash = ${JSON.stringify(route)}, true)`);
+      await web.until(`${ROWS} >= ${rows + at}`);
+      created.push(
+        await web.eval<number>(`new Promise((resolve) => {
+          const button = [...document.querySelectorAll("button")].find((each) => each.innerText.trim() === "New page");
+          const began = performance.now();
+          button.click();
+          const check = () => location.hash.startsWith("#/page/") && document.querySelector('[contenteditable="true"], textarea, input[aria-label*="itle"]')
+            ? resolve(performance.now() - began)
+            : requestAnimationFrame(check);
+          check();
+        })`),
+      );
+    }
+  });
+  report(
+    { axis: "web", size, operation: "New page pressed until its page shows", ms: spread(created) },
+    `web ${size} create`,
+    created.length,
+  );
+  const heap = await web.eval<{ heap: number; nodes: number }>(
+    `({ heap: performance.memory ? performance.memory.usedJSHeapSize : 0, nodes: document.getElementsByTagName("*").length })`,
+  );
+  report({
+    axis: "web",
+    size,
+    operation: "tab memory",
+    counted: { heapMiB: Math.round(heap.heap / 2 ** 20), domNodes: heap.nodes },
+  });
+};
+
+/**
+ * `size` rounds of a page a hosted call made, held by the device that made its space at once:
+ * every answer is the page or loading, never a refusal the deployment would not give.
+ */
+const freshAxis = async (size: number): Promise<void> => {
+  const owner = await writing();
+  const refused: string[] = [];
+  for (let at = 0; at < size; at++) {
+    const id = await space(owner, `Fresh ${size}-${at}`);
+    const page = text(
+      await hosted.mutation("pages:create", { space: id, parent: null, after: null, title: "F" }),
+    );
+    if (page === undefined) throw new Error("no page");
+    const idle = Number(process.env.FRESH_IDLE ?? 0);
+    if (idle > 0) {
+      await owner.ask("counters");
+      console.log(`fresh state before: ${JSON.stringify(await owner.ask("state"))}`);
+      await new Promise((resolve) => setTimeout(resolve, idle));
+      console.log(`fresh state after: ${JSON.stringify(await owner.ask("state"))}`);
+      const spans = await owner.ask<Record<string, Record<string, number>>>("counters");
+      console.log(
+        `fresh idle spans: ${JSON.stringify(Object.fromEntries(Object.entries(spans).filter(([name]) => name.startsWith("remote.") && !name.startsWith("remote.tick"))))} tick ${JSON.stringify(spans["remote.tick"] ?? {})}`,
+      );
+    }
+    const held = await Promise.allSettled([
+      owner.hold(`get-${at}`, "pages:get", { id: page }),
+      owner.hold(`first-${at}`, "pages:blocks", {
+        id: page,
+        paginationOpts: { numItems: 64, cursor: null },
+      }),
+    ]);
+    if (idle > 0) console.log(`fresh state held: ${JSON.stringify(await owner.ask("state"))}`);
+    for (const one of held)
+      if (one.status === "rejected") {
+        refused.push(`${String(one.reason).slice(0, 200)} space ${id} page ${page}`);
+        console.log(`fresh ${size} round ${at}: ${refused.at(-1)}`);
+      }
+  }
+  for (const one of refused) console.log(`fresh ${size}: ${one}`);
+  report({ axis: "fresh", size, operation: "refused holds", counted: { refused: refused.length } });
+  await owner.ask("release");
+};
+
+const AXES: Record<string, [string, (size: number) => Promise<void>]> = {
+  fresh: [process.env.FRESH ?? "20", freshAxis],
+  pages: [values.pages, pagesAxis],
+  blocks: [values.blocks, blocksAxis],
+  history: [values.history, historyAxis],
+  spaces: [values.spaces, spacesAxis],
+  devices: [values.devices, devicesAxis],
+  web: [values.web, webAxis],
+};
+
+try {
+  for (const [axis, [list, run]] of Object.entries(AXES)) {
+    if (!axes.has(axis)) continue;
+    for (const size of sizes(list)) {
+      try {
+        await run(size);
+      } catch (error) {
+        console.log(`${axis} ${size} failed: ${String(error).slice(0, 2000)}`);
+        rows.push({ axis, size, operation: `failed: ${String(error).slice(0, 500)}` });
+      }
+    }
+  }
+} finally {
+  if (values.hold) {
+    writeFileSync(
+      join(OUT, "held.json"),
+      JSON.stringify({ url: backend.url, key: backend.key, scratch, passkeyFile, tokens }),
+    );
+    console.log(`held: ${join(OUT, "held.json")}`);
+    await new Promise(() => undefined);
+  }
+  await Promise.all(started.map((one) => one.end().catch(() => undefined)));
+  await browsing?.web.close();
+  await new Promise((resolve) => setTimeout(resolve, Functions.SETTLE_MS));
+  await logs.close();
+  const functions = new Functions(logPath, windows, new Map(), new Map());
+  for (const [row, { window, units }] of counting) {
+    const found = windows.find((one) => one.name === window);
+    if (found === undefined) continue;
+    let runs = 0;
+    let read = 0;
+    let written = 0;
+    let readBytes = 0;
+    for (const stats of functions.functions(found).values()) {
+      runs += stats.count;
+      read += stats.databaseReadDocuments * stats.count;
+      written += stats.databaseWriteDocuments * stats.count;
+      readBytes += stats.databaseReadBytes * stats.count;
+    }
+    const per = (value: number): number => Math.round((value / units) * 10) / 10;
+    row.counted = {
+      ...row.counted,
+      runsPerOp: per(runs),
+      docsReadPerOp: per(read),
+      docsWrittenPerOp: per(written),
+      bytesReadPerOp: per(readBytes),
+    };
+  }
+  writeFileSync(join(OUT, "report.json"), JSON.stringify({ rows, windows }, null, 2));
+  writeFileSync(join(OUT, "functions.json"), JSON.stringify(functions.report(), null, 2));
+  const lines = [
+    "| axis | size | operation | n | p50 ms | p99 ms | max ms | counted |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...rows.map(
+      (row) =>
+        `| ${row.axis} | ${row.size} | ${row.operation} | ${row.ms?.n ?? ""} | ${row.ms?.p50 ?? ""} | ${row.ms?.p99 ?? ""} | ${row.ms?.max ?? ""} | ${
+          row.counted === undefined
+            ? ""
+            : Object.entries(row.counted)
+                .map(([k, v]) => `${k} ${v}`)
+                .join(", ")
+        } |`,
+    ),
+  ];
+  writeFileSync(join(OUT, "report.md"), `${lines.join("\n")}\n`);
+  console.log(lines.join("\n"));
+  await backend.close();
+  if (!values.keep) rmSync(scratch, { recursive: true, force: true });
+}

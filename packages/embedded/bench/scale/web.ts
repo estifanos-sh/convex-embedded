@@ -1,0 +1,161 @@
+// The notes web demo (`demos/notes/web`) as `bench/scale.ts` drives it: its production build against
+// the run's backend, served by `vp preview`, in agent-browser's Chromium, signed in by the tokens
+// the run's software passkey minted (Convex Auth keeps them in `localStorage`). Every measurement
+// runs inside the page, so it times what the page's main thread did. Never shipped.
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+
+/** One agent-browser session over the preview server. */
+export class Web {
+  readonly origin: string;
+  private readonly session: string;
+  private readonly server: ChildProcess;
+
+  private constructor(origin: string, session: string, server: ChildProcess) {
+    this.origin = origin;
+    this.session = session;
+    this.server = server;
+  }
+
+  /** Builds the web demo against `url` and serves it on `port`. */
+  static async open(root: string, url: string, key: string, port: number): Promise<Web> {
+    const web = join(root, "demos/notes/web");
+    const vp = join(root, "node_modules/.bin/vp");
+    const env = { ...process.env, VITE_CONVEX_URL: url, CONVEX_EMBEDDED_SIGNING_KEY_FILE: key };
+    // The build bakes the deployment's URL in; a build for this URL already in `dist` is kept.
+    const baked = await run("grep", ["-rl", url, join(web, "dist/assets")]).then(
+      () => true,
+      () => false,
+    );
+    if (!baked) await run(vp, ["build"], { cwd: web, env, maxBuffer: 1 << 26 });
+    const server = spawn(vp, ["preview", "--port", String(port), "--strictPort"], {
+      cwd: web,
+      env,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("exit", (code) => reject(new Error(`vp preview exited ${String(code)}`)));
+      server.stdout?.on("data", (chunk: Buffer) => {
+        if (chunk.toString().includes(String(port))) resolve();
+      });
+    });
+    const page = new Web(`http://localhost:${port}`, `scale-${process.pid}`, server);
+    await page.cli("set", "viewport", "1280", "800");
+    return page;
+  }
+
+  async cli(...args: string[]): Promise<string> {
+    const { stdout } = await run("agent-browser", ["--session", this.session, ...args], {
+      maxBuffer: 1 << 26,
+    });
+    return stdout;
+  }
+
+  /** Runs `script`, an expression whose value (a promise's, awaited) is JSON-serializable. */
+  async eval<T>(script: string): Promise<T> {
+    const child = execFile(
+      "agent-browser",
+      ["--session", this.session, "--json", "eval", "--stdin"],
+      {
+        maxBuffer: 1 << 26,
+      },
+    );
+    child.stdin?.end(`(async () => JSON.stringify(await (${script})))()`);
+    let out = "";
+    child.stdout?.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    await new Promise((resolve) => child.once("exit", resolve));
+    const said = JSON.parse(out) as {
+      success: boolean;
+      data?: { result?: unknown };
+      error?: unknown;
+    };
+    if (!said.success) throw new Error(`eval failed: ${JSON.stringify(said.error)}`);
+    const result = said.data?.result;
+    return JSON.parse(typeof result === "string" ? result : "null") as T;
+  }
+
+  /** Signs the page in as Convex Auth would after a ceremony, then loads it again. */
+  async signIn(url: string, access: string, refresh: string): Promise<void> {
+    await this.cli("open", `${this.origin}/`);
+    const suffix = url.replace(/[^a-zA-Z0-9]/g, "");
+    await this.eval(
+      `(localStorage.setItem(${JSON.stringify(`__convexAuthJWT_${suffix}`)}, ${JSON.stringify(access)}), localStorage.setItem(${JSON.stringify(`__convexAuthRefreshToken_${suffix}`)}, ${JSON.stringify(refresh)}), true)`,
+    );
+    await this.cli("reload");
+  }
+
+  /** Waits in the page until `condition` (an expression) holds: the ms since navigation then. */
+  until(condition: string, limit = 600_000): Promise<number> {
+    return this.eval<number>(`new Promise((resolve, reject) => {
+      const began = performance.now();
+      const check = () => {
+        if (${condition}) resolve(performance.now());
+        else if (performance.now() - began > ${limit}) reject(new Error("timed out: " + ${JSON.stringify(condition)}));
+        else requestAnimationFrame(check);
+      };
+      check();
+    })`);
+  }
+
+  async close(): Promise<void> {
+    await this.cli("close").catch(() => undefined);
+    this.server.kill();
+  }
+}
+
+/** The space view's scroller and its rows: the list a person scrolls (`web/src/page.tsx`, `SpaceView`). */
+export const LIST = `document.querySelector("main .overflow-auto, .overflow-auto")`;
+
+/**
+ * Scrolls the element `scroller` (an expression) to its end and back to the top at `step` pixels a
+ * frame, as a fast flick does, timing every frame and counting long tasks while it does.
+ */
+export const SCROLL = (scroller: string, step: number): string => `new Promise((resolve) => {
+  const el = ${scroller};
+  const frames = [];
+  const long = [];
+  const observer = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) long.push(entry.duration);
+  });
+  try { observer.observe({ type: "longtask", buffered: false }); } catch {}
+  el.scrollTop = 0;
+  let last = performance.now();
+  let down = true;
+  const frame = (now) => {
+    frames.push(now - last);
+    last = now;
+    if (down) {
+      el.scrollTop += ${step};
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) down = false;
+    } else {
+      el.scrollTop -= ${step};
+      if (el.scrollTop <= 0) {
+        observer.disconnect();
+        resolve({ frames: frames.slice(1), long, height: el.scrollHeight, nodes: document.getElementsByTagName("*").length, heap: performance.memory ? performance.memory.usedJSHeapSize : 0 });
+        return;
+      }
+    }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame((now) => { last = now; requestAnimationFrame(frame); });
+})`;
+
+/**
+ * Counts the DOM mutations from now until `condition` holds (a remote change landing, a keystroke's
+ * render): what the page re-rendered for it, and the ms it took.
+ */
+export const MUTATIONS = (condition: string): string => `new Promise((resolve) => {
+  let records = 0;
+  const began = performance.now();
+  const observer = new MutationObserver((list) => { records += list.length; });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  const check = () => {
+    if (${condition}) {
+      requestAnimationFrame(() => { observer.disconnect(); resolve({ ms: performance.now() - began, records }); });
+    } else requestAnimationFrame(check);
+  };
+  check();
+})`;

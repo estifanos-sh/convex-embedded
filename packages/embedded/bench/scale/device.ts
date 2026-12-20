@@ -1,0 +1,310 @@
+// node --import ./packages/embedded/bench/p2p/hook.ts packages/embedded/bench/scale/device.ts \
+//   <application> <url> <passkey> <origin> <name>
+//
+// One notes device on the Node addon for `bench/scale.ts`, driven by one JSON request a line on
+// stdin and answering one JSON line a request on stdout (`{ id, ...answer }`), so the harness
+// times each operation in the process that runs it and reads that process's memory. It signs in
+// as `<name>` with the run user's software passkey (`bench/p2p/passkey.ts`). Never shipped.
+import { createInterface } from "node:readline";
+
+import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
+import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
+
+import { record, text } from "../../src/lib/record.ts";
+import { Passkey, type Tokens } from "../p2p/passkey.ts";
+
+type Args = Record<string, Value>;
+
+/** A query the device holds, as a screen holds what it shows: each answer counted. */
+interface Held {
+  at: number;
+  readonly stop: () => void;
+  answers: number;
+  last: unknown;
+}
+
+const now = (): number => performance.now();
+
+/** The JSON size of an answer, which stands for what a screen is handed. */
+const size = (answer: unknown): number => JSON.stringify(answer ?? null).length;
+
+class Device {
+  private client: ConvexEmbeddedClient | undefined;
+  private readonly held = new Map<string, Held>();
+  /** Spans the client published, by name: count and summed duration, and numeric attributes. */
+  private readonly spans = new Map<string, Record<string, number>>();
+
+  private readonly application: string;
+  private readonly url: string;
+  private readonly passkey: Passkey;
+  private readonly name: string;
+
+  constructor(application: string, url: string, passkey: Passkey, name: string) {
+    this.application = application;
+    this.url = url;
+    this.passkey = passkey;
+    this.name = name;
+  }
+
+  private get open(): ConvexEmbeddedClient {
+    if (this.client === undefined) throw new Error("the store is closed");
+    return this.client;
+  }
+
+  async start(path: string, online: boolean): Promise<Record<string, number>> {
+    let tokens: Tokens | undefined = online
+      ? await this.passkey.signIn(this.url, this.name)
+      : undefined;
+    const began = now();
+    const client = new ConvexEmbeddedClient(online ? this.url : undefined, {
+      application: this.application,
+      path,
+    });
+    client.trace.subscribe((span) => {
+      const total = this.spans.get(span.name) ?? { count: 0, ms: 0 };
+      total.count = (total.count ?? 0) + 1;
+      if (span.end !== undefined) total.ms = (total.ms ?? 0) + (span.end - span.start);
+      for (const [key, value] of Object.entries(span.attributes))
+        if (typeof value === "number") total[key] = (total[key] ?? 0) + value;
+      for (const event of span.events) {
+        total[`event.${event.name}`] = (total[`event.${event.name}`] ?? 0) + 1;
+        total[`event.${event.name}.ms`] =
+          (total[`event.${event.name}.ms`] ?? 0) + (event.at - span.start);
+      }
+      this.spans.set(span.name, total);
+    });
+    if (tokens !== undefined) {
+      const url = this.url;
+      client.setAuth(async ({ forceRefreshToken }) => {
+        if (tokens === undefined) return null;
+        if (!forceRefreshToken) return tokens.access;
+        tokens = (await Passkey.refreshed(url, tokens.refresh).catch(() => tokens)) ?? undefined;
+        return tokens?.access ?? null;
+      });
+    }
+    await client.open();
+    this.client = client;
+    return { ms: now() - began };
+  }
+
+  /** Holds `name(args)` under `tag` and answers once its first answer `ready` accepts arrives. */
+  hold(tag: string, name: string, args: Args, ready: (answer: unknown) => boolean = () => true) {
+    const began = now();
+    return new Promise<Record<string, number>>((resolve, reject) => {
+      let done = false;
+      const entry: Held = {
+        at: 0,
+        answers: 0,
+        last: undefined,
+        stop: this.open.onUpdate(
+          makeFunctionReference<"query">(name),
+          args,
+          (answer: unknown) => {
+            entry.answers += 1;
+            entry.last = answer;
+            entry.at = now();
+            const waiting = this.waiting.get(tag);
+            this.waiting.delete(tag);
+            waiting?.();
+            if (done || answer === undefined || !ready(answer)) return;
+            done = true;
+            resolve({ ms: now() - began, bytes: size(answer), rows: rows(answer) });
+          },
+          (error: Error) => reject(error),
+        ),
+      };
+      this.held.get(tag)?.stop();
+      this.held.set(tag, entry);
+    });
+  }
+
+  /**
+   * Answers once the query held under `tag` is handed an answer whose JSON holds `needle`: the time
+   * from this request, and the answers it was handed meanwhile.
+   */
+  until(tag: string, needle: string): Promise<{ ms: number; answers: number }> {
+    const began = now();
+    const entry = this.held.get(tag);
+    if (entry === undefined) throw new Error(`nothing held as ${tag}`);
+    const from = entry.answers;
+    return new Promise((resolve) => {
+      const check = (): void => {
+        if (JSON.stringify(entry.last ?? null).includes(needle))
+          resolve({ ms: now() - began, answers: entry.answers - from });
+        else this.waiting.set(tag, check);
+      };
+      check();
+    });
+  }
+
+  /** The `until` waiting on each tag, run on that tag's next answer. */
+  private readonly waiting = new Map<string, () => void>();
+
+  /** Drops every held query, as a screen closing. */
+  release(): void {
+    for (const tag of this.held.keys()) this.drop(tag);
+  }
+
+  drop(tag: string): void {
+    this.held.get(tag)?.stop();
+    this.held.delete(tag);
+  }
+
+  /**
+   * A paginated query read as `usePaginatedQuery` reads it while a person scrolls to its end: the
+   * first page from the start, each next from the cursor the one before answered, every page held.
+   * Answers each page's time from its request to its first answer.
+   */
+  async scroll(tag: string, name: string, args: Args, numItems: number, limit: number) {
+    const pages: number[] = [];
+    const bytes: number[] = [];
+    let cursor: string | null = null;
+    let total = 0;
+    for (let at = 0; at < limit; at++) {
+      const answered = await this.hold(`${tag}#${at}`, name, {
+        ...args,
+        paginationOpts: { numItems, cursor },
+      });
+      pages.push(answered.ms);
+      bytes.push(answered.bytes);
+      const page = record(this.held.get(`${tag}#${at}`)?.last);
+      total += Array.isArray(page?.page) ? page.page.length : 0;
+      if (page?.isDone === true) break;
+      cursor = text(page?.continueCursor) ?? null;
+      if (cursor === null) break;
+    }
+    return { pages, bytes, rows: total };
+  }
+
+  /** Answers per held query since the last `answers`, by tag. */
+  answers(): Record<string, number> {
+    const counted: Record<string, number> = {};
+    for (const [tag, entry] of this.held) {
+      counted[tag] = entry.answers;
+      entry.answers = 0;
+    }
+    return counted;
+  }
+
+  async mutate(name: string, args: Args): Promise<{ ms: number; value: unknown }> {
+    const began = now();
+    const value = await this.open.mutation(makeFunctionReference<"mutation">(name), args);
+    const ms = now() - began;
+    const answered: Record<string, number> = {};
+    for (const [tag, entry] of this.held)
+      if (entry.at >= began) answered[tag] = Math.round(entry.at - began);
+    if (process.env.ANSWERS === "1")
+      console.error(`answered ${name} ${Math.round(ms)} ${JSON.stringify(answered)}`);
+    return { ms, value };
+  }
+
+  /** Waits until the device has nothing in flight: its writes answered and its watches current. */
+  async idle(): Promise<{ ms: number }> {
+    const began = now();
+    const client = this.open;
+    while (client.connectionState().hasInflightRequests)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    return { ms: now() - began };
+  }
+
+  memory(): Record<string, number> {
+    const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
+    return { rss, heapUsed, external, arrayBuffers };
+  }
+
+  /** The client's connection facts, as Convex's `connectionState` reports them. */
+  state() {
+    return this.open.connectionState();
+  }
+
+  counters(): Record<string, Record<string, number>> {
+    const out = Object.fromEntries(this.spans);
+    this.spans.clear();
+    return out;
+  }
+
+  async close(): Promise<{ ms: number }> {
+    const began = now();
+    for (const tag of this.held.keys()) this.drop(tag);
+    await this.client?.close();
+    this.client = undefined;
+    return { ms: now() - began };
+  }
+}
+
+const rows = (answer: unknown): number =>
+  Array.isArray(answer)
+    ? answer.length
+    : Array.isArray(record(answer)?.page)
+      ? (record(answer)?.page as unknown[]).length
+      : 1;
+
+const [application, url, passkey, origin, name] = process.argv.slice(2);
+if (
+  application === undefined ||
+  url === undefined ||
+  passkey === undefined ||
+  origin === undefined ||
+  name === undefined
+)
+  throw new Error("usage: device.ts <application> <url> <passkey> <origin> <name>");
+const device = new Device(application, url, new Passkey(passkey, origin), name);
+
+const handle = async (request: Record<string, unknown>): Promise<unknown> => {
+  const args = (record(request.args) ?? {}) as Args;
+  switch (request.op) {
+    case "start":
+      return device.start(String(request.path), request.online !== false);
+    case "hold":
+      return device.hold(String(request.tag), String(request.name), args);
+    case "until":
+      return device.until(String(request.tag), String(request.needle));
+    case "drop":
+      return device.drop(String(request.tag));
+    case "release":
+      return device.release();
+    case "scroll":
+      return device.scroll(
+        String(request.tag),
+        String(request.name),
+        args,
+        Number(request.numItems),
+        Number(request.limit ?? Infinity),
+      );
+    case "answers":
+      return device.answers();
+    case "mutate":
+      return device.mutate(String(request.name), args);
+    case "idle":
+      return device.idle();
+    case "memory":
+      return device.memory();
+    case "counters":
+      return device.counters();
+    case "state":
+      return device.state();
+    case "close":
+      return device.close();
+    case "exit":
+      await device.close();
+      process.exit(0);
+  }
+  throw new Error(`unknown op ${String(request.op)}`);
+};
+
+let queue: Promise<void> = Promise.resolve();
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const request = record(JSON.parse(line)) ?? {};
+  // `hold` answers on its first answer while later requests run: a watch is no queue's turn.
+  const run = (): Promise<void> =>
+    handle(request).then(
+      (answer) => void process.stdout.write(`${JSON.stringify({ id: request.id, answer })}\n`),
+      (error: unknown) =>
+        void process.stdout.write(
+          `${JSON.stringify({ id: request.id, error: error instanceof Error ? `${request.op}: ${error.stack ?? error.message}` : String(error) })}\n`,
+        ),
+    );
+  if (request.parallel === true) void run();
+  else queue = queue.then(run);
+});
