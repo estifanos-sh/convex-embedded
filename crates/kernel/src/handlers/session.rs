@@ -1954,18 +1954,18 @@ impl<'a, 'e> Session<'a, 'e> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         let index = chunk_index(argument)?;
         if let Some((_, bytes)) = self.state.effects.files.get(storage_id) {
-            if self.state.effects.deletes.contains(storage_id) {
-                return Ok(Value::Null);
-            }
             let from = index.saturating_mul(storage::CHUNK_BYTES);
             return Ok(bytes.get(from..).map_or(Value::Null, |rest| {
                 Value::Bytes(rest[..rest.len().min(storage::CHUNK_BYTES)].to_vec())
             }));
         }
-        let Some(metadata) = self.file_metadata_of(storage_id)? else {
-            return Ok(Value::Null);
-        };
-        file_chunk(self.env.store, &metadata, index)
+        let local = self
+            .local_file(value::RowId::decode(storage_id))?
+            .map_or_else(|| storage_id.to_owned(), Locus::into_id);
+        match self.env.store.file().read(&local).map_err(authored)? {
+            Some(metadata) => file_chunk(self.env.store, &metadata, index),
+            None => Ok(Value::Null),
+        }
     }
 
     /// docs/spec/files/storage.yaml, Url
