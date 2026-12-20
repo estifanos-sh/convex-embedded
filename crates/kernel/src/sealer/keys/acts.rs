@@ -1291,8 +1291,11 @@ impl Keys {
         if let Some(root) = self.recovering() {
             return Some(Wanted::Mint(*root));
         }
+        if !self.unlocked() {
+            return self.own_root().map(Wanted::Show);
+        }
         let root = self.account.as_ref()?.root;
-        (self.unlocked() && self.minted(&root)).then_some(Wanted::Show(root))
+        self.minted(&root).then_some(Wanted::Show(root))
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked

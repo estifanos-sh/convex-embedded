@@ -515,7 +515,10 @@ impl Core {
                 );
                 rooting = self.outbox.sealer.slotted(&root, code);
             }
-            Some(sealer::Wanted::Renew(root)) => self.slot.renew(&root, &mut self.outbox),
+            Some(sealer::Wanted::Renew(root)) => {
+                self.slot.renew(&root, &mut self.outbox);
+                rooting = self.outbox.sealer.slotted(&root, None);
+            }
             Some(sealer::Wanted::Leave) => self.slot.leave(&mut self.outbox),
             None => {}
         }
