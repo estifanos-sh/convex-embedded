@@ -188,3 +188,8 @@ saved: fix it, never work around it. The skills show each rule in real code.
   `[profile.release]`.
 
 Convex code: read `demos/notes/convex/_generated/ai/guidelines.md` first.
+
+The notes demo is documentation: the example people copy to build a scalable Embedded app. It uses
+idiomatic Convex and works within Convex's limits by design (every list paginated or provably
+bounded, every write touching a constant number of rows), with no workaround for an Embedded bug;
+a bug found there is fixed in Embedded.
