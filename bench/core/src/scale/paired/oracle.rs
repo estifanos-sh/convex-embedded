@@ -53,13 +53,15 @@ const BLOCKS: usize = 12;
 const PAGED: f64 = 64.0;
 /// The lines a paste writes: one page of a page's list.
 const PASTED: u32 = 64;
+/// The keystrokes of a comment after its first.
+const BURST: usize = 3;
 /// The sample pages of Alice's the world can open, with their blocks.
 const SAMPLES: usize = 2;
 const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 27 kinds, Alice's `sample`, `quiet` and `gather`: 57 actions.
+/// One step. Per device: 28 kinds, Alice's `sample`, `quiet` and `gather`: 59 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -87,6 +89,14 @@ pub(super) enum Act {
     },
     /// A keystroke in `page`'s title (`pages:editTitle`).
     Title {
+        at: usize,
+        page: usize,
+    },
+    /// A comment on `page` typed as its box opens: `comments:create` with its first keystroke,
+    /// then [`BURST`] more (`comments:edit`, the body whole, the demo's one write of an argument
+    /// into a held text) faster than the host renders, each naming the landing the host rendered
+    /// before the create (docs/spec/fields/base.yaml, Landed).
+    Comment {
         at: usize,
         page: usize,
     },
@@ -209,7 +219,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 30;
+    pub(super) const KINDS: usize = 31;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -244,6 +254,7 @@ impl Act {
             Self::Gather => 27,
             Self::Space { .. } => 28,
             Self::Paste { .. } => 29,
+            Self::Comment { .. } => 30,
         }
     }
 }
@@ -286,6 +297,8 @@ enum Then {
     Seated,
     /// A pasted line, held by **agreed** and **answered** alone.
     Pasted,
+    /// A comment's keystroke, held by **written** alone.
+    Commented,
 }
 
 /// A page the history made, the id its call returned, and each device's view of it.
@@ -569,21 +582,47 @@ impl Rooms {
         excused: bool,
         then: Then,
     ) -> Result<(), String> {
+        let landed = self
+            .world
+            .peers
+            .get(at)
+            .ok_or("no such device")?
+            .driven
+            .landed;
+        self.rendered(at, landed, name, args, excused, then)
+            .map(drop)
+    }
+
+    /// [`Self::call`] from a host that last rendered landing `landed`: a host's call names the
+    /// landing it last rendered (docs/spec/fields/base.yaml, Landed). What it returned, when it
+    /// settled at once.
+    fn rendered(
+        &mut self,
+        at: usize,
+        landed: Option<i64>,
+        name: &str,
+        args: &Value,
+        excused: bool,
+        then: Then,
+    ) -> Result<Option<Value>, String> {
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
-        // A host's call names the landing it last rendered (docs/spec/fields/base.yaml, Landed).
         let mut asked = request(CallKind::Mutation, name, args);
-        asked.landed = peer.driven.landed;
+        asked.landed = landed;
         peer.driven.drive(vec![CoreInput::Call {
             call,
             request: asked,
         }])?;
         if let Some(answer) = peer.driven.settled(call) {
-            return self.answered(at, name, answer, excused, then);
+            let returned = self.returned(at, name, answer, excused);
+            if let Some(value) = &returned {
+                self.made(at, then, value.clone())?;
+            }
+            return Ok(returned);
         }
         self.pending
             .push((at, call, name.to_owned(), excused, then));
-        Ok(())
+        Ok(None)
     }
 
     fn answered(
@@ -742,7 +781,7 @@ impl Rooms {
                     made.removed = true;
                 }
             }
-            Then::Seated | Then::Pasted => {}
+            Then::Seated | Then::Pasted | Then::Commented => {}
         }
         Ok(())
     }
@@ -1009,6 +1048,47 @@ impl Rooms {
                         alone: None,
                     },
                 )?;
+            }
+            Act::Comment { at, page } => {
+                let Some(id) = self.named(at, page) else {
+                    return Ok(());
+                };
+                let landed = self
+                    .world
+                    .peers
+                    .get(at)
+                    .ok_or("no such device")?
+                    .driven
+                    .landed;
+                let excused = self.trashed(page);
+                let Some(comment) = self.rendered(
+                    at,
+                    landed,
+                    "comments:create",
+                    &object(&[
+                        ("space", self.place(page)),
+                        ("page", id),
+                        ("body", Value::String("c".to_owned())),
+                    ]),
+                    excused,
+                    Then::Commented,
+                )?
+                else {
+                    return Ok(());
+                };
+                for typed in 2..=1 + BURST {
+                    self.rendered(
+                        at,
+                        landed,
+                        "comments:edit",
+                        &object(&[
+                            ("id", comment.clone()),
+                            ("body", Value::String("c".repeat(typed))),
+                        ]),
+                        excused,
+                        Then::Commented,
+                    )?;
+                }
             }
             Act::Sample { at } => {
                 let Some((page, blocks)) = self.samples.pop() else {
@@ -1484,6 +1564,7 @@ impl Rooms {
                     continue;
                 }
                 choices.push((Act::Title { at, page }, 1));
+                choices.push((Act::Comment { at, page }, 1));
                 if !made.trashed && page > 0 {
                     choices.push((Act::Trash { at, page }, 1));
                 }

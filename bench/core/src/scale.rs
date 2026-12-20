@@ -236,7 +236,6 @@ mod removed;
 mod reopen;
 mod resent;
 mod restored;
-mod retitled;
 mod reversed;
 mod revised;
 mod rewritten;
@@ -430,7 +429,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("epochs") => epochs::run(&args[1..]),
         Some("forwarded") => forwarded::run(&args[1..]),
         Some("collected") => collected::run(&args[1..]),
-        Some("retitled") => retitled::run(&args[1..]),
         Some("seeded") => seeded::run(&args[1..]),
         Some("archived") => archived::run(&args[1..]),
         Some("restored") => restored::run(&args[1..]),

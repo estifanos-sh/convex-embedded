@@ -314,6 +314,22 @@
     "cause": "71a7fdc1: a client's release is held while a subscribed page catches up (crates/kernel/src/watches.rs, PageBehind): reverted, a page past the first of its list publishes behind the outline"
   },
   {
+    "side": "planted",
+    "class": "written | device # comments:edit: EMBEDDED_UNHELD comments.body of # is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "comment",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "fe93a1ea: a field seeded on the device reads at its seed before its first landing (crates/storage/src/store/held.rs, held_seeded and the room's placement): reverted, a comment's next keystroke, naming the landing rendered before its create, is refused"
+  },
+  {
     "side": "oracle",
     "class": "agreed | device # out of the deployment's reach shows an outline of page # listing other blocks than its blocks page",
     "steps": [
@@ -539,5 +555,31 @@
     "entropy": 43,
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "both devices break a block, then quiet and the deployment out of reach: a device's outline or blocks page lists one block twice"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:editTitle:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "refuse",
+        "at": 0,
+        "refused": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "title",
+        "at": 0,
+        "page": 1
+      }
+    ],
+    "entropy": 7,
+    "owner": "typed-failures (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a private space created while the deployment refuses its device's sockets, then quiet: a title keystroke in its first page is refused NOT_FOUND of the space"
   }
 ]

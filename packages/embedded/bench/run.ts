@@ -1659,19 +1659,6 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("room world", world);
-      // A held field of a row the device inserted, written by calls handed a landing before its
-      // first (`bench/core/src/scale/retitled.rs`).
-      const retitled = await workspace.run(
-        join(workspace.target, "trace/bench-core"),
-        [
-          "scale",
-          "retitled",
-          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
-          mkdtempSync(join(workspace.scratch, "retitled-")),
-        ],
-        { cwd: workspace.package },
-      );
-      judge("retitled", retitled);
       // The sealer's rooms (`bench/core/src/scale/sealer.rs`): an honest member, a phished
       // invite, a forwarded one, a forged log, a stolen device's add and an offline removal.
       const sealed = await workspace.run(join(workspace.target, "trace/bench-core"), [
