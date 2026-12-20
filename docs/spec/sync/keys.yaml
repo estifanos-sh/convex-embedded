@@ -986,6 +986,8 @@ Appended:
     of a device it dropped is admitted again. A `Remove` of a device, or a `Reset` for each device it
     dismisses, keeps that member's seat as `joined: false` and deletes, in the same transaction, the
     directory row listing its key, which a later `Add` lists again (sync/peers.yaml, Admitted).
+    Whether a device is a current member is one indexed read of its own seat, never a read of the
+    keyring's seats, so a keyring's cost does not grow with its membership.
     A root is appended only by its principal: an account's by the user it names, and an audience's
     by a user one of whose account roots it names as its member, and a row's audience roots form
     a chain: a second is admitted only when its second entry `Succeeds` the row's newest keyed root

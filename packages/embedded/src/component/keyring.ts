@@ -125,7 +125,6 @@ type Head = Doc<"keyrings">;
 /** {@link Paged} */
 type Known = {
   members: Map<string, boolean>;
-  joined: Set<string> | undefined;
   signers: Map<string, Head | undefined>;
   anchors: Map<string, boolean>;
   fresh: Set<string>;
@@ -239,7 +238,6 @@ export class Keyrings {
     let hosted: string | undefined;
     const known: Known = {
       members: new Map(),
-      joined: undefined,
       signers: new Map(),
       anchors: new Map(),
       fresh: new Set(),
@@ -343,7 +341,6 @@ export class Keyrings {
         if (op.op === "reset") {
           await joined.dismiss(head._id, entry.body.signer);
           known.members.clear();
-          known.joined = undefined;
         }
         if (op.op === "remove") await joined.leave(head._id, op.member.key);
         else await joined.join(head._id, hex);
@@ -1286,8 +1283,9 @@ export class Keyrings {
   async #holds(head: Head, member: string, known: Known, joined: Joined): Promise<boolean> {
     const moved = known.members.get(member);
     if (moved !== undefined) return moved;
-    known.joined ??= await joined.members(head._id);
-    return known.joined.has(member);
+    const held = await joined.holds(head._id, member);
+    known.members.set(member, held);
+    return held;
   }
 
   async #added(head: Head, member: Uint8Array): Promise<boolean> {
