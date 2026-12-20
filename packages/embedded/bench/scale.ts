@@ -30,7 +30,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
@@ -142,9 +142,10 @@ writeFileSync(
   join(project, "package.json"),
   JSON.stringify({ private: true, dependencies: { convex: "*" } }),
 );
-// The demo's functions with one bench module beside them, `ranges:spent`, which runs a page of a
-// query through `embedded:pull`, or the query's handler as plain Convex does, and answers the index
-// ranges Convex counted (`ctx.meta.getTransactionMetrics`). The copy sits under `target/` so the
+// The demo's functions with one bench module beside them: `ranges:spent`, which runs a query with
+// `args` through `embedded:pull`, or its handler as plain Convex does, and answers the index ranges
+// Convex counted (`ctx.meta.getTransactionMetrics`); and `ranges:rooted`, how the component roots
+// an audience row: keyed, keyless or unrooted (docs/spec/fields/sealed.yaml, Rooted). The copy sits under `target/` so the
 // repository's packages resolve, with the demo's `lib/` beside it as its `../../lib` imports
 // expect.
 const demo = join(ROOT, "target/bench/scale-app/convex");
@@ -155,17 +156,23 @@ writeFileSync(
   join(demo, "ranges.ts"),
   `import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
+import { components } from "./_generated/api";
 import { query } from "./_generated/server";
 
+export const rooted = query({
+  args: { table: v.string(), row: v.string() },
+  handler: async (ctx, args) => await ctx.runQuery(components.embedded.keyrings.rooted, args),
+});
+
 export const spent = query({
-  args: { name: v.string(), via: v.union(v.literal("pull"), v.literal("handler")) },
-  handler: async (ctx, { name, via }) => {
+  args: { name: v.string(), args: v.any(), via: v.union(v.literal("pull"), v.literal("handler")) },
+  handler: async (ctx, { name, args, via }) => {
     let code: string | null = null;
-    if (via === "handler") await ctx.runQuery(makeFunctionReference<"query">(name), {});
+    if (via === "handler") await ctx.runQuery(makeFunctionReference<"query">(name), args);
     else {
       const pulled: { pages?: { code?: string }[] } = await ctx.runQuery(
         makeFunctionReference<"query">("embedded:pull"),
-        { request: { kind: "open", functionName: name, args: {} } },
+        { request: { kind: "open", functionName: name, args } },
       );
       code = pulled.pages?.[0]?.code ?? null;
     }
@@ -251,6 +258,27 @@ class Hosted {
   }
 }
 const hosted = new Hosted(tokens);
+
+/** The deployment's answers as a watch: each ends a wait when the state it waits for lands. */
+const watcher = new ConvexClient(backend.url);
+
+/**
+ * Waits until the deployment roots the space `id` keyless, which the device that made it appends
+ * once its push lands: until then the space is keyed, and a plain write into it refused
+ * (docs/spec/fields/sealed.yaml, Rooted).
+ */
+const keyless = (id: string): Promise<void> =>
+  new Promise((resolve) => {
+    const stop = watcher.onUpdate(
+      makeFunctionReference<"query">("ranges:rooted"),
+      { table: "spaces", row: id },
+      (state) => {
+        if (state !== "keyless") return;
+        stop();
+        resolve();
+      },
+    );
+  });
 
 // ---- devices ---------------------------------------------------------------------------------
 
@@ -364,7 +392,9 @@ const writing = async (): Promise<Device> => {
 const space = async (owner: Device, name: string): Promise<string> => {
   await owner.mutate("spaces:create", { kind: "shared", name });
   await owner.ask("idle");
-  return await named(hosted, name);
+  const id = await named(hosted, name);
+  await keyless(id);
+  return id;
 };
 
 /**
@@ -393,8 +423,12 @@ const named = async (
   }
 };
 
-/** Pages one `samples:filled` transaction writes, three rows and their revisions each. */
-const FILLED = 1000;
+/**
+ * Pages one `samples:filled` transaction writes, three rows and their revisions each: each title's
+ * insert asks the component how its space is rooted, a few index ranges a page, so a thousand
+ * overflow Convex's 4,096 a transaction.
+ */
+const FILLED = 250;
 
 /**
  * `count` top-level pages at the end of `space` through the internal `samples:filled`, called as
@@ -911,15 +945,16 @@ const historyAxis = async (size: number): Promise<void> => {
 };
 
 /**
- * The deployment's page of spaces:list as a device opens it, beside the handler as plain Convex
- * runs it: the index ranges Convex counted for each, a listed space. Red where the page is refused
- * (docs/spec/runtime/limits/transactions.yaml, Unadded).
+ * The deployment's first page of spaces:list as a device opens it, beside the handler as plain
+ * Convex runs it: the index ranges Convex counted for each, a space the page lists. Red where the
+ * page is refused (docs/spec/runtime/limits/transactions.yaml, Unadded).
  */
 const pageRanges = async (size: number): Promise<void> => {
-  const listed = await hosted.query("spaces:list", {});
-  const spaces = Array.isArray(listed) ? listed.length : 0;
+  const args = { paginationOpts: { numItems: LIST, cursor: null } };
+  const listed = record(await hosted.query("spaces:list", args));
+  const spaces = Array.isArray(listed?.page) ? listed.page.length : 0;
   const spent = async (via: string) => {
-    const answered = record(await hosted.query("ranges:spent", { name: "spaces:list", via }));
+    const answered = record(await hosted.query("ranges:spent", { name: "spaces:list", args, via }));
     return {
       ranges: typeof answered?.ranges === "number" ? answered.ranges : Number.NaN,
       code: text(answered?.code),
@@ -1116,6 +1151,7 @@ const webAxis = async (size: number): Promise<void> => {
     id = await named(writer, name).catch(() => undefined);
     if (id === undefined) await new Promise((resolve) => setTimeout(resolve, 200));
   }
+  await keyless(id);
   const seeded = await timed(`web ${size} seed`, () => seedPages(id, size, 0, writer));
   if (seeded.refused !== undefined) console.log(`web ${size}: refused at ${seeded.refused}`);
   const rows = seeded.ids.length;
@@ -1324,6 +1360,7 @@ try {
   }
   await Promise.all(started.map((one) => one.end().catch(() => undefined)));
   await browsing?.web.close();
+  await watcher.close();
   await new Promise((resolve) => setTimeout(resolve, Functions.SETTLE_MS));
   await logs.close();
   const functions = new Functions(logPath, windows, new Map(), new Map());
