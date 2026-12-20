@@ -173,7 +173,6 @@ impl Watches {
             return Ok(None);
         };
         if let Some(described) = &entry.view.described
-            && described.whole
             && described.identity == lens.partition
         {
             return Ok(described.held.as_ref().map(|held| held.key().to_owned()));
