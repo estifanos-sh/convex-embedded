@@ -691,7 +691,7 @@ impl Sealer {
         };
         let floor = i64::try_from(floor).unwrap_or(i64::MAX);
         let held = envelope
-            .after(Some((floor, "")))?
+            .after(Some(floor))?
             .map(|queued| queued.push.counter);
         Ok(match (held, borne) {
             (Some(held), Some(borne)) => Some(held.min(borne)),

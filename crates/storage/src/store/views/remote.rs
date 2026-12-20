@@ -247,15 +247,13 @@ impl Envelope<'_> {
     /// docs/spec/mutations/online.yaml, Barrier
     pub fn after(
         &self,
-        previous: Option<(i64, &str)>,
+        previous: Option<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
         let barrier = self.store.barrier.read();
         Ok(self
             .store
             .read(|txn| {
-                txn.push_envelope_after(
-                    previous.map_or(Bound::Unbounded, |(seq, _)| Bound::Excluded(seq)),
-                )
+                txn.push_envelope_after(previous.map_or(Bound::Unbounded, Bound::Excluded))
             })?
             .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
@@ -275,9 +273,9 @@ impl Envelope<'_> {
         self.store.read(|txn| txn.queued_push_sent(mutation_id))
     }
 
-    pub fn follows(&self, previous: (i64, &str)) -> Result<bool, StorageError> {
+    pub fn follows(&self, previous: i64) -> Result<bool, StorageError> {
         self.store
-            .read(|txn| Ok(txn.push_after(Bound::Excluded(previous.0))?.is_some()))
+            .read(|txn| Ok(txn.push_after(Bound::Excluded(previous))?.is_some()))
     }
 
     pub fn last(&self) -> Result<Option<(i64, String)>, StorageError> {

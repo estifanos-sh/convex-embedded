@@ -2041,7 +2041,7 @@ impl PushLane {
                 envelope: Arc::new(envelope),
             });
             if let Some(last) = ready.last() {
-                let last = (last.envelope.commit_seq, last.envelope.mutation_id.as_str());
+                let last = last.envelope.commit_seq;
                 if ready.len() >= limit.records {
                     cut = queue.follows(last)?;
                     break;

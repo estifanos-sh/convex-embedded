@@ -353,8 +353,7 @@ impl PullLane {
                             .iter()
                             .map(|insert| (insert.table.clone(), insert.local_id.clone())),
                     );
-                    queued = queue
-                        .after(Some((item.push.commit_seq, item.push.mutation_id.as_str())))?;
+                    queued = queue.after(Some(item.push.commit_seq))?;
                 }
                 Ok(minted)
             })?);
