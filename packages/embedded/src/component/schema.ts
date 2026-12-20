@@ -451,8 +451,7 @@ export default defineSchema({
   })
     .index("by_writer", ["field", "writer"])
     .index("by_index", ["field", "index"])
-    .index("by_row", ["writer", "rowId", "field"])
-    .index("by_folded", ["field", "foldedAt"]),
+    .index("by_row", ["writer", "rowId", "field"]),
   /** docs/spec/fields/log.yaml, Control */
   chunkRows: defineTable({
     field: v.string(),

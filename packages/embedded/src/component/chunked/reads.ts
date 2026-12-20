@@ -4,7 +4,6 @@ import { Controls } from "../sequenced/controls";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Cursor } from "./version";
-import type { Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
 type Ranges<T> = Map<string, Promise<Map<string, T[]>>>;
@@ -185,14 +184,6 @@ export class ConvexReads implements Reads {
     return this.ctx.db
       .query("chunkNames")
       .withIndex("by_writer", (q) => q.eq("field", field))
-      .collect();
-  }
-
-  /** {@link Placed} */
-  fed(field: string, since: number): Promise<Doc<"chunkNames">[]> {
-    return this.ctx.db
-      .query("chunkNames")
-      .withIndex("by_folded", (q) => q.eq("field", field).gt("foldedAt", since))
       .collect();
   }
 

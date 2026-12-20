@@ -1067,11 +1067,17 @@ impl PushLane {
 
     /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn place(&mut self, held: Vec<storage::PlacedHeld>) {
+        for placed in &held {
+            self.watch.rejoin(&placed.field);
+        }
         self.placed.extend(held);
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
     pub(crate) fn leave(&mut self, left: Vec<storage::LeftHeld>) {
+        for gone in &left {
+            self.watch.rejoin(&gone.field);
+        }
         self.left.extend(left);
     }
 

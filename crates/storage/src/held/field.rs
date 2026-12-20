@@ -1113,6 +1113,15 @@ impl Field {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Placed
+    #[must_use]
+    pub fn members(&self) -> std::collections::BTreeSet<Writer> {
+        match self {
+            Self::Text(_) => std::collections::BTreeSet::new(),
+            Self::Kinds(containers) => containers.members(),
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked
     #[must_use]
     pub fn room_dot(&self, writer: Writer, counter: i64) -> Option<Dot> {

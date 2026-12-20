@@ -98,6 +98,7 @@ export class Answers {
     writer?: string,
     members: readonly Asked[] = [],
     read?: Stored,
+    roomed: readonly string[] = [],
   ): Promise<Chunks> {
     const held = await Field.open(this.reads, field, kind, { kind: "value", value }, read);
     if (held === undefined) return { kind: "unstarted" };
@@ -120,7 +121,16 @@ export class Answers {
     if (folds !== undefined)
       return {
         kind: "followed",
-        ...(await this.#named(field, held.digest(value), control, entry, writer, members, fed)),
+        ...(await this.#named(
+          field,
+          held.digest(value),
+          control,
+          entry,
+          writer,
+          members,
+          roomed,
+          fed,
+        )),
         folds,
       };
     const collected = control.mapped?.collected;
@@ -198,7 +208,16 @@ export class Answers {
             .map(({ map }) => new Uint8Array(map));
     return {
       kind: "started",
-      ...(await this.#named(field, held.digest(value), control, entry, writer, members, fed)),
+      ...(await this.#named(
+        field,
+        held.digest(value),
+        control,
+        entry,
+        writer,
+        members,
+        roomed,
+        fed,
+      )),
       maps,
       ...(held.retired === undefined ? {} : { retired: held.retired }),
       router: Field.router(held.router),
@@ -217,12 +236,15 @@ export class Answers {
     entry: Version | undefined,
     writer: string | undefined,
     members: readonly Asked[],
+    roomed: readonly string[],
     since: number,
   ): Promise<Named> {
     const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
-    const folded = new Map(
-      (await this.reads.fed(field, since)).map((name) => [name.writer, name.folded]),
-    );
+    const folded = new Map<string, number | undefined>();
+    for (const member of roomed) {
+      const name = await this.reads.name(field, member);
+      if (name?.foldedAt !== undefined && name.foldedAt > since) folded.set(member, name.folded);
+    }
     const asked = new Map(members.map(({ writer: member, ready }) => [member, ready]));
     for (const member of folded.keys()) if (!asked.has(member)) asked.set(member, undefined);
     const named: Member[] = [];

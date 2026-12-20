@@ -216,7 +216,14 @@ enum Want {
 type Row = std::sync::Arc<(String, String)>;
 
 /// docs/spec/sync/remote.yaml, Transited
-type Versions = Vec<(Name, Option<Version>)>;
+type Versions = Vec<(Name, Basis)>;
+
+/// docs/spec/sync/remote.yaml, Transited; docs/spec/sync/peers.yaml, Placed
+#[derive(Clone, PartialEq, Eq)]
+struct Basis {
+    version: Option<Version>,
+    members: BTreeSet<Writer>,
+}
 
 /// docs/spec/sync/driver.yaml, Follow
 #[derive(Default)]
@@ -380,6 +387,16 @@ impl Watch {
         self.follows
             .get_key_value(&row)
             .map_or(row, |(held, _)| std::sync::Arc::clone(held))
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed
+    pub(crate) fn rejoin(&mut self, name: &str) {
+        if let Some(row) = Name::decode(name)
+            .ok()
+            .and_then(|name| self.rows.get(&name))
+        {
+            self.reasked.insert(std::sync::Arc::clone(row));
+        }
     }
 
     /// docs/spec/sync/driver.yaml, Follow
@@ -1321,6 +1338,19 @@ impl Watch {
         Ok(Some((place, row, grant, unwritten, origin)))
     }
 
+    /// docs/spec/sync/peers.yaml, Placed
+    fn members(store: &storage::Step<'_>, name: Name) -> RemoteResult<BTreeSet<Writer>> {
+        let name = name.text();
+        // docs/spec/storage/fields/cost.md, Resident, Reopen
+        let (members, _) = store.fields().held(&[name.to_owned()], |holds| {
+            Ok(holds
+                .fields
+                .get(&*name)
+                .map_or_else(BTreeSet::new, storage::held::Field::members))
+        })?;
+        Ok(members)
+    }
+
     /// docs/spec/sync/driver.yaml, Follow
     fn disclosed(store: &storage::Step<'_>, name: Name) -> RemoteResult<bool> {
         let name = name.text();
@@ -1358,7 +1388,7 @@ impl Watch {
         writer: Writer,
         row: Row,
     ) -> RemoteResult<Option<Ask>> {
-        let versions: Versions = self
+        let chunked: Vec<(Name, Option<Version>)> = self
             .names(&row)
             .inspect(|_| crate::visit(1))
             .filter_map(|name| {
@@ -1366,10 +1396,23 @@ impl Watch {
                 Some((name, wants.chunks?))
             })
             .collect();
+        let versions: Versions = session.store.step(Partition, |store| {
+            chunked
+                .into_iter()
+                .map(|(name, version)| {
+                    let members = Self::members(store, name)?;
+                    Ok((name, Basis { version, members }))
+                })
+                .collect::<RemoteResult<Versions>>()
+        })?;
         let wants: Vec<Want> = versions
             .iter()
-            .map(|(name, version)| {
-                Want::Chunks(*name, version.map(|v| (v.counter, v.nonce)), writer.0)
+            .map(|(name, asking)| {
+                Want::Chunks(
+                    *name,
+                    asking.version.map(|v| (v.counter, v.nonce)),
+                    writer.0,
+                )
             })
             .collect();
         let asked = match self.follows.get(&row).map(|followed| &followed.follow) {
@@ -1421,7 +1464,7 @@ impl Watch {
         })?;
         let mut fields = Vec::with_capacity(versions.len());
         let mut grants = Vec::with_capacity(versions.len());
-        for ((name, version), placement) in versions.iter().zip(placements) {
+        for ((name, asking), placement) in versions.iter().zip(placements) {
             let Some((place, hosted, grant, unwritten, origin)) = placement else {
                 self.deferred.insert(*name);
                 return Ok(None);
@@ -1441,8 +1484,17 @@ impl Watch {
             let mut asked = Object::default()
                 .text("name", &place.name)
                 .text("field", &field);
-            if let Some(version) = version {
-                asked = asked.value("version", crate::push::version(*version));
+            if let Some(version) = asking.version {
+                asked = asked.value("version", crate::push::version(version));
+            }
+            // docs/spec/sync/peers.yaml, Placed
+            if !asking.members.is_empty() {
+                let members = asking
+                    .members
+                    .iter()
+                    .map(|member| Value::String(Hex::encode(&member.0)))
+                    .collect();
+                asked = asked.value("members", Value::Array(members));
             }
             // docs/spec/fields/log.yaml, Unlanded
             if let Some(seed) = origin {

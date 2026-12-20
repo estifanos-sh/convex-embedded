@@ -17,7 +17,6 @@ import {
 } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Cursor } from "./version";
-import type { Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
 interface Written {
@@ -322,16 +321,6 @@ export class Draft extends ConvexReads implements Store {
       "chunkNames",
       await super.names(field),
       (doc) => doc.field === field,
-      (doc) => [doc.field, doc.writer],
-    );
-  }
-
-  /** {@link Placed} */
-  override async fed(field: string, since: number): Promise<Doc<"chunkNames">[]> {
-    return this.#over(
-      "chunkNames",
-      await super.fed(field, since),
-      (doc) => doc.field === field && doc.foldedAt !== undefined && doc.foldedAt > since,
       (doc) => [doc.field, doc.writer],
     );
   }

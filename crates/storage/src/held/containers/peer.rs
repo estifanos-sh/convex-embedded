@@ -9,6 +9,7 @@ use sequence::chunk::key::Tie;
 use sequence::chunk::keyed;
 use sequence::chunk::op::Op;
 use sequence::{Kind, Writer};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use super::{Containers, Draft, Landed, Layer, Rank};
@@ -49,6 +50,13 @@ impl Containers {
         }
         self.placed_at.remove(&(record.sequence, dot));
         self.unsaved_records.push(dot);
+        // docs/spec/sync/peers.yaml, Placed
+        if let Some(writer) = record.writer.filter(|_| record.room.is_some())
+            && !self.holds_room(writer)
+            && self.fed.remove(&writer).is_some()
+        {
+            self.unsaved_owners = true;
+        }
         self.unkeep();
         self.leave_items(&record);
         self.unnote(dot);
@@ -262,8 +270,6 @@ impl Containers {
         if self.fed.get(&writer).is_some_and(|fed| counter <= *fed) {
             return false;
         }
-        self.fed.insert(writer, counter);
-        self.unsaved_owners = true;
         let caught: Vec<Dot> = self
             .foreign
             .iter()
@@ -273,7 +279,28 @@ impl Containers {
         for dot in caught {
             self.forget(dot);
         }
+        if self.holds_room(writer) {
+            self.fed.insert(writer, counter);
+            self.unsaved_owners = true;
+        }
         true
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed
+    fn holds_room(&self, writer: Writer) -> bool {
+        self.foreign
+            .values()
+            .any(|record| record.room.is_some() && record.writer == Some(writer))
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed
+    #[must_use]
+    pub fn members(&self) -> BTreeSet<Writer> {
+        self.foreign
+            .values()
+            .filter(|record| record.room.is_some())
+            .filter_map(|record| record.writer)
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Ranked

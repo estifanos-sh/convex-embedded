@@ -112,7 +112,12 @@ Placed:
     on no frame before it on the row (Checked). The one order a fold keeps is a framed reset's after
     an unframed sum of the same key (a count's): the deployment's commit order decides it, and its
     answer lands it. Each placed record is kept with the field's saved state, and a reopen folds it
-    again.
+    again. A follow of a held field names the writers whose placed records the member holds there,
+    read from those records, and its answer says how far the deployment folded each of those
+    writers alone, so an answer costs the writers the member holds, never every writer of the
+    field: the member forgets each placed record of a writer at or below its fold, holds the writer
+    fed only while it holds a record of it, and a placed record arriving or leaving asks the
+    follow again in that turn whenever it changes those writers.
   from:
     [
       Effects,
@@ -124,6 +129,7 @@ Placed:
       fields/log.Unrendered,
       principles.Deterministic,
       principles.Cost,
+      principles.Events,
     ]
   source:
     - name: Conflict-free replicated data types

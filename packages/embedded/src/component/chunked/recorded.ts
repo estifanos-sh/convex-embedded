@@ -4,7 +4,6 @@ import type { Address } from "../../sequence/chunk/fold";
 import { type Held, type Snap, asked, spelled } from "./snapshot";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
-import type { Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
 const empty = (): Held => ({
@@ -117,13 +116,6 @@ export class Recorded implements Reads {
   async names(field: string): Promise<Doc<"chunkNames">[]> {
     const docs = await this.reads.names(field);
     this.#range(this.held.names, docs, asked("names", field));
-    return docs;
-  }
-
-  /** {@link Placed} */
-  async fed(field: string, since: number): Promise<Doc<"chunkNames">[]> {
-    const docs = await this.reads.fed(field, since);
-    this.#range(this.held.names, docs, asked("fed", field, since));
     return docs;
   }
 

@@ -110,6 +110,8 @@ const pullRequestValidator = () =>
               cap: v.optional(v.string()),
               upTo: v.optional(v.int64()),
               seed: v.optional(v.string()),
+              /** docs/spec/sync/peers.yaml, Placed */
+              members: v.optional(v.array(v.string())),
             }),
           ),
         }),
@@ -350,7 +352,7 @@ export class Pull {
       }),
     );
     const asked = args.rows.flatMap(({ table, rowId, fields }, at) =>
-      fields.map(({ name, field, version, cap, upTo, seed }) => {
+      fields.map(({ name, field, version, cap, upTo, seed, members }) => {
         const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
         if (kind === undefined)
           throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table}.${name} is not held as chunks`);
@@ -368,6 +370,7 @@ export class Pull {
             value: valueOf(row, name, kind),
             ...(entry === undefined ? {} : { entry }),
             ...(version === undefined ? {} : { version }),
+            ...(members === undefined ? {} : { members }),
           },
         };
       }),

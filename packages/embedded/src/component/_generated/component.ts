@@ -128,6 +128,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             entry?: { counter: number; nonce: string };
             field: string;
             kind: any;
+            members?: Array<string>;
             upTo?: bigint;
             value: any;
             version?: { counter: number; nonce: string };

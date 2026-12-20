@@ -687,6 +687,8 @@ export const follow = query({
           value: v.any(),
           entry: v.optional(versionValidator()),
           version: v.optional(versionValidator()),
+          /** docs/spec/sync/peers.yaml, Placed */
+          members: v.optional(v.array(v.string())),
         }),
       ),
     };
@@ -709,6 +711,9 @@ export const follow = query({
             asked.entry,
             asked.version,
             args.writer,
+            [],
+            undefined,
+            asked.members,
           ),
         ),
       );

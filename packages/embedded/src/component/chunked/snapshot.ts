@@ -2,7 +2,6 @@
 import { ConvexError, type Infer, v } from "convex/values";
 
 import type { Born, Hold } from "../../../../../docs/spec/fields/log.yaml";
-import type { Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, Id } from "../server";
@@ -225,17 +224,6 @@ export class Snapshot implements Reads {
     return this.#range(
       this.#held.names.filter((doc) => doc.field === field),
       asked("names", field),
-      field,
-    );
-  }
-
-  /** {@link Placed} */
-  fed(field: string, since: number): Promise<Doc<"chunkNames">[]> {
-    return this.#range(
-      this.#held.names.filter(
-        (doc) => doc.field === field && doc.foldedAt !== undefined && doc.foldedAt > since,
-      ),
-      asked("fed", field, since),
       field,
     );
   }
