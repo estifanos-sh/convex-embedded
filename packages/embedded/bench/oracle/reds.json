@@ -288,6 +288,32 @@
     "cause": "b35ff616: a row born on this device stays held while no held query lists it (crates/storage/src/store/remote/settled.rs); with it undone the world's setup fails, so every history does"
   },
   {
+    "side": "planted",
+    "class": "agreed | device # reaching the deployment shows an outline of page # listing other blocks than its blocks page",
+    "steps": [
+      {
+        "op": "paste",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "block",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "moved",
+        "at": 0
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "71a7fdc1: a client's release is held while a subscribed page catches up (crates/kernel/src/watches.rs, PageBehind): reverted, a page past the first of its list publishes behind the outline"
+  },
+  {
     "side": "oracle",
     "class": "agreed | device # out of the deployment's reach shows an outline of page # listing other blocks than its blocks page",
     "steps": [
@@ -402,5 +428,116 @@
     "entropy": 46,
     "owner": "refetch-fix (T-01a29249)",
     "cause": "a page the other device made, opened right after a relaunch, answers null once the world is quiet"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "clear",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 122,
+    "owner": "typed-failures (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a keystroke clearing a sample block, then the deployment out of both devices' reach, is refused EMBEDDED_UNHELD for want of the audience's answer"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds no block # device # made by blocks:split amid cut, stall",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "title",
+        "at": 1,
+        "page": 2
+      },
+      {
+        "op": "cut",
+        "at": 1
+      },
+      {
+        "op": "break",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "stall",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 157,
+    "owner": "push (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)",
+    "cause": "a block split off after its device's links were cut and before its socket stalled never reaches the deployment"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "draft",
+        "at": 0
+      },
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 282,
+    "owner": "relaunch carry (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
+    "cause": "a page drafted, then a private space created and the app relaunched before quiet: the drafted page never reaches the deployment"
+  },
+  {
+    "side": "oracle",
+    "class": "agreed | device # out of the deployment's reach lists a block of page # twice",
+    "steps": [
+      {
+        "op": "break",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 43,
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "both devices break a block, then quiet and the deployment out of reach: a device's outline or blocks page lists one block twice"
   }
 ]

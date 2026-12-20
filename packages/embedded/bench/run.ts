@@ -1672,20 +1672,6 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("retitled", retitled);
-      // One change's answers land at one version, and no read predates the device's own write
-      // (`bench/core/src/scale/agreed.rs`; docs/spec/queries/watches.yaml, Late).
-      const agreed = await workspace.run(
-        join(workspace.target, "trace/bench-core"),
-        [
-          "scale",
-          "agreed",
-          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
-          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
-          mkdtempSync(join(workspace.scratch, "agreed-")),
-        ],
-        { cwd: workspace.package },
-      );
-      judge("agreed", agreed);
       // The sealer's rooms (`bench/core/src/scale/sealer.rs`): an honest member, a phished
       // invite, a forwarded one, a forged log, a stolen device's add and an offline removal.
       const sealed = await workspace.run(join(workspace.target, "trace/bench-core"), [

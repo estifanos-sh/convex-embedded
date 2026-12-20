@@ -48,13 +48,18 @@ mod tape;
 const WATCHES: u32 = 1_000;
 const PAGES: usize = 7;
 const BLOCKS: usize = 12;
+/// The blocks a page of `pages:blocks` asks, as the demo's editor reads them
+/// (`demos/notes/lib/editor.ts`).
+const PAGED: f64 = 64.0;
+/// The lines a paste writes: one page of a page's list.
+const PASTED: u32 = 64;
 /// The sample pages of Alice's the world can open, with their blocks.
 const SAMPLES: usize = 2;
 const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 26 kinds, Alice's `sample`, `quiet` and `gather`: 55 actions.
+/// One step. Per device: 27 kinds, Alice's `sample`, `quiet` and `gather`: 57 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -92,6 +97,12 @@ pub(super) enum Act {
     },
     /// `blocks:insert` at the top of `page`.
     Block {
+        at: usize,
+        page: usize,
+    },
+    /// [`PAGED`] lines pasted at the top of `page`, one `blocks:insert` each, as the demo's
+    /// editor writes a paste: the page then holds more blocks than one page of its list.
+    Paste {
         at: usize,
         page: usize,
     },
@@ -198,7 +209,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 29;
+    pub(super) const KINDS: usize = 30;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -232,6 +243,7 @@ impl Act {
             Self::Refuse { .. } => 26,
             Self::Gather => 27,
             Self::Space { .. } => 28,
+            Self::Paste { .. } => 29,
         }
     }
 }
@@ -272,6 +284,8 @@ enum Then {
     },
     /// The device seated in the space its view opened (`spaces:seat`).
     Seated,
+    /// A pasted line, held by **agreed** and **answered** alone.
+    Pasted,
 }
 
 /// A page the history made, the id its call returned, and each device's view of it.
@@ -281,9 +295,22 @@ struct Page {
     /// are both members'.
     space: Value,
     alone: Option<usize>,
-    views: [Option<(u32, u32)>; DEVICES],
+    views: [Option<View>; DEVICES],
     title: [String; DEVICES],
     trashed: bool,
+    /// Whether a paste went into it: one a page, each crossing a page of its list.
+    pasted: bool,
+}
+
+/// A device's view of a page: its `pages:get` watch, its first `pages:blocks` page (its
+/// `spaces:get` and `pages:outline` the two ids after it), and each later blocks page it loaded,
+/// in order, as the demo's editor loads every page while the last can load more
+/// (`demos/notes/lib/editor.ts`).
+#[derive(Clone)]
+struct View {
+    get: u32,
+    blocks: u32,
+    more: Vec<u32>,
 }
 
 struct Block {
@@ -361,6 +388,7 @@ impl Rooms {
             views: [None, None],
             title: [String::new(), String::new()],
             trashed: false,
+            pasted: false,
         }];
         let mut blocks = Vec::new();
         for key in held {
@@ -410,6 +438,7 @@ impl Rooms {
                     views: [None, None],
                     title: [title.to_owned(), String::new()],
                     trashed: false,
+                    pasted: false,
                 },
                 blocks,
             ));
@@ -602,6 +631,7 @@ impl Rooms {
     /// The calls that settled since the last step.
     fn collect(&mut self) -> Result<(), String> {
         self.seat()?;
+        self.load()?;
         for (at, call, name, excused, then) in std::mem::take(&mut self.pending) {
             let settled = self
                 .world
@@ -627,6 +657,7 @@ impl Rooms {
                     views: [None, None],
                     title: [String::new(), String::new()],
                     trashed: false,
+                    pasted: false,
                 });
                 if view {
                     self.view(at, self.pages.len() - 1)?;
@@ -711,7 +742,7 @@ impl Rooms {
                     made.removed = true;
                 }
             }
-            Then::Seated => {}
+            Then::Seated | Then::Pasted => {}
         }
         Ok(())
     }
@@ -728,8 +759,7 @@ impl Rooms {
         self.watches += 4;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let provider = peer.provider;
-        // The demo's editor reads its blocks 64 a page (`demos/notes/lib/editor.ts`).
-        let opts = object(&[("numItems", Value::Float64(64.0)), ("cursor", Value::Null)]);
+        let opts = object(&[("numItems", Value::Float64(PAGED)), ("cursor", Value::Null)]);
         peer.driven.drive(vec![
             CoreInput::Watch {
                 watch: get,
@@ -765,7 +795,11 @@ impl Rooms {
             .get_mut(page)
             .and_then(|page| page.views.get_mut(at))
         {
-            *view = Some((get, blocks));
+            *view = Some(View {
+                get,
+                blocks,
+                more: Vec::new(),
+            });
         }
         let space = self.place(page);
         if !self.seated.contains(&(at, space.clone())) {
@@ -815,16 +849,62 @@ impl Rooms {
         else {
             return Ok(());
         };
-        let Some((get, blocks)) = view.take() else {
+        let Some(View { get, blocks, more }) = view.take() else {
             return Ok(());
         };
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
-        peer.driven.drive(vec![
-            CoreInput::Unwatch { watch: get },
-            CoreInput::Unwatch { watch: blocks },
-            CoreInput::Unwatch { watch: blocks + 1 },
-            CoreInput::Unwatch { watch: blocks + 2 },
-        ])
+        peer.driven.drive(
+            [get, blocks, blocks + 1, blocks + 2]
+                .into_iter()
+                .chain(more)
+                .map(|watch| CoreInput::Unwatch { watch })
+                .collect(),
+        )
+    }
+
+    /// Each view whose last blocks page answered that more follow loads the next, from the
+    /// cursor it answered, as the demo's editor calls `loadMore` while the list can load more.
+    fn load(&mut self) -> Result<(), String> {
+        for page in 0..self.pages.len() {
+            for at in 0..DEVICES {
+                let Some(view) = self.pages[page].views[at].as_ref() else {
+                    continue;
+                };
+                let last = view.more.last().copied().unwrap_or(view.blocks);
+                let Some(CoreAnswer::Returned { value }) = self.answer(at, last) else {
+                    continue;
+                };
+                let Ok(Value::Object(answered)) = Value::decode(value) else {
+                    continue;
+                };
+                if answered.get("isDone") != Some(&Value::Boolean(false)) {
+                    continue;
+                }
+                let Some(cursor) = answered.get("continueCursor").cloned() else {
+                    continue;
+                };
+                let id = self.pages[page].id.clone();
+                let watch = self.watches;
+                self.watches += 1;
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let provider = peer.provider;
+                let opts = object(&[("numItems", Value::Float64(PAGED)), ("cursor", cursor)]);
+                peer.driven.drive(vec![CoreInput::Watch {
+                    watch,
+                    provider,
+                    request: request(
+                        CallKind::Query,
+                        "pages:blocks",
+                        &object(&[("id", id), ("paginationOpts", opts)]),
+                    ),
+                    hosted: true,
+                }])?;
+                if let Some(view) = self.pages[page].views[at].as_mut() {
+                    view.more.push(watch);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The last answer device `at`'s core published to subscriber `watch`.
@@ -842,19 +922,45 @@ impl Rooms {
             .as_ref()
     }
 
-    /// What device `at`'s view of `page` last answered, `pages:get` or `pages:blocks`.
-    fn shown(&self, at: usize, page: usize, blocks: bool) -> Option<Value> {
-        let (get, listed) = self.pages.get(page)?.views.get(at).copied().flatten()?;
-        match self.answer(at, if blocks { listed } else { get })? {
+    /// What device `at`'s view of `page` last answered to `pages:get`.
+    fn shown(&self, at: usize, page: usize) -> Option<Value> {
+        let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
+        match self.answer(at, view.get)? {
             CoreAnswer::Returned { value } => Value::decode(value).ok(),
             _ => None,
         }
     }
 
+    /// The blocks device `at`'s view of `page` lists, every page it loaded in order: `None` until
+    /// its first page answered.
+    fn paged(&self, at: usize, page: usize) -> Option<Vec<Value>> {
+        let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
+        let mut rows = Vec::new();
+        for (loaded, watch) in std::iter::once(view.blocks)
+            .chain(view.more.iter().copied())
+            .enumerate()
+        {
+            let answered = match self.answer(at, watch) {
+                Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+                _ => None,
+            };
+            match answered {
+                Some(Value::Object(mut answered)) => {
+                    if let Some(Value::Array(page)) = answered.remove("page") {
+                        rows.extend(page);
+                    }
+                }
+                _ if loaded == 0 => return None,
+                _ => {}
+            }
+        }
+        Some(rows)
+    }
+
     /// Whether device `at`'s view of `page` shows the page.
     fn shows(&self, at: usize, page: usize) -> bool {
         matches!(
-            self.shown(at, page, false),
+            self.shown(at, page),
             Some(Value::Object(ref shown)) if shown.get("page").is_some_and(|page| *page != Value::Null)
         )
     }
@@ -862,8 +968,8 @@ impl Rooms {
     /// The block `key` as device `at`'s view of its page lists it.
     fn listed(&self, at: usize, block: usize) -> Option<Object> {
         let made = self.blocks.get(block)?;
-        let shown = self.shown(at, made.page, true)?;
-        keyed(&shown, &made.key).cloned()
+        let rows = self.paged(at, made.page)?;
+        rows.iter().find_map(|row| keyed(row, &made.key)).cloned()
     }
 
     #[expect(
@@ -996,6 +1102,33 @@ impl Rooms {
                         from: None,
                     },
                 )?;
+            }
+            Act::Paste { at, page } => {
+                let Some(id) = self.named(at, page) else {
+                    return Ok(());
+                };
+                if let Some(made) = self.pages.get_mut(page) {
+                    made.pasted = true;
+                }
+                for line in 0..PASTED {
+                    let key = self.key();
+                    self.call(
+                        at,
+                        "blocks:insert",
+                        &object(&[
+                            ("space", self.place(page)),
+                            ("page", id.clone()),
+                            ("parent", Value::Null),
+                            ("after", Value::Null),
+                            ("key", Value::String(key)),
+                            ("type", Value::String("paragraph".to_owned())),
+                            ("props", object(&[])),
+                            ("text", Value::String(format!("line {line}"))),
+                        ]),
+                        self.trashed(page),
+                        Then::Pasted,
+                    )?;
+                }
             }
             Act::Type { at, block } | Act::Retype { at, block } | Act::Clear { at, block } => {
                 let Some((key, base)) = self.typed(at, block) else {
@@ -1354,6 +1487,9 @@ impl Rooms {
                 if !made.trashed && page > 0 {
                     choices.push((Act::Trash { at, page }, 1));
                 }
+                if !made.pasted {
+                    choices.push((Act::Paste { at, page }, 1));
+                }
                 if self.blocks.len() < BLOCKS {
                     choices.push((Act::Block { at, page }, 1));
                 }
@@ -1462,7 +1598,7 @@ impl Rooms {
                         "online",
                         format!(
                             "device {at} shows no page {page} once the world is quiet\n  its view answered {:?}",
-                            made.views[at].map(|(get, _)| self.answer(at, get))
+                            made.views[at].as_ref().map(|view| self.answer(at, view.get))
                         ),
                     ));
                 }
@@ -1523,7 +1659,12 @@ impl Rooms {
     fn copied(&mut self) -> Result<(), String> {
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {
-                let Some((get, listed)) = self.pages[page].views[at] else {
+                let Some(View {
+                    get,
+                    blocks: listed,
+                    ..
+                }) = self.pages[page].views[at].clone()
+                else {
                     continue;
                 };
                 let made = &self.pages[page];
@@ -1608,7 +1749,7 @@ impl Rooms {
     /// editor takes it from the query it renders (the hosted id once the page landed), else the
     /// one its create answered.
     fn named(&self, at: usize, page: usize) -> Option<Value> {
-        if let Some(Value::Object(shown)) = self.shown(at, page, false)
+        if let Some(Value::Object(shown)) = self.shown(at, page)
             && let Some(Value::Object(row)) = shown.get("page")
             && let Some(id @ Value::String(_)) = row.get("_id")
         {
@@ -1672,7 +1813,7 @@ impl Rooms {
         }
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {
-                let Some(Value::Object(shown)) = self.shown(at, page, false) else {
+                let Some(Value::Object(shown)) = self.shown(at, page) else {
                     continue;
                 };
                 let held = shown.get("page").is_some_and(|page| *page != Value::Null);
@@ -1694,20 +1835,14 @@ impl Rooms {
     /// and the same blocks in its outline and its blocks page (docs/spec/queries/watches.yaml,
     /// Landed; docs/spec/queries/pagination.yaml, Provisional): what it found where not.
     fn agreed(&self, at: usize, page: usize) -> Option<String> {
-        let (_, listed) = self.pages.get(page)?.views.get(at).copied().flatten()?;
-        let returned = |watch: u32| match self.answer(at, watch)? {
-            CoreAnswer::Returned { value } => Value::decode(value).ok(),
-            _ => None,
-        };
-        let Value::Array(orders) = returned(listed + 2)? else {
+        let listed = self.pages.get(page)?.views.get(at)?.as_ref()?.blocks;
+        let Value::Array(orders) = (match self.answer(at, listed + 2)? {
+            CoreAnswer::Returned { value } => Value::decode(value).ok()?,
+            _ => return None,
+        }) else {
             return None;
         };
-        let Value::Object(blocks) = returned(listed)? else {
-            return None;
-        };
-        let Some(Value::Array(rows)) = blocks.get("page") else {
-            return None;
-        };
+        let rows = self.paged(at, page)?;
         let text = |value: &Value| match value {
             Value::String(text) => Some(text.clone()),
             _ => None,
