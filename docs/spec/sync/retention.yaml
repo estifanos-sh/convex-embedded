@@ -1,0 +1,60 @@
+# Retention: what the component and the device keep, the event that deletes each, and what stays
+# for the deployment's life and why. History never grows what one step reads or writes: a
+# deletion that may be large runs as a job of metered steps, each stopping short of the Line.
+
+Retired:
+  rule: >-
+    `replicas:retire` is the one event that says a device is gone (mutations/admission.yaml,
+    Retired), so it deletes everything kept for that writer alone: its directory rows and the
+    publics beside them in its own call, then, in a job of steps (`steps:release`), the claims it
+    made and passed on (sync/peers.yaml, Superseded), every receipt it was answered and every
+    denial a reset recorded for it (sync/reset.md, Denied), each step deleting as many as its
+    transaction holds short of the Line (runtime/limits/transactions.yaml, Line) and scheduling
+    the next where it stopped short, so a writer that pushed for years retires in transactions
+    of bounded work. The retired rows themselves stay, one a writer and one a key, and so does its
+    admission row: they are what refuses its pushes, its key and its listing for good. Its bound
+    uploads stay with their files (files/upload.yaml, Provenance), which rows of other writers
+    may name.
+  from: [mutations/admission.Retired, principles.Events, principles.Cost]
+
+Silent:
+  rule: >-
+    A device that stops and is never retired keeps what one writer holds: its admission row, the
+    receipts its last acknowledgement has not passed, its directory row and published key, its
+    claims, the uploads it reserved and never bound, and the denials of a reset it never read.
+    Each is bounded by that writer's own unsettled work, never by the deployment's history, and
+    none goes without an event, for no event says a device is gone and elapsed time decides
+    nothing; so `replicas:retire`, which an operator or the application runs for a device it
+    knows is gone, is the event, as the account log's `Remove` is for the directory
+    (sync/peers.yaml, Members). A writer a device rotated (sync/reclaim.yaml, Sealed) drains its
+    receipts on its seal as its pushes' would, and keeps its denials, which its device reads
+    while a field holds a record of it.
+  from: [Retired, principles.Events, principles.Cost]
+
+Lineage:
+  rule: >-
+    A minted id is a Convex id the application may hold anywhere for good, in its own rows,
+    arguments and values, and Convex keeps a deleted row's id one that reads `null`; so the `mints`
+    page that maps it to its hosted row, the lineage `insertions` row that maps back
+    (fields/lineage.yaml, Filed) and the prefix's `minters` row stay for the deployment's life, a few
+    bytes an insert packed into pages, and a delete removes none of them.
+  from: [fields/lineage.Filed, principles.Convex]
+
+Logged:
+  rule: >-
+    A collaborative field's log stays for its row's life and goes with the row (fields/log.yaml,
+    Collected): a replicated delete starts the row's pass at once, and a row deleted outside the
+    replicated functions goes when a device's refused write or the next settle of one of its
+    fields finds it gone. A row deleted by a plain mutation that no device writes again keeps its
+    documents: nothing in Convex tells the component of that delete, and a sweep looking for it
+    would run on elapsed time. The floor that buries dead text stands as fields/log.yaml, Dead
+    states it: a writer that never returns pins it until a reset.
+  from: [fields/log.Collected, fields/log.Dead, principles.Events]
+
+Revisions:
+  rule: >-
+    A device's revisions stay until the application removes them (mutations/revisions.yaml,
+    Kept): a revision is the application's own history, which it reads and restores, and a
+    `rejected` one is a write its device alone holds, so collecting one on its own would lose
+    what the application keeps, as Convex never deletes an application's documents for it.
+  from: [mutations/revisions.Kept, principles.NoLoss, principles.Convex]

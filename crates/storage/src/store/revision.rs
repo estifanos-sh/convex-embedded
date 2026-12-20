@@ -9,6 +9,7 @@ use crate::push::PushView;
 use crate::push::{Image, Push};
 use crate::types::{Bound, ColValue};
 
+/// docs/spec/sync/retention.yaml, Revisions
 pub(crate) const REVISIONS: &str = "__e_revisions";
 
 const SETTLED: i64 = 0;

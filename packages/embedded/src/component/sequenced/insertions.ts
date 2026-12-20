@@ -19,7 +19,7 @@ interface Held {
   rows: Doc<"mints">["rows"];
 }
 
-/** {@link Filed} */
+/** {@link Filed}; docs/spec/sync/retention.yaml, Lineage */
 export class Insertions extends Lineage {
   readonly #minters = new Map<string, Promise<string | null>>();
   readonly #pages = new Map<string, Held>();

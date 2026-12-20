@@ -225,10 +225,9 @@ Retired:
     replica's writer and of the key its directory row named, which replaces that row, so neither the
     replica nor that key lists again, under any replica, and no member wants its device again
     (sync/peers.yaml, Members); no reset clears it, as none clears the directory, and its own pushes
-    stay its own. The claims its writer left (sync/peers.yaml, Superseded), however many, go after
-    that fact in steps as its receipts do: each deletes as many as its transaction holds short of
-    the Line and schedules the next where it stopped short, so a replica that claimed for years
-    retires in bounded transactions and its retirement never fails at Convex's write limit.
+    stay its own. What its writer leaves goes after that fact in metered steps (sync/retention.yaml,
+    Retired), so a replica that pushed for years retires in bounded transactions and its
+    retirement never fails at Convex's write limit.
   from: [Resend, Carried, principles.Cost, runtime/limits/transactions.Line]
 
 Carried:

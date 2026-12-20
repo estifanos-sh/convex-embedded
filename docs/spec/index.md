@@ -111,6 +111,7 @@ Replication: pages held, pushes, the driver, frames, status, auth, contracts, re
 | [sync/relay.yaml](sync/relay.yaml)                     | the relay server an operator runs, and who it admits                       |
 | [sync/drift.yaml](sync/drift.yaml)                     | the deployment's state changed outside the replicated functions            |
 | [sync/reclaim.yaml](sync/reclaim.yaml)                 | a replica restored from an older copy of its store                         |
+| [sync/retention.yaml](sync/retention.yaml)             | what the component and the device keep, and the event that deletes each    |
 | [sync/contracts.yaml](sync/contracts.yaml)             | a contract identity guards one boundary between things built apart         |
 | [sync/reset.md](sync/reset.md)                         | a `wire` rotation resets the deployment's state; what survives it          |
 | [sync/upgrade.yaml](sync/upgrade.yaml)                 | how two builds that differ meet, by lane, with nothing lost                |

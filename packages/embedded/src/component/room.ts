@@ -15,7 +15,6 @@ import { Reference } from "../sequence/room/reference";
 import { decodeNamed, decodeScope, encodeScope, type Scope } from "../sequence/room/scope";
 import { Replicas } from "./sequenced/replicas";
 import { type Framed, Frames } from "./frames";
-import { Meter } from "./meter";
 import type { Taken } from "./chunked/fold";
 import type { Doc, Id, MutationCtx } from "./server";
 import type {
@@ -25,7 +24,6 @@ import type {
   Scope as ScopeLaw,
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
-import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 
@@ -309,34 +307,6 @@ export class Room {
       .collect())
       await this.ctx.db.delete("passed", _id);
     return rows.length;
-  }
-
-  /**
-   * {@link SupersededLaw}, {@link Retired}: one step of a retired writer's claims, `true` where it
-   * stopped short at the line with rows perhaps left.
-   */
-  async retire(writer: string): Promise<boolean> {
-    const meter = new Meter(this.ctx);
-    const line = Meter.plus(Meter.STEP, Meter.LINE);
-    for await (const { _id } of this.ctx.db
-      .query("superseded")
-      .withIndex("by_claimed", (q) => q.eq("claimed", writer))) {
-      await this.ctx.db.delete("superseded", _id);
-      if ((await meter.shortfall(line)) !== undefined) return true;
-    }
-    for await (const { _id } of this.ctx.db
-      .query("passed")
-      .withIndex("by_claimed", (q) => q.eq("claimed", writer))) {
-      await this.ctx.db.delete("passed", _id);
-      if ((await meter.shortfall(line)) !== undefined) return true;
-    }
-    for await (const { _id } of this.ctx.db
-      .query("passed")
-      .withIndex("by_writer", (q) => q.eq("writer", writer))) {
-      await this.ctx.db.delete("passed", _id);
-      if ((await meter.shortfall(line)) !== undefined) return true;
-    }
-    return false;
   }
 
   /** {@link Audience}; docs/spec/sync/keys.yaml, Ordered */
