@@ -278,5 +278,138 @@
     ],
     "owner": "unrouted",
     "cause": "online, a keystroke in a block both members removed, which this device still shows, is refused EMBEDDED_UNHELD instead of waiting for the field (principles.Deterministic)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:insert:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "block",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "reconnect",
+        "at": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "block",
+        "at": 1,
+        "page": 1
+      }
+    ],
+    "owner": "unrouted",
+    "cause": "a page and its first block pushed, the connection dropped and back: once both resent pushes settle, the page's order row, born in the first and rewritten in the second, is gone from the device, so its next block insert is refused (principles.NoLoss)"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows block # as Some(\"z\"), the deployment holds Some(\"zzzz\")",
+    "steps": [
+      {
+        "op": "split",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 3
+      },
+      {
+        "op": "crash",
+        "at": 0
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "unrouted",
+    "cause": "after a power cut, the block this device broke off and typed into shows its own text once quiet while the deployment holds the co-member's later keystrokes; green with 50b9e394e's deletion of the Pass::Taken gate in Holds::moved (crates/storage/src/store/held.rs) reverted, so that commit's every-pass render shows a stale seed here (principles.Deterministic: online, an answer is the deployment's)"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds no block #",
+    "steps": [
+      {
+        "op": "break",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "remove",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 3
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "close",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "unrouted",
+    "cause": "a block this device inserted, then went offline, never reaches the deployment once quiet, after its break of a block the co-member removed and relaunched past (principles.NoLoss)"
   }
 ]

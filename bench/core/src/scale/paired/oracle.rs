@@ -9,8 +9,8 @@
 //! ([`spaced::space`]). Every event between them is a choice the driver makes, never an order the
 //! world fixes: a device's host turn (its socket exchanged with the deployment, its host effects
 //! answered, its frames sent), the frames and link events its co-member sent taken, the
-//! deployment's answers to the queries a commit moved, a network change, a relaunch and a power
-//! cut; beside the demo's own calls. No timer stands between them (Principle 3), so these are every
+//! deployment's answers to the queries a commit moved, a network change, a dropped connection, a
+//! relaunch and a power cut; beside the demo's own calls. No timer stands between them (Principle 3), so these are every
 //! order the product can take.
 //!
 //! Checked after every step, from what the devices show and their calls answer:
@@ -44,7 +44,7 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 19 kinds, and `quiet`: 39 actions.
+/// One step. Per device: 20 kinds, and `quiet`: 41 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -114,6 +114,11 @@ pub(super) enum Act {
     Network {
         at: usize,
         online: bool,
+    },
+    /// Device `at`'s connection dropped and back, as a phone's does between two host turns: its
+    /// socket closed and dialed again, what it had in flight sent again.
+    Reconnect {
+        at: usize,
     },
     /// Device `at`'s host turn: its socket exchanged with the deployment while online, its host
     /// effects answered, its frames and link events queued at its co-member.
@@ -564,6 +569,13 @@ impl Rooms {
                 peer.online = online;
                 peer.driven.drive(vec![CoreInput::Network { online }])?;
             }
+            Act::Reconnect { at } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                peer.driven.drive(vec![
+                    CoreInput::Network { online: false },
+                    CoreInput::Network { online: true },
+                ])?;
+            }
             Act::Serve { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 let inbox = std::mem::take(&mut peer.inbox);
@@ -686,6 +698,7 @@ impl Rooms {
             }
             if online {
                 choices.push((Act::Moved { at }, 2));
+                choices.push((Act::Reconnect { at }, 1));
             }
             for (page, made) in self.pages.iter().enumerate() {
                 if made.views[at].is_none() {
@@ -749,14 +762,7 @@ impl Rooms {
             if !held && !self.gone(block) && !self.pages[made.page].trashed {
                 self.failed.push((
                     "lost",
-                    format!(
-                        "the deployment holds no block {} (pushes failed {:?}, traces {:?}, shown {:?}, sent {:?})",
-                        made.key,
-                        self.world.socket.failed,
-                        self.world.peers.iter().map(|peer| peer.traces.clone()).collect::<Vec<_>>(),
-                        (0..DEVICES).map(|at| self.listed(at, block).is_some()).collect::<Vec<_>>(),
-                        self.world.socket.sent,
-                    ),
+                    format!("the deployment holds no block {}", made.key),
                 ));
             }
         }
