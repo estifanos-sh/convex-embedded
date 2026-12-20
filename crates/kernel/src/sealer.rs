@@ -11,7 +11,7 @@ use std::ops::Bound;
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
 use remote::link::room::Resolve;
 use seal::Entropy;
-use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, ReadSpec, StorageError};
+use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, StorageError};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
 pub(crate) use files::{Plain, Unread};
@@ -430,6 +430,7 @@ impl Sealer {
                 .chain(readers.values().flat_map(|readers: &Readers| {
                     [readers.field.clone(), readers.audience.clone()]
                 }))
+                .chain(audiences.values().map(|audience| audience.field.clone()))
                 .collect();
         Self {
             fields,
@@ -501,43 +502,6 @@ impl Sealer {
             .unwrap_or_default()
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings
-    fn held_audiences(
-        &self,
-        store: &storage::Step<'_>,
-    ) -> Result<Vec<(String, String)>, StorageError> {
-        let tables: BTreeSet<&str> = self
-            .readers
-            .values()
-            .map(|readers| readers.table.as_str())
-            .chain(
-                self.audiences
-                    .values()
-                    .map(|audience| audience.table.as_str()),
-            )
-            .collect();
-        let mut met = Vec::new();
-        for table in tables {
-            let mut spec = ReadSpec {
-                table: table.to_owned(),
-                ..ReadSpec::default()
-            };
-            loop {
-                let (rows, next) = store.doc().page().read(&spec)?;
-                for row in rows.iter() {
-                    if let Ok(id) = row.id()
-                        && let Some(held) = named(store, table, &id)?
-                    {
-                        met.push((table.to_owned(), held));
-                    }
-                }
-                let Some(next) = next else { break };
-                spec.resume_after_key = Some(next);
-            }
-        }
-        Ok(met)
-    }
-
     /// docs/engineering/size.yaml, Compiles; docs/spec/sync/sealer.yaml, Stood
     #[inline(never)]
     fn load(
@@ -582,10 +546,6 @@ impl Sealer {
             Err(error) => return Ok(self.fail(INVARIANT, unloaded(&error))),
         };
         keys.keyed_tables.clone_from(&self.keyed_tables);
-        let met = match self.held_audiences(store) {
-            Ok(met) => met,
-            Err(error) => return self.unread(error),
-        };
         if self.held.failure().is_some() {
             self.restated = true;
         }
@@ -601,9 +561,6 @@ impl Sealer {
             );
             keys.label(&self.label);
             keys.sealers.clone_from(&self.sealers);
-            for (table, row) in &met {
-                self.keyed |= keys.met(table, row);
-            }
             for ((table, id), (audience, user)) in &self.members {
                 if let Some(readers) = self.readers.get(table) {
                     match named(store, &readers.table, audience) {
@@ -1293,6 +1250,14 @@ impl Sealer {
                     let (audience, user) = (audience.map(str::to_owned), user.map(str::to_owned));
                     self.member(&table, &id, (audience.as_deref(), user.as_deref()), row);
                 }
+                // docs/spec/sync/sealer.yaml, Needed
+                if let Some(audience) = table.as_ref().and_then(|table| self.audiences.get(table))
+                    && let Some(row) = object.get(&audience.field).and_then(Value::as_str)
+                    && let Some(held) = named(store, &audience.table, row)?
+                    && let Some(keys) = self.held.keys_mut()
+                {
+                    self.keyed |= keys.met(&audience.table, &held);
+                }
                 if let Some(table) = table
                     && self.fields.contains_key(&table)
                 {
@@ -1314,12 +1279,18 @@ impl Sealer {
         };
         Ok(match row {
             RowId::Minted { table, .. } => (self.fields.contains_key(table)
-                || self.readers.contains_key(table))
+                || self.readers.contains_key(table)
+                || self.audiences.contains_key(table))
             .then(|| table.to_owned()),
             RowId::Hosted { number, .. } => {
                 if self.numbers.is_none() {
                     let mut numbers = BTreeMap::new();
-                    for table in self.fields.keys().chain(self.readers.keys()) {
+                    for table in self
+                        .fields
+                        .keys()
+                        .chain(self.readers.keys())
+                        .chain(self.audiences.keys())
+                    {
                         if let Some(held) = store.id().hosted().number(table)? {
                             numbers.insert(held, table.clone());
                         }

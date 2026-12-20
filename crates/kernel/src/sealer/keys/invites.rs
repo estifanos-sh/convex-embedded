@@ -7,7 +7,8 @@ use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
 use super::{
-    Audience, Found, Generation, Keys, Ringed, args, bytes_of, encoded, fixed, read, text, wrap_of,
+    Audience, Found, Generation, Keys, Need, Ringed, args, bytes_of, encoded, fixed, read, text,
+    wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Invited
@@ -256,11 +257,10 @@ impl Keys {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return Moved::Waits;
         };
-        let Some(audience) = self.audiences.get(name) else {
-            self.audiences.insert(name.clone(), Audience::new());
-            return Moved::Waits;
-        };
-        let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
+        let Some((log, named)) = self
+            .needed(name)
+            .and_then(|audience| audience.ring.log.as_ref().zip(audience.ring.name()))
+        else {
             return Moved::Waits;
         };
         if log.rooted(named, &own).is_err() {
@@ -312,8 +312,11 @@ impl Keys {
         name: &(String, String),
         held: &mut Minted,
     ) -> Moved {
-        let Some(audience) = self.audiences.get(name) else {
-            self.audiences.insert(name.clone(), Audience::new());
+        let proposed = held
+            .append
+            .sent()
+            .is_some_and(|(id, _)| self.proposals.contains_key(&id));
+        let Some(audience) = self.needed(name) else {
             return Moved::Waits;
         };
         let Some(log) = &audience.ring.log else {
@@ -322,12 +325,7 @@ impl Keys {
         if log.invite(&held.key).is_some() {
             return Moved::Done;
         }
-        if held
-            .append
-            .sent()
-            .is_some_and(|(id, _)| self.proposals.contains_key(&id))
-            || !audience.ring.settled(log.length())
-        {
+        if proposed || !audience.ring.settled(log.length()) {
             return Moved::Waits;
         }
         let tip = audience.ring.tip();
@@ -769,6 +767,7 @@ impl Keys {
             admitted,
             wrap,
         });
+        self.need(&name);
         let audience = self
             .audiences
             .entry(name.clone())
@@ -1073,6 +1072,7 @@ impl Keys {
                     .members()
                     .any(|member| member.kind == Kind::Account && member.key == *own);
             if log.key().is_none() && member && self.anchors.insert(name.clone()) {
+                self.needs.entry(name.clone()).or_insert(Need::Asked);
                 self.unkept.anchors.push(KeyringAudience {
                     table: name.0.clone(),
                     row: name.1.clone(),

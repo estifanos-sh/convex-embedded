@@ -215,8 +215,8 @@ Audience:
     `EMBEDDED_DEFINITION` an `e.keyed` field of a table no `e.readers` field names an audience, a
     second one in a table, one in a union or a `localTable` or below another field, and a `keyed`
     its validator does not admit. A table
-    declaring either form is its audience's room: every current member's devices receive every row
-    of it whole, every field, plain, collaborative and held, peer to peer in room frames, whatever
+    declaring either form is its audience's room: every current member's devices that hold the room
+    (sync/peers.yaml, Room) receive every row of it whole, every field, plain, collaborative and held, peer to peer in room frames, whatever
     the application's queries return to that member (sync/peers.yaml, Room, Projected), so a row or
     field one member must not read is kept in another room or in a table that names no audience; an
     invite's token, linking the row that holds it to its invite, is kept sealed or in such a table

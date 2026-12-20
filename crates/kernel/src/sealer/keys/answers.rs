@@ -371,6 +371,7 @@ impl Keys {
         let Some(Value::Array(entries)) = value.get("entries") else {
             return false;
         };
+        self.answered_in_session(&root);
         self.touched.insert(root);
         let successor = value
             .get("successor")

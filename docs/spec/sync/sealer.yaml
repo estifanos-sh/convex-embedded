@@ -66,12 +66,13 @@ Restated:
 Walked:
   rule: >-
     An answer is opened only when its encoding, read without building it, holds a record keyed by
-    a sealed field or by a membership row's user or audience; each document of a table with sealed
-    fields is then opened in place (fields/sealed.yaml, Delivered), and an answer none of whose
+    a sealed field, by an audience field or by a membership row's user or audience; each document
+    of a table with sealed fields is then opened in place (fields/sealed.yaml, Delivered), each
+    audience a document's audience field names is needed (Needed), and an answer none of whose
     values moved is handed on as it was. The deployment table number of each table with sealed
-    fields is read once per answer opened, since a page or settlement may change a number between
-    answers, and an id names a row of a sealed or membership table by it.
-  from: [fields/sealed.Delivered, principles.Cost]
+    fields or an audience field is read once per answer opened, since a page or settlement may
+    change a number between answers, and an id names a row of such a table or a membership table by it.
+  from: [fields/sealed.Delivered, Needed, principles.Cost]
 
 Withheld:
   rule: >-
@@ -137,10 +138,39 @@ Opened:
     (sync/keys.yaml, Sender).
   from: [sync/keys.Held, sync/keys.Sender, sync/keys.Generation, principles.Cost]
 
+Needed:
+  rule: >-
+    An audience is needed in a session of the keys, from their load to the next, once something in
+    it names the audience: a held answer, by a document whose audience field names it (Walked); a
+    row of it the deployment delivers (Noted); a value of it a run opens or seals, or a keyless
+    write to it; a debt this device owes it (Owes); or an invite or join of it (sync/keys.yaml,
+    Invited). It stays needed until the keys load again. Only a needed audience is read (Asked) and
+    seated as a room (sync/peers.yaml, Room); the logs, wraps and sender records the store keeps of
+    every other stay kept, are verified at each load and open and seal offline as before
+    (sync/keys.yaml, Held), and the load reads no audience's rows to find them, so an open costs the
+    audiences its session's answers name, never every one the store holds (principles.Cost).
+    Online, a run sealing to a needed audience waits until that audience's entries read has
+    answered in this session, an event its answer ends (fields/sealed.yaml, Unkeyed), unless this
+    device signed its root and holds the whole log (sync/keys.yaml, Hosted), so no device seals to
+    a member a log it stopped reading has since removed; offline it seals against the kept log. A
+    re-key the account's own rotation owes (sync/keys.yaml, Generation) is made in each needed
+    audience, and in another once it is needed: until then no device seals to it at the old
+    generation, so a removed device reads nothing sealed there after the rotation.
+  from:
+    [
+      sync/keys.Held,
+      sync/keys.Generation,
+      sync/peers.Room,
+      fields/sealed.Unkeyed,
+      principles.Authorization,
+      principles.Cost,
+      principles.Events,
+    ]
+
 Asked:
   rule: >-
     The keys hold, as reads the driver keeps, exactly what they wait on: this user's own account
-    roots, each audience's root and entries, this account's wrap of it until its verified log is
+    roots, each needed audience's root and entries (Needed), this account's wrap of it until its verified log is
     held and names no `Key` or a newest `Key` whose wrap the device holds (a later `Key` reaches it
     through the entries read, which asks its wrap again, sync/keys.yaml, Held), each member account's log
     through the audience naming it, the sender records a value waits on, the recipients of each

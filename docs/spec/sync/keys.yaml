@@ -1429,8 +1429,8 @@ Held:
     is filed with the chain digest and era its verification reached at it, so a room reads a frame's
     anchor in one point read and keeps no copy of the log (sync/peers.yaml, Room). Offline, every
     audience a wrap reached it for opens and seals as online; only an audience it was never wrapped
-    is Unkeyed (fields/sealed.yaml, Unkeyed). Online, each keyring read the keys want is held as a
-    subscription and its every answer handed to them; keys loaded afresh while the session holds
+    is Unkeyed (fields/sealed.yaml, Unkeyed). Online, each keyring read the keys want, of the
+    audiences the session needs (sync/sealer.yaml, Needed), is held as a subscription and its every answer handed to them; keys loaded afresh while the session holds
     their reads (an install, the partition stood in again, a device that left) are handed every
     held read's current answer again, so no wait of theirs rests on an answer only keys before
     them took.

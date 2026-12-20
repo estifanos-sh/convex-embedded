@@ -716,6 +716,13 @@ impl Wrapped {
 /// docs/spec/sync/keys.yaml, Recipient
 type Grantee = (Digest, [u8; 32]);
 
+/// docs/spec/sync/sealer.yaml, Needed
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Asked,
+    Read,
+}
+
 /// docs/spec/sync/keys.yaml, Rooted
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Found {
@@ -1084,6 +1091,8 @@ pub(crate) struct Keys {
     membership: BTreeMap<Digest, BTreeSet<(String, String)>>,
     behind: BTreeSet<(String, String)>,
     wanted: BTreeSet<(String, String)>,
+    /// docs/spec/sync/sealer.yaml, Needed
+    needs: Tracked<BTreeMap<(String, String), Need>>,
     /// docs/spec/fields/sealed.yaml, Served
     handles: BTreeMap<[u8; HANDLE], BTreeSet<(String, String)>>,
     /// docs/spec/sync/sealer.yaml, Holdings
@@ -1437,6 +1446,7 @@ impl Keys {
             self.account.owed(),
             self.found.owed(),
             self.audiences.owed(),
+            self.needs.owed(),
             self.users.owed(),
             self.pins.owed(),
             self.signing.owed(),
@@ -1487,6 +1497,7 @@ impl Keys {
             membership: BTreeMap::new(),
             behind: BTreeSet::new(),
             wanted: BTreeSet::new(),
+            needs: Tracked::new(BTreeMap::new()),
             handles: BTreeMap::new(),
             touched: BTreeSet::new(),
             appends: Vec::new(),

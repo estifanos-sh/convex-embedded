@@ -210,6 +210,10 @@ impl Keys {
             let (Some(log), Some(root)) = (held.ring.log.as_ref(), held.ring.root()) else {
                 continue;
             };
+            // docs/spec/sync/sealer.yaml, Needed
+            if !self.needs.contains_key(name) {
+                continue;
+            }
             if !self.trusted(name, log, &own, &|_, row| Some(row.to_owned())) {
                 continue;
             }

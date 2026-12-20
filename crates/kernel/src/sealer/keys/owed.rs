@@ -145,6 +145,7 @@ impl Keys {
     }
 
     pub(super) fn lodge(&mut self, owed: Owed) {
+        self.need(&(owed.table.clone(), owed.row.clone()));
         self.owed.insert(owing(&owed), owed);
     }
 

@@ -323,6 +323,7 @@ impl Keys {
                 wait("account key of this device")
             });
         }
+        self.need(&name);
         let row = self.audiences.entry(name).or_insert_with(Audience::new);
         let Some((held, at)) = row.era(at) else {
             return Err(Unopened::Forged);

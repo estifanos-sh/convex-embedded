@@ -1177,15 +1177,18 @@ Disclosed:
 Room:
   rule: >-
     A room is an audience keyring this device trusts (sync/keys.yaml, Trusted) whose verified log
-    admits its account (sync/keys.yaml, Keyring, Held), named by its audience row's id, which a
+    admits its account (sync/keys.yaml, Keyring, Held) and that the keys' session needs
+    (sync/sealer.yaml, Needed), named by its audience row's id, which a
     successor root keeps (sync/keys.yaml, Succeeded): its members are the devices each member
     account's verified log names, of the accounts the verified audience log names a member by an
     `Add` or an `Invited` less those it removed and those a membership delete this end holds removed
     (sync/keys.yaml, Added), read from the logs this end verified alone and never from a directory
     row, so a key only entries no member device signed vouch for is never a room's
-    (`lean/Embedded/Room.lean`, `injected_refused`, `foreign_from_logs`, `directory_free`). The room
-    is the boundary of what crosses peer to peer: every current member's devices receive every row
-    of every table that names the audience, and the audience row, whole, whatever the application's
+    (`lean/Embedded/Room.lean`, `injected_refused`, `foreign_from_logs`, `directory_free`). An
+    audience the session does not need is no room in it and is not closed: what the store kept of
+    its room stays kept, and it opens from the store once the session needs it. The room
+    is the boundary of what crosses peer to peer: every current member's devices that hold the room
+    receive every row of every table that names the audience, and the audience row, whole, whatever the application's
     queries return to that member (Projected), so finer access is another room or a table naming no
     audience; online the deployment's answers still rule what a query returns. A device
     its account's `Remove` or an account its audience's `Remove` drops leaves the room
@@ -1806,8 +1809,9 @@ Projected:
     An audience row is its own room's row: its writes frame in that room, the deployment renders
     its fold units as a room table's, and its answers carry them, so its frames are decided by
     their marks as every room row's are.
-    Its author builds and signs one room frame for each room the record wrote rows of in the commit
-    of its write (Ranked); on its own principal's stream the room part rides inside the principal
+    Its author builds and signs one room frame for each room it holds that the record wrote rows of
+    in the commit of its write (Ranked); a write needs its room (sync/sealer.yaml, Needed), and one
+    committed before its room opens reaches the room's members through the deployment alone; on its own principal's stream the room part rides inside the principal
     frame, and an end places a record's parts together, by its id (Placed), so no record is torn
     between them. A relayer never cuts a frame, and a room stream's relayer holds only its room's
     frames (`lean/Embedded/Room.lean`, `crossing_allowed`, `projected_closed`, `stranger_nothing`).

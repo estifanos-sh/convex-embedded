@@ -561,6 +561,8 @@ impl Keys {
         let stale: Vec<(String, String)> = self
             .audiences
             .iter()
+            // docs/spec/sync/sealer.yaml, Needed
+            .filter(|(name, _)| self.needs.contains_key(*name))
             .filter(|(_, audience)| {
                 let (Some(log), Some(named), Some(wrap)) = (
                     &audience.ring.log,

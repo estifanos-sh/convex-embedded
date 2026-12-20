@@ -37,7 +37,10 @@ impl Keys {
             .filter(|held| held.ring.log.is_some())
             .and_then(|held| held.ring.name())
         {
-            Some(Name::Row { keyed: false, .. }) => true,
+            Some(Name::Row { keyed: false, .. }) => {
+                self.need(&name);
+                true
+            }
             Some(_) => return Ok(false),
             None => {
                 self.wanted_ring(&name)?;
@@ -51,6 +54,7 @@ impl Keys {
 
     /// docs/spec/fields/sealed.yaml, Unkeyed, Suited
     fn wanted_ring(&mut self, name: &(String, String)) -> Result<(), Unopened> {
+        self.need(name);
         let held = self
             .audiences
             .entry(name.clone())
@@ -95,6 +99,10 @@ impl Keys {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         let account = self.account.as_ref().map(|account| account.root);
         self.wanted_ring(&name)?;
+        // docs/spec/sync/sealer.yaml, Needed
+        if asking && !self.current(&name) {
+            return Err(Unopened::Unloaded);
+        }
         if let Some(account) = account
             && self
                 .audiences

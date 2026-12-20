@@ -115,10 +115,14 @@ impl Keys {
         predecessors: Vec<KeyringPredecessor>,
     ) {
         for link in links {
-            self.links.insert((link.table, link.row), link.root);
+            let name = (link.table, link.row);
+            self.need(&name);
+            self.links.insert(name, link.root);
         }
         for anchor in anchors {
-            self.anchors.insert((anchor.table, anchor.row));
+            let name = (anchor.table, anchor.row);
+            self.need(&name);
+            self.anchors.insert(name);
         }
         let own = self.device.key();
         for kept in predecessors {
