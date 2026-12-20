@@ -17,6 +17,22 @@ pub(crate) struct Peer {
     station: Option<Station>,
     events: Sender<Event>,
     waker: Arc<mio::Waker>,
+    #[cfg(feature = "counters")]
+    peered: Peered,
+}
+
+/// docs/spec/runtime/host.yaml, Peered
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Peered {
+    pub sent: u64,
+    pub sent_bytes: u64,
+    pub received: u64,
+    pub received_bytes: u64,
+    pub dials: u64,
+    pub opened: u64,
+    pub ended: u64,
+    pub found: u64,
 }
 
 impl Peer {
@@ -25,7 +41,24 @@ impl Peer {
             station: None,
             events,
             waker,
+            #[cfg(feature = "counters")]
+            peered: Peered {
+                sent: 0,
+                sent_bytes: 0,
+                received: 0,
+                received_bytes: 0,
+                dials: 0,
+                opened: 0,
+                ended: 0,
+                found: 0,
+            },
         }
+    }
+
+    /// docs/spec/runtime/host.yaml, Peered
+    #[cfg(feature = "counters")]
+    pub(crate) const fn peered(&self) -> Peered {
+        self.peered
     }
 
     /// docs/spec/runtime/host.yaml, Station
@@ -146,6 +179,10 @@ impl Peer {
                     direct,
                 ) {
                     (Some(station), Ok(peer), Some(direct)) => {
+                        #[cfg(feature = "counters")]
+                        {
+                            self.peered.dials += 1;
+                        }
                         station.dial(registry, now, Key(peer), direct, relay);
                     }
                     _ => inputs.push(CoreInput::Dialed { key, link: None }),
@@ -157,6 +194,11 @@ impl Peer {
                 bytes,
             } => {
                 if let Some(station) = &mut self.station {
+                    #[cfg(feature = "counters")]
+                    {
+                        self.peered.sent += 1;
+                        self.peered.sent_bytes += bytes.len() as u64;
+                    }
                     station.send(link, channel, bytes);
                 }
             }
@@ -221,6 +263,17 @@ impl Peer {
                 .ok();
         }
         for heard in station.turn(registry, Instant::now()) {
+            #[cfg(feature = "counters")]
+            match &heard {
+                Heard::Found { .. } => self.peered.found += 1,
+                Heard::Opened { .. } => self.peered.opened += 1,
+                Heard::Ended { .. } => self.peered.ended += 1,
+                Heard::Received { bytes, .. } => {
+                    self.peered.received += 1;
+                    self.peered.received_bytes += bytes.len() as u64;
+                }
+                _ => {}
+            }
             inputs.push(input(heard));
         }
     }

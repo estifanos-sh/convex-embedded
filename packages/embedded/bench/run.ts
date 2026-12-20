@@ -40,16 +40,13 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             core plain answers, core pushed keystroke, core query set, core spaced keystroke, core page keystroke,
                             core bounded, chunk laws, the outbox elsewhere and doubled), with the
                             same reds.json rule,
-                            or two Node devices finding each other by DNS-SD and linking by
-                            key, locally and through a local relay; a Chromium and a WebKit
-                            device, relayed, to Node and to each other, and the browser
-                            module's allocations a relayed frame (bench/runner/nearby.ts),
-                            or a panic in the addon's core inside an exchange on --host node
-                            or bun (bench/panicked.ts: the call answers EMBEDDED_INVARIANT,
-                            later ones EMBEDDED_STORE_ENDED, the store opens again; and
-                            bench/panicked-endpoint.ts: a panic on the endpoint's thread
-                            reports "panicked" and fails the store EMBEDDED_INVARIANT),
-                            or the device key's secret slot on --host node, bun or browser
+                            or a Chromium and a WebKit device linking by key through a local
+                            relay, a gated relay, and the browser module's allocations a
+                            relayed frame (bench/runner/nearby.ts),
+                            or a panic on the host loop's pass on --host node or bun
+                            (bench/panicked.ts: the store fails EMBEDDED_INVARIANT, later
+                            calls and its close answer it, the store opens again),
+                            or the device key's secret slot in each browser's store worker
                             (bench/slot: an open, a clear, a reopen, a second principal
                             and two deployments),
                             or one domain's trace: the Lean oracle draws it, its ports print
@@ -343,6 +340,11 @@ const nodeBuild = async (): Promise<string> => {
   });
   return join(workspace.package, "../platforms", addonTarget(), "convex-embedded.node");
 };
+/** The addon built with the bench's counters (`tools/build.ts native --heap`). */
+const countedBuild = async (): Promise<string> => {
+  await workspace.build("native", "--heap");
+  return join(workspace.target, "heap/native/convex-embedded.node");
+};
 const nodeRunners = (): string => join(workspace.package, "node_modules/.cache/linear-node-build");
 
 /**
@@ -364,39 +366,26 @@ const pageBuild = async (): Promise<string> => {
 };
 
 /**
- * The S1 slot gate (docs/spec/sync/keys.yaml, Slot): in a Node or Bun process on the addon, or in
- * each browser's store worker on the WASM module; each host's report is `PREFIX.HOST.json`.
+ * The S1 slot gate (docs/spec/sync/keys.yaml, Slot) in each browser's store worker on the WASM
+ * module; each browser's report is `PREFIX.BROWSER.json`. A Node or Bun store's slot is the host's.
  */
 const slotRace = async (prefix: string): Promise<void> => {
-  if (values.host === "browser") {
-    await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
-    await workspace.build("wasm");
-    await deviceArtifacts();
-    for (const browser of list(values.browsers) ?? ["chromium", "webkit"]) {
-      const code = await vitest(
-        `slot-${browser}`,
-        workspace.environment({ EMBEDDED_SLOT_OUT: at(prefix, `${browser}.json`) }),
-      );
-      if (code !== 0) throw new Error(`the slot gate failed in ${browser}`);
-    }
-    return;
+  await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
+  await workspace.build("wasm");
+  await deviceArtifacts();
+  for (const browser of list(values.browsers) ?? ["chromium", "webkit"]) {
+    const code = await vitest(
+      `slot-${browser}`,
+      workspace.environment({ EMBEDDED_SLOT_OUT: at(prefix, `${browser}.json`) }),
+    );
+    if (code !== 0) throw new Error(`the slot gate failed in ${browser}`);
   }
-  const runtime = values.host;
-  if (runtime !== "node" && runtime !== "bun")
-    throw new Error(`--race slot runs with --host browser, node or bun, not ${runtime}`);
-  const addon = await nodeBuild();
-  await workspace.must(runtime, [join(nodeRunners(), "slot.mjs")], {
-    cwd: workspace.package,
-    env: workspace.environment({
-      CONVEX_EMBEDDED_NATIVE: addon,
-      EMBEDDED_SLOT_OUT: at(prefix, `${runtime}.json`),
-    }),
-  });
 };
 
 /**
  * The `panicked` row (bench/panicked.ts) in a Node or Bun process over the addon built with the
- * bench's counters: red where the process ends by the panic or any answer differs.
+ * bench's counters: the host loop's pass panics; red where the process ends by the panic or any
+ * answer differs from docs/spec/runtime/host.yaml, Failed and Closed.
  */
 const panickedRace = async (): Promise<void> => {
   const runtime = values.host === "bun" ? "bun" : "node";
@@ -406,18 +395,24 @@ const panickedRace = async (): Promise<void> => {
     "trace",
     process.platform === "darwin" ? "libnode.dylib" : "libnode.so",
   );
+  const bundle = join(mkdtempSync(join(tmpdir(), "bench-panicked-bundle-")), "panicked.mjs");
+  await workspace.must(workspace.bin("esbuild"), [
+    join(workspace.package, "bench/panicked.ts"),
+    "--bundle",
+    "--platform=node",
+    "--format=esm",
+    `--outfile=${bundle}`,
+  ]);
   const dir = mkdtempSync(join(tmpdir(), "bench-panicked-"));
   try {
-    const child = spawnSync(runtime, [join(workspace.package, "bench/panicked.ts"), library, dir], {
-      encoding: "utf8",
-    });
+    const child = spawnSync(runtime, [bundle, library, dir], { encoding: "utf8" });
     const line = child.stdout.trim().split("\n").at(-1) ?? "";
+    const invariant = { kind: "code", code: "EMBEDDED_INVARIANT" };
     const expected = JSON.stringify({
       before: { kind: "answered" },
-      panicked: { kind: "code", code: "EMBEDDED_INVARIANT" },
-      after: { kind: "code", code: "EMBEDDED_STORE_ENDED" },
-      called: { kind: "code", code: "EMBEDDED_STORE_ENDED" },
-      closed: { kind: "answered" },
+      panicked: invariant,
+      after: invariant,
+      closed: invariant,
       reopened: { kind: "answered" },
     });
     const pass = child.status === 0 && line === expected;
@@ -430,37 +425,6 @@ const panickedRace = async (): Promise<void> => {
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
-  }
-  const bundle = join(mkdtempSync(join(tmpdir(), "bench-panicked-endpoint-")), "endpoint.mjs");
-  await workspace.must(workspace.bin("esbuild"), [
-    join(workspace.package, "bench/panicked-endpoint.ts"),
-    "--bundle",
-    "--platform=node",
-    "--format=esm",
-    `--outfile=${bundle}`,
-  ]);
-  const peerDir = mkdtempSync(join(tmpdir(), "bench-panicked-"));
-  try {
-    const child = spawnSync(runtime, [bundle, library, peerDir], { encoding: "utf8" });
-    const line = child.stdout.trim().split("\n").at(-1) ?? "";
-    const answered: unknown = line === "" ? null : JSON.parse(line);
-    const heard: unknown = Reflect.get(Object(answered), "heard");
-    const pass =
-      child.status === 0 &&
-      Array.isArray(heard) &&
-      heard.includes("panicked") &&
-      Reflect.get(Object(answered), "storeFailed") === "EMBEDDED_INVARIANT" &&
-      JSON.stringify(Reflect.get(Object(answered), "after")) ===
-        JSON.stringify({ kind: "code", code: "EMBEDDED_STORE_ENDED" });
-    process.stdout.write(
-      `gate ${JSON.stringify({ item: "panicked endpoint", runtime, status: child.status, signal: child.signal, answered, pass })}\n`,
-    );
-    if (!pass) {
-      process.stdout.write(child.stderr.split("\n").slice(0, 6).join("\n") + "\n");
-      process.exitCode = 1;
-    }
-  } finally {
-    rmSync(peerDir, { recursive: true, force: true });
     rmSync(dirname(bundle), { recursive: true, force: true });
   }
 };
@@ -692,6 +656,10 @@ const backendRace = async (
       : {
           EMBEDDED_CHECKS_PAGE: await pageBuild(),
         };
+  // `shared` reads what each device's station carried off the host's counters
+  // (docs/spec/runtime/host.yaml, Peered), which only the addon built with them answers.
+  const peering =
+    browsers === undefined && names.includes("shared") ? await countedBuild() : undefined;
   // The devices' stores are this race's alone: another race of the checkout beside it never
   // removes a store a device still reopens.
   const stores = mkdtempSync(join(tmpdir(), "bench-replication-"));
@@ -832,6 +800,9 @@ const backendRace = async (
                 env: {
                   ...env,
                   ...(native ? {} : { EMBEDDED_CHECKS_BROWSER: host }),
+                  ...(workload === "shared" && peering !== undefined
+                    ? { CONVEX_EMBEDDED_NATIVE: peering }
+                    : {}),
                   EMBEDDED_LINEAR_OUT: out,
                   EMBEDDED_LINEAR_SCALES: String(scale),
                   EMBEDDED_LINEAR_PHASE: workload,
@@ -1681,16 +1652,14 @@ const main = async (): Promise<void> => {
     return;
   }
   if (values.race === "nearby") {
-    await workspace.build("native");
     await workspace.cargo("-p", "bench-peer", "--profile", "trace");
     await workspace.build("wasm");
     await workspace.build("wasm", "--heap");
-    for (const config of ["bench/nearby.config.ts", "bench/relayed.config.ts"])
-      await workspace.must(workspace.vp, ["build", "--config", config], { cwd: workspace.package });
+    await workspace.must(workspace.vp, ["build", "--config", "bench/relayed.config.ts"], {
+      cwd: workspace.package,
+    });
     const passed = await new NearbyCheck(
       join(workspace.target, "trace/bench-peer"),
-      join(workspace.package, "node_modules/.cache/nearby-node-build/nearby.mjs"),
-      join(workspace.package, "../platforms", addonTarget(), "convex-embedded.node"),
       join(workspace.package, "node_modules/.cache/relayed-build"),
       join(workspace.package, "dist/wasm"),
       join(workspace.target, "heap/wasm"),

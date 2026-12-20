@@ -43,7 +43,7 @@ async function erase(path: string): Promise<void> {
     const [program] = await Promise.all([Program.open(), opfs.database(path)]);
     const { WasmArtifact } = await import("./artifact");
     const wasm = await WasmArtifact.open({ opfs, program });
-    await wasm.artifact.module.Store.delete?.(path);
+    await wasm.module.Store.delete?.(path);
   } finally {
     opfs.close();
   }

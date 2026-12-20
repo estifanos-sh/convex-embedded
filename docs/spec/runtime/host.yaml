@@ -268,8 +268,8 @@ Station:
   rule: >-
     The device's endpoint as a poll serves it is the one sans-IO endpoint (`crates/endpoint`) the
     browser module also runs, over the poll's sockets (Sockets) and, where this crate has the
-    platform's, the local network's DNS-SD, on the thread whose poll that is; the Node addon's
-    endpoint thread and the native loop each hold one (runtime/addon.yaml, Station). It reports in
+    platform's, the local network's DNS-SD, on the thread whose poll that is, the native loop's,
+    Node's and Bun's included (runtime/addon.yaml, Hosted). It reports in
     order: browses and resolves, dials begun, links opened, bytes received, streams writable, room
     streams opened and links ended, and the relay's handshake. A turn after the poll reads and
     writes every ready socket and drives the endpoint and DNS-SD until no event wrote anything, so
@@ -279,7 +279,7 @@ Station:
   from:
     [
       Peered,
-      runtime/addon.Station,
+      runtime/addon.Hosted,
       sync/peers.Book,
       sync/peers.Dialed,
       sync/peers.Link,

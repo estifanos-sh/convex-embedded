@@ -33,6 +33,8 @@ use kernel::Core;
 pub use answer::Answer;
 pub use kernel::Placed;
 pub use once::Once;
+#[cfg(feature = "counters")]
+pub use peer::Peered;
 pub use performer::{Performer, Turn};
 pub use sync::SyncThread;
 
@@ -394,6 +396,36 @@ impl Host {
                 answers it closed"
         )]
         self.send(Event::Resume(resumed)).ok();
+    }
+}
+
+#[cfg(feature = "counters")]
+impl Host {
+    /// docs/spec/storage/end.md, Unwind
+    pub fn panic_next(self) -> Result<(), Failure> {
+        self.send(runner::Event::Bench(runner::Bench::PanicNext))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Supervised
+    pub fn stall(self, answer: Settled<Option<String>>) {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a closed store's inbox drops the event, whose settle, dropped unsent, \
+                answers it closed"
+        )]
+        self.send(runner::Event::Bench(runner::Bench::Stall(answer)))
+            .ok();
+    }
+
+    /// docs/spec/runtime/host.yaml, Peered
+    pub fn peered(self, answer: Settled<peer::Peered>) {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a closed store's inbox drops the event, whose settle, dropped unsent, \
+                answers it closed"
+        )]
+        self.send(runner::Event::Bench(runner::Bench::Peered(answer)))
+            .ok();
     }
 }
 

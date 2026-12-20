@@ -1,67 +1,81 @@
 /**
- * The `panicked` row ({@link Unwind}): the core panics inside an exchange, outside any store job,
- * in a Node or Bun process that loads the addon built with the bench's counters
- * (`cargo build -p node --features heap`), which alone exports `panicNext`. Run as
- * `<runtime> panicked.ts <addon> <dir>`, it prints one JSON line: what that exchange, a later
- * exchange and a later call answered, and whether the store opened again. A process the panic
- * aborted prints nothing and exits by its signal, which `--race panicked` reports red.
+ * The `panicked` row ({@link Unwind}, {@link Failed}): the core panics on the host loop's pass,
+ * outside any store job, in a Node or Bun process that loads the addon built with the bench's
+ * counters (`cargo build -p node --features heap`), whose `Host` alone exports `panicNext`. Run
+ * as `<runtime> panicked.mjs <addon> <dir>` (esbuild bundles it), it prints one JSON line: what a
+ * call answered before the panic, what the store reported as the pass failed, what a later call
+ * and the close answered, and whether the store opened again. A process the panic aborted prints
+ * nothing and exits by its signal, which `--race panicked` reports red.
  */
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { MessageChannel } from "node:worker_threads";
 
+import { CallPort, reply } from "../src/storage/call";
+import type { NativeHosted, NativeHosts } from "../src/node/core";
 import type { Unwind } from "../../../docs/spec/storage/end.md";
+import type { Failed } from "../../../docs/spec/runtime/host.yaml";
 
 type Answered =
   | { kind: "answered" }
   | { kind: "code"; code: string }
   | { kind: "untyped"; error: string };
 
-const answered = (work: () => unknown): Answered => {
+const answered = async (work: () => Promise<unknown>): Promise<Answered> => {
   try {
-    work();
+    await work();
     return { kind: "answered" };
   } catch (error) {
+    // A host's rejection carries its failure as the message, beside N-API's own `code`.
     const message = String(Reflect.get(Object(error), "message"));
     try {
-      const code: unknown = Reflect.get(Object(JSON.parse(message)), "code");
-      if (typeof code === "string") return { kind: "code", code };
+      const bridged: unknown = Reflect.get(Object(JSON.parse(message)), "code");
+      if (typeof bridged === "string") return { kind: "code", code: bridged };
     } catch {}
+    const code: unknown = Reflect.get(Object(error), "code");
+    if (typeof code === "string") return { kind: "code", code };
     return { kind: "untyped", error: message.slice(0, 300) };
   }
 };
 
 const [addon, dir] = process.argv.slice(2);
-if (addon === undefined || dir === undefined) throw new Error("usage: panicked.ts <addon> <dir>");
+if (addon === undefined || dir === undefined) throw new Error("usage: panicked.mjs <addon> <dir>");
 const loaded = { exports: {} };
 process.dlopen(loaded, addon);
-const Store: unknown = Reflect.get(loaded.exports, "Store");
+const Host = Reflect.get(loaded.exports, "Host") as NativeHosts;
 const path = join(dir, "store.db");
 const key = randomBytes(32);
-const open = (): object =>
-  Object(
-    Reflect.apply(Reflect.get(Object(Store), "open"), Store, [
-      path,
-      randomBytes(32),
-      key,
-      performance.now(),
-      Date.now(),
-    ]),
-  );
-const invoke = (store: object, name: string, args: unknown[]): unknown =>
-  Reflect.apply(Reflect.get(store, name), store, args);
-const exchange = (store: object) => () =>
-  invoke(store, "exchange", [performance.now(), Date.now(), new Uint8Array(0)]);
 
-const store = open();
-const before = answered(exchange(store));
-invoke(store, "panicNext", []);
-const panicked = answered(exchange(store));
-const after = answered(exchange(store));
-const called = answered(() =>
-  invoke(store, "call", [performance.now(), Date.now(), new Uint8Array(0)]),
-);
-const closed = answered(() => invoke(store, "close", [performance.now(), Date.now()]));
-const again = open();
-const reopened = answered(exchange(again));
-invoke(again, "close", [performance.now(), Date.now()]);
-process.stdout.write(`${JSON.stringify({ before, panicked, after, called, closed, reopened })}\n`);
+/** A store on the host, and the first failure its effects reported. */
+const open = async (): Promise<{ hosted: NativeHosted; failed: Promise<Answered> }> => {
+  const reported = Promise.withResolvers<Answered>();
+  const hosted = await Host.open(path, "", "", key, (bytes) => {
+    void answered(async () => reply(bytes, () => undefined)).then((said) => {
+      if (said.kind !== "answered") reported.resolve(said);
+    });
+  });
+  return { hosted, failed: reported.promise };
+};
+const identity = (hosted: NativeHosted) =>
+  new CallPort({
+    call: (request, tail) => hosted.call(request, tail),
+    close: () => hosted.close(),
+  }).identity();
+
+const { hosted, failed } = await open();
+const before = await answered(() => identity(hosted).read());
+const panicking = Reflect.get(hosted, "panicNext");
+if (typeof panicking !== "function") throw new Error("the addon's Host exports no panicNext");
+// The host's effects callback is weak: a referenced port holds the process until the failure lands.
+const held = new MessageChannel();
+held.port1.on("message", () => undefined);
+Reflect.apply(panicking, hosted, []);
+await answered(() => identity(hosted).read());
+const panicked = await failed;
+held.port1.close();
+const after = await answered(() => identity(hosted).read());
+const closed = await answered(() => hosted.close());
+const again = await open();
+const reopened = await answered(() => identity(again.hosted).read());
+await again.hosted.close();
+process.stdout.write(`${JSON.stringify({ before, panicked, after, closed, reopened })}\n`);

@@ -2589,7 +2589,6 @@ dependencies = [
  "heap",
  "host",
  "kernel",
- "mio",
  "napi",
  "napi-build",
  "napi-derive",

@@ -702,7 +702,6 @@ extension Wire {
   }
 
   struct PeersReport {
-    var open: Bool
     var endpoint: Bool
     var key: [UInt8]?
     var relay: String?
@@ -716,8 +715,7 @@ extension Wire {
     var removals: [PeersRemoval]
     var rooms: [PeersRoom]
 
-    init(open: Bool, endpoint: Bool, key: [UInt8]? = nil, relay: String? = nil, relayed: Bool, down: String? = nil, links: UInt32, refused: String? = nil, members: [PeersMember], strangers: [PeersLink], routes: [PeersRoute], removals: [PeersRemoval], rooms: [PeersRoom]) {
-      self.open = open
+    init(endpoint: Bool, key: [UInt8]? = nil, relay: String? = nil, relayed: Bool, down: String? = nil, links: UInt32, refused: String? = nil, members: [PeersMember], strangers: [PeersLink], routes: [PeersRoute], removals: [PeersRemoval], rooms: [PeersRoom]) {
       self.endpoint = endpoint
       self.key = key
       self.relay = relay
@@ -1124,7 +1122,6 @@ extension Wire {
     case found(key: [UInt8], addresses: [UInt8])
     case browsed
     case endpoint(open: Bool, relay: String? = nil, failure: HostFailure? = nil)
-    case session(call: UInt32, open: Bool)
     case dialed(key: [UInt8], link: UInt32? = nil)
     case linked(link: UInt32, key: [UInt8], dialed: Bool)
     case received(link: UInt32, channel: UInt32, bytes: [UInt8])
@@ -1195,7 +1192,6 @@ extension Wire {
     case transmit(link: UInt32, channel: UInt32, bytes: [UInt8])
     case channel(link: UInt32)
     case unlink(link: UInt32, refusal: String? = nil)
-    case shared(open: Bool, links: UInt32, refused: String? = nil)
     case advertise(key: [UInt8], port: UInt32)
     case peers(report: PeersReport)
     case keys(report: KeysReport)
@@ -2368,7 +2364,6 @@ extension Wire {
   }
 
   static func writePeersReport(_ out: Writer, _ value: PeersReport) throws {
-    out.bool(value.open)
     out.bool(value.endpoint)
     try out.option(value.key) { o0 in out.bytes(o0) }
     try out.option(value.relay) { o0 in out.str(o0) }
@@ -2384,7 +2379,6 @@ extension Wire {
   }
 
   static func readPeersReport(_ input: Reader) throws -> PeersReport {
-    let f_open = try input.bool()
     let f_endpoint = try input.bool()
     let f_key = try input.option { try input.bytes() }
     let f_relay = try input.option { try input.str() }
@@ -2397,7 +2391,7 @@ extension Wire {
     let f_routes = try input.list { try Wire.readPeersRoute(input) }
     let f_removals = try input.list { try Wire.readPeersRemoval(input) }
     let f_rooms = try input.list { try Wire.readPeersRoom(input) }
-    return PeersReport(open: f_open, endpoint: f_endpoint, key: f_key, relay: f_relay, relayed: f_relayed, down: f_down, links: f_links, refused: f_refused, members: f_members, strangers: f_strangers, routes: f_routes, removals: f_removals, rooms: f_rooms)
+    return PeersReport(endpoint: f_endpoint, key: f_key, relay: f_relay, relayed: f_relayed, down: f_down, links: f_links, refused: f_refused, members: f_members, strangers: f_strangers, routes: f_routes, removals: f_removals, rooms: f_rooms)
   }
 
   static func writeKeysState(_ out: Writer, _ value: KeysState) throws {
@@ -3074,72 +3068,68 @@ extension Wire {
       out.bool(f_open)
       try out.option(f_relay) { o0 in out.str(o0) }
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
-      case .session(let f_call, let f_open):
-      out.u32(39)
-      out.u32(f_call)
-      out.bool(f_open)
       case .dialed(let f_key, let f_link):
-      out.u32(40)
+      out.u32(39)
       out.bytes(f_key)
       try out.option(f_link) { o0 in out.u32(o0) }
       case .linked(let f_link, let f_key, let f_dialed):
-      out.u32(41)
+      out.u32(40)
       out.u32(f_link)
       out.bytes(f_key)
       out.bool(f_dialed)
       case .received(let f_link, let f_channel, let f_bytes):
-      out.u32(42)
+      out.u32(41)
       out.u32(f_link)
       out.u32(f_channel)
       out.bytes(f_bytes)
       case .writable(let f_link, let f_channel):
-      out.u32(43)
+      out.u32(42)
       out.u32(f_link)
       out.u32(f_channel)
       case .channeled(let f_link, let f_channel, let f_opened):
-      out.u32(44)
+      out.u32(43)
       out.u32(f_link)
       try out.option(f_channel) { o0 in out.u32(o0) }
       out.bool(f_opened)
       case .unlinked(let f_link, let f_ended):
-      out.u32(45)
+      out.u32(44)
       out.u32(f_link)
       out.str(f_ended)
       case .slotted(let f_op, let f_secret, let f_failure, let f_marker):
-      out.u32(46)
+      out.u32(45)
       out.u32(f_op)
       try out.option(f_secret) { o0 in out.bytes(o0) }
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       out.bool(f_marker)
       case .filled(let f_op, let f_failure):
-      out.u32(47)
+      out.u32(46)
       out.u32(f_op)
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       case .emptied(let f_op, let f_failure):
-      out.u32(48)
+      out.u32(47)
       out.u32(f_op)
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       case .marked(let f_op, let f_failure):
-      out.u32(49)
+      out.u32(48)
       out.u32(f_op)
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       case .observe(let f_peers, let f_keys, let f_spans):
-      out.u32(50)
+      out.u32(49)
       out.bool(f_peers)
       out.bool(f_keys)
       out.bool(f_spans)
       case .relay(let f_down):
-      out.u32(51)
+      out.u32(50)
       try out.option(f_down) { o0 in out.str(o0) }
       case .visibility(let f_provider, let f_visible):
-      out.u32(52)
+      out.u32(51)
       out.u32(f_provider)
       out.bool(f_visible)
     }
   }
 
   static func readCoreInput(_ input: Reader) throws -> CoreInput {
-    switch try input.tag(53) {
+    switch try input.tag(52) {
       case 0:
       let f_call = try input.u32()
       let f_options = try Wire.readRemoteOptions(input)
@@ -3305,60 +3295,56 @@ extension Wire {
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       return .endpoint(open: f_open, relay: f_relay, failure: f_failure)
       case 39:
-      let f_call = try input.u32()
-      let f_open = try input.bool()
-      return .session(call: f_call, open: f_open)
-      case 40:
       let f_key = try input.bytes()
       let f_link = try input.option { try input.u32() }
       return .dialed(key: f_key, link: f_link)
-      case 41:
+      case 40:
       let f_link = try input.u32()
       let f_key = try input.bytes()
       let f_dialed = try input.bool()
       return .linked(link: f_link, key: f_key, dialed: f_dialed)
-      case 42:
+      case 41:
       let f_link = try input.u32()
       let f_channel = try input.u32()
       let f_bytes = try input.bytes()
       return .received(link: f_link, channel: f_channel, bytes: f_bytes)
-      case 43:
+      case 42:
       let f_link = try input.u32()
       let f_channel = try input.u32()
       return .writable(link: f_link, channel: f_channel)
-      case 44:
+      case 43:
       let f_link = try input.u32()
       let f_channel = try input.option { try input.u32() }
       let f_opened = try input.bool()
       return .channeled(link: f_link, channel: f_channel, opened: f_opened)
-      case 45:
+      case 44:
       let f_link = try input.u32()
       let f_ended = try input.str()
       return .unlinked(link: f_link, ended: f_ended)
-      case 46:
+      case 45:
       let f_op = try input.u32()
       let f_secret = try input.option { try input.bytes() }
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       let f_marker = try input.bool()
       return .slotted(op: f_op, secret: f_secret, failure: f_failure, marker: f_marker)
-      case 47:
+      case 46:
       let f_op = try input.u32()
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       return .filled(op: f_op, failure: f_failure)
-      case 48:
+      case 47:
       let f_op = try input.u32()
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       return .emptied(op: f_op, failure: f_failure)
-      case 49:
+      case 48:
       let f_op = try input.u32()
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       return .marked(op: f_op, failure: f_failure)
-      case 50:
+      case 49:
       let f_peers = try input.bool()
       let f_keys = try input.bool()
       let f_spans = try input.bool()
       return .observe(peers: f_peers, keys: f_keys, spans: f_spans)
-      case 51:
+      case 50:
       let f_down = try input.option { try input.str() }
       return .relay(down: f_down)
       default:
@@ -3607,26 +3593,21 @@ extension Wire {
       out.u32(38)
       out.u32(f_link)
       try out.option(f_refusal) { o0 in out.str(o0) }
-      case .shared(let f_open, let f_links, let f_refused):
-      out.u32(39)
-      out.bool(f_open)
-      out.u32(f_links)
-      try out.option(f_refused) { o0 in out.str(o0) }
       case .advertise(let f_key, let f_port):
-      out.u32(40)
+      out.u32(39)
       out.bytes(f_key)
       out.u32(f_port)
       case .peers(let f_report):
-      out.u32(41)
+      out.u32(40)
       try Wire.writePeersReport(out, f_report)
       case .keys(let f_report):
-      out.u32(42)
+      out.u32(41)
       try Wire.writeKeysReport(out, f_report)
     }
   }
 
   static func readCoreEffect(_ input: Reader) throws -> CoreEffect {
-    switch try input.tag(43) {
+    switch try input.tag(42) {
       case 0:
       let f_call = try input.u32()
       let f_answer = try Wire.readCoreAnswer(input)
@@ -3785,15 +3766,10 @@ extension Wire {
       let f_refusal = try input.option { try input.str() }
       return .unlink(link: f_link, refusal: f_refusal)
       case 39:
-      let f_open = try input.bool()
-      let f_links = try input.u32()
-      let f_refused = try input.option { try input.str() }
-      return .shared(open: f_open, links: f_links, refused: f_refused)
-      case 40:
       let f_key = try input.bytes()
       let f_port = try input.u32()
       return .advertise(key: f_key, port: f_port)
-      case 41:
+      case 40:
       let f_report = try Wire.readPeersReport(input)
       return .peers(report: f_report)
       default:

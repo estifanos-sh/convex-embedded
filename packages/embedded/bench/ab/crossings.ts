@@ -1,11 +1,12 @@
 import type { Counts } from "./pairs";
 
 /**
- * Every store call an addon's stores answer, counted from outside the build that loaded it: its
- * module's `Store` is replaced by one whose stores count each call, the calls answered later by
- * ticket, and the bytes requests, tails and replies carry. The module is the one `require` caches
- * for the addon's path, so a build of another revision, loading the same path, is counted alike.
- * An addon built with the counting allocator (`--heap`) adds the bytes it allocated.
+ * Every crossing into the addon's host, counted from outside the build that loaded it: its
+ * module's `Host` is replaced by one whose stores count each call (each answered later, on the
+ * host's thread), each input batch given, and the bytes requests, tails, replies and the effects
+ * the host hands back carry. The module is the one `require` caches for the addon's path, so a
+ * build of another revision, loading the same path, is counted alike. An addon built with the
+ * counting allocator (`--heap`) adds the bytes it allocated.
  */
 export class Crossings {
   private calls = 0;
@@ -18,9 +19,9 @@ export class Crossings {
   /** Counts the stores the addon `module` opens from now on. */
   static wrap(module: unknown): Crossings {
     const exports = Object(module);
-    const store: unknown = Reflect.get(exports, "Store");
-    const open: unknown = Reflect.get(Object(store), "open");
-    if (typeof open !== "function") throw new Error("the addon exports no Store.open");
+    const host: unknown = Reflect.get(exports, "Host");
+    const open: unknown = Reflect.get(Object(host), "open");
+    if (typeof open !== "function") throw new Error("the addon exports no Host.open");
     const read: unknown = Reflect.get(exports, "heapRead");
     const crossings = new Crossings(
       typeof read === "function"
@@ -31,18 +32,26 @@ export class Crossings {
           }
         : undefined,
     );
-    const remove: unknown = Reflect.get(Object(store), "delete");
-    Reflect.set(exports, "Store", {
-      open: async (...args: unknown[]) => crossings.counted(await Reflect.apply(open, store, args)),
-      ...(typeof remove === "function"
-        ? { delete: (...args: unknown[]) => Reflect.apply(remove, store, args) }
-        : {}),
+    Reflect.set(exports, "Host", {
+      open: async (...args: unknown[]) => {
+        const effects: unknown = args.at(-1);
+        const counted =
+          typeof effects === "function"
+            ? [
+                ...args.slice(0, -1),
+                (reply: Uint8Array) => {
+                  crossings.bytes += reply.length;
+                  Reflect.apply(effects, undefined, [reply]);
+                },
+              ]
+            : args;
+        return crossings.counted(await Reflect.apply(open, host, counted));
+      },
+      delete: (...args: unknown[]) =>
+        Reflect.apply(Reflect.get(Object(host), "delete"), host, args),
     });
     return crossings;
   }
-
-  /** The addon's own store under a counted one, which an endpoint opens over. */
-  static readonly raw: unique symbol = Symbol("raw");
 
   read(): Counts {
     return {
@@ -54,36 +63,28 @@ export class Crossings {
     };
   }
 
-  /** `addon`, its calls and their replies counted. */
-  private counted(addon: unknown): object {
-    const target = Object(addon);
-    return new Proxy(target, {
+  /** `hosted`, its calls, input batches and their replies counted. */
+  private counted(hosted: unknown): object {
+    return new Proxy(Object(hosted), {
       get: (held, property) => {
-        if (property === Crossings.raw) return held;
         const value: unknown = Reflect.get(held, property);
         if (typeof value !== "function") return value;
-        if (property === "call" || property === "exchange")
-          return (...args: unknown[]) => {
-            if (property === "call") this.calls += 1;
-            else this.exchanges += 1;
-            for (const arg of args) {
-              if (arg instanceof Uint8Array) this.bytes += arg.byteLength;
-              else if (typeof arg === "number") this.bytes += 8;
-            }
-            const reply: unknown = Reflect.apply(value, held, args);
-            if (typeof reply === "number") this.waits += 1;
-            else if (reply instanceof Uint8Array) this.bytes += reply.length;
-            return reply;
-          };
-        if (property === "settle")
-          return (handler: (ticket: number, reply: Uint8Array) => void) =>
-            Reflect.apply(value, held, [
-              (ticket: number, reply: Uint8Array) => {
-                this.bytes += reply.length;
-                handler(ticket, reply);
-              },
-            ]);
-        return (...args: unknown[]) => Reflect.apply(value, held, args);
+        if (property !== "call" && property !== "give")
+          return (...args: unknown[]) => Reflect.apply(value, held, args);
+        return (...args: unknown[]) => {
+          for (const arg of args) if (arg instanceof Uint8Array) this.bytes += arg.byteLength;
+          if (property === "give") {
+            this.exchanges += 1;
+            return Reflect.apply(value, held, args);
+          }
+          this.calls += 1;
+          this.waits += 1;
+          const reply: unknown = Reflect.apply(value, held, args);
+          return Promise.resolve(reply).then((answer) => {
+            if (answer instanceof Uint8Array) this.bytes += answer.length;
+            return answer;
+          });
+        };
       },
     });
   }

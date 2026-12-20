@@ -157,5 +157,6 @@ Linked:
     no endpoint to open answered closed with its failure; each report of its thread (what
     DNS-SD found, what each link did) is handed back to the core as an input, its counts read where
     the host reads them and shown beside the `peers` report as they stood when it moved. A host
-    whose loop performs the endpoint itself (React Native's module) is handed none.
+    whose loop performs the endpoint itself (React Native's module, Node's and Bun's) is handed
+    none.
   from: [runtime/calls.Listen, runtime/calls.Book, sync/peers.Members, sync/peers.Observed]

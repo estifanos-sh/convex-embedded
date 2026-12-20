@@ -10,7 +10,18 @@ import { Program } from "./program";
 import { Wasi } from "./wasi";
 import { Writer } from "../lib/writer";
 import { reply } from "../storage/call";
+import type { NativeArtifactStore } from "../storage/native";
+import type { NativeEndpoints } from "../storage/peer";
+import type { Dialed } from "../storage/artifact";
 import type { Instantiated } from "../../../../docs/spec/runtime/browser.yaml";
+import type { Early } from "../../../../docs/spec/sync/driver.yaml";
+import type { Linked } from "../../../../docs/spec/runtime/port.yaml";
+
+/** {@link Instantiated} {@link Linked} */
+export interface WasmModule {
+  readonly Store: NativeArtifactStore;
+  readonly Endpoint: NativeEndpoints;
+}
 
 export interface WasmOpenOptions {
   debug?: OpfsDebug;
@@ -24,9 +35,16 @@ const STDERR_LINES = 8;
 /** {@link Instantiated} */
 export class WasmArtifact {
   constructor(
-    readonly artifact: Artifact,
+    readonly module: WasmModule,
     readonly instance: WasmInstance,
+    private readonly dialed: (deployment: string, header?: string) => readonly string[] | null,
   ) {}
+
+  /** {@link Early} */
+  dial(deployment: string, header?: string): Dialed | undefined {
+    const [url, named] = this.dialed(deployment, header) ?? [];
+    return url === undefined || named === undefined ? undefined : { url, header: named };
+  }
 
   static async open(options: WasmOpenOptions): Promise<WasmArtifact> {
     const { debug, opfs } = options;
@@ -73,56 +91,54 @@ export class WasmArtifact {
     if (typeof initialize === "function") Reflect.apply(initialize, undefined, []);
     const loaded = WasmInstance.decode(raw, memory, () => lines.join("\n"));
     debug?.("worker:wasm:instantiate:done");
-    const artifact = Artifact.decode(
-      {
-        bindingContractId: () => loaded.text(loaded.exports.binding_contract_id()),
-        contractId: () => loaded.text(loaded.exports.contract_id()),
-        dial: (deployment: string, header?: string) => {
+    const dial = (deployment: string, header?: string) => {
+      const request = new Writer();
+      request.str(deployment);
+      request.bool(header !== undefined);
+      if (header !== undefined) request.str(header);
+      const bytes = request.finish();
+      return reply(loaded.reply(loaded.exports.dial(loaded.put(bytes), bytes.length)), (input) =>
+        input.bool() ? [input.str(), input.str()] : null,
+      );
+    };
+    const module: WasmModule & Record<string, unknown> = {
+      bindingContractId: () => loaded.text(loaded.exports.binding_contract_id()),
+      contractId: () => loaded.text(loaded.exports.contract_id()),
+      dial,
+      Endpoint: new Endpoints(),
+      Store: {
+        open: (
+          name: string,
+          entropy: Uint8Array,
+          key: Uint8Array,
+          monoMs: number,
+          wallMs: number,
+          selectorKey?: string,
+          defaultIdentityKey?: string,
+        ) =>
+          WasmAddon.open(
+            loaded,
+            name,
+            entropy,
+            key,
+            monoMs,
+            wallMs,
+            selectorKey,
+            defaultIdentityKey,
+          ),
+        delete: (path: string) => {
           const request = new Writer();
-          request.str(deployment);
-          request.bool(header !== undefined);
-          if (header !== undefined) request.str(header);
+          request.str(path);
           const bytes = request.finish();
-          return reply(
-            loaded.reply(loaded.exports.dial(loaded.put(bytes), bytes.length)),
-            (input) => (input.bool() ? [input.str(), input.str()] : null),
+          reply(
+            loaded.reply(loaded.exports.store_delete(loaded.put(bytes), bytes.length)),
+            () => undefined,
           );
         },
-        Endpoint: new Endpoints(),
-        Store: {
-          open: (
-            name: string,
-            entropy: Uint8Array,
-            key: Uint8Array,
-            monoMs: number,
-            wallMs: number,
-            selectorKey?: string,
-            defaultIdentityKey?: string,
-          ) =>
-            WasmAddon.open(
-              loaded,
-              name,
-              entropy,
-              key,
-              monoMs,
-              wallMs,
-              selectorKey,
-              defaultIdentityKey,
-            ),
-          delete: (path: string) => {
-            const request = new Writer();
-            request.str(path);
-            const bytes = request.finish();
-            reply(
-              loaded.reply(loaded.exports.store_delete(loaded.put(bytes), bytes.length)),
-              () => undefined,
-            );
-          },
-        },
       },
-      "browser WASM artifact",
-    );
-    return new WasmArtifact(artifact, loaded);
+    };
+    Artifact.contracted(module, "browser WASM artifact");
+    return new WasmArtifact(module, loaded, dial);
   }
 }
 

@@ -3,16 +3,12 @@ import { serialize } from "node:v8";
 import { createRequire } from "node:module";
 import { MessagePort, parentPort, workerData } from "node:worker_threads";
 
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { decodeThreadData, NativeHost, type ThreadBundle } from "../../src/node/host";
 import { WsDialer } from "../../src/node/socket";
 import { Thread, type ThreadHost, type ThreadPort } from "../../src/node/thread";
-import { FileSlot } from "../../src/node/slot";
 import { NodeTransfer } from "../../src/node/transfer";
-import { NativeStore } from "../../src/storage/native";
+import type { NativeStore } from "../../src/storage/native";
 import { Artifact, type Dialed } from "../../src/storage/artifact";
-import type { CoreAddon } from "../../src/storage/loop";
-import type { NativeEndpoints } from "../../src/storage/peer";
 import type { Dialer } from "../../src/storage/socket";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { record, text } from "../../src/lib/record";
@@ -28,63 +24,6 @@ import { Tamper, type Speaks } from "./tamper";
 import type { Asked, Told, Denial } from "./threaded";
 
 const require = createRequire(import.meta.url);
-
-const MESSAGES = [
-  "hello",
-  "frame",
-  "verdict",
-  "lane",
-  "note",
-  "carried",
-  "admitted",
-  "take",
-  "leave",
-  "left",
-  "holds",
-  "undecided",
-  "tips",
-  "keys",
-];
-
-/** A key's first three bytes, which name a device in the link trace. */
-function short(key: unknown): string {
-  return key instanceof Uint8Array
-    ? Array.from(key.subarray(0, 3), (b) => b.toString(16).padStart(2, "0")).join("")
-    : "-";
-}
-
-/** The keys a `browse` names, each 32 bytes in turn, by their short names. */
-function keys(bytes: Uint8Array): string {
-  const names: string[] = [];
-  for (let at = 0; at < bytes.length; at += 32) names.push(short(bytes.subarray(at, at + 32)));
-  return names.join(",");
-}
-
-/** The link messages `bytes` holds whole, each named by its tag, for the link trace. */
-function named(bytes: Uint8Array): string {
-  const names: string[] = [];
-  let at = 0;
-  while (at < bytes.length) {
-    let length = 0;
-    let shift = 0;
-    let byte = 0x80;
-    while ((byte & 0x80) !== 0 && at < bytes.length) {
-      byte = bytes[at++] ?? 0;
-      length += (byte & 0x7f) * 2 ** shift;
-      shift += 7;
-    }
-    const tag = bytes[at];
-    const name = tag === undefined ? "?" : (MESSAGES[tag] ?? `#${tag}`);
-    const body = bytes.subarray(at, at + length);
-    names.push(
-      length <= 24
-        ? `${name}[${Array.from(body, (b) => b.toString(16).padStart(2, "0")).join("")}]`
-        : name,
-    );
-    at += length;
-  }
-  return names.join(",");
-}
 
 /**
  * The uploading device's uplink, in bytes a millisecond (10 MiB/s): a POST to a backend on this
@@ -204,7 +143,8 @@ class DeviceHost implements ThreadHost {
   private readonly unlanding = new Unlanded();
   private readonly tamper = new Tamper();
   private store: NativeStore | undefined;
-  private addon: CoreAddon | undefined;
+  private hosted: object | undefined;
+  private readonly native: NativeHost;
   private readonly asked = new Map<number, () => void>();
   private next = 1;
   private tapped: boolean;
@@ -213,19 +153,6 @@ class DeviceHost implements ThreadHost {
   private readonly allocations = new Allocations();
   private readonly outage: Outage;
   private readonly withheld = new Withheld((told) => this.probe.postMessage(told));
-  /** What the endpoint carried: messages and bytes each way, dials, links opened and ended. */
-  private readonly peered = {
-    sent: 0,
-    sentBytes: 0,
-    received: 0,
-    receivedBytes: 0,
-    dials: 0,
-    opened: 0,
-    ended: 0,
-    found: 0,
-    /** Each link event and order in turn, for a check that reports where its links stalled. */
-    trace: [] as string[],
-  };
   private readonly frames = {
     sent: 0,
     sentBytes: 0,
@@ -255,6 +182,12 @@ class DeviceHost implements ThreadHost {
         : Artifact.decode(require(data.addon), data.addon);
     this.calls = Calls.wrap(this.artifact.module);
     this.fault = Fault.wrap(this.artifact.module);
+    this.capture(holds);
+    this.native = new NativeHost(this.artifact, {
+      application: "",
+      path: data.path,
+      bundle: data.bundle,
+    });
     this.tapped = data.taps !== undefined;
     this.tamper.speaks = data.speaks ?? null;
     this.tamper.late = data.late === true;
@@ -286,99 +219,50 @@ class DeviceHost implements ThreadHost {
   }
 
   async open(path: string): Promise<NativeStore> {
-    const { Store } = this.artifact.module;
-    const store = await NativeStore.open(
-      {
-        open: async (...args) => {
-          const opened = await Store.open(...args);
-          const addon =
-            holds === undefined
-              ? opened
-              : new Proxy(opened, {
-                  get: (target, key) => {
-                    const value: unknown = Reflect.get(target, key);
-                    if (typeof value !== "function") return value;
-                    if (key !== "exchange") return value.bind(target);
-                    return (...inputs: unknown[]) =>
-                      holds.turn(() => Reflect.apply(value, target, inputs));
-                  },
-                });
-          this.addon = addon;
-          return addon;
-        },
-      },
-      path,
-      new FileSlot(path),
-      "Bench",
-      path,
-      EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-      this.endpoints(),
-    );
+    const store = await this.native.open(path);
     this.store = store;
     return store;
   }
 
   async delete(path: string): Promise<void> {
-    await this.artifact.module.Store.delete?.(path);
+    await this.native.delete(path);
   }
 
-  /** The addon's endpoint, each message and report it carries counted in `peered`. */
-  private endpoints(): NativeEndpoints | undefined {
-    const endpoints = this.artifact.module.Endpoint;
-    if (endpoints === undefined) return undefined;
-    const peered = this.peered;
-    return {
-      open: (store, contract, schema, relay, reports) => {
-        const raw: unknown = Reflect.get(Object(store), Calls.raw) ?? store;
-        const endpoint = endpoints.open(raw, contract, schema, relay, (heard) => {
-          const kind = record(heard)?.kind;
-          const bytes = record(heard)?.bytes;
-          if (kind === "received" && bytes instanceof Uint8Array) {
-            peered.received += 1;
-            peered.receivedBytes += bytes.length;
-          }
-          const at = record(heard)?.link;
-          const key = record(heard)?.key;
-          const addresses = record(heard)?.addresses;
-          if (kind === "found")
-            peered.trace.push(
-              `found ${short(key)} ${addresses instanceof Uint8Array ? addresses.length : 0}`,
-            );
-          else if (kind !== "browsed")
-            peered.trace.push(
-              `${String(kind)} ${String(at)}${kind === "received" && bytes instanceof Uint8Array ? ` ${bytes.length} ${named(bytes)}` : ""}${kind === "opened" ? ` dialed=${String(record(heard)?.dialed)} ${short(key)}` : ""}${kind === "ended" ? ` ${String(record(heard)?.ended)}` : ""}`,
-            );
-          if (kind === "opened") peered.opened += 1;
-          if (kind === "ended") peered.ended += 1;
-          if (kind === "found") peered.found += 1;
-          reports(heard);
-        });
-        return {
-          dial: (key, addresses, relayed) => {
-            peered.dials += 1;
-            peered.trace.push(`dial ${short(key)} ${addresses.length} relayed=${String(relayed)}`);
-            endpoint.dial(key, addresses, relayed);
-          },
-          send: (link, channel, bytes) => {
-            peered.sent += 1;
-            peered.sentBytes += bytes.length;
-            peered.trace.push(`send ${link} ${bytes.length} ${named(bytes)}`);
-            endpoint.send(link, channel, bytes);
-          },
-          channel: (link) => endpoint.channel(link),
-          closeLink: (link) => {
-            peered.trace.push(`close ${link}`);
-            endpoint.closeLink(link);
-          },
-          refuse: (link, reason) => endpoint.refuse(link, reason),
-          browse: (add, drop) => {
-            peered.trace.push(`browse +${keys(add)} -${keys(drop)}`);
-            endpoint.browse(add, drop);
-          },
-          close: () => endpoint.close(),
-        };
+  /**
+   * The addon's `Host`, each store it opens kept as `hosted` for the asks its counters answer
+   * (`peered`, `stall`), and each batch given timed in `holds` while a check measures them.
+   */
+  private capture(holds: Holds | undefined): void {
+    const exports = Object(this.artifact.module);
+    const host: unknown = Reflect.get(exports, "Host");
+    const open: unknown = Reflect.get(Object(host), "open");
+    if (typeof open !== "function") throw new Error("the addon exports no Host.open");
+    Reflect.set(exports, "Host", {
+      open: async (...args: unknown[]) => {
+        const opened = Object(await Reflect.apply(open, host, args));
+        this.hosted =
+          holds === undefined
+            ? opened
+            : new Proxy(opened, {
+                get: (target, key) => {
+                  const value: unknown = Reflect.get(target, key);
+                  if (typeof value !== "function") return value;
+                  if (key !== "give") return value.bind(target);
+                  return (...inputs: unknown[]) =>
+                    holds.turn(() => Reflect.apply(value, target, inputs));
+                },
+              });
+        return this.hosted;
       },
-    };
+      delete: (...args: unknown[]) =>
+        Reflect.apply(Reflect.get(Object(host), "delete"), host, args),
+    });
+  }
+
+  /** What the addon's counters answer of the open store, or null in a build without them. */
+  private async bench(ask: "peered" | "stall"): Promise<unknown> {
+    const asked: unknown = Reflect.get(Object(this.hosted), ask);
+    return typeof asked === "function" ? await Reflect.apply(asked, this.hosted, []) : null;
   }
 
   /** Tells the main thread `told` and waits for its answer. */
@@ -459,7 +343,7 @@ class DeviceHost implements ThreadHost {
       case "frames":
         return this.reply(asked.id, { ...this.frames, ...this.crossings.totals });
       case "peered":
-        return this.reply(asked.id, { ...this.peered, trace: [...this.peered.trace] });
+        return this.reply(asked.id, await this.bench("peered"));
       case "meter":
         return this.reply(asked.id, {
           store: this.allocations.read(),
@@ -469,13 +353,8 @@ class DeviceHost implements ThreadHost {
           heap: this.heap(),
           crossings: { ...this.crossings.totals },
         });
-      case "stall": {
-        const stall: unknown = Reflect.get(Object(this.addon), "stall");
-        return this.reply(
-          asked.id,
-          typeof stall === "function" ? Reflect.apply(stall, this.addon, []) : null,
-        );
-      }
+      case "stall":
+        return this.reply(asked.id, await this.bench("stall"));
       case "resolve": {
         const blob = resolveObjectURL(asked.url);
         return this.reply(

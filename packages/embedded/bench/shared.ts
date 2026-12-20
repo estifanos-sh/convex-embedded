@@ -77,11 +77,13 @@ function token(answer: unknown): Tokens {
 /**
  * The `shared` product check: two devices of one principal, each on the addon in this process,
  * each linked to the other ({@link Scope}), write one sheet's plain name (`structured:rename`), each write
- * the name with one more mark ({@link Members}). Before the sessions open, A approves B's device
- * request (`_embedded/keys:unlock`), so the account's keyring names both and they link ({@link Scope}). A frame carries a record's documents, not its
- * collaborative fields' log, so the name is a plain field.
+ * the name with one more mark ({@link Members}). A approves B's device request
+ * (`_embedded/keys:unlock`) and B's keys read unlocked, so the account's keyring names both and
+ * they link ({@link Scope}). A frame carries a record's documents, not its collaborative fields'
+ * log, so the name is a plain field.
  *
- * 1. `link`: timed until each reports a link, found by DNS-SD and dialed.
+ * 1. `link`: timed until each reports a link in the account scope, found by DNS-SD and dialed; a
+ *    link opens there only once each end proved the other's key is one the log seats.
  * 2. `peer`: device B's socket to the deployment is cut; A types `operations` keystrokes, each
  *    awaited until B's own run of `structured:snapshot` shows it: B can only hold it through A's frames,
  *    placed in B's store ({@link Placed}). Counted per keystroke: the messages and bytes each end
@@ -93,6 +95,7 @@ function token(answer: unknown): Tokens {
  *    deployment's: 0 writes lost. B typed over A's name as its link showed it, so B's writes
  *    causally follow A's and land after them ({@link Return}); a late push of A's that overwrote
  *    B's later name would be no plain Convex outcome.
+ * 5. `close`: A closes; B's link ends with no refusal.
  *
  * `plain` (`shared-plain`, its control) runs the same devices, writes, cut and return with B's
  * device never approved: no link, and a keystroke is awaited only on its own device, so its pushes and write
@@ -184,6 +187,11 @@ export class SharedCheck {
       const request = requested(pending);
       if (typeof request !== "string") throw new Error(`shared: ${failures.join("; ")}`);
       await bounded(`${stage}: a unlocks b`, a.mutation(unlock, { value: request }));
+      const unlocked = await bounded(
+        `${stage}: b approved`,
+        b.until<unknown>(keysState, {}, (state) => record(state)?.kind === "unlocked"),
+      );
+      if (record(unlocked)?.kind !== "unlocked") failures.push(`${stage}: b was not approved`);
     }
 
     stage = "link";
@@ -273,7 +281,14 @@ export class SharedCheck {
       b: less(await peered(b), beforeLandB),
     };
 
+    stage = "close";
+    console.error(`shared: ${stage}`);
     await a.destroy();
+    if (!this.plain) {
+      const ended = await bounded(`${stage}: b's link ends`, b.unlinked());
+      if (ended?.refused !== null)
+        failures.push(`${stage}: b's link ended refused ${JSON.stringify(ended?.refused)}`);
+    }
     await b.destroy();
     clearTimeout(guard);
     for (const failure of failures) console.error(`shared: ${failure}`);

@@ -3,13 +3,11 @@
 
 Native:
   rule: >-
-    The Node and Bun addon is one N-API class over the core, on the thread that opened it, which
-    every call and exchange reaches synchronously: a call of the table is answered at once, its
-    last bytes argument handed apart as a tail that follows the request, and an exchange takes the
-    turn's inputs and gives the step and the effects the core released (runtime/calls.yaml,
-    Exchange). A store the application drops without `close` closes as `close` would when its
-    finalizer runs, and deleting a store is refused while any store holds it open.
-  from: [runtime/calls.Protocol, runtime/calls.Exchange]
+    The Node and Bun addon exports its binding and wire contracts, the deployment's dial
+    (sync/driver.yaml, Early) and the `Host` class (Hosted), and opens no core of its own: every
+    Node and Bun store is the native host's, a call of the table carried with its last bytes
+    argument handed apart as a tail that follows the request.
+  from: [runtime/calls.Protocol, Hosted]
 
 Hosted:
   rule: >-
@@ -28,12 +26,10 @@ Hosted:
 
 Synced:
   rule: >-
-    The addon hands a fence the core asks (storage/durability.md, Asked) to one sync thread of its
-    own, which the store's close ends; the browser module, whose worker is its only thread, syncs
-    it as its turn ends. The sync thread wakes the store's loop once a fence returns, through a
-    weak threadsafe callback that keeps no process alive, so the completion is taken at the turn
-    that wake schedules (principles.Events), never by a poll.
-  from: [Native, Module, storage/durability.Asked]
+    The browser module, whose worker is its only thread, syncs a fence the core asks
+    (storage/durability.md, Asked) as its turn ends; a Node or Bun store's fences are its host's
+    sync thread's (runtime/host.yaml, Synced).
+  from: [Module, Hosted, storage/durability.Asked, runtime/host.Synced]
 
 Module:
   rule: >-
@@ -63,18 +59,6 @@ Keyed:
     endpoint under the device key the store's slot holds for its deployment and partition, lent to
     the open alone (sync/keys.yaml, Slot).
   from: [sync/keys.Slot]
-
-Station:
-  rule: >-
-    The addon's endpoint is the vendored iroh endpoint, its sockets and the local network's DNS-SD,
-    on a thread of the addon's own that reports in order: browses and resolves, dials begun, links
-    opened, bytes received, streams writable, room streams opened and links ended. It dials a key at
-    the addresses the book holds for it, or through the relay where it holds none and the relay is
-    allowed; opens a room's stream on a link (sync/peers.yaml, Room); closes a link refused for an
-    `EMBEDDED_PEER_REFUSED` reason its peer's end names too; takes the core's `browse` effect as the
-    keys to dial and to drop, 32 bytes each; learns its addresses again and browses again when the
-    host's network changes; and ends every link with its thread at `close`.
-  from: [runtime/calls.Endpoint, runtime/calls.Links, runtime/calls.Book, sync/peers.Room]
 
 Relayed:
   rule: >-
@@ -110,6 +94,8 @@ Counted:
   rule: >-
     An addon or module built with the bench's `heap` feature (`tools/build.ts native --heap`, `wasm
     --heap`) counts every allocation: allocated bytes, blocks, live bytes and peak bytes, each eight
-    bytes little-endian, live signed, and a reset starts a new peak from the bytes live then. No
-    shipped artifact carries it.
-  from: [principles.Cost]
+    bytes little-endian, live signed, and a reset starts a new peak from the bytes live then. Such
+    an addon's `Host` also answers the bench's asks of a store, each on the host's thread: plant a
+    panic in the core's next pass (storage/end.md, Unwind), report what a stalled wait waits on,
+    and count what its station carried (runtime/host.yaml, Peered). No shipped artifact carries it.
+  from: [principles.Cost, storage/end.Unwind, runtime/host.Peered]

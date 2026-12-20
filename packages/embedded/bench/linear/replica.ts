@@ -5,7 +5,7 @@ import type { FunctionReference, FunctionReturnType, OptionalRestArgs } from "co
 import type { Value } from "convex/values";
 
 import type { EmbeddedClient, Watch } from "../../src/client/client";
-import type { EmbeddedConnectionState } from "../../src/client/connection";
+import type { EmbeddedConnectionState, PeersState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
 import type { Attributes, Span } from "../../src/client/trace";
 import type { Breaks, Speaks } from "./tamper";
@@ -405,6 +405,23 @@ export class Replica implements ReplicaPort {
         if (links < want) return;
         stop();
         resolve(links);
+      });
+    });
+  }
+
+  /**
+   * Resolves with the peer report once the account scope holds no link (docs/spec/sync/peers.yaml,
+   * Observed).
+   */
+  unlinked(): Promise<PeersState | undefined> {
+    const client = this.client();
+    return new Promise((resolve) => {
+      const now = client.peers();
+      if ((now?.links ?? 0) === 0) return resolve(now);
+      const stop = client.subscribeToPeers((peers) => {
+        if ((peers?.links ?? 0) !== 0) return;
+        stop();
+        resolve(peers);
       });
     });
   }

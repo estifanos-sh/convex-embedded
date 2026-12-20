@@ -101,6 +101,73 @@ impl Hosted {
     }
 }
 
+/// docs/spec/storage/end.md, Unwind; docs/spec/runtime/host.yaml, Peered
+#[cfg(feature = "heap")]
+#[napi]
+impl Hosted {
+    /// docs/spec/storage/end.md, Unwind
+    #[napi(js_name = "panicNext")]
+    pub fn panic_next(&self) -> napi::Result<()> {
+        self.named.panic_next().map_err(|failure| failed(&failure))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Supervised
+    #[napi]
+    pub fn stall<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        let (answer, promise) = settled::<Option<String>>(env)?;
+        self.named.stall(answer);
+        Ok(promise)
+    }
+
+    /// docs/spec/runtime/host.yaml, Peered
+    #[napi]
+    pub fn peered<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        let (deferred, promise) = env.create_deferred::<Peered, Resolve<Peered>>()?;
+        self.named.peered(host::Once::new(
+            Box::new(move |result: Result<host::Peered, Failure>| match result {
+                Ok(counted) => deferred.resolve(Box::new(move |_| Ok(Peered::from(counted)))),
+                Err(failure) => deferred.reject(failed(&failure)),
+            }),
+            closed,
+        ));
+        Ok(promise)
+    }
+}
+
+/// docs/spec/runtime/host.yaml, Peered
+#[cfg(feature = "heap")]
+#[napi(object)]
+pub struct Peered {
+    pub sent: f64,
+    pub sent_bytes: f64,
+    pub received: f64,
+    pub received_bytes: f64,
+    pub dials: f64,
+    pub opened: f64,
+    pub ended: f64,
+    pub found: f64,
+}
+
+#[cfg(feature = "heap")]
+impl From<host::Peered> for Peered {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "docs/spec/runtime/host.yaml, Peered"
+    )]
+    fn from(counted: host::Peered) -> Self {
+        Self {
+            sent: counted.sent as f64,
+            sent_bytes: counted.sent_bytes as f64,
+            received: counted.received as f64,
+            received_bytes: counted.received_bytes as f64,
+            dials: counted.dials as f64,
+            opened: counted.opened as f64,
+            ended: counted.ended as f64,
+            found: counted.found as f64,
+        }
+    }
+}
+
 /// docs/spec/runtime/addon.yaml, Hosted; docs/spec/runtime/host.yaml, Performed
 struct Turned {
     effects: Effects,

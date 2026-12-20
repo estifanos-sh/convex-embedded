@@ -190,18 +190,18 @@ export class BrowserWorker {
       const dialed =
         remote === undefined || remote.offline === true
           ? undefined
-          : wasm.artifact.dial(remote.url, remote.convexClientHeader);
+          : wasm.dial(remote.url, remote.convexClientHeader);
       if (dialed !== undefined)
         performers.dialer.prime(dialed.url, { "Convex-Client": dialed.header });
       phase("worker:store:open:start");
       const opened = await NativeStore.open(
-        wasm.artifact.module.Store,
+        wasm.module.Store,
         storagePath,
         new BrowserSlot(storagePath),
         browserLabel(),
         storagePath,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-        wasm.artifact.module.Endpoint,
+        wasm.module.Endpoint,
       );
       store = opened;
       wasm.instance.watch((error) => opened.fail(error));

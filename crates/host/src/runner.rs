@@ -40,6 +40,20 @@ pub(crate) enum Event {
     Resume(Settled<()>),
     /// docs/spec/runtime/host.yaml, Synced
     Synced,
+    /// docs/spec/storage/end.md, Unwind; docs/spec/runtime/host.yaml, Peered
+    #[cfg(feature = "counters")]
+    Bench(Bench),
+}
+
+/// docs/spec/storage/end.md, Unwind; docs/spec/runtime/host.yaml, Peered
+#[cfg(feature = "counters")]
+pub(crate) enum Bench {
+    /// docs/spec/storage/end.md, Unwind
+    PanicNext,
+    /// docs/spec/runtime/kernel.yaml, Supervised
+    Stall(Settled<Option<String>>),
+    /// docs/spec/runtime/host.yaml, Peered
+    Peered(Settled<crate::peer::Peered>),
 }
 
 /// docs/spec/runtime/host.yaml, Loop
@@ -334,6 +348,12 @@ impl Runner {
             Event::Synced => {}
             #[cfg(feature = "endpoint")]
             Event::Resolved(addresses) => self.peer.resolved(self.wait.poll.registry(), addresses),
+            #[cfg(feature = "counters")]
+            Event::Bench(Bench::PanicNext) => self.core.panic_next(),
+            #[cfg(feature = "counters")]
+            Event::Bench(Bench::Stall(answer)) => answer.send(Ok(self.core.stall())),
+            #[cfg(feature = "counters")]
+            Event::Bench(Bench::Peered(answer)) => answer.send(Ok(self.peer.peered())),
         }
         None
     }

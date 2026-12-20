@@ -2,29 +2,28 @@ import { Answers } from "../../src/client/answers";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 
 /**
- * A fault in the store thread's host loop, for the `ended` check alone: once armed, the next turn's
- * `exchange` throws as a host bug inside a turn does (a write into a detached buffer, `db7f4bd7`),
- * and every later one throws too. The addon's module is the one `require` caches, so its `Store` is
- * replaced in place, as `Crossings.wrap` replaces it; shipped code never reaches this file.
+ * A fault in the store thread's host crossing, for the `ended` check alone: once armed, the next
+ * batch given to the host throws as a host bug inside a turn does (a write into a detached buffer,
+ * `db7f4bd7`), and every later one throws too. The addon's module is the one `require` caches, so
+ * its `Host` is replaced in place, as `Crossings.wrap` replaces it; shipped code never reaches
+ * this file.
  */
 export class Fault {
   private armed = false;
-  /** The turns that threw. */
+  /** The batches that threw. */
   thrown = 0;
 
   /** Arms the stores the addon `module` opens from now on. */
   static wrap(module: unknown): Fault {
     const exports = Object(module);
-    const store: unknown = Reflect.get(exports, "Store");
-    const open: unknown = Reflect.get(Object(store), "open");
-    if (typeof open !== "function") throw new Error("the addon exports no Store.open");
-    const remove: unknown = Reflect.get(Object(store), "delete");
+    const host: unknown = Reflect.get(exports, "Host");
+    const open: unknown = Reflect.get(Object(host), "open");
+    if (typeof open !== "function") throw new Error("the addon exports no Host.open");
     const fault = new Fault();
-    Reflect.set(exports, "Store", {
-      open: async (...args: unknown[]) => fault.held(await Reflect.apply(open, store, args)),
-      ...(typeof remove === "function"
-        ? { delete: (...args: unknown[]) => Reflect.apply(remove, store, args) }
-        : {}),
+    Reflect.set(exports, "Host", {
+      open: async (...args: unknown[]) => fault.held(await Reflect.apply(open, host, args)),
+      delete: (...args: unknown[]) =>
+        Reflect.apply(Reflect.get(Object(host), "delete"), host, args),
     });
     return fault;
   }
@@ -33,12 +32,12 @@ export class Fault {
     this.armed = true;
   }
 
-  private held(addon: unknown): object {
-    return new Proxy(Object(addon), {
+  private held(hosted: unknown): object {
+    return new Proxy(Object(hosted), {
       get: (target, property) => {
         const value: unknown = Reflect.get(target, property);
         if (typeof value !== "function") return value;
-        if (property === "exchange")
+        if (property === "give")
           return (...args: unknown[]) => {
             if (this.armed) {
               this.thrown += 1;

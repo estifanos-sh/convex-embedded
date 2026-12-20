@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, fork, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -20,7 +20,7 @@ const GUARD = 120_000;
 /** The token the bench's gated relay admits (`bench/peer/src/endpoint/stock.rs`, `TOKEN`). */
 const TOKEN = "bench token/1";
 
-/** One report of a subject (`bench/nearby.ts`), as it sends it. */
+/** One report of a browser device (`bench/relayed/worker.ts`), as it sends it. */
 interface Report {
   readonly kind: string;
   readonly key?: string;
@@ -28,8 +28,6 @@ interface Report {
   readonly dialed?: boolean;
   readonly ended?: string;
   readonly down?: string;
-  readonly addresses?: number;
-  readonly port?: number;
   readonly frames?: number;
   readonly blocks?: number;
   readonly allocated?: number;
@@ -53,8 +51,6 @@ function decodeReport(report: unknown): Report | undefined {
     dialed: typeof report.dialed === "boolean" ? report.dialed : undefined,
     ended: text(report.ended),
     down: text(report.down),
-    addresses: number(report.addresses),
-    port: number(report.port),
     frames: number(report.frames),
     blocks: number(report.blocks),
     allocated: number(report.allocated),
@@ -66,7 +62,7 @@ function decodeReport(report: unknown): Report | undefined {
   };
 }
 
-/** One subject, a Node process or a browser's page, and the reports it sent that no wait took yet. */
+/** One browser device's page, and the reports it sent that no wait took yet. */
 class Device {
   readonly reports: Report[] = [];
   private readonly waiting = new Set<() => void>();
@@ -78,14 +74,6 @@ class Device {
   constructor(name: string, send: (order: Record<string, unknown>) => void) {
     this.name = name;
     this.send = send;
-  }
-
-  /** A subject process, whose messages are its reports. */
-  static process(name: string, process: ChildProcess): Device {
-    const device = new Device(name, (order) => process.send(order));
-    process.on("message", (message) => device.report(message));
-    process.on("exit", () => device.end());
-    return device;
   }
 
   report(message: unknown): void {
@@ -200,7 +188,12 @@ async function tab(
 ): Promise<Device> {
   const page = await browser.newPage();
   const device = new Device(name, (order) => {
-    void page.evaluate((given) => globalThis.relayedOrder(given as never), order);
+    // An order the run's cleanup sends races the browser's close; one a closed page drops is moot.
+    page
+      .evaluate((given) => globalThis.relayedOrder(given as never), order)
+      .catch((error: unknown) => {
+        if (!page.isClosed()) console.log(`nearby ${name}: an order failed: ${String(error)}`);
+      });
   });
   await page.exposeBinding("relayedTold", (_source, report: unknown) => device.report(report));
   page.on("close", () => device.end());
@@ -248,37 +241,20 @@ class Lines {
 }
 
 /**
- * The `nearby` product check (docs/spec/sync/peers.yaml, Members, Book, Advertised and Dialed): two
- * Node subjects on the addon, whose books hold both keys as their partition's directory, each
- * advertising its endpoint by DNS-SD and browsing for the wanted set its core derives, find each
- * other's key in their stores' books, then one dials the other by key alone: once at
- * the local addresses its book holds with no relay reaching it, once through a local `iroh-relay`
- * with none. Each link
- * opens with the peer's key proven by TLS on both ends. No deployment takes part.
+ * The `nearby` check (docs/spec/sync/peers.yaml, Dialed): a Chromium and a WebKit device, each
+ * its store worker's endpoint on the browser module, reach a local `iroh-relay`; one dials the
+ * other by key through it, each end proving the other's key, and hears the other's close. A
+ * gated relay admits only its token, a re-entered endpoint queues, and the module's allocations
+ * a relayed frame are counted. A Node device's links are the host's, which `shared` checks.
  */
 export class NearbyCheck {
   private readonly bench: string;
-  private readonly subject: string;
-  private readonly addon: string;
-  private readonly page: string | undefined;
-  private readonly module: string | undefined;
-  private readonly counted: string | undefined;
+  private readonly page: string;
+  private readonly module: string;
+  private readonly counted: string;
 
-  /**
-   * `page` is the built browser device (`bench/relayed.config.ts`), `module` the browser module's
-   * directory and `counted` its `--heap` build's; without them only the Node subjects run.
-   */
-  constructor(
-    bench: string,
-    subject: string,
-    addon: string,
-    page?: string,
-    module?: string,
-    counted?: string,
-  ) {
+  constructor(bench: string, page: string, module: string, counted: string) {
     this.bench = bench;
-    this.subject = subject;
-    this.addon = addon;
     this.page = page;
     this.module = module;
     this.counted = counted;
@@ -363,7 +339,6 @@ export class NearbyCheck {
   async run(): Promise<boolean> {
     const relay = spawn(this.bench, ["endpoint", "relay"], { stdio: ["pipe", "pipe", "inherit"] });
     const devices: Device[] = [];
-    const processes: ChildProcess[] = [];
     const browsers: Browser[] = [];
     // WebKit gives OPFS, which the page's store opens on, only to a persistent context.
     const contexts: BrowserContext[] = [];
@@ -371,75 +346,8 @@ export class NearbyCheck {
     const origins: Origin[] = [];
     try {
       const { url, gated } = await this.ready(relay);
-      // Each device first opens to learn its key, then its book takes both keys as its
-      // partition's directory answers them, and it opens again. The addon's store stands signed
-      // out in the partition its empty selector key names.
-      const stores: string[] = [];
-      const keys: string[] = [];
-      for (const name of ["a", "b"]) {
-        const store = join(mkdtempSync(join(tmpdir(), `nearby-${name}-`)), "store.db");
-        execFileSync(this.bench, ["book", "lay", store], { stdio: "inherit" });
-        const process = fork(this.subject, [this.addon, url, store], { stdio: "inherit" });
-        const device = Device.process(name, process);
-        keys.push((await device.take("its key", (report) => report.kind === "key")).key ?? "");
-        const exited = new Promise((resolve) => process.once("exit", resolve));
-        device.order({ kind: "close" });
-        await exited;
-        stores.push(store);
-      }
-      for (const [at, name] of ["a", "b"].entries()) {
-        const store = stores[at] ?? "";
-        execFileSync(this.bench, ["book", "members", store, "", ...keys], { stdio: "inherit" });
-        const process = fork(this.subject, [this.addon, url, store], { stdio: "inherit" });
-        processes.push(process);
-        devices.push(Device.process(name, process));
-      }
-      const [a, b] = devices;
-      if (a === undefined || b === undefined) return false;
-      for (const device of devices) {
-        const keyed = await device.take("its key", (report) => report.kind === "key");
-        device.key = keyed.key ?? "";
-        console.log(`nearby ${device.name}: key ${device.key.slice(0, 16)}… port ${keyed.port}`);
-      }
-      for (const [device, other] of [
-        [a, b],
-        [b, a],
-      ] as const) {
-        const found = await device.take(`${other.name}'s key in its book`, (report) => {
-          return report.kind === "found" && report.key === other.key;
-        });
-        console.log(
-          `nearby ${device.name}: book holds ${other.name} at ${found.addresses} addresses`,
-        );
-      }
-      let pass = true;
-      for (const relayOnly of [false, true]) {
-        const how = relayOnly ? "relay" : "local";
-        a.order({ kind: "dial", key: b.key, relayOnly });
-        const dialing = await a.take("its dial", (report) => report.kind === "dialed");
-        const dialed = await a.take(`a ${how} link to b`, (report) => {
-          return report.kind === "opened" || report.kind === "ended";
-        });
-        const accepted = await b.take(`a ${how} link from a`, (report) => {
-          return report.kind === "opened" && report.dialed === false;
-        });
-        const opened =
-          dialed.kind === "opened" &&
-          dialed.key === b.key &&
-          dialed.dialed === true &&
-          accepted.key === a.key;
-        pass &&= opened;
-        console.log(
-          `gate nearby ${how}: ${opened ? "pass" : "FAIL"} (dialed at ${dialing.addresses} book addresses; a ${dialed.kind} ${dialed.ended ?? ""}, b proved ${accepted.key === a.key ? "a" : "another key"})`,
-        );
-      }
-      const page = this.page;
-      const module = this.module;
-      const counted = this.counted;
-      if (page === undefined || module === undefined || counted === undefined) return pass;
-      const origin = await Origin.open(page, module);
+      const origin = await Origin.open(this.page, this.module);
       origins.push(origin);
-      const tabs: Device[] = [];
       const opened = await chromium.launch({ headless: true });
       browsers.push(opened);
       const profile = mkdtempSync(join(tmpdir(), "nearby-webkit-"));
@@ -455,27 +363,17 @@ export class NearbyCheck {
         device.key = (await device.take("its key", (report) => report.kind === "key")).key ?? "";
         await device.take("the relay's handshake", (report) => report.kind === "relayed");
         console.log(`nearby ${name}: key ${device.key.slice(0, 16)}… relayed`);
-        tabs.push(device);
+        devices.push(device);
       }
-      const [inChromium, inWebkit] = tabs;
+      const [inChromium, inWebkit] = devices;
       if (inChromium === undefined || inWebkit === undefined) return false;
-      const [first] = browsers;
-      if (first === undefined) return false;
-      const admitted = await this.gated(first, origin, gated);
-      const reentered = await this.reentry(first, origin, url);
-      pass &&= admitted && reentered;
-      for (const [dialer, acceptor] of [
-        [inChromium, b],
-        [inWebkit, b],
-        [inChromium, inWebkit],
-      ] as const) {
-        const linked = await this.link(dialer, acceptor);
-        pass &&= linked;
-      }
-      pass &&= await this.closed(inWebkit, [b, inChromium]);
-      const heap = await Origin.open(page, counted);
+      let pass = await this.gated(opened, origin, gated);
+      pass &&= await this.reentry(opened, origin, url);
+      pass &&= await this.link(inChromium, inWebkit);
+      pass &&= await this.closed(inWebkit, [inChromium]);
+      const heap = await Origin.open(this.page, this.counted);
       origins.push(heap);
-      const counting = await tab("chromium heap", first, heap);
+      const counting = await tab("chromium heap", opened, heap);
       counting.order({ kind: "open", relay: url, runtime: STOCK });
       const key = (await counting.take("its key", (report) => report.kind === "key")).key ?? "";
       await counting.take("the relay's handshake", (report) => report.kind === "relayed");
@@ -489,7 +387,6 @@ export class NearbyCheck {
       return pass;
     } finally {
       for (const device of devices) device.order({ kind: "close" });
-      for (const process of processes) process.kill();
       for (const browser of browsers) await browser.close().catch(() => undefined);
       for (const context of contexts) await context.close().catch(() => undefined);
       for (const profile of profiles) rmSync(profile, { recursive: true, force: true });

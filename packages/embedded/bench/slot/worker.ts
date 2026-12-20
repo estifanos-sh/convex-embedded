@@ -45,7 +45,7 @@ async function run(browser: string): Promise<SlotReport> {
       Store: {
         open: async (...args) => {
           await opfs.database(args[0]);
-          return wasm.artifact.module.Store.open(...args);
+          return wasm.module.Store.open(...args);
         },
       },
       path,

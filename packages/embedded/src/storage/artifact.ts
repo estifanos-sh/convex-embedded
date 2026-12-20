@@ -2,8 +2,6 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { EmbeddedError, errorMessage } from "../lib/error";
 import { record } from "../lib/record";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "./contract";
-import type { NativeArtifactStore } from "./native";
-import type { NativeEndpoints } from "./peer";
 import type { NativeHosts } from "../node/core";
 import type { Early } from "../../../../docs/spec/sync/driver.yaml";
 import type { Linked, Loaded } from "../../../../docs/spec/runtime/port.yaml";
@@ -15,11 +13,8 @@ export interface ArtifactModule {
   bindingContractId(): string;
   contractId(): string;
   dial(deployment: string, header?: string): readonly string[] | null;
-  Store: NativeArtifactStore;
   /** {@link Hosted} */
   Host: NativeHosts;
-  /** {@link Linked} */
-  Endpoint?: NativeEndpoints;
 }
 
 /** {@link Early} */
@@ -51,6 +46,19 @@ export class Artifact {
 
   /** {@link Loaded} */
   static decode(value: unknown, source: string): Artifact {
+    const module = Artifact.contracted(value, source);
+    if (typeof Reflect.get(Object(module.Host), "open") !== "function") {
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        `storage artifact did not export Host.open: ${source}`,
+      );
+    }
+    // docs/spec/runtime/port.yaml, Loaded
+    return new Artifact(value as ArtifactModule);
+  }
+
+  /** {@link Loaded} {@link Linked} */
+  static contracted(value: unknown, source: string): Record<string, unknown> {
     const module = record(value);
     if (module === undefined)
       throw new EmbeddedError("EMBEDDED_RUNTIME", `storage artifact is not a module: ${source}`);
@@ -84,22 +92,7 @@ export class Artifact {
         { data: { reason: "stale" } },
       );
     }
-    const Store = module.Store;
-    const open = typeof Store === "function" ? Reflect.get(Store, "open") : record(Store)?.open;
-    if (typeof open !== "function") {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        `storage artifact did not export Store.open: ${source}`,
-      );
-    }
-    if (typeof Reflect.get(Object(module.Host), "open") !== "function") {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        `storage artifact did not export Host.open: ${source}`,
-      );
-    }
-    // docs/spec/runtime/port.yaml, Loaded
-    return new Artifact(value as ArtifactModule);
+    return module;
   }
 
   /** {@link Loaded} */

@@ -48,7 +48,8 @@ Hosted:
   rule: >-
     A Node or Bun worker thread is handed, as its `workerData`, the application's URL, the store's
     path and the bundle (the pack's manifest and ICU paths, its key and its hashes), and reaches its
-    store through the addon it loaded, `ws` sockets (Paused) and `node:http` transfers (Streamed):
+    store through the addon it loaded, whose host runs it (runtime/addon.yaml, Hosted), `ws`
+    sockets (Paused) and `node:http` transfers (Streamed):
     it opens the store at its path, creating the directories the path names when absent (a
     directory that cannot be created is refused `EMBEDDED_STORAGE` naming it), and deletes it, a
     delete clearing the slots beside it (Filed), and reads the application's layout only when

@@ -101,13 +101,12 @@ record answered `rejected` leaves none, and after each settle every row holds wh
 running the same calls holds (docs/spec/principles.yaml, NoLoss); a record a settle's fold flips
 after an applied answer is counted and printed, not gated. `oracle.mjs calls <seed>` runs one
 history with its log.
-`run.ts --race nearby` is the `nearby` product check: two Node devices on the addon, each with a
-store of its own (laid out by `bench-peer book lay`) and an endpoint that advertises itself by DNS-SD and
-browses the local network, each told the other's key as its core's wanted set, whose `browse`
-effect starts the endpoint's browse over, find each other's key in their stores' books; one dials the other by key
-alone, at the addresses its book holds with no relay reaching it and then through a local `iroh-relay` with none, and each
-link opens on both ends with the other's key proven by TLS (docs/spec/sync/peers.yaml, Book,
-Advertised and Dialed, `bench/runner/nearby.ts`, `bench/nearby.ts`).
+`run.ts --race nearby` is the `nearby` check: a Chromium and a WebKit device, each its store
+worker's endpoint on the browser module, reach a local `iroh-relay`, one dials the other by key
+through it with each end proving the other's key, and each hears the other's close; a gated relay
+admits only its token, and the module's allocations a relayed frame are counted
+(docs/spec/sync/peers.yaml, Dialed, `bench/runner/nearby.ts`). A Node device's links are the
+host's, which the `shared` product check checks.
 `--host node --venue backend` (or `--host bun`) races the product checks
 against a private local backend, and writes beside its report what the backend ran over each timed
 part: every function's executions, time and documents read and written, from `convex logs --jsonl`

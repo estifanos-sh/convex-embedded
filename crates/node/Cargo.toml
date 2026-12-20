@@ -16,7 +16,7 @@ doctest = false
 [features]
 # The counting allocator and its exports, for `tools/build.ts wasm --heap` and
 # `tools/build.ts native --heap`; never packed.
-heap = ["dep:heap", "kernel/counters"]
+heap = ["dep:heap", "kernel/counters", "host/counters"]
 
 [dependencies]
 binding = { workspace = true }
@@ -26,8 +26,8 @@ pack = { workspace = true }
 storage = { workspace = true }
 value = { workspace = true }
 
-# Node and Bun load the addon through N-API; the browser calls the module's own exports. The
-# addon links the native host's endpoint, as both mobile ABIs do.
+# Node and Bun load the addon through N-API and open each store on the native host's loop, its
+# endpoint among them, as both mobile ABIs do; the browser calls the module's own exports.
 # The browser module runs the one endpoint with its relay over the worker's WebSocket.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bytes = { workspace = true }
@@ -36,7 +36,6 @@ zeroize = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 host = { workspace = true, features = ["endpoint"] }
-mio = { workspace = true }
 napi = { workspace = true, features = ["napi6"] }
 napi-derive = { workspace = true }
 

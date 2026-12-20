@@ -246,7 +246,7 @@ data class PeersDevice(val user: String, val device: String)
 
 data class PeersRoom(val audience: String, val members: List<sh.estifanos.convex.embedded.wire.PeersUser>, val convicted: List<sh.estifanos.convex.embedded.wire.PeersDevice>, val deepest: sh.estifanos.convex.embedded.wire.PeersDevice? = null)
 
-data class PeersReport(val open: Boolean, val endpoint: Boolean, val relayed: Boolean, val links: Long, val members: List<sh.estifanos.convex.embedded.wire.PeersMember>, val strangers: List<sh.estifanos.convex.embedded.wire.PeersLink>, val routes: List<sh.estifanos.convex.embedded.wire.PeersRoute>, val removals: List<sh.estifanos.convex.embedded.wire.PeersRemoval>, val rooms: List<sh.estifanos.convex.embedded.wire.PeersRoom>, val key: ByteArray? = null, val relay: String? = null, val down: String? = null, val refused: String? = null)
+data class PeersReport(val endpoint: Boolean, val relayed: Boolean, val links: Long, val members: List<sh.estifanos.convex.embedded.wire.PeersMember>, val strangers: List<sh.estifanos.convex.embedded.wire.PeersLink>, val routes: List<sh.estifanos.convex.embedded.wire.PeersRoute>, val removals: List<sh.estifanos.convex.embedded.wire.PeersRemoval>, val rooms: List<sh.estifanos.convex.embedded.wire.PeersRoom>, val key: ByteArray? = null, val relay: String? = null, val down: String? = null, val refused: String? = null)
 
 sealed interface KeysState {
   data object Keyless : KeysState
@@ -401,7 +401,6 @@ sealed interface CoreInput {
   data class Found(val key: ByteArray, val addresses: ByteArray) : CoreInput
   data object Browsed : CoreInput
   data class Endpoint(val open: Boolean, val relay: String? = null, val failure: sh.estifanos.convex.embedded.wire.HostFailure? = null) : CoreInput
-  data class Session(val call: Long, val open: Boolean) : CoreInput
   data class Dialed(val key: ByteArray, val link: Long? = null) : CoreInput
   data class Linked(val link: Long, val key: ByteArray, val dialed: Boolean) : CoreInput
   data class Received(val link: Long, val channel: Long, val bytes: ByteArray) : CoreInput
@@ -472,7 +471,6 @@ sealed interface CoreEffect {
   data class Transmit(val link: Long, val channel: Long, val bytes: ByteArray) : CoreEffect
   data class Channel(val link: Long) : CoreEffect
   data class Unlink(val link: Long, val refusal: String? = null) : CoreEffect
-  data class Shared(val open: Boolean, val links: Long, val refused: String? = null) : CoreEffect
   data class Advertise(val key: ByteArray, val port: Long) : CoreEffect
   data class Peers(val report: sh.estifanos.convex.embedded.wire.PeersReport) : CoreEffect
   data class Keys(val report: sh.estifanos.convex.embedded.wire.KeysReport) : CoreEffect
@@ -1700,7 +1698,6 @@ internal fun readPeersRoom(input: Reader): PeersRoom {
 }
 
 internal fun writePeersReport(out: Writer, value: PeersReport) {
-  out.bool(value.open)
   out.bool(value.endpoint)
   out.option(value.key) { o0 -> out.bytes(o0) }
   out.option(value.relay) { o0 -> out.str(o0) }
@@ -1716,7 +1713,6 @@ internal fun writePeersReport(out: Writer, value: PeersReport) {
 }
 
 internal fun readPeersReport(input: Reader): PeersReport {
-  val f_open = input.bool()
   val f_endpoint = input.bool()
   val f_key = input.option { input.bytes() }
   val f_relay = input.option { input.str() }
@@ -1729,7 +1725,7 @@ internal fun readPeersReport(input: Reader): PeersReport {
   val f_routes = input.list { readPeersRoute(input) }
   val f_removals = input.list { readPeersRemoval(input) }
   val f_rooms = input.list { readPeersRoom(input) }
-  return PeersReport(open = f_open, endpoint = f_endpoint, key = f_key, relay = f_relay, relayed = f_relayed, down = f_down, links = f_links, refused = f_refused, members = f_members, strangers = f_strangers, routes = f_routes, removals = f_removals, rooms = f_rooms)
+  return PeersReport(endpoint = f_endpoint, key = f_key, relay = f_relay, relayed = f_relayed, down = f_down, links = f_links, refused = f_refused, members = f_members, strangers = f_strangers, routes = f_routes, removals = f_removals, rooms = f_rooms)
 }
 
 internal fun writeKeysState(out: Writer, value: KeysState) {
@@ -2442,78 +2438,73 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.option(value.relay) { o0 -> out.str(o0) }
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
     }
-    is CoreInput.Session -> {
-      out.u32(39L)
-      out.u32(value.call)
-      out.bool(value.open)
-    }
     is CoreInput.Dialed -> {
-      out.u32(40L)
+      out.u32(39L)
       out.bytes(value.key)
       out.option(value.link) { o0 -> out.u32(o0) }
     }
     is CoreInput.Linked -> {
-      out.u32(41L)
+      out.u32(40L)
       out.u32(value.link)
       out.bytes(value.key)
       out.bool(value.dialed)
     }
     is CoreInput.Received -> {
-      out.u32(42L)
+      out.u32(41L)
       out.u32(value.link)
       out.u32(value.channel)
       out.bytes(value.bytes)
     }
     is CoreInput.Writable -> {
-      out.u32(43L)
+      out.u32(42L)
       out.u32(value.link)
       out.u32(value.channel)
     }
     is CoreInput.Channeled -> {
-      out.u32(44L)
+      out.u32(43L)
       out.u32(value.link)
       out.option(value.channel) { o0 -> out.u32(o0) }
       out.bool(value.opened)
     }
     is CoreInput.Unlinked -> {
-      out.u32(45L)
+      out.u32(44L)
       out.u32(value.link)
       out.str(value.ended)
     }
     is CoreInput.Slotted -> {
-      out.u32(46L)
+      out.u32(45L)
       out.u32(value.op)
       out.option(value.secret) { o0 -> out.bytes(o0) }
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
       out.bool(value.marker)
     }
     is CoreInput.Filled -> {
-      out.u32(47L)
+      out.u32(46L)
       out.u32(value.op)
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
     }
     is CoreInput.Emptied -> {
-      out.u32(48L)
+      out.u32(47L)
       out.u32(value.op)
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
     }
     is CoreInput.Marked -> {
-      out.u32(49L)
+      out.u32(48L)
       out.u32(value.op)
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
     }
     is CoreInput.Observe -> {
-      out.u32(50L)
+      out.u32(49L)
       out.bool(value.peers)
       out.bool(value.keys)
       out.bool(value.spans)
     }
     is CoreInput.Relay -> {
-      out.u32(51L)
+      out.u32(50L)
       out.option(value.down) { o0 -> out.str(o0) }
     }
     is CoreInput.Visibility -> {
-      out.u32(52L)
+      out.u32(51L)
       out.u32(value.provider)
       out.bool(value.visible)
     }
@@ -2521,7 +2512,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
 }
 
 internal fun readCoreInput(input: Reader): CoreInput {
-  return when (input.tag(53)) {
+  return when (input.tag(52)) {
     0 -> {
       val f_call = input.u32()
       val f_options = readRemoteOptions(input)
@@ -2726,72 +2717,67 @@ internal fun readCoreInput(input: Reader): CoreInput {
       CoreInput.Endpoint(open = f_open, relay = f_relay, failure = f_failure)
     }
     39 -> {
-      val f_call = input.u32()
-      val f_open = input.bool()
-      CoreInput.Session(call = f_call, open = f_open)
-    }
-    40 -> {
       val f_key = input.bytes()
       val f_link = input.option { input.u32() }
       CoreInput.Dialed(key = f_key, link = f_link)
     }
-    41 -> {
+    40 -> {
       val f_link = input.u32()
       val f_key = input.bytes()
       val f_dialed = input.bool()
       CoreInput.Linked(link = f_link, key = f_key, dialed = f_dialed)
     }
-    42 -> {
+    41 -> {
       val f_link = input.u32()
       val f_channel = input.u32()
       val f_bytes = input.bytes()
       CoreInput.Received(link = f_link, channel = f_channel, bytes = f_bytes)
     }
-    43 -> {
+    42 -> {
       val f_link = input.u32()
       val f_channel = input.u32()
       CoreInput.Writable(link = f_link, channel = f_channel)
     }
-    44 -> {
+    43 -> {
       val f_link = input.u32()
       val f_channel = input.option { input.u32() }
       val f_opened = input.bool()
       CoreInput.Channeled(link = f_link, channel = f_channel, opened = f_opened)
     }
-    45 -> {
+    44 -> {
       val f_link = input.u32()
       val f_ended = input.str()
       CoreInput.Unlinked(link = f_link, ended = f_ended)
     }
-    46 -> {
+    45 -> {
       val f_op = input.u32()
       val f_secret = input.option { input.bytes() }
       val f_failure = input.option { readHostFailure(input) }
       val f_marker = input.bool()
       CoreInput.Slotted(op = f_op, secret = f_secret, failure = f_failure, marker = f_marker)
     }
-    47 -> {
+    46 -> {
       val f_op = input.u32()
       val f_failure = input.option { readHostFailure(input) }
       CoreInput.Filled(op = f_op, failure = f_failure)
     }
-    48 -> {
+    47 -> {
       val f_op = input.u32()
       val f_failure = input.option { readHostFailure(input) }
       CoreInput.Emptied(op = f_op, failure = f_failure)
     }
-    49 -> {
+    48 -> {
       val f_op = input.u32()
       val f_failure = input.option { readHostFailure(input) }
       CoreInput.Marked(op = f_op, failure = f_failure)
     }
-    50 -> {
+    49 -> {
       val f_peers = input.bool()
       val f_keys = input.bool()
       val f_spans = input.bool()
       CoreInput.Observe(peers = f_peers, keys = f_keys, spans = f_spans)
     }
-    51 -> {
+    50 -> {
       val f_down = input.option { input.str() }
       CoreInput.Relay(down = f_down)
     }
@@ -3105,30 +3091,24 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.u32(value.link)
       out.option(value.refusal) { o0 -> out.str(o0) }
     }
-    is CoreEffect.Shared -> {
-      out.u32(39L)
-      out.bool(value.open)
-      out.u32(value.links)
-      out.option(value.refused) { o0 -> out.str(o0) }
-    }
     is CoreEffect.Advertise -> {
-      out.u32(40L)
+      out.u32(39L)
       out.bytes(value.key)
       out.u32(value.port)
     }
     is CoreEffect.Peers -> {
-      out.u32(41L)
+      out.u32(40L)
       writePeersReport(out, value.report)
     }
     is CoreEffect.Keys -> {
-      out.u32(42L)
+      out.u32(41L)
       writeKeysReport(out, value.report)
     }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(43)) {
+  return when (input.tag(42)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -3326,17 +3306,11 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Unlink(link = f_link, refusal = f_refusal)
     }
     39 -> {
-      val f_open = input.bool()
-      val f_links = input.u32()
-      val f_refused = input.option { input.str() }
-      CoreEffect.Shared(open = f_open, links = f_links, refused = f_refused)
-    }
-    40 -> {
       val f_key = input.bytes()
       val f_port = input.u32()
       CoreEffect.Advertise(key = f_key, port = f_port)
     }
-    41 -> {
+    40 -> {
       val f_report = readPeersReport(input)
       CoreEffect.Peers(report = f_report)
     }

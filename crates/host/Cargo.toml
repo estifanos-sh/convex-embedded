@@ -24,6 +24,9 @@ abi-jni = ["abi-c", "dep:jni"]
 diagnostics = ["abi-c", "dep:rustix"]
 # The iroh-compatible endpoint (`crates/endpoint`, its relay over the loop's byte stream) and the
 # loop's UDP and relay sockets (`src/endpoint`). Both ABIs and the Node addon enable it.
+# The bench's counters (`docs/spec/storage/end.md`, Unwind; `docs/spec/runtime/host.yaml`, Peered):
+# a panic planted in the core, its stall report and the station's counts. Never shipped.
+counters = ["endpoint", "kernel/counters"]
 endpoint = ["dep:bytes", "dep:endpoint", "endpoint/stream", "dep:libc", "dep:seal"]
 
 [dependencies]
