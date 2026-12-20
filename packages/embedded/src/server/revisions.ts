@@ -92,6 +92,7 @@ export class Revisions<
     ctx: EmbeddedQueryCtx<DataModel>,
     ids: readonly GenericId<Table>[],
   ): Promise<(Revision<DataModel, Table> | null)[]> {
+    if (ids.length === 0) return [];
     const found = await ctx.runQuery(this.installation.component.rev.newest, {
       table: this.table,
       rowIds: ids.map((id) => this.#id(ctx, id)),
