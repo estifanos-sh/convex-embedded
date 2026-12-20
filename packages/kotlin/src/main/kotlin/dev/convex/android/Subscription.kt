@@ -48,7 +48,7 @@ private class Results<T>(
 
     /// docs/spec/mutations/optimistic.yaml, Native
     override val answered: Boolean
-        get() = last?.isSuccess == true
+        get() = last != null
 
     private sealed interface Slot<out T> {
         object Idle : Slot<Nothing>

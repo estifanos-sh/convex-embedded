@@ -262,18 +262,22 @@ class MobileConvexClient(
         optimisticUpdate: (OptimisticLocalStore.() -> Unit)? = null,
     ): JsonElement {
         val update = optimisticUpdate?.let { Optimism.Update(it) }
-        if (update != null) withContext(Dispatchers.Main.immediate) { taken.laid(optimism.apply(update)) }
         val landed = if (kind == CallKind.Mutation) taken.make() else null
+        // docs/spec/mutations/optimistic.yaml, Native
+        var opened: Triple<Device, Long, CompletableDeferred<CoreAnswer>>? = null
         val (device, call, answered) = try {
+            if (update != null) withContext(Dispatchers.Main.immediate) { taken.laid(optimism.apply(update)) }
             hosted { device ->
                 val request = device.request(kind, name, encode(args), landed)
                 val (call, answered) = device.open(update) { id -> CoreInput.Call(id, request) }
-                Triple(device, call, answered)
+                Triple(device, call, answered).also { opened = it }
             }
         } catch (error: Throwable) {
-            if (kind == CallKind.Mutation) taken.unmake()
-            if (update != null) withContext(NonCancellable + Dispatchers.Main.immediate) { taken.laid(optimism.drop(update)) }
-            throw error
+            opened ?: run {
+                if (kind == CallKind.Mutation) taken.unmake()
+                if (update != null) withContext(NonCancellable + Dispatchers.Main.immediate) { taken.laid(optimism.drop(update)) }
+                throw error
+            }
         }
         val answer = try {
             answered.await()

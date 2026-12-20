@@ -190,12 +190,6 @@ final class Optimism {
   }
 
   /// docs/spec/mutations/optimistic.yaml, Native
-  func drop(_ update: Update) -> Bool {
-    updates.removeAll { $0 === update }
-    return lay()
-  }
-
-  /// docs/spec/mutations/optimistic.yaml, Native
   func land(_ settled: [Settled], releases: UInt64, holding: Bool) -> Bool {
     let before = updates.count
     for each in settled {
@@ -229,9 +223,9 @@ final class Optimism {
     for key in moved {
       guard let entry = entries[key] else { continue }
       for weak in entry.sinks.values {
-        guard let sink = weak.sink else { continue }
+        guard let sink = weak.sink, sink.answered else { continue }
         handed = true
-        if sink.answered, case .laid(let data)? = overlay[key]?.raw { sink.show(data) } else { sink.restore() }
+        if case .laid(let data)? = overlay[key]?.raw { sink.show(data) } else { sink.restore() }
       }
     }
     return handed

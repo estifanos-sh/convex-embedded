@@ -181,8 +181,9 @@ internal class Optimism {
         for (key in moved) {
             val entry = entries[key] ?: continue
             for (sink in entry.sinks) {
+                if (!sink.answered) continue
                 handed = true
-                val laid = overlay[key]?.takeIf { sink.answered }
+                val laid = overlay[key]
                 (if (laid != null) sink.show(laid.tree) else sink.restore())?.let(resumes::add)
             }
         }
