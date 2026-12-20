@@ -57,8 +57,10 @@ fields keep their names, and the driver names them on the wire by the hosted id 
 
 ## Files
 
-A stored file is minted alike (`_storage|…`) and refiled by the transaction completing its upload; a
-file not yet held lands as an alias, its hosted id's mapping, which the file adopts on arrival.
+A stored file is minted alike (`_storage|…`) and keeps its minted id until the transaction completing
+its upload refiles it under the hosted id, keeps the minted one as lineage, and rewrites the rows
+naming it at any depth; reads answer either id and the deployment sees only its own. A file not yet
+held lands as an alias, its hosted id's mapping, which the file adopts on arrival.
 
 ## Queued
 

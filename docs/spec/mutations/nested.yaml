@@ -7,7 +7,8 @@ Staged:
     On the device a nested call stages into the caller's run: the caller's record holds its
     collaborative writes, its inserts, schedules, upload URLs and revision checkpoints follow the
     caller's in run order, and its writes count toward the caller's limits and 256 commands. A
-    hosted run's nested calls and a local mutation's stage the same way; a call across placements
+    hosted run's nested calls and a local mutation's stage the same way; a call across placements,
+    nested or scheduled (a local function schedules only local ones, a replicated one no local one),
     is `EMBEDDED_INVALID_ARGUMENT`.
   from: [principles.Convex, principles.OnePath, principles.Typed]
 

@@ -114,6 +114,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.schedule_read(&identity, job_id))
     }
 
+    /// docs/spec/mutations/scheduler.yaml, Mapped
     pub(super) fn schedule_remote_complete(
         &self,
         mappings: &[crate::types::RemoteScheduleMap],
@@ -180,6 +181,7 @@ impl Txn<'_> {
         Ok(completed)
     }
 
+    /// docs/spec/mutations/scheduler.yaml, Mapped
     pub(super) fn schedule_fail(
         &self,
         job_id: &str,

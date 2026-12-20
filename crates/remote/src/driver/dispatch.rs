@@ -2197,7 +2197,7 @@ fn names_upload(store: &storage::Step<'_>, envelope: &PushEnvelope) -> RemoteRes
     Ok(false)
 }
 
-/// docs/spec/sync/remote.yaml, Batched
+/// docs/spec/sync/remote.yaml, Batched; docs/spec/files/upload.yaml, Named
 fn uploading(store: &storage::Step<'_>, value: &value::Value) -> RemoteResult<bool> {
     let mut files = Vec::new();
     value.held_minted(&mut |id| {

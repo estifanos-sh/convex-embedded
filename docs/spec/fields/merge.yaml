@@ -66,25 +66,15 @@ None:
 
 Refused:
   rule: >-
-    A throwing handler settles `rejected`, a run past a Convex limit or record bound
-    `EMBEDDED_INADMISSIBLE` `limitExceeded`: either writes only the receipt, spends the record's
-    counter (its writer's admission row `readyThrough` moves to it, so later records are admitted),
-    and is archived.
-  from: [principles.NoLoss, principles.Typed]
+    A throwing handler settles `rejected` (`EMBEDDED_REJECTED`, with the thrown `ConvexError` data
+    or none), and a run past a Convex limit or record bound, or a record whose fold could cross one
+    and is refused at its push (fields/log.yaml, Bounded), `EMBEDDED_INADMISSIBLE` `limitExceeded`:
+    either writes only the receipt, spends the record's counter (its writer's admission row
+    `readyThrough` moves to it, so later records are admitted), is archived, and its Head entry
+    carries the failure; data past Convex's document size in the log page is refused
+    `limitExceeded` without it, so no data keeps a record queued.
+  from: [Head, principles.NoLoss, principles.Typed]
   checked: [refuse]
-
-Unplaceable:
-  rule: >-
-    A record whose fold could cross a Convex limit is refused at its push, writing nothing
-    (fields/log.yaml, Bounded), its counter spent from its admission.
-  from: [Head, principles.NoLoss]
-
-Failure:
-  rule: >-
-    That entry carries the failure: `EMBEDDED_REJECTED` with the thrown `ConvexError` data or none,
-    or `EMBEDDED_INADMISSIBLE` `limitExceeded` past a limit; data past Convex's document size in the
-    log page is refused `limitExceeded` without it, so no data keeps a record queued.
-  from: [Unplaceable, principles.Typed]
 
 Row:
   rule: >-

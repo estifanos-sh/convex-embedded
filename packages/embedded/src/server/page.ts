@@ -32,6 +32,7 @@ import type { Line, Results } from "../../../../docs/spec/runtime/limits/transac
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
 import type { Disclose, Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
+  Caller,
   Fingerprint,
   Known,
   Withholds,
@@ -871,7 +872,7 @@ export class Page {
     };
   }
 
-  /** {@link Fingerprint}, {@link Disclose} */
+  /** {@link Fingerprint}, {@link Disclose}, {@link Caller} */
   private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered) {
     const fields: string[] = [];
     for (const row of changes)

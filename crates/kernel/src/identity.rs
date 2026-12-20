@@ -229,6 +229,7 @@ impl Identity {
             .map(|entry| (provider, entry.source.generation))
     }
 
+    /// docs/spec/sync/auth/switch.yaml, Reconnect
     fn ask(provider: u32, forced: bool, stage: &mut Stage<'_>) -> Option<u32> {
         let op = stage.operations.admission(provider).ok()?;
         stage.outbox.effect(&CoreEffect::Auth {

@@ -25,6 +25,7 @@ impl Txn<'_> {
         CHUNK
     }
 
+    /// docs/spec/files/storage.yaml, Transfer
     pub(crate) fn stage_open(&self) -> Result<u64, StorageError> {
         let arena = self.driver.keys(&mut |keys| keys.tally_read())?.active;
         let mut stages = self.store().stages.lock();
@@ -135,6 +136,7 @@ impl Txn<'_> {
         Ok((sha256, size))
     }
 
+    /// docs/spec/files/storage.yaml, Transfer
     pub(crate) fn stage_forget(&self, handle: u64) {
         self.store().stages.lock().open.remove(&handle);
     }

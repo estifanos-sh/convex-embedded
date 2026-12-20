@@ -231,13 +231,6 @@ Truth:
     fields the later sync wins unless the handler reads and decides.
   from: [principles.Authorization, principles.Convex]
 
-Written:
-  rule: >-
-    The device writes each row the answer carries (collaborative-only writes included: its plain
-    fields, beside the record's `follow`, each moved field's ref and seq) over its optimistic write in
-    the settling transaction, unless a later local write stands on the row.
-  from: [Truth, queries/watches.OwnWrites]
-
 Untouched:
   rule: >-
     A row the device's run wrote that the answer omits settles onto its base, the version its pages
@@ -249,7 +242,7 @@ Based:
     A page arriving while a write of its row is queued, a delete among them, updates the row's base,
     leaving the optimistic row, or its absence, until the mutation settles: the page is taken, never
     read again for it, so the fields it discloses are held.
-  from: [Written]
+  from: [mutations/settlement.Written]
 
 Inserts:
   rule: >-

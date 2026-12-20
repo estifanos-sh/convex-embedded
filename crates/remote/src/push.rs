@@ -548,6 +548,7 @@ impl FieldRow {
             entry.push(("seed", Json::Text(seed)));
         }
         entry.push(("table", Json::Text(&self.table)));
+        // docs/spec/mutations/admission.yaml, Based
         if let Some((_, up_to)) = &self.grant {
             entry.push(("upTo", Json::Owned(Value::Int64(*up_to))));
         }

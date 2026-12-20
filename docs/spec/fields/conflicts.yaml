@@ -83,23 +83,16 @@ Positions:
 
 Pass:
   rule: >-
-    From the item after its left origin on its writer's branch, a placement passes the items its
+    From the item after its left origin on its writer's branch (the shared order read through its
+    lens, fields/merge.yaml, Positioned), a placement passes the items its
     record did not know (another writer's, placed past its base) within the left origin's subtree,
     stopping at the first known item or the subtree's end, at a cost of the tree's depth plus the
     unknown siblings it passes, times a logarithmic factor.
-  from: [Positions, Branches, principles.Cost]
+  from: [Positions, principles.Cost]
   checked: [converge]
 
 Tombstone:
   rule: A deleted scalar or item renders nothing and anchors its neighbours until collection drops it.
-  from: []
-
-Branches:
-  rule: >-
-    A writer's branch is the shared order read through its lens (fields/merge.yaml, Positioned): its item placed after a tombstone the
-    shared order puts after it carries its branch place (`under`), its own deletes stay on the runs
-    they took (`authored`) even where another's came first, and its later records resolve and place
-    there.
   from: []
 
 Expiry:
@@ -107,7 +100,7 @@ Expiry:
     A writer's own deletes and marks are read by each record above its own floor, and a deleted
     scalar whose deleter the floor covers is dead: its text, deleters and marks are dropped and its
     id, length and anchor kept, so an origin naming it holds (fields/log.yaml, Dead).
-  from: [Branches, fields/log.Dead]
+  from: [fields/log.Dead]
 
 Placements:
   rule: An item two moves placed in the same entry renders at the newest placement only.

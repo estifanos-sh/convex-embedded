@@ -73,12 +73,6 @@ Unreplicated:
       Mapped,
     ]
 
-Placement:
-  rule: >-
-    A local function schedules only local ones, and a replicated one no local one:
-    `EMBEDDED_INVALID_ARGUMENT`.
-  from: [mutations/nested.Staged]
-
 Retention:
   rule: >-
     A finished job (succeeded, failed, canceled) stays as long as Convex keeps it

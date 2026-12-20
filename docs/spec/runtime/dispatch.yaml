@@ -13,7 +13,7 @@ Port:
     store as them, never built; bytes that encode no object are refused in Convex's words
     (convex-backend `insert`, `replace`, `PatchValue::from_uncommitted_json`). A run's failures are
     boxed so the port's hot results stay small, and a refusal is the lexicon's code then its message.
-  from: [runtime/handlers.Owned, runtime/handlers.Staged, principles.Cost, principles.Typed]
+  from: [runtime/handlers.Owned, principles.Cost, principles.Typed]
 
 Reached:
   rule: >-

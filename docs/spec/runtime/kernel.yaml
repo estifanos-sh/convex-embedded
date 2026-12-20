@@ -652,7 +652,7 @@ Traced:
     reconnect's backlog drained, and each push call's spend on the deployment (sync/status.yaml,
     Hosted); a connect held open while the phase is other than `online`; and the endpoint's link
     events and bytes sent.
-  from: [sync/status.Emitted, sync/status.Hosted, sync/status.Spans]
+  from: [sync/status.Emitted, sync/status.Hosted]
 
 Trimmed:
   rule: >-

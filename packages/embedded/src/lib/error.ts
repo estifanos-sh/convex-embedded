@@ -25,10 +25,13 @@ import type {
   Invariant,
   PeerRefused,
   Rejected,
+  Runtime,
   Sealed,
   Settled,
   Stable,
   Stale,
+  Storage,
+  Store,
   Typed,
 } from "../../../../docs/spec/errors/codes.yaml";
 import type { Appended } from "../../../../docs/spec/sync/keys.yaml";
@@ -72,11 +75,13 @@ export type EmbeddedErrorCode = keyof typeof EMBEDDED_ERROR_CODES;
 const embeddedErrorCode = (name: unknown): EmbeddedErrorCode | undefined =>
   Object.keys(EMBEDDED_ERROR_CODES).find((code): code is EmbeddedErrorCode => code === name);
 
+/** {@link Runtime} */
 export const EMBEDDED_RESIDUAL_ERROR_CODES = [
   "EMBEDDED_RUNTIME",
   "EMBEDDED_REPLICATION",
 ] as const satisfies readonly EmbeddedErrorCode[];
 
+/** {@link Store} {@link Storage} */
 export const EMBEDDED_NARROWER_CONNECTION_ERROR_CODES = [
   "EMBEDDED_COMMIT_INDETERMINATE",
   "EMBEDDED_STORE_ENDED",

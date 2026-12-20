@@ -2368,6 +2368,7 @@ impl Handlers {
         if function.is_none() && self.registry.hosted(canonical(name)).is_none() {
             return Err(missing(name));
         }
+        // docs/spec/mutations/nested.yaml, Staged
         let Some(function) = function.filter(|function| function.placement == Placement::Local)
         else {
             return Err(fault(

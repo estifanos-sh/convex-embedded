@@ -11,7 +11,7 @@ Queue:
     A mutation holds the store's gate from start to finish and every other table write queues behind
     it, so only its own staged writes change a table under its search; a tableless commit (a receipt,
     a cached result, a leader fence) moves the store's version and leaves every row standing.
-  from: [runtime/handlers.Staged]
+  from: [storage/maintenance.Gate]
 
 Rerank:
   rule: >-

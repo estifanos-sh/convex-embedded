@@ -27,7 +27,7 @@ Mutation:
     A local mutation writes local tables and reads replicated ones, resolving once committed to the
     store. Its `ctx.scheduler` schedules local functions only, with its commit; its `ctx.storage` is
     Convex's mutation storage, a file it stores uploading as any file the device stores.
-  from: [Device, mutations/scheduler.Placement, runtime/limits/local.Unbound]
+  from: [Device, mutations/nested.Staged, runtime/limits/local.Unbound]
 
 Action:
   rule: >-

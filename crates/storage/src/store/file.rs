@@ -252,6 +252,7 @@ impl Txn<'_> {
         self.files_let_go(&lost.iter().map(String::as_str).collect())
     }
 
+    /// docs/spec/files/hosted.yaml, Leaves
     fn files_let_go(&self, lost: &FxHashSet<&str>) -> Result<Vec<String>, StorageError> {
         let identity = self.identity_key.read();
         let mut released = Vec::new();

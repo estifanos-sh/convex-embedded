@@ -1,6 +1,0 @@
-# Hosted: what a deployment search of a searched collaborative text answers.
-
-Page:
-  rule: >-
-    `paginate` is Convex's page of the search's ranked rows, its cursor over that ranking.
-  from: [principles.Convex]

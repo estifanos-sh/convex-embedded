@@ -37,7 +37,7 @@ Opened:
     another owner built is opened by the client and closed with it, and after a failed open it is
     asked to reset the local store before it opens again; one whose open failed was never adopted,
     so only the client's close reaches it.
-  from: [Surface, storage/lifecycle.Client, errors/unsupported.Opfs]
+  from: [Surface, storage/lifecycle.Client, storage/opfs.Unsupported]
 
 Signed:
   rule: >-
@@ -285,7 +285,7 @@ Traced:
     them, so a client forwards its runner's spans only while its own trace has a listener, and the
     core is told each time whether anything receives them. Another runtime's commits are read from
     the closed `store.commit` spans it published.
-  from: [sync/status.Spans, sync/status.Emitted, principles.Cost]
+  from: [sync/status.Emitted, principles.Cost]
 
 Mirrored:
   rule: >-

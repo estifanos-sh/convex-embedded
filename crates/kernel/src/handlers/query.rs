@@ -902,6 +902,7 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Cursored
+    /// docs/spec/queries/pagination.yaml, Paginated
     #[expect(
         clippy::too_many_lines,
         reason = "one pass from cursor to answer, its steps in Convex's order"

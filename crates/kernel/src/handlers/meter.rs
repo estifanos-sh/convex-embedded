@@ -9,7 +9,7 @@ use storage::push::{Call, Checkpoint, File};
 use storage::{ColValue, RunMerged, StorageError};
 use value::{Limits, Minted, Value};
 
-/// docs/spec/runtime/dispatch.yaml, Metered
+/// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/files/storage.yaml, Counted
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Metric {
     DocumentsRead,

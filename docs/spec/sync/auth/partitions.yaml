@@ -32,13 +32,6 @@ Principal:
         session is gone
       url: https://github.com/get-convex/convex-auth/blob/v2.0.0/packages/core/src/server/userId.ts
 
-Reopen:
-  rule: >-
-    Signing in, switching or signing out moves the store to that identity's partition, the others
-    untouched: watches and pages reread, nothing of the left partition is served, and an application
-    drops state held across the move.
-  from: [Partition, principles.Authorization]
-
 Unpushed:
   rule: >-
     The left partition's unpushed writes stay there and land once, under their own principal: a
@@ -67,15 +60,14 @@ Clear:
 
 Answered:
   rule: >-
-    The core answers a call or watch only while the store stands in its identity's partition; until
-    then a call waits and a watch neither runs nor answers.
-  from: [Reopen, principles.Deterministic]
-
-Exclusive:
-  rule: >-
-    Writes and anything that moves the store run alone in arrival order, each grant rechecking the
-    partition; a query call is a watch's first answer, so no move lands under it.
-  from: [Answered]
+    Signing in, switching or signing out moves the store to that identity's partition, the others
+    untouched, and the core answers a call or watch only while the store stands in its identity's
+    partition: until then a call waits and a watch neither runs nor answers, nothing of the left
+    partition is served, and after the move every watch and page reads again and an application
+    drops state held across it. Writes and anything that moves the store run alone in arrival
+    order, each grant rechecking the partition; a query call is a watch's first answer, so no move
+    lands under it.
+  from: [Partition, principles.Authorization, principles.Deterministic]
 
 Fenced:
   rule: >-
@@ -83,7 +75,7 @@ Fenced:
     jobs work under one grant of their partition; one whose partition was left is refused before it
     begins (an action at its next effect), and a job's completion after a move is dropped, the job
     left to that partition's next lease.
-  from: [Exclusive, principles.Authorization]
+  from: [Answered, principles.Authorization]
 
 Session:
   rule: >-

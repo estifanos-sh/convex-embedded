@@ -58,7 +58,8 @@ Every host call asks for that turn, so a commit's step runs behind its call; the
 
 While a mutation holds the gate the core runs no replication input or maintenance; a mutation runs
 start to finish inside one exchange, so the gate is released before the host sees the call's answer,
-the waiting inputs running behind it in the same exchange.
+the waiting inputs running behind it in the same exchange. It stages its writes and commits them
+with its receipt, schedules and push in one transaction.
 
 ## Called
 

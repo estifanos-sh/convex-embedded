@@ -80,7 +80,6 @@ Collaborative fields: kinds, the base a write diffs against, merge, conflicts, i
 | [search/consistency.yaml](search/consistency.yaml) | how a search answers one store state, in a query and a mutation         |
 | [search/parity.yaml](search/parity.yaml)           | the same rows and queries answer alike on device and deployment         |
 | [search/cost.yaml](search/cost.yaml)               | what a device search and a searched write read and write                |
-| [search/hosted.yaml](search/hosted.yaml)           | what a deployment search of a searched text answers                     |
 
 **[files](files)**
 

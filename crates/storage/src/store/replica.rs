@@ -273,7 +273,7 @@ impl Txn<'_> {
         self.atomic(|| self.held_retake(own))
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Clear
+    /// docs/spec/sync/auth/partitions.yaml, Clear, Unpushed
     pub(super) fn replica_deferred(
         &self,
         identity: &str,

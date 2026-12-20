@@ -133,6 +133,7 @@ impl Txn<'_> {
             .transpose()
     }
 
+    /// docs/spec/runtime/limits/documents.yaml, Learned
     pub(super) fn hosted_length(&self, table: &str) -> Result<usize, StorageError> {
         if self.store().def(table)?.placement != super::TablePlacement::Replicated {
             return Ok(value::Limits::SHORTEST_ID);

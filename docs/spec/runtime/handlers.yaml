@@ -36,12 +36,6 @@ Touched:
     does not build is refused by that install.
   from: [principles.Cost, Owned]
 
-Staged:
-  rule: >-
-    A mutation holds the store's gate throughout and stages its writes, committed with its receipt,
-    schedules and push in one transaction.
-  from: [principles.Convex, principles.NoLoss]
-
 Seeded:
   rule: >-
     A nested call draws from a generator its caller's next draw seeds, so a replay draws what the

@@ -3,7 +3,8 @@
 Derived:
   rule: >-
     Replication's state is derived by the core alone and reported by its `status` effect when it
-    moves; hosts show it as is.
+    moves; hosts show it as is. Diagnostics are spans (runtime/client.yaml, Traced), and no status
+    derives from one.
   from: []
 
 Convex:
@@ -141,12 +142,6 @@ Scope:
   from: [Idle, sync/pages.Watch, sync/pages.CatchUp]
   checked: [reread, idle]
 
-Spans:
-  rule: >-
-    Diagnostics are spans published to `trace.subscribe` as they open and close; no status derives
-    from one.
-  from: []
-
 Emitted:
   rule: >-
     The core alone produces the spans of what it does, each a `span` effect when it opens and again
@@ -164,7 +159,7 @@ Emitted:
     `remote.connect` while replication is not online; `remote.drain` from a reconnect that finds
     writes queued (`queued`) to the queue's emptying, with the pushes it sent; and `peer.link` per
     peer link, with the bytes and frames it carried. A host builds no span of what the core does.
-  from: [Spans, Derived, principles.OnePath, principles.Events]
+  from: [Derived, principles.OnePath, principles.Events]
 
 Hosted:
   rule: >-

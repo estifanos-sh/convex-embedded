@@ -12,12 +12,6 @@ Accessors:
     redefined before its first read, and its keys, their order and their values are the row's.
   from: [principles.Authorization]
 
-Failed:
-  rule: >-
-    A run failing on a field the device lacks still read it, by handler or returned row, so its watch
-    reruns when the field lands.
-  from: [principles.Convex, principles.Deterministic]
-
 Lazy:
   rule: >-
     A field no run read, and the result does not return (Returned), discloses nothing: its row is
@@ -37,7 +31,7 @@ Capability:
     page it was given: it reads no later row, and no capability is refused for age,
     a stale one simply reading what it named. A row the run read and did not return is withheld: no
     capability, manifest or value of it goes down. On the device a first read of a key builds it in every row handed with it in one store read, a row
-    whose field the store lacks left to its own read, which alone refuses (Failed).
+    whose field the store lacks left to its own read, which alone refuses (Unbuilt).
   from: [sync/pages.Unreturned, principles.Authorization, principles.Cost]
   checked: [disclosed]
 
@@ -48,8 +42,9 @@ Unbuilt:
     of every row of the same read not yet read: only the row the handler read refuses a field the
     store lacks, and each other row it lacks is left pending, asked for again only when read. A
     value the handler assigned to a key before reading it is its own. The engine asks the store
-    for those values itself, in the same run, and records the read once a field.
-  from: [Accessors, Failed, Absent]
+    for those values itself, in the same run, and records the read once a field, a run failing on a
+    field the store lacks included, so its watch reruns when the field lands.
+  from: [Accessors, Absent, principles.Deterministic]
 
 Released:
   rule: >-

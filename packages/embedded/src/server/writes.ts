@@ -166,6 +166,7 @@ export class Writes {
       if (held === undefined && entry.value === undefined) {
         if ((await this.#held(entry)) === undefined) continue;
       }
+      // docs/spec/mutations/admission.yaml, Based
       const bound = {
         ...(held?.cap === undefined ? {} : { cap: held.cap }),
         ...(held?.upTo === undefined ? {} : { upTo: held.upTo }),

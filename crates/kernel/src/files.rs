@@ -149,6 +149,7 @@ impl Core {
         }
     }
 
+    /// docs/spec/files/storage.yaml, Transfer; docs/spec/files/storage.yaml, Url
     fn lend_stage(&mut self, now: Time, url: Option<String>) -> Result<CoreAnswer, Failure> {
         if let Some(token) = url
             && !self

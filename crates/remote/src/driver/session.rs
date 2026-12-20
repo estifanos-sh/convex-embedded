@@ -284,6 +284,7 @@ pub(crate) struct Session {
     auth: Auth,
     connection_count: u32,
     /// docs/spec/sync/remote.yaml, Numbered
+    /// docs/spec/sync/hosted.yaml, Session
     id: SessionId,
     /// docs/spec/sync/remote.yaml, Numbered
     numbered: SessionRequestSeqNumber,

@@ -114,7 +114,7 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.yaml`, Judge).
 - **A query or mutation runs to its end within the turn; a mutation holds the gate; an action
   holds none between effects** (`docs/spec/runtime/handlers.yaml`).
 - **Replicated runs are metered to Convex's limits; local runs are not** (`docs/spec/runtime/limits/transactions.yaml`; `docs/spec/runtime/limits/local.yaml`; `docs/spec/runtime/meta.yaml`).
-- **A call runs only against an admitted identity** (`docs/spec/sync/auth/partitions.yaml`, Answered, Exclusive).
+- **A call runs only against an admitted identity** (`docs/spec/sync/auth/partitions.yaml`, Answered).
 - **A store instance that ends is reopened on its path**, and the journal asks it again
   (`docs/spec/storage/end.md`, Reopen).
 - **A close waits for every upload POST's receipt** (`docs/spec/files/upload.yaml`, Answer, Receipt).

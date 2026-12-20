@@ -496,6 +496,7 @@ impl<'a, 'e> Session<'a, 'e> {
             op::KEYS => self.keys(argument)?,
             op::OPEN => self.open(argument)?,
             op::OPENED => self.opened(argument)?,
+            // docs/spec/errors/unsupported.yaml, Jwt
             op::SIGN_JWT => return Err(self.deployment("ctx.auth.signJwt(), the deployment's key")),
             _ => {
                 return Err(fault(
@@ -1004,6 +1005,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
+    /// docs/spec/mutations/commit/timestamps.yaml, Snapshot
     #[inline(never)]
     fn snapshot(&mut self) -> Result<Value, Fault> {
         let at = if let Some(at) = self.state.snapshot {
@@ -1633,6 +1635,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 None,
             ),
         };
+        // docs/spec/mutations/nested.yaml, Staged
         let caller = self.state.top().map(|frame| frame.placement);
         if caller != Some(Placement::Local) && placement == Some(Placement::Local) {
             return Err(fault(
@@ -1697,6 +1700,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::String(id))
     }
 
+    /// docs/spec/mutations/scheduler.yaml, Cancel
     #[inline(never)]
     fn cancel(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("cancel names a job"))?;
@@ -1925,6 +1929,7 @@ impl<'a, 'e> Session<'a, 'e> {
         file_bytes(self.env.store, &metadata)
     }
 
+    /// docs/spec/files/storage.yaml, Url
     #[inline(never)]
     fn upload_url(&mut self) -> Value {
         let token = self

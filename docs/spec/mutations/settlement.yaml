@@ -10,13 +10,6 @@ Outcomes:
     another store copy pushed the counter (sync/reclaim.yaml).
   from: [mutations/admission.Verdict, principles.Typed]
 
-Disposition:
-  rule: >-
-    A write's durable lifecycle is its `Disposition`: `absent`, `failed`, `queued`, `committed`, or
-    `rejected` with its `Rejection` code and, for `EMBEDDED_REJECTED`, the thrown `ConvexError` data
-    (errors/redaction.yaml, Settlement), which the revision carries.
-  from: [Outcomes, principles.NoLoss]
-
 Oversized:
   rule: >-
     A rejection whose data would carry either side's receipt past Convex's document bounds (16 levels,
@@ -51,8 +44,10 @@ Written:
     replaced without reading them, whose bodies the mutation itself wrote whole, and those it deleted,
     none other: a row it patched, read or not, or read and replaced, may hold what no query of this
     device returned, so it is withheld and answered by nothing, as Convex answers a mutation with
-    its value alone (sync/pages.yaml, Unreturned). Each carried row settles over the row the push wrote, whether the device minted that row's id or
-    holds it under its hosted id, so a row the run deleted leaves the device and is never restored
+    its value alone (sync/pages.yaml, Unreturned). Each carried row, a collaborative-only write's
+    plain fields and each moved field's ref and seq beside the record's `follow` included, settles
+    over the row the push wrote in the settling transaction, whether the device minted that row's id
+    or holds it under its hosted id, unless a later local write stands on the row, so a row the run deleted leaves the device and is never restored
     from the deployment's last answer before it. A row the push wrote that the answer does not
     carry keeps the device's write until it is released (sync/pages.yaml, Applied), then takes the
     deployment's last answer.
@@ -84,7 +79,7 @@ Atomic:
     A push's settlement lands in one transaction: the rows its answer resolved, the rows the
     mutation inserted that the deployment's run did not make (each dropped there) and the mutation's
     own settlement, so a crash never leaves a record answered and its mutation not, or the reverse.
-  from: [Disposition, principles.NoLoss]
+  from: [Outcomes, principles.NoLoss]
 
 Receipted:
   rule: >-
@@ -94,4 +89,4 @@ Receipted:
     (`error`, `data`), measured nested one level past `data` and sized with `_creationTime` and the
     shortest hosted `_id`, so it never refuses data the deployment's ledger, holding the same
     settlement deeper and larger to the same bounds, accepted.
-  from: [Disposition, principles.Convex]
+  from: [Outcomes, principles.Convex]

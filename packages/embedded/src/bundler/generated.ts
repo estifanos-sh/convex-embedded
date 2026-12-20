@@ -93,6 +93,7 @@ export class Generated {
       .map(([moduleId, { file }]) => `  ${key(moduleId)}: "${this.specifier(file)}",`)
       .join("\n");
     const stamped = this.#replicated().length > 0;
+    // docs/spec/mutations/replay.yaml, Manifest
     const manifest = `${literal(graph.manifest)} as const`;
     return `${HEADER}
 ${

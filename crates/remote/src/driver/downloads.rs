@@ -216,6 +216,7 @@ impl Downloads {
     }
 
     /// docs/spec/sync/remote.yaml, Downloaded
+    /// docs/spec/files/hosted.yaml, Install
     fn install(session: &mut Session, get: &Get, succeeded: bool) -> RemoteResult<Option<bool>> {
         let stage = get.stage;
         let download = &get.download;
