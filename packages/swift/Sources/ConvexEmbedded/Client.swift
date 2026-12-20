@@ -73,7 +73,7 @@ public enum Paused: Equatable, Hashable, Sendable {
 }
 
 /// docs/spec/runtime/client.yaml, Sides, Persisted; docs/spec/sync/status.yaml, Hosts
-public enum LocalState: Equatable, Hashable {
+public enum LocalState: Equatable, Hashable, Sendable {
   case idle
   case unopened
   case ready(persisted: Bool)

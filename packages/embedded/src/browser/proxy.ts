@@ -452,7 +452,8 @@ export class WorkerRunner extends PortRunner<Link> {
   /** {@link Generations} */
   async open(): Promise<void> {
     const opfs = new Opfs();
-    this.persisted.write(await opfs.persisted());
+    const persisted = await opfs.persisted();
+    this.persisted.write(persisted);
     this.ensureOpen();
     if (this.runtime === undefined) {
       for (const [type, listener] of this.listeners)
@@ -466,7 +467,7 @@ export class WorkerRunner extends PortRunner<Link> {
       this.runtime = this.init.bundle.runtime(browserStorageId());
       this.staging ??= Stage.open(runtimeScope(this.runtime));
       if (this.stance.kind === "unwritten") this.stamp(this.stance.stamp);
-      void opfs.persist().then((persisted) => this.persisted.write(persisted));
+      if (!persisted) void opfs.persist().then((granted) => this.persisted.write(granted));
       link = this.spawn();
     } catch (error) {
       this.abandon(asError(error));
