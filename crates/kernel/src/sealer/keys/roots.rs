@@ -256,7 +256,7 @@ impl Keys {
                 recipient: each.recipient,
             })
             .collect();
-        let stored = keyed(&bytes, 2, &recipients);
+        let stored = keyed(&bytes, Some((2, &recipients)));
         let own = KeyringWrap {
             root,
             key: *key.id(),
@@ -371,8 +371,7 @@ impl Keys {
         audience.ring.ordered = Some(Ordered {
             length: audience.ring.length(),
             owed,
-            rekeyed: None,
-            rekeys: false,
+            generation: Generation::Kept,
         });
         self.roots.insert(root, name.clone());
         self.verify_audience(&name);
@@ -701,7 +700,7 @@ impl Keys {
             Ringed::Audience(name),
             (&entries, bytes),
             Vec::new(),
-            Generation::Kept,
+            (Generation::Kept, None),
             Vec::new(),
             None,
         )?;

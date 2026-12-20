@@ -1,10 +1,10 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    Audience, Digest, Entropy, Found, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient, KeyringWrap,
-    Keys, Name, Ordered, PAGE, Proposed, Ring, Rooted, Sent, Signed, StorageError, Successor,
-    Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number,
-    placed, refused, sender_of, unordered, unrootable, walk,
+    Audience, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient,
+    KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Ring, Rooted, Sent, Signed, StorageError,
+    Successor, Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte,
+    kind_named, number, placed, refused, sender_of, unordered, unrootable, walk,
 };
 
 impl Keys {
@@ -276,9 +276,7 @@ impl Keys {
             }
             return self.decided(root, proposed, tip.map(|tip| (tip, length)));
         }
-        if let Some(staging) = proposed.staging.take() {
-            proposed.rekeyed = proposed.rekeyed.take().or_else(|| staging.opened());
-        }
+        proposed.generation = proposed.generation.opened();
         let mut sent = lapsed;
         for call in proposed.calls.clone() {
             sent = self.sent(call);
@@ -308,9 +306,7 @@ impl Keys {
             length,
             entries,
             owed,
-            rekeyed,
-            rekeys,
-            staging,
+            generation,
             ..
         } = proposed;
         let tip = ring.tip();
@@ -323,14 +319,15 @@ impl Keys {
             ring.behind = ring.behind.max(length);
             self.reowe(owed);
             // docs/spec/sync/keys.yaml, Staged
-            if let Some(staging) = staging.filter(|staging| staging.pages.is_empty())
+            if let Generation::Staged(staging) = generation
+                && staging.pages.is_empty()
                 && let Some(audience) = self.audience(&root)
             {
                 audience.staging = Some(staging);
             }
             return false;
         }
-        let rekeyed = rekeyed.or_else(|| staging.and_then(|staging| staging.opened()));
+        let generation = generation.opened();
         if tip == Some(prev) {
             for entry in &entries {
                 if ring.push(entry.clone()).is_err() {
@@ -342,8 +339,7 @@ impl Keys {
         ring.ordered = Some(Ordered {
             length: if held { length } else { ring.length() },
             owed,
-            rekeyed,
-            rekeys,
+            generation,
         });
         self.touched.insert(root);
         true
@@ -354,7 +350,10 @@ impl Keys {
         let Some(staging) = self
             .audience(root)
             .and_then(|audience| audience.ring.proposed.as_mut())
-            .and_then(|proposed| proposed.staging.as_mut())
+            .and_then(|proposed| match &mut proposed.generation {
+                Generation::Staged(staging) => Some(staging),
+                _ => None,
+            })
         else {
             return;
         };

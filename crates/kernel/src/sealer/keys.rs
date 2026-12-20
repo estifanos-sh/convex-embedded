@@ -187,12 +187,7 @@ struct Proposed {
     length: u64,
     entries: Vec<KeyringEntry>,
     owed: Vec<Owed>,
-    /// docs/spec/sync/keys.yaml, Generation
-    rekeyed: Option<(Key, Holder, KeyringWrap)>,
-    /// docs/spec/sync/keys.yaml, Ordered
-    rekeys: bool,
-    /// docs/spec/sync/keys.yaml, Staged
-    staging: Option<Box<Draft>>,
+    generation: Generation,
 }
 
 impl Proposed {
@@ -212,9 +207,7 @@ impl Proposed {
             length,
             entries,
             owed: Vec::new(),
-            rekeyed: None,
-            rekeys: false,
-            staging: None,
+            generation: Generation::Kept,
         }
     }
 }
@@ -226,15 +219,44 @@ enum Ringed<'a> {
     Audience(&'a (String, String)),
 }
 
-/// docs/spec/sync/keys.yaml, Generation
+/// docs/spec/sync/keys.yaml, Generation, Ordered, Staged
 enum Generation {
     Kept,
     Joined((Key, Holder, KeyringWrap)),
-    Fresh {
-        at: usize,
-        recipients: Vec<KeyringRecipient>,
-        opened: Option<(Key, Holder, KeyringWrap)>,
-    },
+    Fresh(Option<(Key, Holder, KeyringWrap)>),
+    Staged(Box<Draft>),
+}
+
+impl Generation {
+    /// docs/spec/sync/keys.yaml, Ordered
+    const fn rekeys(&self) -> bool {
+        matches!(self, Self::Fresh(_) | Self::Staged(_))
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
+    fn opened(self) -> Self {
+        match self {
+            Self::Staged(staging) => Self::Fresh(staging.opened()),
+            kept => kept,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Generation
+    fn rekeyed(self) -> Option<(Key, Holder, KeyringWrap)> {
+        match self.opened() {
+            Self::Joined(opened) => Some(opened),
+            Self::Fresh(opened) => opened,
+            Self::Kept | Self::Staged(_) => None,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
+    fn staging(&self) -> Option<&Draft> {
+        match self {
+            Self::Staged(staging) => Some(staging),
+            Self::Kept | Self::Joined(_) | Self::Fresh(_) => None,
+        }
+    }
 }
 
 /// docs/spec/sync/keys.yaml, Paged
@@ -286,8 +308,7 @@ impl Draft {
 struct Ordered {
     length: u64,
     owed: Vec<Owed>,
-    rekeyed: Option<(Key, Holder, KeyringWrap)>,
-    rekeys: bool,
+    generation: Generation,
 }
 
 /// docs/spec/sync/keys.yaml, Ordered
@@ -391,8 +412,11 @@ impl Ring {
     fn rekeying(&self) -> bool {
         self.proposed
             .as_ref()
-            .is_some_and(|proposed| proposed.rekeys)
-            || self.ordered.as_ref().is_some_and(|ordered| ordered.rekeys)
+            .is_some_and(|proposed| proposed.generation.rekeys())
+            || self
+                .ordered
+                .as_ref()
+                .is_some_and(|ordered| ordered.generation.rekeys())
     }
 
     /// docs/spec/sync/keys.yaml, Split
@@ -1888,16 +1912,15 @@ fn recipients_of(rows: &[KeyringRecipient]) -> Vec<Recipient> {
 }
 
 /// docs/spec/sync/keys.yaml, Staged, Held
-fn keyed(bytes: &[Vec<u8>], at: usize, recipients: &[KeyringRecipient]) -> Vec<KeyringEntry> {
+fn keyed(bytes: &[Vec<u8>], keyed: Option<(usize, &[KeyringRecipient])>) -> Vec<KeyringEntry> {
     bytes
         .iter()
         .enumerate()
         .map(|(place, entry)| KeyringEntry {
             bytes: entry.clone(),
-            recipients: if place == at {
-                recipients.to_vec()
-            } else {
-                Vec::new()
+            recipients: match keyed {
+                Some((at, recipients)) if at == place => recipients.to_vec(),
+                _ => Vec::new(),
             },
         })
         .collect()

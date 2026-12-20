@@ -470,7 +470,7 @@ impl Keys {
                 }
                 self.pay(each);
             }
-            let Some((key, holder, wrap)) = ordered.rekeyed else {
+            let Some((key, holder, wrap)) = ordered.generation.rekeyed() else {
                 continue;
             };
             if let Some(audience) = name.and_then(|name| self.audiences.get_mut(&name)) {

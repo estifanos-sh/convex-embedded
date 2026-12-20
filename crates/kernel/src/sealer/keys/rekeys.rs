@@ -78,7 +78,7 @@ impl Keys {
             Ringed::Audience(name),
             (&entries, bytes),
             wraps,
-            Generation::Kept,
+            (Generation::Kept, None),
             owed.into_iter().collect(),
             None,
         )?;
@@ -225,7 +225,7 @@ impl Keys {
             Ringed::Audience(name),
             (&entries, bytes),
             Vec::new(),
-            Generation::Kept,
+            (Generation::Kept, None),
             vec![owed],
             None,
         )?;
@@ -468,7 +468,7 @@ impl Keys {
                 .insert(member, (recipient.recipient, row.clone()));
             wraps.push((member, row));
         }
-        let stored = keyed(&bytes, bytes.len().saturating_sub(1), &filed);
+        let stored = keyed(&bytes, Some((bytes.len().saturating_sub(1), &filed)));
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         // docs/spec/sync/keys.yaml, Staged, Paged
         let rides: BTreeSet<Digest> = rejoined
@@ -497,8 +497,7 @@ impl Keys {
         }
         let proposed = Proposed {
             owed,
-            rekeys: true,
-            staging: Some(staging),
+            generation: Generation::Staged(staging),
             ..Proposed::out(appended, Vec::new(), (prev, tip), length, stored)
         };
         self.ordering(Ringed::Audience(name), root, (appended, first), proposed);
@@ -633,10 +632,6 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Generation, Linked
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one removal, the account's fresh generation and every remaining member's wrap, as one append carries them"
-    )]
     pub(crate) fn revoke(
         &mut self,
         entropy: &mut Entropy,
@@ -733,11 +728,10 @@ impl Keys {
             Ringed::Account(root),
             (&entries, bytes),
             wraps,
-            Generation::Fresh {
-                at,
-                recipients: filed,
-                opened: own_wrap.map(|wrap| (key, holder, wrap)),
-            },
+            (
+                Generation::Fresh(own_wrap.map(|wrap| (key, holder, wrap))),
+                Some((at, filed)),
+            ),
             Vec::new(),
             None,
         )?;

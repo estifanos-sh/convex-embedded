@@ -810,7 +810,7 @@ impl Keys {
             Ringed::Account(*root),
             (&entries, bytes),
             wraps,
-            Generation::Kept,
+            (Generation::Kept, None),
             Vec::new(),
             None,
         )
@@ -822,7 +822,7 @@ impl Keys {
         at: Ringed<'_>,
         (entries, bytes): (&[Entry], Vec<Vec<u8>>),
         wraps: Vec<value::Value>,
-        generation: Generation,
+        (generation, filed): (Generation, Option<(usize, Vec<KeyringRecipient>)>),
         owed: Vec<Owed>,
         invite: Option<value::Object>,
     ) -> Result<u64, seal::SealError> {
@@ -841,26 +841,22 @@ impl Keys {
             .last()
             .ok_or(seal::SealError::Malformed("an append"))?
             .digest()?;
-        let stored = match &generation {
-            Generation::Fresh { at, recipients, .. } => keyed(&bytes, *at, recipients),
-            Generation::Kept | Generation::Joined(_) => keyed(&bytes, bytes.len(), &[]),
-        };
+        let stored = keyed(
+            &bytes,
+            filed
+                .as_ref()
+                .map(|(at, recipients)| (*at, recipients.as_slice())),
+        );
         let appended = self.append(Some(&root), bytes, wraps, Vec::new());
         if let Some(invite) = invite {
             let at = self.appends.partition_point(|each| each.id < appended);
-            if let Some(append) = self.appends.get_mut(at) {
+            if let Some(append) = self.appends.get_mut(at).filter(|each| each.id == appended) {
                 append.args.insert("invite", value::Value::Object(invite));
             }
         }
-        let (rekeyed, rekeys) = match generation {
-            Generation::Kept => (None, false),
-            Generation::Joined(opened) => (Some(opened), false),
-            Generation::Fresh { opened, .. } => (opened, true),
-        };
         let proposed = Proposed {
             owed,
-            rekeyed,
-            rekeys,
+            generation,
             ..Proposed::out(appended, Vec::new(), (prev, tip), length, stored)
         };
         self.ordering(at, root, (appended, appended), proposed);
@@ -963,7 +959,7 @@ impl Keys {
             Ringed::Account(*root),
             (&entries, bytes),
             wraps,
-            Generation::Joined((key, holder, wrap)),
+            (Generation::Joined((key, holder, wrap)), None),
             Vec::new(),
             None,
         )
@@ -1151,11 +1147,10 @@ impl Keys {
             Ringed::Account(*root),
             (&entries, bytes),
             wraps,
-            Generation::Fresh {
-                at: 3,
-                recipients: filed,
-                opened: Some((key, holder, wrap)),
-            },
+            (
+                Generation::Fresh(Some((key, holder, wrap))),
+                Some((3, filed)),
+            ),
             Vec::new(),
             None,
         )

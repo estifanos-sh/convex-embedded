@@ -152,7 +152,7 @@ impl Keys {
                 .ring
                 .ordered
                 .as_ref()
-                .is_some_and(|ordered| ordered.rekeys)
+                .is_some_and(|ordered| ordered.generation.rekeys())
         {
             return Err(wait("generation past its pending removal"));
         }

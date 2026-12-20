@@ -523,7 +523,7 @@ impl Keys {
             Ringed::Audience(name),
             (&entries, bytes),
             Vec::new(),
-            Generation::Kept,
+            (Generation::Kept, None),
             Vec::new(),
             Some(registered),
         )?;
@@ -998,7 +998,7 @@ impl Keys {
             Ringed::Audience(&name),
             (&entries, bytes),
             wraps,
-            Generation::Kept,
+            (Generation::Kept, None),
             Vec::new(),
             None,
         )?;
@@ -1126,7 +1126,7 @@ impl Keys {
                     Ringed::Audience(&name),
                     (&entries, bytes),
                     Vec::new(),
-                    Generation::Kept,
+                    (Generation::Kept, None),
                     Vec::new(),
                     None,
                 )

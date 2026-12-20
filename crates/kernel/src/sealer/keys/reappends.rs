@@ -307,7 +307,7 @@ impl Keys {
             Ringed::Audience(name),
             (&entries, bytes),
             wraps,
-            Generation::Kept,
+            (Generation::Kept, None),
             Vec::new(),
             None,
         )?;

@@ -90,7 +90,7 @@ impl Keys {
             Ringed::Account(root),
             (&entries, bytes),
             vec![link_wrap],
-            Generation::Kept,
+            (Generation::Kept, None),
             Vec::new(),
             None,
         )?;
@@ -350,7 +350,7 @@ impl Keys {
                 recipient: each.recipient,
             })
             .collect();
-        let stored = super::keyed(&bytes, bytes.len().saturating_sub(1), &filed);
+        let stored = super::keyed(&bytes, Some((bytes.len().saturating_sub(1), &filed)));
         let wrap = own_wrap.ok_or(seal::SealError::Malformed("a root's own wrap"))?;
         let tip = entries
             .last()

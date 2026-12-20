@@ -1,10 +1,10 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    APPEND, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, Holder, KEY_ID, Key, KeyringOwed,
-    KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Resolve, Rooted,
-    STAGED, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing, settled,
-    staging, text, wrap_of,
+    APPEND, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID, Key,
+    KeyringOwed, KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed,
+    Resolve, Rooted, STAGED, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
+    settled, staging, text, wrap_of,
 };
 
 impl Keys {
@@ -278,8 +278,9 @@ impl Keys {
             return;
         };
         let staged: Vec<Vec<u8>> = proposed
-            .staging
-            .iter()
+            .generation
+            .staging()
+            .into_iter()
             .flat_map(|staging| staging.pages.keys())
             .filter_map(|page| self.sent_call(*page))
             .map(|each| Value::Object(each.args.clone()).encode())
@@ -586,9 +587,11 @@ impl Keys {
                 length,
                 entries,
                 owed,
-                rekeyed,
-                rekeys: rekeys.is_some(),
-                staging: None,
+                generation: if rekeys.is_some() {
+                    Generation::Fresh(rekeyed)
+                } else {
+                    Generation::Kept
+                },
             });
         }
     }
