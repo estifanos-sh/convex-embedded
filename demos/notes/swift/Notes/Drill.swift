@@ -726,9 +726,9 @@ extension Drill {
   fileprivate static let scaleLog = Logger(subsystem: "dev.convex.embedded.notes", category: "drill")
 
   func scale(_ step: String, _ app: AppModel, _ workspace: Workspace) async {
-    let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+    let parts = step.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
     let argument = parts.count > 1 ? parts[1] : ""
-    let pair = argument.split(separator: "|", maxSplits: 1).map(String.init)
+    let pair = argument.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
     let count = pair.count > 1 ? Int(pair[1]) ?? 1 : 1
     let log = Self.scaleLog
     await until { workspace.spaces.value != nil || workspace.spaces.failed != nil }
@@ -740,13 +740,13 @@ extension Drill {
         log.notice("drill scale home refusal \(describe(error), privacy: .public) \(String(describing: error), privacy: .public)")
       }
       let ticker = Ticker()
+      defer { ticker.stop() }
       _ = await ticker.next()
       _ = await ticker.next()
       log.notice("drill scale home shown \(Self.sinceLaunch(), format: .fixed(precision: 1), privacy: .public) mem \(Self.footprint(), privacy: .public)")
       let models = workspace.ordered
       await until { models.allSatisfy { $0.row.value != nil || $0.row.failed != nil } }
       _ = await ticker.next()
-      ticker.stop()
       log.notice("drill scale home counted \(Self.sinceLaunch(), format: .fixed(precision: 1), privacy: .public) failed \(models.count { $0.row.failed != nil }, privacy: .public) mem \(Self.footprint(), privacy: .public)")
     case "spaces":
       // `<prefix>|<n>`: n shared spaces named `<prefix><i>`, made as New space makes one.
@@ -769,12 +769,16 @@ extension Drill {
       await until { top.status != .loadingFirstPage || top.failed != nil }
       let answered = Self.ms(start)
       let ticker = Ticker()
+      defer { ticker.stop() }
       _ = await ticker.next()
       _ = await ticker.next()
-      ticker.stop()
       log.notice("drill scale list \(argument, privacy: .public) answered \(answered, format: .fixed(precision: 1), privacy: .public) shown \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) rows \(space.tree.count, privacy: .public) failed \(top.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
     case "scroll":
-      await scroll(CGFloat(Double(argument) ?? 40))
+      let shown = workspace.path.last.flatMap { route -> SpaceModel? in
+        guard case .space(let id) = route else { return nil }
+        return workspace.ordered.first { $0.id == id }
+      }
+      await scroll(CGFloat(Double(argument) ?? 40), shown?.level(nil))
     case "create":
       guard let space = workspace.ordered.first(where: { $0.name == pair[0] }) else { return }
       await until { space.level(nil).status != .loadingFirstPage }
@@ -820,10 +824,10 @@ extension Drill {
       await until { app.connection.stance.unsent == 0 }
       for index in 0..<count {
         let before = rendered.counts
+        let answered = top.answers
         let start = ContinuousClock.now
         page.type(page.title.draft + "k")
         await page.title.settle()
-        let answered = top.answers
         await until { app.connection.stance.unsent == 0 }
         log.notice("drill scale key \(index, privacy: .public) settled \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) answers \(top.answers - answered, privacy: .public) renders \(self.rendered.delta(before), privacy: .public)")
       }
@@ -835,11 +839,16 @@ extension Drill {
       for index in 0..<count {
         let before = rendered.counts
         let answers = top.answers
-        await until { top.answers > answers }
+        // `answers` is no observed value: the predicate reads `status` and `results`, which move with it.
+        await until {
+          _ = top.status
+          _ = top.results
+          return top.answers > answers
+        }
         let ticker = Ticker()
+        defer { ticker.stop() }
         _ = await ticker.next()
         _ = await ticker.next()
-        ticker.stop()
         log.notice("drill scale remote \(index, privacy: .public) renders \(self.rendered.delta(before), privacy: .public)")
       }
     default:
@@ -847,9 +856,11 @@ extension Drill {
     }
   }
 
-  /// Scrolls the largest visible list to its end and back, `speed` points a frame, waiting at the
-  /// end for a page still landing to grow it.
-  private func scroll(_ speed: CGFloat) async {
+  /// Scrolls the largest visible list to its end and back, `speed` points a frame. At the end it
+  /// presses More pages as a person would while `level` can load more, waits for that page to land,
+  /// and turns at the first frame at the end in which the list grew no further. Only frames that
+  /// moved the list are counted; `pages` counts the pages it asked for.
+  private func scroll(_ speed: CGFloat, _ level: Pages<PageRow>?) async {
     let log = Self.scaleLog
     let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
     var found: [UIScrollView] = []
@@ -865,6 +876,7 @@ extension Drill {
     }
     let before = rendered.counts
     let ticker = Ticker()
+    defer { ticker.stop() }
     let top = -scroller.adjustedContentInset.top
     var offset = top
     scroller.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
@@ -873,21 +885,29 @@ extension Drill {
     let startMemory = Self.footprint()
     var peak = startMemory
     var down = true
-    var waited = 0
+    var reached: CGFloat?
     var turned = 0.0
+    var pages = 0
     while true {
       let bottom = scroller.contentSize.height - scroller.bounds.height + scroller.adjustedContentInset.bottom
       if down {
         if offset >= bottom {
-          waited += 1
-          if waited > 30 {
+          if let level, level.status == .canLoadMore {
+            level.loadMore()
+            pages += 1
+            await until { level.status != .loadingMore || level.failed != nil }
+            reached = nil
+          } else if reached == bottom {
             down = false
             turned = offset
+            continue
+          } else {
+            reached = bottom
           }
-        } else {
-          waited = 0
-          offset = min(offset + speed, bottom)
+          last = await ticker.next()
+          continue
         }
+        offset = min(offset + speed, bottom)
       } else {
         if offset <= top { break }
         offset = max(offset - speed, top)
@@ -898,14 +918,14 @@ extension Drill {
       last = now
       if frames.count % 30 == 0 { peak = max(peak, Self.footprint()) }
     }
+    guard !frames.isEmpty else { return log.notice("drill scale scroll refused: the list fits its screen") }
     let budget = ticker.budget * 1000
-    ticker.stop()
     let sorted = frames.sorted()
     let at = { (fraction: Double) in sorted[min(sorted.count - 1, Int(Double(sorted.count) * fraction))] }
     let hitches = frames.filter { $0 > budget * 1.5 }
     let hitched = hitches.reduce(0) { $0 + ($1 - budget) }
     let seconds = frames.reduce(0, +) / 1000
-    log.notice("drill scale scroll frames \(frames.count, privacy: .public) height \(turned, format: .fixed(precision: 0), privacy: .public) budget \(budget, format: .fixed(precision: 2), privacy: .public) p50 \(at(0.5), format: .fixed(precision: 2), privacy: .public) p99 \(at(0.99), format: .fixed(precision: 2), privacy: .public) max \(sorted.last ?? 0, format: .fixed(precision: 2), privacy: .public) hitches \(hitches.count, privacy: .public) hitchMsPerS \(hitched / max(seconds, 0.001), format: .fixed(precision: 1), privacy: .public) mem \(startMemory, privacy: .public) peak \(peak, privacy: .public) end \(Self.footprint(), privacy: .public) renders \(self.rendered.delta(before), privacy: .public)")
+    log.notice("drill scale scroll frames \(frames.count, privacy: .public) pages \(pages, privacy: .public) height \(turned, format: .fixed(precision: 0), privacy: .public) budget \(budget, format: .fixed(precision: 2), privacy: .public) p50 \(at(0.5), format: .fixed(precision: 2), privacy: .public) p99 \(at(0.99), format: .fixed(precision: 2), privacy: .public) max \(sorted.last ?? 0, format: .fixed(precision: 2), privacy: .public) hitches \(hitches.count, privacy: .public) hitchMsPerS \(hitched / max(seconds, 0.001), format: .fixed(precision: 1), privacy: .public) mem \(startMemory, privacy: .public) peak \(peak, privacy: .public) end \(Self.footprint(), privacy: .public) renders \(self.rendered.delta(before), privacy: .public)")
   }
 
   fileprivate static func ms(_ start: ContinuousClock.Instant) -> Double {
