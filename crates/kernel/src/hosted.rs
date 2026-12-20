@@ -18,16 +18,13 @@ const RELAUNCHED: u32 = 0xC000_0000;
 /// docs/spec/mutations/online.yaml, Offline
 enum Forward {
     Called(String),
-    Reopened {
-        durable: String,
-        receipt: Option<(String, String)>,
-    },
+    Reopened(String),
 }
 
 impl Forward {
     fn durable(&self) -> &str {
         match self {
-            Self::Called(durable) | Self::Reopened { durable, .. } => durable,
+            Self::Called(durable) | Self::Reopened(durable) => durable,
         }
     }
 }
@@ -319,13 +316,8 @@ impl Hosted {
             let call = RELAUNCHED + self.relaunches;
             self.relaunches += 1;
             let receipt = forward.receipt;
-            self.forwards.insert(
-                call,
-                Forward::Reopened {
-                    durable: carried.id.clone(),
-                    receipt: receipt.clone(),
-                },
-            );
+            self.forwards
+                .insert(call, Forward::Reopened(carried.id.clone()));
             requests.push((
                 call,
                 CallRequest {
@@ -365,28 +357,15 @@ impl Hosted {
         requests
     }
 
-    /// docs/spec/mutations/online.yaml, Offline; docs/spec/runtime/tabs.yaml, Suspended
-    pub(crate) fn rejoins(&self, receipt: &(String, String)) -> Option<u32> {
-        self.forwards
-            .range(RELAUNCHED..)
-            .find_map(|(call, forward)| match forward {
-                Forward::Reopened {
-                    receipt: Some(kept),
-                    ..
-                } if kept == receipt => Some(*call),
-                Forward::Called(_) | Forward::Reopened { .. } => None,
-            })
-    }
-
     /// docs/spec/mutations/online.yaml, Offline
     fn reopened(&self, call: u32) -> bool {
-        matches!(self.forwards.get(&call), Some(Forward::Reopened { .. }))
+        matches!(self.forwards.get(&call), Some(Forward::Reopened(_)))
     }
 
     /// docs/spec/mutations/online.yaml, Offline
     pub(crate) fn delivered(&mut self, call: u32) -> Option<String> {
         self.forwards.remove(&call).map(|forward| match forward {
-            Forward::Called(durable) | Forward::Reopened { durable, .. } => durable,
+            Forward::Called(durable) | Forward::Reopened(durable) => durable,
         })
     }
 

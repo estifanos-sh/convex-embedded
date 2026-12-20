@@ -39,6 +39,8 @@
 //! - `sealer`: the device's keys against what a deployment answers it (`sealer/attacks.rs`), and
 //!   `layouts <path>`: every frozen layout the sealer holds (`sealer/layouts.rs`).
 //! - `urls`: the core's lease accounting over seeded random histories of subscribers.
+//! - `rejoins`: what rejoining `n` and `10n` relaunched calls by their receipts reads, and that
+//!   each replay joins its relaunched call.
 
 mod answered;
 mod auth;
@@ -148,11 +150,46 @@ fn urls() -> Result<Vec<String>, String> {
     }
 }
 
+/// docs/spec/runtime/tabs.yaml, Suspended; docs/spec/mutations/online.yaml, Offline: the receipts
+/// `n` and `10n` relaunched calls' replays read to join them.
+fn rejoins() -> ExitCode {
+    let (n, m) = (100, 1_000);
+    let (small, joined) = kernel::Rejoined::new(n).rejoin();
+    let (large, joined_m) = kernel::Rejoined::new(m).rejoin();
+    let read = linear(
+        "S2",
+        "relaunched rejoins",
+        "receipts read",
+        u64::from(n),
+        small,
+        large,
+    );
+    let all = joined == n && joined_m == m;
+    println!(
+        "{}",
+        gate(
+            "S2",
+            "relaunched rejoins joined",
+            "replays joined to their relaunched call",
+            (u64::from(n), u64::from(m)),
+            (joined, joined_m),
+            "= n",
+            all,
+        )
+    );
+    if read && all {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("sealer") => lines(sealer::run()),
         Some("layouts") => sealer::layouts::run(&args[1..]),
         Some("urls") => lines(urls()),
+        Some("rejoins") => rejoins(),
         Some("auth") => auth::auth(&args[1..]),
         Some("sign") => sign::run(&args[1..]),
         Some("keystrokes") => keystrokes::run(&args[1..]),
@@ -177,7 +214,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | urls | auth | sign | keystrokes | bounded | exhausted | paired | spaced | created | followed | oracle | answers | pushed | queried | answered | searched | watched | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | layouts | urls | rejoins | auth | sign | keystrokes | bounded | exhausted | paired | spaced | created | followed | oracle | answers | pushed | queried | answered | searched | watched | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

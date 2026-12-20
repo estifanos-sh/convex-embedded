@@ -65,6 +65,47 @@ pub(crate) struct Scope {
     workers: BTreeMap<String, Worker>,
     clients: BTreeMap<String, Client>,
     running: BTreeMap<u32, (String, String)>,
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    visits: u64,
+}
+
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/tabs.yaml, Suspended
+#[cfg(feature = "counters")]
+pub struct Rejoined {
+    calls: u32,
+}
+
+#[cfg(feature = "counters")]
+impl Rejoined {
+    #[must_use]
+    pub const fn new(calls: u32) -> Self {
+        Self { calls }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/mutations/online.yaml, Offline
+    #[must_use]
+    pub fn rejoin(&self) -> (u64, u32) {
+        let mutation = |at: u32| format!("m{at:08}");
+        let mut scope = Scope::default();
+        for at in 0..self.calls {
+            scope.relaunched(at, (mutation(at), "tab".to_owned()));
+        }
+        scope.begin("f".to_owned(), "l".to_owned(), vec!["tab".to_owned()]);
+        let mut joined = 0;
+        for at in 0..self.calls {
+            let replay = Replay {
+                mutation_id: mutation(at),
+                owner: "tab".to_owned(),
+                carried: true,
+            };
+            if matches!(scope.receipt(self.calls + at, Some(replay)), Claim::Joins(original) if original == at)
+            {
+                joined += 1;
+            }
+        }
+        (scope.visits, joined)
+    }
 }
 
 impl Scope {
@@ -148,6 +189,10 @@ impl Scope {
             return Claim::Bare;
         }
         replay.carried |= client.replays.remove(&replay.mutation_id);
+        #[cfg(feature = "counters")]
+        {
+            self.visits += u64::from(replay.carried);
+        }
         if replay.carried
             && let Some(original) = client.running.get(&replay.mutation_id)
         {
@@ -157,6 +202,16 @@ impl Scope {
         self.running
             .insert(call, (replay.owner.clone(), replay.mutation_id.clone()));
         Claim::Keeps(replay)
+    }
+
+    /// docs/spec/runtime/tabs.yaml, Suspended; docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn relaunched(&mut self, call: u32, (mutation, owner): (String, String)) {
+        self.clients
+            .entry(owner.clone())
+            .or_default()
+            .running
+            .insert(mutation.clone(), call);
+        self.running.insert(call, (owner, mutation));
     }
 
     /// docs/spec/runtime/kernel.yaml, Fenced

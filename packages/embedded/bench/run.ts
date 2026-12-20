@@ -490,6 +490,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["driver written rows", driver, ["scale", "written", dir("written")], "costs"],
     ["tick scale", core, ["scale", "tick"], "costs"],
     ["host scale", core, ["scale", "host"], "costs"],
+    ["core rejoins", core, ["scale", "rejoins"], "costs"],
     [
       "core page keystroke",
       core,

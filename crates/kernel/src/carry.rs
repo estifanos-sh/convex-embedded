@@ -238,16 +238,24 @@ impl Core {
         }
     }
 
+    /// docs/spec/mutations/online.yaml, Offline; docs/spec/runtime/tabs.yaml, Suspended
+    fn relaunched(&mut self, waiting: Vec<(Carried, storage::Forward, storage::Forwarded)>) {
+        for (call, request) in self.hosted.relaunch(waiting) {
+            self.bar(call);
+            if let Some(replay) = &request.replay {
+                self.scope.relaunched(call, crate::hosted::kept(replay));
+            }
+            self.outbox.reopen(call);
+            self.calls.carried(call, request);
+        }
+    }
+
     /// docs/spec/storage/outbox.md, Reconcile
     fn carry_landed(&mut self, carry: Carry, landed: Landed) -> Option<Carry> {
         Some(match (carry, landed) {
             (Carry::Requeue, Landed::Carried(requeued)) => {
                 // docs/spec/mutations/online.yaml, Offline
-                for (call, request) in self.hosted.relaunch(requeued.waiting) {
-                    self.bar(call);
-                    self.outbox.reopen(call);
-                    self.calls.carried(call, request);
-                }
+                self.relaunched(requeued.waiting);
                 if requeued.replays.is_empty() {
                     Carry::Land
                 } else {
@@ -257,11 +265,7 @@ impl Core {
             }
             (Carry::Replay(mut left), Landed::Placed(forward, forwarded)) => {
                 let placed = left.pop_front().map(|call| (call, forward, forwarded));
-                for (call, request) in self.hosted.relaunch(placed.into_iter().collect()) {
-                    self.bar(call);
-                    self.outbox.reopen(call);
-                    self.calls.carried(call, request);
-                }
+                self.relaunched(placed.into_iter().collect());
                 if left.is_empty() {
                     Carry::Land
                 } else {

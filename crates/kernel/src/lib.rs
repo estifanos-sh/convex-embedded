@@ -75,6 +75,8 @@ pub use crate::rooms::Reach;
 #[cfg(feature = "counters")]
 pub use crate::schedule::OWED;
 use crate::schedule::Schedule;
+#[cfg(feature = "counters")]
+pub use crate::scope::Rejoined;
 use crate::scope::Scope;
 #[cfg(feature = "counters")]
 pub use crate::sealer::Bench as Sealing;
