@@ -397,7 +397,7 @@ export const move = replicated.mutation({
   handler: async (ctx, { id, parent, after }) => {
     const page = await reach(ctx, id, "editor");
     if (page.trashedAt !== undefined) throw new ConvexError({ code: "NOT_FOUND", id });
-    if (after === id) return null;
+    if (after === id && (page.parent ?? null) === parent) return null;
     if (parent !== null) await home(ctx, page.space, parent);
     for (let at = parent ?? undefined; at !== undefined;) {
       if (at === id) throw new ConvexError({ code: "CYCLE", id });

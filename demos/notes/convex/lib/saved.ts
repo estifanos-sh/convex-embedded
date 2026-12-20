@@ -43,8 +43,10 @@ export async function restore(ctx: MutationCtx, page: GenericId<"pages">, revId:
     saved.push(row);
   }
   const ids = new Map<GenericId<"blocks">, GenericId<"blocks">>();
-  for (const { _id, _creationTime, revId: _, block, ...value } of saved)
+  for (const { _id, _creationTime, revId: _, block, ...value } of saved) {
+    await fits(ctx, page);
     if ((await ctx.db.get(block)) === null) ids.set(block, await ctx.db.insert("blocks", value));
+  }
   const id = (block: GenericId<"blocks">) => ids.get(block) ?? block;
   const blocks = new Set<string>();
   for (const { _id, _creationTime, revId: _, block, parent, ...value } of saved) {

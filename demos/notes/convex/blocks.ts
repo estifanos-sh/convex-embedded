@@ -252,11 +252,14 @@ async function drop(ctx: MutationCtx, block: Block): Promise<void> {
   await fits(ctx, block._id);
   seen(block);
   const own = await row(ctx, block.page, block._id);
-  const listed = own?.blocks ?? [];
-  for (const child of await children(ctx, block._id)) {
-    if (!listed.includes(child._id)) throw moved(child._id);
+  const listed = new Set(own?.blocks);
+  for await (const child of ctx.db
+    .query("blocks")
+    .withIndex("by_parent", (q) => q.eq("parent", block._id))) {
+    if (!listed.has(child._id)) throw moved(child._id);
     await drop(ctx, child);
   }
+  await fits(ctx, block._id);
   if (own !== null) await ctx.db.delete(own._id);
   await ctx.db.delete(block._id);
 }
@@ -265,16 +268,19 @@ async function drop(ctx: MutationCtx, block: Block): Promise<void> {
 async function orphans(ctx: MutationCtx, block: Block): Promise<BlockId[]> {
   const shown = await listed(ctx, block);
   const held = (await children(ctx, block._id)).map((child) => child._id);
+  const holds = new Set(held);
+  const shows = new Set(shown);
   return [
-    ...shown.filter((child) => held.includes(child)),
-    ...held.filter((child) => !shown.includes(child)),
+    ...shown.filter((child) => holds.has(child)),
+    ...held.filter((child) => !shows.has(child)),
   ];
 }
 
 /**
  * Merges `block` into `into`: `block`'s children follow `into`'s own, in `block`'s place when it was
  * one of them, and `block` leaves its order and the page. One write a child, as many as one order
- * row lists, at most Convex's 8,192 ({@link ITEMS}).
+ * row lists, at most Convex's 8,192 ({@link ITEMS}); `FULL`, writing nothing, when `into`'s order
+ * would hold more.
  */
 async function absorb(ctx: MutationCtx, block: Block, into: Block): Promise<void> {
   await outside(ctx, block.page, block._id, into._id);
@@ -282,8 +288,10 @@ async function absorb(ctx: MutationCtx, block: Block, into: Block): Promise<void
   const left = await orphans(ctx, block);
   const own = block.parent === into._id ? order : await level(ctx, block.page, into._id);
   const at = own.ids.indexOf(block._id);
-  if (at >= 0) await own.write([...own.ids.slice(0, at), ...left, ...own.ids.slice(at + 1)]);
-  else if (left.length > 0) await own.write([...own.ids, ...left]);
+  const merged =
+    at >= 0 ? [...own.ids.slice(0, at), ...left, ...own.ids.slice(at + 1)] : [...own.ids, ...left];
+  if (merged.length > ITEMS) throw new ConvexError({ code: "FULL", id: into._id });
+  if (at >= 0 || left.length > 0) await own.write(merged);
   if (block.parent !== into._id)
     await order.write(order.ids.filter((child) => child !== block._id));
   for (const child of left) await reparent(ctx, block.page, child, into._id);

@@ -309,11 +309,12 @@ export const executions = internalQuery({
   },
 });
 
-/** Convex's per-transaction read limits (https://docs.convex.dev/production/state/limits). */
-const READ = { documents: 32_000, bytes: 16 * 2 ** 20 };
-
-/** One query's page as large as Convex lets it read, with one row of headroom. */
-const LARGEST = { numItems: READ.documents - 1, maximumBytesRead: READ.bytes - 2 ** 20 };
+/**
+ * One query's page as large as Convex lets it return: an array of at most 8,192 items, and fewer
+ * bytes read than a function's 16 MiB result, with a 1 MiB document of headroom
+ * (https://docs.convex.dev/production/state/limits).
+ */
+const LARGEST = { numItems: 8192, maximumBytesRead: 15 * 2 ** 20 };
 
 const quantiles = v.object({ count: v.number(), p50: v.number(), p95: v.number() });
 
