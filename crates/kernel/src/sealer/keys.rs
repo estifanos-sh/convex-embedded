@@ -903,6 +903,14 @@ impl Audience {
             .map_or(Wrapped::Unanswered, |wrap| Wrapped::Answered(Some(wrap)));
     }
 
+    /// docs/spec/sync/sealer.yaml, Asked
+    fn unwrapped(&self) -> bool {
+        self.ring.log.as_ref().is_none_or(|log| {
+            log.key()
+                .is_some_and(|(id, _)| self.wrap.keyed(id).is_none())
+        })
+    }
+
     fn root(&self) -> Option<Digest> {
         self.ring.root().or(match self.found {
             Found::Rooted(root) => Some(root),

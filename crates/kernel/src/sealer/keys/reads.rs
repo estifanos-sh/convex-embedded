@@ -144,7 +144,9 @@ impl Keys {
                 ])),
             ),
         );
-        if let Some(account) = &*self.account {
+        if let Some(account) = &*self.account
+            && audience.unwrapped()
+        {
             reads.insert(
                 format!("wrap:{hex}"),
                 read(
