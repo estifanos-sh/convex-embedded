@@ -8,9 +8,10 @@
 //! (`socket.mjs notes`), Alice's shared space with Bob seated in its room, links played in process
 //! ([`spaced::space`]). Every event between them is a choice the driver makes, never an order the
 //! world fixes: a device's host turn (its socket exchanged with the deployment, its host effects
-//! answered, its frames sent), the frames and link events its co-member sent taken, the
-//! deployment's answers to the queries a commit moved, a network change, a dropped connection, a
-//! relaunch and a power cut; beside the demo's own calls. No timer stands between them (Principle 3), so these are every
+//! answered, its frames sent), the frames and link events its co-member sent taken, whole or one
+//! stream's next, a link lost with what was in flight on it, the deployment's answers to the
+//! queries a commit moved, a network change, a dropped connection, the deployment refusing a
+//! device, a relaunch and a power cut; beside the demo's own calls. No timer stands between them (Principle 3), so these are every
 //! order the product can take.
 //!
 //! Checked after every step, from what the devices show and their calls answer:
@@ -23,7 +24,9 @@
 //! and at `quiet`, both devices online and the world settled: **lost**, the deployment holds every
 //! page and block either device made and still holds; **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them; **kept**, no view shows a block the
-//! deployment does not hold.
+//! deployment does not hold. At `gather`, both devices' networks up and the deployment refusing
+//! both, the world settled between the two alone: **local**, each shows every block the other
+//! made out of the deployment's reach.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -47,7 +50,7 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 22 kinds, Alice's `sample` and `quiet`: 46 actions.
+/// One step. Per device: 25 kinds, Alice's `sample`, `quiet` and `gather`: 53 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -147,6 +150,26 @@ pub(super) enum Act {
     Take {
         at: usize,
     },
+    /// One input device `at`'s co-member sent it, taken: the next on the `stream`-th of the
+    /// streams it has waiting, each link's streams delivered apart as a QUIC connection's are.
+    Arrive {
+        at: usize,
+        stream: usize,
+    },
+    /// The deployment refuses device `at`'s sockets while its network stays up, as an outage or a
+    /// network that reaches the co-member and not the deployment does, or takes them again.
+    Refuse {
+        at: usize,
+        refused: bool,
+    },
+    /// The deployment out of both devices' reach, their networks up: every turn and link taken
+    /// until the world is quiet between the two devices alone.
+    Gather,
+    /// Device `at`'s links lost, as a path that drops: both ends told `lost`, and what either sent
+    /// the other and it had not taken gone with them.
+    Cut {
+        at: usize,
+    },
     /// The deployment hands device `at` the commits that moved its queries.
     Moved {
         at: usize,
@@ -165,7 +188,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 24;
+    pub(super) const KINDS: usize = 28;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -194,6 +217,10 @@ impl Act {
             Self::Sample { .. } => 21,
             Self::Stall { .. } => 22,
             Self::Reauth { .. } => 23,
+            Self::Arrive { .. } => 24,
+            Self::Cut { .. } => 25,
+            Self::Refuse { .. } => 26,
+            Self::Gather => 27,
         }
     }
 }
@@ -258,8 +285,19 @@ struct Made {
     by: usize,
     call: &'static str,
     amid: BTreeSet<&'static str>,
-    /// Whether a quiet has passed since the call, closing `amid`.
-    closed: bool,
+    since: Since,
+}
+
+/// Where a made block's history stands since its call settled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Since {
+    /// The deployment out of its device's reach throughout: its co-member can have it from their
+    /// link alone.
+    Unsent,
+    /// Its device reached the deployment, and no quiet has passed.
+    Sent,
+    /// A quiet has passed, closing `amid`.
+    Quieted,
 }
 
 /// One history's world.
@@ -371,6 +409,93 @@ impl Rooms {
 
     fn online(&self, at: usize) -> bool {
         self.world.peers.get(at).is_some_and(|peer| peer.online)
+    }
+
+    /// Whether device `at` can reach the deployment: its network up and its sockets taken.
+    fn reached(&self, at: usize) -> bool {
+        self.world
+            .peers
+            .get(at)
+            .is_some_and(|peer| peer.online && !peer.refused)
+    }
+
+    /// The deployment refuses device `at`'s sockets, its open one reset, or takes them again. A
+    /// refused core waits on Convex's reconnect backoff, a clock this world does not run, so a
+    /// network change, which dials at once, stands in for its wake.
+    fn refuse(&mut self, at: usize, refused: bool) -> Result<(), String> {
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        if peer.refused == refused {
+            return Ok(());
+        }
+        peer.refused = refused;
+        if refused {
+            if let Some(socket) = peer.socket.take() {
+                peer.driven.drive(vec![CoreInput::Closed {
+                    socket,
+                    reason: "reset".to_owned(),
+                    code: None,
+                }])?;
+            }
+        } else if peer.online {
+            peer.driven.drive(vec![
+                CoreInput::Network { online: false },
+                CoreInput::Network { online: true },
+            ])?;
+        }
+        self.sent(at);
+        Ok(())
+    }
+
+    /// Device `at` reaches the deployment again where it does: nothing it made is unsent.
+    fn sent(&mut self, at: usize) {
+        if !self.reached(at) {
+            return;
+        }
+        for made in self
+            .blocks
+            .iter_mut()
+            .filter_map(|block| block.made.as_mut())
+            .filter(|made| made.by == at)
+        {
+            if made.since == Since::Unsent {
+                made.since = Since::Sent;
+            }
+        }
+    }
+
+    /// What the two devices, quiet between themselves with the deployment out of reach, must show:
+    /// each block one made unsent and still lists, the other lists too wherever its view of the
+    /// block's page shows the page (**local**, docs/spec/sync/peers.yaml, Room; Principle 4).
+    fn local(&mut self) {
+        for (block, made) in self.blocks.iter().enumerate() {
+            let Some(by) = made.made.as_ref().filter(|by| by.since == Since::Unsent) else {
+                continue;
+            };
+            let page = self.pages.get(made.page);
+            if made.removed
+                || page.is_none_or(|page| page.trashed || page.alone.is_some())
+                || self.listed(by.by, block).is_none()
+            {
+                continue;
+            }
+            for at in (0..DEVICES).filter(|at| *at != by.by) {
+                if self.shows(at, made.page) && self.listed(at, block).is_none() {
+                    self.failed.push((
+                        "local",
+                        format!(
+                            "device {at} does not show a block device {} made by {} amid {} out of the deployment's reach",
+                            by.by,
+                            by.call,
+                            if by.amid.is_empty() {
+                                "nothing".to_owned()
+                            } else {
+                                by.amid.iter().copied().collect::<Vec<_>>().join(", ")
+                            },
+                        ),
+                    ));
+                }
+            }
+        }
     }
 
     /// Starts `name` on device `at` and hands the core nothing more: the call settles now, as a
@@ -513,7 +638,11 @@ impl Rooms {
                             "blocks:insert"
                         },
                         amid: self.episodes.get(at).cloned().unwrap_or_default(),
-                        closed: false,
+                        since: if self.reached(at) {
+                            Since::Sent
+                        } else {
+                            Since::Unsent
+                        },
                     }),
                     from,
                 });
@@ -657,6 +786,7 @@ impl Rooms {
             Act::Reauth { at } => Some((at, "reauth")),
             Act::Relaunch { at } => Some((at, "relaunch")),
             Act::Crash { at } => Some((at, "crash")),
+            Act::Refuse { at, refused: true } => Some((at, "refused")),
             _ => None,
         };
         if let Some((at, event)) = met {
@@ -839,6 +969,7 @@ impl Rooms {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 peer.online = online;
                 peer.driven.drive(vec![CoreInput::Network { online }])?;
+                self.sent(at);
             }
             Act::Reconnect { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
@@ -876,6 +1007,31 @@ impl Rooms {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 let inbox = std::mem::take(&mut peer.inbox);
                 peer.driven.drive(inbox)?;
+            }
+            Act::Arrive { at, stream } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let next = heads(&peer.inbox).nth(stream);
+                if let Some(next) = next {
+                    let input = peer.inbox.remove(next);
+                    peer.driven.drive(vec![input])?;
+                }
+            }
+            Act::Cut { at } => self.cut(at),
+            Act::Refuse { at, refused } => self.refuse(at, refused)?,
+            Act::Gather => {
+                for at in 0..DEVICES {
+                    if !self.online(at) {
+                        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                        peer.online = true;
+                        peer.driven
+                            .drive(vec![CoreInput::Network { online: true }])?;
+                    }
+                    self.met(at, "refused");
+                    self.refuse(at, true)?;
+                }
+                self.world.settle()?;
+                self.collect()?;
+                self.local();
             }
             Act::Moved { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
@@ -916,6 +1072,8 @@ impl Rooms {
                         peer.driven
                             .drive(vec![CoreInput::Network { online: true }])?;
                     }
+                    self.refuse(at, false)?;
+                    self.sent(at);
                 }
                 self.world.settle()?;
                 self.collect()?;
@@ -926,11 +1084,46 @@ impl Rooms {
                     .iter_mut()
                     .filter_map(|block| block.made.as_mut())
                 {
-                    made.closed = true;
+                    made.since = Since::Quieted;
                 }
             }
         }
         self.collect()
+    }
+
+    /// Device `at`'s links lost at both ends. An end that has not taken a link's `Linked` never
+    /// learns of the link, so it is told nothing; one that has is told `lost` after the bytes it
+    /// had not taken are dropped. Each core dials again on its own `Unlinked`.
+    fn cut(&mut self, at: usize) {
+        let cut: Vec<((usize, u32), (usize, u32))> = self
+            .world
+            .links
+            .iter()
+            .filter(|((near, _), _)| *near == at)
+            .map(|(near, far)| (*near, *far))
+            .collect();
+        for (near, far) in cut {
+            self.world.links.remove(&near);
+            self.world.links.remove(&far);
+            for (end, link) in [near, far] {
+                self.met(end, "cut");
+                let Some(peer) = self.world.peers.get_mut(end) else {
+                    continue;
+                };
+                let unlearned = peer
+                    .inbox
+                    .iter()
+                    .any(|input| matches!(input, CoreInput::Linked { link: unseen, .. } if *unseen == link));
+                peer.inbox
+                    .retain(|input| stream(input).is_none_or(|(on, _)| on != link));
+                if !unlearned {
+                    peer.inbox.push(CoreInput::Unlinked {
+                        link,
+                        ended: "lost".to_owned(),
+                    });
+                }
+            }
+        }
     }
 
     /// Device `at` met `event`: each block it made since the last quiet was made amid it.
@@ -943,7 +1136,7 @@ impl Rooms {
             .iter_mut()
             .filter_map(|block| block.made.as_mut())
         {
-            if made.by == at && !made.closed {
+            if made.by == at && made.since != Since::Quieted {
                 made.amid.insert(event);
             }
         }
@@ -978,7 +1171,7 @@ impl Rooms {
     /// Every step the world can take now, each with its weight: the demo's calls only on what its
     /// device shows, as its screens offer them.
     pub(super) fn choices(&self) -> Vec<(Act, u32)> {
-        let mut choices = vec![(Act::Quiet, 1)];
+        let mut choices = vec![(Act::Quiet, 1), (Act::Gather, 1)];
         for at in 0..DEVICES {
             let online = self.online(at);
             choices.push((
@@ -1008,6 +1201,21 @@ impl Rooms {
             {
                 choices.push((Act::Take { at }, 4));
             }
+            if let Some(peer) = self.world.peers.get(at) {
+                for stream in 0..heads(&peer.inbox).count() {
+                    choices.push((Act::Arrive { at, stream }, 2));
+                }
+            }
+            if self.world.links.keys().any(|(near, _)| *near == at) {
+                choices.push((Act::Cut { at }, 1));
+            }
+            choices.push((
+                Act::Refuse {
+                    at,
+                    refused: !self.world.peers.get(at).is_some_and(|peer| peer.refused),
+                },
+                1,
+            ));
             if online {
                 choices.push((Act::Moved { at }, 2));
                 choices.push((Act::Reconnect { at }, 1));
@@ -1279,6 +1487,35 @@ impl Rooms {
 }
 
 use value::Object;
+
+/// The link and stream an inbox input travels on: a frame or a stream's opening its channel, a
+/// link's opening or end the link itself (`None`).
+fn stream(input: &CoreInput<'_>) -> Option<(u32, Option<u32>)> {
+    match *input {
+        CoreInput::Received { link, channel, .. } => Some((link, Some(channel))),
+        CoreInput::Channeled { link, channel, .. } => Some((link, channel)),
+        CoreInput::Linked { link, .. } | CoreInput::Unlinked { link, .. } => Some((link, None)),
+        _ => None,
+    }
+}
+
+/// The indices of the inputs in `inbox` that may arrive next: each stream's first, once its
+/// link's opening has arrived and before its link's end. An input on no link keeps its place
+/// among every other.
+fn heads(inbox: &[CoreInput<'static>]) -> impl Iterator<Item = usize> {
+    (0..inbox.len()).filter(move |&at| {
+        let ours = inbox.get(at).and_then(stream);
+        inbox
+            .iter()
+            .take(at)
+            .all(|before| match (stream(before), ours) {
+                (Some((link, channel)), Some((on, mine))) => {
+                    link != on || (channel.is_some() && mine.is_some() && channel != mine)
+                }
+                _ => false,
+            })
+    })
+}
 
 /// The object in `value` whose `key` is `key`.
 fn keyed<'a>(value: &'a Value, key: &str) -> Option<&'a Object> {
