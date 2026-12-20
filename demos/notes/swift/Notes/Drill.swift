@@ -357,7 +357,7 @@ final class Drill {
     } catch {
       return log.error("drill refile write failed: \(describe(error), privacy: .public)")
     }
-    while page.body.rows[key]?.props["textColor"] != .string("red") { await turn() }
+    await until { page.body.rows[key]?.props["textColor"] == .string("red") }
     page.body.editor?.lead.type("!", at: nil)
     await page.settle()
     let after = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"]

@@ -422,7 +422,9 @@ final class AppModel {
     case watched(Session, Task<Void, Never>)
   }
   @ObservationIgnored private var peers = Peers.idle
-  /// Holds every failed read again each time the socket opens: what failed offline may answer now.
+  /// Holds every failed read again each time the socket opens: a failure ends a subscription, as
+  /// convex-swift's publisher ends (docs/spec/runtime/swift.yaml, Shape), and what failed offline
+  /// may answer now.
   @ObservationIgnored private var reopening: Task<Void, Never>?
 
   init(deploymentUrl: String, siteUrl: String) {

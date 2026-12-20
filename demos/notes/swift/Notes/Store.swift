@@ -213,7 +213,8 @@ final class Live<Value: Decodable & Equatable> {
     subscribe()
   }
 
-  /// Holds the query again after it failed: a failure ends a Convex subscription, and what made it
+  /// Holds the query again after it failed: a failure ends a Convex subscription
+  /// (docs/spec/runtime/swift.yaml, Shape), and what made it
   /// fail (a field the device held only as a manifest while offline) may be gone once the link is
   /// back. A query still holding answers is left as it is.
   func reopen() {

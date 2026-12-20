@@ -36,7 +36,7 @@ enum Purpose: String, Equatable {
 }
 
 /// The signed-in user's workspace: their spaces, each space's page tree, this device's favorites
-/// and recent pages, the device's keys, and each page opened, held for the session.
+/// and recent pages, the device's keys, and each page a route shows.
 @MainActor @Observable
 final class Workspace {
   /// The signed-in Convex Auth user, as a `members` row names them.
@@ -65,11 +65,24 @@ final class Workspace {
   /// just joined, which the list answers last.
   @ObservationIgnored private var named: [SpaceID: Live<SpaceEntry>] = [:]
   @ObservationIgnored private(set) weak var app: AppModel?
-  /// Follows the favorites into `pinned`.
+  /// Follows the favorites into `pinned`, the recent pages into `newest`, and the path into `opened`.
   @ObservationIgnored private var watches: [Task<Void, Never>] = []
+  /// The pages the path shows, each closed once no route names it: a page opened again offline
+  /// reads what the store holds (docs/spec/sync/pages.yaml, Held).
   private var opened: [PageID: PageModel] = [:]
-  /// An opened page whose write the deployment refused, while it needs you (`PageModel.refusal`).
-  var refused: PageModel? { opened.values.first { $0.refusal != nil } }
+  /// Each recent page's newest revision (`rev:newest`): a write the deployment refused is never
+  /// refused through its call, only kept as a `rejected` revision (docs/spec/runtime/client.yaml).
+  private var newest: [PageID: Live<Revision?>] = [:]
+  /// A recent page whose write the deployment refused, while it needs you: its newest revision,
+  /// while that is a `rejected` one (demos/notes/lib/refused.ts).
+  var refused: (page: PageRow, refusal: Revision)? {
+    for visit in recent.results {
+      if let revision = newest[visit.page.id]?.value.flatMap({ $0 }), revision.refused {
+        return (visit.page, revision)
+      }
+    }
+    return nil
+  }
 
   init(app: AppModel, user: String, name: String) {
     self.app = app
@@ -83,12 +96,15 @@ final class Workspace {
     keys = Live(client, "_embedded/keys:state")
     devices = Live(client, "_embedded/keys:devices")
     let pins = self.pins
+    let recent = self.recent
     watches = [
       observing({ _ = pins.results }) { [weak self] in
         guard let self else { return }
         let pinned = Set(self.pins.results.map(\.id))
         if pinned != self.pinned { self.pinned = pinned }
       },
+      observing({ _ = recent.results }) { [weak self] in self?.follow() },
+      observing({ [weak self] in _ = self?.path }) { [weak self] in self?.prune() },
     ]
   }
 
@@ -117,13 +133,33 @@ final class Workspace {
     return named[id]?.value.map(model)
   }
 
-  /// The page `id` names, opened once and held for the rest of the session, so it opens again at
-  /// once; offline, a page opened again reads what the store holds (docs/spec/sync/pages.yaml, Held).
+  /// The page `id` names, opened while a route on the path names it.
   func page(_ id: PageID, in space: SpaceModel) -> PageModel {
     if let held = opened[id] { return held }
     let page = PageModel(id: id, space: space, workspace: self)
     opened[id] = page
     return page
+  }
+
+  /// Reads the newest revision of each recent page, and closes the reads of pages no longer recent.
+  private func follow() {
+    let ids = Set(recent.results.map(\.page.id))
+    for (id, read) in newest where !ids.contains(id) {
+      read.close()
+      newest[id] = nil
+    }
+    for id in ids where newest[id] == nil { newest[id] = Live(client, "rev:newest", ["id": id]) }
+  }
+
+  /// Closes each opened page no route on the path names, its pending writes settled first.
+  private func prune() {
+    let shown = Set(path.compactMap { route -> PageID? in
+      if case .page(let id, _) = route { id } else { nil }
+    })
+    for (id, page) in opened where !shown.contains(id) {
+      opened[id] = nil
+      Task { await page.close() }
+    }
   }
 
   /// The page a route names, once its space is listed.
@@ -286,6 +322,7 @@ final class Workspace {
     keys.reopen()
     devices.reopen()
     for read in named.values { read.reopen() }
+    for read in newest.values { read.reopen() }
     for model in models.values { model.reopen() }
     for page in opened.values { page.reopen() }
   }
@@ -298,6 +335,8 @@ final class Workspace {
     named = [:]
     pins.close()
     recent.close()
+    for read in newest.values { read.close() }
+    newest = [:]
     keys.close()
     devices.close()
     for model in models.values { model.close() }

@@ -77,14 +77,14 @@ struct HomeScreen: View {
     let failure = workspace.failure
     if refused != nil || failure != nil {
       Section {
-        if let refused, let refusal = refused.refusal {
+        if let refused {
           Notice(
-            title: "Your edit to \(refused.read.value??.page.shown ?? "Untitled") wasn't saved",
-            detail: "\(refusal.why) It's kept in the page's history.", unread: true,
-            code: refusal.unexplained
+            title: "Your edit to \(refused.page.shown) wasn't saved",
+            detail: "\(refused.refusal.why) It's kept in the page's history.", unread: true,
+            code: refused.refusal.unexplained
           ) {
-            workspace.show(.page(refused.id, refused.space.id))
-            refused.history = true
+            workspace.show(.page(refused.page.id, refused.page.space))
+            workspace.page(refused.page.id, in: refused.page.space)?.history = true
           }
         }
         if let failure {
