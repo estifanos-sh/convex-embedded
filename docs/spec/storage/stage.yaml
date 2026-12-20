@@ -1,5 +1,5 @@
 # Stage: every mutation a browser page has no answer to, held in the origin's localStorage from its
-# call, as part of the outbox and frozen with it.
+# call, as part of the outbox and frozen with it from 1.0.
 
 Staged:
   rule: >-
@@ -17,9 +17,11 @@ Staged:
 Frozen:
   rule: >-
     The stage is the outbox's browser half (storage/outbox.md), the writes a page has not yet handed
-    to the store, so Principle 9's exemption of the outbox covers it and names no further container: a
-    key's version names its format, every later build reads each version, and one that meets a
-    version it does not know passes over it. It holds no store's internal number, so an emptying or
+    to the store, so Principle 9's exemption of the outbox covers it from 1.0 and names no further
+    container: a key's version names its format, and from 1.0 every later build reads each version
+    and one that meets a version it does not know passes over it; before 1.0 a build reads its own
+    version alone and passes over every other, as a format change empties the outbox
+    (storage/outbox.md, Frozen). It holds no store's internal number, so an emptying or
     a layout change leaves every key meaning what it meant.
   from: [Staged, principles.NoCompat, storage/outbox.Frozen]
 

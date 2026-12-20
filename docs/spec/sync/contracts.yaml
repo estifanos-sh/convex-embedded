@@ -17,7 +17,8 @@ Identities:
     a peer (`EMBEDDED_PEER_REFUSED` `contract`), `storage` the package's JavaScript against its native or WASM
     artifact, `host` React Native, Swift and Kotlin against the host library, `browser` tabs and
     workers of different bundles sharing one store, `runtime` a bytecode pack against its engine
-    (`EMBEDDED_DEFINITION`), and `outbox`, frozen (storage/outbox.md, Frozen).
+    (`EMBEDDED_DEFINITION`), and `outbox`, the outbox's format, frozen from 1.0 and before it rotated by emptying
+    (storage/outbox.md, Frozen).
   from: [Derived, principles.NoCompat]
 
 Said:
@@ -56,9 +57,10 @@ Admit:
 
 Rebuilt:
   rule: >-
-    An incompatible artifact or store is rebuilt, never aliased, versioned by hand or translated; the
-    outbox, sealed data and the lane-negotiation envelopes alone are read across versions
-    (storage/outbox.md, Frozen; fields/sealed.yaml, Frozen; sync/upgrade.yaml, Envelope).
+    An incompatible artifact or store is rebuilt, never aliased, versioned by hand or translated;
+    from the stable release (1.0) the outbox, sealed data and the lane-negotiation envelopes alone
+    are read across versions, and before it none is (storage/outbox.md, Frozen; fields/sealed.yaml,
+    Frozen; sync/upgrade.yaml, Envelope).
   from: [principles.NoCompat]
 
 Handed:

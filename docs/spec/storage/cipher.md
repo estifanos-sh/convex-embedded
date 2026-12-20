@@ -35,7 +35,7 @@ manifest slot, an arena record. Its
 16-byte tag is the unit's one integrity check, in place of the checksum it replaces; a unit is
 sealed and opened in place, in the buffer it is written from or read into, so sealing copies no
 unit and allocates nothing a unit. The outbox's headers and frames are sealed under the same key in
-its own frozen layout (Outbox).
+its own layout (Outbox).
 
 ## Nonce
 
@@ -110,7 +110,7 @@ covers are left as the file gave them.
 
 ## Outbox
 
-The outbox keeps a format frozen for good, and its format 8 is sealed under the store's slot key
+The outbox, in a format of its own (storage/outbox.md, Frozen), is sealed under the store's slot key
 (storage/outbox.md, Key): each header copy and each frame one AES-256-GCM message, its nonce counted
 from 2^63 by a cipher of the open beside the engine's, so no outbox nonce meets one the engine
 draws (storage/outbox.md, Frame).

@@ -113,7 +113,7 @@ Stated:
     that record against its audience row's keyedness (Audience), on the device at the commit and
     at the deployment's write alike: a file stated plain named in a keyed audience's field, or one
     stated sealed in a keyless audience's, is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing,
-    so neither side alone stands between a plain file and a sealed audience. The frozen outbox spells a
+    so neither side alone stands between a plain file and a sealed audience. The outbox spells a
     sealed file's record by its source, `sealed` (storage/outbox.md, Items).
   from: [File, Attached, files/upload.Reserve, files/hosted.Rows, principles.Explicit]
 
@@ -138,13 +138,15 @@ Served:
 
 Frozen:
   rule: >-
-    Envelopes, wraps, sender records and keyring entries are frozen layouts, declared once
+    Envelopes, wraps, sender records and keyring entries are layouts declared once
     (`packages/embedded/src/contract/seal.ts`) and generated, with their signature, HPKE, HKDF and
-    additional data labels: only members' devices can write them, under keys no later version can
-    re-seal, so a later algorithm or layout is a new suite beside this one (Suited), every later
-    version reads each suite it declares, and no contract rotation makes one unreadable; beside
-    storage/outbox.md's Frozen and sync/upgrade.yaml's Envelope, one of Principle 9's three frozen
-    surfaces. A later fact about a layout is a variant added beside the others, never a field added
+    additional data labels, frozen from the stable release (1.0): only members' devices can write
+    them, under keys no later version can re-seal, so from then a later algorithm or layout is a new
+    suite beside this one (Suited), every later version reads each suite it declares, and no
+    contract rotation makes one unreadable; beside storage/outbox.md's Frozen and
+    sync/upgrade.yaml's Envelope, one of Principle 9's three frozen surfaces. Before 1.0 nothing of
+    them is frozen: a change to a layout rotates the `storage` and `host` identities it is folded
+    into (Layouts) like any contract, and a build reads only the layouts it declares. A later fact about a layout is a variant added beside the others, never a field added
     to one: an addition leaves every earlier entry's bytes, signature and digest as they were, and a
     reader before it refuses the new tag as out of range, so a store that held one is never read by
     a version that cannot verify it.
@@ -468,8 +470,8 @@ Layouts:
     The sealed layouts, the one declaration of them: a keyring's log entries and their ops, a wrap,
     a sender record, an envelope's header and what a value's envelope names beside it
     (sync/keys.yaml, Keyring). `tools/generate.ts` generates their types and binary codecs
-    (`crates/seal/src/layout.rs`) and folds them into the `storage` and `host` identities. Every sealed
-    layout is frozen (fields/sealed.yaml, Frozen): a member's device wrote it under a key no
+    (`crates/seal/src/layout.rs`) and folds them into the `storage` and `host` identities. From 1.0 every
+    sealed layout is frozen (fields/sealed.yaml, Frozen): a member's device wrote it under a key no
     later version can re-seal, so a change is a new layout beside this one, never an edit of it. A
     `Name`'s strings are bounded by Convex's own identifier and id lengths, and a longer one is refused `limitExceeded`, never cut. A wrap's keyring, key, member
     and recipient, and a sender record's keyring, generation and sender key, are the row's columns

@@ -155,16 +155,21 @@ service or credential, or shared infrastructure goes to the owner.
    step across a bound is no red and a constant base hides no quadratic, is red. Size is reported,
    never gated. The domain gates (`--race gates`) cover the faults the oracle cannot drive.
 9. **Nothing ships for compatibility before release.** A protocol or layout change rotates its
-   contract and deletes the old path; no aliases or translation paths. The three frozen surfaces
-   are the only ones read across versions: the outbox (`docs/spec/storage/outbox.md`, Frozen), the
-   writes a store has not sent, kept in a format frozen for good, which a later version that cannot
-   read the store replays after emptying it, and the items it holds of each local-table row and
-   `rejected` revision, carried by the commit that writes the row and moved to its kept files
-   (`docs/spec/storage/outbox.md`, Kept), so a later version that empties the store restores them;
-   sealed data (`docs/spec/fields/sealed.yaml`, Frozen), the envelopes, wraps, sender records and
-   keyring entries only members' devices can write, in layouts frozen for good, which every later
-   version reads; and the lane-negotiation envelopes (`docs/spec/sync/upgrade.yaml`, Envelope), the
-   standing reads and handshake offers every version answers, an open record read by name.
+   contract and deletes the old path; no aliases or translation paths. Three surfaces are frozen
+   from the stable release (1.0), and are then the only ones read across versions: the
+   lane-negotiation envelopes (`docs/spec/sync/upgrade.yaml`, Envelope), the standing reads and
+   handshake offers every version answers, an open record read by name; the outbox
+   (`docs/spec/storage/outbox.md`, Frozen); and sealed data (`docs/spec/fields/sealed.yaml`,
+   Frozen). The outbox is
+   the writes a store has not sent, which a version that cannot read the store replays after
+   emptying it, and the items it holds of each local-table row and `rejected` revision, carried by
+   the commit that writes the row and moved to its kept files (`docs/spec/storage/outbox.md`, Kept),
+   so an emptying of the store restores them. Sealed data is the envelopes, wraps, sender records
+   and keyring entries only members' devices can write. From 1.0 every later version reads each
+   envelope, format and layout of the three. Before 1.0 a change to any of them rotates like any
+   other contract: a
+   store in an outbox format other than the current one empties at open, the outbox and its kept
+   files included, and starts fresh, so no older format has a reader.
 10. **No state is implicit** (`docs/spec/principles.yaml`, Explicit). A value whose fields make
     sense only in some combinations is one sum type (Rust enum, TypeScript discriminated union,
     Swift enum, Kotlin sealed type), each variant holding exactly the data valid in it. A process's

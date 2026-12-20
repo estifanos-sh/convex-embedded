@@ -1,6 +1,6 @@
 ---
 title: seal
-description: End-to-end sealing on the device, its keys, keyrings, wraps, sender records and sealed values in layouts frozen for good.
+description: End-to-end sealing on the device, its keys, keyrings, wraps, sender records and sealed values in layouts frozen from the stable release (1.0).
 ---
 
 `crates/seal` is what makes a sealed field readable by its audience's devices alone. It derives a
@@ -74,9 +74,9 @@ hand-written. See [contracts and generated code](../contracts.md).
 
 ## Invariants
 
-- **Frozen layouts.** Envelopes, wraps, sender records and keyring entries are laid out once and
-  read by every later version; a later layout is another suite beside it
-  (`docs/spec/fields/sealed.yaml`, Frozen).
+- **Frozen layouts.** Envelopes, wraps, sender records and keyring entries are laid out once and,
+  from the stable release (1.0), read by every later version, a later layout another suite beside
+  it; before 1.0 a change to one rotates like any contract (`docs/spec/fields/sealed.yaml`, Frozen).
 - **Separated keys.** A key's recipient seed, its AEAD key and its id are expanded under their own
   labels from its one secret, and signatures are made under their own context, apart from every
   other use of the device's seed (`docs/spec/sync/keys.yaml`, Separated, Keyring, Sender).

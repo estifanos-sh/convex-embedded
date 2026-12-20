@@ -313,7 +313,7 @@ epoch of its own, apart from a store that never read one. A store holding what o
 meets another (a reset ran while it stood open, closed or offline, or the store is opened against
 another deployment) as a release's store meets a rotated contract: the core keeps in its outbox what
 only the store holds (storage/outbox.md, Kept), ends the instance, empties it, and opens it afresh,
-its outbox carrying every write it had not sent and everything it kept (storage/outbox.md, Frozen,
+its outbox carrying every write it had not sent and everything it kept (storage/outbox.md, Kept,
 Restored), so no record, page, pin, capability or field seq of the earlier epoch reaches the new one;
 the pairs of ids it kept come back, since each row's `_id` stands (Ids; storage/ids.md, Reset).
 A keep that fails empties nothing: replication ends with its failure (sync/replication.yaml,

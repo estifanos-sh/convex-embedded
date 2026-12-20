@@ -5,7 +5,7 @@ Partition:
   rule: >-
     A device keeps a partition per principal (Principal) and one signed out, each its own replica,
     rows, id mappings and field copies; a reset empties it but for its unsent writes, which its
-    outbox replays (storage/outbox.md, Frozen).
+    outbox replays (storage/outbox.md, Reconcile).
   from: [Principal, principles.Authorization, principles.NoLoss]
 
 Principal:

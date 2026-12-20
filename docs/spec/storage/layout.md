@@ -26,7 +26,8 @@ store lacks, or a record no codec decodes,
 is emptied at open; its outbox carries every
 unsent write (storage/outbox.md) and each local-table row and `rejected` revision its commits kept,
 and nothing else survives: a waiting upload and a pair of ids are kept only from a store this build
-reads (storage/outbox.md, Kept).
+reads (storage/outbox.md, Kept). A store whose outbox is of another format is emptied too, its
+outbox with it, so before 1.0 nothing of it survives (storage/outbox.md, Frozen).
 
 ## Beside
 
@@ -48,7 +49,7 @@ about 250 WebKit grants.
 
 `outbox`: The outbox's four files, each `path-<suffix>`, outside the pool so nothing the engine
 writes reaches them: the two files of calls, then the two kept files (storage/outbox.md, Files).
-Frozen.
+Frozen from 1.0 (storage/outbox.md, Frozen).
 
 ## Chunks
 

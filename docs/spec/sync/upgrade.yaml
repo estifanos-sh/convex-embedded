@@ -20,7 +20,9 @@ Lanes:
 
 Envelope:
   rule: >-
-    The envelope is what every version reads, frozen as the outbox is (storage/outbox.md, Frozen):
+    The envelope is how two builds learn they differ, and from the stable release (1.0) what every
+    version reads, frozen from then as the outbox is (storage/outbox.md, Frozen); before 1.0 a change
+    to it rotates as any contract does:
     for `wire`, the standing `embedded:pull` read `{ kind: "contract" }`, whose answer names the
     deployment's build by lane and its release, `{ contracts: { wire, link }, release }`, and is
     never a refusal; for `link`,
@@ -127,16 +129,20 @@ Tabs:
 
 Carried:
   rule: >-
-    A device's new code takes up its old state with nothing to review or accept: its outbox reads
-    every earlier format and replays each live call as the plain Convex call it is
-    (storage/outbox.md, Frozen, Reconcile), a store of another layout is emptied and restores what
-    only it held from the kept files, each local-table row and `rejected` revision as its last
-    commit kept it (storage/outbox.md, Kept, Restored), sealed data reads in every layout
+    A device's new code takes up its old state with nothing to review or accept: its outbox, of the
+    format the new code writes, replays each live call as the plain Convex call it is
+    (storage/outbox.md, Reconcile), a store of another layout is emptied and restores what only it
+    held from the kept files, each local-table row and `rejected` revision as its last commit kept
+    it (storage/outbox.md, Kept, Restored), sealed data reads in each layout the new code declares
     (fields/sealed.yaml, Frozen), and the envelope then attaches it. What a user may review is the
-    status the hold shows; what an upgrade can lose is no write's data, only what a store of another
-    layout keeps nowhere else: a file awaiting its upload, which a replayed call that stored it (`ctx.storage.store`) stores
-    again and one uploaded through an upload URL does not, and
-    the pairs of device ids, read as hosted ids after (storage/outbox.md, Kept).
+    status the hold shows; what an upgrade within one outbox format can lose is no write's data,
+    only what a store of another layout keeps nowhere else: a file awaiting its upload, which a
+    replayed call that stored it (`ctx.storage.store`) stores again and one uploaded through an
+    upload URL does not, and the pairs of device ids, read as hosted ids after (storage/outbox.md,
+    Kept). Before the stable release (1.0) an upgrade that changes the outbox's format, or a sealed
+    layout the store holds, empties everything, the outbox and its kept files included, so the
+    device loses its unsent writes and its local-table rows and `rejected` revisions
+    (storage/outbox.md, Frozen); from 1.0 every later version reads each earlier format.
   from:
     [
       Serves,

@@ -2106,12 +2106,14 @@ Observed:
 
 Frozen:
   rule: >-
-    Another version reads the handshake's offers (`ce/<contract>/<schema>`, then `ce/<contract>`)
+    From the stable release (1.0), as every lane-negotiation envelope (sync/upgrade.yaml, Envelope),
+    another version reads the handshake's offers (`ce/<contract>/<schema>`, then `ce/<contract>`)
     and the close code of each refusal reason (Gated), `hello` (its envelope, vector of turns,
     chains and keyring tips, Keyrings) and
     the DNS-SD advertisement (Advertised), so none moves by a step; every byte after `hello` is the link
     contract and moves with it. The address book (Book) is not among them: no other version reads
-    it, and it rotates with the store's layout.
+    it, and it rotates with the store's layout. Before 1.0 a change to any of them rotates the link
+    contract as any contract does.
   from: [Gated, Advertised, principles.NoCompat]
   source:
     - name: DNS-Based Service Discovery

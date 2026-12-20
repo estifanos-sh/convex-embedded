@@ -332,9 +332,7 @@ Shut:
     closed writes it open first, ordered before that write. An open that reads it closed in both
     copies at the file's length, nothing past its last frame to cut, skips the rewrite
     (storage/outbox.md, Rewritten): no byte the file holds then rests on a sync that failed. Any
-    other open of a format-11 file rewrites, the one rule deciding it with no clock and no probe;
-    a file of format 6 to 10, whose header holds no shut byte, is never rewritten, its upgrade's
-    synced region replacing it (storage/outbox.md, Key).
+    other open rewrites, the one rule deciding it with no clock and no probe.
   from:
     [storage/outbox.Rewritten, storage/outbox.Order, Handle, principles.Events, principles.Explicit]
   machine:
@@ -356,8 +354,8 @@ Copied:
     The kept files as the kept indexes since the last fence or barrier name them: while every one
     landed since names one kept file (One), no index a power cut can read names the other, and a
     copy may lay the kept items into it once no file of calls an open can fall back to names it
-    either, a fact each header's byte 11 holds rather than a state of this machine
-    (storage/outbox.md, Version, Compact), and the index naming it lands; from then until a fence or a barrier both are named
+    either, a fact of the kept index each file of calls holds rather than a state of this machine
+    (storage/outbox.md, Shelved, Compact), and the index naming it lands; from then until a fence or a barrier both are named
     (Both) and no copy runs. An open names both until its first fence or barrier, since
     the header it read may be one a power cut has yet to keep and the one before it name the other
     file (storage/durability.md, Barrier). A move appends past the runs of the file the newest

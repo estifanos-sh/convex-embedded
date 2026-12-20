@@ -110,12 +110,13 @@ Three agreements are not derived by the generator:
   `records.txt`. A store whose layout another build wrote is emptied and reopened at open, its
   outbox carrying every unsent write across (`docs/spec/storage/layout.md`, Emptied).
 - **The outbox.** The file of unsent writes, which is also the store's log
-  (`crates/storage/src/outbox.rs`), is frozen: each version of its format is read by every later
-  version, so a build that cannot read the store still replays the writes it never sent
-  ([storage](./crates/storage.md); `docs/spec/storage/outbox.md`, Frozen).
+  (`crates/storage/src/outbox.rs`), is frozen from the stable release (1.0): from then each version
+  of its format is read by every later version, so a build that cannot read the store still
+  replays the writes it never sent. Before 1.0 a store of another outbox format is emptied with
+  its outbox ([storage](./crates/storage.md); `docs/spec/storage/outbox.md`, Frozen).
 - **Sealed data.** Envelopes, wraps, sender records and keyring entries are written only by
-  members' devices, under keys no later version can re-seal, so their layouts are frozen too: a new
-  algorithm or layout is a new version beside the old, and every later version reads each one
+  members' devices, under keys no later version can re-seal, so from 1.0 their layouts are frozen too:
+  a new algorithm or layout is a new version beside the old, and every later version reads each one
   (`docs/spec/fields/sealed.yaml`, Frozen).
 
 ## The check

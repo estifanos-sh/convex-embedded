@@ -107,9 +107,11 @@ Typed:
 NoCompat:
   rule: >-
     A protocol or layout change rotates its contract and deletes the old path, with no aliases or
-    translation; only three frozen surfaces are read across versions: the outbox (storage/outbox.md,
-    Frozen), sealed data (fields/sealed.yaml, Frozen) and the lane-negotiation envelopes
-    (sync/upgrade.yaml, Envelope).
+    translation; from the stable release (1.0) only three frozen surfaces are read across
+    versions: the lane-negotiation envelopes (sync/upgrade.yaml, Envelope), the outbox
+    (storage/outbox.md, Frozen) and sealed data (fields/sealed.yaml, Frozen). Before 1.0 a change
+    to any of them rotates as any contract does: a store of another outbox format is emptied, its
+    outbox and kept files with it.
   from: []
 
 Explicit:

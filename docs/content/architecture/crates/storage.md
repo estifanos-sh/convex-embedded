@@ -23,8 +23,8 @@ not a planner ([design history](../decisions.md#why-the-store-is-its-own-log-str
 Two things deliberately sit beside the engine rather than in it. File bytes go to append-only
 arenas, written before the commit that names them and cleaned by copying the live records out of
 a sealed arena, so large values never pass through the engine's log and merges. And the writes a
-device has not yet sent go to the outbox, whose format is frozen for good
-(`docs/spec/storage/outbox.md`), so a later build that cannot read the store can still replay them.
+device has not yet sent go to the outbox, whose format is frozen from the stable release (1.0)
+(`docs/spec/storage/outbox.md`), so from then a later build that cannot read the store can still replay them.
 The outbox is the engine's log as well: each commit's engine batch rides as a record in the outbox
 frame that holds the same transaction's calls, so a commit is one write and one seal, and the
 engine keeps no log file of its own.
@@ -43,22 +43,22 @@ queue's first sequence id, so a read and a pop each cost a seek however many ent
 
 ## Main types
 
-| Type                 | Role                                                                                                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EmbeddedStore`      | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…)                                                                    |
-| `Txn`                | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it                                                                               |
-| `Driver`             | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt                                                                      |
-| `Keys`               | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`                                                                       |
-| `Key`, `Record`      | the order-preserving tuple key, and the fixed-order column codec                                                                                                          |
-| `Plan`, `PlanAnswer` | the query executor's input (index, bounds, order, limits) and output                                                                                                      |
-| `query::Expression`  | Convex's filter expression, evaluated over stored rows                                                                                                                    |
-| `held`, `fields`     | collaborative fields: a field held on the `sequence` chunk core, and the device's field log on its fold                                                                   |
-| `room::Room`         | one room at this end: frames checked against the conviction index, placed by rank, decided by landed marks and signed facts, rendered by standing reset                   |
-| `Rooms` (view)       | each room's frame records and signed facts, kept by key in place and read back at open (`docs/spec/storage/durability.md`, Marker)                                        |
-| `Outbox`, `Carried`  | the frozen outbox (format 10): a commit's records (calls, bases, `settled`, `bound`, framing, the kept index) and its engine batch in one frame, and what a reset carries |
-| `Arenas`             | file bytes in 1 MiB sealed chunks                                                                                                                                         |
-| `Clock`              | the store's creation clock, monotonic and durably floored                                                                                                                 |
-| `StorageError`       | the crate's error, with its lexicon `code()` and `refusal()`                                                                                                              |
+| Type                 | Role                                                                                                                                                               |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `EmbeddedStore`      | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…)                                                             |
+| `Txn`                | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it                                                                        |
+| `Driver`             | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt                                                               |
+| `Keys`               | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`                                                                |
+| `Key`, `Record`      | the order-preserving tuple key, and the fixed-order column codec                                                                                                   |
+| `Plan`, `PlanAnswer` | the query executor's input (index, bounds, order, limits) and output                                                                                               |
+| `query::Expression`  | Convex's filter expression, evaluated over stored rows                                                                                                             |
+| `held`, `fields`     | collaborative fields: a field held on the `sequence` chunk core, and the device's field log on its fold                                                            |
+| `room::Room`         | one room at this end: frames checked against the conviction index, placed by rank, decided by landed marks and signed facts, rendered by standing reset            |
+| `Rooms` (view)       | each room's frame records and signed facts, kept by key in place and read back at open (`docs/spec/storage/durability.md`, Marker)                                 |
+| `Outbox`, `Carried`  | the outbox (format 11): a commit's records (calls, bases, `settled`, `bound`, framing, the kept index) and its engine batch in one frame, and what a reset carries |
+| `Arenas`             | file bytes in 1 MiB sealed chunks                                                                                                                                  |
+| `Clock`              | the store's creation clock, monotonic and durably floored                                                                                                          |
+| `StorageError`       | the crate's error, with its lexicon `code()` and `refusal()`                                                                                                       |
 
 ## Views
 
@@ -117,8 +117,8 @@ after the replay.
 - **The outbox.** A commit's frame, its records and its batch, is appended forward into zeros held
   past the last frame, every fence syncs the outbox (the log's one file), an open zeroes any tail
   past the frames it read, compaction rewrites the live batches and calls when dead bytes reach the
-  live bytes, the kept rows it must write again through renames and a reserve's worth, and the call
-  format never changes (`docs/spec/storage/outbox.md`, Frozen).
+  live bytes, the kept rows it must write again through renames and a reserve's worth, and before 1.0 a
+  store of another outbox format is emptied with it (`docs/spec/storage/outbox.md`, Frozen).
 - **A panic in a store job ends the instance**: later calls answer `Ended`, and the core reopens
   the store (`docs/spec/storage/end.md`, Panic).
 - **A decoded field stays only while an event holds it** (a live follower, the last local write,

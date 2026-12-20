@@ -112,10 +112,13 @@ as a `rejected` revision, never replayed. A row the new schema refuses fails the
 The store's file layout belongs to the package version. A store another version laid out is emptied
 when it opens, and the writes it had not yet sent survive in the outbox: files beside the store
 (the store's path plus `-outbox-0`, `-outbox-1`, `-outbox-kept-0` and `-outbox-kept-1`) in a
-format every later version reads. They are replayed into the new store: each is run on the
+format of their own. They are replayed into the new store: each is run on the
 deployment with its current handler, as a write of no device run, and a refusal is kept as a
 `rejected` revision with the plain values the write left (`docs/spec/storage/outbox.md`, Replay,
-Rejected).
+Rejected). Before the stable release (1.0) the outbox's format is not frozen: an update that
+changes it empties everything at open, the outbox and its kept files included, so the device loses
+its unsent writes and its local-table rows and `rejected` revisions (`docs/spec/storage/outbox.md`,
+Frozen). From 1.0 every later version reads each earlier format.
 
 From a store another version laid out, the outbox carries a write's call and its plain values,
 not the rest of the store: local tables, device-only mutations, revisions only this device kept,

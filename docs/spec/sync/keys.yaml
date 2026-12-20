@@ -31,8 +31,7 @@ Keyring:
     A `Key` naming an id or a public half an earlier generation of its log named is refused.
     A root's `name` is an account's `account{user}`, or an audience row's `row{table, row,
     keyed}`, the row by the id its creating device minted and whether the row's audience is keyed
-    (Generation); an `audience{table, row}` root, which versions before `row` wrote, is read as
-    they read it and written by no device. `Named` is a `row` root's alone (Hosted).
+    (Generation). `Named` is a `row` root's alone (Hosted).
   from: [sync/peers.Link, principles.Authorization, principles.Deterministic]
   source:
     - name: Keybase, Per-user keys and Sigchain

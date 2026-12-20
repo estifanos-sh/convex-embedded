@@ -60,7 +60,7 @@ Unreplicated:
     once, from the scheduling record's replay (Once). The device's own run never reaches the
     deployment: it is the device's offline truth (principles.Deterministic: offline, the store is
     the device's whole truth). Once nothing is pending, the device follows the deployment's single
-    run. The deployment runs every job once, as Convex does, and the frozen outbox stays as it is
+    run. The deployment runs every job once, as Convex does, and the outbox stays as it is
     (storage/outbox.md). The device's job takes the deployment's id and keeps the outcome its own
     run reached (Mapped).
   from:
