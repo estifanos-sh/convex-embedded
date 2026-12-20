@@ -158,12 +158,19 @@ function PrivateResults({ space, spaces, more, query, tally }: Region) {
     { initialNumItems: OPENED },
   );
   const found = pages.status === "LoadingFirstPage" ? undefined : opened(pages.results, query);
-  // A sealed title is matched on this device, so the space's pages read on as the results end.
+  // A sealed title is matched on this device, so the space's pages read on as the results end,
+  // and no region says "No results" while they do.
+  const further =
+    pages.status === "Exhausted" ? (
+      more
+    ) : (
+      <>
+        <Further onMore={() => pages.loadMore(OPENED)} status={pages.status} />
+        {more}
+      </>
+    );
   return (
-    <>
-      <Found found={found} more={more} query={query} space={space} spaces={spaces} tally={tally} />
-      <Further onMore={() => pages.loadMore(OPENED)} status={pages.status} />
-    </>
+    <Found found={found} more={further} query={query} space={space} spaces={spaces} tally={tally} />
   );
 }
 

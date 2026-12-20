@@ -246,28 +246,29 @@ struct Chevron: View {
 }
 
 /// What closes a paginated list: once it scrolls into view, as a lazy row appears, it reads the
-/// next page, and it shows that read while it loads. Keyed by the rows loaded, so it appears again
-/// after each page while the list still ends on screen.
+/// next page, and it shows that read while it loads. Keyed by each of its reads' answers, which
+/// only grow, so it appears again after each page, an empty one too, while the list still ends on
+/// screen.
 struct Further: View {
   let more: Bool
-  let count: Int
+  let answers: [Int]
   let load: () -> Void
 
-  init(more: Bool, count: Int, load: @escaping () -> Void) {
+  init(more: Bool, answers: [Int], load: @escaping () -> Void) {
     self.more = more
-    self.count = count
+    self.answers = answers
     self.load = load
   }
 
   init<Item>(_ pages: Pages<Item>) {
     more = pages.more
-    count = pages.results.count
+    answers = [pages.answers]
     load = { pages.loadMore() }
   }
 
   var body: some View {
     if more {
-      ProgressView().frame(maxWidth: .infinity).id(count).onAppear(perform: load)
+      ProgressView().frame(maxWidth: .infinity).id(answers).onAppear(perform: load)
     }
   }
 }

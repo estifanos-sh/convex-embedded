@@ -546,7 +546,7 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
         }
         val state = level.current
         if (state is PagesState.Loaded && state.tail !is PagesState.Tail.Exhausted) {
-            into.add(TreeLine.More(parent, above.size))
+            into.add(TreeLine.More(parent, above.size, state.pages, state.tail))
         }
     }
 
@@ -583,6 +583,27 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
 /** Whether `pages` has a page not read yet. */
 private fun unread(pages: Pages<*>): Boolean = (pages.current as? PagesState.Loaded)?.tail is PagesState.Tail.CanLoadMore
 
+/** The pages several reads have answered together, which moves with each, an empty one too. */
+private fun answered(reads: List<Pages<*>>): Int = reads.sumOf { (it.current as? PagesState.Loaded)?.pages ?: 0 }
+
+/**
+ * Where several reads end together: loading while one loads, its first page too, else more while
+ * one has more, so no read still loading lets the list say it is empty.
+ */
+private fun tail(reads: List<Pages<*>>): PagesState.Tail {
+    val tails = reads.map {
+        when (val state = it.current) {
+            PagesState.LoadingFirst -> PagesState.Tail.LoadingMore
+            is PagesState.FailedFirst -> PagesState.Tail.FailedMore(state.failure, state.code)
+            is PagesState.Loaded -> state.tail
+        }
+    }
+    return tails.firstOrNull { it == PagesState.Tail.LoadingMore }
+        ?: tails.firstOrNull { it == PagesState.Tail.CanLoadMore }
+        ?: tails.firstOrNull { it is PagesState.Tail.FailedMore }
+        ?: PagesState.Tail.Exhausted
+}
+
 class SearchModel(private val workspace: Workspace) {
     data class PageMatch(val page: PageRow, val space: SpaceId)
 
@@ -593,12 +614,13 @@ class SearchModel(private val workspace: Workspace) {
 
         data object Asked : Phase
 
-        /** `more`: a space's pages or matches not read yet, which the list reads at its end. */
+        /** `read` and `tail`: the pages of spaces and matches answered, and what the list reads at its end. */
         data class Done(
             val query: String,
             val pages: List<PageMatch>,
             val texts: List<TextMatch>,
-            val more: Boolean,
+            val read: Int,
+            val tail: PagesState.Tail,
         ) : Phase
     }
 
@@ -712,7 +734,8 @@ class SearchModel(private val workspace: Workspace) {
                 )
             }
         }
-        _phase.value = Phase.Done(currentQuery.trim(), pages, texts, unread(workspace.spaces) || reads.any(::unread))
+        val all = listOf(workspace.spaces) + reads
+        _phase.value = Phase.Done(currentQuery.trim(), pages, texts, answered(all), tail(all))
     }
 
     /** Every read the results come from: each shared space's matches, each private space's pages. */
@@ -751,8 +774,8 @@ class TrashModel(private val workspace: Workspace) {
     sealed interface Phase {
         data object Asked : Phase
 
-        /** `more`: spaces or trashed pages not read yet, which the list reads at its end. */
-        data class Ready(val items: List<Item>, val more: Boolean) : Phase
+        /** `read` and `tail`: the pages of spaces and trashed pages answered, and what the list reads at its end. */
+        data class Ready(val items: List<Item>, val read: Int, val tail: PagesState.Tail) : Phase
     }
 
     private val _phase = MutableStateFlow<Phase>(Phase.Asked)
@@ -812,7 +835,8 @@ class TrashModel(private val workspace: Workspace) {
         val rows = held.values
             .flatMap { space -> space.pages.results.map { Item(space.entry, it) } }
             .sortedByDescending { it.page.trashedAt ?: 0.0 }
-        _phase.value = Phase.Ready(rows, unread(workspace.spaces) || held.values.any { unread(it.pages) })
+        val all = listOf(workspace.spaces) + held.values.map { it.pages }
+        _phase.value = Phase.Ready(rows, answered(all), tail(all))
     }
 
     fun loadMore() {

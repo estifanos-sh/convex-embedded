@@ -222,7 +222,8 @@ sealed interface PagesState<out Item> {
 
     data class FailedFirst(val failure: Failure, val code: EmbeddedErrorCode? = null) : PagesState<Nothing>
 
-    data class Loaded<Item>(val rows: List<Item>, val tail: Tail) : PagesState<Item>
+    /** `pages`: how many pages have answered, in order, so an empty page still moves it. */
+    data class Loaded<Item>(val rows: List<Item>, val tail: Tail, val pages: Int) : PagesState<Item>
 
     sealed interface Tail {
         data object LoadingMore : Tail
@@ -232,6 +233,10 @@ sealed interface PagesState<out Item> {
         data object Exhausted : Tail
 
         data class FailedMore(val failure: Failure, val code: EmbeddedErrorCode? = null) : Tail
+
+        /** A page is left to read, or is being read. */
+        val ahead: Boolean
+            get() = this == CanLoadMore || this == LoadingMore
     }
 
     val items: List<Item>
@@ -356,10 +361,10 @@ class Pages<Item>(
         val next: PagesState<Item> = when {
             missingAt == 0 && failed != null -> PagesState.FailedFirst(failed.failure, failed.code)
             missingAt == 0 -> PagesState.LoadingFirst
-            failed != null -> PagesState.Loaded(combined, PagesState.Tail.FailedMore(failed.failure, failed.code))
-            missingAt > 0 || reopened -> PagesState.Loaded(combined, PagesState.Tail.LoadingMore)
-            pages.lastOrNull()?.value?.isDone == true -> PagesState.Loaded(combined, PagesState.Tail.Exhausted)
-            else -> PagesState.Loaded(combined, PagesState.Tail.CanLoadMore)
+            failed != null -> PagesState.Loaded(combined, PagesState.Tail.FailedMore(failed.failure, failed.code), taken.size)
+            missingAt > 0 || reopened -> PagesState.Loaded(combined, PagesState.Tail.LoadingMore, taken.size)
+            pages.lastOrNull()?.value?.isDone == true -> PagesState.Loaded(combined, PagesState.Tail.Exhausted, taken.size)
+            else -> PagesState.Loaded(combined, PagesState.Tail.CanLoadMore, taken.size)
         }
         _state.value = next
     }

@@ -392,7 +392,11 @@ private fun LazyListScope.homeSpacesSection(
             if (more) {
                 item(key = "spaces-more") {
                     CardSlice(spaces.size, slices, Modifier) {
-                        Further(spaces.size, workspace.spaces::loadMore)
+                        if (spacesState.tail.ahead) {
+                            Further(spacesState.pages, spacesState.tail, workspace.spaces::loadMore)
+                        } else {
+                            MoreRow("More spaces", workspace.spaces, cardItemColors())
+                        }
                     }
                 }
             }
@@ -643,9 +647,8 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
                             )
                             // The top level closes the list, so it reads on as its end composes; a
                             // level inside it ends above its next sibling, so it keeps its row to press.
-                            is TreeLine.More -> if (depth == 0) {
-                                val level = space.level(line.parent)
-                                Further(level.results.size, level::loadMore)
+                            is TreeLine.More -> if (depth == 0 && line.tail.ahead) {
+                                Further(line.pages, line.tail, space.level(line.parent)::loadMore)
                             } else MoreRow(
                                 "More notes",
                                 space.level(line.parent),

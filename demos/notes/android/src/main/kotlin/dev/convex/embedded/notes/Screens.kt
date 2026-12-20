@@ -75,9 +75,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.convex.android.EmbeddedErrorCode
 import kotlinx.coroutines.launch
 
-@Composable
-private fun cardItemColors() = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(workspace: Workspace, search: SearchModel) {
@@ -113,7 +110,7 @@ fun SearchScreen(workspace: Workspace, search: SearchModel) {
             when (val current = phase) {
                 SearchModel.Phase.Blank -> Empty("Search every space", "Find notes by title or text.")
                 SearchModel.Phase.Asked -> Waiting()
-                is SearchModel.Phase.Done -> if (current.pages.isEmpty() && current.texts.isEmpty() && !current.more) {
+                is SearchModel.Phase.Done -> if (current.pages.isEmpty() && current.texts.isEmpty() && !current.tail.ahead) {
                     Empty("No matches for “${current.query}”", "Check spelling or try fewer words.")
                 } else {
                     LazyColumn(
@@ -189,9 +186,9 @@ fun SearchScreen(workspace: Workspace, search: SearchModel) {
                                 }
                             }
                         }
-                        if (current.more) {
+                        if (current.tail.ahead) {
                             item(key = "more") {
-                                Further(current.pages.size + current.texts.size, search::loadMore)
+                                Further(current.read, current.tail, search::loadMore)
                             }
                         }
                     }
@@ -238,7 +235,7 @@ fun TrashScreen(workspace: Workspace, trash: TrashModel) {
                 TrashModel.Phase.Asked -> item(key = "loading") {
                     Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
                 }
-                is TrashModel.Phase.Ready -> if (current.items.isEmpty() && !current.more) {
+                is TrashModel.Phase.Ready -> if (current.items.isEmpty() && !current.tail.ahead) {
                     item(key = "empty") {
                         Empty("Trash is empty", "Deleted notes stay here for 30 days.")
                     }
@@ -300,8 +297,8 @@ fun TrashScreen(workspace: Workspace, trash: TrashModel) {
                 }
             }
             val ready = phase as? TrashModel.Phase.Ready
-            if (ready != null && ready.more) {
-                item(key = "more") { Further(ready.items.size, trash::loadMore) }
+            if (ready != null && ready.tail.ahead) {
+                item(key = "more") { Further(ready.read, ready.tail, trash::loadMore) }
             }
         }
     }

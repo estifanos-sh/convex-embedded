@@ -33,8 +33,15 @@ final class Search {
     open()
   }
 
-  /// Searches each space the workspace listed since, as its spaces read on.
+  /// Searches each space the workspace listed since, as its spaces read on, and closes the
+  /// searches of spaces it no longer lists.
   func open() {
+    let listed = Set(workspace.ordered.map(\.id))
+    for (id, (pages, hits)) in reads where !listed.contains(id) {
+      pages.close()
+      hits.close()
+      reads[id] = nil
+    }
     let text = query.trimmingCharacters(in: .whitespaces)
     guard !text.isEmpty else { return }
     for space in workspace.ordered where space.kind == .shared && reads[space.id] == nil {
@@ -80,6 +87,15 @@ final class Search {
         guard let (pages, hits) = reads[space.id] else { return false }
         return pages.more || hits.more
       }
+  }
+
+  /// How many times each read the results come from moved, which `Further` is keyed by.
+  var answers: [Int] {
+    workspace.ordered.reduce([workspace.spaces.answers]) { all, space in
+      if space.kind == .private { return all + [space.pages.answers] }
+      guard let (pages, hits) = reads[space.id] else { return all }
+      return all + [pages.answers, hits.answers]
+    }
   }
 
   /// Reads the next page of every read the results come from that has one.
@@ -199,7 +215,7 @@ struct SearchResults: View {
           Header("In pages")
         }
       }
-      Further(more: search.more, count: found.pages.count + found.hits.count) { search.loadMore() }
+      Further(more: search.more, answers: search.answers) { search.loadMore() }
     }
     .grouped()
     .overlay {
@@ -275,7 +291,7 @@ struct TrashScreen: View {
                 }
               }
             }
-            Further(more: more, count: rows.count) {
+            Further(more: more, answers: [workspace.spaces.answers] + workspace.ordered.compactMap { trashed[$0.id]?.answers }) {
               if workspace.spaces.status == .canLoadMore { workspace.spaces.loadMore() }
               for pages in trashed.values where pages.status == .canLoadMore { pages.loadMore() }
             }
@@ -307,8 +323,14 @@ struct TrashScreen: View {
     }
   }
 
-  /// Reads the trash of every space the workspace holds, including one that arrived after Trash opened.
+  /// Reads the trash of every space the workspace holds, including one that arrived after Trash
+  /// opened, and closes the reads of spaces it no longer holds.
   private func open() {
+    let listed = Set(workspace.ordered.map(\.id))
+    for (id, pages) in trashed where !listed.contains(id) {
+      pages.close()
+      trashed[id] = nil
+    }
     for space in workspace.ordered where trashed[space.id] == nil {
       trashed[space.id] = Pages(workspace.client, "pages:trashed", ["space": space.id], numItems: SpaceModel.batch)
     }

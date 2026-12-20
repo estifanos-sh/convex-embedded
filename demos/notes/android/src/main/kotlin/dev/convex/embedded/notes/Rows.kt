@@ -367,7 +367,7 @@ sealed interface TreeLine {
             get() = row.page.raw
     }
 
-    data class More(val parent: PageId?, val depth: Int) : TreeLine {
+    data class More(val parent: PageId?, val depth: Int, val pages: Int, val tail: PagesState.Tail) : TreeLine {
         override val key: String
             get() = "more:${parent?.raw.orEmpty()}"
     }

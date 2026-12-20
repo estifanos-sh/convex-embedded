@@ -257,15 +257,19 @@ fun Waiting(modifier: Modifier = Modifier) {
 }
 
 /**
- * What closes a paginated list: reads the next page once the lazy list composes it, as it scrolls
- * into view, and shows that read while it loads. Keyed by the rows loaded, so it reads again after
- * each page while the list still ends on screen.
+ * What closes a paginated list while a page is `ahead`: reads the next page once the lazy list
+ * composes it, as it scrolls into view, and shows that read while it loads. Keyed by the pages
+ * answered, so it reads again after each page, an empty one too, while the list still ends on screen.
  */
 @Composable
-fun Further(count: Int, load: () -> Unit) {
-    LaunchedEffect(count) { load() }
+fun Further(pages: Int, tail: PagesState.Tail, load: () -> Unit) {
+    LaunchedEffect(pages, tail) { if (tail == PagesState.Tail.CanLoadMore) load() }
     Waiting(Modifier.height(56.dp))
 }
+
+/** A row's colours inside a card. */
+@Composable
+fun cardItemColors(): ListItemColors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
 
 /**
  * The row that closes a list nested inside another, where no scroll reaches its end: `label` to

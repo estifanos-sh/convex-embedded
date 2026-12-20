@@ -1003,8 +1003,10 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
                                     }
                                 }
                             }
-                            if (current.tail !is PagesState.Tail.Exhausted) {
-                                item(key = "more") { Further(current.rows.size, sheet.list::loadMore) }
+                            if (current.tail.ahead) {
+                                item(key = "more") { Further(current.pages, current.tail, sheet.list::loadMore) }
+                            } else if (current.tail is PagesState.Tail.FailedMore) {
+                                item(key = "more") { MoreRow("More comments", sheet.list, cardItemColors()) }
                             }
                         }
                     }
