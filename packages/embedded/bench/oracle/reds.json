@@ -57,16 +57,6 @@
     "side": "device",
     "kind": "text",
     "axis": "writers",
-    "op": "refuse",
-    "counter": "file bytes",
-    "growth": 14.2,
-    "owner": "engine (T-01a291c9)",
-    "note": "falls to 1.8x at a 5,000-character base, where a larger constant write dominates"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
     "op": "sync",
     "counter": "allocations",
     "growth": 2.5,
@@ -89,16 +79,6 @@
     "counter": "allocated",
     "growth": 3.4,
     "owner": "engine (T-01a291c9)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "push",
-    "counter": "file bytes",
-    "growth": 2.5,
-    "owner": "engine (T-01a291c9)",
-    "note": "falls below 2x at a 5,000-character base"
   },
   {
     "side": "device",

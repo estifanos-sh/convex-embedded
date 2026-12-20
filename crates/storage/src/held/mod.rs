@@ -1282,7 +1282,9 @@ impl Chars {
     }
 
     /// docs/spec/fields/log.yaml, Repointed
-    fn adopt(&mut self, made: Vec<Map>, router: Router) -> Result<(), StorageError> {
+    fn adopt(&mut self, mut made: Vec<Map>, router: Router) -> Result<(), StorageError> {
+        // docs/spec/fields/log.yaml, Carried
+        made.retain(|map| !self.maps.holds(map.inc));
         #[cfg(feature = "counters")]
         if self.controls.unadopted {
             self.view.router = router;
