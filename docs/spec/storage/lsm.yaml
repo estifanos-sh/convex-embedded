@@ -227,13 +227,23 @@ Format:
     first `shared` bytes of the key before it then the suffix, the value varint 0 for a deletion
     and its length plus one otherwise. Every sixteenth entry from the first shares nothing, a
     restart, and the entries are followed by each restart's offset `[u32]` and their count `[u32]`,
-    checked to lie within the entries, in order, the first at their start. The table holds its
+    checked to lie within the entries, in order, the first at their start. A block closes once its
+    entries reach 4 KiB, and before an entry that would carry a block holding others past 4 KiB, so
+    a value larger than a block lies in a block of its own and a point read of a small key beside it
+    never unpacks it (principles.Cost). The table holds its
     partitions' first keys and places, the block count, the largest key, its range deletions, the
     work its entries stand for (each key, value and nine bytes), the values it holds, the bytes its
     deletions hide in older segments (storage/segments.md, Weight), and the segment's own id, which
     an open checks, so no file stands for another segment. Every offset a decode reads is checked
     to lie within its unit.
-  from: [Packed, storage/segments.Partitions, storage/segments.Weight, storage/cipher.Units]
+  from:
+    [
+      Packed,
+      storage/segments.Partitions,
+      storage/segments.Weight,
+      storage/cipher.Units,
+      principles.Cost,
+    ]
 
 Firsts:
   rule: >-

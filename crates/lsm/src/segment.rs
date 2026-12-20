@@ -15,6 +15,8 @@ use crate::range::Ranges;
 use crate::{Error, File, Io};
 
 const BLOCK: usize = 4 * 1024;
+/// docs/spec/storage/lsm.yaml, Format
+const ENTRY: usize = 3 * 10;
 /// docs/spec/storage/lsm.yaml, Built
 pub(crate) const WRITE: usize = 256 * 1024;
 /// docs/spec/storage/lsm.yaml, Scanned
@@ -195,6 +197,10 @@ impl Builder {
 
     /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
+        let entry = key.len() + value.map_or_default(<[u8]>::len) + ENTRY;
+        if !self.block.is_empty() && self.block.len() + entry > BLOCK {
+            self.close_block()?;
+        }
         if (self.filtered)(key) {
             self.hashes.push(filter::hash(key));
         }
