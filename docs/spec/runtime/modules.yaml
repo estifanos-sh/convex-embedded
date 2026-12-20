@@ -45,9 +45,11 @@ Failed:
     What a top level leaves is the module's state for every later call, so a failed import fails its
     call and every later call of the module's functions alike: a throw
     throws its error, a promise left rejected unhandled its reason, a spent budget
-    `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's timeout text, an uncatchable developer
-    error its text, a module the pack lacks `EMBEDDED_INVARIANT`.
-  from: [principles.Convex, runtime/pack/manifest.Absent]
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's timeout text, an evaluation past the
+    memory limit the same with Convex's memory text, an uncatchable developer error its text, a
+    module the pack lacks `EMBEDDED_INVARIANT`. A read of the module's bytecode past the memory
+    limit ends only its call, so a later call reads it again.
+  from: [principles.Convex, runtime/pack/manifest.Absent, runtime/engine.Memory]
 
 Await:
   rule: >-

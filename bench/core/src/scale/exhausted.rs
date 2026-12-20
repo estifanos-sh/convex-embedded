@@ -2,9 +2,13 @@
 //! limit (docs/spec/runtime/engine.yaml, Memory; docs/spec/runtime/limits/transactions.yaml,
 //! Memory). A device calls `titles:exhaust`, which inserts a title and then holds `mib` strings of
 //! 1 MiB, at 8 MiB and at 200 MiB, then one that catches a 200 MiB buffer's refusal and asks for
-//! 1 GiB, then seeds a title. Judged: the 8 MiB run returns and its title
-//! lands; the 200 MiB run answers `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text and
-//! its title never lands, and so for the caught one; the seed after them returns, the device's process alive throughout.
+//! 1 GiB, then seeds a title. Then it finds by halving the largest buffer a run holds and returns,
+//! and holds that less 16 bytes, 32, and so on to 16 KiB while calling into a module no run has
+//! loaded (`nests`), so the limit meets its read, then its link, then its evaluation
+//! (docs/spec/runtime/modules.yaml, Failed). Judged: the 8 MiB run returns and its title lands; the
+//! 200 MiB run answers `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text and its title
+//! never lands, and so for the caught one; every linking run returns or answers the same, and the
+//! graph is called after them; the seed after them returns, the device's process alive throughout.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -48,8 +52,7 @@ fn runs(driven: &mut Driven) -> Result<Vec<String>, String> {
 fn exhaust(
     driven: &mut Driven,
     run: &str,
-    mib: u32,
-    caught: bool,
+    entries: &[(&str, Value)],
 ) -> Result<(String, bool), String> {
     let call = driven.next_call();
     driven.drive(vec![CoreInput::Call {
@@ -57,12 +60,16 @@ fn exhaust(
         request: request(
             CallKind::Mutation,
             "titles:exhaust",
-            &object(&[
-                ("run", Value::String(run.to_owned())),
-                ("n", Value::Float64(f64::from(mib))),
-                ("mib", Value::Float64(f64::from(mib))),
-                ("caught", Value::Boolean(caught)),
-            ]),
+            &object(
+                &[
+                    &[
+                        ("run", Value::String(run.to_owned())),
+                        ("n", Value::Float64(0.0)),
+                    ],
+                    entries,
+                ]
+                .concat(),
+            ),
         ),
     }])?;
     Ok(match driven.settled(call) {
@@ -89,6 +96,52 @@ fn exhaust(
     })
 }
 
+/// Runs holding `bytes`, with `linked` a nested call into `nests`.
+fn held(bytes: u32, linked: bool) -> [(&'static str, Value); 3] {
+    [
+        ("mib", Value::Float64(0.0)),
+        ("bytes", Value::Float64(f64::from(bytes))),
+        ("linked", Value::Boolean(linked)),
+    ]
+}
+
+/// The largest buffer a run holds and returns found by halving, then held less 16 bytes, 32, on to
+/// 16 KiB, beside a nested call into a module no run has loaded, until one returns, then the
+/// module called with nothing held: the answers in words, and whether each was a return or the
+/// typed refusal.
+fn linking(driven: &mut Driven) -> Result<(String, bool), String> {
+    let (mut fits, mut refused) = (0_u32, 1_u32 << 27);
+    while refused - fits > 1 {
+        let mid = fits + (refused - fits) / 2;
+        if exhaust(driven, "probe", &held(mid, false))?.0 == "returned" {
+            fits = mid;
+        } else {
+            refused = mid;
+        }
+    }
+    let mut answers = vec![format!("{fits} bytes fit")];
+    let mut whole = true;
+    for headroom in (16..=16_384).step_by(16) {
+        let (answer, typed) = exhaust(
+            driven,
+            "linking",
+            &held(fits.saturating_sub(headroom), true),
+        )?;
+        let returned = answer == "returned";
+        whole &= returned || typed;
+        if answers.last().is_none_or(|last| !last.ends_with(&answer)) {
+            answers.push(format!("from {headroom} bytes short {answer}"));
+        }
+        if returned {
+            break;
+        }
+    }
+    let (after, _) = exhaust(driven, "linked", &held(0, true))?;
+    answers.push(format!("then {after}"));
+    whole &= after == "returned" || after.starts_with("EMBEDDED_INADMISSIBLE limitExceeded");
+    Ok((answers.join(", "), whole))
+}
+
 fn exhausted(pack: &str, dir: &Path) -> Result<bool, String> {
     let (mut driven, root) =
         Driven::prepared(pack, None, &dir.join("exhausted"), false, &|_| Ok(()))?;
@@ -96,9 +149,15 @@ fn exhausted(pack: &str, dir: &Path) -> Result<bool, String> {
         return Err(format!("install: {}", failure.message));
     }
     driven.drive(vec![CoreInput::Jobs { local: true }])?;
-    let (within, _) = exhaust(&mut driven, "within", 8, false)?;
-    let (over, refused) = exhaust(&mut driven, "past", 200, false)?;
-    let (again, recaught) = exhaust(&mut driven, "caught", 200, true)?;
+    let mib = |mib: u32| ("mib", Value::Float64(f64::from(mib)));
+    let (within, _) = exhaust(&mut driven, "within", &[mib(8)])?;
+    let (over, refused) = exhaust(&mut driven, "past", &[mib(200)])?;
+    let (again, recaught) = exhaust(
+        &mut driven,
+        "caught",
+        &[mib(200), ("caught", Value::Boolean(true))],
+    )?;
+    let (linked, linking) = linking(&mut driven)?;
     let after = driven
         .call(
             CallKind::Mutation,
@@ -113,7 +172,7 @@ fn exhausted(pack: &str, dir: &Path) -> Result<bool, String> {
     let held = runs(&mut driven)?;
     let landed = |run: &str| held.iter().any(|held| held == run);
     println!(
-        "exhausted: 8 MiB answered {within}, landed {}; 200 MiB answered {over}, landed {}; 200 MiB caught then 1 GiB answered {again}, landed {}; the seed after answered {after}, landed {}",
+        "exhausted: 8 MiB answered {within}, landed {}; 200 MiB answered {over}, landed {}; 200 MiB caught then 1 GiB answered {again}, landed {}; linking at the limit answered {linked}; the seed after answered {after}, landed {}",
         landed("within"),
         landed("past"),
         landed("caught"),
@@ -125,6 +184,7 @@ fn exhausted(pack: &str, dir: &Path) -> Result<bool, String> {
         && !landed("past")
         && recaught
         && !landed("caught")
+        && linking
         && after == "returned"
         && landed("after");
     println!(

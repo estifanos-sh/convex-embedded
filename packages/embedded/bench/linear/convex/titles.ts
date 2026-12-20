@@ -265,12 +265,32 @@ export const caught = replicated.mutation({
 });
 
 /** Title `n` of `run` inserted, then `mib` strings of 1 MiB held at once, or with `caught` one
- * buffer of `mib` MiB whose refusal it catches before asking for a buffer of 1 GiB: past Convex's
- * function memory limit the run ends and its insert never lands. */
+ * buffer of `mib` MiB whose refusal it catches before asking for a buffer of 1 GiB, or with `bytes`
+ * one buffer of that many bytes, then with `linked` a nested call into a module (`nests`) no
+ * run has loaded: past Convex's function memory limit the run ends and its insert
+ * never lands. */
 export const exhaust = replicated.mutation({
-  args: { run: v.string(), n: v.number(), mib: v.number(), caught: v.optional(v.boolean()) },
-  handler: async (ctx, { run, n, mib, caught }) => {
+  args: {
+    run: v.string(),
+    n: v.number(),
+    mib: v.number(),
+    caught: v.optional(v.boolean()),
+    bytes: v.optional(v.number()),
+    linked: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { run, n, mib, caught, bytes, linked }) => {
     await ctx.db.insert("titles", { run, n, title: "exhausted" });
+    if (bytes !== undefined) {
+      const buffer = new Uint8Array(bytes);
+      if (linked === true)
+        await ctx.runMutation(makeFunctionReference<"mutation">("nests:seed"), {
+          run,
+          from: 0,
+          count: 0,
+          body: "",
+        });
+      return buffer.length;
+    }
     if (caught === true) {
       try {
         new Uint8Array(mib << 20);

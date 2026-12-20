@@ -73,6 +73,7 @@ export const SOURCES: Source[] = [
       "crates/runtime/quickjs/json.patch",
       "crates/runtime/quickjs/interpreter.patch",
       "crates/runtime/quickjs/lazy-atoms.patch",
+      "crates/runtime/quickjs/read-module.patch",
     ],
   },
   {

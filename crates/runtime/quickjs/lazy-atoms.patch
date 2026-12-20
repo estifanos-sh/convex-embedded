@@ -1,4 +1,4 @@
-QuickJS-ng 0.17.0, applied last: a pack's atom table carries a hash index by text, and a runtime
+QuickJS-ng 0.17.0: a pack's atom table carries a hash index by text, and a runtime
 installs it by reserving each atom's index, interning an atom the first time a text lookup, a read
 of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodies).
 --- a/quickjs-amalgam.c

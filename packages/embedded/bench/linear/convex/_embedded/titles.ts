@@ -21,6 +21,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   contexts,
   manifest: {
+    nests: { seed: "mutation" },
     titles: {
       above: "query",
       admitted: "query",
