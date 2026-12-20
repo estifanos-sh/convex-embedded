@@ -1133,5 +1133,63 @@
     ],
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a retired writer is sealed only once no call waits at a barrier among its records (docs/spec/sync/reclaim.yaml, Sealed): after a power cut drew a fresh writer, its first push, ahead of a forwarded call made under the old writer, sealed that writer and retired its receipts, and the forward then filed a receipt under the sealed writer that nothing retires (or, had it run before the cut, found its receipt gone and ran again)"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows block # other than the deployment holds it",
+    "steps": [
+      {
+        "op": "type",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 154,
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "the fold steps an Insert whose span names chunk incarnation 1, which the relaunched router no longer holds (fold/step.rs text, fold/load.rs load), and the driver exits; before the slot fix this tape was lost: a retired writer index (2^32 - 2) failed the TS port u32 slot read on push"
   }
 ]

@@ -28,6 +28,7 @@ import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 
 const POSITIONS = 2 ** 28;
+const INDEXES = 2 ** 32;
 
 export function nameTable(places: number, own: Tie): Names {
   return new Names(places, places, own);
@@ -67,13 +68,13 @@ export function writeSlot(out: Bytes, author: Author, names: Names): void {
     throw new EmbeddedInvariantError(
       `sequence: a name at place ${who.named}, past the table its bytes name`,
     );
-  out.u32(writerName(who, names) * 2 + (author.minter === "deployment" ? 1 : 0));
+  out.u64(BigInt(writerName(who, names) * 2 + (author.minter === "deployment" ? 1 : 0)));
 }
 
 export function readSlot(reader: Reader, names: Names): Author {
-  const slot = reader.u32();
+  const slot = Number(reader.u64());
   const writer = Math.floor(slot / 2);
-  if (writer >= names.names && writer < names.past)
+  if (writer >= names.names && (writer < names.past || writer - names.past >= INDEXES))
     reader.refuse("a writer the field's dictionary indexes");
   const who: Who = writer < names.names ? { named: writer } : writer - names.past;
   return new Author(who, slot % 2 === 1 ? "deployment" : "device");
