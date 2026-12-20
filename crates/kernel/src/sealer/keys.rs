@@ -1732,9 +1732,6 @@ impl Keys {
         }
         keys.repart(held.splits);
         keys.reowe_held(held.owed, proposed);
-        if !held.unsent.is_empty() {
-            keys.sealing = Some(0);
-        }
         let _ = keys.resend(
             held.unsent
                 .into_iter()
@@ -1746,6 +1743,10 @@ impl Keys {
                 })
                 .collect(),
         );
+        // docs/spec/sync/keys.yaml, Borne
+        if !keys.borne_alone() {
+            keys.sealing = Some(0);
+        }
         keys.retake(held.joins, held.minted);
         keys.prune();
         Ok(keys)

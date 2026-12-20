@@ -613,35 +613,6 @@
   },
   {
     "side": "oracle",
-    "class": "lost | the deployment holds no block # device # made by blocks:insert amid relaunch",
-    "steps": [
-      {
-        "op": "space",
-        "at": 0
-      },
-      {
-        "op": "relaunch",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "block",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 231,
-    "owner": "durable-calls (T-01a29381)",
-    "cause": "a block inserted into a fresh private space's first page after the app relaunched never reaches the deployment"
-  },
-  {
-    "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
