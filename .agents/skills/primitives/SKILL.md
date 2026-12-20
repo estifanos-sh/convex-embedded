@@ -182,7 +182,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 ### The sequence engine (both ports, change together)
 
 - **Files:** `crates/sequence` (`chunk/` keys, mint, `chunk::rank::Rank`, `fold/`, `diff`,
-  `codec`); `packages/embedded/src/sequence` (mirror). `--race merge` holds them to one output.
+  `codec`); `packages/embedded/src/sequence` (mirror). `--race gates --rows parity` holds them to one output.
 - **For:** ordering chars and items by key, chunks by router, framed writes by `Rank` (principal,
   stamp, chain, room form, op).
 - **Cost:** O(log s) per insert within a chunk of at most 4,096; mint is LogootSplit.

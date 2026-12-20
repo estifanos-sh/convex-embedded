@@ -23,7 +23,7 @@ first").
   and prints canonical JSON.
 - Random and exhaustive exploration runs in the compiled oracle, not a script: it replayed 5,727
   orders in 0.46 s.
-- The oracle becomes the parity check for both ports in `--race merge`, so the model that settled
+- The oracle becomes the parity check for both ports in `--race gates --rows parity`, so the model that settled
   the design is the one the code is held to. A Python simulator found nothing the Lean model did
   not, and its blind spots went unseen until a second model existed.
 - Each model cites the spec rules it models (`fields/conflicts.yaml, Framed`), so a spec change
@@ -41,9 +41,9 @@ first").
    counter exists, it is the evidence and wall time the footnote:
    - allocations, live and peak bytes: the counting allocator (`bench/heap`, a `--heap` build;
      `node tools/build.ts wasm --heap` or `native --heap`);
-   - documents read and written, calls, conflicts, limits approached: the bench's backend venue
-     (`node packages/embedded/bench/run.ts --race product --host node --venue backend`), which reads the
-     backend's own function logs;
+   - documents read and written, calls, conflicts, limits approached: the enterprise-scale run on
+     a private local backend (`node packages/embedded/bench/run.ts --race gates --rows enterprise`),
+     which reads the backend's own function logs;
    - store work: maintenance work units and bytes written per level (`crates/lsm`), engine ops and
      pages touched;
    - size: brotli bytes of the shipped artifact (`node tools/build.ts wasm`, `--names` to
@@ -53,7 +53,7 @@ first").
    `bench/store/src/twin/growth.rs`), which grows each size axis tenfold alone under every
    operation the oracle drives; a known red is a row of
    `packages/embedded/bench/oracle/reds.json`, debt its owner's fix deletes and only the integrator
-   adds. `--race scale` keeps the hand-made rows.
+   adds. `--race gates` keeps the hand-made rows.
 3. **Wall time only where it is the product's number**, through the bench, which runs each subject
    in a fresh process, repeats trials in a seeded order, and marks a run invalid when heavy work
    ran beside it (`packages/embedded/bench/SPEC.md`). A run it marks invalid is not evidence.
@@ -96,7 +96,7 @@ Do not reopen these without new evidence of the kind above and the owner's word.
 - **No wasm engine inside Convex.** A Convex function loads its module on every call, so a WASM
   engine there pays its instantiation per call. The deployment runs the TypeScript port
   (`packages/embedded/src/sequence`); the device runs Rust. Two ports, held to one output by
-  `--race merge`.
+  `--race gates --rows parity`.
 - **One oracle, no example suites** (owner, 2026-11-29). Quality comes from reading the paths
   (audits, sweeps), cross-model review, the static gates, the bench's product checks, the
   two-engine parity races and the seeded whole-system oracle (`--race oracle`). Do not add a test

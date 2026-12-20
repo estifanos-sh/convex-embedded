@@ -75,7 +75,6 @@ export default defineConfig({
           "demos/notes/local/**",
           "demos/notes/lib/**",
           "demos/notes/native/**",
-          "packages/embedded/bench/native/**",
         ],
         rules: {
           "no-restricted-properties": ["error", ...copies],
@@ -207,13 +206,13 @@ export default defineConfig({
       rustfmt: { command: "cargo fmt --check" },
       // Stock iroh, iroh-relay and their tokio are `bench/peer`'s alone (`bench-peer
       // endpoint`); no shipped crate, and no other bench crate, may depend on them. The bench's
-      // passkeys (`packages/embedded/bench/passkeys`, `bench/p2p/passkey.ts`) are named by no
-      // shipped tree either, which `tools/build.ts` also refuses.
+      // software passkey (`packages/embedded/bench/scale/passkey.ts`) is named by no shipped tree
+      // either, which `tools/build.ts` also refuses.
       engines: {
         dependsOn: ["sources"],
         cache: { env: ["CONVEX_EMBEDDED_SOURCES"] },
         command:
-          "! cargo tree --workspace --exclude bench-peer --all-features -e normal,build --prefix none | grep -E '^(tokio|iroh|iroh-relay) ' && ! git grep -nE 'bench/passkeys|p2p/passkey|dev[.]convex[.]embedded[.]passkeys' -- packages/embedded/src packages/swift packages/kotlin packages/platforms demos/notes",
+          "! cargo tree --workspace --exclude bench-peer --all-features -e normal,build --prefix none | grep -E '^(tokio|iroh|iroh-relay) ' && ! git grep -nE 'bench/scale/passkey' -- packages/embedded/src packages/swift packages/kotlin packages/platforms demos/notes",
       },
       clippy: {
         dependsOn: ["sources"],

@@ -37,7 +37,7 @@ Rules:
   change that finds it.
 - The engine has two ports held to one output: a rule about fields, conflicts or ids binds
   `crates/sequence` and `packages/embedded/src/sequence` alike, and a change to one is a change to
-  both (`node packages/embedded/bench/run.ts --race merge` holds them).
+  both (`node packages/embedded/bench/run.ts --race gates --rows parity` holds them).
 - When the code and a rule disagree, neither is presumed right: find which one the Principles in
   `AGENTS.md` and Convex's own behaviour support, and fix the other.
 

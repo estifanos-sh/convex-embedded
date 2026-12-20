@@ -36,7 +36,7 @@ import SwiftUI
 /// to the deployment is lost, `-drill idle` until it is open with no write unsettled; `-drill exchange:<mine>|<theirs>|<n>|<ms>`
 /// shows the page `theirs`, appends `n` letters to the first block of the page `mine`, one write each
 /// `ms` apart, logging `drill wrote <i>` as each is called, logs `drill saw <length>` each time the first block of
-/// `theirs` grows, and ends once it has seen `n` (`packages/embedded/bench/p2p.ts` reads both).
+/// `theirs` grows, and ends once it has seen `n`.
 /// Several steps are joined by `,`.
 @MainActor
 final class Drill {

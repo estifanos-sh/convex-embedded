@@ -46,8 +46,8 @@ Pod::Spec.new do |s|
     "CLANG_CXX_LANGUAGE_STANDARD" => "c++20",
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
   }
-  # `packages/embedded/bench/native/diagnose.ts` installs the pods with
-  # CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling in the memory read; every other build leaves it out.
+  # A diagnostics build installs the pods with CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling in the
+  # memory read; every other build leaves it out.
   if ENV["CONVEX_EMBEDDED_DIAGNOSTICS"] == "1"
     pod_settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "$(inherited) CONVEX_EMBEDDED_DIAGNOSTICS"
     pod_settings["GCC_PREPROCESSOR_DEFINITIONS"] = "$(inherited) CONVEX_EMBEDDED_DIAGNOSTICS=1"

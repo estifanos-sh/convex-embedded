@@ -25,7 +25,7 @@ engines, each for the kinds the product runs on it, and what both share:
   rows spell their ids in (`codec`).
 
 `packages/embedded/src/sequence` is the same engine in TypeScript, for the deployment. The merge
-race (`node packages/embedded/bench/run.ts --race merge`) holds the two ports to one output; a
+gates (`node packages/embedded/bench/run.ts --race gates --rows parity`) hold the two ports to one output; a
 change to one is a change to both.
 
 ## The idea

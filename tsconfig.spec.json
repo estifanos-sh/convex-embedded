@@ -14,10 +14,6 @@
     "docs/spec/**/*.yaml",
     "docs/engineering/*.yaml"
   ],
-  "exclude": [
-    "packages/embedded/bench/native",
-    "packages/embedded/**/*.md",
-    "packages/embedded/src/spec.d.ts"
-  ],
+  "exclude": ["packages/embedded/**/*.md", "packages/embedded/src/spec.d.ts"],
   "contentMappers": [{ "package": "spec-mapper", "extensions": [".md", ".yaml", ".rs"] }]
 }

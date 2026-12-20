@@ -38,7 +38,7 @@ Claude Code under `.claude/skills`); load the ones your task touches:
    --all-features`, `vp check`. A failing build is fixed and built once more.
 4. Red first, green after: the oracle's seeds (`node packages/embedded/bench/run.ts --race oracle`).
    Beyond that, run only the exact rows your task names, each once before and once after, and at
-   most your own domain's `--race trace --domain <d>`. A red row is reported, not chased.
+   most your own domain's `--race gates --rows <group>`. A red row is reported, not chased.
 5. Never run another race, a parity or fold sweep, `vp run checks`, `node tools/generate.ts`, a
    platform build, a simulator, a live run on cloud previews (the release audit's alone) or a deploy: the landing gate runs the checks and generate, and the
    integrator runs the scale gates and audits once on main (`lanes-and-landing`).

@@ -65,9 +65,8 @@ class Composition {
   readonly joins = new Joins(this.client, this.failures);
   readonly invites = new Invites(this.client, this.failures, joinUrl);
   /**
-   * The drill harness, held only in a bench build (`EXPO_PUBLIC_DRILL=1`, which the p2p harness
-   * alone sets, `packages/embedded/bench/p2p/mobile.ts`): any other build folds the guard below
-   * and carries no drill.
+   * The drill harness, held only in a bench build (`EXPO_PUBLIC_DRILL=1`): any other build folds
+   * the guard below and carries no drill.
    */
   readonly drill = new Signal<Drill | undefined>(undefined);
 

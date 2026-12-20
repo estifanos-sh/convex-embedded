@@ -215,7 +215,7 @@ its reason.
   no `Blob.arrayBuffer`/`stream`, `Object.groupBy` (**enforced**: oxlint
   `no-restricted-properties`).
 - Each behaviour has one implementation. The engine has two ports and no third:
-  `packages/embedded/src/sequence` and `crates/sequence`, held to one output by `--race merge`. A
+  `packages/embedded/src/sequence` and `crates/sequence`, held to one output by `--race gates --rows parity`. A
   change to one is a change to both. A "reference" or "oracle" copy is dead code
   (**enforced** for what nothing imports: `vp run dead`). Small helpers are shared, not copied: a
   three-way order is `compare` (`packages/embedded/src/lib/compare.ts`; **enforced**:

@@ -140,7 +140,7 @@ Waits:
 Engines:
   rule: >-
     The engine has two ports, `crates/sequence` (device) and `src/sequence` (deployment), held to
-    one output by `bench/run.ts --race merge`; a "reference" or "oracle" copy beside them is dead
+    one output by `bench/run.ts --race gates --rows parity`; a "reference" or "oracle" copy beside them is dead
     code, and deleted.
   from: [principles.OnePath]
 
