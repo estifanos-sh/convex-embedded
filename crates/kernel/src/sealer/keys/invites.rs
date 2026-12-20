@@ -208,7 +208,7 @@ impl Keys {
                     "keys.invite: the audience is no row of a table a membership table names",
                 );
             };
-            self.act = Some(Act::Invite {
+            *self.act = Some(Act::Invite {
                 name,
                 url: url.to_owned(),
                 minted: None,
@@ -237,7 +237,7 @@ impl Keys {
                 "the deployment is out of reach, which orders the audience's invite",
             ),
             Moved::Waits => {
-                self.act = Some(act);
+                *self.act = Some(act);
                 Moved::Waits
             }
             moved => moved,
@@ -713,7 +713,7 @@ impl Keys {
         &self,
         reads: &mut std::collections::BTreeMap<String, remote::KeyringRead>,
     ) {
-        for (token, entering) in &self.entering {
+        for (token, entering) in &*self.entering {
             if matches!(
                 entering.stage,
                 Stage::Filed {
@@ -875,7 +875,7 @@ impl Keys {
             .collect();
         let mut filed = false;
         for token in unfiled {
-            if !matches!(&self.act, Some(Act::Enter { token: acting, .. }) if *acting == token) {
+            if !matches!(&*self.act, Some(Act::Enter { token: acting, .. }) if *acting == token) {
                 let before = self.appended;
                 drop(self.file(&token));
                 filed |= self.appended != before;
@@ -1063,7 +1063,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn owe_anchors(&mut self, own: &Digest) {
-        for (name, audience) in &self.audiences {
+        for (name, audience) in &*self.audiences {
             let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
                 continue;
             };

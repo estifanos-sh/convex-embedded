@@ -390,7 +390,7 @@ impl Keys {
         let leaving = ops.len();
         // docs/spec/sync/keys.yaml, Invited
         let escrowed: Vec<(Digest, Public)> = if leaving == 0 {
-            log.escrows(&self.holdings)
+            log.escrows(&*self.holdings)
                 .filter_map(|(invite, recipient)| Some((*invite, log.public(recipient)?.clone())))
                 .collect()
         } else {
@@ -650,7 +650,7 @@ impl Keys {
             root,
             opened: (older, _),
             ..
-        }) = &self.account
+        }) = &*self.account
         else {
             return Ok(false);
         };

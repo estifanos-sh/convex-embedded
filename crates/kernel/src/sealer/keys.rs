@@ -1011,17 +1011,17 @@ pub(crate) struct Keys {
     device: Device,
     /// docs/spec/sync/seal.yaml, Requested
     publication: acts::Asked<()>,
-    holdings: Holdings,
+    holdings: Tracked<Holdings>,
     /// docs/spec/sync/sealer.yaml, Holdings
-    rings: BTreeMap<Digest, Ring>,
+    rings: Tracked<BTreeMap<Digest, Ring>>,
     /// docs/spec/sync/sealer.yaml, Holdings
-    logs: BTreeMap<String, BTreeSet<Digest>>,
-    account: Option<Account>,
+    logs: Tracked<BTreeMap<String, BTreeSet<Digest>>>,
+    account: Tracked<Option<Account>>,
     /// docs/spec/sync/keys.yaml, Trusted
-    found: Option<Vec<Digest>>,
-    audiences: BTreeMap<(String, String), Audience>,
+    found: Tracked<Option<Vec<Digest>>>,
+    audiences: Tracked<BTreeMap<(String, String), Audience>>,
     /// docs/spec/sync/keys.yaml, Trusted
-    users: BTreeMap<String, Option<Vec<Digest>>>,
+    users: Tracked<BTreeMap<String, Option<Vec<Digest>>>>,
     /// docs/spec/sync/keys.yaml, Added
     deleted: BTreeMap<(String, String, String), Deleted>,
     /// docs/spec/sync/keys.yaml, Added
@@ -1034,7 +1034,7 @@ pub(crate) struct Keys {
     pruning: BTreeSet<(String, String)>,
     named: BTreeSet<String>,
     /// docs/spec/sync/keys.yaml, Appended, Trusted
-    pins: BTreeMap<String, Digest>,
+    pins: Tracked<BTreeMap<String, Digest>>,
     /// docs/spec/sync/keys.yaml, Trusted
     vouched: BTreeSet<Digest>,
     /// docs/spec/sync/keys.yaml, Held
@@ -1063,7 +1063,7 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Staged
     pages: BTreeMap<u64, Digest>,
     /// docs/spec/sync/keys.yaml, Ordered
-    signing: BTreeMap<Digest, Signed>,
+    signing: Tracked<BTreeMap<Digest, Signed>>,
     /// docs/spec/sync/keys.yaml, Rooted
     naming: BTreeMap<(String, String), Digest>,
     /// docs/spec/sync/keys.yaml, Ordered
@@ -1076,13 +1076,13 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Ordered
     resending: Vec<KeyringUnsent>,
     /// docs/spec/sync/keys.yaml, Ordered, Unlocked
-    unrooted: Option<Failure>,
+    unrooted: Tracked<Option<Failure>>,
     /// docs/spec/sync/keys.yaml, Ordered, Unlocked
-    blind: Option<Failure>,
+    blind: Tracked<Option<Failure>>,
     /// docs/spec/sync/keys.yaml, Rooted
-    unrootable: Option<Failure>,
+    unrootable: Tracked<Option<Failure>>,
     /// docs/spec/sync/sealer.yaml, Opened
-    account_wraps: BTreeMap<Digest, Wraps>,
+    account_wraps: Tracked<BTreeMap<Digest, Wraps>>,
     /// docs/spec/sync/sealer.yaml, Turn
     unkept: KeyringsHeld,
     /// docs/spec/sync/keys.yaml, Labeled
@@ -1090,7 +1090,7 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Linked
     shows: Option<Digest>,
     /// docs/spec/sync/sealer.yaml, Restated
-    act: Option<acts::Act>,
+    act: Tracked<Option<acts::Act>>,
     /// docs/spec/sync/keys.yaml, Recovery
     slotted: Option<(Digest, Code)>,
     /// docs/spec/sync/keys.yaml, Labeled
@@ -1111,7 +1111,7 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Trusted
     links: BTreeMap<(String, String), Digest>,
     /// docs/spec/sync/keys.yaml, Invited
-    entering: BTreeMap<String, invites::Join>,
+    entering: Tracked<BTreeMap<String, invites::Join>>,
     filing: BTreeMap<u64, String>,
     /// docs/spec/sync/keys.yaml, Invited
     shares: Vec<(String, String)>,
@@ -1134,6 +1134,67 @@ pub(crate) struct Keys {
     healing: BTreeMap<(String, String), (Digest, Digest)>,
     /// docs/spec/sync/keys.yaml, Recovery
     confirmed: Option<Digest>,
+}
+
+/// docs/spec/sync/sealer.yaml, Asked
+#[derive(Debug)]
+pub(crate) struct Tracked<T> {
+    value: T,
+    owed: bool,
+}
+
+impl<T> Tracked<T> {
+    const fn new(value: T) -> Self {
+        Self { value, owed: true }
+    }
+
+    const fn owe(&mut self) {
+        self.owed = true;
+    }
+
+    const fn owed(&mut self) -> bool {
+        std::mem::replace(&mut self.owed, false)
+    }
+}
+
+impl<T> std::ops::Deref for Tracked<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Tracked<T>
+where
+    &'a T: IntoIterator,
+{
+    type Item = <&'a T as IntoIterator>::Item;
+    type IntoIter = <&'a T as IntoIterator>::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        (&self.value).into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut Tracked<T>
+where
+    &'a mut T: IntoIterator,
+{
+    type Item = <&'a mut T as IntoIterator>::Item;
+    type IntoIter = <&'a mut T as IntoIterator>::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        let value: &'a mut T = &mut *self;
+        value.into_iter()
+    }
+}
+
+impl<T> std::ops::DerefMut for Tracked<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.owed = true;
+        &mut self.value
+    }
 }
 
 /// docs/spec/sync/sealer.yaml, Counted
@@ -1292,7 +1353,7 @@ impl Keys {
                 .map_or_default(|newest| newest.saturating_add(1))
         };
         let mut rings = Vec::new();
-        for (user, roots) in &self.logs {
+        for (user, roots) in &*self.logs {
             for root in roots {
                 let Some(ring) = self.rings.get(root) else {
                     continue;
@@ -1315,7 +1376,7 @@ impl Keys {
                 });
             }
         }
-        for ((table, row), audience) in &self.audiences {
+        for ((table, row), audience) in &*self.audiences {
             let log = audience.ring.log.as_ref();
             rings.push(KeysRing {
                 principal: row.clone(),
@@ -1335,6 +1396,33 @@ impl Keys {
         rings
     }
 
+    /// docs/spec/sync/sealer.yaml, Asked
+    pub(crate) fn reads_owed(&mut self) -> bool {
+        [
+            self.holdings.owed(),
+            self.rings.owed(),
+            self.logs.owed(),
+            self.account.owed(),
+            self.found.owed(),
+            self.audiences.owed(),
+            self.users.owed(),
+            self.pins.owed(),
+            self.signing.owed(),
+            self.unrooted.owed(),
+            self.blind.owed(),
+            self.unrootable.owed(),
+            self.account_wraps.owed(),
+            self.act.owed(),
+            self.entering.owed(),
+        ]
+        .contains(&true)
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked
+    pub(crate) const fn owe_reads(&mut self) {
+        self.audiences.owe();
+    }
+
     /// docs/spec/sync/sealer.yaml, Stood
     fn new(partition: String, user: String, device: Device) -> Self {
         Self {
@@ -1343,20 +1431,20 @@ impl Keys {
             user,
             device,
             publication: acts::Asked::Unanswered,
-            holdings: Holdings::default(),
-            rings: BTreeMap::new(),
-            logs: BTreeMap::new(),
-            account: None,
-            found: None,
-            audiences: BTreeMap::new(),
-            users: BTreeMap::new(),
+            holdings: Tracked::new(Holdings::default()),
+            rings: Tracked::new(BTreeMap::new()),
+            logs: Tracked::new(BTreeMap::new()),
+            account: Tracked::new(None),
+            found: Tracked::new(None),
+            audiences: Tracked::new(BTreeMap::new()),
+            users: Tracked::new(BTreeMap::new()),
             deleted: BTreeMap::new(),
             unknown: BTreeSet::new(),
             rows: BTreeMap::new(),
             unadded: BTreeSet::new(),
             pruning: BTreeSet::new(),
             named: BTreeSet::new(),
-            pins: BTreeMap::new(),
+            pins: Tracked::new(BTreeMap::new()),
             vouched: BTreeSet::new(),
             admitted: BTreeSet::new(),
             unanchored: BTreeSet::new(),
@@ -1373,21 +1461,21 @@ impl Keys {
             appended: 0,
             proposals: BTreeMap::new(),
             pages: BTreeMap::new(),
-            signing: BTreeMap::new(),
+            signing: Tracked::new(BTreeMap::new()),
             naming: BTreeMap::new(),
             signed: BTreeMap::new(),
             recovering: None,
             recovery: None,
             unsent: BTreeMap::new(),
             resending: Vec::new(),
-            unrooted: None,
-            blind: None,
-            unrootable: None,
-            account_wraps: BTreeMap::new(),
+            unrooted: Tracked::new(None),
+            blind: Tracked::new(None),
+            unrootable: Tracked::new(None),
+            account_wraps: Tracked::new(BTreeMap::new()),
             unkept: KeyringsHeld::default(),
             label: String::new(),
             shows: None,
-            act: None,
+            act: Tracked::new(None),
             slotted: None,
             labels: BTreeMap::new(),
             minter: None,
@@ -1398,7 +1486,7 @@ impl Keys {
             counted: Counted::default(),
             sealers: BTreeSet::new(),
             links: BTreeMap::new(),
-            entering: BTreeMap::new(),
+            entering: Tracked::new(BTreeMap::new()),
             filing: BTreeMap::new(),
             shares: Vec::new(),
             resumed: BTreeMap::new(),

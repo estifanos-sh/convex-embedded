@@ -13,7 +13,7 @@ impl Keys {
         reads.insert("find".to_owned(), read(FIND, Object::new()));
         if self.unkeyed().is_some() || self.stale() {
             let device = Hex::encode(&self.device.key());
-            let roots = match &self.account {
+            let roots = match &*self.account {
                 Some(account) => vec![account.root],
                 None => self.found.clone().unwrap_or_default(),
             };
@@ -40,7 +40,7 @@ impl Keys {
                 );
             }
         }
-        if let Some(account) = &self.account {
+        if let Some(account) = &*self.account {
             let root = Hex::encode(&account.root);
             let held = self.rings.get(&account.root).map_or_default(Ring::from);
             reads.insert(
@@ -55,7 +55,7 @@ impl Keys {
                 ),
             );
         }
-        for ((table, row), audience) in &self.audiences {
+        for ((table, row), audience) in &*self.audiences {
             if audience.root().is_none() {
                 let mut name = Object::with_capacity(2);
                 name.insert("table", text(table));
@@ -76,7 +76,7 @@ impl Keys {
                 prior = each.prior.as_deref();
             }
         }
-        for (user, roots) in &self.users {
+        for (user, roots) in &*self.users {
             let mut name = Object::with_capacity(1);
             name.insert("user", text(user));
             reads.insert(
@@ -144,7 +144,7 @@ impl Keys {
                 ])),
             ),
         );
-        if let Some(account) = &self.account {
+        if let Some(account) = &*self.account {
             reads.insert(
                 format!("wrap:{hex}"),
                 read(
@@ -411,11 +411,11 @@ impl Keys {
             }
             self.pin();
             if self.account.is_none() || self.stale() {
-                let wraps = std::mem::take(&mut self.account_wraps);
+                let wraps = std::mem::take(&mut *self.account_wraps);
                 // docs/spec/sync/keys.yaml, Held
                 let adopted = self.adopt(&mut wraps.values().flat_map(Wraps::held));
                 self.unkept.wraps.extend(adopted);
-                self.account_wraps = wraps;
+                *self.account_wraps = wraps;
                 if self.unkeyed().is_none() {
                     audiences.extend(self.audiences.keys().cloned());
                 }
@@ -435,7 +435,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn settle(&mut self) {
         let mut settled = Vec::new();
-        for (name, audience) in &mut self.audiences {
+        for (name, audience) in &mut *self.audiences {
             let verified = audience.ring.log.as_ref().map_or_default(Log::length);
             let Some(ordered) = audience.ring.ordered.as_ref() else {
                 continue;
@@ -449,7 +449,7 @@ impl Keys {
                     .extend(ordered.map(|ordered| (Some(name.clone()), None, ordered, verified)));
             }
         }
-        for (root, ring) in &mut self.rings {
+        for (root, ring) in &mut *self.rings {
             let verified = self.holdings.accounts.get(root).map_or_default(Log::length);
             let Some(ordered) = ring.ordered.as_ref() else {
                 continue;
@@ -513,7 +513,7 @@ impl Keys {
         let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
         match kind {
             "find" if rest.is_empty() => {
-                self.blind = Some(refused(refusal));
+                *self.blind = Some(refused(refusal));
                 self.found.get_or_insert_with(Vec::new);
                 true
             }
@@ -545,7 +545,7 @@ impl Keys {
                         .entry(root)
                         .or_insert(Wraps::Asked(Vec::new()))
                         .answer();
-                    self.blind = Some(refused(refusal));
+                    *self.blind = Some(refused(refusal));
                     return true;
                 }
                 // docs/spec/sync/keys.yaml, Appended; docs/spec/sync/peers.yaml, Room
@@ -621,9 +621,9 @@ impl Keys {
                 let roots = roots_of(value);
                 let moved = self.found.as_ref() != Some(&roots);
                 if moved {
-                    self.unrooted = None;
+                    *self.unrooted = None;
                 }
-                self.found = Some(roots);
+                *self.found = Some(roots);
                 moved
             }
             "find" => {

@@ -194,7 +194,7 @@ impl Keys {
             return false;
         };
         let mut moved_pins = Vec::new();
-        for (user, roots) in &self.logs {
+        for (user, roots) in &*self.logs {
             if *user == self.user {
                 continue;
             }

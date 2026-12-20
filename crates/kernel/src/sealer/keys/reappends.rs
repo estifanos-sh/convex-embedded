@@ -162,7 +162,7 @@ impl Keys {
                 break;
             };
             let from = Anchor { length, tip: *tip };
-            let signer = old.signs_for(&self.holdings, &entry.body.signer);
+            let signer = old.signs_for(&*self.holdings, &entry.body.signer);
             let signs = signer.is_some_and(|account| held(&moved, &account));
             let step: Step = match &entry.body.op {
                 Op::Add {

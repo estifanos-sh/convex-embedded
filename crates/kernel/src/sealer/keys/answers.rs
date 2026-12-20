@@ -47,7 +47,7 @@ impl Keys {
             self.borne.remove(&rooting.root);
             self.answered_proposal(rooting.root);
             if let Err(error) = self.rooted(rooting) {
-                self.unrootable = Some(unrootable(&error));
+                *self.unrootable = Some(unrootable(&error));
             }
             return true;
         }
@@ -154,13 +154,13 @@ impl Keys {
                     self.answered_proposal(rooting.root);
                 }
                 if let Err(error) = self.rooted(rooting) {
-                    self.unrootable = Some(unrootable(&error));
+                    *self.unrootable = Some(unrootable(&error));
                 }
                 return true;
             }
             match &rooting.name {
                 None => {
-                    self.unrooted = Some(result.map_or_else(refused, |_| unordered()));
+                    *self.unrooted = Some(result.map_or_else(refused, |_| unordered()));
                 }
                 Some(_) => self.unroot(rooting),
             }
@@ -541,7 +541,7 @@ impl Keys {
 
     pub(super) fn wrap_answered(&mut self, root: Digest, value: &Value) -> bool {
         let device = self.device.key();
-        let own = match &self.account {
+        let own = match &*self.account {
             Some(account) => account.root == root,
             None => self
                 .found
@@ -670,7 +670,7 @@ impl Keys {
     /// docs/spec/sync/sealer.yaml, Turn
     pub(crate) fn keep(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         // docs/spec/sync/keys.yaml, Ordered
-        let signing = &self.signing;
+        let signing = &*self.signing;
         let (logs, ordered): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unkept.logs)
             .into_iter()
             .partition(|(root, _)| signing.contains_key(root));
@@ -723,7 +723,7 @@ impl Keys {
                 }),
             };
             if let Err(error) = &signed {
-                self.unrootable = Some(unrootable(error));
+                *self.unrootable = Some(unrootable(error));
             }
             moved |= signed.is_ok() && self.recovering.is_none();
             moved |= self.unrootable.is_some();

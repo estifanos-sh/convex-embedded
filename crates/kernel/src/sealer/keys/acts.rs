@@ -178,7 +178,7 @@ fn offline() -> Moved {
 impl Keys {
     /// docs/spec/sync/keys.yaml, Unlocked
     pub(super) fn own_root(&self) -> Option<Digest> {
-        if let Some(account) = &self.account {
+        if let Some(account) = &*self.account {
             return Some(account.root);
         }
         self.found
@@ -369,7 +369,7 @@ impl Keys {
     fn unlocking(&mut self, entropy: &mut Entropy, text: &str, online: bool) -> Moved {
         if self.act.is_none() {
             match self.start(text) {
-                Ok(act) => self.act = Some(act),
+                Ok(act) => *self.act = Some(act),
                 Err(Moved::Waits) if !online => return offline(),
                 Err(moved) => return moved,
             }
@@ -411,7 +411,7 @@ impl Keys {
                     "keys.remove: the device is no device of this account",
                 );
             }
-            self.act = Some(if current {
+            *self.act = Some(if current {
                 Act::Leave {
                     appended: None,
                     left: None,
@@ -551,7 +551,7 @@ impl Keys {
         match moved {
             Moved::Waits if !online && !hosted => offline(),
             Moved::Waits => {
-                self.act = Some(act);
+                *self.act = Some(act);
                 Moved::Waits
             }
             moved => moved,
@@ -1176,7 +1176,7 @@ impl Keys {
                 ),
             );
         }
-        let (kind, root, member) = match &self.act {
+        let (kind, root, member) = match &*self.act {
             Some(Act::Join { root, link, .. }) => ("link", root, link.key()),
             Some(Act::Reset { root, rescue, .. }) => ("rescue", root, rescue.key()),
             Some(Act::Approve {
@@ -1227,7 +1227,7 @@ impl Keys {
         }
         let Some(Act::Approve {
             request, public, ..
-        }) = &mut self.act
+        }) = &mut *self.act
         else {
             return false;
         };
@@ -1251,7 +1251,7 @@ impl Keys {
                 .and_then(super::bytes_of)
                 .and_then(wrap_of),
         );
-        match &mut self.act {
+        match &mut *self.act {
             Some(Act::Join { root: at, wrap, .. } | Act::Reset { root: at, wrap, .. })
                 if at == root =>
             {
@@ -1269,7 +1269,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Recovery
     pub(crate) fn recovery_wanted(&mut self) -> Option<Wanted> {
-        match &self.act {
+        match &*self.act {
             Some(Act::Leave { left: None, .. }) if !self.named_here() => {
                 return Some(Wanted::Leave);
             }
@@ -1359,7 +1359,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Leave
     pub(crate) fn left(&mut self, result: Result<(), String>) {
-        if let Some(Act::Leave { left, .. }) = &mut self.act {
+        if let Some(Act::Leave { left, .. }) = &mut *self.act {
             *left = Some(result);
             self.restate();
         }
@@ -1381,9 +1381,9 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Leave
-    pub(crate) const fn leaving(&self) -> bool {
+    pub(crate) fn leaving(&self) -> bool {
         matches!(
-            self.act,
+            *self.act,
             Some(Act::Leave {
                 left: Some(Ok(())),
                 ..

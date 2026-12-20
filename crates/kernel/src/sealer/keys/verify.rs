@@ -113,7 +113,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Appended
     pub(super) fn pin_held(&mut self) {
         for vouched in [true, false] {
-            for (root, ring) in &self.rings {
+            for (root, ring) in &*self.rings {
                 if let Some(Name::Account { user }) = ring.name()
                     && *user != self.user
                     && !self.pins.contains_key(user)
@@ -206,7 +206,7 @@ impl Keys {
             return Vec::new();
         };
         let mut rooms = Vec::new();
-        for (name, held) in &self.audiences {
+        for (name, held) in &*self.audiences {
             let (Some(log), Some(root)) = (held.ring.log.as_ref(), held.ring.root()) else {
                 continue;
             };
@@ -415,7 +415,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn pin(&mut self) {
-        for (user, roots) in &self.users {
+        for (user, roots) in &*self.users {
             if self.pins.contains_key(user) {
                 continue;
             }
@@ -514,7 +514,7 @@ impl Keys {
                 }
             }
             None => {
-                self.account = Some(Account {
+                *self.account = Some(Account {
                     root,
                     opened,
                     older: BTreeMap::new(),
@@ -529,7 +529,7 @@ impl Keys {
             root,
             opened: (key, _),
             ..
-        }) = &self.account
+        }) = &*self.account
         else {
             return false;
         };
@@ -988,7 +988,7 @@ impl Keys {
             .iter()
             .map(|entry| &entry.body.signer)
             .chain(audience.ring.apart())
-            .filter_map(|signer| log.signs_for(&self.holdings, signer))
+            .filter_map(|signer| log.signs_for(&*self.holdings, signer))
             .collect();
         added
             && log

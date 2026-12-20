@@ -60,7 +60,7 @@ impl Keys {
             root,
             opened: (key, _),
             ..
-        }) = &self.account
+        }) = &*self.account
         else {
             return Ok(false);
         };
@@ -103,7 +103,7 @@ impl Keys {
             return Ok(false);
         };
         let mut successors = Vec::new();
-        for (name, audience) in &self.audiences {
+        for (name, audience) in &*self.audiences {
             let Some(log) = audience.ring.log.as_ref() else {
                 continue;
             };
@@ -116,7 +116,7 @@ impl Keys {
             let apart: BTreeSet<Digest> = audience
                 .ring
                 .apart()
-                .filter_map(|signer| log.signs_for(&self.holdings, signer))
+                .filter_map(|signer| log.signs_for(&*self.holdings, signer))
                 .collect();
             if apart.contains(&own)
                 || log

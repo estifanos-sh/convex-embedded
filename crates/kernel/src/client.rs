@@ -249,9 +249,11 @@ impl Client {
         self.driver.listed()
     }
 
-    /// docs/spec/sync/keys.yaml, Held
-    pub(crate) fn keyrings(&mut self, now: Time, (reads, appends, reloaded): crate::sealer::Asks) {
-        self.driver.keyrings(now, reads, appends, reloaded);
+    /// docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Asked
+    pub(crate) fn keyrings(&mut self, now: Time, asks: Option<crate::sealer::Asks>) {
+        if let Some((reads, appends, reloaded)) = asks {
+            self.driver.keyrings(now, reads, appends, reloaded);
+        }
     }
 
     pub(crate) fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {

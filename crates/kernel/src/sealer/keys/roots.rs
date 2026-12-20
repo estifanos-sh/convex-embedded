@@ -136,7 +136,7 @@ impl Keys {
             .zip(log.recipient(id, own))
             .and_then(|(account, public)| account.keyed(public));
         keyed.is_some_and(|at| at <= length)
-            && log.signs_for(&self.holdings, &self.device.key()) == Some(*own)
+            && log.signs_for(&*self.holdings, &self.device.key()) == Some(*own)
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
@@ -327,7 +327,7 @@ impl Keys {
                 self.unkept.logs.push((root, entries));
             }
             self.unkept.wraps.push(wrap);
-            self.account = Some(Account {
+            *self.account = Some(Account {
                 root,
                 opened,
                 older: BTreeMap::new(),
@@ -620,7 +620,7 @@ impl Keys {
     pub(super) fn name_hosted(&mut self, store: &storage::Step<'_>) -> Result<bool, StorageError> {
         let device = self.device.key();
         let mut naming: Vec<((String, String), String)> = Vec::new();
-        for (name, audience) in &self.audiences {
+        for (name, audience) in &*self.audiences {
             let Some(log) = audience.ring.log.as_ref() else {
                 continue;
             };

@@ -211,7 +211,7 @@ impl Keys {
                 continue;
             }
             if let Ok(key) = log.sender(
-                &self.holdings,
+                &*self.holdings,
                 (&generation_key, &generation_holder),
                 &id,
                 &record,
@@ -386,7 +386,7 @@ impl Keys {
                 continue;
             };
             let key = match log.sender(
-                &self.holdings,
+                &*self.holdings,
                 (&generation_key, &generation_holder),
                 id,
                 &record,

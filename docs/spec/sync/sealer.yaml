@@ -149,7 +149,10 @@ Asked:
     holds the whole log (sync/keys.yaml, Hosted). A read answers at most 256 entries, recipients or
     sender records and the next starts where it ended. Each answer is verified before it moves a
     log or the store keeps it; a refused read ends the wait on it, and the next answer of what it
-    read ends the refusal and delivers again what waited (sync/keys.yaml, Held).
+    read ends the refusal and delivers again what waited (sync/keys.yaml, Held). A turn builds
+    and hands the reads again only once a field they are derived from changed, or the store read
+    building them failed; a turn that changed none hands nothing, so a keystroke costs no read set
+    whatever the number of audiences held.
   from: [sync/keys.Held, sync/keys.Staged, sync/keys.Sender, principles.Events]
 
 Turn:

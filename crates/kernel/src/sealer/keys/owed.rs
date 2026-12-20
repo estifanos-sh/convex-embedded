@@ -33,7 +33,7 @@ impl Keys {
         }
         match self.opening() {
             Some(root) => Some(self.account_wraps.get(&root).is_some_and(Wraps::answered)),
-            None => Some(match &self.found {
+            None => Some(match &*self.found {
                 None => false,
                 Some(roots) if roots.is_empty() => self.halted().is_some(),
                 Some(roots) => roots

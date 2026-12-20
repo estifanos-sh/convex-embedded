@@ -2721,24 +2721,35 @@ impl Sealer {
         &mut self,
         store: &EmbeddedStore,
         broken: &mut crate::broken::Broken,
-    ) -> Asks {
+    ) -> Option<Asks> {
         let mut slot = std::mem::replace(&mut self.asking, storage::Owed::Fresh(()));
         let asks = broken.read(store, &mut slot, |step| self.wanted(step));
         self.asking = slot;
-        asks.unwrap_or_default()
+        asks.unwrap_or_else(|| {
+            if let Some(keys) = self.held.keys_mut() {
+                keys.owe_reads();
+            }
+            Some(Asks::default())
+        })
     }
 
     /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Held
-    fn wanted(&mut self, store: &storage::Step<'_>) -> Result<Asks, StorageError> {
+    fn wanted(&mut self, store: &storage::Step<'_>) -> Result<Option<Asks>, StorageError> {
         if self.held.keys().is_none() && self.stood.is_some() {
             self.unsent_open(store)?;
         }
         let reloaded = std::mem::take(&mut self.reloaded);
-        Ok(match (self.held.keys_mut(), self.unsent.as_mut()) {
-            (Some(keys), _) => (keys.reads(), keys.appends(), reloaded),
+        Ok(Some(match (self.held.keys_mut(), self.unsent.as_mut()) {
+            (Some(keys), _) => {
+                let appends = keys.appends();
+                if !keys.reads_owed() && appends.is_empty() && !reloaded {
+                    return Ok(None);
+                }
+                (keys.reads(), appends, reloaded)
+            }
             (None, Some(unsent)) => (BTreeMap::new(), unsent.appends(), reloaded),
             (None, None) => (BTreeMap::new(), Vec::new(), reloaded),
-        })
+        }))
     }
 }
 
