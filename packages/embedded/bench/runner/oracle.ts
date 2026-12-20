@@ -1,17 +1,14 @@
 /**
- * The models' oracle (`lake exe oracle`, `lean/Main.lean`) and each port held to it: the oracle
- * draws a domain's trace from a seed, and the oracle and every port print one canonical line (keys
- * sorted) per sequence or call of the same trace file. A port is right when its lines equal the
- * oracle's; a red names the first line that parts and the op of the trace that produced it. A
- * port's `plain` control (every record unframed, so no rank is compared) must part from the oracle
- * on some line, or the comparison would hold for a port that ranks nothing; the outcome
- * domain's (every run applied) must first part at a run, the one op that decides what a record settles as; the
- * pages domain's (every fetched answer taken up) at a take, the one op that decides whether a
- * page holds its answer. A port that stops on an error parts at every line it did not print. A
- * red also carries the trace
- * shrunk: cut at the first parted op, then delta debugging by halving chunks over the remaining
- * ops, a candidate kept only when the oracle accepts it and the port still parts, written beside
- * the trace as `.min.json`.
+ * The keyed register's Lean oracle (`lake exe oracle register`, `lean/Main.lean`) and each port
+ * held to it: the oracle draws a trace from a seed, and the oracle and every port print one
+ * canonical line (keys sorted) per sequence of the same trace file. A port is right when its lines
+ * equal the oracle's; a red names the first line that parts and the op of the trace that produced
+ * it. A port's `plain` control (every record unframed, so no rank is compared) must part from the
+ * oracle on some line, or the comparison would hold for a port that ranks nothing. A port that
+ * stops on an error parts at every line it did not print. A red also carries the trace shrunk: cut
+ * at the first parted op, then delta debugging by halving chunks over the remaining ops, a
+ * candidate kept only when the oracle accepts it and the port still parts, written beside the
+ * trace as `.min.json`.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -20,20 +17,9 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain = "register" | "staged" | "outcome" | "pages";
+const DOMAIN = "register";
 
-export const decodeDomain = (input: string | undefined): Domain | undefined =>
-  input === "register" || input === "staged" || input === "outcome" || input === "pages"
-    ? input
-    : undefined;
-
-/** The op a domain's plain control must first part at, and its name in a red. */
-const PLAIN: Partial<Record<Domain, readonly [op: string, name: string]>> = {
-  outcome: ["ran", "run"],
-  pages: ["take", "take-up"],
-};
-
-/** A program printing a domain's lines for the trace path after `args`, then `plain` for its
+/** A program printing the register's lines for the trace path after `args`, then `plain` for its
  * control. */
 export interface Port {
   readonly name: string;
@@ -63,14 +49,12 @@ interface Coverage {
 }
 
 export class Oracle {
-  readonly domain: Domain;
   private readonly workspace: Workspace;
   private readonly lean: string;
   private built: string | undefined;
 
-  constructor(workspace: Workspace, domain: Domain) {
+  constructor(workspace: Workspace) {
     this.workspace = workspace;
-    this.domain = domain;
     this.lean = join(workspace.root, "lean");
   }
 
@@ -81,11 +65,7 @@ export class Oracle {
 
   /** The oracle's lines for the trace at `path`, as the ports print them. */
   lines(path: string): string[] {
-    return Oracle.split(this.oracle("check", path)).map((line) =>
-      this.domain === "register"
-        ? Oracle.folds(JSON.parse(line))
-        : Oracle.canonical(JSON.parse(line)),
-    );
+    return Oracle.split(this.oracle("check", path)).map((line) => Oracle.folds(JSON.parse(line)));
   }
 
   /**
@@ -136,8 +116,7 @@ export class Oracle {
     ports: readonly Port[],
     drawn: boolean,
   ): Parity[] {
-    const coverage = this.domain === "register" ? this.cover(source, path) : undefined;
-    if (coverage === undefined) writeFileSync(path, readFileSync(source));
+    const coverage = this.cover(source, path);
     const ours = this.lines(path);
     return ports.map((port) => {
       const parity = this.against(
@@ -145,10 +124,10 @@ export class Oracle {
         path,
         ours,
         port,
-        drawn && coverage !== undefined ? coverage.sequences - coverage.covered : 0,
+        drawn ? coverage.sequences - coverage.covered : 0,
       );
       const { red, ...counts } = parity;
-      console.log(JSON.stringify({ domain: this.domain, ...coverage, ...counts }));
+      console.log(JSON.stringify({ domain: DOMAIN, ...coverage, ...counts }));
       return parity;
     });
   }
@@ -175,26 +154,16 @@ export class Oracle {
     const plainParts = plain.flatMap((line, index) => (line === ours[index] ? [] : [index]));
     const plainParted = plainParts.length;
     const red: string[] = [];
-    if (uncovered > 0)
-      red.push(`${this.domain} ${trace}: ${uncovered} drawn sequences are not covered`);
+    if (uncovered > 0) red.push(`${DOMAIN} ${trace}: ${uncovered} drawn sequences are not covered`);
     if (first !== undefined)
       red.push(
-        `${this.domain} ${trace} ${port.name}: ${parted} of ${lines} lines part; the first, ` +
+        `${DOMAIN} ${trace} ${port.name}: ${parted} of ${lines} lines part; the first, ` +
           this.parting(path, first, ours[first], theirs[first], port.name) +
           this.shrink(path, first, port, Oracle.erred(theirs[first])),
       );
     if (plainParted === 0)
-      red.push(`${this.domain} ${trace} ${port.name}: the plain control parted from no line`);
-    else if (PLAIN[this.domain] !== undefined) {
-      const [want, name] = PLAIN[this.domain] ?? ["", ""];
-      const index = plainParts[0] ?? 0;
-      const op = this.op(path, index);
-      if (!Array.isArray(op) || op[0] !== want)
-        red.push(
-          `${this.domain} ${trace} ${port.name}: the plain control first parts at line ${index + 1}, ` +
-            `op ${JSON.stringify(op)}, not a ${name}`,
-        );
-    }
+      red.push(`${DOMAIN} ${trace} ${port.name}: the plain control parted from no line`);
+
     return { trace, port: port.name, lines, parted, plainParted, uncovered, red };
   }
 
@@ -219,22 +188,14 @@ export class Oracle {
    * pass repeats until it removes none, so the shrink ends when no chunk can be removed.
    */
   private shrink(path: string, first: number, port: Port, erred: boolean): string {
-    const trace: unknown = JSON.parse(readFileSync(path, "utf8"));
-    const key = Array.isArray(trace)
-      ? undefined
-      : record(trace) && "calls" in trace
-        ? "calls"
-        : "ops";
-    const all: unknown = key === undefined ? trace : record(trace) ? trace[key] : undefined;
+    const all: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (!Array.isArray(all)) return "";
-    const build = (ops: unknown[]): unknown =>
-      key === undefined || !record(trace) ? ops : { ...trace, [key]: ops };
     const candidate = path + ".candidate.json";
     let tests = 0;
     const parts = (ops: unknown[]): boolean => {
       tests += 1;
-      writeFileSync(candidate, JSON.stringify(build(ops)));
-      const ran = spawnSync(this.binary(), [this.domain, "check", candidate], {
+      writeFileSync(candidate, JSON.stringify(ops));
+      const ran = spawnSync(this.binary(), [DOMAIN, "check", candidate], {
         cwd: this.lean,
         env: this.workspace.environment(),
         encoding: "utf8",
@@ -242,18 +203,14 @@ export class Oracle {
         stdio: ["ignore", "pipe", "ignore"],
       });
       if (ran.status !== 0) return false;
-      const ours = Oracle.split(ran.stdout).map((line) =>
-        this.domain === "register"
-          ? Oracle.folds(JSON.parse(line))
-          : Oracle.canonical(JSON.parse(line)),
-      );
+      const ours = Oracle.split(ran.stdout).map((line) => Oracle.folds(JSON.parse(line)));
       const theirs = this.printed(port, candidate, false, true);
       for (let index = 0; index < Math.max(ours.length, theirs.length); index++)
         if (ours[index] !== theirs[index]) return Oracle.erred(theirs[index]) === erred;
       return false;
     };
-    let ops: unknown[] = key === undefined ? [all[first]] : all.slice(0, first + 1);
-    if (key === undefined && !parts(ops)) ops = all;
+    let ops: unknown[] = [all[first]];
+    if (!parts(ops)) ops = all;
     for (let size = Math.ceil(ops.length / 2); ops.length >= 2; size = Math.ceil(size / 2)) {
       let removed = false;
       for (let at = 0; at < ops.length;) {
@@ -266,12 +223,12 @@ export class Oracle {
       if (size === 1 && !removed) break;
     }
     const minimal = path + ".min.json";
-    writeFileSync(minimal, JSON.stringify(build(ops)));
+    writeFileSync(minimal, JSON.stringify(ops));
     return `; shrunk to ${ops.length} of ${all.length} ops in ${tests} tests, ${minimal}`;
   }
 
   private oracle(...args: string[]): string {
-    return this.workspace.read(this.binary(), [this.domain, ...args], { cwd: this.lean });
+    return this.workspace.read(this.binary(), [DOMAIN, ...args], { cwd: this.lean });
   }
 
   /**
@@ -289,13 +246,7 @@ export class Oracle {
   /** The op of the trace at `path` that produces line `index + 1`. */
   private op(path: string, index: number): unknown {
     const trace: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return this.domain === "register"
-      ? records(trace)[index]?.name
-      : record(trace) && Array.isArray(trace.calls)
-        ? trace.calls[index]
-        : record(trace) && Array.isArray(trace.ops)
-          ? trace.ops[index]
-          : undefined;
+    return records(trace)[index]?.name;
   }
 
   /** Line `index + 1`, the trace's op that produced it, and the first value at which it parts. */

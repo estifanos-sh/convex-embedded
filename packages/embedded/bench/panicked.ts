@@ -5,7 +5,7 @@
  * as `<runtime> panicked.mjs <addon> <dir>` (esbuild bundles it), it prints one JSON line: what a
  * call answered before the panic, what the store reported as the pass failed, what a later call
  * and the close answered, and whether the store opened again. A process the panic aborted prints
- * nothing and exits by its signal, which `--race panicked` reports red.
+ * nothing and exits by its signal, which `--race gates --rows host` reports red.
  */
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";

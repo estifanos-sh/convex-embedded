@@ -1,12 +1,14 @@
 // node --import ./packages/embedded/bench/scale/hook.ts packages/embedded/bench/scale.ts [options]
+// (`run.ts --race gates --rows enterprise` runs it and reads its `gate` lines into the gates' table)
 //
 // The notes demo at enterprise scale: a private local backend (`tools/backend.ts`) holding the
 // demo, seeded through the deployment's own functions as a signed-in user calls them, and Node
 // devices on the addon (`bench/scale/device.ts`) that join, scroll, open, type and create the way
 // the apps do. Each size axis runs at N and at 10N, so each operation's counted work a unit at
-// both sizes says whether it grows (Principle 8: more than twofold at tenfold is red). Every timed
-// operation is reported as p50, p99 and worst; the backend's runs, documents read and written per
-// operation come from its function log (`runner/functions.ts`). Reports land in
+// both sizes says whether it grows (Principle 8: more than twofold at tenfold is red; each count a
+// unit prints as a `gate` line). Every timed operation is reported as p50, p99 and worst; the
+// backend's runs, documents read and written per operation come from its function log
+// (`runner/functions.ts`). Reports land in
 // `target/bench/scale/`. Never shipped.
 //
 //   --axes pages,blocks,history,spaces,devices   the axes to run (default all)
@@ -81,6 +83,59 @@ const sizes = (list: string): number[] => list.split(",").map(Number);
 const axes = new Set(values.axes.split(","));
 if (values.axes === "pages,blocks,history,spaces,devices") axes.add("web");
 const SAMPLES = Number(values.samples);
+
+// ---- gates -----------------------------------------------------------------------------------
+
+/** The counts a row keeps per operation or per change: what grows with the size is red. */
+const PER = /Per(Op|Change)$/;
+/** The least a red count grows by, so one more document is not red. */
+const SLACK = 2;
+
+/**
+ * The run's `gate` lines (the gate runner reads them, `bench/runner/scale.ts`): each operation
+ * measured at two or more sizes of an axis, each of its counts per operation at the smallest size
+ * and at the largest, red where it grows more than twofold and by at least {@link SLACK}
+ * (Principle 8); and one verdict that no row was red or failed.
+ */
+const gates = (measured: readonly Row[]): object[] => {
+  const lines: object[] = [];
+  const groups = new Map<string, Row[]>();
+  for (const row of measured) {
+    if (row.counted === undefined) continue;
+    const key = `${row.axis}\u0000${row.operation}`;
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  for (const group of groups.values()) {
+    const [small, big] = [
+      group.reduce((a, b) => (b.size < a.size ? b : a)),
+      group.reduce((a, b) => (b.size > a.size ? b : a)),
+    ];
+    if (small.size === big.size) continue;
+    for (const [counter, at] of Object.entries(small.counted ?? {})) {
+      const atM = big.counted?.[counter];
+      if (!PER.test(counter) || atM === undefined || !Number.isFinite(at) || !Number.isFinite(atM))
+        continue;
+      lines.push({
+        item: `${small.axis} ${small.operation}`,
+        gate: counter,
+        unit: "a unit",
+        n: small.size,
+        m: big.size,
+        at,
+        atM,
+        bound: `at most twice, or ${SLACK} more`,
+        pass: atM <= 2 * at || atM - at < SLACK,
+      });
+    }
+  }
+  const red = measured.filter((row) => row.red !== undefined);
+  lines.push({
+    gate: "enterprise rows",
+    pass: red.length === 0,
+    red: red.map((row) => `${row.axis} ${row.size} ${row.operation}: ${row.red}`),
+  });
+  return lines;
+};
 
 // ---- numbers ---------------------------------------------------------------------------------
 
@@ -1432,7 +1487,12 @@ try {
         await run(size);
       } catch (error) {
         console.log(`${axis} ${size} failed: ${String(error).slice(0, 2000)}`);
-        rows.push({ axis, size, operation: `failed: ${String(error).slice(0, 500)}` });
+        rows.push({
+          axis,
+          size,
+          operation: "failed",
+          red: String(error).slice(0, 500),
+        });
       }
     }
   }
@@ -1491,6 +1551,7 @@ try {
   ];
   writeFileSync(join(OUT, "report.md"), `${lines.join("\n")}\n`);
   console.log(lines.join("\n"));
+  for (const gate of gates(rows)) console.log(`gate ${JSON.stringify(gate)}`);
   await backend.close();
   if (rows.some((row) => row.red !== undefined)) process.exitCode = 1;
   if (!values.keep) rmSync(scratch, { recursive: true, force: true });

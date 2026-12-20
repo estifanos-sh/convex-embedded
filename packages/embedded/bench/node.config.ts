@@ -2,14 +2,37 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
 
 import { convexEmbedded } from "../src/bundler/vite.js";
-import { aliases } from "./aliases.js";
 import { signingKey } from "./benchkey.js";
 import schema from "./linear/convex/schema.js";
 
+const packageUrl = new URL("../", import.meta.url);
+const resolved = (specifier: string) => fileURLToPath(import.meta.resolve(specifier));
+
+/** Where the bench's builds find the package and Convex: its sources and its own dependencies. */
+export const aliases = [
+  {
+    find: "@estifanos-sh/convex-embedded/browser",
+    replacement: fileURLToPath(new URL("./dist/browser.mjs", packageUrl)),
+  },
+  {
+    find: "@estifanos-sh/convex-embedded/internal/local",
+    replacement: fileURLToPath(new URL("./src/local/generated.ts", packageUrl)),
+  },
+  {
+    find: "@estifanos-sh/convex-embedded/local",
+    replacement: fileURLToPath(new URL("./src/local.ts", packageUrl)),
+  },
+  { find: "convex/browser", replacement: resolved("convex/browser") },
+  { find: "convex/server", replacement: resolved("convex/server") },
+  { find: "convex/values", replacement: resolved("convex/values") },
+  { find: "convex", replacement: resolved("convex") },
+];
+
 /**
- * The Node checks as an application's server build makes them: the bench's application through the
- * embedded plugin, so its module graph is generated and its device-only modules stamped, bundled
- * for Node into the modules `run.ts --host node` runs.
+ * The Node entries as an application's server build makes them: the bench's application through
+ * the embedded plugin, so its module graph is generated and its device-only modules stamped,
+ * bundled for Node into the modules `run.ts --race gates` runs, whose build also writes the
+ * application's signed pack (`linear/convex/_embedded/contract.pack`).
  */
 export default defineConfig({
   root: fileURLToPath(new URL("../", import.meta.url)),
@@ -31,16 +54,11 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
-      // The checks `run.ts --race product` runs, the native build's profile training, and the store
-      // thread each of them runs its device on.
+      // The native build's profile training, and the store thread it runs its device on.
       input: {
         "device-worker": fileURLToPath(new URL("./linear/device-worker.ts", import.meta.url)),
-        checks: fileURLToPath(new URL("./checks.ts", import.meta.url)),
-        revisions: fileURLToPath(new URL("./revisions.ts", import.meta.url)),
         pgo: fileURLToPath(new URL("./pgo.ts", import.meta.url)),
       },
-      // The browser devices' driver, which launches its browsers from its own install.
-      external: ["playwright"],
       output: { entryFileNames: "[name].mjs" },
     },
   },

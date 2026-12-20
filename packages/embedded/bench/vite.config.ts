@@ -1,18 +1,19 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { playwright } from "vite-plus/test/browser/providers/playwright";
 import { defineConfig } from "vite-plus";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
 import { convexEmbedded } from "../src/bundler/vite.js";
-import { aliases } from "./aliases.js";
-import { linearCommands } from "./linear/commands.js";
+import { aliases } from "./node.config.js";
 import { signingKey } from "./benchkey.js";
 import schema from "./linear/convex/schema.js";
 
 const convexDir = fileURLToPath(new URL("./linear/convex", import.meta.url));
 const localDir = fileURLToPath(new URL("./linear/local", import.meta.url));
 
-/** The S1 slot gate (`run.ts --race slot`) in each browser, in a dedicated worker. */
+/** The S1 slot gate (`run.ts --race gates --rows host --host browser`) in each browser, in a dedicated worker. */
 const slots = (["chromium", "webkit"] as const).map(
   (browser) =>
     ({
@@ -25,7 +26,17 @@ const slots = (["chromium", "webkit"] as const).map(
       worker: { format: "es" },
       test: {
         browser: {
-          commands: linearCommands,
+          commands: {
+            /** Writes a report anywhere the tool names, which the browser's own file command refuses. */
+            slotReportWrite: async (
+              _context: unknown,
+              path: string,
+              text: string,
+            ): Promise<void> => {
+              await mkdir(dirname(path), { recursive: true });
+              await writeFile(path, text);
+            },
+          },
           enabled: true,
           headless: true,
           instances: [{ browser }],

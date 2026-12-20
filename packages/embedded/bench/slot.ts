@@ -6,7 +6,7 @@ import workerUrl from "./slot/worker.ts?worker&url";
 
 declare module "vitest/browser" {
   interface BrowserCommands {
-    linearReportWrite(path: string, text: string): Promise<void>;
+    slotReportWrite(path: string, text: string): Promise<void>;
   }
 }
 
@@ -14,7 +14,7 @@ declare const __SLOT_BENCH__: { readonly browser: string; readonly out: string |
 
 const config = __SLOT_BENCH__;
 
-/** The S1 gate (`run.ts --race slot`) in one browser, in the store's own worker. */
+/** The S1 gate (`run.ts --race gates --rows host --host browser`) in one browser, in the store's own worker. */
 test(`slot ${config.browser}`, async () => {
   const worker = new Worker(new URL(workerUrl, import.meta.url), { type: "module" });
   try {
@@ -26,7 +26,7 @@ test(`slot ${config.browser}`, async () => {
     if (told.op === "failed") throw new Error(told.error);
     for (const row of told.report.rows) console.info(JSON.stringify(row));
     if (config.out !== null)
-      await commands.linearReportWrite(config.out, JSON.stringify(told.report, null, 2));
+      await commands.slotReportWrite(config.out, JSON.stringify(told.report, null, 2));
     if (told.report.failures.length > 0) throw new Error(told.report.failures.join("\n"));
   } finally {
     worker.terminate();
