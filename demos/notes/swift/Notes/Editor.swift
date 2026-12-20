@@ -1150,7 +1150,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     self.observer = observer
   }
 
-  deinit {
+  isolated deinit {
     if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
   }
 }

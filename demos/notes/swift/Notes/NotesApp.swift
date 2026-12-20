@@ -188,7 +188,7 @@ final class SignIn: AuthProvider {
 }
 
 /// A passkey's assertion: the response its `finish` mutation takes, and the credential it used.
-private struct Assertion {
+private struct Assertion: Sendable {
   let rp: String
   let credential: Data
   let response: JSON
@@ -213,11 +213,13 @@ private struct Minted: Codable {
   let accessToken: String
   let refreshToken: String
 
-  private static let query: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrService as String: "TrestleInc.Embedded.session",
-    kSecAttrAccount as String: "session",
-  ]
+  private static var query: [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "TrestleInc.Embedded.session",
+      kSecAttrAccount as String: "session",
+    ]
+  }
 
   init?(_ tokens: JSON?, name: String) {
     guard case .string(let user)? = tokens?["userId"], case .string(let access)? = tokens?["accessToken"],

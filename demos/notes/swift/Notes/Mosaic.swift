@@ -14,7 +14,7 @@ struct Mosaic: View {
   static let phone: CGFloat = 22
   static let wide: CGFloat = 30
   /// The narrowest screen that sets the form beside the mosaic, when it is wider than tall.
-  static let beside: CGFloat = 768
+  nonisolated static let beside: CGFloat = 768
 
   private struct Blob {
     let x: Double

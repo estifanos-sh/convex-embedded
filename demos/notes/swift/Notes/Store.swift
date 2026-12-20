@@ -6,7 +6,7 @@ import os
 
 /// Any Convex value as JSON: what `v.any()` fields (a block's props, a mark's value, a revision's
 /// value) hold, decoded and written back unchanged.
-enum JSON: Codable, Equatable, ConvexEncodable {
+enum JSON: Codable, Equatable, Sendable, ConvexEncodable {
   case null
   case bool(Bool)
   case number(Double)

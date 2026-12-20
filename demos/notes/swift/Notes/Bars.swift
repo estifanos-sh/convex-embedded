@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// A kind of block a person can turn a block into, with the props BlockNote gives a new one.
-struct Kind: Identifiable, Equatable {
+struct Kind: Identifiable, Equatable, Sendable {
   let id: String
   let title: String
   let symbol: String

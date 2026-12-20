@@ -11,7 +11,7 @@ final class Telemetry: SpanExporter, @unchecked Sendable {
   private let endpoint: URL
   private let origin: [String: String]
   private let queue = DispatchQueue(label: "notes.telemetry")
-  private var kept: [[String: Any]] = []
+  private var kept: [[String: any Sendable]] = []
   private var state = State.idle
 
   private enum State {
@@ -19,7 +19,7 @@ final class Telemetry: SpanExporter, @unchecked Sendable {
     case posted(URLSessionDataTask)
   }
 
-  init?(site: String, deployment: String) {
+  @MainActor init?(site: String, deployment: String) {
     guard let endpoint = URL(string: "\(site)/telemetry") else { return nil }
     self.endpoint = endpoint
     let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
@@ -43,7 +43,7 @@ final class Telemetry: SpanExporter, @unchecked Sendable {
     queue.async { self.post() }
   }
 
-  fileprivate func finish(_ span: [String: Any], turn: Bool) {
+  fileprivate func finish(_ span: [String: any Sendable], turn: Bool) {
     queue.async {
       self.kept.append(span)
       if turn || self.kept.count >= 64 { self.post() }
@@ -52,7 +52,7 @@ final class Telemetry: SpanExporter, @unchecked Sendable {
 
   private func post() {
     guard case .idle = state, !kept.isEmpty else { return }
-    var body: [String: Any] = origin
+    var body: [String: any Sendable] = origin
     body["spans"] = kept
     kept = []
     guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
@@ -71,7 +71,7 @@ final class Telemetry: SpanExporter, @unchecked Sendable {
     task.resume()
   }
 
-  static func json(_ value: ConvexEmbedded.SpanValue) -> Any {
+  static func json(_ value: ConvexEmbedded.SpanValue) -> any Sendable {
     switch value {
     case .string(let value): value
     case .double(let value): value
@@ -85,7 +85,7 @@ private final class Builder: SpanBuilder {
   private let name: String
   private let telemetry: Telemetry
   private var start = Date()
-  private var attributes: [String: Any] = [:]
+  private var attributes: [String: any Sendable] = [:]
 
   init(name: String, telemetry: Telemetry) {
     self.name = name
@@ -112,12 +112,12 @@ private final class Builder: SpanBuilder {
 private final class Recorded: ExportedSpan {
   private let name: String
   private let start: Date
-  private var attributes: [String: Any]
+  private var attributes: [String: any Sendable]
   private var error: String?
-  private var events: [[String: Any]] = []
+  private var events: [[String: any Sendable]] = []
   private let telemetry: Telemetry
 
-  init(name: String, start: Date, attributes: [String: Any], telemetry: Telemetry) {
+  init(name: String, start: Date, attributes: [String: any Sendable], telemetry: Telemetry) {
     self.name = name
     self.start = start
     self.attributes = attributes
@@ -132,7 +132,7 @@ private final class Recorded: ExportedSpan {
     events.append([
       "name": name,
       "offset": timestamp.timeIntervalSince(start) * 1000,
-      "attributes": attributes.map { ["key": $0.key, "value": Telemetry.json($0.value)] },
+      "attributes": attributes.map { ["key": $0.key, "value": Telemetry.json($0.value)] as [String: any Sendable] },
     ])
   }
 
@@ -141,11 +141,11 @@ private final class Recorded: ExportedSpan {
   }
 
   func end(time: Date) {
-    var span: [String: Any] = [
+    var span: [String: any Sendable] = [
       "name": name,
       "start": start.timeIntervalSince1970 * 1000,
       "end": time.timeIntervalSince1970 * 1000,
-      "attributes": attributes.map { ["key": $0.key, "value": $0.value] },
+      "attributes": attributes.map { ["key": $0.key, "value": $0.value] as [String: any Sendable] },
       "events": events,
     ]
     if let error { span["error"] = error }
