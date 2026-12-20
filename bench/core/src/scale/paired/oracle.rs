@@ -31,9 +31,10 @@
 //! its page, and its blocks as the deployment holds them; **answered**, each view of a room page
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
 //! the deployment does not hold; **refused**, a device whose role change the deployment refused
-//! shows it on its Members sheet (`members:refused`). At `gather`, both devices' networks up and
-//! the deployment refusing both, the world settled between the two alone: **local**, each shows
-//! every block the other made out of the deployment's reach.
+//! shows it on its Members sheet (`members:refused`); **joined**, a link a device opened joined it
+//! and the deployment holds its membership, whatever it left before. At `gather`, both devices'
+//! networks up and the deployment refusing both, the world settled between the two alone:
+//! **local**, each shows every block the other made out of the deployment's reach.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -64,7 +65,7 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 30 kinds, Alice's `sample` and `react`, `quiet` and `gather`: 64 actions.
+/// One step. Per device: 33 kinds, Alice's `sample` and `react`, `quiet` and `gather`: 70 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -107,6 +108,22 @@ pub(super) enum Act {
     /// Members sheet (`members:update`), which the deployment refuses unless `at` is its owner
     /// when the write lands.
     Role {
+        at: usize,
+    },
+    /// An invite link to device `at`'s own space minted for the co-member (`keys:invite`, then
+    /// `invites:create`), as the demo's Share sheet mints one. Its first invite makes the space,
+    /// private (its name sealed, so its keyring holds a generation from the start) where `sealed`,
+    /// else shared (which seals nothing); a later one names the space it made, of its kind.
+    Invite {
+        at: usize,
+        sealed: bool,
+    },
+    /// The newest link device `at` was sent, opened (`keys:unlock`, then `spaces:join`).
+    Join {
+        at: usize,
+    },
+    /// Device `at` leaves the space it joined (`members:remove` of itself, the demo's Leave).
+    Leave {
         at: usize,
     },
     /// `pages:trash` of `page`.
@@ -240,7 +257,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 34;
+    pub(super) const KINDS: usize = 37;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -279,6 +296,9 @@ impl Act {
             Self::Withhold { .. } => 31,
             Self::React { .. } => 32,
             Self::Role { .. } => 33,
+            Self::Invite { .. } => 34,
+            Self::Join { .. } => 35,
+            Self::Leave { .. } => 36,
         }
     }
 }
@@ -327,6 +347,24 @@ enum Then {
     Role {
         role: &'static str,
     },
+    /// The device's own space to share, sealed or not, an invite to it minted at once.
+    Shared {
+        sealed: bool,
+    },
+    /// An invite to `space` minted, filed at once for the co-member.
+    Invited {
+        space: Value,
+    },
+    /// An invite filed: its link is the co-member's to open.
+    Offered {
+        link: String,
+    },
+    /// A link opened: its join page opens.
+    Unlocked,
+    /// The device a member of the space its join returned.
+    Joined,
+    /// The device out of the space it joined.
+    Left,
 }
 
 /// A page the history made, the id its call returned, and each device's view of it.
@@ -398,6 +436,8 @@ pub(super) struct Rooms {
     /// Every check that failed, its name and what it found.
     failed: Vec<(&'static str, String)>,
     watches: u32,
+    /// The calls this world handed its devices: a quiet runs until a collect hands none.
+    calls: u32,
     /// The block keys handed out: a call that has not settled still holds its key.
     keys: usize,
     /// Alice's sample pages not opened yet, each with its blocks as the deployment wrote them.
@@ -421,6 +461,14 @@ pub(super) struct Rooms {
     /// only it changes: once quiet, a role the deployment holds otherwise is a change it refused,
     /// which its sheet must show (docs/spec/mutations/revisions.yaml, Archive, Own).
     asked: [Option<&'static str>; DEVICES],
+    /// Each device's own space to share and whether it is sealed, the links minted and not opened, each `(the device it is
+    /// for, its text)`, and the co-member's space each device is in.
+    shared: [Option<(Value, bool)>; DEVICES],
+    links: Vec<(usize, String)>,
+    inside: [Option<Value>; DEVICES],
+    /// The join pages open, each `(device, its invites:get watch, the token)`: the page runs
+    /// `spaces:join` once it shows the invite, as every app's Join button does.
+    joining: Vec<(usize, u32, Value)>,
 }
 
 impl Rooms {
@@ -512,9 +560,14 @@ impl Rooms {
             pending: Vec::new(),
             failed: Vec::new(),
             watches: WATCHES,
+            calls: 0,
             keys: 0,
             sheets: [0; DEVICES],
             asked: [None, None],
+            shared: [None, None],
+            links: Vec::new(),
+            inside: [None, None],
+            joining: Vec::new(),
         };
         for at in 0..DEVICES {
             rooms.view(at, 0)?;
@@ -650,6 +703,7 @@ impl Rooms {
         excused: bool,
         then: Then,
     ) -> Result<Option<Value>, String> {
+        self.calls += 1;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
         let mut asked = request(CallKind::Mutation, name, args);
@@ -659,6 +713,9 @@ impl Rooms {
             request: asked,
         }])?;
         if let Some(answer) = peer.driven.settled(call) {
+            if self.offline(at, &then, &answer) {
+                return Ok(None);
+            }
             let returned = self.returned(at, name, answer, excused);
             if let Some(value) = &returned {
                 self.made(at, then, value.clone())?;
@@ -678,11 +735,44 @@ impl Rooms {
         excused: bool,
         then: Then,
     ) -> Result<(), String> {
+        if self.offline(at, &then, &answer) {
+            return Ok(());
+        }
+        let excused = excused || self.taken(&then);
         let returned = self.returned(at, name, answer, excused);
         if let Some(value) = returned {
             self.made(at, then, value)?;
         }
         Ok(())
+    }
+
+    /// Whether the world took a settling call's target away after the call was made: a call that
+    /// waited sees a removal made after it, which its handler's error answers as Convex's does.
+    fn taken(&self, then: &Then) -> bool {
+        match *then {
+            Then::Typed { block, .. }
+            | Then::Remove { block }
+            | Then::Block {
+                from: Some((block, _)),
+                ..
+            } => self.away(block),
+            Then::Block { page, .. } | Then::Title { page, .. } | Then::Trash { page } => {
+                self.trashed(page)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `answer` is an invite's or a link's opening refused for the deployment being out of
+    /// device `at`'s reach, as the spec has them refused `EMBEDDED_UNHELD` offline, which the demo
+    /// shows on its sheet (docs/spec/sync/keys.yaml, Texts, Invited).
+    fn offline(&self, at: usize, then: &Then, answer: &CoreAnswer) -> bool {
+        let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
+            return false;
+        };
+        matches!(then, Then::Invited { .. } | Then::Unlocked)
+            && failure.code.as_deref() == Some("EMBEDDED_UNHELD")
+            && !self.reached(at)
     }
 
     /// What a call returned, or `None` where it was refused or failed, which a failed check
@@ -715,6 +805,7 @@ impl Rooms {
     /// The calls that settled since the last step.
     fn collect(&mut self) -> Result<(), String> {
         self.seat()?;
+        self.join()?;
         self.load()?;
         for (at, call, name, excused, then) in std::mem::take(&mut self.pending) {
             let settled = self
@@ -832,6 +923,100 @@ impl Rooms {
                     *asked = Some(role);
                 }
             }
+            Then::Shared { sealed } => {
+                if let Some(shared) = self.shared.get_mut(at) {
+                    *shared = Some((value.clone(), sealed));
+                }
+                self.invite(at, value)?;
+            }
+            Then::Invited { space } => {
+                let (Some(token), Some(link)) = (value.get("token"), value.get("link")) else {
+                    return Ok(());
+                };
+                let Some((_, text)) = link.as_str().and_then(|link| link.split_once('#')) else {
+                    return Ok(());
+                };
+                let link = text.to_owned();
+                self.call(
+                    at,
+                    "invites:create",
+                    &object(&[
+                        ("space", space),
+                        ("token", token.clone()),
+                        ("role", Value::String("editor".to_owned())),
+                    ]),
+                    false,
+                    Then::Offered { link },
+                )?;
+            }
+            Then::Offered { link } => self.links.push(((at + 1) % DEVICES, link)),
+            Then::Unlocked => {
+                // A link the device opens joins it whatever it left before (docs/spec/sync/keys.yaml,
+                // Invited, Unlock).
+                let Some(token) = value.get("token").cloned() else {
+                    self.failed.push((
+                        "joined",
+                        format!(
+                            "device {at} opened an invite link and keys:unlock answered {value:?}"
+                        ),
+                    ));
+                    return Ok(());
+                };
+                let watch = self.watches;
+                self.watches += 1;
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let provider = peer.provider;
+                peer.driven.drive(vec![CoreInput::Watch {
+                    watch,
+                    provider,
+                    request: request(
+                        CallKind::Query,
+                        "invites:get",
+                        &object(&[("token", token.clone())]),
+                    ),
+                    hosted: true,
+                }])?;
+                self.joining.push((at, watch, token));
+            }
+            Then::Joined => {
+                // The app opens the space it joined, as every app's Join does: its `spaces:get`,
+                // which seats the device, and its Members sheet.
+                let watch = self.watches;
+                self.watches += 2;
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let provider = peer.provider;
+                peer.driven.drive(vec![
+                    CoreInput::Watch {
+                        watch,
+                        provider,
+                        request: request(
+                            CallKind::Query,
+                            "spaces:get",
+                            &object(&[("id", value.clone())]),
+                        ),
+                        hosted: true,
+                    },
+                    CoreInput::Watch {
+                        watch: watch + 1,
+                        provider,
+                        request: request(
+                            CallKind::Query,
+                            "members:list",
+                            &super::paginated(&[("space", value.clone())]),
+                        ),
+                        hosted: true,
+                    },
+                ])?;
+                self.seating.push((at, watch, value.clone()));
+                if let Some(inside) = self.inside.get_mut(at) {
+                    *inside = Some(value);
+                }
+            }
+            Then::Left => {
+                if let Some(inside) = self.inside.get_mut(at) {
+                    *inside = None;
+                }
+            }
             Then::Seated | Then::Pasted | Then::Commented => {}
         }
         Ok(())
@@ -898,6 +1083,36 @@ impl Rooms {
         Ok(())
     }
 
+    /// An invite link to `space`, device `at`'s own, minted for the co-member.
+    fn invite(&mut self, at: usize, space: Value) -> Result<(), String> {
+        self.call(
+            at,
+            "_embedded/keys:invite",
+            &object(&[
+                ("audience", space.clone()),
+                ("url", Value::String(super::URL.to_owned())),
+            ]),
+            false,
+            Then::Invited { space },
+        )
+    }
+
+    /// Whether device `at` has a call of the invite, join or leave it made in flight.
+    fn inviting(&self, at: usize) -> bool {
+        self.pending.iter().any(|(device, .., then)| {
+            *device == at
+                && matches!(
+                    then,
+                    Then::Shared { .. }
+                        | Then::Invited { .. }
+                        | Then::Offered { .. }
+                        | Then::Unlocked
+                        | Then::Joined
+                        | Then::Left
+                )
+        }) || self.joining.iter().any(|(device, ..)| *device == at)
+    }
+
     /// Device `at`'s Members sheet of the room, held throughout: its list and its
     /// `members:refused` card.
     fn sheet(&mut self, at: usize) -> Result<(), String> {
@@ -954,6 +1169,40 @@ impl Rooms {
     fn owner(&self, at: usize) -> bool {
         self.listed_member(at, at)
             .is_some_and(|(_, role)| role == "owner")
+    }
+
+    /// The deployment's `members` row of device `at` in `space`.
+    fn membership(&mut self, at: usize, space: &Value) -> Result<Option<Value>, String> {
+        let user = self.world.peers.get(at).ok_or("no such device")?.user;
+        let space = super::spaced::json(space);
+        Ok(self
+            .world
+            .socket
+            .rows("members")?
+            .into_iter()
+            .find(|row| Some(row["space"].clone()) == space && row["user"].as_str() == Some(user))
+            .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned()))))
+    }
+
+    /// Each join page whose `invites:get` shows its invite runs `spaces:join`.
+    fn join(&mut self) -> Result<(), String> {
+        for (at, watch, token) in std::mem::take(&mut self.joining) {
+            let shown = match self.answer(at, watch) {
+                Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+                _ => None,
+            };
+            match shown {
+                Some(invite) if invite != Value::Null => self.call(
+                    at,
+                    "spaces:join",
+                    &object(&[("token", token)]),
+                    false,
+                    Then::Joined,
+                )?,
+                _ => self.joining.push((at, watch, token)),
+            }
+        }
+        Ok(())
     }
 
     /// The demo's seat (`spaces.ts`, `seat`): each view whose `spaces:get` answered its device
@@ -1252,6 +1501,50 @@ impl Rooms {
                     Then::Role { role },
                 )?;
             }
+            Act::Invite { at, sealed } => match self.shared.get(at).cloned().flatten() {
+                Some((space, _)) => self.invite(at, space)?,
+                None => self.call(
+                    at,
+                    "spaces:create",
+                    &object(&[
+                        (
+                            "kind",
+                            Value::String(if sealed { "private" } else { "shared" }.to_owned()),
+                        ),
+                        ("name", Value::String(format!("Shared {at}"))),
+                    ]),
+                    false,
+                    Then::Shared { sealed },
+                )?,
+            },
+            Act::Join { at } => {
+                let Some(index) = self.links.iter().rposition(|(to, _)| *to == at) else {
+                    return Ok(());
+                };
+                let (_, link) = self.links.remove(index);
+                self.call(
+                    at,
+                    "_embedded/keys:unlock",
+                    &object(&[("value", Value::String(link))]),
+                    false,
+                    Then::Unlocked,
+                )?;
+            }
+            Act::Leave { at } => {
+                let Some(joined) = self.inside.get(at).cloned().flatten() else {
+                    return Ok(());
+                };
+                let Some(id) = self.membership(at, &joined)? else {
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "members:remove",
+                    &object(&[("id", id)]),
+                    false,
+                    Then::Left,
+                )?;
+            }
             Act::Open { at, page } => self.view(at, page)?,
             Act::Close { at, page } => self.unview(at, page)?,
             Act::Title { at, page } => {
@@ -1542,6 +1835,7 @@ impl Rooms {
                     }
                 }
                 self.pending.retain(|(device, ..)| *device != at);
+                self.joining.retain(|(device, ..)| *device != at);
                 let open: Vec<usize> = (0..self.pages.len())
                     .filter(|page| self.pages[*page].views[at].is_some())
                     .collect();
@@ -1565,9 +1859,9 @@ impl Rooms {
                 }
                 loop {
                     self.world.settle()?;
-                    let issued = (self.watches, self.seated.len());
+                    let issued = (self.watches, self.calls, self.seated.len());
                     self.collect()?;
-                    if (self.watches, self.seated.len()) == issued {
+                    if (self.watches, self.calls, self.seated.len()) == issued {
                         break;
                     }
                 }
@@ -1690,6 +1984,71 @@ impl Rooms {
         peer.driven.drive(late)
     }
 
+    /// The invites, joins and leaves device `at`'s screens offer now: an invite to its own space
+    /// once the co-member is neither in it nor sent a link, a join of a link it was sent, a leave
+    /// of a space it joined; none while one of them is in flight.
+    fn shares(&self, at: usize) -> Vec<(Act, u32)> {
+        let mut offered = Vec::new();
+        if self.inviting(at) {
+            return offered;
+        }
+        let other = (at + 1) % DEVICES;
+        if self.inside.get(other).is_some_and(Option::is_none)
+            && !self.inviting(other)
+            && !self.links.iter().any(|(to, _)| *to == other)
+        {
+            if let Some((_, sealed)) = self.shared.get(at).cloned().flatten() {
+                offered.push((Act::Invite { at, sealed }, 1));
+            } else {
+                offered.push((Act::Invite { at, sealed: false }, 1));
+                offered.push((Act::Invite { at, sealed: true }, 1));
+            }
+        }
+        if self.links.iter().any(|(to, _)| *to == at) {
+            offered.push((Act::Join { at }, 2));
+        }
+        if self.inside.get(at).is_some_and(Option::is_some) {
+            offered.push((Act::Leave { at }, 1));
+        }
+        offered
+    }
+
+    /// The page acts device `at`'s screens offer now: its view of each page opened or closed, and
+    /// what an open view, or one whose page loads, offers.
+    fn paging(&self, at: usize) -> Vec<(Act, u32)> {
+        let mut offered = Vec::new();
+        for (page, made) in self.pages.iter().enumerate() {
+            if !self.member(at, page) {
+                continue;
+            }
+            if made.views[at].is_none() {
+                offered.push((Act::Open { at, page }, 1));
+                continue;
+            }
+            offered.push((Act::Close { at, page }, 1));
+            if !self.shows(at, page) {
+                // Trashed while its page loads: a call naming a row the device may not hold,
+                // which the deployment decides (docs/spec/mutations/online.yaml, Unheld).
+                if !made.trashed && page > 0 {
+                    offered.push((Act::Trash { at, page }, 1));
+                }
+                continue;
+            }
+            offered.push((Act::Title { at, page }, 1));
+            offered.push((Act::Comment { at, page }, 1));
+            if !made.trashed && page > 0 {
+                offered.push((Act::Trash { at, page }, 1));
+            }
+            if !made.pasted {
+                offered.push((Act::Paste { at, page }, 1));
+            }
+            if self.blocks.len() < BLOCKS {
+                offered.push((Act::Block { at, page }, 1));
+            }
+        }
+        offered
+    }
+
     /// Every step the world can take now, each with its weight: the demo's calls only on what its
     /// device shows, as its screens offer them.
     pub(super) fn choices(&self) -> Vec<(Act, u32)> {
@@ -1754,35 +2113,8 @@ impl Rooms {
             if self.owner(at) {
                 choices.push((Act::Role { at }, 1));
             }
-            for (page, made) in self.pages.iter().enumerate() {
-                if !self.member(at, page) {
-                    continue;
-                }
-                if made.views[at].is_none() {
-                    choices.push((Act::Open { at, page }, 1));
-                    continue;
-                }
-                choices.push((Act::Close { at, page }, 1));
-                if !self.shows(at, page) {
-                    // Trashed while its page loads: a call naming a row the device may not hold,
-                    // which the deployment decides (docs/spec/mutations/online.yaml, Unheld).
-                    if !made.trashed && page > 0 {
-                        choices.push((Act::Trash { at, page }, 1));
-                    }
-                    continue;
-                }
-                choices.push((Act::Title { at, page }, 1));
-                choices.push((Act::Comment { at, page }, 1));
-                if !made.trashed && page > 0 {
-                    choices.push((Act::Trash { at, page }, 1));
-                }
-                if !made.pasted {
-                    choices.push((Act::Paste { at, page }, 1));
-                }
-                if self.blocks.len() < BLOCKS {
-                    choices.push((Act::Block { at, page }, 1));
-                }
-            }
+            choices.extend(self.shares(at));
+            choices.extend(self.paging(at));
             for block in 0..self.blocks.len() {
                 if self.listed(at, block).is_none() {
                     continue;
@@ -1817,6 +2149,17 @@ impl Rooms {
                 self.failed.push((
                     "settled",
                     format!("device {at} {name} never settled once the world is quiet"),
+                ));
+            }
+        }
+        for (at, watch, _) in &self.joining {
+            if !self.stalled(*at) {
+                self.failed.push((
+                    "joined",
+                    format!(
+                        "device {at}'s join page shows {:?} once the world is quiet",
+                        self.answer(*at, *watch)
+                    ),
                 ));
             }
         }
@@ -1857,6 +2200,14 @@ impl Rooms {
                         ),
                     ));
                 }
+            }
+            if let Some(space) = self.inside.get(at).cloned().flatten()
+                && self.membership(at, &space)?.is_none()
+            {
+                self.failed.push((
+                    "joined",
+                    format!("device {at} joined a space by link and the deployment holds no membership of it"),
+                ));
             }
         }
         // A device answers its own local ids, which the deployment's rows do not carry, and the

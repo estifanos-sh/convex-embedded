@@ -786,5 +786,203 @@
     "entropy": 239,
     "owner": "typed-failures (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "Enter in a sample block once the deployment is out of both devices' reach is refused EMBEDDED_UNHELD for want of the audience's answer, as the keystroke above"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # _embedded/keys:unlock: EMBEDDED_INVALID_ARGUMENT keys.unlock: the invite's log holds no `Invite` its text names",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "leave",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "d39d2599, which paired's `left` guarded: a device whose own user leaves an audience appends its Remove alone (crates/kernel/src/sealer/keys/rekeys.rs, depart), and a join waits for the log past an escrowed Invite (invites.rs, escrowed; docs/spec/sync/keys.yaml, Added, Invited). Reverted, Bob's leave of Alice's private space leaves her next invite never settled, or his unlock of her fresh link finds no Invite"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # _embedded/keys:unlock: EMBEDDED_INVALID_ARGUMENT keys.unlock: the audience admits this account already",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": false
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "leave",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": false
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "a member who leaves a shared space cannot be invited back: a shared space seals nothing, so its keyring never opens a generation, and the leaver's owed Remove returns before depart (crates/kernel/src/sealer/keys/rekeys.rs, remove: `newest.is_none()`), so the log still admits them and keys.unlock of a fresh link refuses"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds no block # device # made by blocks:split amid cut, relaunch",
+    "steps": [
+      {
+        "op": "break",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "cut",
+        "at": 0
+      },
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 169,
+    "owner": "durable-calls (T-01a29381)",
+    "cause": "Enter in a room block, then a fresh private space and a relaunch before anything reached the deployment: once quiet the deployment holds no split block; red with rift/borne-bar applied too"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds no block # device # made by blocks:split amid crash, relaunch",
+    "steps": [
+      {
+        "op": "break",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "space",
+        "at": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 170,
+    "owner": "durable-calls (T-01a29381)",
+    "cause": "as the row above, a power cut after the relaunch"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds no block # device # made by blocks:split amid offline",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 204,
+    "owner": "typed-failures (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a fresh private space, then offline, then Enter in a room block: its pushes fail EMBEDDED_INVALID_ARGUMENT `keyring ... exists` and room frames another record's header, and the split never lands; red with rift/borne-bar applied too"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # _embedded/keys:invite: EMBEDDED_UNHELD the device's keys is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "refuse",
+        "at": 1,
+        "refused": true
+      },
+      {
+        "op": "refuse",
+        "at": 1,
+        "refused": false
+      },
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": false
+      }
+    ],
+    "entropy": 68,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "the deployment resets Bob's socket and takes it again, and an invite he makes at once is refused EMBEDDED_UNHELD while his keys may still load, where sync/keys.yaml has keys.invite wait for them (EMBEDDED_UNHELD once no keys can come, never while they may); after a network change alone, or after a quiet, the invite is ordered"
   }
 ]

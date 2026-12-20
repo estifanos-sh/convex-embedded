@@ -94,8 +94,6 @@
 //!   round late and writes of one slot asked at once race as one shared temporary file makes them.
 //! - `launched`: Carol creates a vault in the turn she signs in, before her keys load: her
 //!   membership insert waits for them, then applies (docs/spec/sync/keys.yaml, Added).
-//! - `left`: Carol joins a vault by link and leaves it; later links, to it and to a vault she
-//!   never joined, open for her (docs/spec/sync/keys.yaml, Added, Invited).
 //! - `returns`: Bob, restored, creates a vault: it lands under the fresh writer his store took on
 //!   finding its predecessor, as does his next (docs/spec/sync/reclaim.yaml, Fresh).
 //! - `unbound`: Dana's host cannot open her endpoint for her fresh core's `listen`, as a socket
@@ -1729,7 +1727,6 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     );
     restored(&mut world, &backup, judged)?;
     launched(&mut world, pack, dir, judged)?;
-    left(&mut world, judged)?;
     returns(&mut world, judged)?;
     rolled(&mut world, 1, "early", dir, judged)?;
     let dana = Peer::new("dana", 6, Driven::apart(pack, &dir.join("dana"))?);
@@ -5182,25 +5179,6 @@ fn after_images(heard: &[String]) -> usize {
         .sum()
 }
 
-/// A vault device `at` creates for `run`, by its hosted id, and the text of an invite link to it
-/// that device mints.
-fn invited(world: &mut World, at: usize, run: &str) -> Result<(Value, String), String> {
-    world.call(
-        at,
-        CallKind::Mutation,
-        "vaults:create",
-        &object(&[("run", Value::String(run.to_owned()))]),
-    )?;
-    let vault = world
-        .socket
-        .rows("vaults")?
-        .into_iter()
-        .find(|row| row["run"].as_str() == Some(run))
-        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
-        .ok_or_else(|| format!("the deployment holds no vault {run}"))?;
-    Ok((vault.clone(), link(world, at, &vault)?))
-}
-
 /// The text of an invite link to `vault` device `at` mints.
 fn link(world: &mut World, at: usize, vault: &Value) -> Result<String, String> {
     world.call(
@@ -5219,101 +5197,6 @@ fn link(world: &mut World, at: usize, vault: &Value) -> Result<String, String> {
         .and_then(|link| link.split_once('#'))
         .map(|(_, text)| text.to_owned())
         .ok_or_else(|| "no invite link".to_owned())
-}
-
-/// `left`: Carol joins Alice's vault by a link and leaves it (`vaults:remove` of herself, the notes
-/// demo's Leave), her device appending her `Remove` alone and Alice's signing the re-key
-/// (docs/spec/sync/keys.yaml, Added); a link to a second vault Alice opens, which she never joined,
-/// and a fresh link to the vault she left each open for her as for any account
-/// (docs/spec/sync/keys.yaml, Invited, Unlock).
-fn left(world: &mut World, judged: &mut Judged) -> Result<(), String> {
-    let carol = world
-        .peers
-        .iter()
-        .position(|peer| peer.user == "carol")
-        .ok_or("no carol")?;
-    let (vault, text) = invited(world, 0, &format!("{RUN}-left"))?;
-    let unlock = |world: &mut World, text: String| {
-        world.call(
-            carol,
-            CallKind::Mutation,
-            "_embedded/keys:unlock",
-            &object(&[("value", Value::String(text))]),
-        )
-    };
-    let member = |user: &str| {
-        object(&[
-            ("vault", vault.clone()),
-            ("user", Value::String(user.to_owned())),
-        ])
-    };
-    let opened = unlock(world, text);
-    world.watch(carol, &vault)?;
-    let joined = opened
-        .and_then(|_| world.call(carol, CallKind::Mutation, "vaults:forge", &member("carol")));
-    let gone = world.call(carol, CallKind::Mutation, "vaults:remove", &member("carol"));
-    world.settle()?;
-    let Value::String(id) = &vault else {
-        return Err("the vault's id is no string".to_owned());
-    };
-    let ring = world
-        .socket
-        .rows("keyrings")?
-        .into_iter()
-        .find(|ring| ring["row"].as_str() == Some(id.as_str()))
-        .and_then(|ring| ring["_id"].as_str().map(str::to_owned));
-    let log: Vec<String> = world
-        .socket
-        .rows("entries")?
-        .into_iter()
-        .filter(|entry| entry["keyring"].as_str() == ring.as_deref())
-        .map(|entry| {
-            format!(
-                "{}{}{}",
-                entry["at"],
-                if entry["removed"] == true {
-                    " removed"
-                } else {
-                    ""
-                },
-                entry["key"].as_str().map_or("", |_| " key"),
-            )
-        })
-        .collect();
-    let keys: Vec<String> = [0, carol]
-        .iter()
-        .filter_map(|at| world.peers.get(*at))
-        .map(|peer| {
-            format!(
-                "{} keys {} [{}]",
-                peer.user,
-                peer.state,
-                peer.rings.join("; ")
-            )
-        })
-        .collect();
-    let other =
-        invited(world, 0, &format!("{RUN}-other")).and_then(|(_, text)| unlock(world, text));
-    let again = link(world, 0, &vault).and_then(|text| unlock(world, text));
-    let said = |answer: &Result<Value, String>| {
-        answer
-            .as_ref()
-            .map_or_else(Clone::clone, |_| "opened".to_owned())
-    };
-    judged.check(
-        "left",
-        joined.is_ok() && gone.is_ok() && again.is_ok() && other.is_ok(),
-        format!(
-            "carol joined a vault by link: {}; left it: {}; a link to a vault she never joined: {}; a fresh link to the vault she left: {}; the vault's log after the leave [{}]; {}",
-            said(&joined),
-            said(&gone),
-            said(&other),
-            said(&again),
-            log.join(", "),
-            keys.join(", "),
-        ),
-    );
-    Ok(())
 }
 
 /// The component's tables that hold a keyring's rows, each beside its keyring's id.
