@@ -344,11 +344,13 @@ impl Watches {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
-        entry.view.cover = if standing.covered && !short && !withheld && !unplaced {
-            Cover::Covered
-        } else {
-            Cover::Uncovered
-        };
+        // docs/spec/runtime/dispatch.yaml, Readback
+        entry.view.cover =
+            if standing.covered && !standing.retained && !short && !withheld && !unplaced {
+                Cover::Covered
+            } else {
+                Cover::Uncovered
+            };
         // docs/spec/queries/pagination.yaml, Complete
         let ends = !standing.own && open && reads.pages.iter().any(|read| !read.pinned);
         if !standing.retained && !short && !ends && !reads.unreached && !withheld && !unplaced {

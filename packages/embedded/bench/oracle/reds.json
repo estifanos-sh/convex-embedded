@@ -587,32 +587,6 @@
   },
   {
     "side": "oracle",
-    "class": "kept | device # shows block # the deployment does not hold",
-    "steps": [
-      {
-        "op": "remove",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "block",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "crash",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 181,
-    "owner": "storage (T-01a2923c)",
-    "cause": "a block one device removed stays shown on the other device, whose power was cut before the removal reached it"
-  },
-  {
-    "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
