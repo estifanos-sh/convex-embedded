@@ -1,9 +1,9 @@
 //! docs/spec/sync/keys.yaml, Added, Generation
 
 use super::{
-    Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, KEY_ID, Key, KeyringEntry,
+    Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, Generation, KEY_ID, Key,
     KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Owed, Proposed, Public,
-    Recipient, Sent, Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, owing, unvouched,
+    Recipient, Ringed, Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, unvouched,
 };
 
 impl Keys {
@@ -27,11 +27,6 @@ impl Keys {
         else {
             return Ok(false);
         };
-        let prev = audience
-            .ring
-            .tip()
-            .ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = audience.ring.length();
         let root = audience
             .ring
             .root()
@@ -75,35 +70,18 @@ impl Keys {
                 public: None,
             }],
         )?;
-        let stored: Vec<KeyringEntry> = bytes
-            .iter()
-            .map(|bytes| KeyringEntry {
-                bytes: bytes.clone(),
-                recipients: Vec::new(),
-            })
-            .collect();
         let wraps: Vec<_> = wrap
             .iter()
             .map(|(id, wrap)| Self::wrap_row(id, Kind::Account, &member.0, &member.1, wrap))
             .collect();
-        let tip = entries
-            .last()
-            .ok_or(seal::SealError::Malformed("an add"))?
-            .digest()?;
-        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
-        self.proposals.insert(appended, root);
-        if let Some(each) = &owed {
-            self.lift(&owing(each));
-        }
-        let calls = self.calls_since(appended);
-        if let Some(audience) = self.audiences.get_mut(name) {
-            audience.ring.proposed = Some(Proposed {
-                owed: owed.into_iter().collect(),
-                ..Proposed::out(appended, calls, (prev, tip), length, stored)
-            });
-        }
-        self.hold(name);
+        self.proposed(
+            Ringed::Audience(name),
+            (&entries, bytes),
+            wraps,
+            Generation::Kept,
+            owed.into_iter().collect(),
+            None,
+        )?;
         Ok(true)
     }
 
@@ -241,40 +219,16 @@ impl Keys {
                 },
             })
             .collect();
-        let prev = audience
-            .ring
-            .tip()
-            .ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = audience.ring.length();
-        let root = audience
-            .ring
-            .root()
-            .ok_or(seal::SealError::Malformed("a root"))?;
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
         let bytes = self.signed(&mut entries, Some(&anchor), ops)?;
-        let stored: Vec<KeyringEntry> = bytes
-            .iter()
-            .map(|bytes| KeyringEntry {
-                bytes: bytes.clone(),
-                recipients: Vec::new(),
-            })
-            .collect();
-        let tip = entries
-            .last()
-            .ok_or(seal::SealError::Malformed("a removal"))?
-            .digest()?;
-        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let appended = self.append(Some(&root), bytes, Vec::new(), Vec::new());
-        self.proposals.insert(appended, root);
-        self.lift(&owing(&owed));
-        let calls = self.calls_since(appended);
-        if let Some(audience) = self.audiences.get_mut(name) {
-            audience.ring.proposed = Some(Proposed {
-                owed: vec![owed],
-                ..Proposed::out(appended, calls, (prev, tip), length, stored)
-            });
-        }
-        self.hold(name);
+        self.proposed(
+            Ringed::Audience(name),
+            (&entries, bytes),
+            Vec::new(),
+            Generation::Kept,
+            vec![owed],
+            None,
+        )?;
         Ok(true)
     }
 
@@ -536,31 +490,18 @@ impl Keys {
                 append.args.insert("escrows", Value::Array(escrows));
             }
         }
-        self.proposals.insert(appended, root);
         let first = pages.iter().map(|(page, _)| *page).fold(appended, u64::min);
         for (page, members) in pages {
             self.pages.insert(page, root);
             staging.pages.insert(page, members);
         }
-        for each in &owed {
-            self.lift(&owing(each));
-        }
-        let calls = self.calls_since(first);
-        if let Some(audience) = self.audiences.get_mut(name) {
-            audience.ring.proposed = Some(Proposed {
-                sent: Sent::Out(appended),
-                calls,
-                prev,
-                tip,
-                length,
-                entries: stored,
-                owed,
-                rekeyed: None,
-                rekeys: true,
-                staging: Some(staging),
-            });
-        }
-        self.hold(name);
+        let proposed = Proposed {
+            owed,
+            rekeys: true,
+            staging: Some(staging),
+            ..Proposed::out(appended, Vec::new(), (prev, tip), length, stored)
+        };
+        self.ordering(Ringed::Audience(name), root, (appended, first), proposed);
         Ok(true)
     }
 
@@ -744,8 +685,6 @@ impl Keys {
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
         let link = seal::link(entropy, &root, &key, older)?;
-        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = ring.length();
         let mut entries: Vec<Entry> = ring.entries.last().cloned().into_iter().collect();
         let mut ops = vec![Op::Remove { member: gone }];
         ops.extend(known.map(|member| Op::Remove { member }));
@@ -759,10 +698,6 @@ impl Keys {
         let (linked, link_wrap) = self.linking(entropy, &root, &key)?;
         ops.push(linked);
         let bytes = self.signed(&mut entries, None, ops)?;
-        let tip = entries
-            .last()
-            .ok_or(seal::SealError::Malformed("a removal"))?
-            .digest()?;
         let mut wraps = Vec::with_capacity(recipients.len());
         let mut own_wrap = None;
         for (recipient, public) in recipients.iter().zip(&publics) {
@@ -794,37 +729,18 @@ impl Keys {
                 recipient: each.recipient,
             })
             .collect();
-        let mut filed = Some(filed);
-        let stored = bytes
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| KeyringEntry {
-                bytes: entry.clone(),
-                recipients: if index == at {
-                    filed.take().unwrap_or_default()
-                } else {
-                    Vec::new()
-                },
-            })
-            .collect();
-        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
-        self.proposals.insert(appended, root);
-        let calls = self.calls_since(appended);
-        if let Some(ring) = self.rings.get_mut(&root) {
-            ring.proposed = Some(Proposed {
-                sent: Sent::Out(appended),
-                calls,
-                prev,
-                tip,
-                length,
-                entries: stored,
-                owed: Vec::new(),
-                rekeyed: own_wrap.map(|wrap| (key, holder, wrap)),
-                rekeys: true,
-                staging: None,
-            });
-        }
+        self.proposed(
+            Ringed::Account(root),
+            (&entries, bytes),
+            wraps,
+            Generation::Fresh {
+                at,
+                recipients: filed,
+                opened: own_wrap.map(|wrap| (key, holder, wrap)),
+            },
+            Vec::new(),
+            None,
+        )?;
         self.owe_anchors(&root);
         Ok(true)
     }

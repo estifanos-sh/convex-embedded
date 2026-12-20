@@ -1,8 +1,8 @@
 //! docs/spec/sync/keys.yaml, Reappended
 
 use super::{
-    Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Entry, KeyringEntry, Keys, Kind, Log,
-    Member, Op, Proposed,
+    Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Entry, Generation, Keys, Kind, Log,
+    Member, Op, Ringed,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -126,10 +126,6 @@ impl Keys {
             .ring
             .root()
             .ok_or(seal::SealError::Malformed("a root"))?;
-        let prev = audience
-            .ring
-            .tip()
-            .ok_or(seal::SealError::Malformed("a tip"))?;
         let start = u64::from(succeeds.length)
             .max(log.reappended())
             .max(audience.walked(log));
@@ -300,7 +296,6 @@ impl Keys {
             self.counted.wrapped += 1;
             wraps.push(Self::wrap_row(&id, Kind::Account, member, recipient, &wrap));
         }
-        let held = audience.ring.length();
         let count = u64::try_from(run.len()).unwrap_or(u64::MAX);
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
         let bytes = self.carried(
@@ -308,27 +303,15 @@ impl Keys {
             Some(&anchor),
             run.into_iter().map(|(op, from)| (op, Some(from))).collect(),
         )?;
-        let tip = entries
-            .last()
-            .ok_or(seal::SealError::Malformed("a re-append"))?
-            .digest()?;
-        let stored: Vec<KeyringEntry> = bytes
-            .iter()
-            .map(|bytes| KeyringEntry {
-                bytes: bytes.clone(),
-                recipients: Vec::new(),
-            })
-            .collect();
-        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
-        self.proposals.insert(appended, root);
+        self.proposed(
+            Ringed::Audience(name),
+            (&entries, bytes),
+            wraps,
+            Generation::Kept,
+            Vec::new(),
+            None,
+        )?;
         self.counted.reappended += count;
-        let calls = self.calls_since(appended);
-        if let Some(audience) = self.audiences.get_mut(name) {
-            audience.ring.proposed =
-                Some(Proposed::out(appended, calls, (prev, tip), length, stored));
-        }
-        self.hold(name);
         Ok(true)
     }
 }

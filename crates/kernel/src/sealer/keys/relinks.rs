@@ -1,9 +1,9 @@
 //! docs/spec/sync/keys.yaml, Linked, Succeeded
 
 use super::{
-    Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Grantee, Hex, Key, KeyringEntry,
-    KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Owed, Proposed,
-    Recipient, Rooted, STAGED, Successor, Value, Wrap, encoded, kind_byte, marked, text,
+    Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Generation, Grantee, Hex, Key,
+    KeyringEntry, KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Owed,
+    Recipient, Ringed, Rooted, STAGED, Successor, Value, Wrap, encoded, kind_byte, marked, text,
 };
 
 impl Keys {
@@ -78,8 +78,6 @@ impl Keys {
             return Ok(false);
         }
         let known = log.members().find(|member| member.kind == Kind::Link);
-        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = ring.length();
         let mut entries: Vec<Entry> = ring.entries.last().cloned().into_iter().collect();
         let mut ops: Vec<Op> = known
             .map(|member| Op::Remove { member })
@@ -88,25 +86,14 @@ impl Keys {
         let (linked, link_wrap) = self.linking(entropy, &root, &key)?;
         ops.push(linked);
         let bytes = self.signed(&mut entries, None, ops)?;
-        let tip = entries
-            .last()
-            .ok_or(seal::SealError::Malformed("a link"))?
-            .digest()?;
-        let wraps = vec![link_wrap];
-        let stored = bytes
-            .iter()
-            .map(|entry| KeyringEntry {
-                bytes: entry.clone(),
-                recipients: Vec::new(),
-            })
-            .collect();
-        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
-        self.proposals.insert(appended, root);
-        let calls = self.calls_since(appended);
-        if let Some(ring) = self.rings.get_mut(&root) {
-            ring.proposed = Some(Proposed::out(appended, calls, (prev, tip), length, stored));
-        }
+        self.proposed(
+            Ringed::Account(root),
+            (&entries, bytes),
+            vec![link_wrap],
+            Generation::Kept,
+            Vec::new(),
+            None,
+        )?;
         Ok(true)
     }
 

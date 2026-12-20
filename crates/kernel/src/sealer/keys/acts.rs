@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 
 use binding::Failure;
 use seal::layout::{Entry, Kind, Member, Op, Public, Wrap};
-use seal::{Code, Device, Entropy, Fingerprint, Holder, Invitation, Key, Log, Recipient, Request};
-use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
+use seal::{Code, Device, Entropy, Fingerprint, Invitation, Key, Log, Recipient, Request};
+use storage::{KeyringRecipient, KeyringWrap};
 use value::{Digest, Hex};
 
 use super::invites::{Join, Minted};
-use super::{Keys, Proposed, Wraps, encoded, fixed, kind_byte, wrap_of};
+use super::{
+    Generation, Keys, Owed, Proposed, Ring, Ringed, Wraps, encoded, fixed, keyed, kind_byte, owing,
+    wrap_of,
+};
 
 /// docs/spec/sync/keys.yaml, Unlocked
 pub(crate) struct Status {
@@ -801,52 +804,95 @@ impl Keys {
             .rings
             .get(root)
             .ok_or(seal::SealError::Malformed("an account log"))?;
-        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = ring.length();
         let mut entries: Vec<Entry> = ring.entries.last().cloned().into_iter().collect();
         let bytes = self.signed(&mut entries, None, ops)?;
-        self.proposed(root, prev, held, &entries, bytes, wraps, None)
+        self.proposed(
+            Ringed::Account(*root),
+            (&entries, bytes),
+            wraps,
+            Generation::Kept,
+            Vec::new(),
+            None,
+        )
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one proposal: the log, its place, the entries as signed and as bytes, the wraps and the generation they open"
-    )]
-    fn proposed(
+    pub(super) fn proposed(
         &mut self,
-        root: &Digest,
-        prev: Digest,
-        held: u64,
-        entries: &[Entry],
-        bytes: Vec<Vec<u8>>,
+        at: Ringed<'_>,
+        (entries, bytes): (&[Entry], Vec<Vec<u8>>),
         wraps: Vec<value::Value>,
-        keyed: Option<(usize, Vec<KeyringRecipient>)>,
+        generation: Generation,
+        owed: Vec<Owed>,
+        invite: Option<value::Object>,
     ) -> Result<u64, seal::SealError> {
+        let (root, ring) = match &at {
+            Ringed::Account(root) => (Some(*root), self.rings.get(root)),
+            Ringed::Audience(name) => {
+                let ring = self.audiences.get(*name).map(|audience| &audience.ring);
+                (ring.and_then(Ring::root), ring)
+            }
+        };
+        let ring = ring.ok_or(seal::SealError::Malformed("a log"))?;
+        let root = root.ok_or(seal::SealError::Malformed("a root"))?;
+        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
+        let length = ring.length() + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let tip = entries
             .last()
             .ok_or(seal::SealError::Malformed("an append"))?
             .digest()?;
-        let mut keyed = keyed;
-        let stored = bytes
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| KeyringEntry {
-                bytes: entry.clone(),
-                recipients: match keyed.take_if(|(at, _)| *at == index) {
-                    Some((_, recipients)) => recipients,
-                    None => Vec::new(),
-                },
-            })
-            .collect();
-        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let appended = self.append(Some(root), bytes, wraps, Vec::new());
-        self.proposals.insert(appended, *root);
-        let calls = self.calls_since(appended);
-        if let Some(ring) = self.rings.get_mut(root) {
-            ring.proposed = Some(Proposed::out(appended, calls, (prev, tip), length, stored));
+        let stored = match &generation {
+            Generation::Fresh { at, recipients, .. } => keyed(&bytes, *at, recipients),
+            Generation::Kept | Generation::Joined(_) => keyed(&bytes, bytes.len(), &[]),
+        };
+        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
+        if let Some(invite) = invite {
+            let at = self.appends.partition_point(|each| each.id < appended);
+            if let Some(append) = self.appends.get_mut(at) {
+                append.args.insert("invite", value::Value::Object(invite));
+            }
         }
+        let (rekeyed, rekeys) = match generation {
+            Generation::Kept => (None, false),
+            Generation::Joined(opened) => (Some(opened), false),
+            Generation::Fresh { opened, .. } => (opened, true),
+        };
+        let proposed = Proposed {
+            owed,
+            rekeyed,
+            rekeys,
+            ..Proposed::out(appended, Vec::new(), (prev, tip), length, stored)
+        };
+        self.ordering(at, root, (appended, appended), proposed);
         Ok(appended)
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(super) fn ordering(
+        &mut self,
+        at: Ringed<'_>,
+        root: Digest,
+        (appended, first): (u64, u64),
+        mut proposed: Proposed,
+    ) {
+        self.proposals.insert(appended, root);
+        for each in &proposed.owed {
+            self.lift(&owing(each));
+        }
+        proposed.calls = self.calls_since(first);
+        match at {
+            Ringed::Account(_) => {
+                if let Some(ring) = self.rings.get_mut(&root) {
+                    ring.proposed = Some(proposed);
+                }
+            }
+            Ringed::Audience(name) => {
+                if let Some(audience) = self.audiences.get_mut(name) {
+                    audience.ring.proposed = Some(proposed);
+                }
+                self.hold(name);
+            }
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Linked
@@ -869,7 +915,6 @@ impl Keys {
             .get(root)
             .ok_or(seal::SealError::Malformed("an account log"))?;
         let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = ring.length();
         let device = self.device.key();
         let added = Entry::signed(
             link,
@@ -914,9 +959,14 @@ impl Keys {
             recipient,
             bytes: encoded(&own, Wrap::encode),
         };
-        let appended = self.proposed(root, prev, held, &entries, bytes, wraps, None)?;
-        self.adopting(root, (key, holder, wrap));
-        Ok(appended)
+        self.proposed(
+            Ringed::Account(*root),
+            (&entries, bytes),
+            wraps,
+            Generation::Joined((key, holder, wrap)),
+            Vec::new(),
+            None,
+        )
     }
 
     /// docs/spec/sync/keys.yaml, Approved
@@ -978,17 +1028,6 @@ impl Keys {
         Ok(true)
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
-    fn adopting(&mut self, root: &Digest, opened: (Key, Holder, KeyringWrap)) {
-        if let Some(proposed) = self
-            .rings
-            .get_mut(root)
-            .and_then(|ring| ring.proposed.as_mut())
-        {
-            proposed.rekeyed = Some(opened);
-        }
-    }
-
     /// docs/spec/sync/keys.yaml, Recovery
     #[expect(
         clippy::too_many_lines,
@@ -1014,7 +1053,6 @@ impl Keys {
             .get(root)
             .ok_or(seal::SealError::Malformed("an account log"))?;
         let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = ring.length();
         let device = self.device.key();
         let gone = Member {
             kind: Kind::Recovery,
@@ -1102,7 +1140,6 @@ impl Keys {
                 recipient: each.recipient,
             })
             .collect();
-        let appended = self.proposed(root, prev, held, &entries, bytes, wraps, Some((3, filed)))?;
         let wrap = KeyringWrap {
             root: *root,
             key: *key.id(),
@@ -1110,15 +1147,18 @@ impl Keys {
             recipient,
             bytes: encoded(&own, Wrap::encode),
         };
-        self.adopting(root, (key, holder, wrap));
-        if let Some(proposed) = self
-            .rings
-            .get_mut(root)
-            .and_then(|ring| ring.proposed.as_mut())
-        {
-            proposed.rekeys = true;
-        }
-        Ok(appended)
+        self.proposed(
+            Ringed::Account(*root),
+            (&entries, bytes),
+            wraps,
+            Generation::Fresh {
+                at: 3,
+                recipients: filed,
+                opened: Some((key, holder, wrap)),
+            },
+            Vec::new(),
+            None,
+        )
     }
 
     /// docs/spec/sync/sealer.yaml, Asked

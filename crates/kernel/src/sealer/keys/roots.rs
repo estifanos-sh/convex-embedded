@@ -4,10 +4,10 @@ use storage::StorageError;
 
 use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
-    Grantee, Hex, Holdings, KEY_ID, Key, KeyringEntry, KeyringRecipient, KeyringUnsent,
-    KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Proposed, Recipient,
-    Rooted, Signed, Successor, Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte,
-    kind_name, owing, rescuer, text,
+    Generation, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap,
+    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Ringed, Rooted, Signed,
+    Successor, Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte, kind_name, owing,
+    rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -694,38 +694,17 @@ impl Keys {
         let Some(audience) = self.audiences.get(name) else {
             return Ok(false);
         };
-        let prev = audience
-            .ring
-            .tip()
-            .ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = audience.ring.length();
-        let root = audience
-            .ring
-            .root()
-            .ok_or(seal::SealError::Malformed("a root"))?;
         let anchor = self.position(&own)?;
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
         let bytes = self.signed(&mut entries, Some(&anchor), vec![Op::Named { row: hosted }])?;
-        let stored: Vec<KeyringEntry> = bytes
-            .iter()
-            .map(|bytes| KeyringEntry {
-                bytes: bytes.clone(),
-                recipients: Vec::new(),
-            })
-            .collect();
-        let tip = entries
-            .last()
-            .ok_or(seal::SealError::Malformed("a naming"))?
-            .digest()?;
-        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let appended = self.append(Some(&root), bytes, Vec::new(), Vec::new());
-        self.proposals.insert(appended, root);
-        let calls = self.calls_since(appended);
-        if let Some(audience) = self.audiences.get_mut(name) {
-            audience.ring.proposed =
-                Some(Proposed::out(appended, calls, (prev, tip), length, stored));
-        }
-        self.hold(name);
+        self.proposed(
+            Ringed::Audience(name),
+            (&entries, bytes),
+            Vec::new(),
+            Generation::Kept,
+            Vec::new(),
+            None,
+        )?;
         Ok(true)
     }
 

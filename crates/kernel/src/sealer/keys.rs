@@ -219,6 +219,24 @@ impl Proposed {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Ordered
+#[derive(Clone, Copy)]
+enum Ringed<'a> {
+    Account(Digest),
+    Audience(&'a (String, String)),
+}
+
+/// docs/spec/sync/keys.yaml, Generation
+enum Generation {
+    Kept,
+    Joined((Key, Holder, KeyringWrap)),
+    Fresh {
+        at: usize,
+        recipients: Vec<KeyringRecipient>,
+        opened: Option<(Key, Holder, KeyringWrap)>,
+    },
+}
+
 /// docs/spec/sync/keys.yaml, Paged
 type Filed = Vec<Digest>;
 

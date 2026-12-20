@@ -2,11 +2,13 @@
 
 use seal::layout::{Entry, Kind, Op, Public, Wrap};
 use seal::{Entropy, Fingerprint, Invitation};
-use storage::{KeyringAudience, KeyringEntry, KeyringJoin, KeyringLink, KeyringMint};
+use storage::{KeyringAudience, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
-use super::{Audience, Found, Keys, Proposed, args, bytes_of, encoded, fixed, read, text, wrap_of};
+use super::{
+    Audience, Found, Generation, Keys, Ringed, args, bytes_of, encoded, fixed, read, text, wrap_of,
+};
 
 /// docs/spec/sync/keys.yaml, Invited
 pub(super) const JOIN: &str = "_embedded/keyrings:join";
@@ -503,7 +505,6 @@ impl Keys {
             .ring
             .tip()
             .ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = audience.ring.length();
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
         let bytes = self.signed(
             &mut entries,
@@ -518,59 +519,15 @@ impl Keys {
             escrowed.insert("bytes", Value::Bytes(encoded(wrap, Wrap::encode)));
             registered.insert("escrow", Value::Object(escrowed));
         }
-        let appended = self.propose_on(
-            name,
-            (root, prev, held),
-            &entries,
-            bytes,
+        let appended = self.proposed(
+            Ringed::Audience(name),
+            (&entries, bytes),
             Vec::new(),
-            |call| {
-                call.insert("invite", Value::Object(registered));
-            },
+            Generation::Kept,
+            Vec::new(),
+            Some(registered),
         )?;
         Ok(Some((appended, prev)))
-    }
-
-    /// docs/spec/sync/keys.yaml, Invited
-    pub(super) fn propose_on(
-        &mut self,
-        name: &(String, String),
-        (root, prev, held): (Digest, Digest, u64),
-        entries: &[Entry],
-        bytes: Vec<Vec<u8>>,
-        wraps: Vec<Value>,
-        extra: impl FnOnce(&mut Object),
-    ) -> Result<u64, seal::SealError> {
-        let tip = entries
-            .last()
-            .ok_or(seal::SealError::Malformed("an append"))?
-            .digest()?;
-        let stored: Vec<KeyringEntry> = bytes
-            .iter()
-            .map(|bytes| KeyringEntry {
-                bytes: bytes.clone(),
-                recipients: Vec::new(),
-            })
-            .collect();
-        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let mut call = Object::with_capacity(5);
-        call.insert("root", text(&Hex::encode(&root)));
-        call.insert(
-            "entries",
-            Value::Array(bytes.into_iter().map(Value::Bytes).collect()),
-        );
-        call.insert("wraps", Value::Array(wraps));
-        call.insert("senders", Value::Array(Vec::new()));
-        extra(&mut call);
-        let appended = self.sent(call);
-        self.proposals.insert(appended, root);
-        let calls = self.calls_since(appended);
-        if let Some(audience) = self.audiences.get_mut(name) {
-            audience.ring.proposed =
-                Some(Proposed::out(appended, calls, (prev, tip), length, stored));
-        }
-        self.hold(name);
-        Ok(appended)
     }
 
     /// docs/spec/sync/keys.yaml, Unlock
@@ -1025,11 +982,6 @@ impl Keys {
             }
         };
         let proof = entering.invitation.prove(&invite, own)?;
-        let prev = audience
-            .ring
-            .tip()
-            .ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = audience.ring.length();
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
         let bytes = self.signed(
             &mut entries,
@@ -1042,7 +994,14 @@ impl Keys {
                 inviter,
             }],
         )?;
-        let id = self.propose_on(&name, (root, prev, held), &entries, bytes, wraps, |_| {})?;
+        let id = self.proposed(
+            Ringed::Audience(&name),
+            (&entries, bytes),
+            wraps,
+            Generation::Kept,
+            Vec::new(),
+            None,
+        )?;
         if let Some(entering) = self.entering.get_mut(token) {
             entering.stage = Stage::Filed {
                 completion: Some(id),
@@ -1150,31 +1109,26 @@ impl Keys {
                 self.unanchor(&name);
                 continue;
             };
-            let (Some(log), Some(root), Some(prev)) = (
-                &audience.ring.log,
-                audience.ring.root(),
-                audience.ring.tip(),
-            ) else {
+            let (Some(log), Some(_)) = (&audience.ring.log, audience.ring.tip()) else {
                 continue;
             };
             if log.key().is_some() || !audience.ring.settled(log.length()) {
                 self.unanchor(&name);
                 continue;
             }
-            let held = audience.ring.length();
             let mut entries: Vec<Entry> =
                 audience.ring.entries.last().cloned().into_iter().collect();
             let Ok(bytes) = self.signed(&mut entries, Some(&anchor), vec![Op::Anchor]) else {
                 continue;
             };
             if self
-                .propose_on(
-                    &name,
-                    (root, prev, held),
-                    &entries,
-                    bytes,
+                .proposed(
+                    Ringed::Audience(&name),
+                    (&entries, bytes),
                     Vec::new(),
-                    |_| {},
+                    Generation::Kept,
+                    Vec::new(),
+                    None,
                 )
                 .is_ok()
             {
