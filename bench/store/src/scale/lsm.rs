@@ -28,6 +28,10 @@
 //!   (docs/spec/storage/segments.md, Clear).
 //! - Scans and merges past range deletions that end at every offset of a block read the rows
 //!   written (docs/spec/storage/segments.md, Clear).
+//! - A sort past damage (docs/spec/storage/end.md, Corrupt): `n` rows written and the store
+//!   reopened, every segment file's bytes flipped past what the open read, then each row deleted. The
+//!   commit whose sort weighs a deletion against a flipped block answers `Corrupt`, the store's own
+//!   bytes refused, never `Indeterminate`.
 //! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it, and every
 //!   cut of a clear's fold and merge, each `Scripted` one, its commits in a spool the cuts
 //!   tear as they tear the outbox (docs/spec/storage/outbox.md, Tail).
@@ -1631,6 +1635,63 @@ fn closing(n: u32) -> Result<bool, Error> {
     Ok(pass)
 }
 
+/// Whether the first commit whose sort met a flipped segment block answered `Corrupt`.
+pub fn unsorted(n: u32) -> Result<bool, Error> {
+    let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
+    let options = Options {
+        backlog: BACKLOG,
+        ..Options::default()
+    };
+    let engine = Arc::new(Engine::spooled(Arc::clone(&io), "unsorted", options)?);
+    for start in (0..n).step_by(BATCH as usize) {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n) {
+            txn.write(key(at), vec![(at % 251) as u8; VALUE]);
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    engine.close()?;
+    drop(engine);
+    let engine = Arc::new(Engine::spooled(Arc::clone(&io), "unsorted", options)?);
+    for name in io.names()? {
+        if name.contains(".segment.") {
+            let file = io.open(&name)?;
+            let mut bytes = vec![0; usize::try_from(file.size()?).unwrap_or_default()];
+            file.read(0, &mut bytes)?;
+            for at in (0..bytes.len()).step_by(512) {
+                bytes[at] ^= 0xff;
+            }
+            file.write(0, &bytes)?;
+        }
+    }
+    let mut met = None;
+    for start in (0..n).step_by(BATCH as usize) {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n) {
+            txn.delete(key(at));
+        }
+        if let Err(error) = txn.commit(false) {
+            met = Some(error);
+            break;
+        }
+    }
+    let pass = matches!(met, Some(Error::Corrupt { .. }));
+    println!(
+        "{}",
+        super::gate(
+            "sort",
+            "a sort past damage answers Corrupt",
+            "commits",
+            (u64::from(n), u64::from(n)),
+            (u64::from(pass), u64::from(pass)),
+            "= 1",
+            pass,
+        )
+    );
+    Ok(pass)
+}
+
 pub fn run() -> ExitCode {
     let (small, large) = match (deletions(1_000), deletions(10_000)) {
         (Ok(small), Ok(large)) => (small, large),
@@ -1694,6 +1755,13 @@ pub fn run() -> ExitCode {
         }
     }
     match seeks(2_000) {
+        Ok(pass) => flat &= pass,
+        Err(error) => {
+            eprintln!("scale: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match unsorted(2_000) {
         Ok(pass) => flat &= pass,
         Err(error) => {
             eprintln!("scale: {error}");

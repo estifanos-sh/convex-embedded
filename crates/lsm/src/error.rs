@@ -55,6 +55,18 @@ impl Error {
         Self::Limit { what, bound }
     }
 
+    /// docs/spec/storage/lsm.yaml, Failures
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub(crate) fn sorted(self) -> Self {
+        match self {
+            Self::Corrupt { .. } => self,
+            _ => Self::Indeterminate,
+        }
+    }
+
     #[cold]
     #[optimize(size)]
     #[inline(never)]

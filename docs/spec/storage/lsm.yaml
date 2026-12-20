@@ -23,11 +23,12 @@ Failures:
   rule: >-
     Every failure leaves the engine as its typed `Error`, never a panic, which crosses a binding as
     nothing: a file the platform failed, `Io`, or refused for want of space, `Full` (errors/codes.yaml,
-    Storage); bytes that do not open or parse, `Corrupt`; a format bound
+    Storage); bytes that do not open or parse, `Corrupt`, wherever they are met; a format bound
     crossed, `Limit`, with nothing written (storage/segments.md, Lengths); a commit whose frame the
     journal cut after a failed write, `Withdrawn`, not applied, though a crash before the next sync
     may keep it; a failed durable sync, or a failure after a frame landed, `Indeterminate`, which
-    ends the instance so that later calls answer `Ended` (storage/end.md, Sync); and a commit past
+    ends the instance so that later calls answer `Ended` (storage/end.md, Sync), as a commit's sort
+    that meets `Corrupt` ends it answering `Corrupt` (storage/end.md, Corrupt); and a commit past
     a close's target, or any read once closed, `Fenced`.
   from:
     [

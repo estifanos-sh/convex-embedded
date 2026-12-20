@@ -474,10 +474,10 @@ impl Engine {
         let mut live_bytes = 0u64;
         let mut next = from;
         let mut broken = None;
-        let mut unsorted = false;
+        let mut unsorted = None;
         let mut durable = from;
         let mut apply = |sequence: u64, synced: u64, payload: &[u8]| {
-            if broken.is_some() || unsorted {
+            if broken.is_some() || unsorted.is_some() {
                 return;
             }
             if sequence != next {
@@ -517,15 +517,15 @@ impl Engine {
                     live.settle(before, *stamp, &mut Below::new(below, segments, filtered))
                 }
             };
-            unsorted = settled.is_err();
+            unsorted = settled.err();
             next += 1;
             durable = durable.max(synced);
         };
         if !fresh {
             journal.replay(&manifest.store, from, &mut apply)?;
         }
-        if unsorted {
-            return Err(Error::Indeterminate);
+        if let Some(error) = unsorted {
+            return Err(error.sorted());
         }
         if broken.is_some() || next < manifest.first {
             return Err(Error::corrupt(

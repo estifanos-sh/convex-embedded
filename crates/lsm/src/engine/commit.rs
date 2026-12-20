@@ -119,10 +119,10 @@ impl Engine {
         }
         let fresh = state.live.memtable.deleted().saturating_sub(deleted);
         // docs/spec/storage/segments.md, Sorted
-        if state.settle(held, self.options.filtered).is_err() {
+        if let Err(error) = state.settle(held, self.options.filtered) {
             self.end(&mut state);
             self.publish(&mut state);
-            return Err(Error::Indeterminate);
+            return Err(error.sorted());
         }
         let appended = state.log.size().saturating_sub(before);
         let owed = Self::owed(&state);

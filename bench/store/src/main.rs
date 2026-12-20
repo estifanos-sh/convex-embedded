@@ -47,6 +47,16 @@ fn scale(args: &[String]) -> ExitCode {
             verdict(order::run(dir), "the index order is apart from Convex's")
         }),
         Some("seal") => lines(seal::run()),
+        Some("lsm") if args.get(1).map(String::as_str) == Some("sort") => {
+            match lsm::unsorted(2_000) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(error) => {
+                    eprintln!("scale: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("lsm") => lsm::run(),
         Some("memtable") => memtable::run(),
         Some("misheld") => misheld::run(),
