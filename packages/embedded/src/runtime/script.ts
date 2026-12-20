@@ -24,6 +24,7 @@ export class Script {
     const context = new Context(
       this.globals.port,
       this.globals.engine.natives.random,
+      this.globals.engine.natives.run,
       registry,
       commitTs,
     );

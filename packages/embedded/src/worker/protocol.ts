@@ -1,8 +1,10 @@
 import { ConvexError, type Value as ConvexValue } from "convex/values";
 
 import {
+  ApplicationError,
   EmbeddedError,
   IndeterminateMutationError,
+  RedactedError,
   StoreEndedError,
   type EmbeddedErrorCode,
 } from "../lib/error";
@@ -199,9 +201,7 @@ export function deserializeError(error: SerializedError): Error {
     if (error.stack !== undefined) out.stack = error.stack;
     return out;
   }
-  // oxlint-disable-next-line shape/no-untyped-error -- docs/spec/runtime/client.yaml, Port
-  const out = new Error(error.message);
-  out.name = error.name ?? "Error";
+  const out = new ApplicationError(error.message, error.name);
   out.stack = error.stack;
   return out;
 }
@@ -216,17 +216,20 @@ export function serializeError(error: unknown): SerializedError {
       stack: error.stack,
     };
   }
-  if (error instanceof Error) {
+  if (error instanceof EmbeddedError) {
     return {
-      embeddedCode: error instanceof EmbeddedError ? error.code : undefined,
-      ...(error instanceof EmbeddedError && error.refusal !== undefined
-        ? { refusal: error.refusal }
-        : {}),
-      ...(error instanceof EmbeddedError && "data" in error ? { data: error.data } : {}),
+      embeddedCode: error.code,
+      ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
+      ...("data" in error ? { data: error.data } : {}),
       message: error.message,
       name: error.name,
       stack: error.stack,
     };
   }
-  return { message: String(error) };
+  if (error instanceof ApplicationError || error instanceof RedactedError)
+    return { message: error.message, name: error.name, stack: error.stack };
+  // docs/spec/errors/codes.yaml, Bridged
+  return error instanceof Error
+    ? { embeddedCode: "EMBEDDED_RUNTIME", message: error.message, stack: error.stack }
+    : { embeddedCode: "EMBEDDED_RUNTIME", message: String(error) };
 }

@@ -2,7 +2,9 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { EmbeddedError, errorMessage } from "../lib/error";
 import { record, text } from "../lib/record";
+import type { Bridged } from "../../../../docs/spec/errors/codes.yaml";
 
 export class Carried {
   constructor(
@@ -34,7 +36,20 @@ export class Carried {
       : new Carried(digest, root, icu, files, manifest, text(carried?.key));
   }
 
+  /** {@link Bridged} */
   async place(): Promise<{ root: string; icu: string; key?: string }> {
+    try {
+      return await this.#place();
+    } catch (error) {
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        `The runtime's files could not be placed: ${errorMessage(error)}`,
+        { cause: error },
+      );
+    }
+  }
+
+  async #place(): Promise<{ root: string; icu: string; key?: string }> {
     const dir = path.join(tmpdir(), "convex-embedded", this.digest);
     await mkdir(dir, { recursive: true });
     const icu = path.join(dir, "icu.dat");

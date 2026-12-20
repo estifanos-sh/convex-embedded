@@ -7,6 +7,31 @@ Typed:
     `ConvexError` whose data carries the code, which Convex forwards where it redacts others.
   from: [principles.Typed]
 
+Forged:
+  rule: >-
+    Only Embedded sets an `EMBEDDED_*` code. A device run's failure carries one only where the
+    value it threw is the error the engine built for a port's refusal in that run, with the code
+    and refusal the engine recorded as it built it (runtime/engine.yaml, Returned), the shim's
+    refusal of a part of Convex the device lacks among them (errors/unsupported.yaml); an
+    application's error with a `code` property, or a refusal whose `code` it rewrote, fails as the
+    application's error, its name, message and data as Convex answers them, so no application
+    steers the host's recovery (a reopen on `EMBEDDED_COMMIT_INDETERMINATE`) with a code.
+  from: [Typed, principles.Convex]
+
+Bridged:
+  rule: >-
+    No internal failure reaches an application without a code. Every function of the component
+    answers a failure as a `ConvexError`: its own typed refusal as it is, an `EmbeddedError` with
+    its code, a Convex limit its run crossed as `EMBEDDED_INADMISSIBLE` `limitExceeded`
+    (runtime/limits/transactions.yaml, Worded), and anything else as the `EMBEDDED_INVARIANT` it
+    is. A host bridge carries a failure as the binding's coded record: a platform file error at the
+    store's boundary is `EMBEDDED_STORAGE` (Storage), a binding failure that names no code
+    `EMBEDDED_INVARIANT`, a failure to place or start the runtime's files `EMBEDDED_RUNTIME`; a
+    panic a bridge catches answers that call `EMBEDDED_INVARIANT` through the C ABI, JNI and the
+    Node addon alike (storage/end.md, Panic). A worker answers its client's call with its failure's
+    code, and with none only where the application threw the error.
+  from: [Typed, Invariant, Storage, Runtime]
+
 Inadmissible:
   rule: >-
     A run past a bound, on either side, is `EMBEDDED_INADMISSIBLE` with a `refusal` from the shared

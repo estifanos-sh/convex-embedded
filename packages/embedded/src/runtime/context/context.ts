@@ -1,5 +1,5 @@
 import { ConvexError } from "convex/values";
-import type { NativeRandom } from "../engine";
+import type { NativeRandom, NativeRun } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
 import { Effect, Op, type Port } from "./port";
@@ -52,6 +52,7 @@ export class Context {
   constructor(
     private readonly port: Port,
     private readonly random: NativeRandom,
+    run: NativeRun,
     private readonly registry: Registry,
     private readonly commitTs: unknown,
   ) {
@@ -67,14 +68,10 @@ export class Context {
       actionQuery: effect("query"),
       actionMutation: effect("mutation"),
       actionAction: effect("action"),
-      vectorSearch: async () => {
-        throw Object.assign(
-          new Error(
-            "vectorSearch is not available on a device: a vector index is the deployment's.",
-          ),
-          { name: "ConvexEmbeddedError", code: "EMBEDDED_UNSUPPORTED" },
-        );
-      },
+      vectorSearch: async () =>
+        run.unsupported(
+          "vectorSearch is not available on a device: a vector index is the deployment's.",
+        ),
     };
   }
 

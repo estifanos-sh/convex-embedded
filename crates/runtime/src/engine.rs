@@ -92,9 +92,19 @@ pub(crate) struct State {
     deferred: Vec<Deferred>,
     /// docs/spec/runtime/engine.yaml, Unhandled
     rejected: Vec<Unhandled>,
+    /// docs/spec/errors/codes.yaml, Forged
+    coded: Vec<Coded>,
     pub(crate) natives: Natives,
     /// docs/spec/runtime/engine.yaml, Memory
     heap: NonNull<region::Heap>,
+}
+
+/// docs/spec/errors/codes.yaml, Forged
+struct Coded {
+    run: RunId,
+    error: JSValue,
+    code: Box<str>,
+    refusal: Option<Box<str>>,
 }
 
 /// docs/spec/runtime/engine.yaml, Unhandled
@@ -401,6 +411,7 @@ impl Engine {
             ready: BTreeSet::new(),
             deferred: Vec::new(),
             rejected: Vec::new(),
+            coded: Vec::new(),
             natives: Natives::open(entries, chunks),
             heap: NonNull::from(&*heap),
         })));
@@ -969,6 +980,7 @@ impl Engine {
         match ended {
             Some(Failed::Rejected(reason)) => self.threw(run, reason),
             Some(Failed::Ended(Abort { code, message })) => {
+                self.forget_coded(run);
                 if let Some(port) = self.port() {
                     port.finish(
                         run,
@@ -988,11 +1000,13 @@ impl Engine {
                 }
             }
             Some(Failed::Exceeded(message)) => {
+                self.forget_coded(run);
                 if let Some(port) = self.port() {
                     port.finish(run, Outcome::Exceeded(message));
                 }
             }
             None => {
+                self.forget_coded(run);
                 if let Some(port) = self.port() {
                     port.finish(run, Outcome::Exceeded(budget::MESSAGE));
                 }
@@ -1001,6 +1015,7 @@ impl Engine {
     }
 
     fn failed(&mut self, run: RunId, message: &str) {
+        self.forget_coded(run);
         if let Some(port) = self.port() {
             port.finish(
                 run,
@@ -1042,6 +1057,7 @@ impl Engine {
             .map(|unencodable| self.invalid(value, unencodable));
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, value) };
+        self.forget_coded(run);
         if let Some(port) = self.port() {
             match &refused {
                 None => port.finish(run, Outcome::Returned(&encoder.out)),
@@ -1127,22 +1143,29 @@ impl Engine {
         } else {
             None
         };
-        let code = error
-            .then(|| text(c"code"))
-            .filter(|code| code.str().starts_with("EMBEDDED_"));
-        let refusal = code.as_ref().map(|_| text(c"refusal"));
+        let coded = state(ctx)
+            .coded
+            .iter()
+            .position(|coded| {
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                coded.run == run && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) }
+            })
+            .map(|at| state(ctx).coded.swap_remove(at));
+        self.forget_coded(run);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, thrown) };
+        unsafe {
+            sys::JS_FreeValue(ctx, thrown);
+            if let Some(coded) = &coded {
+                sys::JS_FreeValue(ctx, coded.error);
+            }
+        }
         let data = data.and_then(|(encoder, written)| written.is_ok().then_some(encoder));
         if let Some(port) = self.port() {
             port.finish(
                 run,
                 Outcome::Threw(Thrown {
-                    code: code.as_ref().map(Text::str),
-                    refusal: refusal
-                        .as_ref()
-                        .map(Text::str)
-                        .filter(|refusal| !refusal.is_empty()),
+                    code: coded.as_ref().map(|coded| &*coded.code),
+                    refusal: coded.as_ref().and_then(|coded| coded.refusal.as_deref()),
                     name: name.str(),
                     message: described.as_deref().unwrap_or_else(|| message.str()),
                     stack: stack.str(),
@@ -1179,6 +1202,15 @@ impl Engine {
     fn handled(&mut self, promise: JSValue) {
         let ctx = self.ctx();
         state(ctx).handled(ctx, promise);
+    }
+
+    /// docs/spec/errors/codes.yaml, Forged
+    fn forget_coded(&mut self, run: RunId) {
+        let ctx = self.ctx();
+        for Coded { error, .. } in state(ctx).coded.extract_if(.., |coded| coded.run == run) {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(ctx, error) };
+        }
     }
 
     /// docs/spec/runtime/engine.yaml, Unhandled
@@ -1295,6 +1327,9 @@ impl Drop for Engine {
             for held in state.rejected.drain(..) {
                 sys::JS_FreeValue(ctx, held.promise);
                 sys::JS_FreeValue(ctx, held.reason);
+            }
+            for coded in state.coded.drain(..) {
+                sys::JS_FreeValue(ctx, coded.error);
             }
             for (_, failed) in state.failed.drain() {
                 if let Failed::Rejected(reason) = failed {
@@ -1463,7 +1498,7 @@ fn error(ctx: *mut JSContext, message: &str) -> JSValue {
 }
 
 /// docs/spec/runtime/engine.yaml, Port
-fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
+pub(crate) fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
     let value = error(ctx, rejected.message);
     for (name, text) in [
         (c"name", rejected.name),
@@ -1484,6 +1519,19 @@ fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { define(ctx, value, c"data", data) };
         }
+    }
+    if let Some(code) = rejected.code {
+        let state = state(ctx);
+        state.coded.push(Coded {
+            run: state.segment.run,
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            error: unsafe { sys::JS_DupValue(ctx, value) },
+            code: code.into(),
+            refusal: rejected
+                .refusal
+                .filter(|refusal| !refusal.is_empty())
+                .map(Into::into),
+        });
     }
     value
 }

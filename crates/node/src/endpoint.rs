@@ -448,12 +448,16 @@ fn ended() -> napi::Error {
 #[optimize(size)]
 #[inline(never)]
 fn refused(message: &str) -> napi::Error {
-    napi::Error::new(Status::InvalidArg, message.to_owned())
+    // docs/spec/errors/codes.yaml, Bridged
+    napi::Error::from_reason(binding::Failure::coded("EMBEDDED_INVALID_ARGUMENT", message).bridge())
 }
 
 #[cold]
 #[optimize(size)]
 #[inline(never)]
 fn failed(error: std::io::Error) -> napi::Error {
-    napi::Error::new(Status::GenericFailure, error.to_string())
+    // docs/spec/errors/codes.yaml, Bridged
+    napi::Error::from_reason(
+        binding::Failure::coded("EMBEDDED_RUNTIME", error.to_string()).bridge(),
+    )
 }

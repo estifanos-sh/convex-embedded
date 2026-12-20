@@ -22,10 +22,26 @@ impl Answer {
     }
 }
 
+/// docs/spec/errors/codes.yaml, Bridged
 impl Drop for Answer {
     fn drop(&mut self) {
         if let Some(send) = self.0.take() {
-            send(Self::closed());
+            send(if std::thread::panicking() {
+                panicked()
+            } else {
+                Self::closed()
+            });
         }
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn panicked() -> Message {
+    Reply::failed(&binding::Failure::coded(
+        "EMBEDDED_INVARIANT",
+        "the call panicked",
+    ))
+    .into()
 }

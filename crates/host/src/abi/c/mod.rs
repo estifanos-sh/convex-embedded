@@ -165,8 +165,8 @@ pub unsafe extern "C" fn cem_open_path(
     };
     #[expect(
         clippy::unused_result_ok,
-        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
-            crosses the C ABI"
+        reason = "a panic drops the answer unsent, which answers the caller \
+            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {
@@ -206,8 +206,8 @@ pub unsafe extern "C" fn cem_delete_path(
     let deleted = Settled { context, settle }.once();
     #[expect(
         clippy::unused_result_ok,
-        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
-            crosses the C ABI"
+        reason = "a panic drops the answer unsent, which answers the caller \
+            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || {
         // SAFETY: docs/spec/runtime/host.yaml, Lent
@@ -284,8 +284,8 @@ pub unsafe extern "C" fn cem_place(
     let placed = PlaceReply { context, settle }.once();
     #[expect(
         clippy::unused_result_ok,
-        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
-            crosses the C ABI"
+        reason = "a panic drops the answer unsent, which answers the caller \
+            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {
@@ -333,8 +333,8 @@ pub unsafe extern "C" fn cem_map(root: *const c_char, context: *mut c_void, sett
     let placed = PlaceReply { context, settle }.once();
     #[expect(
         clippy::unused_result_ok,
-        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
-            crosses the C ABI"
+        reason = "a panic drops the answer unsent, which answers the caller \
+            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || {
         // SAFETY: docs/spec/runtime/host.yaml, Lent
@@ -385,8 +385,8 @@ pub unsafe extern "C" fn cem_close(handle: u64, context: *mut c_void, settle: Ce
     let stopped = Settled { context, settle }.once();
     #[expect(
         clippy::unused_result_ok,
-        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
-            crosses the C ABI"
+        reason = "a panic drops the answer unsent, which answers the caller \
+            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || Host::find(handle).close(stopped))).ok();
 }
@@ -398,8 +398,8 @@ pub unsafe extern "C" fn cem_suspend(handle: u64, context: *mut c_void, settle: 
     let settled = Settled { context, settle }.once();
     #[expect(
         clippy::unused_result_ok,
-        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
-            crosses the C ABI"
+        reason = "a panic drops the answer unsent, which answers the caller \
+            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || {
         Host::find(handle).suspend(settled);
@@ -414,8 +414,8 @@ pub unsafe extern "C" fn cem_resume(handle: u64, context: *mut c_void, settle: C
     let resumed = Settled { context, settle }.once();
     #[expect(
         clippy::unused_result_ok,
-        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
-            crosses the C ABI"
+        reason = "a panic drops the answer unsent, which answers the caller \
+            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || Host::find(handle).resume(resumed))).ok();
 }
@@ -437,8 +437,8 @@ pub unsafe extern "C" fn cem_call(
     let answer = Answer::new(Box::new(move |reply| settled.send(reply.join())));
     #[expect(
         clippy::unused_result_ok,
-        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
-            crosses the C ABI"
+        reason = "a panic drops the answer unsent, which answers the caller \
+            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || match request {
         Ok(bytes) => Host::find(handle).call(bytes, answer),

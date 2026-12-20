@@ -1,4 +1,4 @@
-import { EmbeddedInvariantError, errorMessage } from "../lib/error";
+import { EmbeddedInvariantError, storageError } from "../lib/error";
 import { record } from "../lib/record";
 import type { CoreInput, PeersReport } from "./call";
 import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
@@ -165,7 +165,7 @@ export class Peer {
       this.inputs.give({
         kind: "endpoint",
         open: false,
-        failure: { kind: "network", message: errorMessage(error) },
+        failure: { kind: "network", message: storageError(error).message },
       });
     }
   }

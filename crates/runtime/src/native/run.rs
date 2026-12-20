@@ -1,14 +1,15 @@
 //! docs/spec/runtime/engine.yaml, Ended; docs/spec/runtime/modules.yaml, Kind
 
-use crate::engine::{Abort, Failed, state};
+use crate::engine::{Abort, Failed, refused, state};
 use crate::native::{Call, Entry, Fault, entry};
-use crate::port::Kind;
+use crate::port::{Kind, Rejected};
 use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"kind", 0, kind),
     entry(c"importing", 0, importing),
     entry(c"fail", 1, end),
+    entry(c"unsupported", 1, unsupported),
     entry(c"proxy", 1, proxy),
 ];
 
@@ -43,6 +44,24 @@ fn end(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             message,
         },
     );
+    Err(Fault::Thrown)
+}
+
+/// docs/spec/errors/unsupported.yaml, Handles; docs/spec/errors/codes.yaml, Forged
+fn unsupported(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+    let message = call.text(0)?;
+    let error = refused(
+        call.ctx,
+        &Rejected {
+            name: Some("ConvexEmbeddedError"),
+            code: Some("EMBEDDED_UNSUPPORTED"),
+            refusal: None,
+            message: message.str(),
+            data: None,
+        },
+    );
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    unsafe { sys::JS_Throw(call.ctx, error) };
     Err(Fault::Thrown)
 }
 

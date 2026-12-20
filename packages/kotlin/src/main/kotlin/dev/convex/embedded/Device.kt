@@ -182,7 +182,10 @@ internal class Device private constructor(
           },
         )
       } catch (error: IllegalStateException) {
-        continuation.resumeWithException(StoreFailure(error.message ?: "the store failed"))
+        // docs/spec/errors/codes.yaml, Bridged
+        if (continuation.isActive) {
+          continuation.resumeWithException(StoreFailure.bridge(error.message ?: "the store failed"))
+        }
       }
     }
 

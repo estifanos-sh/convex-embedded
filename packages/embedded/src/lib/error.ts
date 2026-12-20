@@ -20,6 +20,7 @@ import type {
 } from "../../../../docs/spec/errors/names.yaml";
 import type {
   Argument,
+  Bridged,
   Definition,
   Inadmissible,
   Invariant,
@@ -131,10 +132,7 @@ export function embeddedFailure(
     if (path !== undefined) return deployedError(source, path, message, data);
     if (data !== undefined) return new ConvexError(data);
     if (name === undefined) return new EmbeddedError("EMBEDDED_STORAGE", message, { cause });
-    // docs/spec/errors/names.yaml, Failure
-    const error = new Error(message);
-    error.name = name;
-    return error;
+    return new ApplicationError(message, name);
   }
   const error = coded(failure, code, cause);
   if (name !== undefined) error.name = name;
@@ -162,13 +160,15 @@ function coded(failure: Failure, code: EmbeddedErrorCode, cause: unknown): Embed
   });
 }
 
-/** {@link Recorded} */
+/** {@link Recorded} {@link Bridged} */
 export function storageError(error: unknown): Error {
-  if (error instanceof Error) {
-    const failure = bridgeFailure(error.message);
-    return failure === undefined ? error : embeddedFailure(failure, error);
-  }
-  return new EmbeddedError("EMBEDDED_STORAGE", String(error));
+  if (error instanceof EmbeddedError || error instanceof ConvexError) return error;
+  if (!(error instanceof Error)) return new EmbeddedError("EMBEDDED_STORAGE", String(error));
+  const failure = bridgeFailure(error.message);
+  if (failure !== undefined) return embeddedFailure(failure, error);
+  return Reflect.has(error, "syscall")
+    ? new EmbeddedError("EMBEDDED_STORAGE", error.message, { cause: error })
+    : new EmbeddedInvariantError(error.message, { cause: error });
 }
 
 function bridgeFailure(text: string): Failure | undefined {
@@ -201,10 +201,7 @@ export function deployedError(
   data: Value | undefined,
 ): Error {
   const text = `[CONVEX ${source}(${path})] ${message}\n  Called by client`;
-  if (data === undefined) {
-    // docs/spec/errors/names.yaml, Deployed
-    return new Error(text);
-  }
+  if (data === undefined) return new ApplicationError(text);
   const error = new ConvexError<Value>(text);
   error.data = data;
   return error;
@@ -411,6 +408,14 @@ export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, 
   if (error.code === "EMBEDDED_INVALID_ARGUMENT" && capability !== undefined)
     return capabilityRefused(capability, error.message);
   return hostedError(error.code, error.message);
+}
+
+/** {@link Recorded} {@link Bridged} */
+export class ApplicationError extends Error {
+  constructor(message: string, name = "Error") {
+    super(message);
+    this.name = name;
+  }
 }
 
 /** {@link Deployed} */
