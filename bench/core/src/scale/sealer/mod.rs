@@ -20,6 +20,7 @@ use value::{Digest, Hex, Value, Writer};
 mod attacks;
 mod frozen;
 pub(super) mod layouts;
+mod needed;
 mod ops;
 
 const TABLE: &str = "vaults";
@@ -930,7 +931,8 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
 /// The `sealer` row: what a deployment's answers make a device seal, counted at `n` and `10n`.
 pub(crate) fn run() -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
-    if attacks::run(&mut lines)? {
+    let attacked = attacks::run(&mut lines)?;
+    if needed::run(&mut lines)? && attacked {
         Ok(lines)
     } else {
         for line in &lines {

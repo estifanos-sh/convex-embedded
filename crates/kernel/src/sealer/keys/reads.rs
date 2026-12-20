@@ -161,9 +161,24 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
+    pub(crate) fn attached(&mut self) {
+        if !self.audiences.values().any(|held| held.need == Need::Read) {
+            return;
+        }
+        for held in self.audiences.values_mut() {
+            if held.need == Need::Read {
+                held.need = Need::Asked;
+            }
+        }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
     pub(super) fn answered_in_session(&mut self, root: &Digest) {
         if let Some(name) = self.roots.get(root)
-            && self.audiences.get(name).is_some_and(Tended::needed)
+            && self
+                .audiences
+                .get(name)
+                .is_some_and(|held| held.needed() && held.root() == Some(*root))
             && let Some(seated) = self.audiences.get_mut(name)
         {
             seated.need = Need::Read;

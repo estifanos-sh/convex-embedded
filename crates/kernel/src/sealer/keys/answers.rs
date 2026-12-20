@@ -367,11 +367,14 @@ impl Keys {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one page of a log: each entry's way of joining it, then whether it read the root whole"
+    )]
     pub(super) fn entries_answered(&mut self, root: Digest, value: &Value) -> bool {
         let Some(Value::Array(entries)) = value.get("entries") else {
             return false;
         };
-        self.answered_in_session(&root);
         self.touched.insert(root);
         let successor = value
             .get("successor")
@@ -458,12 +461,20 @@ impl Keys {
         }
         // docs/spec/sync/keys.yaml, Ordered
         let read = number(value.get("length"));
+        // docs/spec/sync/sealer.yaml, Needed
+        let whole = !stopped
+            && branch.is_none()
+            && ring.active()
+            && read.is_some_and(|read| ring.length() >= read);
         let stalled = ring.behind > ring.length();
         if let Some(read) = read {
             ring.behind = ring.behind.min(read.max(ring.length()));
         }
         let moved = named || kept > 0 || stopped || (stalled && ring.behind <= ring.length());
         let named = ring.name().cloned();
+        if whole {
+            self.answered_in_session(&root);
+        }
         let Some(Name::Account { user }) = named else {
             return moved;
         };

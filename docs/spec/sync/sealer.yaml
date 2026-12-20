@@ -149,10 +149,12 @@ Needed:
     every other stay kept, are verified at each load and open and seal offline as before
     (sync/keys.yaml, Held), and the load reads no audience's rows to find them, so an open costs the
     audiences its session's answers name, never every one the store holds (principles.Cost).
-    Online, a run sealing to a needed audience waits until that audience's entries read has
-    answered in this session, an event its answer ends (fields/sealed.yaml, Unkeyed), unless this
-    device signed its root and holds the whole log (sync/keys.yaml, Hosted), so no device seals to
-    a member a log it stopped reading has since removed; offline it seals against the kept log. A
+    Online, a run sealing or writing keyless to a needed audience waits until that audience's
+    entries read has answered its current root whole, every entry through the length the answer
+    names verified and none refused, since the session's identity read last answered, an event
+    its answer ends (fields/sealed.yaml, Unkeyed), unless this device signed its root and holds the
+    whole log (sync/keys.yaml, Hosted), so no device seals to a member a log it stopped reading has
+    since removed; offline it seals against the kept log. A
     re-key the account's own rotation owes (sync/keys.yaml, Generation) is made in each needed
     audience, and in another once it is needed: until then no device seals to it at the old
     generation, so a removed device reads nothing sealed there after the rotation.

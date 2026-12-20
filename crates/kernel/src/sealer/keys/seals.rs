@@ -47,6 +47,10 @@ impl Keys {
                 false
             }
         };
+        // docs/spec/sync/sealer.yaml, Needed
+        if asking && !self.current(&name) {
+            return Err(Unopened::Unloaded);
+        }
         let account = self.account.as_ref().map(|account| account.root);
         self.sealable(&name, account, resolve, asking)?;
         Ok(keyless)

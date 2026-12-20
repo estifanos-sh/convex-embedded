@@ -101,6 +101,18 @@ impl Bench {
             })
     }
 
+    /// docs/spec/fields/sealed.yaml, Unkeyed
+    pub fn keyless_online(&mut self, audience: (&str, &str)) -> Result<bool, String> {
+        self.keys
+            .keyless(audience, &|_, row| Some(row.to_owned()), true)
+            .map_err(|unsealed| refusal(&unsealed))
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
+    pub fn attached(&mut self) {
+        self.keys.attached();
+    }
+
     /// docs/spec/fields/sealed.yaml, Audience
     pub fn reseal(
         &mut self,

@@ -2406,6 +2406,13 @@ impl Sealer {
         if self.online != online || self.keying != keying || self.identified != identified {
             self.restated = true;
         }
+        // docs/spec/sync/sealer.yaml, Needed
+        if identified
+            && !self.identified
+            && let Some(keys) = self.held.keys_mut()
+        {
+            keys.attached();
+        }
         self.online = online;
         self.keying = keying;
         self.identified = identified;
