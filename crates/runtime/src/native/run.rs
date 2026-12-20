@@ -1,6 +1,6 @@
 //! docs/spec/runtime/engine.yaml, Ended; docs/spec/runtime/modules.yaml, Kind
 
-use crate::engine::{Abort, Failed, carried, refused, state};
+use crate::engine::{Abort, Failed, refused, state};
 use crate::native::{Call, Entry, Fault, entry};
 use crate::port::{Kind, Rejected};
 use crate::sys::{self, JSContext, JSValue};
@@ -10,7 +10,6 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"importing", 0, importing),
     entry(c"fail", 1, end),
     entry(c"unsupported", 1, unsupported),
-    entry(c"carry", 2, carry),
     entry(c"proxy", 1, proxy),
 ];
 
@@ -64,16 +63,6 @@ fn unsupported(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe { sys::JS_Throw(call.ctx, error) };
     Err(Fault::Thrown)
-}
-
-/// docs/spec/errors/codes.yaml, Rethrown
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "a native has the table's signature, which answers a fault"
-)]
-fn carry(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    carried(call.ctx, call.arg(0), call.arg(1));
-    Ok(JSValue::UNDEFINED)
 }
 
 /// docs/spec/runtime/engine.yaml, Ended

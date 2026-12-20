@@ -103,8 +103,32 @@ pub(crate) struct State {
 struct Coded {
     run: RunId,
     error: JSValue,
+    /// docs/spec/errors/codes.yaml, Rethrown
+    message: Option<JSValue>,
     code: Box<str>,
     refusal: Option<Box<str>>,
+}
+
+impl Coded {
+    /// docs/spec/runtime/engine.yaml, Freed
+    unsafe fn free(&self, ctx: *mut JSContext) {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe {
+            sys::JS_FreeValue(ctx, self.error);
+            if let Some(message) = self.message {
+                sys::JS_FreeValue(ctx, message);
+            }
+        }
+    }
+
+    /// docs/spec/errors/codes.yaml, Rethrown
+    fn carried_by(&self, message: JSValue) -> bool {
+        self.message.is_some_and(|own| {
+            own.tag() == sys::JS_TAG_STRING
+                && message.tag() == sys::JS_TAG_STRING
+                && own.ptr() == message.ptr()
+        })
+    }
 }
 
 /// docs/spec/runtime/engine.yaml, Unhandled
@@ -1122,20 +1146,24 @@ impl Engine {
 
     fn threw(&mut self, run: RunId, thrown: JSValue) {
         let ctx = self.ctx();
-        let text = |field: &CStr| -> Text {
+        let field = |field: &CStr| -> JSValue {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe {
                 let value = sys::JS_GetPropertyStr(ctx, thrown, field.as_ptr());
-                let value = if value.is_exception() {
+                if value.is_exception() {
                     sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
                     JSValue::UNDEFINED
                 } else {
                     value
-                };
-                let text = Text::of(ctx, value);
-                sys::JS_FreeValue(ctx, value);
-                text
+                }
             }
+        };
+        let text = |name: &CStr| -> Text {
+            let value = field(name);
+            let text = Text::of(ctx, value);
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(ctx, value) };
+            text
         };
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let error = unsafe { sys::JS_IsError(thrown) };
@@ -1159,26 +1187,40 @@ impl Engine {
         } else {
             None
         };
-        let current = thrown.is_object().then(|| text(c"code"));
+        let code = if thrown.is_object() {
+            field(c"code")
+        } else {
+            JSValue::UNDEFINED
+        };
+        let current = (!code.is_undefined()).then(|| Text::of(ctx, code));
+        // docs/spec/errors/codes.yaml, Rethrown
+        let carrier = if error && code.is_undefined() {
+            field(c"message")
+        } else {
+            JSValue::UNDEFINED
+        };
         // docs/spec/errors/codes.yaml, Forged
         let coded = state(ctx)
             .coded
             .iter()
             .position(|coded| {
                 coded.run == run
-                    && current
-                        .as_ref()
-                        .is_some_and(|current| current.str() == &*coded.code)
-                    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                    && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) }
+                    && (coded.carried_by(carrier)
+                        || current
+                            .as_ref()
+                            .is_some_and(|current| current.str() == &*coded.code)
+                            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                            && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) })
             })
             .map(|at| state(ctx).coded.swap_remove(at));
         self.forget_coded(run);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
+            sys::JS_FreeValue(ctx, code);
+            sys::JS_FreeValue(ctx, carrier);
             sys::JS_FreeValue(ctx, thrown);
             if let Some(coded) = &coded {
-                sys::JS_FreeValue(ctx, coded.error);
+                coded.free(ctx);
             }
         }
         let data = data.and_then(|(encoder, written)| written.is_ok().then_some(encoder));
@@ -1230,9 +1272,9 @@ impl Engine {
     /// docs/spec/errors/codes.yaml, Forged
     fn forget_coded(&mut self, run: RunId) {
         let ctx = self.ctx();
-        for Coded { error, .. } in state(ctx).coded.extract_if(.., |coded| coded.run == run) {
+        for coded in state(ctx).coded.extract_if(.., |coded| coded.run == run) {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, error) };
+            unsafe { coded.free(ctx) };
         }
     }
 
@@ -1352,7 +1394,7 @@ impl Drop for Engine {
                 sys::JS_FreeValue(ctx, held.reason);
             }
             for coded in state.coded.drain(..) {
-                sys::JS_FreeValue(ctx, coded.error);
+                coded.free(ctx);
             }
             for (_, failed) in state.failed.drain() {
                 if let Failed::Rejected(reason) = failed {
@@ -1544,11 +1586,17 @@ pub(crate) fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
         }
     }
     if let Some(code) = rejected.code {
+        // docs/spec/errors/codes.yaml, Rethrown
+        let message = (!rejected.message.is_empty()).then(|| {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_GetPropertyStr(ctx, value, c"message".as_ptr()) }
+        });
         let state = state(ctx);
         state.coded.push(Coded {
             run: state.segment.run,
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             error: unsafe { sys::JS_DupValue(ctx, value) },
+            message,
             code: code.into(),
             refusal: rejected
                 .refusal
@@ -1557,43 +1605,6 @@ pub(crate) fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
         });
     }
     value
-}
-
-/// docs/spec/errors/codes.yaml, Rethrown
-pub(crate) fn carried(ctx: *mut JSContext, from: JSValue, to: JSValue) {
-    let state = state(ctx);
-    let run = state.segment.run;
-    let Some((code, refusal)) = state
-        .coded
-        .iter()
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        .find(|coded| coded.run == run && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, from) })
-        .map(|coded| (coded.code.clone(), coded.refusal.clone()))
-    else {
-        return;
-    };
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        let name = sys::JS_GetPropertyStr(ctx, from, c"name".as_ptr());
-        if name.is_exception() {
-            sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
-        } else {
-            define(ctx, to, c"name", name);
-        }
-        for (key, text) in [(c"code", Some(&*code)), (c"refusal", refusal.as_deref())] {
-            if let Some(text) = text {
-                let text = sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len());
-                define(ctx, to, key, text);
-            }
-        }
-    }
-    self::state(ctx).coded.push(Coded {
-        run,
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        error: unsafe { sys::JS_DupValue(ctx, to) },
-        code,
-        refusal,
-    });
 }
 
 fn throw(ctx: *mut JSContext, message: &str) -> JSValue {

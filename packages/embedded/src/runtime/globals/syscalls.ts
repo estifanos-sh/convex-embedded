@@ -1,13 +1,9 @@
 import { Op } from "../context/port";
 import type { Globals } from "./globals";
-import type { Rethrown } from "../../../../../docs/spec/errors/codes.yaml";
 import type { Handles, Jwt } from "../../../../../docs/spec/errors/unsupported.yaml";
 
-/** {@link Handles} {@link Jwt} {@link Rethrown} */
+/** {@link Handles} {@link Jwt} */
 export class Syscalls {
-  /** {@link Rethrown} */
-  private readonly Error = Error;
-
   constructor(readonly globals: Globals) {}
 
   /** {@link Handles} */
@@ -29,35 +25,9 @@ export class Syscalls {
     return JSON.stringify(await this.globals.port.read(Op.signJwt, options));
   }
 
-  /** {@link Jwt} {@link Rethrown} */
+  /** {@link Jwt} */
   private async asyncSyscall(op: unknown, json: unknown): Promise<string> {
-    try {
-      return op === "1.0/signJwt" ? await this.sign(json) : this.refuse();
-    } catch (error) {
-      throw this.rethrown(error);
-    }
-  }
-
-  /** {@link Rethrown} */
-  private rethrown(error: unknown): unknown {
-    if (typeof error !== "object" || error === null || Object.hasOwn(error, "data")) return error;
-    const Real = this.Error;
-    const run = this.globals.engine.natives.run;
-    const Rethrow = function (message: unknown): object {
-      Reflect.set(globalThis, "Error", Real);
-      const built: object = Reflect.construct(Real, [message]);
-      run.carry(error, built);
-      return built;
-    };
-    Object.defineProperty(error, "data", {
-      get: (): undefined => {
-        Reflect.deleteProperty(error, "data");
-        Reflect.set(globalThis, "Error", Rethrow);
-        return undefined;
-      },
-      configurable: true,
-    });
-    return error;
+    return op === "1.0/signJwt" ? await this.sign(json) : this.refuse();
   }
 
   install(): void {

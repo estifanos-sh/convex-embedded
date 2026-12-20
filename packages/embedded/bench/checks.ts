@@ -181,7 +181,8 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  *   in a nested call, and one that throws after storing stores none; the deployment keeps one copy
  *   of each, the device's upload, every read by minted or hosted id answers the bytes, the
  *   device's `signJwt` is the deployment's to answer, and a device-only action's
- *   `createFunctionHandle` and `log.audit` are refused `EMBEDDED_UNSUPPORTED` (`stored.ts`).
+ *   `createFunctionHandle` and `log.audit` and a device-only mutation's `signJwt` are refused
+ *   `EMBEDDED_UNSUPPORTED` (`stored.ts`).
  * - `nested`: {@link Seated}: what a replicated mutation's run spends, and what its nested calls
  *   carry, grow linearly with its nested calls; a call chained off an un-awaited one lands or the
  *   record is refused typed; and a run past Convex's 16 MiB of reads is refused where Convex's

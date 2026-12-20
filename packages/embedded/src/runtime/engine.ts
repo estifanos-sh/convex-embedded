@@ -4,7 +4,6 @@ import type { NativeShim } from "./chunks";
 import type { Described } from "./registry";
 import type { IntlNatives } from "./globals/intl/natives";
 import type { Handles } from "../../../../docs/spec/errors/unsupported.yaml";
-import type { Rethrown } from "../../../../docs/spec/errors/codes.yaml";
 import type {
   Asked,
   Cloned,
@@ -60,8 +59,6 @@ export interface NativeRun {
   fail(message: string): never;
   /** {@link Handles} */
   unsupported(message: string): never;
-  /** {@link Rethrown} */
-  carry(from: unknown, to: unknown): void;
   /** {@link Cloned} */
   proxy(value: unknown): boolean;
 }

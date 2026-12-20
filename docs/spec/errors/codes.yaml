@@ -10,21 +10,23 @@ Typed:
 Forged:
   rule: >-
     Only Embedded sets an `EMBEDDED_*` code. A device run's failure carries one only where the
-    value it threw is the error the engine built for a port's refusal in that run, with the code
-    and refusal the engine recorded as it built it (runtime/engine.yaml, Returned), the shim's
-    refusal of a part of Convex the device lacks among them (errors/unsupported.yaml); an
-    application's error with a `code` property, or a refusal whose `code` it rewrote, fails as the
-    application's error, its name, message and data as Convex answers them, so no application
-    steers the host's recovery (a reopen on `EMBEDDED_COMMIT_INDETERMINATE`) with a code.
+    value it threw is the error the engine built for a port's refusal in that run, or that
+    refusal's rethrow (Rethrown), with the code and refusal the engine recorded as it built it
+    (runtime/engine.yaml, Returned), the shim's refusal of a part of Convex the device lacks among
+    them (errors/unsupported.yaml); an application's error with a `code` property, or a refusal
+    whose `code` it rewrote, fails as the application's error, its name, message and data as
+    Convex answers them, so no application steers the host's recovery (a reopen on
+    `EMBEDDED_COMMIT_INDETERMINATE`) with a code.
   from: [Typed, principles.Convex]
 
 Rethrown:
   rule: >-
-    A port's refusal keeps its code through convex-js's rethrow of a failed syscall
-    (`performAsyncSyscall` throws `new Error(e.message)`): the error that rethrow builds, in the
-    same run and with nothing of the application's running between the refusal's catch and its
-    construction, is recorded with the refusal's name, code and refusal as the refusal itself is
-    (Forged), so a typed failure never reaches a handler untyped.
+    convex-js rethrows a failed syscall as `new Error(e.message)` (or `ConvexError`), which QuickJS
+    builds holding the very string it was given. So an `Error` with no `code` whose own message is
+    the very string the engine built for a port's refusal in that run is that refusal's rethrow,
+    and its failure carries the refusal's code; the application sees exactly Convex's error, and
+    no global changes. Only the engine holds that string's identity, so no application forges it;
+    a refusal with an empty message has none.
   from: [Forged, principles.Typed, principles.Convex]
 
 Bridged:

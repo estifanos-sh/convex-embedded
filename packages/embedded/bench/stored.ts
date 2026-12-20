@@ -121,7 +121,8 @@ type Folder = {
  * 4. `sign`: the device's run of `attachments:sign` is the deployment's to answer (a token online,
  *    and offline once it is reached, `mutations/replay.yaml`, Deployment); the deployment's own run is
  *    reported as it answers. A device-only action's `createFunctionHandle`
- *    and `log.audit` (`linear/local/files.ts`, `fileSyscall`) are refused `EMBEDDED_UNSUPPORTED`.
+ *    and `log.audit` (`linear/local/files.ts`, `fileSyscall`), and a device-only mutation's
+ *    `signJwt` (`fileSigned`), are refused `EMBEDDED_UNSUPPORTED`.
  * 5. `walked`: `attachments:storeWalked`, run by the device online and offline and by the
  *    deployment, stores a file and schedules a job, then walks `_storage` and
  *    `_scheduled_functions` newest first in the same run.
@@ -309,6 +310,9 @@ export class StoredCheck {
           `sign: the device's ${syscall} syscall answered ${syscalls[syscall] ?? "a value"}`,
         );
     }
+    const unsigned = await failed(() => device.mutation(files.fileSigned, {}));
+    if (unsigned !== "EMBEDDED_UNSUPPORTED")
+      failures.push(`sign: the device-only mutation's signJwt answered ${unsigned ?? "a token"}`);
     let signed: string;
     try {
       const token = String(await hosted.mutation(sign, { subject: run }));

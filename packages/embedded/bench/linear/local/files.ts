@@ -1,8 +1,8 @@
-import { log, makeFunctionReference } from "convex/server";
+import { log, makeFunctionReference, signJwt } from "convex/server";
 import { v, type GenericId } from "convex/values";
 
 import { local } from "../convex/_embedded/local";
-import type { Bundled, Handles } from "../../../../../docs/spec/errors/unsupported.yaml";
+import type { Bundled, Handles, Jwt } from "../../../../../docs/spec/errors/unsupported.yaml";
 
 /**
  * A file of `bytes` bytes stored on the device, built of one page's Blob: React Native's `Blob`
@@ -53,11 +53,26 @@ const attach = makeFunctionReference<
 export const fileSyscall = local.action({
   args: { syscall: v.union(v.literal("handle"), v.literal("audit")) },
   handler: async (_, { syscall }): Promise<string | null> => {
-    if (syscall === "handle")
-      return String(Reflect.get(Reflect.get(globalThis, "Convex"), "asyncSyscall"));
+    if (syscall === "handle") {
+      const asyncSyscall: unknown = Reflect.get(Reflect.get(globalThis, "Convex"), "asyncSyscall");
+      if (typeof asyncSyscall !== "function") return "no asyncSyscall";
+      return String(
+        await Reflect.apply(asyncSyscall, undefined, [
+          "1.0/createFunctionHandle",
+          JSON.stringify({ functionReference: "attachments:attach" }),
+        ]),
+      );
+    }
     await log.audit({ event: "fileSyscall" });
     return null;
   },
+});
+
+/** A device-only mutation's convex/server `signJwt`, which no device can sign: {@link Jwt}. */
+export const fileSigned = local.mutation({
+  args: {},
+  handler: async (): Promise<string> =>
+    await signJwt({ claims: { sub: "device", aud: "device" }, expiresInSeconds: 60 }),
 });
 
 export const fileAttached = local.action({
