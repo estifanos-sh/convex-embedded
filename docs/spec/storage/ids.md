@@ -169,9 +169,7 @@ An unsettled row's id goes as minted only behind the record inserting it, in the
 later one, so a chain of writes each naming the row the last inserted goes as one batch; before the
 function's argument validator runs, the deployment maps each minted argument id to the row a replay
 inserted for it, an earlier batch-mate's included, and each other one to an id of its table naming
-no row. A write queued on a row whose insert the deployment refused settles refused with that
-refusal's cause, never `NOT_FOUND` from reading the row missing, and so does every write chained
-behind it.
+no row, so a write built on a refused insert reads it missing.
 
 ## Absent
 
