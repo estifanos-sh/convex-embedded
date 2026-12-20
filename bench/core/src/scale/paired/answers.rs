@@ -5,8 +5,9 @@
 //! its account scope's fold unit, then one no frame of hers ever touched, each alone on its watch
 //! (`structured:held`). The deployment renames each `n` times, then `10n`. An answer of the
 //! untouched sheet makes main's one component call, the page's keys (`rows.page`), and spends what
-//! it spent on main; an answer of the renamed sheet reads its fold units in that same call, a
-//! document each more (docs/spec/sync/peers.yaml, Scope, Ranked; principles.Cost; owner ruling 12-10).
+//! it spent on main; an answer of the renamed sheet reads its fold units from the row it returns,
+//! held in the row's reserved field, and so reads no document more (docs/spec/runtime/schema.yaml,
+//! Versioned; docs/spec/sync/peers.yaml, Scope, Ranked; principles.Cost; owner ruling 12-10).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -86,7 +87,7 @@ fn watched(world: &mut World, (run, watch): (&str, u32), held: bool) -> Result<(
 }
 
 /// Each sheet's answers at `n` and `10n` renames, the untouched's, then the framed's, and the fold
-/// units the deployment keeps of the framed sheet, the untouched holding none.
+/// units the framed sheet's row holds in its reserved field, the untouched holding none.
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<([[Answered; 2]; 2], u64), String> {
     let mut world = World {
         socket: Socket::open(program)?,
@@ -132,7 +133,13 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<([[Answered; 2]; 2]
         renamed(&mut world, UNTOUCHED.0, N)?,
         renamed(&mut world, UNTOUCHED.0, 10 * N)?,
     ];
-    let units = world.socket.documents("roomUnits")?;
+    let units = world
+        .socket
+        .rows("sheets")?
+        .iter()
+        .filter(|row| row["run"] == FRAMED.0)
+        .map(|row| row["embedded"]["units"].as_array().map_or(0, Vec::len) as u64)
+        .sum();
     world.socket.close();
     Ok(([untouched, framed], units))
 }
@@ -192,10 +199,10 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
         within(
             "core plain answers",
-            "documents an answer of a plain row its account scope rendered reads: the untouched's and its units",
+            "documents an answer of a plain row its account scope rendered reads: the untouched's, its units in the row",
             "documents per answer",
             N,
-            read(&large) + units,
+            read(&large),
             read(&framed_small),
             read(&framed_large),
         ),

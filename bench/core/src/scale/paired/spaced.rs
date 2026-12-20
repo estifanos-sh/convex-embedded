@@ -61,7 +61,7 @@ const HELD: u64 = 3;
 /// block once and each write reads the row it rewrites, as Convex's patch does, and the push reads
 /// each row its records name once before any record runs, its `S`: the one block row here, `r` = 1
 /// (fields/log.yaml, Hold; mutations/nested.yaml, Snapshot).
-const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
+const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 14] = [
     (
         "blocks",
         [2, 0, 1],
@@ -82,7 +82,6 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
         [1, 0, 0],
         "sync/peers.yaml, Ranked",
     ),
-    ("roomUnits", [0, 2, 2], [0, 1, 1], "sync/peers.yaml, Ranked"),
     (
         "chunkHeads",
         [0, 1, 0],
@@ -127,8 +126,8 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
 /// The most splits each member makes offline after a depth's keystrokes: a line split patches its
 /// block, inserts a sibling and rewrites the page's order row, so its push writes several rows.
 const SPLITS: u64 = 19;
-/// The page's room tables a split writes, each with its held fields.
-const ROOMED: [(&str, u64); 2] = [("blocks", HELD), ("orders", 0)];
+/// The page's room tables a split writes.
+const ROOMED: [&str; 2] = ["blocks", "orders"];
 
 /// F1: the text lengths a member types into while another follows, one tenfold the other.
 const LENGTHS: [usize; 2] = [200, 2_000];
@@ -141,7 +140,7 @@ const LANDINGS: [&str; 4] = ["chunks", "status", "markers", "follow"];
 const FOLLOWS: &str = "F1: the bytes a follower is handed a remote keystroke into a held text, at 10x the text within 1.6x of 1x (principles.Cost)";
 
 const UNFLOORED: &str = "a warm push reads and writes no table without a floor at depths 1, 19 and 1000 (principles.Cost)";
-const SPLIT: &str = "a split push reads at most 2(1 + f) and writes at most 1 + f roomUnits documents for each room row it writes, f its held fields, after 1, 19 and 19 splits a member (sync/peers.yaml, Ranked)";
+const SPLIT: &str = "a split push of n records writing r room rows writes its room tables at most 3n + r times and reads them at most twice that: each record's own three writes and each row's units rendered once into its reserved field, however many records write it, after 1, 19 and 19 splits a member (runtime/schema.yaml, Versioned; sync/peers.yaml, Ranked)";
 const CONFLICTS: &str = "two members' pushes and their settles meet no write conflict at depths 1, 19 and 1000 (fields/log.yaml, Root, Spelled; owner rulings 11-03, 11-14)";
 const CALLS: &str = "a push and a settle each make exactly one component call (mutations/replay.yaml, Admitted; owner ruling 11-09)";
 const CUT: &str = "F3: a member whose socket the deployment refuses while its network stays up shows a co-member's new page in its watched page list, from its store (sync/status.yaml, States; queries/watches.yaml, Connected)";
@@ -163,8 +162,8 @@ struct Spaced {
     /// The most documents one push read and wrote of each table.
     most_tables: BTreeMap<String, (u64, u64)>,
     beyond: BTreeMap<String, Beyond>,
-    /// The split round's pushes: their count, those past the per-row roomUnits floor, the
-    /// furthest past as its room rows written, roomUnits read and written, and floor read and
+    /// The split round's pushes: their count, those past the per-row floor, the
+    /// furthest past as its room rows written, room tables read and written, and floor read and
     /// written, and those its OCC check met.
     split: Split,
     /// The first keystroke's pushes: their count, and their tables' most a push.
@@ -192,14 +191,14 @@ struct Spaced {
     failures: Vec<String>,
 }
 
-/// The split round's pushes against the per-row roomUnits floor.
+/// The split round's pushes against the per-row floor of their room tables.
 #[derive(Default)]
 struct Split {
     splits: u64,
     pushes: u64,
     past: u64,
     furthest: Option<[u64; 5]>,
-    /// The push that read the most roomUnits documents, as `furthest`.
+    /// The push that read the most room-table documents, as `furthest`.
     largest: [u64; 5],
     conflicted: u64,
     /// Each conflict a split push met, `pair table.index[fields]`, and the pushes it met.
@@ -223,7 +222,7 @@ impl Split {
                 }
             }
             self.conflicted += u64::from(met);
-            let measured = rendered(&push["tabled"]);
+            let measured = rendered(&push["tabled"], count(&push["sent"]));
             if measured[1] > self.largest[1] {
                 self.largest = measured;
             }
@@ -239,23 +238,24 @@ impl Split {
     }
 }
 
-/// A split push's room rows written, its roomUnits read and written, and their floor: each room
-/// row it wrote renders its plain unit and each held field once (sync/peers.yaml, Ranked).
-fn rendered(tabled: &serde_json::Value) -> [u64; 5] {
+/// The writes a split record makes of the room tables itself: its block patched, its sibling
+/// inserted and the page's order row rewritten.
+const SPLIT_WRITES: u64 = 3;
+
+/// A split push's room rows written, its room tables' documents read and written, and their floor
+/// for its `records`: each record's own writes, and each room row it wrote rendered once more, its
+/// plain unit and each held field into its reserved field however many records write it; each
+/// write read at most twice, by its record and by the patch that rewrites it, as Convex's patch
+/// reads (runtime/schema.yaml, Versioned; sync/peers.yaml, Ranked).
+fn rendered(tabled: &serde_json::Value, records: u64) -> [u64; 5] {
     let (mut rows, mut read, mut written) = (0, 0, 0);
-    for (table, held) in ROOMED {
-        let wrote = count(&tabled["rows"][table]);
-        rows += wrote;
-        read += 2 * wrote * (1 + held);
-        written += wrote * (1 + held);
+    for table in ROOMED {
+        rows += count(&tabled["rows"][table]);
+        read += count(&tabled["read"][table]);
+        written += count(&tabled["written"][table]);
     }
-    [
-        rows,
-        count(&tabled["read"]["roomUnits"]),
-        count(&tabled["written"]["roomUnits"]),
-        read,
-        written,
-    ]
+    let floor = SPLIT_WRITES * records + rows;
+    [rows, read, written, 2 * floor, floor]
 }
 
 /// A table some warm push passed its [`FLOOR`] in: the pushes that did, the most documents one
@@ -1245,7 +1245,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 "past floor": spaced.beyond.iter().map(|(table, beyond)| (table.clone(), serde_json::json!({ "pushes": beyond.pushes, "most past": beyond.past, "records, read, written": beyond.furthest }))).collect::<BTreeMap<_, _>>(),
                 "push tables a keystroke": split(&spaced.tables, keystrokes),
                 "push tables most a push": spaced.most_tables.iter().map(|(table, (read, written))| (table.clone(), [read, written])).collect::<BTreeMap<_, _>>(),
-                "split": { "splits a member": spaced.split.splits, "pushes": spaced.split.pushes, "past the per-row floor": spaced.split.past, "furthest past: room rows, roomUnits read, written, floor read, written": spaced.split.furthest, "most read: room rows, roomUnits read, written, floor read, written": spaced.split.largest, "conflicted pushes": spaced.split.conflicted, "conflicts": spaced.split.conflicts },
+                "split": { "splits a member": spaced.split.splits, "pushes": spaced.split.pushes, "past the per-row floor": spaced.split.past, "furthest past: room rows, room tables read, written, floor read, written": spaced.split.furthest, "most read: room rows, room tables read, written, floor read, written": spaced.split.largest, "conflicted pushes": spaced.split.conflicted, "conflicts": spaced.split.conflicts },
                 "first keystroke": { "pushes": spaced.cold.0, "tables most a push": spaced.cold.1.iter().map(|(table, (read, written))| (table.clone(), [read, written])).collect::<BTreeMap<_, _>>() },
                 "component calls a push": { "most": spaced.most.0, "fewest": spaced.fewest.0, "by name": spaced.crossed, "nested included": spaced.components },
                 "settles": spaced.settles,
