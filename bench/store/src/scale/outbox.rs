@@ -107,7 +107,8 @@ use super::store::{
     faulted as probe_faulted, filed as probe_filed, foreign as probe_foreign,
     relocated as probe_relocated, retyping as probe_retyping, revived as probe_revived,
     rotted as probe_rotted, stranded as probe_stranded, uncarried as probe_uncarried,
-    unkept as probe_unkept, unpaid as probe_unpaid, wiped as probe_wiped,
+    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
+    wiped as probe_wiped,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -533,6 +534,39 @@ fn filled(n: usize) -> Result<bool, String> {
             large as u64,
         );
     }
+    let dir = std::env::temp_dir().join("device-harness");
+    let (small, large) = (
+        probe_unwritten(&dir, n).map_err(|error| error.to_string())?,
+        probe_unwritten(&dir, 10 * n).map_err(|error| error.to_string())?,
+    );
+    for unwritten in [&small, &large] {
+        println!(
+            "F13 a mutation a full disk refused: answered {} {}, ended {}, later call {}",
+            unwritten.code.unwrap_or("none"),
+            unwritten.refusal.unwrap_or("none"),
+            unwritten.ended,
+            unwritten.later
+        );
+    }
+    let answered = |unwritten: &super::store::Unwritten| {
+        unwritten.code == Some("EMBEDDED_STORAGE")
+            && unwritten.refusal == Some("full")
+            && !unwritten.ended
+            && unwritten.later
+    };
+    pass &= each(
+        item,
+        "a mutation a full disk refused: answered EMBEDDED_STORAGE full at its call, the instance serving on",
+        (answered(&small), answered(&large)),
+    );
+    pass &= super::none(
+        item,
+        "a mutation a full disk refused: rows and queued calls it left",
+        "items",
+        n as u64,
+        small.rows + small.queued,
+        large.rows + large.queued,
+    );
     Ok(pass)
 }
 
@@ -2061,6 +2095,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("faulted") => Some(faulted(3)),
         Some("unclosed") => Some(unclosed(10)),
         Some("unpaid") => Some(unpaid(1)),
+        Some("filled") => Some(filled(n)),
         Some("reopened") => Some(reopened(10_000, 7)),
         Some("held") => Some(cut_held(&std::env::temp_dir().join("device-harness"), n)),
         Some("corrupt") => Some(super::corrupt::run(

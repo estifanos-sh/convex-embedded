@@ -262,7 +262,7 @@ impl File for CountedFile {
         }
         let end = at + bytes.len() as u64;
         let room = self.counts.full.load(Ordering::Relaxed);
-        if room > 0 && bytes.len() as u64 > room {
+        if room > 0 && end.saturating_sub(size) > room {
             return Err(Error::Full {
                 file: self.class.label().to_owned(),
                 detail: "the disk is full".to_owned(),

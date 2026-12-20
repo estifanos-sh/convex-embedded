@@ -5,8 +5,8 @@ use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
     ColumnDef, EmbeddedStore, FileStoreInput, IndexDef, Rejection, RemoteRowTarget,
-    RemoteSettlementOutcome, RunEffects, RunFinish, RunWrite, StorageError, StoreSchema, TableDef,
-    TablePlacement, Value,
+    RemoteSettlementOutcome, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
+    StoreSchema, TableDef, TablePlacement, Value,
 };
 use value::Object;
 
@@ -294,6 +294,97 @@ pub fn unkept(dir: &Path, held: usize) -> Result<(bool, u64), StorageError> {
     Ok((failed, rows))
 }
 
+/// docs/spec/storage/outbox.md, Withdrawn: what a replicated mutation of `held` rows answered at
+/// its call once a full disk refused its write, and what it left.
+pub struct Unwritten {
+    pub code: Option<&'static str>,
+    pub refusal: Option<&'static str>,
+    pub ended: bool,
+    pub rows: u64,
+    pub queued: u64,
+    pub later: bool,
+}
+
+fn pushed(store: &EmbeddedStore, id: &str, held: usize, body: &Value) -> Result<(), StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: id.to_owned(),
+            function: "notes:put".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: None,
+            declared: Vec::new(),
+        }),
+    })?;
+    for at in 0..held {
+        let write = RunWrite::Insert {
+            table: NOTES.to_owned(),
+            id: note(at),
+            root: true,
+        };
+        let mut row = Object::new();
+        row.insert("text", body.clone());
+        store
+            .run()
+            .write(&write, ROOM, &Value::Object(row).encode())?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
+/// docs/spec/storage/outbox.md, Withdrawn: a full disk with less room than one piece of the
+/// outbox's frame refuses the write that would grow the file past it; the cut of what the write
+/// laid overwrites bytes the file already holds, which such a disk takes.
+pub fn unwritten(dir: &Path, held: usize) -> Result<Unwritten, StorageError> {
+    const FULL: usize = storage::STEP / 16;
+    let path = fresh(dir, &format!("scale-unwritten-{held}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&keeping())?;
+    store.outbox().carried()?;
+    storage::FILES.fill(FULL as u64);
+    let refused = pushed(&store, "refused", held, &noise(2 * storage::STEP)).err();
+    storage::FILES.fill(0);
+    let ended = store.ended();
+    let later = !ended && pushed(&store, "later", 0, &body(16)).is_ok();
+    drop(store);
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&keeping())?;
+    let rows = u64::try_from(store.doc().count().read(NOTES)?).unwrap_or_default();
+    let queued = store
+        .outbox()
+        .carry(&[])?
+        .replays
+        .iter()
+        .filter(|call| call.id == "refused")
+        .count() as u64;
+    store.close()?;
+    Ok(Unwritten {
+        code: refused.as_ref().map(StorageError::code),
+        refusal: refused.as_ref().and_then(StorageError::refusal),
+        ended,
+        rows,
+        queued,
+        later,
+    })
+}
+
 /// docs/spec/storage/outbox.md, Kept, Restored: one file of `size` bytes awaiting upload, kept
 /// and then restored, each counted; and whether it came back whole.
 pub fn filed(dir: &Path, size: usize) -> Result<(Carry, Carry, bool), StorageError> {
@@ -486,10 +577,10 @@ pub fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
     Ok(older)
 }
 
-/// docs/spec/storage/outbox.md, Restored. The disk fills between the copies: every write past
-/// [`FULL`] fails, which the older copy's small rows never make and the newer copy's rows, whose
-/// frames the log writes a window at a time, each do: [`noise`], for a batch the packer shrinks
-/// to less than [`FULL`] would write past the full disk unmet.
+/// docs/spec/storage/outbox.md, Restored. The disk fills between the copies: every write that
+/// would grow a file by more than [`FULL`] fails, which the older copy's small rows never make and
+/// the newer copy's rows, whose frames the log writes a window at a time, each do: [`noise`], for
+/// a batch the packer shrinks to less than [`FULL`] would write past the full disk unmet.
 pub fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
     const FULL: usize = storage::STEP / 16;
     let path = fresh(dir, &format!("scale-doubled-full-{held}"));
@@ -514,8 +605,7 @@ pub fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
     storage::FILES.fill(FULL as u64);
     let failed = store.outbox().restore_all().is_err();
     storage::FILES.fill(0);
-    // The full disk ends the instance (docs/spec/storage/end.md, Sync), which the core opens
-    // again (Reopen), and that open's restore reads the kept copy again.
+    // The next open's restore reads the kept copy again (docs/spec/storage/end.md, Reopen).
     drop(store);
     let store = reopen(&path, false)?;
     store.migration().prepare(&keeping())?;

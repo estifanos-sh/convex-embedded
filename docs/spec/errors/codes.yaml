@@ -156,8 +156,10 @@ Storage:
     `EMBEDDED_STORAGE` with the `refusal` `full`, from the shared `STORAGE_CODES`, named in
     `EmbeddedError.refusal` and carried as the binding's `refusal` alike, so an app can tell running
     out of space from any other storage failure; it is still a failure a retry may clear once space
-    is freed. A refusal no retry clears takes the code whose meaning it has: a Keychain access group
-    the entitlements do not grant is the client's option refused, `Argument`.
+    is freed. A commit whose write the disk refused answers it at its call once the outbox has cut
+    what the write laid (storage/outbox.md, Withdrawn). A refusal no retry clears takes the code
+    whose meaning it has: a Keychain access group the entitlements do not grant is the client's
+    option refused, `Argument`.
   from: [Typed, principles.NoLoss]
 
 Runtime:
