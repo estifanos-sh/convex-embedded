@@ -21,7 +21,8 @@ Barrier:
     first after a restart too, for the rows are the store's; the device reports itself owed only
     while a call waits, so a row held with none waiting moves no count. So the deployment's run reads every
     earlier write of the device as Convex runs a client's mutations in order, later pushes sent
-    once it is answered, while later mutations still run and resolve on the device. A device's
+    once it is answered, while later mutations still run and resolve on the device; the barrier
+    outlives a close and a relaunch with the call that waits at it (Offline). A device's
     call of a mutation the deployment alone runs is the same barrier, for Convex orders every
     mutation of one client: out of reach it waits rather than run on the device, at its barrier
     alone, so one with no push unsettled before it and no row held waits only for a session, as
@@ -56,9 +57,16 @@ Offline:
     throwing call only where no deployment can: none is configured, or replication ended for good
     (sync/replication.yaml, Terminal). A call still at its barrier when that becomes so runs on the
     device again and its outcome is the answer; one past its barrier answers as a mutation the
-    deployment alone runs does (runtime/kernel.yaml, Sessioned). A waiting call is held in memory
-    as Convex's client holds its own: a store that closes answers it as it answers every
-    unanswered call, and a relaunch does not send it. Reach decides one thing only, when a
+    deployment alone runs does (runtime/kernel.yaml, Sessioned). A waiting call is durable, for
+    the whole point of the store is that writes are: the turn that defers it lays it in the outbox,
+    its barrier kept beside it (storage/outbox.md, Forwarded), so a store that closes answers its
+    caller as it answers every unanswered call and keeps the call, a relaunch places it again at its
+    barrier and sends it, and a store emptied meanwhile replays it with every live call in written
+    order (storage/outbox.md, Reconcile). Every answer but the close's settles it, so an answered
+    call never goes again; with no caller left, its answer reaches its client's receipt where it
+    kept one (runtime/tabs.yaml, Receipt) and a refusal the core's trace with its typed code. One
+    sent before a close that took its answer runs once: the deployment answers its resend from its
+    receipt (storage/outbox.md, Twice). Reach decides one thing only, when a
     mutation waiting on an unreached field (runtime/kernel.yaml, Loaded) stops waiting for the
     field and waits for the deployment. The deployment is out of reach while the host reports its network down, whatever
     the attempts counted, and once an attempt of the session failed since it last answered and no

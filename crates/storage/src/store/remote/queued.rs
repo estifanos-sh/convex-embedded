@@ -248,6 +248,56 @@ impl Txn<'_> {
         Ok(std::borrow::Cow::Owned(value))
     }
 
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(in super::super) fn forward_queue(
+        &self,
+        mutation_id: &str,
+        (path, args): (&str, &value::Value),
+        forwarded: crate::types::Forwarded,
+    ) -> Result<(), StorageError> {
+        let args = self.hosted_value(args)?;
+        self.driver.outbox_stage(crate::outbox::Frame::patched(
+            mutation_id.to_owned(),
+            self.identity_key.read().as_ref().to_owned(),
+            path,
+            &args,
+            &[],
+            &[],
+            &[],
+            None,
+        ))?;
+        self.origin_record_put(
+            mutation_id.as_bytes(),
+            &crate::types::Origin::PushForwarded(forwarded),
+        )
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(in super::super) fn forward_read(
+        &self,
+        mutation_id: &str,
+    ) -> Result<Option<crate::types::Forwarded>, StorageError> {
+        let identity = self.identity_key.read();
+        let kind = OriginKind::PushForwarded as i64;
+        let Some(record) = self.driver.keys(&mut |keys| {
+            keys.origin_read(keys.generation, &identity, kind, mutation_id.as_bytes())
+        })?
+        else {
+            return Ok(None);
+        };
+        match crate::types::Origin::decode(kind, &record.payload)? {
+            crate::types::Origin::PushForwarded(forwarded) => Ok(Some(forwarded)),
+            _ => Ok(None),
+        }
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(in super::super) fn forward_settle(&self, mutation_id: &str) -> Result<(), StorageError> {
+        self.driver
+            .outbox_stage(crate::outbox::Frame::Settled(mutation_id.to_owned()))?;
+        self.origin_delete(OriginKind::PushForwarded, mutation_id.as_bytes())
+    }
+
     pub(in super::super) fn queued_push_held_write(
         &self,
         mutation_id: &str,

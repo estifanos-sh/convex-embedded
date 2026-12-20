@@ -123,7 +123,11 @@ export class Call {
       audiences: this.#audiences(handed),
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
     };
-    const crossed = await ctx.runMutation(this.installation.component.fields.push, args);
+    const crossed = await ctx.runMutation(this.installation.component.fields.push, {
+      request: args,
+    });
+    if (!("final" in crossed))
+      throw hostedError("EMBEDDED_INVARIANT", "a batch's crossing answered a forwarded call's");
     await this.#enter(crossed.final);
     await new Settles(ctx.scheduler).rows(Paged.decode(crossed.final.woken));
     return await this.#answers(crossed);

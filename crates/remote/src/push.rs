@@ -708,6 +708,7 @@ pub(crate) struct Forward<'a> {
     pub replica: &'a ReplicaId,
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
+    pub mutation: &'a str,
     pub function: &'a str,
     pub args: crate::ConvexArgs,
 }
@@ -718,6 +719,7 @@ impl Forward<'_> {
             .text("kind", "forward")
             .text("replicaId", self.replica.as_str())
             .text("contract", &self.runtime.contract_id)
+            .text("mutationId", self.mutation)
             .text("functionName", self.function)
             .value("args", Value::Object(self.args));
         if self.root == self.replica {

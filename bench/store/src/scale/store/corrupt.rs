@@ -226,7 +226,7 @@ fn meet(
                 }
                 std::fs::write(&segment, &bytes).map_err(|error| io(&error))?;
             }
-            store.outbox().carry().err()
+            store.outbox().carry(&[]).err()
         }
         Flaw::Arena => chunk(store, content).err(),
         Flaw::Record => {
@@ -292,7 +292,7 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
         opens += 1;
     }
     let emptied = store.emptied();
-    let calls = store.outbox().carry()?;
+    let calls = store.outbox().carry(&[])?.replays;
     let after = storage::FILES.read();
     let work =
         before

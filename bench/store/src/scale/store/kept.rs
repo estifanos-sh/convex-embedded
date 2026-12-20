@@ -678,7 +678,7 @@ pub fn relocated(dir: &Path, held: usize) -> Result<Relocated, StorageError> {
     let store =
         EmbeddedStore::open_emptied(&path, "selector", "identity", seed, crate::KEY, inputs.now)?;
     store.migration().prepare(&keeping())?;
-    if !store.outbox().carry()?.is_empty() {
+    if !store.outbox().carry(&[])?.replays.is_empty() {
         return Err(StorageError::Invariant(
             "the probe's settled calls replayed again".to_owned(),
         ));
@@ -770,7 +770,7 @@ fn kept_again(
     let store = reopen(path, true)?;
     store.migration().prepare(&keeping())?;
     let mut replayed = Vec::new();
-    for (at, call) in store.outbox().carry()?.into_iter().enumerate() {
+    for (at, call) in store.outbox().carry(&[])?.replays.into_iter().enumerate() {
         let inserts = call
             .inserts
             .iter()

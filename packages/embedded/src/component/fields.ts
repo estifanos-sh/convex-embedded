@@ -20,7 +20,7 @@ import { Pass } from "./pass";
 import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
-import { crossAnswerValidator, crossingValidator } from "../server/batch";
+import { crossAnswerValidator, crossingValidator, forwardedValidator } from "../server/batch";
 import { unitValidator, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { cursorValidator, tailedValidator } from "./sequenced/answers";
@@ -955,12 +955,33 @@ export const digest = query({
 /** {@link Hold}, {@link Calls} */
 export const push = mutation({
   get args() {
-    return crossingValidator().fields;
+    // docs/spec/storage/outbox.md, Twice
+    const forwarded = v.object({
+      replicaId: v.string(),
+      mutationId: v.string(),
+      answered: v.optional(forwardedValidator()),
+    });
+    return { request: v.union(crossingValidator(), v.object({ forwarded })) };
   },
   get returns() {
-    return crossAnswerValidator();
+    return v.union(
+      crossAnswerValidator(),
+      v.object({ kept: v.union(forwardedValidator(), v.null()) }),
+    );
   },
-  handler: (ctx, args) => new Cross(ctx, args).run(),
+  handler: async (ctx, { request }) => {
+    if (!("forwarded" in request)) return await new Cross(ctx, request).run();
+    // docs/spec/storage/outbox.md, Twice
+    const { replicaId, mutationId, answered } = request.forwarded;
+    const { hex: writer } = Writer.replica(replicaId);
+    const ready = (await Replicas.row(ctx.db, writer))?.readyThrough ?? -1;
+    const kept = await Receipts.forwarded(
+      ctx.db,
+      { writer, ready, forwarded: mutationId },
+      answered,
+    );
+    return { kept };
+  },
 });
 
 /** {@link Adopted}, {@link Shown} */

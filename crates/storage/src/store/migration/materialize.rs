@@ -140,6 +140,7 @@ impl Txn<'_> {
             | Origin::PushFrames(_)
             | Origin::PushWritten(_)
             | Origin::PushSealed(_)
+            | Origin::PushForwarded(_)
             | Origin::RemoteProjection { head: None, .. } => Ok(()),
             Origin::RemoteProjection {
                 head: Some(head),

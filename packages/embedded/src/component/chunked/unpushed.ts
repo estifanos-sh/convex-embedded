@@ -21,7 +21,9 @@ export type Unpush =
       readonly held: readonly HeldAnswer[];
     }
   | { readonly kind: "held" }
-  | { readonly kind: "unsnapshot" };
+  | { readonly kind: "unsnapshot" }
+  /** docs/spec/storage/outbox.md, Twice */
+  | { readonly kind: "forwarded"; readonly value: Value };
 
 /** {@link Unpush} */
 export class Unpushed {
@@ -41,7 +43,9 @@ export class Unpushed {
                 error: { ...unpush.error },
                 held: unpush.held.map((answer) => ({ ...answer })),
               }
-            : { kind: unpush.kind },
+            : unpush.kind === "forwarded"
+              ? { kind: unpush.kind, value: unpush.value }
+              : { kind: unpush.kind },
     });
   }
 
@@ -52,6 +56,10 @@ export class Unpushed {
       case "held":
       case "unsnapshot":
         return { kind: data.kind };
+      case "forwarded": {
+        const value = decodeValue(data.value);
+        return value === undefined ? undefined : { kind: data.kind, value };
+      }
       case "argued": {
         if (typeof data.counter !== "number" || !Array.isArray(data.values)) return undefined;
         const values: Argued[] = [];

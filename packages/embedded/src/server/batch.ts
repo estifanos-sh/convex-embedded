@@ -941,19 +941,20 @@ export const joinedValidator = () =>
   });
 export type Joined = Infer<ReturnType<typeof joinedValidator>>;
 
-/** {@link ForwardLaw} */
-export const forwardValidator = () => v.object({});
-
-export const forwardedValidator = () => v.object({ value: v.any() });
-export type Forwarded = Infer<ReturnType<typeof forwardedValidator>>;
-
 /** What a replicated mutation's transport answers: a record's replay, deferred or not, a nested
  * call's, or a forwarded call's value. */
 export const transportedValidator = () => v.union(joinedValidator(), forwardedValidator());
 
+export const forwardedValidator = () => v.object({ value: v.any() });
+export type Forwarded = Infer<ReturnType<typeof forwardedValidator>>;
+
 /** {@link ForwardLaw} */
 export const mutationTransportValidator = () =>
-  v.union(v.object({ join: joinValidator() }), v.object({ forward: forwardValidator() }));
+  v.union(
+    v.object({ join: joinValidator() }),
+    /** {@link ForwardLaw}; docs/spec/storage/outbox.md, Twice */
+    v.object({ forward: v.object({ replicaId: v.string(), mutationId: v.string() }) }),
+  );
 
 /** {@link Claim} */
 export class Envelopes {

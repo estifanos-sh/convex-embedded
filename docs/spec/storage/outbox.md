@@ -49,7 +49,19 @@ Each entry is the plain Convex call: the mutation's id, its identity partition, 
 its arguments, the device ids of rows its run inserted, the plain values it left in
 each row it wrote, and for a call a client awaits the receipt its commit keeps (runtime/tabs.yaml,
 Receipt): the client, its mutation id and the value its run returned, so a receipt
-lasts as long as the call that keeps it, whatever empties the store.
+lasts as long as the call that keeps it, whatever empties the store. A call the deployment decides
+is one of no inserts and no images (Forwarded).
+
+## Forwarded
+
+A replicated mutation the deployment decides waits at its barrier (mutations/online.yaml, Offline)
+as a call in the outbox: the transaction that defers it lays its call under a mutation id of its
+own, and the store keeps beside it, in an Origin record of kind `PushForwarded` under that id, the
+barrier it waits at and its client's receipt key. Any answer but the store's close settles both in
+one transaction. A carry queues it again (Reconcile) only once the store lost that record: while
+the store keeps it, the core places it again at that barrier, and a reset's carry, whose core still
+holds it, places it among the pushes it replays and keeps its record again
+(runtime/kernel.yaml, Barred).
 
 ## Files
 
@@ -501,8 +513,8 @@ it, the file a compaction keeps near twice its live bytes (Compact).
 
 ## Invariant
 
-After any power cut every queued push is live in the outbox, and a live call the store lacks is one
-whose store was emptied: the store is the replay of the batches the outbox kept, so it holds a
+After any power cut every queued push is live in the outbox, and a live call the store holds no
+push of is one whose store was emptied or one waiting at its barrier (Forwarded): the store is the replay of the batches the outbox kept, so it holds a
 commit exactly when the outbox holds its records, and a caller answered a failure never sees its
 write replayed.
 
@@ -565,7 +577,8 @@ Convex holds every stored document to its schema.
 
 With the application's functions and a partition, a queued push the outbox lacks is appended, each
 live call of the partition whose push a migration cut is settled (storage/migration.md, Policy), and
-each other live call of the partition the store lacks is queued again in written order as a push of
+each other live call of the partition the store lacks, but one waiting at a barrier the store keeps
+(Forwarded), is queued again in written order as a push of
 no device run, under its mutation id, its receipt written in the same commit with the result read
 through the ids minted now, whichever way the store came to stand in the partition, the deployment's identity answer included. A replay of its client's then reads that receipt as it
 would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered
@@ -617,7 +630,15 @@ Offline after such an open, no replayed write shows until the deployment answers
 ## Twice
 
 A write sent before the change and answered after may run twice: the deployment does not deduplicate
-by mutation id.
+a replay by mutation id. A call waiting at its barrier runs once (Forwarded): its `forward` names the
+mutation id it waits under, and its run's one component call, the push's `fields.push`, keeps the
+value it answered as a receipt of its writer under that id and the writer's `readyThrough`, which no
+push moves while the call is unanswered. A resend after a close took the answer finds that receipt in
+the same call, which unwinds the run's writes and answers the receipt's value. A refusal commits
+nothing and files no receipt, so its resend runs again. The receipt retires once the writer's
+acknowledgement passes that `readyThrough` (mutations/admission.yaml, Retired), for its device sends
+no push past the call before it holds the answer (runtime/kernel.yaml, Barred); a value too large for
+one receipt document is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`.
 
 ## Dropped
 

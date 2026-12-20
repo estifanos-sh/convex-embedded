@@ -32,6 +32,7 @@ import { Principal } from "./principal";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
 import { Call } from "./call";
+import { Unpushed } from "../component/chunked/unpushed";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
@@ -99,6 +100,8 @@ const pushRequestValidator = () =>
     v.object({
       kind: v.literal("forward"),
       replicaId: v.string(),
+      /** docs/spec/storage/outbox.md, Twice */
+      mutationId: v.string(),
       replicaRoot: v.optional(v.string()),
       contract: contractValidator(),
       functionName: v.string(),
@@ -261,10 +264,18 @@ export class Push {
         "EMBEDDED_INVALID_ARGUMENT",
         `Embedded mutation argument ${Transport.FIELD} is reserved.`,
       );
-    return await ctx.runMutation(new Transport(functionName).reference<"mutation">(), {
-      ...authored,
-      [Transport.FIELD]: { forward: {} },
-    });
+    const forward = { replicaId: request.replicaId, mutationId: request.mutationId };
+    try {
+      return await ctx.runMutation(new Transport(functionName).reference<"mutation">(), {
+        ...authored,
+        [Transport.FIELD]: { forward },
+      });
+    } catch (error) {
+      // docs/spec/storage/outbox.md, Twice
+      const unpush = Unpushed.decode(error);
+      if (unpush?.kind === "forwarded") return { value: unpush.value };
+      throw error;
+    }
   }
 
   /** {@link Reserve}, {@link Bind}, {@link Provenance}, {@link Partitioned} */

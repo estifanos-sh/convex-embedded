@@ -341,7 +341,9 @@ Barred:
     ready but for a wedged field is refused with the wedge (fields/log.yaml, Wedged). A reset's
     reopen names each barrier by the first push queued past it and places it again among the pushes
     the reopened outbox replays, older than any deferred since; a failed read keeps naming or
-    placement owed, while a failure that ends the store refuses each one unsent. With no install
+    placement owed, while a failure that ends the store refuses each one unsent. A relaunch places
+    each replicated one its outbox keeps again at the barrier kept beside it, older than any
+    deferred since (mutations/online.yaml, Offline). With no install
     underway a carried forwarded one is refused as a call before the pack's install is while a
     plain one is placed now (sync/reset.md, Carried).
   from:

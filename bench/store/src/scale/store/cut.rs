@@ -89,7 +89,7 @@ pub fn cut_held(dir: &Path, held: usize, placed: bool) -> Result<(u64, u64), Sto
     let written = shown(&store)?;
     let schema = cutting(placed);
     cut_over(&store, &schema)?;
-    store.outbox().carry()?;
+    store.outbox().carry(&[])?;
     let left = shown(&store)?;
     store.close()?;
     Ok((written, left))
@@ -127,7 +127,7 @@ pub fn cut_sent(dir: &Path, held: usize, placed: bool) -> Result<u64, StorageErr
         schema
     };
     cut_over(&store, &schema)?;
-    store.outbox().carry()?;
+    store.outbox().carry(&[])?;
     store.close()?;
     let store = reopen(&path, false)?;
     let (left, _) = store.fields().held(&[], |holds| {
@@ -227,7 +227,8 @@ pub(super) fn rows(store: &EmbeddedStore, held: usize) -> Result<Vec<String>, St
     ));
     let mut carried: Vec<String> = store
         .outbox()
-        .carry()?
+        .carry(&[])?
+        .replays
         .into_iter()
         .map(|call| call.id)
         .collect();

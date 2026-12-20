@@ -181,10 +181,11 @@ Untyped:
 Forward:
   rule: >-
     A replicated mutation the deployment decides (mutations/online.yaml, Deployment) goes as one
-    `embedded:push` `forward` call naming its function, arguments and replica, sent at its barrier
-    (mutations/online.yaml, Barrier) and answered as a hosted mutation is: the deployment runs it as
-    the application's own call (fields/hosted.yaml, Write), holds its value to the return validator
-    and answers its value or its failure. A run crossing one of Convex's limits is refused
+    `embedded:push` `forward` call naming its function, arguments, replica and the outbox mutation id
+    it waits under, sent at its barrier (mutations/online.yaml, Barrier) and answered as a hosted
+    mutation is: the deployment runs it as the application's own call (fields/hosted.yaml, Write),
+    holds its value to the return validator and answers its value or its failure, keeping the value as
+    the call's receipt that answers a resend (storage/outbox.md, Twice). A run crossing one of Convex's limits is refused
     `EMBEDDED_INADMISSIBLE` `limitExceeded`, once, for it crosses it again on every socket, and
     the pushes behind its barrier go on.
   from:

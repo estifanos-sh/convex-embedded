@@ -4,13 +4,21 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use binding::{CallRequest, CoreAnswer, Failure, Stand};
 use remote::{ActionEnd, RemoteError};
-use storage::{EmbeddedStore, Locus, StorageError};
+use storage::{Carried, EmbeddedStore, Locus, StorageError};
 use value::{Time, Value};
 
 use crate::{ClientState, Core};
 
 /// docs/spec/runtime/kernel.yaml, Sessioned
 const LOST: &str = "Connection lost while action was in flight";
+
+/// docs/spec/mutations/online.yaml, Offline
+const RELAUNCHED: u32 = 0xC000_0000;
+
+/// docs/spec/mutations/online.yaml, Offline
+pub(crate) const fn is_relaunched(call: u32) -> bool {
+    call >= RELAUNCHED && call < crate::journal::REPLAYED
+}
 
 /// docs/spec/runtime/kernel.yaml, Mapped
 pub(crate) struct Asked {
@@ -21,8 +29,8 @@ pub(crate) struct Asked {
     mapped: bool,
     request: Option<u32>,
     receipt: Option<(String, String)>,
-    /// docs/spec/sync/push.yaml, Forward
-    forward: bool,
+    /// docs/spec/sync/push.yaml, Forward; docs/spec/mutations/online.yaml, Offline
+    forward: Option<String>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     provider: Option<u32>,
 }
@@ -37,7 +45,20 @@ impl Asked {
             mapped: false,
             request: None,
             receipt: None,
-            forward: false,
+            forward: None,
+        }
+    }
+
+    /// docs/spec/runtime/tabs.yaml, Receipt
+    pub(crate) fn kept(self, receipt: Option<(String, String)>) -> Self {
+        Self { receipt, ..self }
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn forwarded(self, durable: String) -> Self {
+        Self {
+            forward: Some(durable),
+            ..self
         }
     }
 
@@ -69,8 +90,8 @@ impl Asked {
         self.receipt.as_ref()
     }
 
-    pub(crate) const fn forward(&self) -> bool {
-        self.forward
+    pub(crate) fn forward(&self) -> Option<&str> {
+        self.forward.as_deref()
     }
 
     pub(crate) const fn provider(&self) -> Option<u32> {
@@ -240,6 +261,12 @@ pub(crate) struct Hosted {
     anchors: Vec<(u32, Option<String>)>,
     /// docs/spec/runtime/kernel.yaml, Barred
     placing: BTreeMap<u32, Asked>,
+    /// docs/spec/mutations/online.yaml, Offline
+    durable: BTreeMap<u32, String>,
+    /// docs/spec/mutations/online.yaml, Offline
+    relaunched: BTreeMap<(String, String), u32>,
+    /// docs/spec/mutations/online.yaml, Offline
+    relaunches: u32,
     queries: BTreeMap<u32, Query>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     unsent: BTreeSet<u32>,
@@ -271,24 +298,54 @@ impl Hosted {
         self.stirred = true;
     }
 
-    /// docs/spec/runtime/kernel.yaml, Barred
-    pub(crate) fn defer(
-        &mut self,
-        call: u32,
-        path: String,
-        args: Value,
-        provider: Option<u32>,
-        barrier: i64,
-        receipt: Option<(String, String)>,
-    ) {
-        self.bar(
-            Asked {
-                forward: true,
-                receipt,
-                ..Asked::new(call, path, args, provider)
-            },
-            barrier,
-        );
+    /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn relaunch(&mut self, waiting: Vec<(Carried, storage::Forwarded)>) -> Vec<u32> {
+        let mut placed: Vec<(Asked, i64)> = Vec::with_capacity(waiting.len());
+        for (carried, forwarded) in waiting {
+            let call = RELAUNCHED + self.relaunches;
+            self.relaunches += 1;
+            if let Some(receipt) = &forwarded.receipt {
+                self.relaunched.insert(receipt.clone(), call);
+            }
+            self.durable.insert(call, carried.id.clone());
+            placed.push((
+                Asked::new(call, carried.path, carried.args, None)
+                    .kept(forwarded.receipt)
+                    .forwarded(carried.id),
+                forwarded.barrier,
+            ));
+        }
+        placed.sort_by_key(|(_, barrier)| *barrier);
+        let calls: Vec<u32> = placed.iter().map(|(asked, _)| asked.call).collect();
+        let mut barriers: VecDeque<(u32, i64)> = placed
+            .iter()
+            .map(|(asked, barrier)| (asked.call, *barrier))
+            .collect();
+        barriers.append(&mut self.barriers);
+        self.barriers = barriers;
+        self.barred.extend(calls.iter().copied());
+        placed.append(&mut self.deferred);
+        self.deferred = placed;
+        self.stirred = true;
+        calls
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline; docs/spec/runtime/tabs.yaml, Suspended
+    pub(crate) fn rejoins(&self, receipt: &(String, String)) -> Option<u32> {
+        self.relaunched.get(receipt).copied()
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn delivered(&mut self, call: u32) -> Option<String> {
+        if is_relaunched(call) {
+            self.relaunched.retain(|_, relaunched| *relaunched != call);
+        }
+        self.durable.remove(&call)
+    }
+
+    /// docs/spec/storage/outbox.md, Reconcile; docs/spec/storage/outbox.md, Forwarded
+    pub(crate) fn durable(&self) -> Vec<&str> {
+        self.durable.values().map(String::as_str).collect()
     }
 
     fn bar(&mut self, asked: Asked, barrier: i64) {
@@ -377,23 +434,12 @@ impl Hosted {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Sessioned
-    pub(crate) fn mutate(
-        &mut self,
-        call: u32,
-        path: String,
-        args: Value,
-        provider: Option<u32>,
-        receipt: Option<(String, String)>,
-        barrier: i64,
-    ) {
-        self.bar(
-            Asked {
-                receipt,
-                ..Asked::new(call, path, args, provider)
-            },
-            barrier,
-        );
+    /// docs/spec/runtime/kernel.yaml, Sessioned, Barred; docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn mutate(&mut self, asked: Asked, barrier: i64) {
+        if let Some(durable) = &asked.forward {
+            self.durable.insert(asked.call, durable.clone());
+        }
+        self.bar(asked, barrier);
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -488,6 +534,9 @@ impl Hosted {
         self.waiting.append(&mut ended.waiting);
         self.waiting.append(&mut ended.sessions);
         self.mutations.append(&mut ended.mutations);
+        self.durable.append(&mut ended.durable);
+        self.relaunched.append(&mut ended.relaunched);
+        self.relaunches = self.relaunches.max(ended.relaunches);
         self.stirred = true;
     }
 
@@ -612,17 +661,21 @@ impl Core {
         }
         // docs/spec/mutations/online.yaml, Offline
         if !open || matches!(deployed, Deployed::None | Deployed::Refused) {
-            let (forwarded, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hosted.deferred)
-                .into_iter()
-                .partition(|(asked, _)| asked.forward);
-            let calls: Vec<u32> = forwarded.iter().map(|(asked, _)| asked.call).collect();
-            if open {
-                self.calls.recall(&calls);
+            let (mut forwarded, mut waiting) = (Vec::new(), Vec::new());
+            for (asked, barrier) in std::mem::take(&mut self.hosted.deferred) {
+                if open && is_relaunched(asked.call) {
+                    waiting.push((asked, barrier));
+                } else if asked.forward.is_some() {
+                    forwarded.push(asked.call);
+                } else {
+                    self.hosted.mutations.push(asked);
+                }
             }
-            self.hosted
-                .mutations
-                .extend(plain.into_iter().map(|(asked, _)| asked));
-            return self.unbar(&calls);
+            self.hosted.deferred = waiting;
+            if open {
+                self.calls.recall(&forwarded);
+            }
+            return self.unbar(&forwarded);
         }
         let low = match self.stored(&mut |step| step.remote().envelope().span()) {
             Ok((low, _)) => low,
@@ -702,6 +755,18 @@ impl Core {
                 })
                 .collect::<Result<Vec<_>, StorageError>>()
         })?;
+        // docs/spec/storage/outbox.md, Forwarded
+        for (call, barrier) in &placed {
+            if let Some(asked) = hosted.placing.get(call)
+                && let Some(durable) = &asked.forward
+            {
+                let forwarded = storage::Forwarded {
+                    barrier: *barrier,
+                    receipt: asked.receipt.clone(),
+                };
+                store.outbox().placed(durable, forwarded)?;
+            }
+        }
         hosted.anchors.clear();
         // docs/spec/runtime/kernel.yaml, Barred
         let mut barriers = VecDeque::with_capacity(placed.len() + hosted.barriers.len());
@@ -743,10 +808,10 @@ impl Core {
     fn unplaced(&mut self) {
         let mut forwarded = Vec::new();
         self.hosted.placing.retain(|call, asked| {
-            if asked.forward {
+            if asked.forward.is_some() {
                 forwarded.push(*call);
             }
-            !asked.forward
+            asked.forward.is_none()
         });
         let answer = crate::dispatch::answer_of(crate::handlers::Ran::unready().done);
         self.refuse_unsent(&forwarded, &answer);

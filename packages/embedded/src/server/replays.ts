@@ -1,4 +1,5 @@
 import { Tagged } from "./tagged";
+import { Unpushed } from "../component/chunked/unpushed";
 import type { Infer, Value, ValidatorJSON } from "convex/values";
 import { internalMutationGeneric } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx, RegisteredMutation } from "convex/server";
@@ -174,7 +175,7 @@ export class Replays {
         "EMBEDDED_UNSUPPORTED",
         `Embedded mutation replication cannot invoke internal mutation ${name}.`,
       );
-    return await this.forwarded(guarded, authored);
+    return await this.forwarded(guarded, authored, transport);
   }
 
   /**
@@ -238,8 +239,29 @@ export class Replays {
     return roots.map((root) => ({ principal: principal.name, ...root }));
   }
 
-  /** {@link ForwardLaw}, {@link Added} */
-  async forwarded(ctx: Ctx, authored: Record<string, unknown>): Promise<Forwarded> {
+  /** {@link ForwardLaw} {@link Added}; docs/spec/storage/outbox.md, Twice */
+  async forwarded(
+    ctx: Ctx,
+    authored: Record<string, unknown>,
+    {
+      forward,
+    }: Extract<Infer<ReturnType<typeof mutationTransportValidator>>, { forward: unknown }>,
+  ): Promise<Forwarded> {
+    const ran = await this.#forwarded(ctx, authored).then(
+      (answered) => ({ answered }),
+      (error: unknown) => ({ error }),
+    );
+    const { component } = this.mutation.installation;
+    const forwarded = { ...forward, ...("answered" in ran ? { answered: ran.answered } : {}) };
+    const receipt = await ctx.runMutation(component.fields.push, { request: { forwarded } });
+    if (!("kept" in receipt))
+      throw hostedError("EMBEDDED_INVARIANT", "a forwarded call's receipt answered a batch's");
+    if (receipt.kept !== null) throw Unpushed.encode({ kind: "forwarded", ...receipt.kept });
+    if ("error" in ran) throw ran.error;
+    return ran.answered;
+  }
+
+  async #forwarded(ctx: Ctx, authored: Record<string, unknown>): Promise<Forwarded> {
     const { result, capture } = await this.mutation.run(ctx, authored);
     if (capture.touches(this.mutation.installation.memberships))
       throw hostedError(

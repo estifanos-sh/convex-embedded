@@ -99,7 +99,7 @@ pub fn image(path: &str, copy: &str) -> Result<(), StorageError> {
 }
 
 pub(super) fn requeued(store: &EmbeddedStore) -> Result<u64, StorageError> {
-    let carried = store.outbox().carry()?;
+    let carried = store.outbox().carry(&[])?.replays;
     store.close()?;
     Ok(carried
         .iter()
@@ -239,7 +239,7 @@ pub struct Fault {
 }
 
 pub(super) fn carrying(store: &EmbeddedStore, held: usize) -> Result<usize, StorageError> {
-    for (at, call) in store.outbox().carry()?.into_iter().enumerate() {
+    for (at, call) in store.outbox().carry(&[])?.replays.into_iter().enumerate() {
         let inserts = call
             .inserts
             .iter()
@@ -423,7 +423,8 @@ pub fn carry_failing(dir: &Path, held: usize) -> Result<Fault, StorageError> {
         carrying(&store, held)?;
         let queued = store.remote().pending().queued()?.count as u64;
         let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or(u64::MAX);
-        tally.calls += store.outbox().carry()?.len() as u64 + (held as u64).saturating_sub(queued);
+        tally.calls +=
+            store.outbox().carry(&[])?.replays.len() as u64 + (held as u64).saturating_sub(queued);
         tally.rows += (held as u64).saturating_sub(rows);
         tally.twice += rows.saturating_sub(held as u64) + queued.saturating_sub(held as u64);
         store.close()?;
@@ -463,7 +464,8 @@ pub fn cleared(dir: &Path, held: usize) -> Result<Cleared, StorageError> {
     store.identity().clear(&[])?;
     let again = store
         .outbox()
-        .carry()?
+        .carry(&[])?
+        .replays
         .iter()
         .filter(|call| call.id.starts_with("held"))
         .count() as u64;
@@ -527,7 +529,8 @@ pub fn wiped(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
     let store = reopen(&copy, false)?;
     let again = store
         .outbox()
-        .carry()?
+        .carry(&[])?
+        .replays
         .iter()
         .filter(|call| call.id.starts_with("held"))
         .count() as u64;

@@ -5,7 +5,7 @@ use binding::{CoreAnswer, CoreInput, Failure};
 use remote::Operations;
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use storage::{Batch, Carried, Opened, Owed, Restored, StorageError};
+use storage::{Batch, Carried, Opened, Owed, Requeued, Restored, StorageError};
 
 use crate::broken::{Refusal, Took};
 use crate::handlers::Handlers;
@@ -40,7 +40,7 @@ pub(super) enum Carry {
 }
 
 enum Landed {
-    Carried(Vec<Carried>),
+    Carried(Requeued),
     Done,
     Opened(Option<Box<Opened>>),
     Batch(Batch),
@@ -239,10 +239,17 @@ impl Core {
     /// docs/spec/storage/outbox.md, Reconcile
     fn carry_landed(&mut self, carry: Carry, landed: Landed) -> Option<Carry> {
         Some(match (carry, landed) {
-            (Carry::Requeue, Landed::Carried(carried)) if carried.is_empty() => Carry::Unleave,
-            (Carry::Requeue, Landed::Carried(carried)) => {
-                self.replication.owe();
-                Carry::Replay(carried.into())
+            (Carry::Requeue, Landed::Carried(requeued)) => {
+                // docs/spec/mutations/online.yaml, Offline
+                for call in self.hosted.relaunch(requeued.waiting) {
+                    self.bar(call);
+                }
+                if requeued.replays.is_empty() {
+                    Carry::Unleave
+                } else {
+                    self.replication.owe();
+                    Carry::Replay(requeued.replays.into())
+                }
             }
             (Carry::Replay(mut left), Landed::Done) => {
                 self.replication.owe();
@@ -485,7 +492,7 @@ fn carried(
 ) -> Result<Landed, StorageError> {
     let outbox = step.outbox();
     match carry {
-        Carry::Requeue => outbox.carry().map(Landed::Carried),
+        Carry::Requeue => outbox.carry(&hosted.durable()).map(Landed::Carried),
         Carry::Replay(left) => {
             let (Some(handlers), Some(call)) = (handlers, left.front()) else {
                 return Ok(Landed::Done);

@@ -3,11 +3,13 @@ import { ConvexError } from "convex/values";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
+import { inadmissible } from "../../lib/error";
 import type { Doc, MutationCtx } from "../server";
 import type { Bare, Committed, HeldVerdicts, Receipt } from "./answers";
 import { Paged } from "../../server/paged";
 import type { Reminted, Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
+import type { Twice } from "../../../../../docs/spec/storage/outbox.md";
 import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Flipped } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -19,10 +21,15 @@ const PAGE_BYTES = 2;
 const KEYED_BYTES = "keyed".length + 1 + 2 + 2;
 
 const INDEX = "by_writer_and_through_and_from";
+/** {@link Twice} */
+const FORWARDS = "by_writer_and_ready_and_forwarded";
+
+/** {@link Twice} */
+type Batched = Extract<Doc<"receipts">, { entries: unknown }>;
 
 interface Stored {
   readonly kind: "stored";
-  readonly docs: readonly Doc<"receipts">[];
+  readonly docs: readonly Batched[];
   readonly from: number;
   readonly through: number;
   readonly entries: readonly Receipt[];
@@ -71,10 +78,12 @@ export class Receipts {
     const read = this.#read;
     if (read !== null && read.from <= counter && counter - read.from < read.entries.length)
       return read;
-    const first = await this.db
-      .query("receipts")
-      .withIndex(INDEX, (q) => q.eq("writer", this.writer).gte("through", counter))
-      .first();
+    const first = Receipts.#batched(
+      await this.db
+        .query("receipts")
+        .withIndex(INDEX, (q) => q.eq("writer", this.writer).gte("through", counter))
+        .first(),
+    );
     const doc =
       first === null || first.from > counter || counter - first.from < first.entries.length
         ? first
@@ -91,7 +100,8 @@ export class Receipts {
             .withIndex(INDEX, (q) =>
               q.eq("writer", this.writer).eq("through", doc.through).eq("from", doc.from),
             )
-            .take(doc.parts ?? 1);
+            .take(doc.parts ?? 1)
+            .then((docs) => docs.map((doc) => Receipts.#batched(doc)));
     const parts = docs.flatMap(({ entries }) => entries);
     const filed: Stored = {
       kind: "stored",
@@ -104,21 +114,62 @@ export class Receipts {
     return filed;
   }
 
-  async #slice(through: number, counter: number): Promise<Doc<"receipts"> | null> {
-    const last = await this.db
-      .query("receipts")
-      .withIndex(INDEX, (q) =>
-        q.eq("writer", this.writer).eq("through", through).lte("from", counter),
-      )
-      .order("desc")
-      .first();
+  async #slice(through: number, counter: number): Promise<Batched | null> {
+    const last = Receipts.#batched(
+      await this.db
+        .query("receipts")
+        .withIndex(INDEX, (q) =>
+          q.eq("writer", this.writer).eq("through", through).lte("from", counter),
+        )
+        .order("desc")
+        .first(),
+    );
     if (last === null) return null;
-    return await this.db
+    return Receipts.#batched(
+      await this.db
+        .query("receipts")
+        .withIndex(INDEX, (q) =>
+          q.eq("writer", this.writer).eq("through", through).eq("from", last.from),
+        )
+        .first(),
+    );
+  }
+
+  /** {@link Twice} */
+  static #batched(this: void, doc: Doc<"receipts">): Batched;
+  static #batched(this: void, doc: Doc<"receipts"> | null): Batched | null;
+  static #batched(this: void, doc: Doc<"receipts"> | null): Batched | null {
+    if (doc === null || "entries" in doc) return doc;
+    throw new ConvexError({
+      code: "EMBEDDED_INVARIANT",
+      message: "a forwarded call's receipt read as a batch's",
+    });
+  }
+
+  /** {@link Twice} */
+  static async forwarded(
+    this: void,
+    db: MutationCtx["db"],
+    key: { writer: string; ready: number; forwarded: string },
+    answered: { value: unknown } | undefined,
+  ): Promise<{ value: unknown } | null> {
+    const doc = await db
       .query("receipts")
-      .withIndex(INDEX, (q) =>
-        q.eq("writer", this.writer).eq("through", through).eq("from", last.from),
+      .withIndex(FORWARDS, (q) =>
+        q.eq("writer", key.writer).eq("ready", key.ready).eq("forwarded", key.forwarded),
       )
-      .first();
+      .unique();
+    if (doc !== null && "value" in doc) return { value: doc.value };
+    if (answered === undefined) return null;
+    const receipt = { ...key, value: answered.value };
+    const bytes = DocumentSize.measure(receipt, LIMITS.longestId);
+    if (bytes > LIMITS.documentBytes)
+      throw inadmissible(
+        "limitExceeded",
+        `A forwarded call's answer of ${bytes} bytes exceeds its receipt's ${LIMITS.documentBytes}.`,
+      );
+    await db.insert("receipts", receipt);
+    return null;
   }
 
   async file(receipt: Receipt): Promise<void> {
@@ -449,18 +500,28 @@ export class Receipts {
   ): Promise<number | undefined> {
     const meter = new Meter(ctx);
     const line = Meter.plus(Meter.STEP, Meter.LINE);
+    // {@link Twice}
+    for await (const { _id } of ctx.db
+      .query("receipts")
+      .withIndex(FORWARDS, (q) => q.eq("writer", writer).gte("ready", after).lt("ready", acked))) {
+      await ctx.db.delete("receipts", _id);
+      if ((await meter.shortfall(line)) !== undefined) return after;
+    }
     let stopped: number | undefined;
-    for await (const { _id, through } of ctx.db
+    for await (const doc of ctx.db
       .query("receipts")
       .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", after).lte("through", acked))) {
+      const { _id, through } = Receipts.#batched(doc);
       if (stopped !== undefined) return stopped - 1;
       await ctx.db.delete("receipts", _id);
       if ((await meter.shortfall(line)) !== undefined) stopped = through;
     }
-    const left = await ctx.db
-      .query("receipts")
-      .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", acked).lte("through", ready))
-      .first();
+    const left = Receipts.#batched(
+      await ctx.db
+        .query("receipts")
+        .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", acked).lte("through", ready))
+        .first(),
+    );
     if (left === null || left.from > acked || (left.parts ?? 1) > 1) return undefined;
     const entries = left.entries.map((entry) => {
       if (entry.counter > acked || entry.keyed === undefined) return entry;

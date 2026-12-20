@@ -25,7 +25,8 @@
 //!
 //! and at `quiet`, both devices online and the world settled: **settled**, every call a device not
 //! stalled made has settled; **lost**, the deployment holds every
-//! page and block either device made and still holds; **online**, each device's open view shows
+//! page and block either device made and still holds, and every reaction called; **twice**, no
+//! reaction more than was called (docs/spec/storage/outbox.md, Twice); **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them; **answered**, each view of a room page
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
 //! the deployment does not hold. At `gather`, both devices' networks up and the deployment refusing
@@ -61,7 +62,7 @@ const DEVICES: usize = 2;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 28 kinds, Alice's `sample`, `quiet` and `gather`: 59 actions.
+/// One step. Per device: 29 kinds, Alice's `sample` and `react`, `quiet` and `gather`: 62 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -171,6 +172,18 @@ pub(super) enum Act {
     Serve {
         at: usize,
     },
+    /// [`Self::Serve`], the deployment's answers to the calls it decides held back: the device's
+    /// next close (offline, a reconnect, a refusal, a relaunch, a power cut) loses them, and its
+    /// next turn without one takes them late (docs/spec/storage/outbox.md, Twice).
+    Withhold {
+        at: usize,
+    },
+    /// Alice's reaction (`comments:react`) to the first comment of her sample pages, as its count
+    /// beside the comment offers it, whether or not her device holds the comment: a call the
+    /// deployment decides where it does not (docs/spec/mutations/online.yaml, Unheld).
+    React {
+        at: usize,
+    },
     /// The frames and link events device `at`'s co-member sent it, taken.
     Take {
         at: usize,
@@ -219,7 +232,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 31;
+    pub(super) const KINDS: usize = 33;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -255,6 +268,8 @@ impl Act {
             Self::Space { .. } => 28,
             Self::Paste { .. } => 29,
             Self::Comment { .. } => 30,
+            Self::Withhold { .. } => 31,
+            Self::React { .. } => 32,
         }
     }
 }
@@ -381,6 +396,12 @@ pub(super) struct Rooms {
     /// has not answered yet, each `(device, watch, space)`.
     seated: Vec<(usize, Value)>,
     seating: Vec<(usize, u32, Value)>,
+    /// The answers [`Act::Withhold`] held back from each device, which its next close loses.
+    withheld: [Vec<CoreInput<'static>>; DEVICES],
+    /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
+    /// held before the first, and the reactions called since, each once as it is called, since a
+    /// relaunch keeps a call that has not settled (docs/spec/mutations/online.yaml, Offline).
+    reacted: std::collections::BTreeMap<String, (i64, u32)>,
 }
 
 impl Rooms {
@@ -467,6 +488,8 @@ impl Rooms {
             episodes: [BTreeSet::new(), BTreeSet::new()],
             seated,
             seating: Vec::new(),
+            withheld: [Vec::new(), Vec::new()],
+            reacted: std::collections::BTreeMap::new(),
             pending: Vec::new(),
             failed: Vec::new(),
             watches: WATCHES,
@@ -1025,10 +1048,16 @@ impl Rooms {
             Act::Relaunch { at } => Some((at, "relaunch")),
             Act::Crash { at } => Some((at, "crash")),
             Act::Refuse { at, refused: true } => Some((at, "refused")),
+            Act::Withhold { at } => Some((at, "withheld")),
             _ => None,
         };
         if let Some((at, event)) = met {
             self.met(at, event);
+            if event != "withheld"
+                && let Some(lost) = self.withheld.get_mut(at)
+            {
+                lost.clear();
+            }
         }
         match *act {
             Act::Page { at } | Act::Draft { at } => {
@@ -1313,15 +1342,40 @@ impl Rooms {
                     fresh: true,
                 }])?;
             }
-            Act::Serve { at } => {
-                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
-                let inbox = std::mem::take(&mut peer.inbox);
-                let served = self.world.serve(at);
-                if let Some(peer) = self.world.peers.get_mut(at) {
-                    let arrived = std::mem::replace(&mut peer.inbox, inbox);
-                    peer.inbox.extend(arrived);
+            Act::Serve { at } => self.serve(at)?,
+            Act::Withhold { at } => {
+                self.world.late = Some((at, "forward", Vec::new()));
+                let served = self.serve(at);
+                if let Some((_, _, kept)) = self.world.late.take()
+                    && let Some(withheld) = self.withheld.get_mut(at)
+                {
+                    withheld.extend(kept);
                 }
                 served?;
+            }
+            Act::React { at } => {
+                let room = self.space.clone();
+                let Some((id, held)) = self
+                    .world
+                    .socket
+                    .rows("comments")?
+                    .iter()
+                    .find(|row| row["space"].as_str() != room.as_str())
+                    .and_then(|row| {
+                        let held = row["reactions"].as_i64()?;
+                        Some((row["_id"].as_str()?.to_owned(), held))
+                    })
+                else {
+                    return Ok(());
+                };
+                self.reacted.entry(id.clone()).or_insert((held, 0)).1 += 1;
+                self.call(
+                    at,
+                    "comments:react",
+                    &object(&[("id", Value::String(id)), ("delta", Value::Float64(1.0))]),
+                    false,
+                    Then::Commented,
+                )?;
             }
             Act::Take { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
@@ -1339,6 +1393,7 @@ impl Rooms {
             Act::Cut { at } => self.cut(at),
             Act::Refuse { at, refused } => self.refuse(at, refused)?,
             Act::Gather => {
+                self.withheld = [Vec::new(), Vec::new()];
                 for at in 0..DEVICES {
                     if !self.online(at) {
                         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
@@ -1375,6 +1430,14 @@ impl Rooms {
                 })?;
                 // The app's process went with its core: its calls answer no one, and it opens
                 // its views again as it reopens its screens.
+                // docs/spec/mutations/online.yaml, Offline
+                for (device, _, _, _, then) in &self.pending {
+                    if let (true, Then::Trash { page }) = (*device == at, then)
+                        && let Some(made) = self.pages.get_mut(*page)
+                    {
+                        made.trashed = true;
+                    }
+                }
                 self.pending.retain(|(device, ..)| *device != at);
                 let open: Vec<usize> = (0..self.pages.len())
                     .filter(|page| self.pages[*page].views[at].is_some())
@@ -1386,6 +1449,7 @@ impl Rooms {
             }
             Act::Quiet => {
                 for at in 0..DEVICES {
+                    self.late(at)?;
                     if !self.online(at) {
                         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                         peer.online = true;
@@ -1494,6 +1558,33 @@ impl Rooms {
         })
     }
 
+    /// Device `at`'s host turn ([`Act::Serve`]), the answers [`Act::Withhold`] held back from it
+    /// taken first.
+    fn serve(&mut self, at: usize) -> Result<(), String> {
+        self.late(at)?;
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let inbox = std::mem::take(&mut peer.inbox);
+        let served = self.world.serve(at);
+        if let Some(peer) = self.world.peers.get_mut(at) {
+            let arrived = std::mem::replace(&mut peer.inbox, inbox);
+            peer.inbox.extend(arrived);
+        }
+        served.map(drop)
+    }
+
+    /// The answers [`Act::Withhold`] held back from device `at`, which no close lost, taken.
+    fn late(&mut self, at: usize) -> Result<(), String> {
+        let late = self
+            .withheld
+            .get_mut(at)
+            .map_or_else(Vec::new, std::mem::take);
+        if late.is_empty() {
+            return Ok(());
+        }
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        peer.driven.drive(late)
+    }
+
     /// Every step the world can take now, each with its weight: the demo's calls only on what its
     /// device shows, as its screens offer them.
     pub(super) fn choices(&self) -> Vec<(Act, u32)> {
@@ -1511,6 +1602,7 @@ impl Rooms {
             choices.push((Act::Crash { at }, 1));
             if at == 0 && !self.samples.is_empty() && self.pages.len() < PAGES {
                 choices.push((Act::Sample { at }, 1));
+                choices.push((Act::React { at }, 1));
             }
             if self.pages.len() < PAGES {
                 choices.push((Act::Page { at }, 1));
@@ -1519,6 +1611,9 @@ impl Rooms {
             }
             if self.busy(at) {
                 choices.push((Act::Serve { at }, 4));
+                if online {
+                    choices.push((Act::Withhold { at }, 1));
+                }
             }
             if self
                 .world
@@ -1561,6 +1656,11 @@ impl Rooms {
                 }
                 choices.push((Act::Close { at, page }, 1));
                 if !self.shows(at, page) {
+                    // Trashed while its page loads: a call naming a row the device may not hold,
+                    // which the deployment decides (docs/spec/mutations/online.yaml, Unheld).
+                    if !made.trashed && page > 0 {
+                        choices.push((Act::Trash { at, page }, 1));
+                    }
                     continue;
                 }
                 choices.push((Act::Title { at, page }, 1));
@@ -1593,7 +1693,7 @@ impl Rooms {
     }
 
     /// What a quiet world must show: the deployment holds every page and block made and not
-    /// taken away (**lost**), and each device shows each page it views, and each block of it as
+    /// taken away, and every reaction called (**lost**) and no more (**twice**), and each device shows each page it views, and each block of it as
     /// the deployment holds it (**online**), and no block the deployment does not hold (**kept**).
     /// A stalled device's queries do not move, as a Convex client's on that socket do not, so
     /// only **lost** reads it.
@@ -1637,6 +1737,26 @@ impl Rooms {
             ));
         }
         let blocks = self.world.socket.rows("blocks")?;
+        // docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Twice
+        for row in self.world.socket.rows("comments")? {
+            let Some(&(before, made)) = row["_id"].as_str().and_then(|id| self.reacted.get(id))
+            else {
+                continue;
+            };
+            let held = row["reactions"].as_i64().unwrap_or_default() - before;
+            if held != i64::from(made) {
+                self.failed.push((
+                    if held > i64::from(made) {
+                        "twice"
+                    } else {
+                        "lost"
+                    },
+                    format!(
+                        "the deployment counts {held} reactions to a comment of the {made} made"
+                    ),
+                ));
+            }
+        }
         for (block, made) in self.blocks.iter().enumerate() {
             let held = blocks
                 .iter()

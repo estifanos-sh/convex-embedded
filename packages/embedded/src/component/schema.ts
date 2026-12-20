@@ -246,13 +246,26 @@ export default defineSchema({
     sealed: v.optional(v.literal(true)),
   }).index("by_writer", ["writer", "readyThrough"]),
   /** {@link Resend}, docs/spec/mutations/admission.yaml, Retired */
-  receipts: defineTable({
-    writer: v.string(),
-    from: v.number(),
-    through: v.number(),
-    entries: v.array(receiptValidator()),
-    parts: v.optional(v.number()),
-  }).index("by_writer_and_through_and_from", ["writer", "through", "from"]),
+  receipts: defineTable(
+    v.union(
+      v.object({
+        writer: v.string(),
+        from: v.number(),
+        through: v.number(),
+        entries: v.array(receiptValidator()),
+        parts: v.optional(v.number()),
+      }),
+      /** docs/spec/storage/outbox.md, Twice */
+      v.object({
+        writer: v.string(),
+        ready: v.number(),
+        forwarded: v.string(),
+        value: v.any(),
+      }),
+    ),
+  )
+    .index("by_writer_and_through_and_from", ["writer", "through", "from"])
+    .index("by_writer_and_ready_and_forwarded", ["writer", "ready", "forwarded"]),
   /** docs/spec/sync/pages.yaml, Sealed */
   keys: defineTable({ secret: v.bytes() }),
 

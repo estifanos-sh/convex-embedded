@@ -413,9 +413,9 @@ struct World {
     transmitted: u64,
     /// The bytes each device's streams carried to each other device.
     sent: BTreeMap<(usize, usize), u64>,
-    /// The device whose pushes the deployment runs but answers late, with the answers it kept,
-    /// as a slow deployment's arrive.
-    late: Option<(usize, Vec<CoreInput<'static>>)>,
+    /// The device whose pushes of a kind (`batch`, `forward`) the deployment runs but answers
+    /// late, with the answers it kept, as a slow deployment's arrive.
+    late: Option<(usize, &'static str, Vec<CoreInput<'static>>)>,
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the key records messages room streams carried,
     /// and their bytes.
     keyed: (u64, u64),
@@ -506,10 +506,13 @@ impl World {
                 peer.driven.wire = wire;
                 self.socket.seat(peer.session);
                 match &mut self.late {
-                    Some((slow, kept)) if *slow == at => kept.extend(
-                        self.socket
-                            .answering_late(&mut peer.driven, &|asked| asked == "batch")?,
-                    ),
+                    Some((slow, kind, kept)) if *slow == at => {
+                        let kind = *kind;
+                        kept.extend(
+                            self.socket
+                                .answering_late(&mut peer.driven, &|asked| asked == kind)?,
+                        );
+                    }
                     _ => {
                         self.socket.answer(&mut peer.driven)?;
                     }
@@ -2210,7 +2213,7 @@ fn accounted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         )
     };
     world.network(0, false)?;
-    world.late = Some((2, Vec::new()));
+    world.late = Some((2, "batch", Vec::new()));
     let mut typed = String::new();
     let mut second = Ok(());
     for _ in 0..3 {
@@ -2220,7 +2223,7 @@ fn accounted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
     typed.push('b');
     world.socket.heard = Some(Vec::new());
     let wrote = second.and_then(|()| rename(world, 0, &typed));
-    if let Some((slow, kept)) = world.late.take() {
+    if let Some((slow, _, kept)) = world.late.take() {
         world
             .peers
             .get_mut(slow)
@@ -2290,12 +2293,12 @@ fn custodied(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         )
     };
     world.crash(0, true)?;
-    world.late = Some((0, Vec::new()));
+    world.late = Some((0, "batch", Vec::new()));
     let first = rename(world, 0, "custodied").map(drop);
     let second = first.and_then(|()| rename(world, 2, "kept").map(drop));
     let before = named(world)?;
     world.crash(0, true)?;
-    world.late = Some((0, Vec::new()));
+    world.late = Some((0, "batch", Vec::new()));
     world.socket.heard = Some(Vec::new());
     world.network(0, false)?;
     world.late = None;
@@ -2342,7 +2345,7 @@ fn resent(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), S
             .filter(|row| row["n"].as_f64() == Some(12.0))
             .count())
     };
-    world.late = Some((0, Vec::new()));
+    world.late = Some((0, "batch", Vec::new()));
     let wrote = world
         .call(
             0,
@@ -2352,7 +2355,7 @@ fn resent(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), S
         )
         .map(drop);
     world.restart_between(0, true, &|_| Ok(()))?;
-    world.late = Some((0, Vec::new()));
+    world.late = Some((0, "batch", Vec::new()));
     world.socket.heard = Some(Vec::new());
     world.network(0, false)?;
     world.late = None;
@@ -2415,7 +2418,7 @@ fn kept(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), Str
         ]),
     )?;
     world.network(0, true)?;
-    world.late = Some((0, Vec::new()));
+    world.late = Some((0, "batch", Vec::new()));
     let saved = world
         .call(
             0,
@@ -2425,7 +2428,7 @@ fn kept(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), Str
         )
         .map(drop);
     world.restart_between(0, true, &|_| Ok(()))?;
-    world.late = Some((0, Vec::new()));
+    world.late = Some((0, "batch", Vec::new()));
     world.socket.heard = Some(Vec::new());
     world.network(0, false)?;
     world.late = None;

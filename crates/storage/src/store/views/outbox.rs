@@ -15,11 +15,19 @@ use crate::store::{
     CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
     ORIGIN_FLAGS_NONE, StorageError, Txn, WriteBatch,
 };
-use crate::types::{CommitChanges, CommitPush, OriginKind, TablePlacement};
+use crate::types::{CommitChanges, CommitPush, Forwarded, OriginKind, TablePlacement};
 use value::Value;
 
 scoped! {
     Outbox
+}
+
+/// docs/spec/storage/outbox.md, Reconcile
+pub struct Requeued {
+    /// docs/spec/storage/outbox.md, Reconcile
+    pub replays: Vec<Carried>,
+    /// docs/spec/mutations/online.yaml, Offline
+    pub waiting: Vec<(Carried, Forwarded)>,
 }
 
 pub struct Replayed {
@@ -150,7 +158,37 @@ impl Outbox<'_> {
         self.shelve(&restoring)
     }
 
-    pub fn carry(&self) -> Result<Vec<Carried>, StorageError> {
+    /// docs/spec/mutations/online.yaml, Offline
+    pub fn forward(
+        &self,
+        mutation_id: &str,
+        call: (&str, &Value),
+        forwarded: Forwarded,
+    ) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.forward_queue(mutation_id, call, forwarded)))
+    }
+
+    /// docs/spec/storage/outbox.md, Forwarded
+    pub fn placed(&self, mutation_id: &str, forwarded: Forwarded) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                txn.origin_record_put(
+                    mutation_id.as_bytes(),
+                    &crate::types::Origin::PushForwarded(forwarded),
+                )
+            })
+        })
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub fn forwarded(&self, mutation_id: &str) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.forward_settle(mutation_id)))
+    }
+
+    /// docs/spec/storage/outbox.md, Reconcile; docs/spec/mutations/online.yaml, Offline
+    pub fn carry(&self, carrying: &[&str]) -> Result<Requeued, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
@@ -176,12 +214,16 @@ impl Outbox<'_> {
                 }
                 let held: FxHashSet<&str> = queued.iter().map(String::as_str).collect();
                 let generation = txn.driver.generation();
-                let (mut cut, mut replays) = (Vec::new(), Vec::new());
+                let (mut cut, mut replays, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
                 for id in txn
                     .driver
                     .outbox_read(&mut |outbox| outbox.ids(&identity))?
                 {
-                    if held.contains(id.as_str()) {
+                    if held.contains(id.as_str()) || carrying.contains(&id.as_str()) {
+                        continue;
+                    }
+                    if let Some(forwarded) = txn.forward_read(&id)? {
+                        waiting.push((id, forwarded));
                         continue;
                     }
                     let record = txn.origin_record_read(
@@ -203,10 +245,21 @@ impl Outbox<'_> {
                     }
                 }
                 txn.driver.outbox_read(&mut |outbox| {
-                    replays
-                        .iter()
-                        .filter_map(|id| outbox.read(id).transpose())
-                        .collect()
+                    Ok(Requeued {
+                        replays: replays
+                            .iter()
+                            .filter_map(|id| outbox.read(id).transpose())
+                            .collect::<Result<_, _>>()?,
+                        waiting: std::mem::take(&mut waiting)
+                            .into_iter()
+                            .filter_map(|(id, forwarded)| {
+                                outbox
+                                    .read(&id)
+                                    .transpose()
+                                    .map(|call| call.map(|call| (call, forwarded)))
+                            })
+                            .collect::<Result<_, _>>()?,
+                    })
                 })
             })
         })

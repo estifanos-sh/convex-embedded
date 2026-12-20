@@ -400,7 +400,7 @@ impl Client {
             args: object.clone(),
             request: asked.request(),
             receipt: asked.receipt().cloned(),
-            forward: asked.forward(),
+            forward: asked.forward().map(str::to_owned),
         };
         self.mutations.insert(call, asked);
         self.wait(Input::Call {
@@ -888,7 +888,7 @@ impl Client {
         match answer {
             Ok(Answered::Mutation(remote::ActionEnd::Answered(
                 remote::sync::FunctionResult::Value(value),
-            ))) if asked.forward() => {
+            ))) if asked.forward().is_some() => {
                 let Some(value) = value.value().ok().and_then(forwarded) else {
                     let failure = Failure::coded(
                         "EMBEDDED_INVARIANT",

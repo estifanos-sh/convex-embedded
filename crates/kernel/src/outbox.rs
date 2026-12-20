@@ -298,14 +298,7 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released
     fn delivered(&mut self, call: u32, answer: CoreAnswer) {
         if call == REPLAYED {
-            if let CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } = answer {
-                CoreEffect::Trace {
-                    span: "store.reopen".to_owned(),
-                    failure,
-                }
-                .encode(&mut self.released);
-            }
-            return;
+            return self.reopened(answer);
         }
         if self.tracked.remove(&call) {
             self.ended.push(call);
@@ -327,8 +320,23 @@ impl Outbox {
         if let Some(mut trace) = self.traced() {
             trace.settled(call, &answer);
         }
+        // docs/spec/mutations/online.yaml, Offline
+        if crate::hosted::is_relaunched(call) {
+            return self.reopened(answer);
+        }
         let client = self.callers.remove(&call);
         self.hand(&CoreEffect::Settle { call, answer }, client, false);
+    }
+
+    /// docs/spec/storage/outbox.md, Reconcile
+    fn reopened(&mut self, answer: CoreAnswer) {
+        if let CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } = answer {
+            CoreEffect::Trace {
+                span: "store.reopen".to_owned(),
+                failure,
+            }
+            .encode(&mut self.released);
+        }
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took

@@ -190,7 +190,7 @@ pub use store::Samples;
 pub use store::views::deployment::Epoch;
 pub use store::views::fields::Fields;
 pub use store::views::file::{CHUNK_BYTES, CHUNK_ROOM, FileBody};
-pub use store::views::outbox::{Batch, Opened, Replayed};
+pub use store::views::outbox::{Batch, Opened, Replayed, Requeued};
 #[cfg(feature = "counters")]
 pub use store::views::outbox::{REPLAYED, ReplayCommit};
 pub use store::views::replica::Rotated;
@@ -204,20 +204,21 @@ pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,
     CommitResult, DeleteIn, Digest, DocWrite, DocumentSize, FieldWrite, FileMetadata,
-    FileStoreInput, Fingerprint, HeldRow, HeldWritten, HostedFile, IdMap, IdMappingContent,
-    IndexDef, JobCompletion, Lease, Locus, Membership, MergeFieldDef, MergeFieldKind,
-    MigrationCandidate, MigrationStep, MutationRecord, MutationStatus, Order, OriginCursor,
-    Overlay, OverlayRow, Page, PageLimits, PageRow, PageTail, Paired, Pairs, PendingDownload,
-    PendingUpload, Plan, PlanAnswer, Queued, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile,
-    RemoteFileState, RemoteHeldPage, RemoteHeldWrite, RemoteIdMap, RemoteMember, RemotePageAttempt,
-    RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
-    RemotePrint, RemoteRevisionMap, RemoteRowTarget, RemoteScheduleMap, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, RemoteVerdicts, ResultEntry, ResultRow,
-    ResultSince, RetainedRevision, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,
-    RunFinish, RunFinished, RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart, RunStarted,
-    RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob,
-    ScheduledState, SealedImage, SearchHit, SearchRanked, SearchRow, SearchSpec, SettledRows,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim, UploadLeaseWrite,
-    UploadPlace, UploadReceipt, VectorHit, VectorIndexDef, VectorSpec, Walk, WriteBatch, Writes,
+    FileStoreInput, Fingerprint, Forwarded, HeldRow, HeldWritten, HostedFile, IdMap,
+    IdMappingContent, IndexDef, JobCompletion, Lease, Locus, Membership, MergeFieldDef,
+    MergeFieldKind, MigrationCandidate, MigrationStep, MutationRecord, MutationStatus, Order,
+    OriginCursor, Overlay, OverlayRow, Page, PageLimits, PageRow, PageTail, Paired, Pairs,
+    PendingDownload, PendingUpload, Plan, PlanAnswer, Queued, QueuedPush, ReadSpec, Refusal,
+    Rejection, RemoteFile, RemoteFileState, RemoteHeldPage, RemoteHeldWrite, RemoteIdMap,
+    RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
+    RemotePageWrite, RemotePageWriteResult, RemotePrint, RemoteRevisionMap, RemoteRowTarget,
+    RemoteScheduleMap, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
+    RemoteVerdicts, ResultEntry, ResultRow, ResultSince, RetainedRevision, RowChangeOp, RowHead,
+    RowKey, RunCall, RunChange, RunEffects, RunFinish, RunFinished, RunMerged, RunPush, RunPushed,
+    RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS,
+    ScheduledFunctionKind, ScheduledJob, ScheduledState, SealedImage, SearchHit, SearchRanked,
+    SearchRow, SearchSpec, SettledRows, StoreContract, StoreSchema, TableDef, TablePlacement,
+    UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt, VectorHit, VectorIndexDef,
+    VectorSpec, Walk, WriteBatch, Writes,
 };
 pub use value::Value;

@@ -2590,7 +2590,7 @@ fn ordered(dir: &Path) -> Result<(usize, bool), String> {
                 args: Object::new(),
                 request: None,
                 receipt: None,
-                forward: false,
+                forward: None,
             },
         },
     );

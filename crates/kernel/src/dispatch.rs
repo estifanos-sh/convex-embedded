@@ -225,33 +225,43 @@ impl Core {
             })
     }
 
-    /// docs/spec/runtime/kernel.yaml, Decided
+    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Offline
     fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self
                 .outbox
                 .settle((&self.store, &mut self.broken), call, not_object());
         };
-        let barrier = match self.stored(&mut |step| step.remote().envelope().span()) {
-            Ok((_, high)) => high,
-            Err(error) => {
-                return self.outbox.settle(
-                    (&self.store, &mut self.broken),
-                    call,
-                    CoreAnswer::Failed {
-                        failure: binding::Failure::from(error),
-                    },
-                );
-            }
+        let Some((durable, _)) = self
+            .handlers
+            .as_mut()
+            .and_then(|handlers| handlers.push(&request.name))
+        else {
+            return self.outbox.settle(
+                (&self.store, &mut self.broken),
+                call,
+                answer_of(crate::handlers::Ran::unready().done),
+            );
         };
-        self.hosted.defer(
-            call,
-            request.name.clone(),
-            args,
-            crate::provider_of(&request.stand),
-            barrier,
-            request.replay.as_ref().map(crate::hosted::kept),
-        );
+        let receipt = request.replay.as_ref().map(crate::hosted::kept);
+        let stored = self.stored(&mut |step| {
+            let (_, high) = step.remote().envelope().span()?;
+            let forwarded = storage::Forwarded {
+                barrier: high,
+                receipt: receipt.clone(),
+            };
+            step.outbox()
+                .forward(&durable, (&request.name, &args), forwarded)?;
+            Ok(high)
+        });
+        let barrier = match stored {
+            Ok(barrier) => barrier,
+            Err(error) => return self.unstored(call, error),
+        };
+        let provider = crate::provider_of(&request.stand);
+        let asked = crate::hosted::Asked::new(call, request.name.clone(), args, provider);
+        self.hosted
+            .mutate(asked.kept(receipt).forwarded(durable), barrier);
         self.bar(call);
         self.calls.defer(call, request, arrival);
     }
@@ -346,30 +356,27 @@ impl Core {
             Ok(None) => {
                 let barrier = match self.stored(&mut |step| step.remote().envelope().span()) {
                     Ok((_, high)) => high,
-                    Err(error) => {
-                        return self.outbox.settle(
-                            (&self.store, &mut self.broken),
-                            call,
-                            CoreAnswer::Failed {
-                                failure: binding::Failure::from(error),
-                            },
-                        );
-                    }
+                    Err(error) => return self.unstored(call, error),
                 };
                 let provider = crate::provider_of(&request.stand);
                 let receipt = request.replay.as_ref().map(crate::hosted::kept);
-                self.hosted
-                    .mutate(call, request.name, args, provider, receipt, barrier);
+                let asked = crate::hosted::Asked::new(call, request.name, args, provider);
+                self.hosted.mutate(asked.kept(receipt), barrier);
                 self.bar(call);
             }
-            Err(error) => self.outbox.settle(
-                (&self.store, &mut self.broken),
-                call,
-                CoreAnswer::Failed {
-                    failure: binding::Failure::from(error),
-                },
-            ),
+            Err(error) => self.unstored(call, error),
         }
+    }
+
+    /// docs/spec/errors/codes.yaml, Storage
+    fn unstored(&mut self, call: u32, error: storage::StorageError) {
+        self.outbox.settle(
+            (&self.store, &mut self.broken),
+            call,
+            CoreAnswer::Failed {
+                failure: binding::Failure::from(error),
+            },
+        );
     }
 
     /// docs/spec/runtime/kernel.yaml, Dispatched

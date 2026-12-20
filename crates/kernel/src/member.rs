@@ -143,6 +143,16 @@ impl Core {
     pub(super) fn coordinate(&mut self) {
         for call in self.outbox.ended() {
             self.unbar(&[call]);
+            // docs/spec/mutations/online.yaml, Offline
+            if let Some(durable) = self.hosted.delivered(call)
+                && self.phase == Phase::Open
+                && let Err(error) = self.stored(&mut |step| step.outbox().forwarded(&durable))
+            {
+                self.outbox.effect(&binding::CoreEffect::Trace {
+                    span: "store.forwarded".to_owned(),
+                    failure: Failure::from(error),
+                });
+            }
             if let Some(client) = self.scope.settled(call) {
                 self.receipts(Receipt::Clear { client });
             }
@@ -233,6 +243,14 @@ impl Core {
             self.acked(client, Some(u64::try_from(landed).unwrap_or(0)));
         }
         self.outbox.call(call, &request.stand);
+        // docs/spec/runtime/tabs.yaml, Suspended; docs/spec/mutations/online.yaml, Offline
+        if let Some(original) = request
+            .replay
+            .as_ref()
+            .and_then(|replay| self.hosted.rejoins(&crate::hosted::kept(replay)))
+        {
+            return self.outbox.join(original, call, request);
+        }
         let replay = request.replay.take();
         match self.scope.receipt(call, replay.clone()) {
             Claim::Bare => {}
