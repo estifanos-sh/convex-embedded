@@ -17,8 +17,8 @@ The spec in `docs/spec` is what the device (Rust, `crates/`) and the deployment 
 `docs/spec/index.md` maps them); `docs/engineering` holds how code is written (`shape.yaml`,
 `size.yaml`, `lexicon.yaml`). Read the file the code you touch answers to, not all of them. Each file is
 a title and its rules, each named by an id: in YAML (every file outside `storage/`, but `sync/reset.md`, and two inside it) a key holding its
-`rule`, what it follows `from` (`principles.NoLoss`, `pages.Held`, `fields/log.Deferred`; `[]` for
-an axiom) and the product checks that exercise it (`checked`); in Markdown (the rest) a `##` heading. A citation names a rule so a check holds it, and
+`rule`, what it follows `from` (`principles.NoLoss`, `pages.Held`, `fields/log.Deferred`; `[]` only
+in the principles) and the product checks that exercise it (`checked`); in Markdown (the rest) a `##` heading. A citation names a rule so a check holds it, and
 stands in for any comment that would restate it (hover shows the rule): in TypeScript,
 `import type { Held } from ".../docs/spec/sync/pages.yaml"` and `{@link Held}` in a `/** */` doc; in
 Rust, `docs/spec/sync/pages.yaml, Held` on one comment line (both held by `vp run spec`); a rule

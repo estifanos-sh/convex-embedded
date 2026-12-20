@@ -1,5 +1,5 @@
 # Principles: the eleven every design question is decided by, in order (AGENTS.md, Principles); every
-# spec rule follows from them, from other rules, or is an axiom (`from: []`).
+# spec rule follows from them or from other rules, so a `from: []` outside this file is a gap.
 
 Convex:
   rule: >-

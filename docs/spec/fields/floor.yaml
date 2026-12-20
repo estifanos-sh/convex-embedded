@@ -4,4 +4,4 @@ Retained:
   rule: >-
     No version from the one that replaced a row reads it, so collection never takes a row a kept
     version reads.
-  from: []
+  from: [principles.NoLoss]

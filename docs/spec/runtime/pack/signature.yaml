@@ -6,7 +6,7 @@ Signed:
     A build given a key (`pack: { signingKey }`, a PKCS #8 PEM, alike on every bundler adapter and
     `Bundle.compile`) appends the public half and its signature of every preceding byte; a build
     without one writes a manifest marked unsigned.
-  from: []
+  from: [principles.Authorization]
   source:
     - name: Ed25519
       what: the signature scheme

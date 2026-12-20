@@ -7,9 +7,9 @@ file is a title and its rules, each named by an id. A YAML file (every file belo
 ones of `storage/` and `sync/reset.md`, and `docs/engineering`) opens with a comment that is its
 title, and each top-level key is a rule holding its `rule` (one or two sentences), what it follows
 `from` (rules of the same file by id, others as `<path>.Rule`, principles as `principles.<Name>`;
-`[]` for an axiom), and optionally the product checks that exercise it (`checked`) and the outside
-techniques it is built on (`source`: each `{ name, what, url }`); a rule is kept only if it is an
-axiom, code cites it, or it names a consequence a reader would not derive. A Markdown file is a `#`
+`[]` only in the principles), and optionally the product checks that exercise it (`checked`) and the outside
+techniques it is built on (`source`: each `{ name, what, url }`); a rule is kept only if
+code cites it, a product check exercises it, or it names a consequence a reader would not derive. A Markdown file is a `#`
 title and `##` rules whose headings are ids. Code cites a rule (`docs/spec/sync/pages.yaml, Held`,
 or a TypeScript `import type` of it) and `vp run spec` fails a citation of a rule the file does not
 hold; a rule cites another as `(fields/log.yaml, Hold)`, which `tools/citations.ts` checks. A
@@ -19,7 +19,7 @@ and built (shape, size, names) is `docs/engineering`. The sections below map eve
 
 **[principles.yaml](principles.yaml)**
 
-The eleven Principles every design question is decided by, in order; every rule below follows from them, from other rules, or is an axiom.
+The eleven Principles every design question is decided by, in order; every rule below follows from them or from other rules.
 
 **[queries](queries)**
 

@@ -5,7 +5,7 @@ Derived:
     Replication's state is derived by the core alone and reported by its `status` effect when it
     moves; hosts show it as is. Diagnostics are spans (runtime/client.yaml, Traced), and no status
     derives from one.
-  from: []
+  from: [principles.OnePath]
 
 Convex:
   rule: >-

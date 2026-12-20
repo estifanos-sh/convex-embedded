@@ -8,7 +8,7 @@ Derived:
     or declaration edit always does, and no version is kept by hand. An error whose crate an
     identity digests writes its `Display` by hand, since a compiler reports the attribute a derived
     one reads its message from.
-  from: []
+  from: [principles.OnePath]
 
 Identities:
   rule: >-
@@ -68,7 +68,7 @@ Handed:
     A request crosses into the browser module as a block `binding_alloc` returned, every byte of
     it written by the host, handed once to the one call that takes it and frees it; the host never
     reads or hands that block again.
-  from: []
+  from: [principles.Cost]
 
 Sink:
   rule: >-
@@ -93,7 +93,7 @@ Wire:
     generates both languages' constants from it. The endpoints' validators are not declared here:
     `tools/generate.ts` digests what they export into the generated `WIRE_SURFACE`, so a transport
     change rotates the wire contract by itself.
-  from: []
+  from: [principles.OnePath]
 
 Linked:
   rule: >-
@@ -114,7 +114,7 @@ Requests:
   rule: >-
     `requests`: What one request may carry or ask for, which the device and the deployment each
     enforce: rows per page and the characters of a settlement's reason.
-  from: []
+  from: [principles.OnePath]
 
 Domains:
   rule: >-
@@ -127,13 +127,13 @@ Domains:
     parts; `content`, SHA-256 of raw bytes alone, a content address an outside party computes too
     (Convex names a file by it); the domain is a name and is never written; or `hmac`, HMAC-SHA256
     under a secret, over the domain and the framed parts.
-  from: []
+  from: [principles.OnePath]
 
 Offered:
   rule: >-
     A build speaks one link contract, and a peer must offer it explicitly and exactly: any other
     offered contract is a protocol mismatch.
-  from: []
+  from: [principles.Typed]
 
 Unstamped:
   rule: >-

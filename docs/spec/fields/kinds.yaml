@@ -16,7 +16,7 @@ Plain:
 
 Scalars:
   rule: Text indexes count Unicode scalar values.
-  from: []
+  from: [principles.Deterministic]
 
 Diff:
   rule: |-
@@ -88,7 +88,7 @@ Composed:
     it, splits it under its own incarnation count, keeps it under its address across a reopen, and
     lets it go once its head holds the item no longer and no pending record or kept landing names
     it.
-  from: []
+  from: [principles.Typed]
 
 Unwritten:
   rule: >-

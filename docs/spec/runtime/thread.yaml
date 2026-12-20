@@ -5,7 +5,7 @@ Worker:
     A Node or Bun client runs its store, handlers and replication on a `worker_threads` Worker it
     owns; its main thread posts each call and watch there, as a page does, and answers token
     requests by id.
-  from: []
+  from: [principles.OnePath]
 
 Failure:
   rule: >-

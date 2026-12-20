@@ -5,7 +5,7 @@ Wasm:
     `WebAssembly` is absent; the bundler refuses `EMBEDDED_DEFINITION`, before writing anything, a
     device graph importing a `.wasm` file or reading the global, which belongs in an action or the
     deployment.
-  from: []
+  from: [principles.Convex]
 
 Eval:
   rule: >-

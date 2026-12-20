@@ -12,7 +12,7 @@ FieldRef:
     (sync/pages.yaml, Echo) it names them on the wire, in a feed read, an `open` or a push, by the
     hosted id the row maps to; any other names them only as a page discloses them, so a follow or a
     write is checked against the capability as it was issued.
-  from: []
+  from: [principles.OnePath]
 
 Row:
   rule: >-
@@ -75,7 +75,7 @@ Carried:
     first, from a resolve of its minted ids (sync/pages.yaml, Echo); any other device a minted id
     from the pairs a feed answer or snapshot names (storage/ids.md, Named), or from a page's unit
     landing naming the frame that inserted the row (sync/peers.yaml, Placed).
-  from: []
+  from: [principles.NoLoss]
 
 Filed:
   rule: >-

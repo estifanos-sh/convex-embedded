@@ -6,7 +6,7 @@ Leader:
     holds the store's lock; every other tab starts no worker and follows from its own page, its
     coordinator a pipe that opens no store and does no I/O but its channels, so neither store nor
     I/O runs on a page's thread.
-  from: []
+  from: [principles.OnePath]
 
 Channels:
   rule: >-

@@ -427,7 +427,7 @@ Transaction:
     `TRANSACTION_MAX_READ_SIZE_ROWS`, `_READ_SIZE_BYTES`, `_READ_SET_INTERVALS`, `_NUM_USER_WRITES`,
     `_USER_WRITE_SIZE_BYTES`, `_NUM_SCHEDULED`, `_SCHEDULED_TOTAL_ARGUMENT_SIZE_BYTES`;
     https://docs.convex.dev/production/state/limits).
-  from: []
+  from: [principles.Convex]
 
 Files:
   rule: >-
@@ -435,27 +435,27 @@ Files:
     `common/src/knobs.rs` `TRANSACTION_MAX_NUM_FILES_WRITTEN`, `_FILE_WRITE_SIZE_BYTES`,
     `_NUM_FILES_READ`, `_FILE_READ_SIZE_BYTES`), which `getTransactionMetrics` reports beside the
     others.
-  from: []
+  from: [principles.Convex]
 
 Arguments:
   rule: >-
     `functionArgumentBytes`: The arguments one function call takes, as Convex measures them
     (convex-backend `common/src/knobs.rs` `FUNCTION_MAX_ARGS_SIZE`, checked on the arguments array's
     size in `udf/src/helpers.rs`): what bounds a device's batch push.
-  from: []
+  from: [principles.Convex]
 
 Results:
   rule: >-
     `functionResultBytes`: What one function call answers, as Convex measures it
     (https://docs.convex.dev/production/ state/limits, "Function return value size"): what bounds a
     feed answer.
-  from: []
+  from: [principles.Convex]
 
 Search:
   rule: >-
     `searchResults`: The rows a search ranks and the filters it takes (convex-backend
     `MAX_CANDIDATE_REVISIONS`).
-  from: []
+  from: [principles.Convex]
 
 Settle:
   rule: >-
@@ -583,7 +583,7 @@ Record:
   rule: >-
     `recordCommands`: The sequenced protocol's bound on one record: the edits it carries across its
     fields.
-  from: []
+  from: [principles.OnePath]
 
 Sequencer:
   rule: >-
@@ -600,7 +600,7 @@ Sequencer:
     146 MB unbounded). `copyRebase`: span bytes the text copy holds before it writes a new base,
     however short the text, so a short text is not rewritten whole every few batches. `copySpan`:
     level L−1 spans one level-L span composes, so a cover reads fewer than `copySpan` spans a level.
-  from: []
+  from: [principles.OnePath]
 
 Text:
   rule: >-

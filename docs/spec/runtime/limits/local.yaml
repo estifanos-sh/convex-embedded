@@ -4,7 +4,7 @@ Unbound:
   rule: >-
     A local function (`local.*`, actions included) never reaches Convex, so no Convex transaction or
     function limit binds it: not on reads, writes, schedules, result size, `numItems` or run time.
-  from: []
+  from: [principles.OnePath]
 
 Metered:
   rule: >-

@@ -5,7 +5,7 @@ Refused:
   rule: >-
     A push at or below the replica's reclaimed sequence is refused `EMBEDDED_REPLAY_RECLAIMED`; the
     replica takes a fresh writer and pushes the rest.
-  from: []
+  from: [principles.NoLoss, principles.Typed]
 
 Settled:
   rule: >-

@@ -9,7 +9,7 @@ Keyed:
     op index, as the last commit wins in Convex, but where a room row's writes stand in the room's
     order (Framed); unset and cleared render absent. A count sums its
     differences, alike in any order while each sum is an integer within 2^53.
-  from: []
+  from: [principles.Convex, principles.Deterministic]
 
 Framed:
   rule: >-
@@ -78,7 +78,7 @@ Positions:
   rule: >-
     Text scalars and list or tree placements integrate from the left origin their record resolved:
     the visible item before the insertion point, the only origin a record names.
-  from: []
+  from: [principles.Deterministic]
   checked: [converge]
 
 Pass:
@@ -93,7 +93,7 @@ Pass:
 
 Tombstone:
   rule: A deleted scalar or item renders nothing and anchors its neighbours until collection drops it.
-  from: []
+  from: [principles.Deterministic]
 
 Expiry:
   rule: >-
@@ -116,13 +116,13 @@ Retracted:
     other only reading it, decides apart in the two orders, which no floor settles, so both fold
     again from the head in rank order; two writes of one entry stand in rank order under its floor
     (fields/merge.yaml, Last) and fold in place.
-  from: []
+  from: [principles.Deterministic]
 
 Cycle:
   rule: >-
     At the head, a tree move that closes a cycle is reverted to where the node stood (the root when
     that is now under it).
-  from: []
+  from: [principles.Deterministic]
 
 Reflowed:
   rule: >-

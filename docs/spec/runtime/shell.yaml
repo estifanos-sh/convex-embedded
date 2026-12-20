@@ -17,7 +17,7 @@ Emitted:
 
 Dev:
   rule: A dev server or watch build emits none and unregisters an earlier one.
-  from: []
+  from: [Emitted]
 
 Esbuild:
   rule: >-

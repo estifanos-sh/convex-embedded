@@ -45,7 +45,7 @@ Merged:
     field, the edits become canonical as authored on the writer's branch, merged with every entry
     since S: a fold reads a row's ops as authored, so two spellings of one value fold alike on
     every port and device.
-  from: []
+  from: [principles.OnePath]
   checked: [converge]
 
 Head:

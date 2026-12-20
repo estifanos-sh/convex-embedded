@@ -21,7 +21,7 @@ Reserve:
     upload function: `upload` reserves by identity key, replica, local id, sha256, size and
     whether the file is sealed (fields/sealed.yaml, Stated), answering an upload URL or the file
     an earlier attempt bound.
-  from: []
+  from: [principles.OnePath]
 
 One:
   rule: >-

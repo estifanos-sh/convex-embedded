@@ -40,7 +40,7 @@ Seeded:
   rule: >-
     A nested call draws from a generator its caller's next draw seeds, so a replay draws what the
     device drew.
-  from: []
+  from: [principles.Deterministic]
 
 Action:
   rule: >-

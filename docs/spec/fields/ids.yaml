@@ -84,7 +84,7 @@ Expected:
     A path names a nested container for life (a map key, list item or tree node). Every op carries
     the ids it expects (an insert's or placement's left neighbour; a delete's, mark's or retraction's
     first and last; an unplace's target) and applies only where they hold, never by position.
-  from: []
+  from: [principles.Deterministic]
 
 Containers:
   rule: >-

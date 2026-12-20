@@ -8,7 +8,7 @@ Table:
     `tools/generate.ts` evaluates it and generates both sides' types and binary codecs from it
     (`crates/binding` and `src/storage/call.ts`), and folds it into the `storage` and `host`
     contract identities.
-  from: []
+  from: [principles.OnePath]
 
 Types:
   rule: >-
@@ -22,14 +22,14 @@ Types:
     core on a native host's loop thread, a transfer's chunks and appends). Every call answers
     asynchronously: a host whose caller is not the thread that owns the core posts it there and
     takes the answer back as an event.
-  from: []
+  from: [Table]
 
 Exchange:
   rule: >-
     `core` is the one exchange a host whose thread owns the core makes each turn: its queued inputs
     (`CoreInput`, each encoded in turn) in, and the effects the core released (`CoreEffect`) out,
     after the byte that says whether more is owed.
-  from: []
+  from: [Table]
 
 Performed:
   rule: >-
@@ -39,7 +39,7 @@ Performed:
     inputs in this one encoding; the host library's C ABI hands a platform these effects apart from
     the rest of a turn (`crates/host/src/abi/c`), which the Swift and Kotlin libraries' `Platform`
     performs, React Native's module included.
-  from: []
+  from: [Table]
 
 Governed:
   rule: >-
@@ -57,7 +57,7 @@ Reads:
     (`ctx.db.system`'s `_scheduled_functions`). `functions`: The application's functions as its pack
     describes them: each one's path, kind, visibility, placement and validators. `page`: A page's
     documents as one array, and the key past its last one when more follow.
-  from: []
+  from: [Table]
 
 Audiences:
   rule: >-
@@ -78,7 +78,7 @@ Transfer:
     type its envelope holds. `transfer.chunk`: A transfer reads and writes by its operation, which
     names the content a POST sends or a host reads and the stage a download or a host's write
     appends to while the operation is outstanding.
-  from: []
+  from: [Table]
 
 Label:
   rule: >-
@@ -91,14 +91,14 @@ Changed:
     `WatchedDoc`: A row a commit changed: its after image when one is known, and the collaborative
     fields that alone changed when it moved none of its index keys. `WatchChange`: What one commit
     changed: the tables it changed wholesale, and the rows it changed.
-  from: []
+  from: [Table]
 
 Edits:
   rule: >-
     `WatchEdit`: One edit at `path` (from the root, in the new answer's positions): set to the next
     of the publication's `puts`, removed, the array window `[at, at + cut)` replaced by the next
     `put` of them, or the string window, in UTF-16 units, replaced by `put`.
-  from: []
+  from: [Table]
 
 Failure:
   rule: >-
@@ -106,12 +106,12 @@ Failure:
     has none), the refusal it names, its words, an application error's `name`, the `ConvexError`
     data a handler threw or a rejected write kept (a `ConvexError` is data without a code), and the
     `path` of the deployment's query whose refusal it is.
-  from: []
+  from: [Table]
 
 HostFailure:
   rule: >-
     `HostFailureKind`: What a host's effect failed with: the kind of its failure and its words.
-  from: []
+  from: [Table]
 
 Install:
   rule: >-
@@ -132,7 +132,7 @@ Install:
     the store's own cache directory, in which the core writes the file a handler's `getUrl` names
     and answers its `file://` URL; a host with object URLs, or one whose module mints them, names
     none and the core answers a URL the host swaps.
-  from: []
+  from: [Table]
 
 Stand:
   rule: >-
@@ -140,7 +140,7 @@ Stand:
     runs the application as, which it waits for the core to admit; or one partition by its key,
     which it is refused for `left` if the store is not in. `left`: A call that needs one partition
     found the store in another.
-  from: []
+  from: [Table]
 
 Paused:
   rule: >-
@@ -153,14 +153,14 @@ Logged:
     `Logged`: The console output of one deployment answer, under the function it is printed for.
     `log`: The console output of a deployment answer, for the client of `provider` that made the
     call it answers; a call that named none reaches no client.
-  from: []
+  from: [Table]
 
 Ticks:
   rule: >-
     `TickEvent`: What the driver's turns did that a host acts on, in the order they did it. `Tick`:
     What one replication turn did, for the host's trace: its events in order, its counters, and what
     it left pending. `tick`: What a replication turn did, for the host's trace.
-  from: []
+  from: [Table]
 
 Peers:
   rule: >-
@@ -200,7 +200,7 @@ Phase:
     accepted its identity, `offline` while the network is down or the deployment out of reach,
     `error` while a failure the session cannot retry past holds it (`failure` says which), and
     `closed` once the host stopped it.
-  from: []
+  from: [Table]
 
 Status:
   rule: >-
@@ -210,20 +210,20 @@ Status:
     sync/status.yaml, Paused), and Convex's own `ConnectionState` facts
     (`BaseConvexClient.connectionState`), the wall instant of the oldest request included. `status`:
     Where replication stands, each time it moves.
-  from: []
+  from: [Table]
 
 Upload:
   rule: >-
     `Upload`: A call's `id` is what `remote.answer` names. The host reads the bytes it POSTs a chunk
     at a time, `transfer.chunk` of the effect's `op`.
-  from: []
+  from: [Table]
 
 Inputs:
   rule: >-
     `CallKind`: What the host hands the core on its thread (`Core::exchange`): its calls, each
     answered by a `settle` effect under its `call`; the completions of the effects it performed,
     each by the id the effect named, a failure as its `HostFailure`; and the events it observes.
-  from: []
+  from: [Table]
 
 Replays:
   rule: >-
@@ -231,7 +231,7 @@ Replays:
     nothing a second run would not (a query, a flush, an identity read), a `mutation` replays under
     its id, `unsafe` has effects nothing fences, and the rest are the worker's own: its `reset`, a
     `watch` it holds open, and the token source it `install`ed.
-  from: []
+  from: [Table]
 
 Carried:
   rule: >-
@@ -242,7 +242,7 @@ Carried:
     it `done` (a reset the term's own reset answered), settle it `indeterminate`, or set the source
     `fresh` or `carried`. `attached`: A worker attached: its provider, and the fate of each request
     it carried, in order.
-  from: []
+  from: [Table]
 
 Request:
   rule: >-
@@ -262,7 +262,7 @@ Replication:
     that differ and after the store moved partition. The session takes its tokens from the provider
     the core arbitrates (`holder`), and the core holds every start while the store holds an identity
     and no provider holds the session. `stop` ends replication, answered once the client has ended.
-  from: []
+  from: [Table]
 
 Store:
   rule: >-
@@ -271,7 +271,7 @@ Store:
     leader, the worker `leader`, past `floor`, which opens its term; `reset` deletes the active
     partition's data; `close` stops the client, fences the log, folds toward its end in bounded
     steps and finishes the merges under way, and is answered once the store has closed.
-  from: []
+  from: [Table]
 
 Watch:
   rule: >-
@@ -285,14 +285,14 @@ Watch:
     any of its subscribers is `hosted`, and closes with its last `unwatch`. The call of a commit is
     answered once every watch it changed has published, never before. `unheld`: a subscriber could
     not land a publication's edits, so the core hands it its watch's last answer whole.
-  from: []
+  from: [Table]
 
 Commit:
   rule: >-
     `commit`: A change the host made to the store itself (the devtools' rows, a file an upload
     stored, a remote turn's rows): the watches it reaches run again, and its call is answered once
     every one of them has published.
-  from: []
+  from: [Table]
 
 Call:
   rule: >-
@@ -301,13 +301,13 @@ Call:
     store's moves so far and the identity it stands in, and the host runs it and ends it with
     `done`. A `call` after a `close` is refused. `abandon`: its caller is gone, so a shared call not
     yet granted never runs; an exclusive one runs, for a write is never lost.
-  from: []
+  from: [Table]
 
 Fetch:
   rule: >-
     `fetched`: What the host's fetch answered for the action effect `op`. `fetch`: An action awaits
     the host's fetch; its answer is `fetched` of `op`.
-  from: []
+  from: [Table]
 
 Providers:
   rule: >-
@@ -324,17 +324,14 @@ Providers:
     `identity`: The identity a token provider's `onChange` reports: `authenticated` when it names an
     identity, once per source the application set. `holder`: The provider the replication session
     takes its tokens from now, none while no client that replicates has set one.
-  from: []
+  from: [Table]
 
 Scheduler:
   rule: >-
-    `jobs`: The scheduler. `jobs`: the host runs scheduled jobs, of the device's own functions alone
-    with `local`, which a store that replicates sets (its watches then read the deployment's copy);
-    the core leases the next due job in the partition it stands in and hands it out as a `job`
-    effect, one at a time. `scheduled`: a commit the host made wrote or canceled jobs. `schedule`: a
-    job written or canceled under the exclusive call that held the partition, answered `done` or
-    `canceled`. `finished`: the job handed out ran to its end.
-  from: []
+    `jobs`: The scheduler: the host runs scheduled jobs, of the device's own functions alone with `local`,
+    which a store that replicates sets (its watches then read the deployment's copy); the core leases
+    the next due job in the partition it stands in and hands it out as a `job` effect, one at a time.
+  from: [Table]
 
 Files:
   rule: >-
@@ -344,7 +341,7 @@ Files:
     `open` answers a transfer to read the bytes of the file `storageId` names, a sealed file's
     opened, none when the store holds none; `release` lets go of a transfer (a stage not written is
     dropped).
-  from: []
+  from: [Table]
 
 Socket:
   rule: >-
@@ -352,7 +349,7 @@ Socket:
     failed on the device, `reason` saying how. `taken`: The client took the oldest frame the host
     gave for `socket`, on the credit it grants: a host that can hold that socket back reads its next
     only then.
-  from: []
+  from: [Table]
 
 Book:
   rule: >-
@@ -408,13 +405,13 @@ Observed:
     `observe`: The host observes the `peers` and `keys` reports and the spans, each while a reader
     is subscribed: the core walks and sends one only while it is observed. `peers`: The observed
     reports, each sent whole when it moved and only while `observe` asks it.
-  from: []
+  from: [Table]
 
 Relay:
   rule: >-
     `relay`: The endpoint's relay: its handshake completed, or, with `down`, the link to it went
     down for that reason (`endpoint::Down`).
-  from: []
+  from: [Table]
 
 Visible:
   rule: >-
@@ -427,31 +424,31 @@ Answer:
   rule: >-
     `committed`: A call's answer: the value's encoding it returned, what its handler threw as the
     failure the store records, or the settlement of a replay that was never applied.
-  from: []
+  from: [Table]
 
 Effects:
   rule: >-
     `CoreEffect`: What the core asks of its host, in order: an answer to one of its calls, or an
     effect for a performer, each naming the id its completion carries.
-  from: []
+  from: [Table]
 
 Download:
   rule: >-
     `download`: The host appends the response body by `transfer.append` of `op`, in appends of any
     size; `chunk` is the store's unit, the buffer that fills without a copy. `cancel`: The core
     abandoned the download `op`: the host stops it and still answers `downloaded`.
-  from: []
+  from: [Table]
 
 Deposed:
   rule: >-
     `deposed`: A newer term, or a second leader of this one, superseded the term: the host fails it.
-  from: []
+  from: [Table]
 
 Moved:
   rule: >-
     `moved`: The store moved to the identity partition `key`: what the runtime scopes to it is read
     again.
-  from: []
+  from: [Table]
 
 Trace:
   rule: >-
@@ -471,19 +468,19 @@ Publish:
     `publish`: The answer of the watch `watch` at the commit sequence `at`, encoded once for the
     `subscribers` it reaches: what its query returned or threw, or, with neither, loading; or
     `edits` from the value each holds, `puts` the encoded array of what they put.
-  from: []
+  from: [Table]
 
 Migrated:
   rule: >-
     `migrated`: A bounded unit of the store's migration to the installed pack's schema ran: `phase`
     names it and `records` counts what it moved, for the host's trace.
-  from: []
+  from: [Table]
 
 Ended:
   rule: >-
     `ended`: The core ended by a failure no restart outlives: a deployment this build cannot speak
     to, which ends replication until the next `start`, or a store it could not reopen.
-  from: []
+  from: [Table]
 
 Took:
   rule: >-
@@ -525,7 +522,7 @@ Schema:
   rule: >-
     `core`: `pack`: the store's schema, as the packer writes it into a pack (`app/schema`) and the
     core reads it back to set the store up when the pack is installed.
-  from: []
+  from: [Table]
 
 Protocol:
   rule: >-

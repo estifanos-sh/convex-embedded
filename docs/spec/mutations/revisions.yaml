@@ -331,7 +331,7 @@ Validators:
     a replicated row, as the `rev` component returns it: what a hosted function that forwards a
     revision declares as its `returns`. One page of revisions, as `rev.list` returns it. One
     retained revision of a replicated row.
-  from: []
+  from: [principles.Typed]
 
 Bound:
   rule: >-

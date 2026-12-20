@@ -22,4 +22,4 @@ Rerank:
 
 Watch:
   rule: A watch of a search runs again on every write to its table.
-  from: []
+  from: [principles.Convex]

@@ -16,7 +16,7 @@ Local:
     While bytes are held `getUrl` answers a device-local URL: `blob:` where object URLs exist, else
     (iOS, Android) a `file://` in the store's cache directory, removed when given up, at the store's
     close, or by the next process.
-  from: []
+  from: [principles.Convex]
 
 Heap:
   rule: >-
