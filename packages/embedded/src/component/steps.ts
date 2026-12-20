@@ -5,6 +5,7 @@ import type { internal } from "./_generated/api";
 import { Pass } from "./pass";
 import { Reaper } from "./reaper";
 import { Reset } from "./reset";
+import { Room } from "./room";
 import { Collect } from "./sequenced/collect";
 import { Receipts } from "./sequenced/receipts";
 import { internalMutation } from "./server";
@@ -13,6 +14,9 @@ import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
+
+/** {@link Retired} */
+const RELEASE = Reference.encode<typeof internal.steps.release>("steps:release");
 
 /** {@link Retired} */
 const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
@@ -71,6 +75,20 @@ export const retire = internalMutation({
     const next = await Receipts.retire(ctx, writer, after, acked, ready);
     if (next !== undefined)
       await ctx.scheduler.runAfter(0, RETIRE, { writer, after: next, acked, ready });
+    return null;
+  },
+});
+
+/** {@link Retired}; docs/spec/sync/peers.yaml, Superseded */
+export const release = internalMutation({
+  get args() {
+    return { writer: v.string() };
+  },
+  get returns() {
+    return v.null();
+  },
+  handler: async (ctx, { writer }) => {
+    if (await new Room(ctx).retire(writer)) await ctx.scheduler.runAfter(0, RELEASE, { writer });
     return null;
   },
 });

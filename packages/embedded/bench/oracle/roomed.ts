@@ -297,7 +297,7 @@ const act = internalMutation({
         return asked.length === 1 ? (asked[0] ?? 0) : -asked.length;
       }
       case "release":
-        return await room.release(args.writer, args.hosted === true ? undefined : args.counter);
+        return await room.release(args.writer, args.counter);
       case "claims":
         return (
           await ctx.db
