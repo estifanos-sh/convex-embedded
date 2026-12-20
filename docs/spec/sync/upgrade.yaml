@@ -107,6 +107,18 @@ Behind:
       what: the precedence two releases compare by
       url: https://semver.org/spec/v2.0.0.html
 
+Tabs:
+  rule: >-
+    Tabs of one origin sharing a store hold one another as a deployment holds a device: a tab
+    whose leader runs another build fails no call and no watch, but holds, its calls waiting and
+    its watches loading as before any term, its page's lock request still queued, so once the
+    other build's tabs leave it follows the next leader of its own build or, granted the store,
+    leads, every call and watch it held running then (runtime/tabs.yaml, Failover). Its
+    `protocol` says `update` when the leading build's release is later than its own, so reloading
+    it takes that build, and `tabs` otherwise, the other build's tabs reloading or closing ending
+    the hold.
+  from: [Held, Behind, runtime/tabs.Failover, principles.NoLoss, principles.Explicit]
+
 Carried:
   rule: >-
     A device's new code takes up its old state with nothing to review or accept: its outbox reads

@@ -81,7 +81,9 @@ connection. `client.protocol()` says which it is and which side is behind: `"cur
 two speak one contract; otherwise `"update"` when the deployment's release is newer, so this device
 needs the new build, `"deploy"` when the device's is newer (or the deployment predates the
 envelope), so the deployment needs a deploy, and `"rebuild"` when both name one release but were
-built from different sources. Releases compare by the package version. `client.subscribeToProtocol(fn)`
+built from different sources. In a browser, a tab whose store another build's tab is leading
+holds the same way: `"update"` when that build's release is newer, `"tabs"` otherwise, until the
+other build's tabs reload or close; nothing it was asked fails. Releases compare by the package version. `client.subscribeToProtocol(fn)`
 calls `fn` with each change, as `subscribeToConnectionState` does. The notes demo shows the prompt in its
 sync badge:
 

@@ -206,9 +206,12 @@ Tokens:
 
 Build:
   rule: >-
-    A frame of another coordination contract fails the scope `EMBEDDED_RUNTIME`; a `seek` still
-    reaches another build's leader.
-  from: [errors/codes.Runtime, principles.NoCompat]
+    A tab of another build than its leader's fails nothing: it holds (sync/upgrade.yaml, Tabs). Its
+    leader answers its attach `apart` when their bundle identities differ (runtime/client.yaml,
+    Identity), and a `lead` of another coordination contract, heard before the tab follows a term,
+    holds it too; any other frame of another coordination contract is passed over, so a leader
+    leads on whatever another build's tab seeks.
+  from: [sync/upgrade.Tabs, principles.NoCompat, principles.Typed]
 
 Page:
   rule: >-

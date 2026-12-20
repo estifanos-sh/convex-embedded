@@ -503,7 +503,7 @@ export class Replica implements ReplicaPort {
     return said.length === 0 ? undefined : said.join("; ");
   }
 
-  protocol(): "current" | "update" | "deploy" | "rebuild" {
+  protocol(): "current" | "update" | "deploy" | "rebuild" | "tabs" {
     return this.client().protocol();
   }
 

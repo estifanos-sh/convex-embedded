@@ -1,4 +1,8 @@
-import type { EmbeddedConnectionError, PausedState } from "@estifanos-sh/convex-embedded/browser";
+import type {
+  EmbeddedConnectionError,
+  PausedState,
+  ProtocolState,
+} from "@estifanos-sh/convex-embedded/browser";
 import type { SessionState } from "@estifanos-sh/convex-embedded/peer";
 import type { ConnectionState } from "convex/browser";
 
@@ -8,10 +12,8 @@ import { Signal } from "./signal.ts";
 export interface Reports {
   connectionState(): ConnectionState;
   subscribeToConnectionState(cb: (state: ConnectionState) => void): () => void;
-  protocol(): "current" | "update" | "deploy" | "rebuild";
-  subscribeToProtocol(
-    cb: (protocol: "current" | "update" | "deploy" | "rebuild") => void,
-  ): () => void;
+  protocol(): ProtocolState;
+  subscribeToProtocol(cb: (protocol: ProtocolState) => void): () => void;
   failure(): EmbeddedConnectionError | null;
   subscribeToFailure(cb: (failure: EmbeddedConnectionError | null) => void): () => void;
   paused(): PausedState;

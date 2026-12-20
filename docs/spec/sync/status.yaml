@@ -85,11 +85,12 @@ Protocol:
   rule: >-
     The status says whether the deployment is of this build's wire contract (`current`) or holds
     the device (replication's Mismatch), naming which side takes new code (sync/upgrade.yaml,
-    Behind): `update` the device, `deploy` the deployment, `rebuild` both from one source, so the
+    Behind): `update` the device, `deploy` the deployment, `rebuild` both from one source, and in
+    a browser `tabs` while another build's tabs lead its store (sync/upgrade.yaml, Tabs), so the
     application can ask its user to update; every host publishes it beside `ConnectionState` (`protocol`, `subscribeToProtocol`;
     `watchProtocol`; `protocolFlow`), the current value first, and it is reported, never waited on
     or decided by.
-  from: [Derived, sync/replication.Mismatch, principles.Events]
+  from: [Derived, sync/replication.Mismatch, sync/upgrade.Tabs, principles.Events]
 
 Failed:
   rule: >-

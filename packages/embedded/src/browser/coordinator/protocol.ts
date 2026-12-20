@@ -8,7 +8,7 @@ import type {
   WorkerResponse,
 } from "../../worker/protocol";
 import { safe } from "../../worker/identity";
-import type { Channels, Leave } from "../../../../../docs/spec/runtime/tabs.yaml";
+import type { Build, Channels, Leave } from "../../../../../docs/spec/runtime/tabs.yaml";
 import type { Knocked, Leased, Sought } from "../../../../../docs/spec/runtime/browser.yaml";
 
 /** {@link Channels} {@link Knocked} */
@@ -47,10 +47,12 @@ export type Message =
     }
   | { localConfigured: boolean; op: "attached"; term: Term }
   | { error: SerializedError; op: "rejected"; term: Term }
+  // docs/spec/runtime/tabs.yaml, Build
+  | { op: "apart"; release: string; term: Term }
   | { op: "response"; response: WorkerResponse; term: Term };
 
-/** {@link Knocked} */
-export type Frame = Message & { coordinationId: string };
+/** {@link Knocked} {@link Build} */
+export type Frame = Message & { coordinationId: string; release: string };
 
 export type BroadcastChannelLike = {
   addEventListener(type: "message", callback: (event: { data: Frame }) => void): void;

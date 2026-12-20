@@ -43,8 +43,9 @@ Knocked:
     door on a handle it closes in the same task, so the attach reaches the leader alone and no
     later frame is handed to it; it attaches once a term, since a second handle on its pair would
     hand the leader every request twice and closing the first would drop those in flight. Every
-    frame carries its build's coordination id, which pins the layout, so a frame without it fails
-    the scope closed (runtime/tabs.yaml, Build).
+    frame carries its build's coordination id, which pins the layout, its `op` and its release, the
+    three read by every version, so a frame of another build is that build's (runtime/tabs.yaml,
+    Build).
   from: [runtime/tabs.Channels, runtime/tabs.Build]
 
 Sought:

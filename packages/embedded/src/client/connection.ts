@@ -7,7 +7,7 @@ import {
   errorMessage,
 } from "../lib/error";
 import type { KeysReport, Logged, Status, Upgrade } from "../storage/call";
-import type { Behind } from "../../../../docs/spec/sync/upgrade.yaml";
+import type { Behind, Tabs } from "../../../../docs/spec/sync/upgrade.yaml";
 import type { Peers, Shared } from "../storage/peer";
 import type { Checked, Forked, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
@@ -51,8 +51,8 @@ export interface EmbeddedConnectionState {
   readonly paused: PausedState;
 }
 
-/** {@link Protocol}, {@link Behind} */
-export type ProtocolState = Upgrade;
+/** {@link Protocol}, {@link Behind}, {@link Tabs} */
+export type ProtocolState = Upgrade | "tabs";
 
 /** {@link Paused} */
 export type PausedState = "token" | "identity" | null;

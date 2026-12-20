@@ -7,6 +7,8 @@ import {
   asError,
 } from "../../lib/error";
 import { BundleIdentity, runtimeScope } from "../../worker/identity";
+import { RuntimeIdentityMismatchError } from "../../worker/mismatch";
+import { RELEASE } from "../../contract/wire";
 import {
   deserializeError,
   serializeError,
@@ -21,6 +23,7 @@ import {
 import type { Worker } from "../../worker/runtime";
 import type { Leader, RunnerState } from "../../worker/leader";
 import { Peer } from "./peer";
+import { Release } from "./release";
 import {
   compareFence,
   channelName,
@@ -29,10 +32,11 @@ import {
   storeName,
   workerName,
   type BroadcastChannelLike,
+  type Frame,
   type LockManagerLike,
   type Message,
 } from "./protocol";
-import type { Failover, Leave, Receipt } from "../../../../../docs/spec/runtime/tabs.yaml";
+import type { Build, Failover, Leave, Receipt } from "../../../../../docs/spec/runtime/tabs.yaml";
 import type {
   Compiled,
   Coordinated,
@@ -61,9 +65,10 @@ export type OpenRuntime = (
   program: Promise<ProgramImage | undefined>,
 ) => Promise<Worker>;
 
-/** {@link Coordinated} */
+/** {@link Coordinated} {@link Build} */
 type State =
   | { kind: "unled" }
+  | { kind: "apart" }
   | { kind: "asked"; term: Term; reset: boolean }
   | { kind: "follower"; term: Term; reset: boolean }
   | { kind: "promoted"; promotion: Promise<void>; erase: boolean }
@@ -460,7 +465,8 @@ export class Coordinator {
     if (message.op === "ended" && message.workerId === this.workerId) {
       return this.release(message.term);
     }
-    if (message.op === "rejected" && this.state.kind !== "asked") return this.release(message.term);
+    if ((message.op === "rejected" || message.op === "apart") && this.state.kind !== "asked")
+      return this.release(message.term);
     if (this.state.kind === "fenced" || this.state.kind === "closed") return;
     switch (message.op) {
       case "seek": {
@@ -518,20 +524,29 @@ export class Coordinator {
       case "rejected":
         if (this.state.kind !== "asked" || !sameTerm(message.term, this.state.term)) return;
         return this.fail(deserializeError(message.error));
+      case "apart":
+        if (this.state.kind !== "asked" || !sameTerm(message.term, this.state.term)) return;
+        return this.apart(message.release);
       case "response":
         if (this.current(message.term)) this.answer(message.response);
         return;
     }
   };
 
-  private readonly foreign = (): void => {
-    this.fail(
-      new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        "Another tab is running an incompatible Convex Embedded runtime. Reload all tabs for this site.",
-      ),
-    );
+  /** {@link Build} */
+  private readonly foreign = (frame: Frame): void => {
+    if (frame.op === "lead" && (this.state.kind === "unled" || this.state.kind === "asked"))
+      this.apart(frame.release);
   };
+
+  /** {@link Build} */
+  private apart(release: unknown): void {
+    this.state = { kind: "apart" };
+    const theirs = Release.decode(release);
+    const ours = Release.decode(RELEASE);
+    const update = theirs !== undefined && ours !== undefined && theirs.later(ours);
+    this.post({ frame: { protocol: update ? "update" : "tabs" }, op: "connection" });
+  }
 
   /** {@link Sought} */
   private heard(term: Term): void {
@@ -548,13 +563,21 @@ export class Coordinator {
     const stale = this.floor !== undefined && compareFence(term.fence, this.floor) < 0;
     this.heard(term);
     const { state } = this;
-    if (stale || (state.kind !== "unled" && state.kind !== "asked" && state.kind !== "follower"))
+    if (
+      stale ||
+      (state.kind !== "unled" &&
+        state.kind !== "apart" &&
+        state.kind !== "asked" &&
+        state.kind !== "follower")
+    )
       return;
     let reset = false;
-    if (state.kind !== "unled") {
+    if (state.kind === "asked" || state.kind === "follower") {
       if (compareFence(term.fence, state.term.fence) <= 0) return;
       reset = state.reset && term.leaderId === state.term.leaderId;
     }
+    // docs/spec/sync/upgrade.yaml, Tabs
+    if (state.kind === "apart") this.post({ frame: { protocol: "current" }, op: "connection" });
     this.state = { kind: "asked", term, reset };
     // docs/spec/runtime/browser.yaml, Sought
     this.watch(term.leaderId, () => {
@@ -589,7 +612,11 @@ export class Coordinator {
     try {
       runner = leader.admit(message, peer);
     } catch (error) {
-      peer.send({ error: serializeError(error), op: "rejected", term: leader.term });
+      peer.send(
+        error instanceof RuntimeIdentityMismatchError
+          ? { op: "apart", release: RELEASE, term: leader.term }
+          : { error: serializeError(error), op: "rejected", term: leader.term },
+      );
       peer.close();
       return;
     }
@@ -699,6 +726,8 @@ export class Coordinator {
       const { promotion, erase } = state;
       this.state = { kind: "leader", leader: current, door, promotion, erase };
       this.control?.send({ op: "lead", term });
+      // docs/spec/sync/upgrade.yaml, Tabs
+      this.post({ frame: { protocol: "current" }, op: "connection" });
       if (this.init.remote !== undefined) current.ensureRemote(this.init.remote);
       await current.attach(this.runner, this.carry(), {
         carries: true,
