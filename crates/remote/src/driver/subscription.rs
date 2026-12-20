@@ -179,9 +179,6 @@ struct Resolve {
     answered: Option<(u64, BTreeMap<String, String>)>,
     refused: Option<u64>,
     queued: Option<BTreeSet<(String, String)>>,
-    /// Each resolve still subscribed, by its subscriber: the rows it asked, until it names every
-    /// placed one.
-    standing: BTreeMap<crate::sync::SubscriberId, Minted>,
     /// docs/spec/sync/peers.yaml, Placed
     fresh: BTreeSet<(String, String)>,
     /// docs/spec/sync/remote.yaml, Counted
@@ -462,18 +459,15 @@ impl PullLane {
         (subscriber, waiter): (crate::sync::SubscriberId, Waiter),
         result: FunctionResult,
         tick: &mut RemoteTick,
-    ) -> RemoteResult<bool> {
+    ) -> RemoteResult<Option<Minted>> {
         let asking = matches!(waiter, Waiter::Resolve);
         let asked = if asking {
             self.resolve.asked.take()
         } else {
-            self.resolve
-                .standing
-                .remove(&subscriber)
-                .map(|asked| (0, asked))
+            session.ops.unnamed(subscriber).map(|asked| (0, asked))
         };
         let Some((through, asked)) = asked else {
-            return Ok(false);
+            return Ok(None);
         };
         let FunctionResult::Value(value) = result else {
             if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, &result) {
@@ -483,7 +477,7 @@ impl PullLane {
             if asking {
                 self.resolve.refused = Some(through);
             }
-            return Ok(false);
+            return Ok(None);
         };
         let hosted = Spans::exact(value.bytes(), "resolve answer", &["named"])?.array("named")?;
         if hosted.len() != asked.len() {
@@ -514,11 +508,9 @@ impl PullLane {
             self.resolve.refused = None;
             self.resolve.answered = Some((through, named));
         }
-        if unnamed {
-            self.resolve.standing.insert(subscriber, asked);
-        }
+        let standing = unnamed.then_some(asked);
         if paired.is_empty() {
-            return Ok(unnamed);
+            return Ok(standing);
         }
         // docs/spec/sync/peers.yaml, Placed; docs/spec/storage/ids.md, Named
         let filed = session
@@ -538,7 +530,7 @@ impl PullLane {
         if let Some(commit) = &commit {
             tick.committed(commit);
         }
-        Ok(unnamed)
+        Ok(standing)
     }
 
     /// docs/spec/sync/pages.yaml, Echo, Untaken

@@ -1968,10 +1968,10 @@ impl RemoteDriver {
         let Some(result) = results.get(&subscriber).cloned() else {
             return Ok(Next::Transition);
         };
-        let unnamed =
+        let standing =
             (self.pulls).answered_resolve(&mut self.session, (subscriber, waiter), result, tick)?;
-        if unnamed {
-            self.session.ops.park(subscriber, Waiter::Unnamed, stamp);
+        if let Some(asked) = standing {
+            self.session.ops.park_unnamed(subscriber, stamp, asked);
         } else {
             self.session.base.take(subscriber);
         }

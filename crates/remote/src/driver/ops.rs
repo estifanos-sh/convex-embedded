@@ -144,6 +144,8 @@ pub struct Operations {
     opens: BTreeMap<QueryId, (SubscriberId, Waiter)>,
     answered: u64,
     parked: Vec<(SubscriberId, Waiter, u64)>,
+    /// docs/spec/sync/pages.yaml, Echo
+    unnamed: BTreeMap<SubscriberId, BTreeMap<(String, String), bool>>,
     /// docs/spec/sync/remote.yaml, Resets
     held: Vec<(Waiter, UdfPath, SerializedArgs)>,
     mutations: BTreeMap<SessionRequestSeqNumber, Waiter>,
@@ -207,6 +209,7 @@ impl Operations {
         self.opens.clear();
         self.answered = 0;
         self.parked.clear();
+        self.unnamed.clear();
         self.held.clear();
         self.mutations.clear();
     }
@@ -456,6 +459,25 @@ impl Operations {
     /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn park(&mut self, subscriber: SubscriberId, waiter: Waiter, stamp: u64) {
         self.parked.push((subscriber, waiter, stamp));
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo
+    pub(crate) fn park_unnamed(
+        &mut self,
+        subscriber: SubscriberId,
+        stamp: u64,
+        asked: BTreeMap<(String, String), bool>,
+    ) {
+        self.parked.push((subscriber, Waiter::Unnamed, stamp));
+        self.unnamed.insert(subscriber, asked);
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo
+    pub(crate) fn unnamed(
+        &mut self,
+        subscriber: SubscriberId,
+    ) -> Option<BTreeMap<(String, String), bool>> {
+        self.unnamed.remove(&subscriber)
     }
 
     /// docs/spec/sync/remote.yaml, Resets; docs/spec/sync/reset.md, Held
