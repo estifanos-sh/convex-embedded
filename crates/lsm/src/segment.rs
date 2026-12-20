@@ -201,6 +201,7 @@ impl Builder {
         if !self.block.is_empty() && self.block.len() + entry > BLOCK {
             self.close_block()?;
         }
+        self.block.reserve(entry + 4 * (self.restarts.len() + 2));
         if (self.filtered)(key) {
             self.hashes.push(filter::hash(key));
         }
@@ -269,6 +270,7 @@ impl Builder {
         head[4..].copy_from_slice(&length(self.block.len()).to_le_bytes());
         #[cfg(feature = "counters")]
         crate::counted::AEAD.seal(&nonce);
+        self.out.reserve_exact(size);
         self.out.extend_from_slice(&head);
         let start = self.out.len();
         self.out.extend_from_slice(packed);
