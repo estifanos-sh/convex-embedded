@@ -538,60 +538,7 @@ const entries = {
     refuse: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   vaults: {
-    add: { kind: "mutation", placement: "replicated", visibility: "public" },
-    addAfterRead: { kind: "mutation", placement: "replicated", visibility: "public" },
-    annotate: { kind: "mutation", placement: "replicated", visibility: "public" },
-    attach: { kind: "mutation", placement: "replicated", visibility: "public" },
-    attachPlain: { kind: "mutation", placement: "replicated", visibility: "public" },
-    attachTwo: { kind: "mutation", placement: "replicated", visibility: "public" },
-    bare: { kind: "mutation", placement: "replicated", visibility: "public" },
-    create: { kind: "mutation", placement: "replicated", visibility: "public" },
-    drop: { kind: "mutation", placement: "replicated", visibility: "public" },
-    entryOf: { kind: "query", placement: "replicated", visibility: "public" },
-    files: { kind: "query", placement: "replicated", visibility: "public" },
-    flipped: { kind: "mutation", placement: "replicated", visibility: "public" },
-    float: { kind: "mutation", placement: "replicated", visibility: "public" },
-    forge: { kind: "mutation", placement: "replicated", visibility: "public" },
-    found: { kind: "mutation", placement: "replicated", visibility: "public" },
-    foundPlain: { kind: "mutation", placement: "replicated", visibility: "public" },
-    hand: { kind: "mutation", placement: "replicated", visibility: "public" },
-    keep: { kind: "mutation", placement: "replicated", visibility: "public" },
-    ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
-    ledgers: { kind: "query", placement: "replicated", visibility: "public" },
-    list: { kind: "query", placement: "replicated", visibility: "public" },
-    members: { kind: "query", placement: "replicated", visibility: "public" },
-    memos: { kind: "query", placement: "replicated", visibility: "public" },
-    mine: { kind: "query", placement: "replicated", visibility: "public" },
-    move: { kind: "mutation", placement: "replicated", visibility: "public" },
-    named: { kind: "query", placement: "replicated", visibility: "public" },
-    note: { kind: "mutation", placement: "replicated", visibility: "public" },
-    page: { kind: "query", placement: "replicated", visibility: "public" },
-    plant: { kind: "mutation", placement: "replicated", visibility: "public" },
-    raise: { kind: "mutation", placement: "replicated", visibility: "public" },
-    relocate: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    retitled: { kind: "mutation", placement: "replicated", visibility: "public" },
-    revert: { kind: "mutation", placement: "replicated", visibility: "public" },
-    revised: { kind: "query", placement: "replicated", visibility: "public" },
-    reward: { kind: "mutation", placement: "replicated", visibility: "public" },
-    rewardUnderAFunctionPathPastConvexsLongestIdentifierOfBytes: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    rewrite: { kind: "mutation", placement: "replicated", visibility: "public" },
-    share: { kind: "mutation", placement: "replicated", visibility: "public" },
-    sprawl: { kind: "mutation", placement: "replicated", visibility: "public" },
-    spread: { kind: "mutation", placement: "replicated", visibility: "public" },
-    sprout: { kind: "mutation", placement: "replicated", visibility: "public" },
-    stamp: { kind: "mutation", placement: "replicated", visibility: "public" },
-    sweep: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    titled: { kind: "mutation", placement: "replicated", visibility: "public" },
-    topUp: { kind: "mutation", placement: "replicated", visibility: "public" },
-    touch: { kind: "mutation", placement: "replicated", visibility: "public" },
-    uploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
-    vault: { kind: "query", placement: "replicated", visibility: "public" },
-    write: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   watch: {
     body: { kind: "query", placement: "replicated", visibility: "public" },
@@ -625,7 +572,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "1ae6dc290bc8af59926e7ec8397766deebbede56482ae34dc91cca4d8554b006";
+export const moduleGraphHash = "e29c2494ff4b9c6cc83c0fc863653dd597e0d308ffdd90abd1ae5d8fcc549628";
 
 export const schemaHash = "8f284289c0c8267c58f7eedb82e945a2279425f369828669b788e4b42e909e98";
 
@@ -641,5 +588,4 @@ export const localModules = {
   "local/nests": "../../local/nests.js",
   "local/shapes": "../../local/shapes.js",
   "local/spreads": "../../local/spreads.js",
-  "local/vaults": "../../local/vaults.js",
 };

@@ -84,6 +84,9 @@ const FAST: ReadonlySet<string> = new Set([
   "outbox doubled",
 ]);
 
+/** The rows that report sizes and hold no gate, judged by their exit alone. */
+const REPORTS: ReadonlySet<string> = new Set(["lsm tails", "memtable scale"]);
+
 const workspace = new Workspace();
 
 const { values } = parseArgs({
@@ -562,7 +565,11 @@ const tableRows = async (groups: ReadonlySet<Group>): Promise<Ran[]> => {
       .filter(([name]) => names.has(name))
       .map(([name, program, args]) => {
         console.log(`gate row: ${name}`);
-        return { harness: name, ...workspace.outcome(program, args, { TMPDIR: temporary }) };
+        return {
+          harness: name,
+          prints: REPORTS.has(name) ? "report" : "gates",
+          ...workspace.outcome(program, args, { TMPDIR: temporary }),
+        };
       });
   } finally {
     rmSync(stores, { recursive: true, force: true });
@@ -719,7 +726,7 @@ const enterpriseRace = (prefix: string): Ran => {
     relative(workspace.root, resolve(dirname(prefix), "scale")),
   ]);
   process.stdout.write(ran.output);
-  return { harness: "enterprise scale", ...ran };
+  return { harness: "enterprise scale", prints: "gates", ...ran };
 };
 
 const main = async (): Promise<void> => {

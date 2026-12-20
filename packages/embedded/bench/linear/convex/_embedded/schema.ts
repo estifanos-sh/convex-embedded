@@ -133,7 +133,7 @@ export const contexts: Readonly<Record<string, number>> = {
   "_embedded/transport/ties": 37,
   "_embedded/transport/titles": 37,
   "_embedded/transport/unlanded": 37,
-  "_embedded/transport/vaults": 40,
+  "_embedded/transport/vaults": 38,
   "_embedded/transport/watch": 38,
   "_reference/childComponent/embedded/chunks": 23,
   "_reference/childComponent/embedded/contracts": 17,
