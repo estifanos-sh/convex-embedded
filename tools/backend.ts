@@ -4,7 +4,16 @@
 // outlives it.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  watch,
+} from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,10 +45,13 @@ const port = (): Promise<number> =>
  * its process exited, what it persisted kept for a restart; `closed` once that is removed.
  */
 type BackendState =
-  | { kind: "started"; process: ChildProcess }
+  | { kind: "started"; process: ChildProcess; from: number }
   | { kind: "ready"; process: ChildProcess }
   | { kind: "stopped" }
   | { kind: "closed" };
+
+/** A started backend's process, and where its log stood as it started. */
+type Started = { process: ChildProcess; from: number };
 
 export class Backend {
   readonly url: string;
@@ -49,15 +61,15 @@ export class Backend {
   #state: BackendState;
   readonly #scratch: string;
   /** How it was started, so a restart runs it again on the same ports and storage. */
-  readonly #start: () => ChildProcess;
+  readonly #start: () => Started;
 
-  private constructor(url: string, key: string, scratch: string, start: () => ChildProcess) {
+  private constructor(url: string, key: string, scratch: string, start: () => Started) {
     this.url = url;
     this.key = key;
     this.database = join(scratch, "db.sqlite3");
     this.#scratch = scratch;
     this.#start = start;
-    this.#state = { kind: "started", process: start() };
+    this.#state = { kind: "started", ...start() };
   }
 
   /**
@@ -100,8 +112,10 @@ export class Backend {
       .trim();
     const [cloud, site] = ports ?? [await port(), await port()];
     const scratch = mkdtempSync(join(tmpdir(), `convex-backend-${name}-`));
-    const log = createWriteStream(join(scratch, "backend.log"));
-    const start = (): ChildProcess => {
+    const log = join(scratch, "backend.log");
+    const start = (): Started => {
+      const written = openSync(log, "a");
+      const from = fstatSync(written).size;
       const child = spawn(
         binary,
         [
@@ -119,15 +133,16 @@ export class Backend {
           join(scratch, "db.sqlite3"),
         ],
         // A plan's write rate (4 MiB/s) is throughput, not a transaction's semantics: the `reset`
-        // check seeds more than one slice reads in one burst.
+        // check seeds more than one slice reads in one burst. The backend writes its log to the
+        // file itself: drained through this process, a caller blocking its event loop (an
+        // `execFileSync` of `convex dev`) would stall the backend on a full pipe.
         {
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: ["ignore", written, written],
           env: { ...process.env, MAX_BYTES_WRITTEN_PER_SECOND: String(1 << 30) },
         },
       );
-      child.stdout?.pipe(log, { end: false });
-      child.stderr?.pipe(log, { end: false });
-      return child;
+      closeSync(written);
+      return { process: child, from };
     };
     const backend = new Backend(`http://127.0.0.1:${cloud}`, key, scratch, start);
     try {
@@ -175,16 +190,16 @@ export class Backend {
   async #ready(signal?: AbortSignal): Promise<void> {
     if (this.#state.kind !== "started")
       throw new Error(`convex-local-backend is ${this.#state.kind}, not started`);
-    const child = this.#state.process;
+    const { process: child, from } = this.#state;
     signal?.throwIfAborted();
     if (child.exitCode !== null || child.signalCode !== null)
       throw new Error(`convex-local-backend exited ${child.exitCode ?? child.signalCode}`);
+    const log = join(this.#scratch, "backend.log");
     await new Promise<void>((resolve, reject) => {
-      let line = "";
+      const watcher = watch(log);
       const end = (): void => {
         child.off("exit", exited);
-        child.stdout?.off("data", heard);
-        child.stderr?.off("data", heard);
+        watcher.close();
         signal?.removeEventListener("abort", aborted);
       };
       const exited = (code: number | null, killed: NodeJS.Signals | null): void => {
@@ -195,17 +210,16 @@ export class Backend {
         end();
         reject(signal?.reason);
       };
-      const heard = (chunk: Buffer): void => {
-        line += chunk.toString();
-        if (LISTENING.test(line)) {
+      const heard = (): void => {
+        if (LISTENING.test(readFileSync(log).subarray(from).toString())) {
           end();
           resolve();
-        } else line = line.slice(line.lastIndexOf("\n") + 1);
+        }
       };
       child.once("exit", exited);
-      child.stdout?.on("data", heard);
-      child.stderr?.on("data", heard);
+      watcher.on("change", heard);
       signal?.addEventListener("abort", aborted, { once: true });
+      heard();
     });
     const version = await fetch(`${this.url}/version`, { signal });
     if (!version.ok) throw new Error(`convex-local-backend: /version answered ${version.status}`);
@@ -226,7 +240,7 @@ export class Backend {
   async restart(): Promise<void> {
     if (this.#state.kind === "closed") throw new Error("convex-local-backend is closed");
     await this.stop();
-    this.#state = { kind: "started", process: this.#start() };
+    this.#state = { kind: "started", ...this.#start() };
     await this.#ready();
   }
 
