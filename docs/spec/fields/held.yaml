@@ -24,10 +24,10 @@ Minted:
 
 Sized:
   rule: >-
-    A call carries the longest prefix of the minted unsent records, in counter order, whose rows fit
-    Convex's document bound less what the document holds beside them, each row counted with the
-    record's framing; the records already on the wire stand before them. A record whose row alone is
-    past the bound is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` and writes nothing.
+    A push's collaborative records are measured as they are minted, each row with its record's
+    framing, against Convex's document bound less what the document holds beside it. A push one of
+    whose rows is past the bound is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, its records
+    with it, and writes nothing.
   from: [runtime/limits/documents.Document]
 
 Reissued:

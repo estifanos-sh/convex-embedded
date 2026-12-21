@@ -935,14 +935,6 @@ impl Field {
         last
     }
 
-    /// docs/spec/fields/held.yaml, Sized
-    pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
-        match self {
-            Self::Text(chars) => chars.size(bound),
-            Self::Kinds(containers) => containers.size(bound),
-        }
-    }
-
     #[must_use]
     pub fn rows(&self, counter: i64) -> Option<Vec<Edited>> {
         match self {

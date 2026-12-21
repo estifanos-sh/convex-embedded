@@ -150,6 +150,8 @@ impl Ready {
 struct Mints {
     entries: Vec<(String, i64)>,
     fence: bool,
+    /// docs/spec/fields/held.yaml, Sized
+    oversized: Option<String>,
 }
 
 impl Mints {
@@ -240,6 +242,7 @@ impl Mints {
         let mut mints = Self {
             entries: Vec::with_capacity(envelope.held.len()),
             fence: false,
+            oversized: None,
         };
         let mut cursors: BTreeMap<String, (i64, usize)> = BTreeMap::new();
         for entry in &mut envelope.held {
@@ -270,6 +273,11 @@ impl Mints {
                 let row = sequence::chunk::op::Row { ops: edited.ops }
                     .encode(sequence::chunk::op::Row::OWN, Some(own))
                     .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                if let Err(storage::StorageError::Inadmissible(_, reason)) =
+                    storage::held::sized(&row)
+                {
+                    mints.oversized = Some(reason);
+                }
                 rows.push((edited.address, row));
             }
             entry.minted = Some((rows, pair));
@@ -1814,6 +1822,14 @@ impl PushLane {
                     Entry::Stub(Refusal::Rejected),
                     envelope.failed(Json::Owned(rejected(UNKEYED))),
                 )
+            } else if let Some(reason) = &minting.oversized {
+                (
+                    Entry::Stub(Refusal::LimitExceeded),
+                    envelope.failed(Json::Owned(failure(
+                        Refusal::LimitExceeded.code().as_str(),
+                        reason,
+                    ))),
+                )
             } else {
                 (went, failed.entry(&envelope, went))
             };
@@ -2068,8 +2084,13 @@ pub(super) fn hosted_id_of(
 
 /// docs/spec/sync/push.yaml, Untyped
 fn rejected(reason: &str) -> value::Value {
+    failure("EMBEDDED_REJECTED", reason)
+}
+
+/// docs/spec/sync/push.yaml, Refused
+fn failure(code: &str, reason: &str) -> value::Value {
     let error = [
-        ("code", value::Value::String("EMBEDDED_REJECTED".into())),
+        ("code", value::Value::String(code.into())),
         ("reason", value::Value::String(reason.into())),
     ]
     .into_iter()
@@ -2143,7 +2164,9 @@ fn held_verdicts(
     answer: &RecordAnswer,
     refused: Option<RejectionCode>,
 ) -> Vec<Verdict> {
-    let default = refused.map_or(Verdict::Applied, |_| Verdict::Refused(Code::Rejected));
+    let default = refused.map_or(Verdict::Applied, |code| {
+        Verdict::Refused(Code::decode(code.as_str()).unwrap_or(Code::Rejected))
+    });
     (0..envelope.held.len())
         .map(|at| {
             answer

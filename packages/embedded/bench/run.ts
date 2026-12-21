@@ -506,6 +506,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core inserts", core, ["scale", "inserts", pack, dir("inserts")], "costs"],
     ["core auth switch", core, ["scale", "auth", pack, dir("auth")], "costs"],
     ["core memory limit", core, ["scale", "exhausted", pack, dir("exhausted")], "costs"],
+    ["core sized record", core, ["scale", "sized", pack, socket, dir("sized")], "costs"],
     ["core spaced keystroke", core, ["scale", "spaced", notes, socket, dir("spaced")], "costs"],
     ["core created page", core, ["scale", "created", notes, socket, dir("created")], "costs"],
     ["core followed rows", core, ["scale", "followed", notes, socket, dir("followed")], "costs"],

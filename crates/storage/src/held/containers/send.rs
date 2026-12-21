@@ -121,29 +121,6 @@ impl Containers {
         }
     }
 
-    /// docs/spec/fields/held.yaml, Sized
-    pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
-        let mut bytes = 0;
-        let mut taken = 0;
-        for (_, record) in self.records.range(self.unsent..) {
-            match record.stage.phase() {
-                Phase::Sent => continue,
-                Phase::Local => break,
-                Phase::Minted => {}
-            }
-            let row = record.row(self.tie)?.len() + crate::held::call::RECORD_FRAME;
-            if bytes + row > bound {
-                if taken == 0 {
-                    return Err(crate::held::call::oversized(row, bound));
-                }
-                break;
-            }
-            bytes += row;
-            taken += 1;
-        }
-        Ok(taken)
-    }
-
     pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Edited>)> {
         let mut out = Vec::new();
         let from = self.unsent();

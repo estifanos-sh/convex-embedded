@@ -42,7 +42,7 @@ pub(crate) fn framed(rows: &[u8], own: Tie) -> Result<(), value::Refusal> {
 
 #[cfg(feature = "counters")]
 pub use call::Controls;
-pub use call::{ROW_BOUND, Sweep};
+pub use call::{Sweep, sized};
 pub use containers::{Container, Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed, Written};
 #[cfg(feature = "counters")]
 pub use containers::{Room, Tables};

@@ -7,7 +7,7 @@ use sequence::Writer;
 use sequence::chunk::key::El;
 use sequence::chunk::key::{Author, Key, Run, Tie};
 use sequence::chunk::mint::mint;
-use sequence::chunk::op::{Op, Row};
+use sequence::chunk::op::Op;
 use sequence::chunk::text::Span;
 
 use super::Chars;
@@ -41,19 +41,28 @@ pub struct Controls {
 const ROW_DOCUMENT: usize = 512;
 
 /// docs/spec/fields/held.yaml, Sized
-pub(super) const RECORD_FRAME: usize = 33;
+const RECORD_FRAME: usize = 33;
 
 /// docs/spec/fields/held.yaml, Sized
-pub const ROW_BOUND: usize = (1 << 20) - ROW_DOCUMENT;
+const ROW_BOUND: usize = (1 << 20) - ROW_DOCUMENT;
+
+/// docs/spec/fields/held.yaml, Sized
+pub fn sized(row: &[u8]) -> Result<(), StorageError> {
+    let bytes = row.len() + RECORD_FRAME;
+    if bytes > ROW_BOUND {
+        return Err(oversized(bytes));
+    }
+    Ok(())
+}
 
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-pub(super) fn oversized(bytes: usize, bound: usize) -> StorageError {
+fn oversized(bytes: usize) -> StorageError {
     StorageError::Inadmissible(
         crate::types::Refusal::LimitExceeded,
         format!(
-            "a collaborative record's row of {bytes} bytes is past the {bound}-byte document bound"
+            "a collaborative record's row of {bytes} bytes is past the {ROW_BOUND}-byte document bound"
         ),
     )
 }
@@ -286,38 +295,6 @@ impl Chars {
             });
         }
         Ok(ops)
-    }
-
-    /// docs/spec/fields/held.yaml, Sized
-    pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
-        let mut bytes = 0;
-        let mut taken = 0;
-        for (counter, record) in self.records.range(self.unsent..) {
-            match record.stage.phase() {
-                Phase::Sent => continue,
-                Phase::Local => break,
-                Phase::Minted => {}
-            }
-            let row = Row {
-                ops: record.row().to_vec(),
-            }
-            .encode(
-                Row::OWN,
-                Some(self.author_as(self.owners.writer_of(counter)).1),
-            )
-            .map_err(crate::fields::engine)?
-            .len()
-                + RECORD_FRAME;
-            if bytes + row > bound {
-                if taken == 0 {
-                    return Err(oversized(row, bound));
-                }
-                break;
-            }
-            bytes += row;
-            taken += 1;
-        }
-        Ok(taken)
     }
 
     /// docs/spec/fields/held.yaml, Reissued

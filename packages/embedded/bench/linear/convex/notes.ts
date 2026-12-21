@@ -273,16 +273,20 @@ export const archive = replicated.query({
   },
 });
 
-/** Each retained revision of the note: its origin and the bytes of its rich text after-image. */
+/**
+ * Each retained revision of the note: its origin, its code, and the bytes of its rich text
+ * after-image.
+ */
 export const revised = replicated.query({
   args: { id: v.id("notes") },
   handler: async (ctx, { id }) => {
-    const sizes: { origin: string; bytes: number }[] = [];
+    const sizes: { origin: string; code: string | null; bytes: number }[] = [];
     for (let cursor: string | null = null, done = false; !done;) {
       const listed = await history.list(ctx, id, { numItems: 256, cursor });
       for (const revision of listed.page)
         sizes.push({
           origin: revision.origin,
+          code: revision.code ?? null,
           bytes: new TextEncoder().encode(revision.value?.body.text ?? "").length,
         });
       cursor = listed.continueCursor;

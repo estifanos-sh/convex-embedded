@@ -9,6 +9,9 @@
 //!   `device` feature).
 //! - `keystrokes <pack> <socket> [dir]`: what a keystroke into a row of a long list costs the core
 //!   while every page of the list is watched, at `n` and `10n` rows (`keystrokes.rs`).
+//! - `sized <pack> <socket> [dir]`: a collaborative record past Convex's document bound is refused
+//!   `EMBEDDED_INADMISSIBLE` as its push is minted, kept whole, and reaches no deployment call
+//!   (`sized.rs`).
 //! - `exhausted <pack> [dir]`: a mutation whose handler holds past Convex's function memory limit
 //!   answers `limitExceeded` with Convex's text and writes nothing (`exhausted.rs`).
 //! - `created <notes pack> <socket> [dir]`: a new page of the notes demo resolves on its device
@@ -60,6 +63,7 @@ mod queried;
 mod sealer;
 mod searched;
 mod sign;
+mod sized;
 mod tick;
 mod watched;
 
@@ -233,6 +237,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("queried") => queried::run(&args[1..]),
         Some("answered") => answered::run(&args[1..]),
         Some("searched") => searched::run(&args[1..]),
+        Some("sized") => sized::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("fielded") => fielded::run(),
         Some("held") => held::run(),
