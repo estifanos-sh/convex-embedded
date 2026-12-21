@@ -23,7 +23,8 @@
 //! - **written**: a write the demo makes to a page or block its device shows is never refused or
 //!   failed (Principle 5);
 //! - **agreed**: a page view, one release of one client, lists each block once across its levels,
-//!   each level in its index's order; **landed**, so at the end of every core turn;
+//!   each level in its index's order; **landed**, so at the end of every core turn, and no block a
+//!   release listed missing from the next unless the world took it away;
 //! - **kept**: once quiet, each device still holds every `rejected` revision of a page, the
 //!   rejected revision of a block its page showed newest unless a newer stands over it, and every
 //!   pin its store alone held at the last quiet, whatever emptied the store between
@@ -80,6 +81,10 @@ const BLOCKS: usize = 12;
 const PAGED: f64 = 64.0;
 /// The lines a paste writes: one page of a page's list.
 const PASTED: u32 = 64;
+/// The rows a split view's page reads at most (`maximumRowsRead`): past three quarters of it,
+/// fewer than one page of [`PAGED`] rows, the deployment recommends a split
+/// (`packages/embedded/src/client/scan.ts`, `status`).
+const SPLIT_ROWS: f64 = 80.0;
 /// The keystrokes of a comment after its first.
 const BURST: usize = 3;
 /// The sample pages of Alice's the world can open, with their blocks.
@@ -90,10 +95,10 @@ const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 56 kinds, `reauth` as either account and `rewind` and `withhold` of
-/// either kind, but none of an account's own (`space`, `role`, `invite`, `join`, `leave`, `expel`,
-/// `intrude`) on Alice's second; Alice's `sample` and her sample comment's `react`, `quiet`,
-/// `gather`, `elapse` and `launch`: 176 actions.
+/// One step. Per device: 56 kinds, `reauth` as either account, `open` split or not, and `rewind`
+/// and `withhold` of either kind, but none of an account's own (`space`, `role`, `invite`, `join`,
+/// `leave`, `expel`, `intrude`) on Alice's second; Alice's `sample` and her sample comment's
+/// `react`, `quiet`, `gather`, `elapse` and `launch`: 179 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -114,10 +119,14 @@ pub(super) enum Act {
     Sample {
         at: usize,
     },
-    /// The page view of `page` opened.
+    /// The page view of `page` opened; where `split`, as an app whose pages read at most
+    /// [`SPLIT_ROWS`] rows opens it, so the deployment recommends a split of a page that grows past
+    /// three quarters of them, which the view takes as Convex's `usePaginatedQuery` does.
     Open {
         at: usize,
         page: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        split: bool,
     },
     /// The page view of `page` closed.
     Close {
@@ -752,6 +761,15 @@ struct View {
     get: u32,
     blocks: u32,
     levels: Vec<(Value, Vec<u32>)>,
+    /// The `maximumRowsRead` its pages ask ([`Act::Open`], `split`); Convex's own limit where none.
+    rows: Option<f64>,
+    /// Each page's cursor and end cursor, null but for a split's halves.
+    bounds: BTreeMap<u32, (Value, Value)>,
+    /// Each page being split and its two halves, the page listed until both answered, as Convex's
+    /// `usePaginatedQuery` keeps a split page until its halves load.
+    splits: Vec<(u32, [u32; 2])>,
+    /// The keys of the blocks its last release listed.
+    listed: BTreeSet<String>,
 }
 
 /// One level of a view, as its device released it: its rows in order, and whether its last page
@@ -980,7 +998,7 @@ impl Rooms {
             dir: dir.to_path_buf(),
         };
         for at in 0..SECOND {
-            rooms.view(at, 0)?;
+            rooms.view(at, 0, false)?;
             rooms.sheet(at)?;
         }
         for at in 0..DEVICES {
@@ -1524,7 +1542,7 @@ impl Rooms {
                     pasted: false,
                 });
                 if view {
-                    self.view(at, self.pages.len() - 1)?;
+                    self.view(at, self.pages.len() - 1, false)?;
                 }
             }
             Then::Space => {
@@ -1776,16 +1794,16 @@ impl Rooms {
     /// The demo's page view of `page` on device `at`: its space, the page, its top level of
     /// blocks and its newest revision, as `spaced`'s `watch` opens the first three; the view keeps
     /// the first two watches' ids, and the other two follow them.
-    fn view(&mut self, at: usize, page: usize) -> Result<(), String> {
+    fn view(&mut self, at: usize, page: usize, split: bool) -> Result<(), String> {
         let Some(id) = self.pages.get(page).map(|page| page.id.clone()) else {
             return Ok(());
         };
         let space = self.place(page);
         let (get, blocks) = (self.watches, self.watches + 1);
         self.watches += 4;
+        let rows = split.then_some(SPLIT_ROWS);
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let provider = peer.provider;
-        let opts = object(&[("numItems", Value::Float64(PAGED)), ("cursor", Value::Null)]);
         peer.driven.drive(vec![
             CoreInput::Watch {
                 watch: get,
@@ -1796,15 +1814,7 @@ impl Rooms {
             CoreInput::Watch {
                 watch: blocks,
                 provider,
-                request: request(
-                    CallKind::Query,
-                    "pages:blocks",
-                    &object(&[
-                        ("id", id.clone()),
-                        ("parent", Value::Null),
-                        ("paginationOpts", opts),
-                    ]),
-                ),
+                request: blocked(&id, &Value::Null, (&Value::Null, &Value::Null), rows),
                 hosted: true,
             },
             CoreInput::Watch {
@@ -1829,6 +1839,10 @@ impl Rooms {
                 get,
                 blocks,
                 levels: vec![(Value::Null, vec![blocks])],
+                rows,
+                bounds: BTreeMap::from([(blocks, (Value::Null, Value::Null))]),
+                splits: Vec::new(),
+                listed: BTreeSet::new(),
             });
         }
         let space = self.place(page);
@@ -2164,6 +2178,8 @@ impl Rooms {
             get,
             blocks,
             levels,
+            splits,
+            ..
         }) = view.take()
         else {
             return Ok(());
@@ -2173,6 +2189,7 @@ impl Rooms {
             [get, blocks + 1, blocks + 2]
                 .into_iter()
                 .chain(levels.into_iter().flat_map(|(_, pages)| pages))
+                .chain(splits.into_iter().flat_map(|(_, halves)| halves))
                 .map(|watch| CoreInput::Unwatch { watch })
                 .collect(),
         )
@@ -2184,9 +2201,11 @@ impl Rooms {
     fn load(&mut self) -> Result<(), String> {
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {
+                self.split(at, page)?;
                 let Some(view) = self.pages[page].views[at].as_ref() else {
                     continue;
                 };
+                let rows = view.rows;
                 let mut asks: Vec<(Option<usize>, Value, Value)> = Vec::new();
                 for (level, (_, pages)) in view.levels.iter().enumerate() {
                     for (index, watch) in pages.iter().enumerate() {
@@ -2220,24 +2239,16 @@ impl Rooms {
                     self.watches += 1;
                     let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                     let provider = peer.provider;
-                    let opts = object(&[("numItems", Value::Float64(PAGED)), ("cursor", cursor)]);
                     peer.driven.drive(vec![CoreInput::Watch {
                         watch,
                         provider,
-                        request: request(
-                            CallKind::Query,
-                            "pages:blocks",
-                            &object(&[
-                                ("id", id.clone()),
-                                ("parent", parent.clone()),
-                                ("paginationOpts", opts),
-                            ]),
-                        ),
+                        request: blocked(&id, &parent, (&cursor, &Value::Null), rows),
                         hosted: true,
                     }])?;
                     let Some(view) = self.pages[page].views[at].as_mut() else {
                         continue;
                     };
+                    view.bounds.insert(watch, (cursor, Value::Null));
                     match level.and_then(|level| view.levels.get_mut(level)) {
                         Some((_, pages)) => pages.push(watch),
                         None => view.levels.push((parent, vec![watch])),
@@ -2246,6 +2257,106 @@ impl Rooms {
             }
         }
         Ok(())
+    }
+
+    /// Device `at`'s view of `page`, where it reads at most [`SPLIT_ROWS`] rows a page, splits each
+    /// page whose answer recommends or requires a split into two halves, from its cursor to the
+    /// split cursor and from there to its continue cursor, and lists the halves in its place once
+    /// both answered, as Convex's `usePaginatedQuery` does.
+    fn split(&mut self, at: usize, page: usize) -> Result<(), String> {
+        let Some(view) = self.pages[page].views[at].as_ref() else {
+            return Ok(());
+        };
+        let Some(rows) = view.rows else {
+            return Ok(());
+        };
+        let split: Vec<(u32, [u32; 2])> = view
+            .splits
+            .iter()
+            .filter(|(_, halves)| {
+                halves
+                    .iter()
+                    .all(|half| self.answered_page(at, *half, usize::MAX).is_some())
+            })
+            .copied()
+            .collect();
+        let mut asked = Vec::new();
+        for (parent, pages) in &view.levels {
+            for watch in pages {
+                if view.splits.iter().any(|(splitting, _)| splitting == watch) {
+                    continue;
+                }
+                let (Some((at_split, end)), Some((cursor, _))) =
+                    (self.recommended(at, *watch), view.bounds.get(watch))
+                else {
+                    continue;
+                };
+                asked.push((parent.clone(), *watch, cursor.clone(), at_split, end));
+            }
+        }
+        let id = self.pages[page].id.clone();
+        let mut inputs: Vec<CoreInput<'static>> = split
+            .iter()
+            .map(|(watch, _)| CoreInput::Unwatch { watch: *watch })
+            .collect();
+        let Some(view) = self.pages[page].views[at].as_mut() else {
+            return Ok(());
+        };
+        for (watch, halves) in split {
+            for (_, pages) in &mut view.levels {
+                if let Some(index) = pages.iter().position(|listed| *listed == watch) {
+                    pages.splice(index..=index, halves);
+                }
+            }
+            view.bounds.remove(&watch);
+            view.splits.retain(|(splitting, _)| *splitting != watch);
+        }
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        for (parent, watch, cursor, at_split, end) in asked {
+            let halves = [self.watches, self.watches + 1];
+            self.watches += 2;
+            for (half, bounds) in halves
+                .into_iter()
+                .zip([(cursor, at_split.clone()), (at_split, end)])
+            {
+                inputs.push(CoreInput::Watch {
+                    watch: half,
+                    provider: peer.provider,
+                    request: blocked(&id, &parent, (&bounds.0, &bounds.1), Some(rows)),
+                    hosted: true,
+                });
+                view.bounds.insert(half, bounds);
+            }
+            view.splits.push((watch, halves));
+        }
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        peer.driven.drive(inputs)
+    }
+
+    /// The split cursor and continue cursor of the page device `at` watches as `watch`, where its
+    /// last answer recommends or requires a split.
+    fn recommended(&self, at: usize, watch: u32) -> Option<(Value, Value)> {
+        let CoreAnswer::Returned { value } = self.answer(at, watch)? else {
+            return None;
+        };
+        let Ok(Value::Object(mut answered)) = Value::decode(value) else {
+            return None;
+        };
+        let splits = matches!(
+            answered.get("pageStatus"),
+            Some(Value::String(status)) if status == "SplitRecommended" || status == "SplitRequired"
+        );
+        match (
+            answered.remove("splitCursor"),
+            answered.remove("continueCursor"),
+        ) {
+            (Some(split @ Value::String(_)), Some(end @ Value::String(_))) if splits => {
+                Some((split, end))
+            }
+            _ => None,
+        }
     }
 
     /// The rows a `pages:blocks` page device `at` watches as `watch` listed once its first `upto`
@@ -2496,7 +2607,7 @@ impl Rooms {
                         pasted: false,
                     });
                 }
-                self.view(at, made)?;
+                self.view(at, made, false)?;
             }
             Act::Space { at } => {
                 self.call(
@@ -2612,7 +2723,7 @@ impl Rooms {
                     Then::Intruded,
                 )?;
             }
-            Act::Open { at, page } => self.view(at, page)?,
+            Act::Open { at, page, split } => self.view(at, page, split)?,
             Act::Close { at, page } => self.unview(at, page)?,
             Act::Title { at, page } => {
                 let Some((id, base)) = self.named(at, page).and_then(|id| {
@@ -3194,9 +3305,11 @@ impl Rooms {
                     .filter(|page| self.pages[*page].views[at].is_some())
                     .collect();
                 for page in open {
-                    self.pages[page].views[at] = None;
+                    let split = self.pages[page].views[at]
+                        .take()
+                        .is_some_and(|view| view.rows.is_some());
                     if self.locks[at] == Lock::Open || self.pages[page].alone.is_some() {
-                        self.view(at, page)?;
+                        self.view(at, page, split)?;
                     }
                 }
                 self.keyed(at)?;
@@ -3449,7 +3562,7 @@ impl Rooms {
             return Ok(opened);
         }
         for &(at, page) in &opened {
-            self.view(at, page)?;
+            self.view(at, page, false)?;
         }
         loop {
             self.world.settle()?;
@@ -3758,7 +3871,7 @@ impl Rooms {
                 _ => {}
             }
             if made.views[at].is_none() {
-                offered.push((Act::Open { at, page }, 1));
+                offered.extend([false, true].map(|split| (Act::Open { at, page, split }, 1)));
                 continue;
             }
             offered.push((Act::Close { at, page }, 1));
@@ -4746,7 +4859,10 @@ impl Rooms {
                 .map_or_else(Vec::new, std::mem::take);
             for upto in turns {
                 for page in 0..self.pages.len() {
-                    if let Some(found) = self.agreed(at, page, upto) {
+                    if let Some(found) = self
+                        .agreed(at, page, upto)
+                        .or_else(|| self.vanished(at, page, upto))
+                    {
                         return Some(found);
                     }
                 }
@@ -4754,9 +4870,110 @@ impl Rooms {
         }
         None
     }
+
+    /// Whether a block device `at`'s view of `page` listed at its last release is listed at this
+    /// one, its first `upto` publications out and every page it lists answered, unless the world
+    /// took it away (its removal asked or answered, or the deployment no longer holding it): a block
+    /// a release showed leaves only once a release shows its removal or its move, never while one
+    /// page of a transition has landed and another stands at the version before (Principle 4;
+    /// docs/spec/queries/watches.yaml, Landed). What it found where one vanished.
+    fn vanished(&mut self, at: usize, page: usize, upto: usize) -> Option<String> {
+        let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
+        if view
+            .levels
+            .iter()
+            .flat_map(|(_, pages)| pages)
+            .any(|watch| self.answered_page(at, *watch, upto).is_none())
+        {
+            return None;
+        }
+        let listed: BTreeSet<String> = self
+            .levels(at, page, upto)?
+            .iter()
+            .flat_map(|level| &level.rows)
+            .filter_map(|row| match row {
+                Value::Object(row) => match row.get("key") {
+                    Some(Value::String(key)) => Some(key.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let view = self.pages.get_mut(page)?.views.get_mut(at)?.as_mut()?;
+        let was = std::mem::replace(&mut view.listed, listed);
+        let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
+        let left: Vec<String> = was
+            .difference(&view.listed)
+            .filter(|key| {
+                self.blocks
+                    .iter()
+                    .position(|made| made.key == **key)
+                    .is_some_and(|block| {
+                        !self.away(block)
+                            && !self.pending.iter().any(|(_, _, _, _, then)| {
+                                matches!(then, Then::Remove { block: removing } if *removing == block)
+                            })
+                    })
+            })
+            .cloned()
+            .collect();
+        if left.is_empty() {
+            return None;
+        }
+        let held = match self.world.socket.rows("blocks") {
+            Ok(held) => held,
+            Err(error) => {
+                return Some(format!(
+                    "the deployment's blocks could not be read: {error}"
+                ));
+            }
+        };
+        let gone = left.iter().find(|key| {
+            held.iter()
+                .any(|row| row["key"].as_str() == Some(key.as_str()))
+        })?;
+        let reach = if self.reached(at) {
+            "reaching the deployment"
+        } else {
+            "out of the deployment's reach"
+        };
+        Some(format!(
+            "device {at} {reach} drops a block of page {page} between two releases that show neither its removal nor its move\n  {gone} of {was:?}"
+        ))
+    }
 }
 
 use value::Object;
+
+/// A `pages:blocks` page of page `page`'s level under `parent`, from `cursor` to `end` (null,
+/// where its read stops), reading at most `rows` rows where some: the request the demo's editor
+/// watches it with.
+fn blocked(
+    page: &Value,
+    parent: &Value,
+    (cursor, end): (&Value, &Value),
+    rows: Option<f64>,
+) -> CallRequest {
+    let mut opts = vec![
+        ("numItems", Value::Float64(PAGED)),
+        ("cursor", cursor.clone()),
+    ];
+    if *end != Value::Null {
+        opts.push(("endCursor", end.clone()));
+    }
+    if let Some(rows) = rows {
+        opts.push(("maximumRowsRead", Value::Float64(rows)));
+    }
+    request(
+        CallKind::Query,
+        "pages:blocks",
+        &object(&[
+            ("id", page.clone()),
+            ("parent", parent.clone()),
+            ("paginationOpts", object(&opts)),
+        ]),
+    )
+}
 
 /// A sample page and its blocks' keys and texts.
 type Sample = (Page, Vec<(String, String)>);
