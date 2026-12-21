@@ -118,7 +118,13 @@ impl Core {
             if ready.request.kind == CallKind::Mutation
                 && (self.calls.loading() || self.slot.unanswered(&self.store))
             {
-                self.load(ready.call, ready.request, ready.arrival, ready.waiter, ready.account);
+                self.load(
+                    ready.call,
+                    ready.request,
+                    ready.arrival,
+                    ready.waiter,
+                    ready.account,
+                );
                 continue;
             }
             match ready.waiter.take() {

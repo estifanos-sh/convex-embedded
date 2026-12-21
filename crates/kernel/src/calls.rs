@@ -1041,8 +1041,13 @@ impl Untaken {
         for made in 1..=self.count {
             let call = CallId::Made(made);
             self.calls.untaken.insert(call);
-            self.calls
-                .load(call, Self::request(), (Origin::Made, u64::from(made)), None);
+            self.calls.load(
+                call,
+                Self::request(),
+                (Origin::Made, u64::from(made)),
+                None,
+                None,
+            );
             self.calls.took(&[]);
         }
         self.calls.visits
@@ -1053,7 +1058,7 @@ impl Untaken {
         for made in 1..=self.count {
             let arrival = self.calls.made();
             self.calls
-                .load(CallId::Made(made), Self::request(), arrival, None);
+                .load(CallId::Made(made), Self::request(), arrival, None, None);
         }
         self.calls
             .reload(vec![(CallId::Relaunched(1), Self::request())]);

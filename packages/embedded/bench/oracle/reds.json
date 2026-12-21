@@ -3176,7 +3176,7 @@
     ],
     "entropy": 7,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a keystroke typed while the sign-in to the co-member's account is pending is laid; after the crash it runs in that account, where the device is locked, and is refused EMBEDDED_UNHELD with no caller, so its device keeps it as a revision of its call in its Not saved list; the oracle read only the page's rev:newest (docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Unkeyed)"
+    "cause": "a keystroke typed while the sign-in to the co-member's account is pending is laid; the crash's open binds it to the account whose partition it was laid in, the device's own (docs/spec/runtime/kernel.yaml, Gated), so it waits for that account while the device stands in the co-member's: neither lost nor run as another account; the oracle read only the page's rev:newest of a call it took for gone"
   },
   {
     "side": "planted",
@@ -4287,7 +4287,7 @@
   },
   {
     "side": "planted",
-    "class": "identity | device #'s comments:react ran as session-alice, an account none of its calls was bound to",
+    "class": "lost | the deployment counts # reactions to a comment of the # made",
     "steps": [
       {
         "op": "reauth",
@@ -4317,11 +4317,11 @@
     ],
     "entropy": 0,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a reaction made as the other account the device signed into is laid naming it; the device signs back in and crashes, and an open that binds the laid call to the partition it finds runs it as the device's own account (planted: Calls::regate dropping the stored account; main before account-binding) where it waits for its own (docs/spec/runtime/kernel.yaml, Gated)"
+    "cause": "a reaction made while the device's sign-in to the other account was pending is laid naming that account; the device signs back in to its own, superseding that sign-in, and crashes: the call binds to the admission that ends its wait, its own account's, and reaches the deployment as it once (docs/spec/runtime/kernel.yaml, Gated), where it waited for good for an account no provider names again"
   },
   {
     "side": "planted",
-    "class": "identity | device #'s pages:visit ran as session-alice, an account none of its calls was bound to",
+    "class": "lost | the deployment counts # visits to a page of the # made",
     "steps": [
       {
         "op": "reauth",
@@ -4351,6 +4351,73 @@
     ],
     "entropy": 0,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a visit made as the other account the device signed into is laid naming it; the device signs back in and relaunches, and an open that binds the laid call to the partition it finds runs it as the device's own account (planted: Calls::regate dropping the stored account; main before account-binding) where it waits for its own (docs/spec/runtime/kernel.yaml, Gated)"
+    "cause": "a visit made while the device's sign-in to the other account was pending is laid naming that account; the device signs back in to its own, superseding that sign-in, and relaunches: the call binds to the admission that ends its wait, its own account's, and reaches the deployment as it once (docs/spec/runtime/kernel.yaml, Gated), where it waited for good for an account no provider names again"
+  },
+  {
+    "side": "planted",
+    "class": "settled | device # blocks:type never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 179,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "b409 seed 179: a call laid while its provider awaited a sign-in stayed bound to the account that sign-in's token named once a second sign-in superseded it, so it waited for an account no provider would name again instead of settling as the admission that ended its wait (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "closed | device #'s keystroke in block block-# went with its app's close: the deployment holds Some(\"\") and its view's rev:newest shows None",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 7,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the keystroke row [121] leaves waiting runs once its device signs back in to its own account, where the corrupt end left it locked, and is refused EMBEDDED_UNHELD with no caller, so its device keeps it as a revision of its call in its Not saved list (docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Unkeyed)"
   }
 ]
