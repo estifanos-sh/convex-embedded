@@ -909,39 +909,6 @@
     "cause": "the page made after the empty, its app gone before it settled, never lands, for the trust the emptied store lost (the tape above, where the same page is refused EMBEDDED_UNHELD); red on main, it holds with rift/joined-sealed-main and rift/trust-planted"
   },
   {
-    "side": "oracle",
-    "class": "closed | device #'s keystroke in block # went with its app's close: the deployment holds Some(\"\") and its view's rev:newest shows None",
-    "steps": [
-      {
-        "op": "empty",
-        "at": 1
-      },
-      {
-        "op": "launch"
-      },
-      {
-        "op": "type",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "close",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "crash",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 154,
-    "owner": "sealing (trust after an emptied store; tape from durable-calls T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "the keystroke typed after the empty never lands and its view shows no rejected revision of it, for the trust the emptied store lost (the tape above); red on main, it holds with rift/joined-sealed-main and rift/trust-planted"
-  },
-  {
     "side": "planted",
     "class": "written | device # spaces:create:  {\"code\":\"UNAUTHENTICATED\"}",
     "steps": [
@@ -3249,5 +3216,35 @@
     "entropy": 16,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "d01646fd seed 16: a forwarded visit a relaunch places again as the store's own call is answered EMBEDDED_STORE_ENDED when a failed sync ends the instance, and that answer settled its record in the reopened instance, so the visit never reached the deployment; an end answers a durable call's caller and keeps the call, which the reopen places again (docs/spec/mutations/online.yaml, Offline; docs/spec/storage/end.md, Sync)"
+  },
+  {
+    "side": "planted",
+    "class": "closed | device #'s keystroke in block block-# went with its app's close: the deployment holds Some(\"\") and its view's rev:newest shows None",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 7,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a keystroke typed while the sign-in to the co-member's account is pending is laid; after the crash it runs in that account, where the device is locked, and is refused EMBEDDED_UNHELD with no caller, so its device keeps it as a revision of its call in its Not saved list; the oracle read only the page's rev:newest (docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Unkeyed)"
   }
 ]

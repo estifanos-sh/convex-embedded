@@ -5731,7 +5731,24 @@ impl Rooms {
                     Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
                     _ => None,
                 });
-            if shown.as_ref().and_then(rejected).is_none() {
+            // A keystroke its device refused with no caller left is kept as a revision of its
+            // call, its Not saved list (docs/spec/mutations/revisions.yaml, Called).
+            let called = match self.answer(at, self.unsaved[at]) {
+                Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+                _ => None,
+            }
+            .is_some_and(|listed| match listed.get("page") {
+                Some(Value::Array(revisions)) => revisions.iter().any(|revision| {
+                    revision.get("path") == Some(&Value::String("blocks:type".to_owned()))
+                        && revision
+                            .get("data")
+                            .and_then(|data| data.get("args"))
+                            .and_then(|args| args.get("block"))
+                            == Some(&Value::String(made.key.clone()))
+                }),
+                _ => false,
+            });
+            if !called && shown.as_ref().and_then(rejected).is_none() {
                 self.failed.push((
                     "closed",
                     format!(
