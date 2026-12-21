@@ -124,7 +124,9 @@ pub(crate) struct Readers {
     whole_fields: ByTable<ByTable<Filers>>,
     rows: Vec<ByRow<Filers>>,
     /// docs/spec/runtime/dispatch.yaml, Readers
-    naming: BTreeMap<(Reader, usize), Vec<String>>,
+    field_numbers: BTreeMap<String, u32>,
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fields: Vec<ByRow<Vec<(u32, Filers)>>>,
     points: ByTable<ByTable<Scans>>,
     windows: ByTable<ByTable<Index>>,
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -151,8 +153,8 @@ impl Readers {
         }
         self.delete_whole(reader, reads);
         for (table, ids) in &reads.docs {
-            self.delete_rows(reader, table, ids.iter());
-            self.name(reader, table, &[]);
+            let named = self.fielded(reads, table);
+            self.delete_rows(reader, table, ids.iter(), &named);
         }
         self.delete_points(reader, reads);
         self.delete_windows(reader, reads);
@@ -181,25 +183,40 @@ impl Readers {
             match order {
                 Ordering::Less => {
                     if let Some((table, ids)) = olds.next() {
-                        self.delete_rows(reader, table, ids.iter());
-                        self.name(reader, table, &[]);
+                        let named = self.fielded(old, table);
+                        self.delete_rows(reader, table, ids.iter(), &named);
                     }
                 }
                 Ordering::Greater => {
                     if let Some((table, ids)) = news.next() {
-                        self.add_rows(reader, table, ids.iter());
-                        self.name(reader, table, &named(new, table));
+                        let named = self.fielded(new, table);
+                        self.add_rows(reader, table, ids.iter(), &named);
                     }
                 }
                 Ordering::Equal => {
                     let (Some((table, left)), Some((_, right))) = (olds.next(), news.next()) else {
                         break;
                     };
+                    let (was, now) = (self.fielded(old, table), self.fielded(new, table));
                     if left != right {
-                        self.delete_rows(reader, table, left.difference(right));
-                        self.add_rows(reader, table, right.difference(left));
+                        self.delete_rows(reader, table, left.difference(right), &was);
+                        self.add_rows(reader, table, right.difference(left), &now);
                     }
-                    self.name(reader, table, &named(new, table));
+                    if was != now {
+                        let gone: Vec<u32> = was
+                            .iter()
+                            .copied()
+                            .filter(|field| !now.contains(field))
+                            .collect();
+                        let came: Vec<u32> = now
+                            .iter()
+                            .copied()
+                            .filter(|field| !was.contains(field))
+                            .collect();
+                        let number = self.number(table);
+                        self.name((reader, false), number, left.intersection(right), &gone);
+                        self.name((reader, true), number, left.intersection(right), &came);
+                    }
                 }
             }
         }
@@ -335,6 +352,7 @@ impl Readers {
         self.numbers.insert(table.to_owned(), number);
         self.tables.push(Filers::default());
         self.rows.push(ByRow::new());
+        self.fields.push(ByRow::new());
         number
     }
 
@@ -403,43 +421,86 @@ impl Readers {
         &mut self,
         reader: Reader,
         table: &str,
-        ids: impl Iterator<Item = &'a Arc<str>>,
+        ids: impl Iterator<Item = &'a Arc<str>> + Clone,
+        named: &[u32],
     ) {
         let number = self.number(table);
         if let Some(rows) = self.rows.get_mut(number) {
-            for id in ids {
+            for id in ids.clone() {
                 rows.entry(Arc::clone(id)).or_default().insert(reader);
             }
         }
+        self.name((reader, true), number, ids, named);
     }
 
     fn delete_rows<'a>(
         &mut self,
         reader: Reader,
         table: &str,
-        ids: impl Iterator<Item = &'a Arc<str>>,
+        ids: impl Iterator<Item = &'a Arc<str>> + Clone,
+        named: &[u32],
     ) {
-        if let Some(number) = self.numbers.get(table)
-            && let Some(rows) = self.rows.get_mut(*number)
-        {
-            for id in ids {
+        let Some(number) = self.numbers.get(table).copied() else {
+            return;
+        };
+        if let Some(rows) = self.rows.get_mut(number) {
+            for id in ids.clone() {
                 leave(rows, id, reader);
             }
         }
+        self.name((reader, false), number, ids, named);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    fn name(&mut self, reader: Reader, table: &str, named: &[&String]) {
-        let number = self.number(table);
+    fn fielded(&mut self, reads: &ReadSet, table: &str) -> Vec<u32> {
+        named(reads, table)
+            .into_iter()
+            .map(|field| {
+                let next = u32::try_from(self.field_numbers.len()).unwrap_or(u32::MAX);
+                *self.field_numbers.entry(field.clone()).or_insert(next)
+            })
+            .collect()
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn name<'a>(
+        &mut self,
+        (reader, enters): (Reader, bool),
+        number: usize,
+        ids: impl Iterator<Item = &'a Arc<str>>,
+        named: &[u32],
+    ) {
         if named.is_empty() {
-            self.naming.remove(&(reader, number));
-        } else if self
-            .naming
-            .get(&(reader, number))
-            .is_none_or(|held| !held.iter().eq(named.iter().copied()))
-        {
-            let fields = named.iter().map(|field| (*field).clone()).collect();
-            self.naming.insert((reader, number), fields);
+            return;
+        }
+        let Some(by_row) = self.fields.get_mut(number) else {
+            return;
+        };
+        for id in ids {
+            if enters {
+                let by_field = by_row.entry(Arc::clone(id)).or_default();
+                for field in named {
+                    match by_field.iter_mut().find(|(held, _)| held == field) {
+                        Some((_, readers)) => {
+                            readers.insert(reader);
+                        }
+                        None => by_field.push((*field, Filers::one(reader))),
+                    }
+                }
+                continue;
+            }
+            let Some(by_field) = by_row.get_mut(&**id) else {
+                continue;
+            };
+            by_field.retain_mut(|(field, readers)| {
+                if named.contains(field) {
+                    readers.remove(&reader);
+                }
+                !readers.is_empty()
+            });
+            if by_field.is_empty() {
+                by_row.remove(&**id);
+            }
         }
     }
 
@@ -550,10 +611,11 @@ impl Readers {
         for row in &change.rows {
             let table = row.table.as_str();
             if let Some(fields) = &row.fields {
-                let number = self.numbers.get(table).copied();
-                let by_row = self
-                    .rows_of(table)
-                    .and_then(|held| held.get(row.id.as_str()));
+                let by_field = self
+                    .numbers
+                    .get(table)
+                    .and_then(|number| self.fields.get(*number))
+                    .and_then(|by_row| by_row.get(row.id.as_str()));
                 let whole_by = self.whole_fields.get(table);
                 let shown = self
                     .shown
@@ -569,12 +631,16 @@ impl Readers {
                                 .map(|(_, readers)| readers)
                         }),
                     );
-                    if let (Some(number), Some(readers)) = (number, by_row) {
-                        into.extend(readers.iter().filter(|reader| {
-                            self.naming
-                                .get(&(**reader, number))
-                                .is_some_and(|named| named.contains(field))
-                        }));
+                    if let (Some(number), Some(by_field)) =
+                        (self.field_numbers.get(field), by_field)
+                    {
+                        extend(
+                            into,
+                            by_field
+                                .iter()
+                                .find(|(held, _)| held == number)
+                                .map(|(_, readers)| readers),
+                        );
                     }
                     extend(into, whole_by.and_then(|whole_by| whole_by.get(field)));
                 }
