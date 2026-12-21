@@ -429,18 +429,20 @@ export class Room {
     const bytes = Writer.encode((out) => source.encode(out), REFERENCE);
     for (const cell of cells) named.set(cell, bytes);
     const kept: Uint8Array[] = [];
-    const at = new Map<string, number>();
-    const spelled = new Map<Uint8Array, string>();
+    const spelled = new Map<string, number>();
+    const indexed = new Map<Uint8Array, number>();
     const cellsOut = [...named]
       .flatMap(([cell, source]) => {
         if (source === undefined) return [];
-        const key = spelled.get(source) ?? Hex.encode(source);
-        spelled.set(source, key);
-        let index = at.get(key);
+        let index = indexed.get(source);
         if (index === undefined) {
-          index = kept.length;
-          at.set(key, index);
-          kept.push(source);
+          const key = Hex.encode(source);
+          index = spelled.get(key) ?? kept.length;
+          if (index === kept.length) {
+            spelled.set(key, index);
+            kept.push(source);
+          }
+          indexed.set(source, index);
         }
         return [{ cell, source: index }];
       })
@@ -479,16 +481,15 @@ export class Room {
   ): Reference {
     const decoded = sources.map((bytes) => Reference.decode(new Reader(bytes)));
     let era: Era = { successions: 0, removals: 0 };
-    for (const { era: seen } of [
-      ...decoded,
-      ...records.flatMap(({ frame }) => (frame === undefined ? [] : [frame.reference])),
-    ])
-      if (Rank.eras(seen, era) > 0) era = seen;
+    for (const { era: seen } of decoded) if (Rank.eras(seen, era) > 0) era = seen;
+    for (const { frame } of records)
+      if (frame !== undefined && Rank.eras(frame.reference.era, era) > 0) era = frame.reference.era;
     let depth = 0n;
     for (const cell of cells) {
       const replaced = named.get(cell);
       if (replaced === undefined) continue;
-      const reference = Reference.decode(new Reader(replaced));
+      const reference = decoded[sources.indexOf(replaced)];
+      if (reference === undefined) continue;
       if (Rank.eras(reference.era, era) === 0 && reference.depth > depth) depth = reference.depth;
     }
     const digest = new Hasher(Domain.ROOM_SOURCE);
