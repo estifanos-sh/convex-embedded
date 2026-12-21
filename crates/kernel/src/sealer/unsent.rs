@@ -7,7 +7,8 @@ use seal::layout::{Entry, Name, Op};
 use storage::{KeyringProposed, KeyringUnsent, KeyringsHeld, StorageError};
 use value::{Digest, Hex, Object, Value};
 
-use super::keys::{queued, unfiled_row};
+use super::keys::unfiled_row;
+use super::queue::Queue;
 
 /// docs/spec/sync/sealer.yaml, Turn
 const APART: u64 = 1 << 63;
@@ -33,7 +34,6 @@ enum Carried {
 /// docs/spec/sync/keys.yaml, Borne
 #[derive(Default)]
 struct Held {
-    queued: Option<BTreeSet<Carrier>>,
     outboxed: Option<BTreeSet<Carrier>>,
 }
 
@@ -170,17 +170,17 @@ impl Unsent {
     fn carried(
         &self,
         store: &storage::Step<'_>,
-        held: &mut Held,
+        (queue, held): (&Queue, &mut Held),
         root: &Digest,
     ) -> Result<Carried, StorageError> {
         let Some(Root { carrier, .. }) = self.roots.get(root) else {
             return Ok(Carried::Alone);
         };
-        if queued(store, &mut held.queued, carrier)? {
-            return Ok(Carried::Rides(carrier.clone()));
-        }
         if !unfiled_row(store, &carrier.0, &carrier.1)? {
             return Ok(Carried::Alone);
+        }
+        if queue.holds(carrier) {
+            return Ok(Carried::Rides(carrier.clone()));
         }
         let outboxed = match &mut held.outboxed {
             Some(outboxed) => outboxed,
@@ -251,10 +251,11 @@ impl Unsent {
     pub(crate) fn appends(
         &mut self,
         store: &storage::Step<'_>,
+        queue: &Queue,
     ) -> Result<Vec<KeyringAppend>, StorageError> {
         let mut held = Held::default();
         for root in self.owed.clone() {
-            let ridden = self.carried(store, &mut held, &root)?;
+            let ridden = self.carried(store, (queue, &mut held), &root)?;
             if matches!(ridden, Carried::Waits) {
                 continue;
             }
@@ -275,7 +276,7 @@ impl Unsent {
             let Some((record, _)) = self.again.front() else {
                 break;
             };
-            let ridden = self.carried(store, &mut held, &record.root)?;
+            let ridden = self.carried(store, (queue, &mut held), &record.root)?;
             let Some((record, bytes)) = self.again.pop_front() else {
                 break;
             };
@@ -349,13 +350,14 @@ impl Unsent {
 
 /// docs/spec/sync/keys.yaml, Ordered
 #[cfg(feature = "counters")]
-pub struct Resent(Unsent);
+pub struct Resent(Unsent, Queue);
 
 #[cfg(feature = "counters")]
 impl Resent {
     /// docs/spec/sync/keys.yaml, Ordered
     pub fn open(store: &storage::EmbeddedStore, partition: &str) -> Result<Self, StorageError> {
-        crate::broken::stepped(store, |step| Unsent::open(step, partition)).map(Self)
+        crate::broken::stepped(store, |step| Unsent::open(step, partition))
+            .map(|unsent| Self(unsent, Queue::default()))
     }
 
     #[must_use]
@@ -367,7 +369,10 @@ impl Resent {
         &mut self,
         store: &storage::EmbeddedStore,
     ) -> Result<Vec<KeyringAppend>, StorageError> {
-        crate::broken::stepped(store, |step| self.0.appends(step))
+        crate::broken::stepped(store, |step| {
+            self.1.caught(step, &|_| false)?;
+            self.0.appends(step, &self.1)
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Ordered

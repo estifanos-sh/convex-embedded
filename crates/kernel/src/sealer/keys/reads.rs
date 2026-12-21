@@ -321,10 +321,10 @@ impl Keys {
     fn unborne(
         &self,
         store: &storage::Step<'_>,
+        queue: &crate::sealer::queue::Queue,
         answers: &[remote::KeyringAnswer],
     ) -> Result<BTreeSet<Digest>, StorageError> {
         let mut unqueued = BTreeSet::new();
-        let mut inserted = None;
         for answer in answers {
             let remote::KeyringAnswer::Read { key, .. } = answer else {
                 continue;
@@ -333,7 +333,8 @@ impl Keys {
                 continue;
             };
             if let Some(carrier) = self.borne.get(&root)
-                && !super::roots::queued(store, &mut inserted, carrier)?
+                && !(super::roots::unfiled_row(store, &carrier.0, &carrier.1)?
+                    && queue.holds(carrier))
             {
                 unqueued.insert(root);
             }
@@ -345,9 +346,10 @@ impl Keys {
     pub(crate) fn answered(
         &mut self,
         store: &storage::Step<'_>,
+        queue: &crate::sealer::queue::Queue,
         answers: Vec<remote::KeyringAnswer>,
     ) -> Result<bool, StorageError> {
-        let unqueued = self.unborne(store, &answers)?;
+        let unqueued = self.unborne(store, queue, &answers)?;
         let moved = self.took(answers, &unqueued);
         self.untold |= moved;
         self.keep(store)?;

@@ -314,7 +314,7 @@ impl Core {
         self.watches.write(&lens, client, &mut self.broken);
         client.list(now, self.peers.listing());
         client.home(now, self.peers.rooms.asks());
-        let sealer = &self.outbox.sealer;
+        let sealer = &mut self.outbox.sealer;
         let shared = (self.broken).read(&self.store, &mut self.budgets.withheld, |step| {
             sealer.withheld(step)
         });
@@ -349,7 +349,7 @@ impl Core {
         }
         // docs/spec/sync/keys.yaml, Ordered
         if let Some(withheld) = shared {
-            let sealer = &self.outbox.sealer;
+            let sealer = &mut self.outbox.sealer;
             let again = (self.broken).read(&self.store, &mut self.budgets.withheld, |step| {
                 sealer.withheld(step)
             });

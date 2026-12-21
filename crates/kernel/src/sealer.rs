@@ -3,6 +3,7 @@
 mod files;
 mod kept;
 mod keys;
+pub(crate) mod queue;
 mod unsent;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -252,6 +253,8 @@ pub(crate) struct Sealer {
     unopened: u64,
     /// docs/spec/sync/keys.yaml, Ordered
     unsent: Option<Unsent>,
+    /// docs/spec/sync/keys.yaml, Borne
+    queue: queue::Queue,
     /// docs/spec/sync/sealer.yaml, Noted; docs/spec/storage/lifecycle.yaml, Owed
     noting: std::collections::VecDeque<storage::Owed<remote::ChangedRow>>,
     /// docs/spec/sync/sealer.yaml, Asked; docs/spec/storage/lifecycle.yaml, Owed
@@ -505,6 +508,7 @@ impl Sealer {
         if self.stood.as_ref() != Some(&partition) {
             self.held = Held::Unloaded;
             self.restated = true;
+            self.queue = queue::Queue::default();
             self.stood = Some(partition.clone());
         }
         if self
@@ -636,9 +640,10 @@ impl Sealer {
 
     /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn withheld(
-        &self,
+        &mut self,
         store: &storage::Step<'_>,
     ) -> Result<Option<u64>, storage::StorageError> {
+        self.caught(store)?;
         let envelope = store.remote().envelope();
         // docs/spec/sync/keys.yaml, Borne
         let borne = match self.held.keys().map(|keys| keys.borne(store)).transpose()? {
@@ -690,31 +695,24 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    fn unrooted(&self, store: &storage::Step<'_>) -> Result<Option<u64>, storage::StorageError> {
+    fn caught(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
+        let readers = &self.readers;
+        self.queue.caught(store, &|table| {
+            readers.values().any(|readers| readers.table == table)
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    fn unrooted(
+        &mut self,
+        store: &storage::Step<'_>,
+    ) -> Result<Option<u64>, storage::StorageError> {
         let prepared = self
             .unsent
             .as_ref()
             .filter(|unsent| self.stood.as_deref() == Some(unsent.partition()))
             .map_or_default(Unsent::carriers);
-        let envelope = store.remote().envelope();
-        let mut previous: Option<i64> = None;
-        while let Some(queued) =
-            envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))?
-        {
-            for insert in &queued.push.inserts {
-                if self
-                    .readers
-                    .values()
-                    .any(|readers| readers.table == insert.table)
-                    && !prepared.contains(&(insert.table.as_str(), insert.local_id.as_str()))
-                    && keys::unfiled_row(store, &insert.table, &insert.local_id)?
-                {
-                    return Ok(Some(queued.push.counter));
-                }
-            }
-            previous = Some(queued.push.commit_seq);
-        }
-        Ok(None)
+        self.queue.unrooted(store, &prepared)
     }
 
     /// docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Reconcile
@@ -2397,11 +2395,12 @@ impl Sealer {
         if self.stood.is_none() {
             return Ok(false);
         }
+        self.caught(store)?;
         let Some(keys) = self.held.keys_mut() else {
             return self.unsent_turn(store, &answers);
         };
         self.unsent = None;
-        keys.answered(store, answers)?;
+        keys.answered(store, &self.queue, answers)?;
         keys.advance(store, entropy)?;
         let moved = keys.told();
         self.keyed |= moved;
@@ -2861,6 +2860,7 @@ impl Sealer {
     fn wanted(&mut self, store: &storage::Step<'_>) -> Result<Option<Asks>, StorageError> {
         if self.held.keys().is_none() && self.stood.is_some() {
             self.unsent_open(store)?;
+            self.caught(store)?;
         }
         let reloaded = std::mem::take(&mut self.reloaded);
         Ok(Some(match (self.held.keys_mut(), self.unsent.as_mut()) {
@@ -2871,7 +2871,11 @@ impl Sealer {
                 }
                 (keys.reads(), appends, reloaded)
             }
-            (None, Some(unsent)) => (BTreeMap::new(), unsent.appends(store)?, reloaded),
+            (None, Some(unsent)) => (
+                BTreeMap::new(),
+                unsent.appends(store, &self.queue)?,
+                reloaded,
+            ),
             (None, None) => (BTreeMap::new(), Vec::new(), reloaded),
         }))
     }
