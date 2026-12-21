@@ -1036,8 +1036,10 @@ pub(super) struct Rooms {
     plain: Value,
     /// Whether each device's store has a backup a rewind restores.
     backed: [bool; DEVICES],
-    /// Whether each device's keys load, or it is a device its account's log does not name.
-    locks: [Lock; DEVICES],
+    /// Whether each device's keys load in each account it signed in to, or it is a device that
+    /// account's log does not name: one it never rooted, until approved, is new
+    /// (docs/spec/sync/keys.yaml, Slot), as its slot is named by its partition.
+    locks: BTreeMap<(usize, &'static str), Lock>,
     /// The calls each device had not answered when its store's durable sync failed
     /// ([`Act::Unsync`]), each `(device, call)` until it settles.
     unsynced: std::collections::BTreeSet<(usize, u32)>,
@@ -1158,6 +1160,10 @@ impl Rooms {
             .first()
             .map_or(Value::Null, |(page, _)| page.space.clone());
         let seated = (0..SECOND).map(|at| (at, space.clone())).collect();
+        // Alice's second device, absent, is new.
+        let locks = (0..SECOND)
+            .filter_map(|at| Some(((at, world.peers.get(at)?.user), Lock::Open)))
+            .collect();
         let mut rooms = Self {
             world,
             space,
@@ -1171,7 +1177,7 @@ impl Rooms {
             withheld: Default::default(),
             plain,
             backed: [false; DEVICES],
-            locks: std::array::from_fn(|at| if at == SECOND { Lock::New } else { Lock::Open }),
+            locks,
             unsynced: std::collections::BTreeSet::new(),
             replication: [Replication::Started; DEVICES],
             admissions: [Admission::Admitted; DEVICES],
@@ -1655,7 +1661,7 @@ impl Rooms {
             // A locked device trusts no account until its own secret's proof arrives, so it
             // writes into no audience, a keyless one included, whose root it cannot tell from
             // one the deployment forged (docs/spec/fields/sealed.yaml, Rooted).
-            _ if self.locks[at] != Lock::Open && written.is_some() && then.signs() => {
+            _ if self.lock(at) != Lock::Open && written.is_some() && then.signs() => {
                 Expect::Refuses {
                     codes: UNHELD,
                     rule: if written.is_some_and(|space| self.keyless(&space)) {
@@ -2097,8 +2103,8 @@ impl Rooms {
                 )?;
             }
             Then::Offered { link } => self.links.push((self.co(at), link)),
-            Then::Recovered => self.locks[at] = Lock::Open,
-            Then::Approved { at } => self.locks[at] = Lock::Open,
+            Then::Recovered => *self.lock_mut(at) = Lock::Open,
+            Then::Approved { at } => *self.lock_mut(at) = Lock::Open,
             Then::Unlocked => {
                 // A link the device opens joins it whatever it left before (docs/spec/sync/keys.yaml,
                 // Invited, Unlock).
@@ -3916,8 +3922,8 @@ impl Rooms {
                 }
                 // A device standing in an account it never rooted has no slot of that account's
                 // code (docs/spec/sync/keys.yaml, Slot): its other device approves it.
-                if rewound && self.locks[at] == Lock::Open {
-                    self.locks[at] = if self.own(at) {
+                if rewound && self.lock(at) == Lock::Open {
+                    *self.lock_mut(at) = if self.own(at) {
                         Lock::Rewound
                     } else {
                         Lock::New
@@ -3988,12 +3994,12 @@ impl Rooms {
                     let split = self.pages[page].views[at]
                         .take()
                         .is_some_and(|view| view.rows.is_some());
-                    if self.locks[at] == Lock::Open || self.pages[page].alone.is_some() {
+                    if self.lock(at) == Lock::Open || self.pages[page].alone.is_some() {
                         self.view(at, page, split)?;
                     }
                 }
                 self.keyed(at)?;
-                if self.locks[at] == Lock::Open {
+                if self.lock(at) == Lock::Open {
                     self.sheet(at)?;
                     if self.trashes.get(at).is_some_and(Option::is_some) {
                         self.trashes(at, true)?;
@@ -4171,7 +4177,7 @@ impl Rooms {
     fn kept(&mut self) -> Result<(), String> {
         let opened = self.revisit()?;
         for at in 0..DEVICES {
-            if self.locks[at] != Lock::Open {
+            if self.lock(at) != Lock::Open {
                 continue;
             }
             for page in 0..self.pages.len() {
@@ -4268,7 +4274,7 @@ impl Rooms {
     fn revisit(&mut self) -> Result<Vec<(usize, usize)>, String> {
         let mut opened = Vec::new();
         for at in 0..DEVICES {
-            if self.locks[at] != Lock::Open {
+            if self.lock(at) != Lock::Open {
                 continue;
             }
             for (page, before) in &self.kept[at] {
@@ -4520,7 +4526,7 @@ impl Rooms {
     /// account's other device.
     fn locked(&self, at: usize) -> Vec<(Act, u32)> {
         let mut offered = Vec::new();
-        if self.locks[at] == Lock::Rewound
+        if self.lock(at) == Lock::Rewound
             && self.screen(at, "recovery").is_some()
             && self
                 .world
@@ -4590,7 +4596,7 @@ impl Rooms {
     /// only once approved (docs/spec/sync/keys.yaml, Trusted).
     fn opens(&self, at: usize, page: usize) -> bool {
         self.member(at, page)
-            && (self.locks[at] == Lock::Open
+            && (self.lock(at) == Lock::Open
                 || self
                     .pages
                     .get(page)
@@ -4658,7 +4664,7 @@ impl Rooms {
             offered.push((Act::Close { at, page }, 1));
             // A locked device trusts no audience, so its screens write nothing until it is
             // approved or recovered (docs/spec/sync/keys.yaml, Trusted).
-            if !self.shows(at, page) || self.locks[at] != Lock::Open {
+            if !self.shows(at, page) || self.lock(at) != Lock::Open {
                 continue;
             }
             offered.push((Act::Title { at, page }, 1));
@@ -4764,7 +4770,7 @@ impl Rooms {
             }
             choices.push((Act::Reauth { at, other: false }, 1));
             choices.push((Act::Reauth { at, other: true }, 1));
-            if self.locks[at] == Lock::Open {
+            if self.lock(at) == Lock::Open {
                 choices.extend(self.spaced(at));
             } else {
                 choices.extend(self.locked(at));
@@ -4804,7 +4810,7 @@ impl Rooms {
         // A device locked since its rewind shows the recovery code its synced slot holds once
         // the world is quiet (docs/spec/sync/keys.yaml, Recovery, Unlocked).
         for at in 0..DEVICES {
-            if self.locks[at] != Lock::Rewound {
+            if self.lock(at) != Lock::Rewound {
                 continue;
             }
             let state =
@@ -5454,7 +5460,31 @@ impl Rooms {
         })
     }
 
-    /// The account device `at` is signed in to.
+    /// Whether device `at`'s keys load in the account it stands in ([`Self::locks`]).
+    fn lock(&self, at: usize) -> Lock {
+        self.account(at)
+            .and_then(|account| self.locks.get(&(at, account)))
+            .copied()
+            .unwrap_or(Lock::New)
+    }
+
+    fn lock_mut(&mut self, at: usize) -> &mut Lock {
+        let account = self.account(at).unwrap_or_default();
+        self.locks.entry((at, account)).or_insert(Lock::New)
+    }
+
+    /// The account device `at`'s session stands in: its own, or the co-member's a `reauth`
+    /// signed it in to.
+    fn account(&self, at: usize) -> Option<&'static str> {
+        let held = self.world.renewed(&self.world.peers.get(at)?.token);
+        self.world
+            .peers
+            .iter()
+            .map(|peer| peer.user)
+            .find(|user| super::token(user) == held)
+    }
+
+    /// The account device `at` is its user's device of, whichever its session stands in.
     fn user(&self, at: usize) -> Option<&'static str> {
         self.world.peers.get(at).map(|peer| peer.user)
     }
@@ -5477,7 +5507,7 @@ impl Rooms {
         (0..DEVICES).find(|other| {
             *other != at
                 && self.user(*other) == self.user(at)
-                && self.locks[*other] == Lock::Open
+                && self.lock(*other) == Lock::Open
                 && self.own(*other)
         })
     }
