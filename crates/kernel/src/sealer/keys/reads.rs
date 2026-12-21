@@ -432,6 +432,10 @@ impl Keys {
                     result: Ok(value),
                 } => moved |= self.read_answered(&key, &value),
                 remote::KeyringAnswer::Appended { id, result } => {
+                    // docs/spec/sync/keys.yaml, Ordered
+                    if result.is_ok() {
+                        self.woken();
+                    }
                     moved |= self.append_answered(id, result.as_ref());
                 }
                 remote::KeyringAnswer::Unanswered { id } => moved |= self.unanswered(id),

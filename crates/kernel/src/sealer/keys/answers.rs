@@ -2,9 +2,9 @@
 
 use super::{
     Audience, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient,
-    KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Ring, Rooted, Sent, Signed, StorageError,
-    Successor, Tended, Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte,
-    kind_named, number, placed, refused, sender_of, unordered, unrootable, walk,
+    KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend, Ring, Rooted, Sent, Signed,
+    StorageError, Successor, Tended, Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged,
+    fixed, kind_byte, kind_named, number, placed, refused, sender_of, unordered, unrootable, walk,
 };
 
 impl Keys {
@@ -15,7 +15,7 @@ impl Keys {
             return true;
         }
         if let Some(sent) = self.unsent.remove(&id) {
-            self.resending.push(sent);
+            self.resending.push((sent, Resend::Answer));
             return true;
         }
         if let Some(root) = self.pages.remove(&id) {
@@ -114,11 +114,13 @@ impl Keys {
             }
             self.unkept.logs.retain(|(root, _)| *root != rooting.root);
             self.unkept.wraps.retain(|wrap| wrap.root != rooting.root);
-            let (gone, resending) = std::mem::take(&mut self.resending)
+            let (gone, resending): (Vec<_>, Vec<_>) = std::mem::take(&mut self.resending)
                 .into_iter()
-                .partition(|unsent| unsent.root == rooting.root);
+                .partition(|(unsent, _)| unsent.root == rooting.root);
             self.resending = resending;
-            self.unkept.sent.extend(gone);
+            self.unkept
+                .sent
+                .extend(gone.into_iter().map(|(unsent, _)| unsent));
             self.released();
         }
         self.reowe(rooting.owed);
@@ -143,7 +145,7 @@ impl Keys {
             if result.is_ok() || self.held_record(&sent).is_none() {
                 self.unkept.sent.push(sent);
             } else {
-                self.resending.push(sent);
+                self.resending.push((sent, Resend::Append));
             }
             self.released();
         }

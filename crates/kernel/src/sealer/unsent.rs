@@ -297,7 +297,6 @@ impl Unsent {
         answers: &[KeyringAnswer],
     ) -> Result<bool, StorageError> {
         let held = self.holds();
-        let mut taken = false;
         for answer in answers {
             let (id, sent) = match answer {
                 KeyringAnswer::Appended { id, result: Ok(_) } => (id, Sent::Taken),
@@ -305,7 +304,10 @@ impl Unsent {
                 KeyringAnswer::Unanswered { id } => (id, Sent::Unanswered),
                 KeyringAnswer::Read { .. } | KeyringAnswer::Restarted => continue,
             };
-            taken |= sent == Sent::Taken;
+            // docs/spec/sync/keys.yaml, Ordered
+            if sent == Sent::Taken {
+                self.again.extend(self.refused.drain(..));
+            }
             // docs/spec/sync/keys.yaml, Borne
             if let Some(root) = self.flying.remove(id) {
                 if sent != Sent::Taken {
@@ -323,9 +325,6 @@ impl Unsent {
                     (Sent::Refused, None) => self.refused.push((record, bytes)),
                 }
             }
-        }
-        if taken {
-            self.again.extend(self.refused.drain(..));
         }
         self.untold |= held && !self.holds();
         self.keep(store)?;

@@ -325,6 +325,15 @@ struct Rooted {
 }
 
 /// docs/spec/sync/keys.yaml, Ordered
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resend {
+    Answer,
+    Append,
+    /// docs/spec/sync/keys.yaml, Borne
+    Root,
+}
+
+/// docs/spec/sync/keys.yaml, Ordered
 enum Signed {
     Sent {
         id: u64,
@@ -1152,7 +1161,7 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Ordered
     unsent: BTreeMap<u64, KeyringUnsent>,
     /// docs/spec/sync/keys.yaml, Ordered
-    resending: Vec<KeyringUnsent>,
+    resending: Vec<(KeyringUnsent, Resend)>,
     /// docs/spec/sync/keys.yaml, Ordered, Unlocked
     unrooted: Tracked<Option<Failure>>,
     /// docs/spec/sync/keys.yaml, Ordered, Unlocked

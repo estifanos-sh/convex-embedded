@@ -4,7 +4,8 @@ use super::chain;
 use super::{
     Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holder, Holdings,
     KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name, Need, Op,
-    Recipient, Resolve, Ring, Seated, Signed, Successor, Tended, eras, ordinal, room, wrap_of,
+    Recipient, Resend, Resolve, Ring, Seated, Signed, Successor, Tended, eras, ordinal, room,
+    wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -180,10 +181,23 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
+    pub(super) fn woken(&mut self) {
+        for (_, resend) in &mut self.resending {
+            if *resend == Resend::Append {
+                *resend = Resend::Answer;
+            }
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn resent(&mut self) -> bool {
-        let resending = std::mem::take(&mut self.resending)
+        let (resending, dormant): (Vec<_>, Vec<_>) = std::mem::take(&mut self.resending)
             .into_iter()
-            .map(|unsent| {
+            .partition(|(_, resend)| *resend != Resend::Append);
+        self.resending = dormant;
+        let resending = resending
+            .into_iter()
+            .map(|(unsent, _)| {
                 let bytes = self.held_record(&unsent);
                 (unsent, bytes)
             })
@@ -198,7 +212,7 @@ impl Keys {
             match bytes {
                 // docs/spec/sync/keys.yaml, Borne
                 Some(_) if matches!(self.signing.get(&unsent.root), Some(Signed::Asked(_))) => {
-                    self.resending.push(unsent);
+                    self.resending.push((unsent, Resend::Root));
                 }
                 Some(bytes) => {
                     self.send(&unsent, bytes);

@@ -1,6 +1,6 @@
 //! docs/spec/sync/keys.yaml, Held
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::RemoteResult;
 use crate::config::RemoteFunction;
@@ -89,7 +89,7 @@ impl KeyringRefusal {
 #[derive(Default)]
 pub(crate) struct Borne {
     parked: BTreeMap<u64, KeyringAppend>,
-    flying: Vec<u64>,
+    flying: BTreeSet<u64>,
 }
 
 impl Borne {
@@ -126,7 +126,7 @@ impl Borne {
 
     /// docs/spec/sync/keys.yaml, Borne
     pub(crate) fn landed(&mut self) -> Vec<u64> {
-        let flying = std::mem::take(&mut self.flying);
+        let flying: Vec<u64> = std::mem::take(&mut self.flying).into_iter().collect();
         for id in &flying {
             self.parked.remove(id);
         }
