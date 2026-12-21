@@ -864,11 +864,6 @@ impl<'t> Keys<'t> {
         )?;
         failed.map_or(Ok(out), Err)
     }
-
-    pub(crate) fn documents_drop_all(&mut self) {
-        let prefix = Key::new(DOCUMENTS);
-        self.delete_range(prefix.as_bytes(), prefix.end());
-    }
 }
 
 impl Documents<'_, '_> {

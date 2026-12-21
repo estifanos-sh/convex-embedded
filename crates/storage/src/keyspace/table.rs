@@ -558,10 +558,6 @@ impl Keys<'_> {
         }
     }
 
-    pub(crate) fn tables_drop_all(&mut self) {
-        self.delete_range([TABLES].as_slice(), [TABLES + 1].as_slice());
-    }
-
     #[cfg(feature = "counters")]
     pub(crate) fn entries(&mut self) -> Result<Vec<Entry>, StorageError> {
         let mut out = Vec::new();

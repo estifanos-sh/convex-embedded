@@ -756,11 +756,6 @@ impl Txn<'_> {
         let previous_generation = self.driver.generation();
         self.driver.begin_setup()?;
         let written = (|| -> Result<(), StorageError> {
-            self.driver.keys(&mut |keys| {
-                keys.documents_drop_all();
-                keys.tables_drop_all();
-                Ok(())
-            })?;
             self.write_bootstrap(
                 crate::keyspace::bootstrap::NEXT_GENERATION_KEY,
                 &crate::keyspace::bootstrap::number(2),
