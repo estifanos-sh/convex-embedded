@@ -725,7 +725,8 @@ impl Core {
     pub(super) fn step(&mut self, now: Time) -> Step {
         if self.phase == Phase::Fenced(Stop::Reopen { emptied: true }) {
             match self.decide(|owing| &mut owing.anchor, Self::anchor) {
-                Decided::Landed(()) | Decided::Refused(Refusal::Ended) => {}
+                Decided::Landed(()) => {}
+                Decided::Refused(Refusal::Ended) => self.unanchored(),
                 Decided::Refused(Refusal::Closed) => return IDLE,
                 Decided::Owed | Decided::Broke => return Step::Busy,
             }
