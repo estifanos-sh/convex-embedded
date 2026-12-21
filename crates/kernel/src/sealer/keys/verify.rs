@@ -205,9 +205,9 @@ impl Keys {
         moved
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Ordered, Borne
     pub(super) fn released(&mut self) {
-        if self.unsent.is_empty() && self.resending.is_empty() {
+        if self.resending.is_empty() && self.borne_alone() {
             self.sealing = None;
             self.unbound = false;
         }

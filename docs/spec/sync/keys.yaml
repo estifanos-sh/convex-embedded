@@ -1410,7 +1410,9 @@ Ordered:
     again with the deployment's next answer; the component files a sender record sent again with
     the bytes it holds as the one it holds. A device's sender record is ordered before any push
     that seals under it: from the commit after the device filed one until the deployment answers
-    its append, no record that commit or a later one queued is pushed, and a store a reopen finds
+    its append, no record that commit or a later one queued is pushed, unless every record still
+    unanswered is one the push holding its root's carrier carries (Borne), so the hold never
+    withholds the push its own answer waits on; and a store a reopen finds
     holding one unanswered pushes nothing until its append is answered: the record is signed and
     kept already, so a device whose keys are not loaded appends it again from the bytes its store
     holds, and the answer ends the hold whether or not the keys ever load; a record whose root

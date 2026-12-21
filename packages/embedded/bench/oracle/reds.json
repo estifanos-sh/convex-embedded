@@ -1355,35 +1355,6 @@
   },
   {
     "side": "oracle",
-    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
-    "steps": [
-      {
-        "op": "crash",
-        "at": 1
-      },
-      {
-        "op": "space",
-        "at": 1
-      },
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "invite",
-        "at": 1,
-        "sealed": true
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 90,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "after a power cut, a sealed invite to a private space made since never settles (seed 90)"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
     "steps": [
       {
