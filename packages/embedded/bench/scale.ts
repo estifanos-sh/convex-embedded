@@ -14,8 +14,8 @@
 //   --axes pages,blocks,history,spaces,devices   the axes to run (default all)
 //   --pages 800,8000        pages in one space
 //   --blocks 400,4000       blocks on one page: opened, scrolled 64 a page, edited remotely, typed,
-//                           inserted at its end, pasted into; two offline devices inserting between
-//                           the same two blocks
+//                           inserted at its end, pasted into; two devices inserting between the
+//                           same two blocks at once
 //   --history 1000,10000    edits of one block, and a body of 64 KiB beside it
 //   --spaces 10,100,1000    private spaces of one user, --fill pages each; at each size the deployment's
 //                           page of spaces:list is red when refused, its ranges a space reported
@@ -1565,9 +1565,10 @@ const blocksAxis = async (size: number): Promise<void> => {
 };
 
 /**
- * Two devices of the account, each offline, insert one block between the same two blocks of the
- * page and come back online one after the other: red unless both blocks land between those two,
- * with distinct order keys, in one order every device reads alike.
+ * Two devices of the account, each holding the page, insert one block between the same two blocks
+ * at once: each device's run mints its key from the same neighbours, and the deployment's replay of
+ * each decides where it lands, as when two devices that wrote offline come back. Red unless both
+ * blocks land between those two, with distinct order keys, in one order every device reads alike.
  */
 const concurrentInserts = async (
   space: string,
@@ -1576,36 +1577,34 @@ const concurrentInserts = async (
   high: string,
   size: number,
 ): Promise<void> => {
-  const made: string[] = [];
   const devices = [device(), device()];
-  for (const [at, each] of devices.entries()) {
+  for (const each of devices) {
     await each.start();
     await linked(each);
+    await each.hold("space", "spaces:get", { id: space });
+    await each.hold("page", "pages:get", { id: page });
     await each.hold("first", "pages:blocks", {
       id: page,
       parent: null,
       paginationOpts: { numItems: 8, cursor: null },
     });
-    await each.ask("close");
-    await each.start(false);
-    const key = `offline-${at}-${crypto.randomUUID()}`;
-    await each.mutate("blocks:insert", {
-      space,
-      page,
-      parent: null,
-      after: low,
-      key,
-      type: "paragraph",
-      props: {},
-      text: `Offline ${at}`,
-    });
-    made.push(key);
-    await each.ask("close");
   }
-  for (const each of devices) {
-    await each.start();
-    await each.ask("idle");
-  }
+  const made = devices.map((_, at) => `concurrent-${at}-${crypto.randomUUID()}`);
+  await Promise.all(
+    devices.map((each, at) =>
+      each.mutate("blocks:insert", {
+        space,
+        page,
+        parent: null,
+        after: low,
+        key: made[at] ?? "",
+        type: "paragraph",
+        props: {},
+        text: `Concurrent ${at}`,
+      }),
+    ),
+  );
+  for (const each of devices) await each.ask("idle");
   const args = { id: page, parent: null, paginationOpts: { numItems: 8, cursor: null } };
   const listed = (answer: unknown): string[] => {
     const rows = record(answer)?.page;
@@ -1615,8 +1614,13 @@ const concurrentInserts = async (
   };
   const deployed = listed(await hosted.query("pages:blocks", args));
   const read: string[][] = [];
-  for (const each of devices) {
-    await each.hold("settled", "pages:blocks", args);
+  for (const [at, each] of devices.entries()) {
+    await each.hold("settled", "pages:blocks", args).catch((error: unknown) => {
+      console.log(
+        `concurrent inserts ${size} device ${at} refused: ${String(error).slice(0, 200)}`,
+      );
+      throw error;
+    });
     for (const key of made) await each.until("settled", key);
     read.push(listed(await each.ask<unknown>("read", { tag: "settled" })));
   }
@@ -1625,12 +1629,21 @@ const concurrentInserts = async (
   const inside = keyed.slice(keyed.indexOf(low) + 1, keyed.indexOf(high));
   const distinct = new Set(keys).size === keys.length;
   const placed = inside.length === made.length && made.every((key) => inside.includes(key));
-  const alike = read.every((each) => JSON.stringify(each) === JSON.stringify(deployed));
+  // A device's page keeps the end its first answer fixed, so it holds the two new rows beyond the
+  // first eight a fresh read answers: the order is compared from `low` through `high`.
+  const between = (rows: string[]): string =>
+    JSON.stringify(
+      rows.slice(
+        rows.findIndex((row) => row.startsWith(`${low}@`)),
+        rows.findIndex((row) => row.startsWith(`${high}@`)) + 1,
+      ),
+    );
+  const alike = read.every((each) => between(each) === between(deployed));
   console.log(`concurrent inserts ${size}: ${JSON.stringify(deployed.slice(0, 4))}`);
   report({
     axis: "blocks",
     size,
-    operation: `two offline devices insert between the same blocks: ${placed && distinct && alike ? "distinct keys, one order" : "RED"}`,
+    operation: `two devices insert between the same blocks at once: ${placed && distinct && alike ? "distinct keys, one order" : "RED"}`,
     counted: { placed: placed ? 1 : 0, distinct: distinct ? 1 : 0, alike: alike ? 1 : 0 },
   });
   for (const each of devices) await each.end();
