@@ -207,9 +207,9 @@ impl Txn<'_> {
         mutation_id: &str,
         (path, args): (&str, value::Value),
         (code, failure): (&str, &value::Value),
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<RowKey>, StorageError> {
         let Ok(def) = self.store().def(REVISIONS) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let (now_ms, created) = {
             let mut clock = self.store().clock.lock();
@@ -235,22 +235,23 @@ impl Txn<'_> {
         );
         let id = self.rev_local_id(&rev_id)?;
         // docs/spec/errors/codes.yaml, Settled
-        self.commit(
-            &mut WriteBatch {
-                doc_writes: vec![DocWrite::encoded(
-                    &def,
-                    &id,
-                    &value::Value::Object(row).encode(),
-                    now_ms,
-                )?],
-                ..WriteBatch::default()
-            },
-            &CommitOptions {
-                source: CommitSource::Remote,
-                ..CommitOptions::default()
-            },
-        )?;
-        Ok(())
+        Ok(self
+            .commit(
+                &mut WriteBatch {
+                    doc_writes: vec![DocWrite::encoded(
+                        &def,
+                        &id,
+                        &value::Value::Object(row).encode(),
+                        now_ms,
+                    )?],
+                    ..WriteBatch::default()
+                },
+                &CommitOptions {
+                    source: CommitSource::Remote,
+                    ..CommitOptions::default()
+                },
+            )?
+            .rows)
     }
 
     /// docs/spec/mutations/revisions.yaml, Kept

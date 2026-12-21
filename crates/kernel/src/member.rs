@@ -160,26 +160,39 @@ impl Core {
                         }
                         _ => None,
                     };
-                    if self.phase == Phase::Open
-                        && let Err(error) = self.stored(&mut |step| {
+                    let kept = if self.phase == Phase::Open {
+                        self.stored(&mut |step| {
                             step.outbox().forwarded(
                                 &durable,
                                 refused.as_ref().map(|(code, failure)| (*code, failure)),
                             )
                         })
-                    {
-                        self.outbox.effect(&binding::CoreEffect::Trace {
-                            span: "store.forwarded".to_owned(),
-                            failure: Failure::from(error),
-                        });
-                        self.outbox.unsettled(Ended::Forwarded {
-                            call,
-                            durable,
-                            answer,
-                            reopened,
-                        });
-                        continue;
-                    }
+                    } else {
+                        Ok(Vec::new())
+                    };
+                    let kept = match kept {
+                        Ok(kept) => kept,
+                        Err(error) => {
+                            self.outbox.effect(&binding::CoreEffect::Trace {
+                                span: "store.forwarded".to_owned(),
+                                failure: Failure::from(error),
+                            });
+                            self.outbox.unsettled(Ended::Forwarded {
+                                call,
+                                durable,
+                                answer,
+                                reopened,
+                            });
+                            continue;
+                        }
+                    };
+                    // docs/spec/runtime/kernel.yaml, Watched
+                    let kept: Vec<(String, String)> = kept
+                        .into_iter()
+                        .map(|row| (row.table, row.document_id))
+                        .collect();
+                    self.watches
+                        .placed(&kept, &mut self.outbox, &mut self.broken);
                     self.outbox.forwarded(call, answer, reopened);
                     call
                 }

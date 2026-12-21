@@ -231,13 +231,15 @@ impl Outbox<'_> {
         &self,
         mutation_id: &str,
         refused: Option<(&str, &value::Value)>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<crate::types::RowKey>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                if let Some(refused) = refused {
-                    txn.forward_refused(mutation_id, refused)?;
-                }
-                txn.forward_settle(mutation_id)
+                let kept = match refused {
+                    Some(refused) => txn.forward_refused(mutation_id, refused)?,
+                    None => Vec::new(),
+                };
+                txn.forward_settle(mutation_id)?;
+                Ok(kept)
             })
         })
     }

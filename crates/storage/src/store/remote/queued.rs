@@ -349,12 +349,12 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
         refused: (&str, &value::Value),
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<crate::types::RowKey>, StorageError> {
         let Some(call) = self
             .driver
             .outbox_read(&mut |outbox| outbox.read(mutation_id))?
         else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         self.rev_called(mutation_id, (&call.path, call.args), refused)
     }
