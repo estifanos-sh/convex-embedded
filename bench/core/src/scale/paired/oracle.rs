@@ -5120,9 +5120,24 @@ impl Rooms {
             if self.lock(at) != Lock::Rewound {
                 continue;
             }
-            let state =
-                self.world
-                    .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+            let state = self
+                .world
+                .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]));
+            // One whose keychain refused its slot reads since it opened holds no keys the slot or
+            // the deployment can answer, so its locked screen is refused
+            // (docs/spec/sync/keys.yaml, Unlocked; docs/spec/runtime/kernel.yaml, Slotted).
+            if self.unslotted(at) {
+                if !matches!(&state, Err(refused) if refused.contains("EMBEDDED_UNHELD")) {
+                    self.failed.push((
+                        "locked",
+                        format!(
+                            "device {at}'s unslotted locked screen is not refused\n  {state:?}"
+                        ),
+                    ));
+                }
+                continue;
+            }
+            let state = state?;
             if state.get("recovery").and_then(Value::as_str).is_none() {
                 self.failed.push((
                     "locked",

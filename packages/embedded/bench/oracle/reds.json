@@ -2392,53 +2392,6 @@
   },
   {
     "side": "planted",
-    "class": "called | device #'s open Not saved list shows # calls where a fresh read shows #",
-    "steps": [
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "network",
-        "at": 0,
-        "online": false
-      },
-      {
-        "op": "visit",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "relaunch",
-        "at": 0
-      },
-      {
-        "op": "trash",
-        "at": 1,
-        "page": 1
-      },
-      {
-        "op": "trashes",
-        "at": 1,
-        "open": true
-      },
-      {
-        "op": "purge",
-        "at": 1,
-        "page": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a call revision a settle keeps once its device relaunched reruns the watches that read revisions, as every commit does (docs/spec/runtime/kernel.yaml, Watched; docs/spec/mutations/revisions.yaml, Called); without it an app's open Not saved list shows a refusal only after a restart"
-  },
-  {
-    "side": "planted",
     "class": "refused | device # blocks:split returned where docs/spec/sync/keys.yaml, Unlocked refuses it",
     "steps": [
       {
@@ -2517,5 +2470,30 @@
     "entropy": 169,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "b408 seed 169: a reauth to the co-member re-excused only an unexcused call, so a clear whose block the co-member removed was judged against the account the store moved to (docs/spec/runtime/kernel.yaml, Admitted)"
+  },
+  {
+    "side": "planted",
+    "class": "locked | device #'s unslotted locked screen is not refused",
+    "steps": [
+      {
+        "op": "backup",
+        "at": 1
+      },
+      {
+        "op": "rewind",
+        "at": 1,
+        "late": false
+      },
+      {
+        "op": "unslot",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 275,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "b408 seed 275: a device-only query's EMBEDDED_UNHELD was shown as loading while online, waiting for a deployment copy that a run of the device alone never has (docs/spec/runtime/dispatch.yaml, Served), so the rewound, unslotted device's keys:state never settled where docs/spec/sync/keys.yaml, Unlocked refuses it"
   }
 ]
