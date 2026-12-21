@@ -54,7 +54,11 @@ export interface Access<Ctx> {
 }
 
 export class Comments<Name extends string, Drafts extends string> {
-  constructor(readonly names: { comments: Name; drafts: Drafts }) {}
+  readonly names: { comments: Name; drafts: Drafts };
+
+  constructor(names: { comments: Name; drafts: Drafts }) {
+    this.names = names;
+  }
 
   /** The table the installer names `names.comments` in its schema. */
   get table(): typeof table {

@@ -222,12 +222,13 @@ writeFileSync(
 // Convex counted (`ctx.meta.getTransactionMetrics`); and `ranges:rooted`, how the component roots
 // an audience row, named by the lineage every member and the deployment name its room by
 // (docs/spec/sync/peers.yaml, Room): keyed, keyless or unrooted (docs/spec/fields/sealed.yaml, Rooted). The copy sits under `target/` so the
-// repository's packages resolve, with the demo's `lib/` beside it as its `../../lib` imports
-// expect.
+// repository's packages resolve, with the demo's `lib/` and `comments/` beside it as its `../../lib`
+// and `../comments` imports expect.
 const demo = join(ROOT, "target/bench/scale-app/convex");
 rmSync(join(ROOT, "target/bench/scale-app"), { recursive: true, force: true });
 cpSync(join(ROOT, "demos/notes/convex"), demo, { recursive: true });
-symlinkSync(join(ROOT, "demos/notes/lib"), join(ROOT, "target/bench/scale-app/lib"));
+for (const beside of ["lib", "comments"])
+  symlinkSync(join(ROOT, `demos/notes/${beside}`), join(ROOT, `target/bench/scale-app/${beside}`));
 writeFileSync(
   join(demo, "ranges.ts"),
   `import { makeFunctionReference } from "convex/server";
@@ -410,12 +411,16 @@ await exec(
   { env: { CONVEX_EMBEDDED_SIGNING_KEY_FILE: keyFile } },
 );
 const application = join(packed, "contract.ts");
-const local = (name: string) => pathToFileURL(join(ROOT, `demos/notes/local/${name}.ts`)).href;
+const localDir = join(ROOT, "demos/notes/local");
+const locals = readdirSync(localDir).flatMap((file) =>
+  file.endsWith(".ts") ? [file.slice(0, -3)] : [],
+);
+const local = (name: string) => pathToFileURL(join(localDir, `${name}.ts`)).href;
 writeFileSync(
   application,
   [
     `export * from ${JSON.stringify(pathToFileURL(join(ROOT, "demos/notes/convex/_embedded/contract.ts")).href)};`,
-    `export const localModules = ${JSON.stringify(Object.fromEntries(["attachments", "pins", "recent"].map((n) => [`local/${n}`, local(n)])))};`,
+    `export const localModules = ${JSON.stringify(Object.fromEntries(locals.map((n) => [`local/${n}`, local(n)])))};`,
   ].join("\n"),
 );
 
