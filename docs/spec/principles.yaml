@@ -135,7 +135,8 @@ Explicit:
     savepoints, never a per-call shadow), a call valid only after another is a state or a
     typestate, a consumer requiring a prerequisite receives it from the state that holds it, never
     by reading an unset slot, and a derived value is derived, never stored beside its source.
-    Every hold, cache or wait belongs to the state variant whose exit drops it; no transition
+    Every hold, cache, wait or freshness verdict (such as an audience read whole) belongs to the
+    phase or session that produced it and ends when that phase or session ends; no transition
     leaves a hold of an ended phase alive.
     Protocol state whose invariant spans a push, a reconnect or a restart is never held only in
     memory: state the deployment can rebuild lives in the store; state no deployment answer rebuilds
