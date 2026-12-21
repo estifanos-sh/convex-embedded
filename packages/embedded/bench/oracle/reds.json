@@ -864,32 +864,6 @@
     "cause": "a replicated mutation calling a component the deployment installs is the deployment's to decide (docs/spec/mutations/replay.yaml, Deployment; crates/kernel/src/handlers/nest.rs, nest): with the call refused EMBEDDED_UNSUPPORTED on the device, every visit fails written"
   },
   {
-    "side": "oracle",
-    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
-    "steps": [
-      {
-        "op": "empty",
-        "at": 1
-      },
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "backup",
-        "at": 1
-      },
-      {
-        "op": "rewind",
-        "at": 1,
-        "late": true
-      }
-    ],
-    "entropy": 234,
-    "owner": "sealing (trust after an emptied store; tape from durable-calls T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "the page made after the empty, its app gone before it settled, never lands, for the trust the emptied store lost (the tape above, where the same page is refused EMBEDDED_UNHELD); red on main, it holds with rift/joined-sealed-main and rift/trust-planted"
-  },
-  {
     "side": "planted",
     "class": "written | device # spaces:create:  {\"code\":\"UNAUTHENTICATED\"}",
     "steps": [
@@ -2633,30 +2607,6 @@
     ],
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "a corrupt end answered a held commit that queued no push indeterminate, though the reopen restores every row it wrote from its outbox items (docs/spec/storage/end.md, Watches; crates/kernel/src/outbox.rs, Outbox::lose)"
-  },
-  {
-    "side": "oracle",
-    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
-    "steps": [
-      {
-        "op": "empty",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "retype",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 71,
-    "owner": "sealing (trust after an emptied store; tape from durable-calls T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "the blocks:type form of the pages:create row above: a keystroke on a store emptied since it joined is refused for the trust the emptied store lost (oracle lane sweep seed 71); it holds with rift/joined-sealed-3 and rift/trust-plants"
   },
   {
     "side": "planted",
