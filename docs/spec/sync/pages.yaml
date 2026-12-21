@@ -11,14 +11,14 @@ Transport:
     passed them (Reduced). A device of
     another wire never reads a read's refusal as its query's, for the contract's answer holds it
     first (sync/contracts.yaml, Said). Any other
-    run of a replicated query goes through its generated internal transport
-    (`_embedded/transport/<module>`), the same handler, whose call holds the run's transport under
-    `embeddedTransport` and the query's own arguments apart under `args`, as a replicated
-    mutation's transport holds its own. Either way the handler cannot tell its run from a call: `ctx.meta.getFunctionMetadata()`
-    answers the query's own name and visibility, and the run answers the rows and reads it captured,
-    or its refusal, each list of that answer in pages of at most Convex's 8,192 items an array
-    (sync/push.yaml, Sent), so no count of rows a run reads fails its call untyped where plain
-    Convex answers the query.
+    run of a replicated function, a query's or a mutation's (mutations/replay.yaml, Transport),
+    goes through its module's generated internal transport (`_embedded/transport/<module>`), the
+    same handler, whose call holds the run's transport under `embeddedTransport` and the function's
+    own arguments apart under `args`. Either way the handler cannot tell its run from a call:
+    `ctx.meta.getFunctionMetadata()` answers the function's own name and visibility, and the run
+    answers the rows and reads it captured, or its refusal, each list of that answer in pages of at
+    most Convex's 8,192 items an array (sync/push.yaml, Sent), so no count of rows a run reads
+    fails its call untyped where plain Convex answers the call.
   from: [sync/contracts.Said, principles.Convex]
 
 Nested:
