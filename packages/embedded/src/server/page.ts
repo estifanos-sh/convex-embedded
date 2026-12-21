@@ -12,6 +12,7 @@ import { invokeQueryCapture, type Refused, unplaced } from "./query";
 import { Bounds } from "./bounds";
 import type { Queries } from "./queries";
 import { Paged } from "./paged";
+import { Sized } from "./sized";
 import type { Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Disclose } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
@@ -157,18 +158,9 @@ export class Page {
     return {
       changes: Paged.encode(
         changes.map((row) => {
-          if (typeof row === "string") return row;
-          const { merged, ...change } = row;
-          if (seal === undefined || merged === undefined || merged.length === 0) return change;
+          if (typeof row === "string" || seal === undefined) return Sized.wire(row, () => "", upTo);
           const sealing = seal.row(identity, row);
-          return {
-            ...change,
-            caps: merged.map(({ field, digest }) => ({
-              field,
-              cap: sealing.field(field, upTo, digest),
-              upTo,
-            })),
-          };
+          return Sized.wire(row, (field, digest) => sealing.field(field, upTo, digest), upTo);
         }),
       ),
       files: Paged.encode(files),
