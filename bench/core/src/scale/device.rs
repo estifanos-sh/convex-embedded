@@ -614,6 +614,24 @@ impl Driven {
         .ok_or_else(|| "notes:create did not settle".to_owned())
     }
 
+    /// The host starts replication against the deployment its root names, or stops it.
+    pub(super) fn replicate(&mut self, started: bool) -> Result<(), String> {
+        let call = self.next_call();
+        let input = if started {
+            let root = self
+                .root
+                .as_deref()
+                .ok_or("a core that installed no root")?;
+            CoreInput::Start {
+                call,
+                options: remote_options(root)?,
+            }
+        } else {
+            CoreInput::Stop { call }
+        };
+        self.drive(vec![input])
+    }
+
     /// What the core answered `call`, once it settled.
     pub(super) fn settled(&mut self, call: u32) -> Option<CoreAnswer> {
         let at = self

@@ -30,6 +30,8 @@
 //! - **launched**: Carol's first call, a space created in the turn her fresh device signs in while
 //!   its keys load, returns and the deployment holds her membership (docs/spec/sync/keys.yaml,
 //!   Added);
+//! - **stopped**: once a device's host stops replication and the world settles, every call it
+//!   made has settled (docs/spec/runtime/kernel.yaml, Loaded);
 //!
 //! and at `quiet`, every device online and the world settled: **settled**, every call a device not
 //! stalled made has settled; **lost**, the deployment holds every
@@ -83,10 +85,10 @@ const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 48 kinds, `reauth` as either account and `rewind` late or not, but none
-/// of an account's own (`space`, `role`, `invite`, `join`, `leave`, `expel`, `intrude`) on Alice's
-/// second; Alice's `sample` and her sample comment's `react`, `quiet`, `gather`, `elapse` and
-/// `launch`: 149 actions.
+/// One step. Per device: 50 kinds, `reauth` as either account and `rewind` and `withhold` of
+/// either kind, but none of an account's own (`space`, `role`, `invite`, `join`, `leave`, `expel`,
+/// `intrude`) on Alice's second; Alice's `sample` and her sample comment's `react`, `quiet`,
+/// `gather`, `elapse` and `launch`: 158 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -256,11 +258,14 @@ pub(super) enum Act {
     Serve {
         at: usize,
     },
-    /// [`Self::Serve`], the deployment's answers to the calls it decides held back: the device's
-    /// next close (offline, a reconnect, a refusal, a relaunch, a power cut) loses them, and its
-    /// next turn without one takes them late (docs/spec/storage/outbox.md, Twice).
+    /// [`Self::Serve`], the deployment's answers to the calls it decides held back, or where
+    /// `push` to the pushes it runs (a parked run's commit among them): the device's next close
+    /// (offline, a reconnect, a refusal, a relaunch, a power cut) loses them, and its next turn
+    /// without one takes them late (docs/spec/storage/outbox.md, Twice, Parked).
     Withhold {
         at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        push: bool,
     },
     /// A reaction (`comments:react`) to the room's first comment where `room`, which both members
     /// reach, else to the first comment of Alice's sample pages, as its count beside the comment
@@ -316,6 +321,15 @@ pub(super) enum Act {
     /// does, offered while the device is linked, so the write it refuses holds room frames
     /// (docs/spec/storage/durability.md, Marker).
     Unmark {
+        at: usize,
+    },
+    /// Device `at`'s host stops replication, its core running on its store alone until the host
+    /// starts it again (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/replication.yaml).
+    Stop {
+        at: usize,
+    },
+    /// Device `at`'s host starts replication again after [`Self::Stop`].
+    Start {
         at: usize,
     },
     /// The frames and link events device `at`'s co-member sent it, taken.
@@ -380,7 +394,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 53;
+    pub(super) const KINDS: usize = 55;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -438,6 +452,8 @@ impl Act {
             Self::Intrude { .. } => 50,
             Self::Unbind { .. } => 51,
             Self::Idle { .. } => 52,
+            Self::Stop { .. } => 53,
+            Self::Start { .. } => 54,
         }
     }
 }
@@ -569,6 +585,13 @@ enum Lock {
     New,
 }
 
+/// Whether a device's host keeps replication started ([`Act::Stop`], [`Act::Start`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replication {
+    Started,
+    Stopped,
+}
+
 /// Where a page stands in the trash, as the calls that returned left it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Bin {
@@ -660,6 +683,8 @@ pub(super) struct Rooms {
     backed: [bool; DEVICES],
     /// Whether each device's keys load, or it is a device its account's log does not name.
     locks: [Lock; DEVICES],
+    /// Whether each device's host keeps replication started.
+    replication: [Replication; DEVICES],
     /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
     /// held before the first, and the reactions called since, each once as it is called, since a
     /// relaunch keeps a call the deployment decides (docs/spec/mutations/online.yaml, Offline) and
@@ -764,6 +789,7 @@ impl Rooms {
             plain,
             backed: [false; DEVICES],
             locks: std::array::from_fn(|at| if at == SECOND { Lock::New } else { Lock::Open }),
+            replication: [Replication::Started; DEVICES],
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
             unrun: std::collections::BTreeMap::new(),
@@ -799,12 +825,46 @@ impl Rooms {
         self.world.peers.get(at).is_some_and(|peer| peer.online)
     }
 
+    /// Device `at`'s host stops replication: once the world settles, every call the device made
+    /// has settled, a parked one by the refusal a stop judges it to (**stopped**,
+    /// docs/spec/runtime/kernel.yaml, Loaded).
+    fn stop(&mut self, at: usize) -> Result<(), String> {
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        peer.driven.replicate(false)?;
+        if let Some(replication) = self.replication.get_mut(at) {
+            *replication = Replication::Stopped;
+        }
+        self.world.settle()?;
+        self.collect()?;
+        for (_, _, name, ..) in self.pending.iter().filter(|pending| pending.0 == at) {
+            self.failed.push((
+                "stopped",
+                format!("device {at}'s {name} never settled once its host stopped replication"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Device `at`'s host starts replication again, where it stopped it.
+    fn start(&mut self, at: usize) -> Result<(), String> {
+        if self.replication.get(at) != Some(&Replication::Stopped) {
+            return Ok(());
+        }
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        peer.driven.replicate(true)?;
+        if let Some(replication) = self.replication.get_mut(at) {
+            *replication = Replication::Started;
+        }
+        Ok(())
+    }
+
     /// Whether device `at` can reach the deployment: its network up and its sockets taken.
     fn reached(&self, at: usize) -> bool {
         self.world
             .peers
             .get(at)
             .is_some_and(|peer| peer.online && !peer.refused)
+            && self.replication.get(at) == Some(&Replication::Started)
     }
 
     /// The deployment refuses device `at`'s sockets, its open one reset, or takes them again. A
@@ -1011,6 +1071,7 @@ impl Rooms {
         failure.code.as_deref() == Some("EMBEDDED_UNHELD")
             && (matches!(then, Then::Foreign)
                 || matches!(then, Then::Space) && !self.own(at)
+                || self.replication.get(at) == Some(&Replication::Stopped)
                 || matches!(
                     then,
                     Then::Invited { .. } | Then::Unlocked | Then::Approved { .. }
@@ -1854,7 +1915,8 @@ impl Rooms {
             Act::Rewind { at, .. } => Some((at, "rewound")),
             Act::Crash { at } => Some((at, "crash")),
             Act::Refuse { at, refused: true } => Some((at, "refused")),
-            Act::Withhold { at } => Some((at, "withheld")),
+            Act::Withhold { at, .. } => Some((at, "withheld")),
+            Act::Stop { at } => Some((at, "stopped")),
             _ => None,
         };
         if let Some((at, event)) = met {
@@ -2142,6 +2204,8 @@ impl Rooms {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 peer.unmarked += 1;
             }
+            Act::Stop { at } => self.stop(at)?,
+            Act::Start { at } => self.start(at)?,
             Act::Trashes { at, open } => self.trashes(at, open)?,
             Act::Block { at, page } => {
                 let Some(id) = self.named(at, page) else {
@@ -2308,8 +2372,8 @@ impl Rooms {
                 }])?;
             }
             Act::Serve { at } => self.serve(at)?,
-            Act::Withhold { at } => {
-                self.world.late = Some((at, "forward", Vec::new()));
+            Act::Withhold { at, push } => {
+                self.world.late = Some((at, if push { "batch" } else { "forward" }, Vec::new()));
                 let served = self.serve(at);
                 if let Some((_, _, kept)) = self.world.late.take()
                     && let Some(withheld) = self.withheld.get_mut(at)
@@ -2418,6 +2482,10 @@ impl Rooms {
             | Act::Empty { at }
             | Act::Backup { at }
             | Act::Rewind { at, .. } => {
+                // The fresh core starts replicating as the host's open starts it.
+                if let Some(replication) = self.replication.get_mut(at) {
+                    *replication = Replication::Started;
+                }
                 if let Act::Rewind { late, .. } = *act {
                     self.act(&Act::Quiet)?;
                     if late {
@@ -2563,6 +2631,7 @@ impl Rooms {
             }
             Act::Quiet => {
                 for at in 0..DEVICES {
+                    self.start(at)?;
                     self.late(at)?;
                     let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                     for (op, name, count) in peer.unanswered.take().unwrap_or_default() {
@@ -2930,6 +2999,10 @@ impl Rooms {
             ));
             choices.push((Act::Relaunch { at }, 1));
             choices.push((Act::Crash { at }, 1));
+            choices.push(match self.replication[at] {
+                Replication::Started => (Act::Stop { at }, 1),
+                Replication::Stopped => (Act::Start { at }, 1),
+            });
             choices.push((Act::Empty { at }, 1));
             if !self.pages.is_empty() {
                 choices.push((Act::Visit { at }, 1));
@@ -2945,7 +3018,7 @@ impl Rooms {
             if self.busy(at) {
                 choices.push((Act::Serve { at }, 4));
                 if online {
-                    choices.push((Act::Withhold { at }, 1));
+                    choices.extend([false, true].map(|push| (Act::Withhold { at, push }, 1)));
                 }
             }
             if let Some(peer) = self.world.peers.get(at) {
