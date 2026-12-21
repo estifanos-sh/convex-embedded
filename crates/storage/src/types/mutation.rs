@@ -87,6 +87,13 @@ pub(crate) enum CommitSource {
     Device,
 }
 
+/// docs/spec/storage/outbox.md, Kept, Restored
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommitKept {
+    Carried,
+    Restored,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitChanges {
     Rows,
@@ -128,6 +135,7 @@ pub struct CommitOptions {
     pub(crate) mutation: CommitMutation,
     pub push: Option<CommitPush>,
     pub(crate) changes: CommitChanges,
+    pub(crate) kept: CommitKept,
     pub commit_ts: bool,
     pub mutation_result_commit_ts: bool,
 }
@@ -139,6 +147,7 @@ impl Default for CommitOptions {
             mutation: CommitMutation::None,
             push: None,
             changes: CommitChanges::Rows,
+            kept: CommitKept::Carried,
             commit_ts: false,
             mutation_result_commit_ts: false,
         }

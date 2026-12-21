@@ -881,7 +881,7 @@ fn carry(n: usize) -> Result<bool, String> {
             "files held again with their bytes whole",
             (small.bytes, large.bytes),
         ),
-        ("rows and files kept", (small.kept / 3, large.kept / 3)),
+        ("files kept", (small.kept, large.kept)),
         (
             "rows and files restored",
             (small.restored / 3, large.restored / 3),

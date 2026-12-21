@@ -422,6 +422,7 @@ impl Outbox<'_> {
                         parked: false,
                     }),
                     changes: CommitChanges::Omit,
+                    kept: crate::types::CommitKept::Carried,
                     commit_ts: false,
                     mutation_result_commit_ts: false,
                 };
@@ -509,6 +510,14 @@ impl Txn<'_> {
     }
 }
 
+impl Restore<'_> {
+    fn pending(&self) -> bool {
+        !self.restored.is_empty()
+            || !self.device.doc_writes.is_empty()
+            || !self.remote.doc_writes.is_empty()
+    }
+}
+
 #[derive(Default)]
 struct Restore<'a> {
     device: WriteBatch<'a>,
@@ -522,13 +531,6 @@ struct Restore<'a> {
 impl Txn<'_> {
     fn keep_all(&self) -> Result<usize, StorageError> {
         let mut kept = 0;
-        for table in self.store().tables() {
-            let revisions = table.name == REVISIONS;
-            if table.placement != TablePlacement::Device && !revisions {
-                continue;
-            }
-            kept += self.keep_rows(&table.name, revisions)?;
-        }
         let identities = self
             .driver
             .keys(&mut |keys| keys.names_of(Kind::Identity))?;
@@ -613,25 +615,29 @@ impl Txn<'_> {
                 break true;
             };
             match keep {
-                Keep::Row {
-                    table,
-                    id,
-                    mut value,
-                } => {
+                // docs/spec/storage/outbox.md, Kept
+                keep @ (Keep::Row { .. } | Keep::Rejected { .. }) => {
                     let extent = items.done()?;
-                    let key = (table, id);
-                    let restored = if latest.get(&key) == Some(&extent.0) {
+                    let (table, id, mut value) = match keep {
+                        Keep::Row { table, id, value } => (table, id, value),
+                        Keep::Rejected { id, value } => (REVISIONS.to_owned(), id, value),
+                        _ => continue,
+                    };
+                    let key = if table == REVISIONS {
+                        (String::new(), id)
+                    } else {
+                        (table, id)
+                    };
+                    if latest.get(&key) == Some(&extent.0) {
                         self.driver
                             .outbox_read(&mut |outbox| outbox.rename(items.identity(), &mut value));
-                        self.restore_row(&mut rows, &key.0, &key.1, value)?
-                    } else {
-                        Some(0)
-                    };
-                    if let Some(row) = restored {
-                        written += row;
-                        rows.restored.push(extent);
+                        let table = if key.0.is_empty() { REVISIONS } else { &key.0 };
+                        written += self
+                            .restore_row(&mut rows, table, &key.1, value)?
+                            .unwrap_or(0);
                     }
                 }
+                Keep::Gone { .. } | Keep::Retracted { .. } => {}
                 Keep::Pair { table, from, to } => {
                     if self.store().validate_id_mapping_table(&table).is_err() {
                         continue;
@@ -647,7 +653,7 @@ impl Txn<'_> {
                     created,
                     size,
                 } => {
-                    if !rows.restored.is_empty() {
+                    if rows.pending() {
                         let at = items.before();
                         return Ok(Batch {
                             at,
@@ -694,45 +700,6 @@ impl Txn<'_> {
             written,
             end,
         })
-    }
-
-    fn keep_rows(&self, table: &str, revisions: bool) -> Result<usize, StorageError> {
-        let runtime = self.store().runtime(table)?;
-        let generation = self.driver.generation();
-        let mut after: Option<Vec<u8>> = None;
-        let mut kept = 0;
-        loop {
-            let page = self.driver.keys(&mut |keys| {
-                keys.documents_rows(
-                    generation,
-                    table,
-                    after.as_deref(),
-                    lsm::STEP,
-                    &runtime.layout.data,
-                )
-            })?;
-            let Some((identity, rows)) = page else {
-                return Ok(kept);
-            };
-            let mut items = Vec::with_capacity(rows.len());
-            for row in &rows {
-                let mut fields = runtime.layout.data.decode(row.doc.data())?;
-                if revisions
-                    && fields.get("origin") != Some(&value::Value::String("rejected".to_owned()))
-                {
-                    continue;
-                }
-                fields.insert(
-                    "_creationTime".to_owned(),
-                    value::Value::Float64(row.doc.creation_time()),
-                );
-                items.push((row.id.clone(), fields));
-            }
-            kept += items.len();
-            self.driver
-                .outbox_keep(&mut |outbox| outbox.keep_rows(&identity, table, &items))?;
-            after = rows.last().map(|row| row.key.clone());
-        }
     }
 
     fn keep_files(&self, identity: &str) -> Result<usize, StorageError> {
@@ -856,7 +823,7 @@ impl Txn<'_> {
     }
 
     fn restore_flush(&self, rows: &mut Restore<'_>) -> Result<Vec<(u64, u64)>, StorageError> {
-        if rows.restored.is_empty() {
+        if !rows.pending() {
             return Ok(Vec::new());
         }
         let device = std::mem::take(&mut rows.device);
@@ -875,6 +842,7 @@ impl Txn<'_> {
                         &mut batch,
                         &CommitOptions {
                             source,
+                            kept: crate::types::CommitKept::Restored,
                             ..CommitOptions::default()
                         },
                     )?;

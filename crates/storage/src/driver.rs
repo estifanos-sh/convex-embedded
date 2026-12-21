@@ -1201,6 +1201,20 @@ impl Driver {
         Ok(())
     }
 
+    /// docs/spec/storage/outbox.md, Kept, Records
+    pub(crate) fn outbox_items(
+        &self,
+        items: crate::outbox::ItemRecord,
+    ) -> Result<(), StorageError> {
+        self.live()?;
+        let frame = self
+            .outbox
+            .lock()
+            .pack_items(items)
+            .map_err(|error| self.outbox_failed(error))?;
+        self.outbox_stage(frame)
+    }
+
     pub fn outbox_stage(&self, frame: Frame) -> Result<(), StorageError> {
         let mut open = self.open.lock();
         let Open::Begun { frames, .. } = &mut *open else {

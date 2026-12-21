@@ -1343,6 +1343,7 @@ impl Txn<'_> {
             mutation,
             push,
             changes: CommitChanges::Omit,
+            kept: crate::types::CommitKept::Carried,
             commit_ts: pending || result_commit_ts,
             mutation_result_commit_ts: result_commit_ts && terminal,
         };

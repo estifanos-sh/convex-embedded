@@ -29,7 +29,7 @@ use crate::json;
 use crate::push::Image;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 13;
+const VERSION: u8 = 14;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -39,6 +39,8 @@ const KEPT: u8 = 5;
 const CODED: u8 = 7;
 /// docs/spec/storage/outbox.md, Base
 const BASED: u8 = 8;
+/// docs/spec/storage/outbox.md, Kept
+const ITEM: u8 = 9;
 /// docs/spec/storage/outbox.md, Batch
 fn unpacked(packed: &[u8]) -> Result<Vec<u8>, StorageError> {
     let (block, size) = packed
@@ -264,6 +266,8 @@ pub enum Frame {
     },
     /// docs/spec/storage/outbox.md, Base
     Based(Vec<u8>),
+    /// docs/spec/storage/outbox.md, Kept
+    Item(Vec<u8>),
 }
 
 /// docs/spec/storage/outbox.md, Coded
@@ -284,14 +288,14 @@ impl Frame {
     pub(crate) const fn joined(&self) -> usize {
         match self {
             Self::Bound { pairs, .. } => pairs.len(),
-            Self::Settled(_) | Self::Call { .. } | Self::Based(_) => 0,
+            Self::Settled(_) | Self::Call { .. } | Self::Based(_) | Self::Item(_) => 0,
         }
     }
 
     pub(crate) fn unjoin(&mut self, joined: usize) {
         match self {
             Self::Bound { pairs, .. } => pairs.truncate(joined),
-            Self::Settled(_) | Self::Call { .. } | Self::Based(_) => {}
+            Self::Settled(_) | Self::Call { .. } | Self::Based(_) | Self::Item(_) => {}
         }
     }
 
@@ -504,6 +508,151 @@ fn coded(
     let mut out = value::Writer::with_capacity(measured.size());
     write(&mut out);
     out.finish()
+}
+
+/// docs/spec/storage/outbox.md, Items
+const ROW: u8 = 0;
+const GONE: u8 = 1;
+const REJECTED: u8 = 2;
+const RETRACTED: u8 = 3;
+/// docs/spec/storage/outbox.md, Items
+const MINTED: u8 = 0x10;
+
+/// docs/spec/storage/outbox.md, Kept, Records
+pub struct ItemRecord {
+    out: value::Writer<'static>,
+}
+
+impl ItemRecord {
+    #[must_use]
+    pub fn new(identity: &str) -> Self {
+        let mut out = value::Writer::new();
+        out.str(identity);
+        Self { out }
+    }
+
+    fn key(&mut self, kind: u8, table: &str, id: &str) {
+        let minted = value::Minted::decode(id).filter(|minted| minted.table == table);
+        self.out
+            .byte(kind | if minted.is_some() { MINTED } else { 0 });
+        self.out.str(table);
+        match minted {
+            Some(minted) => self.out.raw(&minted.bits),
+            None => self.out.str(id),
+        }
+    }
+
+    pub fn row(&mut self, table: &str, id: &str, created: f64, fields: &[u8]) {
+        self.key(ROW, table, id);
+        self.out.f64(created);
+        self.out.bytes(fields);
+    }
+
+    pub fn gone(&mut self, table: &str, id: &str) {
+        self.key(GONE, table, id);
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Kept
+    pub fn rejected(&mut self, id: &str, created: f64, fields: &[u8]) {
+        self.key(REJECTED, "", id);
+        self.out.f64(created);
+        self.out.bytes(fields);
+    }
+
+    pub fn retracted(&mut self, id: &str) {
+        self.key(RETRACTED, "", id);
+    }
+
+    #[must_use]
+    pub fn finish(self) -> Vec<u8> {
+        self.out.finish()
+    }
+}
+
+/// docs/spec/storage/outbox.md, Kept, Records
+struct Item {
+    table: String,
+    id: String,
+    kind: u8,
+    created: f64,
+    fields: Vec<u8>,
+}
+
+impl Item {
+    /// docs/spec/storage/outbox.md, Records
+    fn read(body: &[u8]) -> Result<(String, Vec<Self>), StorageError> {
+        let shape = |_| unreadable("an item record is not its partition and its items");
+        let unpacked = unpacked(body)?;
+        let mut input = value::Reader::new(&unpacked);
+        let identity = input.str().map_err(shape)?;
+        let mut items = Vec::new();
+        while !input.rest().is_empty() {
+            let flags = input.byte().map_err(shape)?;
+            let table = input.str().map_err(shape)?;
+            let id = if flags & MINTED == 0 {
+                input.str().map_err(shape)?
+            } else {
+                let bits = input.array::<16>().map_err(shape)?;
+                value::Minted {
+                    table: &table,
+                    bits,
+                }
+                .text()
+            };
+            let kind = flags & !MINTED;
+            let (created, fields) = match kind {
+                ROW | REJECTED => (input.f64().map_err(shape)?, input.bytes().map_err(shape)?),
+                GONE | RETRACTED => (0.0, Vec::new()),
+                _ => return Err(unreadable("an item of a kind this version does not hold")),
+            };
+            items.push(Self {
+                table,
+                id,
+                kind,
+                created,
+                fields,
+            });
+        }
+        Ok((identity, items))
+    }
+
+    /// docs/spec/storage/outbox.md, Kept
+    fn keys(body: &[u8]) -> Result<Vec<Row>, StorageError> {
+        let (identity, items) = Self::read(body)?;
+        Ok(items.iter().map(|item| item.key(&identity)).collect())
+    }
+
+    fn key(&self, identity: &str) -> Row {
+        (identity.to_owned(), self.table.clone(), self.id.clone())
+    }
+
+    /// docs/spec/storage/outbox.md, Items
+    fn payload(&self, identity: &str, out: &mut String) -> Result<(), StorageError> {
+        let value = || -> Result<value::Object, StorageError> {
+            let Ok(Value::Object(mut fields)) = Value::decode(&self.fields) else {
+                return Err(unreadable("an item's fields are not an object"));
+            };
+            fields.insert("_creationTime".to_owned(), Value::Float64(self.created));
+            Ok(fields)
+        };
+        match self.kind {
+            ROW => {
+                let fields = value()?;
+                row_payload(identity, &self.table, &self.id, out, &mut |out| {
+                    json::write_object(&fields, out);
+                });
+            }
+            REJECTED => {
+                let fields = value()?;
+                rejected_payload(identity, &self.id, out, &mut |out| {
+                    json::write_object(&fields, out);
+                });
+            }
+            GONE => gone_payload(identity, &self.table, &self.id, out),
+            _ => retracted_payload(identity, &self.id, out),
+        }
+        Ok(())
+    }
 }
 
 /// docs/spec/storage/outbox.md, Coded
@@ -738,6 +887,8 @@ enum Record<'a> {
         synced: u64,
         ops: &'a [u8],
     },
+    /// docs/spec/storage/outbox.md, Kept
+    Items(Vec<Row>),
 }
 
 /// docs/spec/storage/outbox.md, Records, Incompatible
@@ -774,6 +925,7 @@ fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageErr
                     key,
                 }
             }
+            ITEM => Record::Items(Item::keys(body)?),
             STORE => Record::Store(
                 body.try_into()
                     .map_err(|_| unreadable("a store record is not 16 bytes"))?,
@@ -990,6 +1142,23 @@ pub enum Keep {
         from: String,
         to: String,
     },
+    /// docs/spec/storage/outbox.md, Kept
+    Gone { table: String, id: String },
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/mutations/revisions.yaml, Kept
+    Rejected { id: String, value: Value },
+    /// docs/spec/storage/outbox.md, Kept
+    Retracted { id: String },
+}
+
+/// docs/spec/storage/outbox.md, Items
+fn held(value: &str, whole: bool) -> Result<Value, StorageError> {
+    if !whole {
+        return Ok(Value::Null);
+    }
+    match json::value(value)? {
+        object @ Value::Object(_) => Ok(object),
+        _ => Err(unreadable("a kept item's value is not an object")),
+    }
 }
 
 impl Keep {
@@ -1010,15 +1179,31 @@ impl Keep {
             return Ok(Self::Row {
                 table: string(table.get())?,
                 id: string(id.get())?,
-                value: if whole {
-                    match json::value(value.get())? {
-                        object @ Value::Object(_) => object,
-                        _ => return Err(unreadable("a kept row's value is not an object")),
-                    }
-                } else {
-                    Value::Null
-                },
+                value: held(value.get(), whole)?,
             });
+        }
+        if let Some(gone) = field("gone") {
+            let parts = json::array(gone)?;
+            let [table, id] = parts.as_slice() else {
+                return Err(unreadable("a gone item is not [table, row]"));
+            };
+            return Ok(Self::Gone {
+                table: string(table.get())?,
+                id: string(id.get())?,
+            });
+        }
+        if let Some(rejected) = field("rejected") {
+            let parts = json::array(rejected)?;
+            let [id, value] = parts.as_slice() else {
+                return Err(unreadable("a rejected item is not [revision, value]"));
+            };
+            return Ok(Self::Rejected {
+                id: string(id.get())?,
+                value: held(value.get(), whole)?,
+            });
+        }
+        if let Some(id) = field("retracted") {
+            return Ok(Self::Retracted { id: string(id)? });
         }
         if let Some(pair) = field("pair") {
             let parts = json::array(pair)?;
@@ -1076,6 +1261,54 @@ fn pair_payload(identity: &str, table: &str, from: &str, to: &str, out: &mut Str
     out.push(',');
     json::write_text(to, out);
     out.push_str("],\"identity\":");
+    json::write_text(identity, out);
+    out.push('}');
+}
+
+impl Keep {
+    /// docs/spec/storage/outbox.md, Kept
+    #[must_use]
+    pub fn key(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Row { table, id, .. } | Self::Gone { table, id } => Some((table, id)),
+            Self::Rejected { id, .. } | Self::Retracted { id } => Some(("", id)),
+            Self::File { .. } | Self::Pair { .. } => None,
+        }
+    }
+}
+
+/// docs/spec/storage/outbox.md, Items
+pub fn gone_payload(identity: &str, table: &str, id: &str, out: &mut String) {
+    out.push_str("{\"gone\":[");
+    json::write_text(table, out);
+    out.push(',');
+    json::write_text(id, out);
+    out.push_str("],\"identity\":");
+    json::write_text(identity, out);
+    out.push('}');
+}
+
+/// docs/spec/storage/outbox.md, Items
+pub fn rejected_payload(
+    identity: &str,
+    id: &str,
+    out: &mut String,
+    value: &mut dyn FnMut(&mut String),
+) {
+    out.push_str("{\"rejected\":[");
+    json::write_text(id, out);
+    out.push(',');
+    value(out);
+    out.push_str("],\"identity\":");
+    json::write_text(identity, out);
+    out.push('}');
+}
+
+/// docs/spec/storage/outbox.md, Items
+pub fn retracted_payload(identity: &str, id: &str, out: &mut String) {
+    out.push_str("{\"retracted\":");
+    json::write_text(id, out);
+    out.push_str(",\"identity\":");
     json::write_text(identity, out);
     out.push('}');
 }
@@ -1866,7 +2099,11 @@ impl Items {
             self.from = at;
             self.rest = match &keep {
                 Keep::File { size, .. } => *size,
-                Keep::Row { .. } | Keep::Pair { .. } => 0,
+                Keep::Row { .. }
+                | Keep::Pair { .. }
+                | Keep::Gone { .. }
+                | Keep::Rejected { .. }
+                | Keep::Retracted { .. } => 0,
             };
             self.open = true;
             return Ok(Some(keep));
@@ -1996,6 +2233,10 @@ pub struct Rows {
     /// docs/spec/storage/outbox.md, Base
     keys: FxHashMap<Row, usize>,
     parts: FxHashMap<String, Part>,
+    /// docs/spec/storage/outbox.md, Kept
+    items: FxHashMap<Row, Spot>,
+    /// docs/spec/storage/outbox.md, Kept
+    records: FxHashMap<(u64, usize), usize>,
 }
 
 impl Rows {
@@ -2058,6 +2299,8 @@ pub struct Index {
     rot: Option<u64>,
     /// docs/spec/storage/outbox.md, Rot
     passed: Vec<u64>,
+    /// docs/spec/storage/outbox.md, Kept
+    itemed: u64,
 }
 
 impl Index {
@@ -2137,6 +2380,10 @@ impl Index {
                 self.take_batch(sequence, spot);
                 Ok(())
             }
+            Record::Items(keys) => {
+                self.take_items(keys, spot);
+                Ok(())
+            }
         }
     }
 
@@ -2172,6 +2419,10 @@ impl Index {
             }
             Taken::Batch(sequence) => {
                 self.take_batch(sequence, spot);
+                Ok(())
+            }
+            Taken::Item(body) => {
+                self.take_items(Item::keys(body)?, spot);
                 Ok(())
             }
         }
@@ -2323,6 +2574,29 @@ impl Index {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Kept
+    fn take_items(&mut self, keys: Vec<Row>, spot: Spot) {
+        self.itemed += spot.weight;
+        let Some(held) = self.rows.rows_mut() else {
+            return;
+        };
+        held.records.insert((spot.at, spot.from), keys.len());
+        for key in keys {
+            let Some(older) = held.items.insert(key, spot) else {
+                continue;
+            };
+            let at = (older.at, older.from);
+            if let Some(live) = held.records.get_mut(&at) {
+                *live -= 1;
+                if *live == 0 {
+                    held.records.remove(&at);
+                    self.itemed -= older.weight;
+                    self.dead += older.weight;
+                }
+            }
+        }
+    }
+
     fn take_bound(&mut self, identity: &str, pairs: &[(String, String)], weight: u64) {
         self.dead += weight;
         if pairs.is_empty() {
@@ -2425,7 +2699,7 @@ impl Index {
 
     /// docs/spec/storage/outbox.md, Compact
     pub const fn live(&self) -> u64 {
-        self.called + self.batched + self.listed
+        self.called + self.batched + self.listed + self.itemed
     }
 
     /// docs/spec/storage/outbox.md, Compact
@@ -2968,6 +3242,9 @@ impl Pace {
 /// docs/spec/storage/outbox.md, Compact
 pub struct Region {
     kept: Kept,
+    /// docs/spec/storage/outbox.md, Kept
+    items: Vec<(String, Spot)>,
+    shelved: u64,
     unbound: Vec<String>,
     moved: Option<usize>,
     rekept: bool,
@@ -2995,6 +3272,7 @@ enum Next {
     Calls(usize),
     Bases(usize),
     Renames(usize),
+    Items(usize),
     Kept,
     Zeros,
     Tail(Box<Reader>),
@@ -3611,6 +3889,15 @@ impl Outbox {
         Ok(())
     }
 
+    /// docs/spec/storage/outbox.md, Records
+    pub(crate) fn pack_items(&mut self, items: ItemRecord) -> Result<Frame, StorageError> {
+        let mut packed = items.finish();
+        let length = u32::try_from(packed.len()).map_err(|_| oversized())?;
+        self.packer.pack_behind(&mut packed).map_err(io)?;
+        packed.extend_from_slice(&length.to_be_bytes());
+        Ok(Frame::Item(packed))
+    }
+
     /// docs/spec/storage/outbox.md, Order
     pub(crate) fn carry(&mut self, frames: Vec<Frame>) {
         self.carry = Carry::Carried(frames);
@@ -4005,6 +4292,10 @@ impl Outbox {
                     staged.begin(BASED, Taken::Based(body))?;
                     staged.piece(Piece::Bytes(body));
                 }
+                Frame::Item(body) => {
+                    staged.begin(ITEM, Taken::Item(body))?;
+                    staged.piece(Piece::Bytes(body));
+                }
                 Frame::Settled(_) => {
                     let from = at - 1;
                     at = from + Frame::settled(&frames[from..]).count();
@@ -4103,6 +4394,14 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Compact
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn compact_held(&mut self) -> Result<(), StorageError> {
+        if self.index.live() == 0 {
+            return Ok(());
+        }
+        self.compact()
+    }
+
     pub fn compact(&mut self) -> Result<(), StorageError> {
         if let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
             self.forget(&region);
@@ -4135,7 +4434,22 @@ impl Outbox {
             }
         };
         let (kept, moved) = self.reclaim(kept);
-        let rekept = rekept || moved.is_some();
+        let mut items: Vec<(String, Spot)> = self.index.rows.rows().map_or_default(|rows| {
+            let mut records = FxHashMap::default();
+            for ((identity, _, _), spot) in &rows.items {
+                if spot.at < self.end {
+                    records
+                        .entry((spot.at, spot.from))
+                        .or_insert_with(|| (identity.clone(), *spot));
+                }
+            }
+            records.into_values().collect()
+        });
+        items.sort_unstable_by(|one, two| {
+            (&one.0, one.1.at, one.1.from).cmp(&(&two.0, two.1.at, two.1.from))
+        });
+        let shelved = self.filled[kept.file];
+        let rekept = rekept || moved.is_some() || !items.is_empty();
         let held = matches!(self.index.rows, Looked::Held(_));
         let (calls, stood) = self
             .index
@@ -4148,6 +4462,8 @@ impl Outbox {
         let pace = Pace::new(slots + self.index.live(), self.index.live());
         let region = Box::new(Region {
             kept,
+            items,
+            shelved,
             unbound,
             moved,
             rekept,
@@ -4217,6 +4533,9 @@ impl Outbox {
             return Ok(None);
         }
         writer.flush()?;
+        if !region.items.is_empty() {
+            self.shelves[region.kept.file].order().map_err(io)?;
+        }
         let length = writer.end() - FRAMES as u64;
         let sum = writer.sum.as_ref().map_or_default(lsm::Accumulator::finish);
         let header = Header::new(
@@ -4304,6 +4623,14 @@ impl Outbox {
                     spent += RECORD as u64 + self.region_renames(region, writer, at)?;
                     Next::Renames(at + 1)
                 } else {
+                    Next::Items(0)
+                };
+            }
+            Next::Items(at) => {
+                region.next = if at < region.items.len() {
+                    spent += self.region_item(region, &here, at)?;
+                    Next::Items(at + 1)
+                } else {
                     Next::Kept
                 };
             }
@@ -4371,6 +4698,51 @@ impl Outbox {
             .index
             .take_coded(&call.id, &call.identity, &body, spot)?;
         Ok(spent + spot.weight)
+    }
+
+    /// docs/spec/storage/outbox.md, Kept, Compact
+    fn region_item(
+        &self,
+        region: &mut Region,
+        here: &(Arc<dyn lsm::File>, Seal),
+        at: usize,
+    ) -> Result<u64, StorageError> {
+        let (identity, spot) = &region.items[at];
+        let body = Self::read_at(here, *spot)?;
+        let (_, items) = Item::read(&body)?;
+        let newest = self.index.rows.rows().map_or_default(|rows| {
+            items
+                .iter()
+                .filter(|item| {
+                    rows.items
+                        .get(&item.key(identity))
+                        .is_some_and(|held| (held.at, held.from) == (spot.at, spot.from))
+                })
+                .collect::<Vec<_>>()
+        });
+        let file = region.kept.file;
+        let mut kept = Writer::new(
+            self.shelves[file].as_ref(),
+            region.shelved,
+            self.sealing(Place::Kept(Self::kept(file))),
+        );
+        let from = kept.end();
+        let mut payload = String::new();
+        for item in newest {
+            payload.clear();
+            item.payload(identity, &mut payload)?;
+            kept.plain(&mut |out| out.push_str(&payload))?;
+        }
+        kept.flush()?;
+        region.shelved = kept.end();
+        let identity = identity.clone();
+        extend(
+            &mut region.kept.runs,
+            &identity,
+            from,
+            region.shelved - from,
+        );
+        Ok(spot.weight)
     }
 
     /// docs/spec/storage/outbox.md, Base
@@ -4451,8 +4823,11 @@ impl Outbox {
             moved,
             held,
             zeroed,
+            kept,
+            shelved,
             ..
         } = region;
+        self.filled[kept.file] = self.filled[kept.file].max(shelved);
         if let Some((store, floor)) = self.index.floor {
             index.retire(store, floor);
         }
@@ -4659,6 +5034,18 @@ impl Outbox {
                 Some(Keep::Pair { table, from, to }) => {
                     writer.plain(&mut |out| pair_payload(&identity, &table, &from, &to, out))?;
                 }
+                Some(Keep::Rejected { id, mut value }) => {
+                    rename(&mut value, bound);
+                    writer.plain(&mut |out| {
+                        rejected_payload(&identity, &id, out, &mut |out| json::write(&value, out));
+                    })?;
+                }
+                Some(Keep::Gone { table, id }) => {
+                    writer.plain(&mut |out| gone_payload(&identity, &table, &id, out))?;
+                }
+                Some(Keep::Retracted { id }) => {
+                    writer.plain(&mut |out| retracted_payload(&identity, &id, out))?;
+                }
                 Some(Keep::File { .. }) => {
                     let Ok((at, length)) = items.done() else {
                         writer.rewind(from);
@@ -4729,8 +5116,9 @@ impl Outbox {
         };
         items.whole = false;
         while let Some(keep) = items.next()? {
-            if let Keep::Row { table, id, .. } = keep {
-                latest.insert((table, id), items.done()?.0);
+            if let Some((table, id)) = keep.key() {
+                let key = (table.to_owned(), id.to_owned());
+                latest.insert(key, items.done()?.0);
             }
         }
         Ok(latest)
@@ -4765,6 +5153,7 @@ impl Outbox {
         Ok(())
     }
 
+    #[cfg(feature = "counters")]
     pub fn keep_rows(
         &mut self,
         identity: &str,
@@ -5472,6 +5861,7 @@ enum Taken<'a> {
     Bound(&'a str, &'a [(String, String)]),
     Store([u8; 16]),
     Batch(u64),
+    Item(&'a [u8]),
 }
 
 /// docs/spec/storage/outbox.md, Chained

@@ -93,7 +93,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 13 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 14 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -103,7 +103,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x0D`                                                                                                    |
+| 8     | the format, `0x0E`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -118,16 +118,14 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x0D` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x0D`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x0E` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x0E`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 13's whole layout. The kept set's records in a
-commit's frame, the kept file a header names, a kept index's counts of the items a copy and the
-moves since it laid and of the partitions cleared since, a row's deletion, a `rejected` revision
-and its retraction as items, and a chunk sealed apart from an item (Kept, Compact) are not laid out
-yet: no version writes them, and each is laid out here, as a new format, once the code writing it
-lands.
+This section, Frame, Records and Items are format 14's whole layout. The kept file a header names,
+a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
+since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
+no version writes them, and each is laid out here, as a new format, once the code writing it lands.
 
 ## Frame
 
@@ -154,15 +152,16 @@ more records (Records), and a record of kind 3 to 5 holds one UTF-8 JSON object:
 A payload is one or more records, each its kind (one byte), its body's length (`u32`) and its body,
 so a commit's frame holds everything its transaction wrote under one seal.
 
-| Kind   | Body                                                                                                                                               |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0x03` | `{"settled":...}`                                                                                                                                  |
-| `0x04` | `{"bound":...}`                                                                                                                                    |
-| `0x05` | `{"kept":...}`, the kept index                                                                                                                     |
-| `0x07` | a committed write in the value codec (Coded)                                                                                                       |
-| `0x08` | a row's base in the value codec (Base)                                                                                                             |
-| `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                      |
-| `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them, as one LZ4 block, then their length, `u32` (Batch) |
+| Kind   | Body                                                                                                                                                                                                           |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x03` | `{"settled":...}`                                                                                                                                                                                              |
+| `0x04` | `{"bound":...}`                                                                                                                                                                                                |
+| `0x05` | `{"kept":...}`, the kept index                                                                                                                                                                                 |
+| `0x07` | a committed write in the value codec (Coded)                                                                                                                                                                   |
+| `0x08` | a row's base in the value codec (Base)                                                                                                                                                                         |
+| `0x09` | the kept items a commit carries (Kept), one LZ4 block then its length, `u32`, as a batch's: the partition, then each item's kind (Items), table and row, then a row's or a revision's creation time and fields |
+| `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                                                                                  |
+| `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them, as one LZ4 block, then their length, `u32` (Batch)                                                             |
 
 A kind from `0x80` is the store's, its body of the store's layout and never frozen: a version that
 does not know it passes it over, as it passes the store it cannot read (Recovery). A kind below
@@ -230,7 +229,7 @@ storage/maintenance.md, Recycle).
 
 A kept file holds items, each reached only through the kept index: a frame whose payload is one
 UTF-8 JSON object of one kind, a file's followed by its bytes.
-A revision's item, once laid out (Version), is its own kind, never a row of the store's revisions table, so the table's
+A revision's item is its own kind, never a row of the store's revisions table, so the table's
 name and fields stay the store's layout (mutations/revisions.yaml, Kept).
 
 | Payload                                                            | Holds                                                                                                                                                                                 |
@@ -238,6 +237,15 @@ name and fields stay the store's layout (mutations/revisions.yaml, Kept).
 | `{"row":[TABLE,ID,VALUE],"identity":KEY}`                          | a kept row (Kept), `VALUE` its fields and `_creationTime` as Convex JSON                                                                                                              |
 | `{"file":ID,"identity":KEY,"meta":[TYPE,SOURCE,CREATED],"size":N}` | a kept file (Kept): its content type and source or `null`, `sealed` for a sealed file (fields/sealed.yaml, Stated), its creation time, and its `N` bytes as the chunk frames after it |
 | `{"pair":[TABLE,FROM,TO],"identity":KEY}`                          | a kept pair (Kept): a device id `FROM` of `TABLE` and the hosted id its row is filed under, or the id a replay minted again for it                                                    |
+| `{"gone":[TABLE,ID],"identity":KEY}`                               | a kept row's deletion (Kept)                                                                                                                                                          |
+| `{"rejected":[ID,VALUE],"identity":KEY}`                           | a `rejected` revision (Kept), `ID` its row of the revisions table and `VALUE` its fields and `_creationTime` as Convex JSON                                                           |
+| `{"retracted":ID,"identity":KEY}`                                  | a revision moved out of `rejected` or removed (Kept)                                                                                                                                  |
+
+In a commit's record an item is a byte, its kind (`0x00` a row, `0x01` a `gone`, `0x02` a
+`rejected`, `0x03` a `retracted`), with `0x10` set where its row is an id minted of its table, then
+the table, a revision's empty, and the row, a minted one as its 16 bytes, then for a row or a
+`rejected` its creation time and its fields in the value codec; a compaction writes each as the
+payload above.
 
 A chunk frame's payload is the file's bytes as they stand, never encoded; the chunks after a file's
 item hold its `N` bytes in order, each of any length, so a keep or a restore holds one chunk at a
@@ -604,7 +612,7 @@ from a keep before an emptying of a store this build reads.
 A commit that writes a local table's row carries the row's item, its values as the commit left
 them, one that leaves a revision `rejected` its `rejected` item, one that deletes such a row its
 `gone`, and one that moves a revision out of `rejected` or removes it its `retracted`, each a record
-in the commit's frame, of a kind laid out once the code writing it lands (Version), so a power cut keeps an item exactly when it keeps
+in the commit's one record of them (Records, `0x09`), a key's last alone, so a power cut keeps an item exactly when it keeps
 the commit (Order) and no commit pays a sync of its own. A clear (sync/auth/partitions.yaml, Clear)
 carries one `cleared` item of its partition instead of an item a row. A schema change that drops a
 table carries none, its rows staying kept as a restore keeps a row the schema no longer declares
@@ -694,8 +702,8 @@ refuses stays outside them (`lean/Embedded/Shelf.lean`, `Step.declare`). A
 compaction that fails, or a file of calls left (Left), which no compaction runs past, refuses the
 cutover `EMBEDDED_STORAGE`, the active schema kept, and the next install runs it again.
 
-An open that empties a store runs a compaction whole in its replay before the setup's commit, which
-moves every item its file of calls holds into the kept file (Kept), so every item a restore reads
+The setup of a store nothing laid out runs a compaction whole before its commit, whichever open
+runs it, which moves every item its file of calls holds into the kept file (Kept), so every item a restore reads
 lies in a kept run, and no restore runs while a file of calls is left (Left). A compaction that
 fails, or a file of calls left, refuses the open, the store emptied and no setup committed, so the
 next open empties it again, as one does after a power cut anywhere before that commit (`lean/Embedded/Shelf.lean`,

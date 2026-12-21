@@ -753,6 +753,9 @@ impl Txn<'_> {
         schema_signature: &str,
         schema_manifest: &[u8],
     ) -> Result<(), StorageError> {
+        // docs/spec/storage/outbox.md, Restored
+        self.driver
+            .outbox_keep(&mut crate::outbox::Outbox::compact_held)?;
         let previous_generation = self.driver.generation();
         self.driver.begin_setup()?;
         let written = (|| -> Result<(), StorageError> {

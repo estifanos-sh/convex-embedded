@@ -1,6 +1,7 @@
 use sequence::Kind;
 
 use super::batch::BatchRows;
+use super::revision::REVISIONS;
 use super::walk::Walk;
 use super::{
     Arc, ColValue, CommitOptions, CommitResult, CommitSource, DEFAULT_READ_PAGE, DocWrite,
@@ -11,10 +12,22 @@ use crate::data::{Records, Sink};
 use crate::fields::Kinds;
 use crate::keyspace::documents::{Bodies, Documents, Found, Layout, Path, Scan};
 use crate::objects::Objects;
-use crate::types::{Bound, CommitChanges, IdMap, IdMappingContent, RowKey};
+use crate::outbox::ItemRecord;
+use crate::types::{
+    Bound, CommitChanges, CommitKept, IdMap, IdMappingContent, RowKey, TablePlacement,
+};
+use std::collections::BTreeMap;
 
 /// docs/spec/principles.yaml, Explicit
 pub(crate) struct Token(());
+
+/// docs/spec/mutations/revisions.yaml, Kept
+fn rejected(revision: Option<&value::Object>) -> bool {
+    matches!(
+        revision.and_then(|fields| fields.get("origin")),
+        Some(value::Value::String(origin)) if origin == "rejected"
+    )
+}
 
 #[cfg(feature = "counters")]
 pub(super) fn sample(
@@ -776,6 +789,9 @@ impl Txn<'_> {
         for mapping in &batch.id_mappings {
             Ident::decode(&mapping.table)?;
         }
+        if options.kept == CommitKept::Carried {
+            self.items_carry(batch)?;
+        }
         let (written, rows) = self.rows_write(batch, options.source)?;
         for mapping in &written.id_mappings {
             if mapping.mapping == IdMappingContent::Local
@@ -822,6 +838,69 @@ impl Txn<'_> {
                 .collect();
         }
         Ok(result)
+    }
+
+    /// docs/spec/storage/outbox.md, Kept
+    #[inline(never)]
+    fn items_carry(&self, batch: &WriteBatch) -> Result<(), StorageError> {
+        enum Carry<'b> {
+            Row(f64, &'b [u8]),
+            Gone,
+            Rejected(f64, &'b [u8]),
+            Retracted,
+        }
+        let mut items: BTreeMap<(&str, &str), Carry<'_>> = BTreeMap::new();
+        for write in &batch.doc_writes {
+            if write.table != REVISIONS {
+                if self.store().def(&write.table)?.placement == TablePlacement::Device {
+                    items.insert(
+                        (&write.table, &write.id),
+                        Carry::Row(write.creation_time, &write.data),
+                    );
+                }
+                continue;
+            }
+            let fields = match value::Value::decode(&write.data) {
+                Ok(value::Value::Object(fields)) => fields,
+                Ok(_) => {
+                    return Err(StorageError::corrupt(
+                        "a written revision",
+                        "not an object".to_owned(),
+                    ));
+                }
+                Err(refusal) => return Err(StorageError::unread("a written revision", &refusal)),
+            };
+            if rejected(Some(&fields)) {
+                items.insert(
+                    ("", &write.id),
+                    Carry::Rejected(write.creation_time, &write.data),
+                );
+            } else if !write.insert && rejected(self.doc_before(REVISIONS, &write.id)?.as_ref()) {
+                items.insert(("", &write.id), Carry::Retracted);
+            }
+        }
+        for delete in &batch.deletes {
+            if delete.table == REVISIONS {
+                if rejected(self.doc_before(REVISIONS, &delete.id)?.as_ref()) {
+                    items.insert(("", &delete.id), Carry::Retracted);
+                }
+            } else if self.store().def(&delete.table)?.placement == TablePlacement::Device {
+                items.insert((&delete.table, &delete.id), Carry::Gone);
+            }
+        }
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut record = ItemRecord::new(&self.identity_key.read());
+        for ((table, id), carry) in items {
+            match carry {
+                Carry::Row(created, fields) => record.row(table, id, created, fields),
+                Carry::Gone => record.gone(table, id),
+                Carry::Rejected(created, fields) => record.rejected(id, created, fields),
+                Carry::Retracted => record.retracted(id),
+            }
+        }
+        self.driver.outbox_items(record)
     }
 
     /// docs/spec/storage/layout.md, Accepted

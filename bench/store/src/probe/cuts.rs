@@ -293,9 +293,12 @@ impl Play {
             let (mut extents, mut read, mut index) = (Vec::new(), Vec::new(), 0);
             while let Some(keep) = items.next()? {
                 let id = match keep {
-                    Keep::Row { id, .. } | Keep::File { id, .. } | Keep::Pair { from: id, .. } => {
-                        id
-                    }
+                    Keep::Row { id, .. }
+                    | Keep::File { id, .. }
+                    | Keep::Pair { from: id, .. }
+                    | Keep::Gone { id, .. }
+                    | Keep::Rejected { id, .. }
+                    | Keep::Retracted { id } => id,
                 };
                 index += 1;
                 if even && index % 2 == 1 {
@@ -799,6 +802,10 @@ fn verify(
                     }
                     named.insert(id);
                 }
+                Keep::Rejected { id, .. } => {
+                    named.insert(id);
+                }
+                Keep::Gone { .. } | Keep::Retracted { .. } => {}
             }
         }
         tally.items_damaged += items.damaged() as u64;
