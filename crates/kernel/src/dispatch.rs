@@ -221,8 +221,10 @@ impl Core {
                 .handlers
                 .as_mut()
                 .and_then(|handlers| handlers.push(&request.name))
-            && let Ok(args @ Value::Object(_)) = Value::decode(&request.args)
         {
+            let Some(args) = self.objected(call, &request) else {
+                return;
+            };
             let receipt = request.replay.as_ref().map(crate::hosted::kept);
             if let Err(error) = self.stored(&mut |step| {
                 step.outbox()
@@ -259,10 +261,8 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Offline
     fn defer(&mut self, call: u32, request: CallRequest, arrival: crate::calls::Arrival) {
-        let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
-            return self
-                .outbox
-                .settle((&self.store, &mut self.broken), call, not_object());
+        let Some(args) = self.objected(call, &request) else {
+            return;
         };
         let Some((durable, _)) = self
             .handlers
@@ -351,6 +351,16 @@ impl Core {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Validated
+    fn objected(&mut self, call: u32, request: &CallRequest) -> Option<Value> {
+        if let Ok(args @ Value::Object(_)) = Value::decode(&request.args) {
+            return Some(args);
+        }
+        self.outbox
+            .settle((&self.store, &mut self.broken), call, not_object());
+        None
+    }
+
     /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped
     fn hosted_action(&mut self, call: u32, request: CallRequest) {
         match Value::decode(&request.args) {
@@ -381,10 +391,8 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped; docs/spec/mutations/online.yaml, Barrier; docs/spec/runtime/tabs.yaml, Hosted
     fn hosted_mutation(&mut self, call: u32, request: CallRequest) {
-        let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
-            return self
-                .outbox
-                .settle((&self.store, &mut self.broken), call, not_object());
+        let Some(args) = self.objected(call, &request) else {
+            return;
         };
         let held = match request.replay.as_ref().filter(|replay| replay.carried) {
             Some(replay) => self.stored(&mut |store| {
