@@ -362,37 +362,6 @@
     "cause": "fe93a1ea: a field seeded on the device reads at its seed before its first landing (crates/storage/src/store/held.rs, held_seeded and the room's placement): reverted, a comment's next keystroke, naming the landing rendered before its create, is refused"
   },
   {
-    "side": "oracle",
-    "class": "agreed | device # out of the deployment's reach shows an outline of page # listing other blocks than its blocks page",
-    "steps": [
-      {
-        "op": "block",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "serve",
-        "at": 1
-      },
-      {
-        "op": "split",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "moved",
-        "at": 0
-      },
-      {
-        "op": "refuse",
-        "at": 0,
-        "refused": true
-      }
-    ],
-    "owner": "held pages (T-01a291cc)",
-    "cause": "a split of the co-member's new block, the deployment's answer moved, then the deployment refusing the device: its outline and its blocks page list different blocks, one release at two versions; hypothesis, not traced: as the online row, the outline run on the device and the paginated page kept from the deployment"
-  },
-  {
     "side": "planted",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
     "steps": [
@@ -1206,74 +1175,6 @@
     "cause": "the sealer took a running client for online (docs/spec/sync/sealer.yaml, Needed): a core reopened offline, its keys loaded with no audience read in the session, waited on an entries read no offline device gets, so the keystroke was refused EMBEDDED_UNHELD; online is now the host network state the core was told"
   },
   {
-    "side": "oracle",
-    "class": "written | device # pages:create: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
-    "steps": [
-      {
-        "op": "empty",
-        "at": 1
-      },
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 3,
-    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a store emptied with its outbox kept creates a page in the room and the device refuses it for want of the room's row, never disclosed again: likely the emptied store losing its device seed, which the marker fix keeps (seeds 3 55 64 119 147 149 154 170 233 278 283 of 1 to 300 on main 145f783e)"
-  },
-  {
-    "side": "oracle",
-    "class": "written | device # spaces:create:  {\"code\":\"UNAUTHENTICATED\"}",
-    "steps": [
-      {
-        "op": "empty",
-        "at": 0
-      },
-      {
-        "op": "withhold",
-        "at": 0
-      },
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": true
-      }
-    ],
-    "entropy": 98,
-    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "after an emptied store, a sealed invite's space create is refused UNAUTHENTICATED by the deployment (seeds 98 148 239)"
-  },
-  {
-    "side": "oracle",
-    "class": "written | device # comments:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
-    "steps": [
-      {
-        "op": "empty",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "comment",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "refuse",
-        "at": 0,
-        "refused": true
-      }
-    ],
-    "entropy": 269,
-    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "after an emptied store, a comment in the room is refused for want of the audience's answer as the deployment's sockets are refused (seed 269)"
-  },
-  {
     "side": "planted",
     "class": "locked | device #'s locked screen shows no recovery code",
     "steps": [
@@ -1417,31 +1318,6 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
-    "steps": [
-      {
-        "op": "empty",
-        "at": 1
-      },
-      {
-        "op": "approve",
-        "at": 2
-      },
-      {
-        "op": "block",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 2,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "Alice's first device approves her second while Bob's store is emptied, and Bob's next block in the room is refused for want of a keyring a member he trusts admitted him to (seed 2)"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
     "steps": [
       {
@@ -1509,108 +1385,6 @@
     "entropy": 148,
     "owner": "held fields (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)",
     "cause": "Alice's second device opens a sample page while locked, is approved, and a paste over a block's text never settles (seed 148)"
-  },
-  {
-    "side": "oracle",
-    "class": "lost | the deployment holds # untrashed pages of the # made",
-    "steps": [
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "approve",
-        "at": 2
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "crash",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "refuse",
-        "at": 0,
-        "refused": true
-      },
-      {
-        "op": "draft",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "take",
-        "at": 2
-      },
-      {
-        "op": "serve",
-        "at": 2
-      },
-      {
-        "op": "take",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "take",
-        "at": 2
-      },
-      {
-        "op": "serve",
-        "at": 2
-      },
-      {
-        "op": "take",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "take",
-        "at": 2
-      },
-      {
-        "op": "serve",
-        "at": 2
-      },
-      {
-        "op": "take",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "take",
-        "at": 2
-      },
-      {
-        "op": "serve",
-        "at": 2
-      },
-      {
-        "op": "take",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 0,
-    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "after a power cut, Alice's first device, refused by the deployment, makes a page her second device carries (docs/spec/sync/peers.yaml, Carried): the deployment answers the carried record rejected, no code, and the page is lost"
   },
   {
     "side": "planted",
