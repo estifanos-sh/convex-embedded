@@ -137,8 +137,11 @@ Explicit:
     by reading an unset slot, and a derived value is derived, never stored beside its source.
     Every hold, cache or wait belongs to the state variant whose exit drops it; no transition
     leaves a hold of an ended phase alive.
-    Protocol state whose invariant spans a push, a reconnect or a restart is persisted in the store
-    or re-derived from it on open, never held only in memory. A state changes only on its owner's
+    Protocol state whose invariant spans a push, a reconnect or a restart is never held only in
+    memory: state the deployment can rebuild lives in the store; state no deployment answer rebuilds
+    and an emptying must survive (unsent writes, local rows, `rejected` revisions, trust pins,
+    sealed images, the send count) lives in the outbox, the secret slot or the account's own log,
+    never in the store alone. A state changes only on its owner's
     thread, queue or actor, and an invalid combination that can be written down is a bug whether
     or not any path reaches it.
   from: [OnePath, Events, Cost]
