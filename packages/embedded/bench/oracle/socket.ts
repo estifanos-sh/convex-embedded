@@ -133,6 +133,7 @@ import schema from "../linear/convex/schema";
 import { pull, push } from "../linear/convex/embedded";
 import * as notesBlocks from "../../../../demos/notes/convex/blocks";
 import * as notesComments from "../../../../demos/notes/convex/comments";
+import * as notesFiles from "../../../../demos/notes/convex/files";
 import * as notesInvites from "../../../../demos/notes/convex/invites";
 import * as notesMembers from "../../../../demos/notes/convex/members";
 import * as notesPages from "../../../../demos/notes/convex/pages";
@@ -141,6 +142,7 @@ import * as notesSamples from "../../../../demos/notes/convex/samples";
 import * as notesSpaces from "../../../../demos/notes/convex/spaces";
 import * as notesBlocksTransport from "../../../../demos/notes/convex/_embedded/transport/blocks";
 import * as notesCommentsTransport from "../../../../demos/notes/convex/_embedded/transport/comments";
+import * as notesFilesTransport from "../../../../demos/notes/convex/_embedded/transport/files";
 import * as notesInvitesTransport from "../../../../demos/notes/convex/_embedded/transport/invites";
 import * as notesMembersTransport from "../../../../demos/notes/convex/_embedded/transport/members";
 import * as notesPagesTransport from "../../../../demos/notes/convex/_embedded/transport/pages";
@@ -253,6 +255,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
     modules: [
       ["blocks", notesBlocks, notesBlocksTransport],
       ["comments", notesComments, notesCommentsTransport],
+      ["files", notesFiles, notesFilesTransport],
       ["invites", notesInvites, notesInvitesTransport],
       ["members", notesMembers, notesMembersTransport],
       ["pages", notesPages, notesPagesTransport],

@@ -178,6 +178,9 @@ struct Peer {
     seats: Vec<binding::PeersRoom>,
     /// The vault's newest log as the device verified it: its length and member accounts.
     vault: Option<(u32, u32)>,
+    /// The uploads the host holds in flight, each `(op, upload)`, while it holds any: a POST a
+    /// slow network keeps until [`World::hold_uploads`] lets it land.
+    posting: Option<Vec<(u32, binding::Upload)>>,
     inbox: Vec<CoreInput<'static>>,
 }
 
@@ -218,6 +221,7 @@ impl Peer {
             unanswered: None,
             seats: Vec::new(),
             vault: None,
+            posting: None,
             inbox: Vec::new(),
         }
     }
@@ -347,6 +351,35 @@ fn perform(peer: &mut Peer, inputs: &mut Vec<CoreInput<'static>>) -> bool {
         }
     }
     performed
+}
+
+/// Convex's upload endpoint, a POST of the file's bytes, which only an online device reaches
+/// (docs/spec/files/upload.yaml, One): `peer`'s answer to its upload `op`.
+fn posted(
+    peer: &mut Peer,
+    socket: &mut Socket,
+    op: u32,
+    upload: &binding::Upload,
+) -> Result<CoreInput<'static>, String> {
+    let reply = if peer.online && !peer.refused {
+        let size = usize::try_from(upload.size).map_err(|error| error.to_string())?;
+        let bytes = peer.driven.posted(op, size)?;
+        let storage_id = socket.upload(upload.content_type.as_deref(), &bytes)?;
+        Ok(binding::UploadReply {
+            status: 200,
+            body: serde_json::json!({ "storageId": storage_id }).to_string(),
+        })
+    } else {
+        Err(binding::HostFailure {
+            kind: binding::HostFailureKind::Network,
+            message: "the network is down".to_owned(),
+        })
+    };
+    Ok(CoreInput::Uploaded {
+        op,
+        failure: reply.as_ref().err().cloned(),
+        reply: reply.ok(),
+    })
 }
 
 /// The devices, the deployment, and the links between the devices' endpoints.
@@ -592,30 +625,12 @@ impl World {
                         failure: None,
                     });
                 }
-                // Convex's upload endpoint, a POST of the file's bytes, which only an online device
-                // reaches (docs/spec/files/upload.yaml, One).
                 CoreEffect::Upload { op, upload } => {
-                    let reply = if peer.online && !peer.refused {
-                        let size =
-                            usize::try_from(upload.size).map_err(|error| error.to_string())?;
-                        let bytes = peer.driven.posted(op, size)?;
-                        let storage_id =
-                            self.socket.upload(upload.content_type.as_deref(), &bytes)?;
-                        Ok(binding::UploadReply {
-                            status: 200,
-                            body: serde_json::json!({ "storageId": storage_id }).to_string(),
-                        })
-                    } else {
-                        Err(binding::HostFailure {
-                            kind: binding::HostFailureKind::Network,
-                            message: "the network is down".to_owned(),
-                        })
-                    };
-                    inputs.push(CoreInput::Uploaded {
-                        op,
-                        failure: reply.as_ref().err().cloned(),
-                        reply: reply.ok(),
-                    });
+                    if let Some(held) = &mut peer.posting {
+                        held.push((op, upload));
+                        continue;
+                    }
+                    inputs.push(posted(peer, &mut self.socket, op, &upload)?);
                 }
                 CoreEffect::Close { socket } => {
                     if peer.socket == Some(socket) {
@@ -909,6 +924,23 @@ impl World {
             }
         }
         Ok(busy)
+    }
+
+    /// Device `at`'s host holds each upload its core asks from here on in flight, or, `held` false,
+    /// lets each it holds land and posts the rest at once.
+    #[expect(
+        dead_code,
+        reason = "the oracle's upload act, drawn in its own lane, calls it"
+    )]
+    fn hold_uploads(&mut self, at: usize, held: bool) -> Result<(), String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        let kept = std::mem::replace(&mut peer.posting, held.then(Vec::new));
+        let mut inputs = Vec::new();
+        for (op, upload) in kept.into_iter().flatten() {
+            inputs.push(posted(peer, &mut self.socket, op, &upload)?);
+        }
+        peer.driven.drive(inputs)?;
+        self.settle()
     }
 
     /// Calls `name` on device `at` and settles the world until the call settles: what it returned.
