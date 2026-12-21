@@ -1338,26 +1338,6 @@
   },
   {
     "side": "oracle",
-    "class": "act | alice _embedded/keys:state: never settled",
-    "steps": [
-      {
-        "op": "gather"
-      },
-      {
-        "op": "relaunch",
-        "at": 2
-      },
-      {
-        "op": "approve",
-        "at": 2
-      }
-    ],
-    "entropy": 68,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "Alice's second device, never approved and relaunched out of the deployment's reach, answers no keys state: its locked screen loads forever (seed 68)"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
     "steps": [
       {

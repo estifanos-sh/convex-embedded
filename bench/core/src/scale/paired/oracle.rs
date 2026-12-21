@@ -2509,11 +2509,16 @@ impl Rooms {
                 let Some(by) = self.twin(at) else {
                     return Ok(());
                 };
+                // A screen still loading shows no request to approve (docs/spec/sync/keys.yaml,
+                // Unlocked; docs/spec/runtime/dispatch.yaml, Reach).
                 let state =
                     self.world
-                        .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
-                // A screen still loading shows no request to approve.
-                let Some(asked) = state.get("request").and_then(Value::as_str) else {
+                        .loaded(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+                let Some(asked) = state
+                    .as_ref()
+                    .and_then(|state| state.get("request"))
+                    .and_then(Value::as_str)
+                else {
                     return Ok(());
                 };
                 let asked = Value::String(asked.to_owned());

@@ -689,6 +689,20 @@ impl World {
         name: &str,
         args: &Value,
     ) -> Result<Value, String> {
+        let user = self.peers.get(at).ok_or("no such device")?.user;
+        self.loaded(at, kind, name, args)?
+            .ok_or_else(|| format!("{user} {name}: never settled"))
+    }
+
+    /// Calls `name` on device `at` and settles the world: what it returned, or none while the
+    /// call still loads, as a query whose answer is yet to come does.
+    fn loaded(
+        &mut self,
+        at: usize,
+        kind: CallKind,
+        name: &str,
+        args: &Value,
+    ) -> Result<Option<Value>, String> {
         let peer = self.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
         // docs/spec/runtime/kernel.yaml, Gated
@@ -706,6 +720,7 @@ impl World {
         let peer = self.peers.get_mut(at).ok_or("no such device")?;
         match peer.driven.settled(call) {
             Some(CoreAnswer::Returned { value }) => Value::decode(&value)
+                .map(Some)
                 .map_err(|_| format!("{name} returned bytes that are not a value")),
             Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => Err(format!(
                 "{} {name}: {} {}",
@@ -714,7 +729,7 @@ impl World {
                 failure.message
             )),
             Some(_) => Err(format!("{} {name}: no value", peer.user)),
-            None => Err(format!("{} {name}: never settled", peer.user)),
+            None => Ok(None),
         }
     }
 
