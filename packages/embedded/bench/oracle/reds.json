@@ -819,7 +819,7 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
     "steps": [
       {
         "op": "sample",
@@ -1275,33 +1275,6 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
-    "steps": [
-      {
-        "op": "crash",
-        "at": 0
-      },
-      {
-        "op": "network",
-        "at": 0,
-        "online": false
-      },
-      {
-        "op": "type",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "serve",
-        "at": 0
-      }
-    ],
-    "entropy": 262,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "after a power cut, a keystroke made offline is refused for want of the audience's answer (seed 262)"
-  },
-  {
-    "side": "oracle",
     "class": "agreed | device # out of the deployment's reach lists a block of page # twice",
     "steps": [
       {
@@ -1388,44 +1361,6 @@
     ],
     "owner": "oracle (T-01a29263-1ba9)",
     "cause": "f910ace8 and de5e8d5f, which paired's restored, returns and unframed guarded: the marker counts every send the store fenced, a slot found behind its marker is emptied, and an empty slot takes the store a fresh writer (docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Copies). Undone, Bob's page made after his restore mints at a counter his earlier copy spent and is lost"
-  },
-  {
-    "side": "oracle",
-    "class": "settled | device # pages:create never settled once the world is quiet",
-    "steps": [
-      {
-        "op": "backup",
-        "at": 0
-      },
-      {
-        "op": "page",
-        "at": 0
-      },
-      {
-        "op": "rewind",
-        "at": 0,
-        "late": false
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "recover",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "page",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "Alice, restored and unlocked by her recovery code, creates a page in the room and it never settles; held on 058dfcba, so likely 2ae1d595 or 0ba11370"
   },
   {
     "side": "oracle",
