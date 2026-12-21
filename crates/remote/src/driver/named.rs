@@ -5,9 +5,15 @@ use storage::Admitted;
 use value::Limits;
 
 use crate::sync::{FunctionResult, SubscriberId, Value};
-use crate::{RemoteResult, fields::Spans};
+use crate::{RemoteError, RemoteResult, fields::Spans};
 
-use super::session::Session;
+use super::session::{Session, function_result_error};
+
+/// docs/spec/storage/outbox.md, Named
+const ADMITTED: &str = "embedded:pull admitted";
+
+/// docs/spec/storage/outbox.md, Named
+type Answer = Vec<([u8; 16], Admitted)>;
 
 /// docs/spec/sync/remote.yaml, Metered
 const ASKED: usize = Limits::INDEX_RANGES - 1;
@@ -30,7 +36,7 @@ impl Names {
     /// docs/spec/storage/outbox.md, Named
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
         if let Some((id, asked)) = &self.watch
-            && let Some(answer) = Self::answer(session, *id, asked)
+            && let Some(answer) = Self::answer(session, *id, asked)?
         {
             session
                 .store
@@ -61,26 +67,37 @@ impl Names {
         session: &Session,
         watch: SubscriberId,
         asked: &[[u8; 16]],
-    ) -> Option<Vec<([u8; 16], Admitted)>> {
-        let Some(FunctionResult::Value(answer)) = session.base.latest_results().get(&watch) else {
-            return None;
+    ) -> RemoteResult<Option<Answer>> {
+        let Some(result) = session.base.latest_results().get(&watch) else {
+            return Ok(None);
         };
-        let named: Vec<Admitted> = Spans::open(answer.bytes(), "admitted answer")
-            .ok()?
-            .array("admitted")
-            .ok()?
-            .map(|each| match Value::decode(each).ok()? {
-                Value::Null => Some(Admitted::Never),
-                Value::Object(admitted) => match admitted.get("key")? {
-                    Value::Null => Some(Admitted::Under(None)),
-                    Value::String(key) => value::Hex::decode(key)
-                        .and_then(|key| <[u8; 32]>::try_from(key).ok())
-                        .map(|key| Admitted::Under(Some(key))),
+        let FunctionResult::Value(answer) = result else {
+            return Err(function_result_error(ADMITTED, result));
+        };
+        let named: Option<Vec<Admitted>> = Spans::open(answer.bytes(), "admitted answer")
+            .ok()
+            .and_then(|spans| spans.array("admitted").ok())
+            .and_then(|each| {
+                each.map(|each| match Value::decode(each).ok()? {
+                    Value::Null => Some(Admitted::Never),
+                    Value::Object(admitted) => match admitted.get("key")? {
+                        Value::Null => Some(Admitted::Under(None)),
+                        Value::String(key) => value::Hex::decode(key)
+                            .and_then(|key| <[u8; 32]>::try_from(key).ok())
+                            .map(|key| Admitted::Under(Some(key))),
+                        _ => None,
+                    },
                     _ => None,
-                },
-                _ => None,
-            })
-            .collect::<Option<_>>()?;
-        (named.len() == asked.len()).then(|| asked.iter().copied().zip(named).collect())
+                })
+                .collect()
+            });
+        match named {
+            Some(named) if named.len() == asked.len() => {
+                Ok(Some(asked.iter().copied().zip(named).collect()))
+            }
+            _ => Err(RemoteError::protocol(
+                "an admitted answer names no admission for each replica it was asked",
+            )),
+        }
     }
 }

@@ -841,7 +841,9 @@ identity. The store files each answer on its replica record, durably, and every 
 id reads it there: a claim replays under exactly that name, and a forward names it, so the
 deployment answers both from the receipt it filed (Twice). An id the deployment never admitted
 had nothing land under it, so no receipt waits: its claimed call replays under the store's current
-writer and a forward under the store's own replica.
+writer and a forward under the store's own replica. An answer the deployment fails, or one naming no
+admission for each id it was asked, ends replication `EMBEDDED_REPLICATION`, for no call can replay
+under a name the store cannot learn.
 
 ## Replay
 

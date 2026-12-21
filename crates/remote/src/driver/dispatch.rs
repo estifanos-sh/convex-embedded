@@ -1485,16 +1485,20 @@ impl PushLane {
             .step(Partition, |store| Ok(store.fields().reclaim()?))?;
         let own = session.replica()?.replica().key;
         let key = self.key.or(own);
-        let through = match (self.reclaimed, self.taken.take()) {
-            (_, Some(_)) => None,
-            (Some(through), None) => Some(through),
-            (None, None) if key != own => None,
+        let (through, keyed) = match (self.reclaimed, self.taken.take()) {
+            (_, Some(_)) => (None, false),
+            (Some(through), None) => (Some(through), false),
+            (None, None) if key != own => (None, true),
             (None, None) => return Ok(None),
         };
         let rotated = session.store.step(Partition, move |store| {
             let queue = store.remote().envelope();
+            let front = queue.after(None)?;
+            if keyed && (front.is_some() || store.outbox().unanswered()?) {
+                return Ok(None);
+            }
             if let Some(through) = through
-                && let Some(front) = queue.after(None)?
+                && let Some(front) = front
                 && front.push.counter <= through
             {
                 return Ok(None);

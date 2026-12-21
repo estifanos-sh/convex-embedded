@@ -24,9 +24,9 @@
  * deployment's clock moved to its next scheduled job's time (`{"elapse": true}`: a job scheduled
  * after a delay waits for it, each then due run as another client's commit), another
  * client's commits handed to the core's session unasked (`{"moved": true}`: one transition), every
- * later mutation of one path, and each record of it a push carries, failed untyped (`{"fail":
- * path}`, `{"fail": null}` to stop), as Convex fails a mutation with a deterministic error such as
- * a transaction limit, the transaction of
+ * later mutation of one path, and each record of it a push carries, or every later pull of one
+ * kind, failed untyped (`{"fail": path}`, `{"fail": null}` to stop), as Convex fails a function
+ * with a deterministic error such as a transaction limit, the transaction of
  * every later mutation calling one path lost (`{"lose": path}`, `{"lose": null}` to stop), as a
  * nested call crossing a limit as its module loads loses it, the core's socket closed at its next
  * mutation, which never runs, with 1011 and a limit's code (`{"close": reason}`), as Convex closes it
@@ -371,8 +371,12 @@ class Socket {
   closed: { code: number; reason: string } | undefined;
   /** Whether the scheduler is held: a job a mutation schedules waits for the release. */
   #held = false;
-  /** The path every mutation of which fails untyped, run or not. */
+  /** The path every mutation of which fails untyped, run or not, or the kind every pull of which
+   * fails. */
   #failing: string | undefined;
+  /** What a failed mutation or pull says, as Convex fails one with a deterministic error. */
+  static readonly FAILED =
+    "Too many reads in a single function execution (limit: 4096). Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
   /** The ids whose point read every later lookup run refuses. */
   #unlooked = new Set<string>();
   /** The limit's code the core's socket closes with at its next mutation, which never runs. */
@@ -551,6 +555,7 @@ class Socket {
     let failed = false;
     if (kind === "lookup") this.#store.unread = this.#unlooked;
     try {
+      if (kind === this.#failing) throw new Error(Socket.FAILED);
       const value = convexToJson(
         Registry.value(await this.#registry.query(query.udfPath, query.args)),
       );
@@ -666,9 +671,7 @@ class Socket {
     let response: Record<string, JSONValue>;
     try {
       if (name === this.#failing || Socket.#failed(args, this.#failing))
-        throw new Error(
-          "Too many reads in a single function execution (limit: 4096). Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.",
-        );
+        throw new Error(Socket.FAILED);
       const calls = this.#registry.calls;
       const called = new Map(this.#registry.called);
       const crossing = new Map(this.#registry.entered);
@@ -932,7 +935,7 @@ class Socket {
   }
 
   /** Fails every later mutation of `path` untyped, and every pushed record of it but its stub,
-   * which runs no handler, or none once `path` is absent. */
+   * which runs no handler, or every pull of that kind, or none once `path` is absent. */
   fail(path: string | undefined): string[] {
     this.#failing = path;
     return [];

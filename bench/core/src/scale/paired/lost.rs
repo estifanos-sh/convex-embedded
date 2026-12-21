@@ -13,6 +13,9 @@
 //! - `core lost forward`: a call the deployment decides (`reads:claim` of a row the device holds
 //!   and the deployment no longer does, so the device's run refuses it), forwarded again: the
 //!   deployment refuses none of it.
+//! - `core lost unnamed`: a call its device ran, whose replay asks the name its replica was
+//!   admitted under of a deployment that fails every such pull: the device's replication ends
+//!   `EMBEDDED_REPLICATION`, and nothing replays under a name the deployment never gave.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -55,6 +58,16 @@ fn world(program: &str) -> Result<World, String> {
 /// the app relaunches over a store its layout cannot read and settles. The pushes the deployment
 /// ran since the relaunch.
 fn severed(world: &mut World, name: &str, args: &Value) -> Result<Vec<serde_json::Value>, String> {
+    severed_failing(world, name, args, None)
+}
+
+/// [`severed`], every pull of `failing` failing untyped from the relaunch on.
+fn severed_failing(
+    world: &mut World,
+    name: &str,
+    args: &Value,
+    failing: Option<&str>,
+) -> Result<Vec<serde_json::Value>, String> {
     let peer = world.peers.first_mut().ok_or("no device")?;
     let call = peer.driven.next_call();
     let stand = Stand::Provider {
@@ -72,6 +85,9 @@ fn severed(world: &mut World, name: &str, args: &Value) -> Result<Vec<serde_json
         return Err(format!("{name}: its push was never sent"));
     }
     let before = world.socket.pushes()?.len();
+    if let Some(kind) = failing {
+        world.socket.fail(Some(kind))?;
+    }
     world.relaunched(0, true, &mut |mut driven| {
         driven.unlaid()?;
         driven.relaunch_between(true, &|_| Ok(()))?;
@@ -176,6 +192,45 @@ fn forward(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     ])
 }
 
+/// `core lost unnamed`
+fn unnamed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let mut world = world(program)?;
+    alice(&mut world, pack, dir)?;
+    let replayed = severed_failing(
+        &mut world,
+        "attachments:attach",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("n", Value::Float64(0.0)),
+        ]),
+        Some("admitted"),
+    )?;
+    let ended = world.peers.first().map_or(0, |peer| {
+        peer.ended
+            .iter()
+            .filter(|ended| ended.starts_with("EMBEDDED_REPLICATION "))
+            .count() as u64
+    });
+    world.socket.close();
+    Ok(vec![
+        (
+            "typed failures that ended the device's replication",
+            "failures",
+            ended,
+            1,
+        ),
+        (
+            "records replayed under a name the deployment never gave",
+            "records",
+            replayed
+                .iter()
+                .filter_map(|push| push["sent"].as_u64())
+                .sum(),
+            0,
+        ),
+    ])
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale lost <pack> <socket> [dir]");
@@ -185,7 +240,11 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("lost"),
         PathBuf::from,
     );
-    let cases: [Case; 2] = [("core lost answer", answer), ("core lost forward", forward)];
+    let cases: [Case; 3] = [
+        ("core lost answer", answer),
+        ("core lost forward", forward),
+        ("core lost unnamed", unnamed),
+    ];
     let mut pass = true;
     for (item, case) in cases {
         let at = dir.join(item.replace(' ', "-"));

@@ -79,6 +79,15 @@ impl Batch {
 }
 
 impl Outbox<'_> {
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    pub fn unanswered(&self) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read().as_ref().to_owned();
+            txn.driver
+                .outbox_read(&mut |outbox| Ok(!outbox.ids(&identity)?.is_empty()))
+        })
+    }
+
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep(&self) -> Result<usize, StorageError> {
         self.store

@@ -24,6 +24,7 @@ pub(super) mod closed;
 pub(super) mod created;
 pub(super) mod dormant;
 pub(super) mod followed;
+pub(super) mod keyed;
 pub(super) mod laid;
 pub(super) mod left;
 pub(super) mod looked;
@@ -186,6 +187,8 @@ struct Peer {
     reach: String,
     /// Every failure the core traced to its host.
     traces: Vec<String>,
+    /// The code and message of each failure that ended its replication.
+    ended: Vec<String>,
     /// The token the host answers the core's auth with; none while it is empty, as a host whose
     /// source is signed out answers none.
     token: String,
@@ -243,6 +246,7 @@ impl Peer {
             rings: Vec::new(),
             reach: String::new(),
             traces: Vec::new(),
+            ended: Vec::new(),
             token: token(user),
             lapse: Lapse::Valid,
             rooms: 0,
@@ -757,6 +761,11 @@ impl World {
                 }
                 CoreEffect::Ended { failure } | CoreEffect::Terminal { failure } => {
                     eprintln!("ended {}: {}", peer.user, failure.message);
+                    peer.ended.push(format!(
+                        "{} {}",
+                        failure.code.unwrap_or_default(),
+                        failure.message
+                    ));
                 }
                 CoreEffect::Keys { report } => {
                     peer.state = super::keysload::stated(report.state);
