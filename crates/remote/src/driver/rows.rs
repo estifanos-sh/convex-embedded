@@ -403,7 +403,12 @@ struct Stash {
     page: pull::PullPage,
     kept: bool,
     part: Option<pull::PullResult>,
+    /// docs/spec/sync/pages.yaml, Unchanged
+    removed: Option<Removed>,
 }
+
+/// docs/spec/sync/pages.yaml, Unchanged
+type Removed = (Vec<storage::RemoteMember>, Arc<[storage::RemotePrint]>);
 
 impl HeldPage {
     /// docs/spec/sync/remote.yaml, Opened
@@ -548,6 +553,48 @@ impl HeldPage {
         let result = page.result.take();
         self.answer(result.as_ref());
         result
+    }
+
+    /// docs/spec/sync/pages.yaml, Unchanged
+    fn unchanged(&self, prints: &[storage::RemotePrint], page: &mut pull::PullPage) -> Removed {
+        let held = |print: &[u8; 8]| {
+            self.prints
+                .binary_search_by(|held| held.print.cmp(print))
+                .is_ok()
+        };
+        // docs/spec/fields/disclosure.yaml, Capability; docs/spec/sync/peers.yaml, Ranked
+        page.changes.retain(|change| {
+            !held(&change.fingerprint.print)
+                || !change.caps.is_empty()
+                || change.units.is_some()
+                || self.again.as_ref().is_some_and(|again| {
+                    again
+                        .rows
+                        .iter()
+                        .any(|(table, id)| *table == change.row.table && *id == change.row.id)
+                })
+        });
+        let mut staged = page
+            .changes
+            .iter()
+            .map(|change| (change.row.table.as_str(), change.row.id.as_str()))
+            .collect::<Vec<_>>();
+        staged.sort_unstable();
+        let removed = self
+            .prints
+            .iter()
+            .filter(|print| {
+                prints
+                    .binary_search_by(|held| held.print.cmp(&print.print))
+                    .is_err()
+                    && staged.binary_search(&(&*print.table, &*print.id)).is_err()
+            })
+            .map(|print| storage::RemoteMember {
+                table: print.table.to_string(),
+                server_document_id: print.id.to_string(),
+            })
+            .collect();
+        (removed, Arc::clone(&self.prints))
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -1855,6 +1902,7 @@ impl RowsLane {
             page: Self::empty(None),
             kept: true,
             part: None,
+            removed: None,
         })
     }
 
@@ -1923,6 +1971,7 @@ impl RowsLane {
             page: Self::empty(None),
             kept: true,
             part: Some(nothing),
+            removed: None,
         })
     }
 
@@ -3318,7 +3367,7 @@ impl RowsLane {
                 continue;
             }
             let key = format!("{TAIL_KEY}{page_id}");
-            let (mut write, _) = PullLane::prepare_page(session, Self::empty(None), &key)?;
+            let (mut write, _) = PullLane::prepare_page(session, Self::empty(None), &key, None)?;
             write.kept = true;
             write.tails = tails;
             self.queue(
@@ -4221,7 +4270,7 @@ impl RowsLane {
         let page = Self::empty(None);
         let key = format!("{ORPHAN_KEY}{}", scope.hex());
         let part = PullLane::result_part(descriptor, String::new(), Self::nothing(), None);
-        let (mut write, _) = PullLane::prepare_page(session, page, &key)?;
+        let (mut write, _) = PullLane::prepare_page(session, page, &key, None)?;
         write.results = vec![part];
         pulls.writes.stage_last(PendingRemoteWrite {
             subscription: key,
@@ -4252,8 +4301,14 @@ impl RowsLane {
                         self.mark(&held.scope, Mark::Refused, false);
                     }
                     let part = held.take(&mut page);
+                    // docs/spec/sync/pages.yaml, Unchanged
+                    let removed = self
+                        .pages
+                        .get(&*page_id)
+                        .filter(|_| printed && !self.unprinted.contains(&*page_id))
+                        .map(|before| before.unchanged(&held.prints, &mut page));
                     self.taken(&page);
-                    Some((page_id, page, false, part))
+                    Some((page_id, page, false, part, removed))
                 }
                 PageAnswer::Refused {
                     page_id,
@@ -4287,11 +4342,12 @@ impl RowsLane {
                         Self::empty(session.results_ts),
                         false,
                         Some(nothing),
+                        None,
                     ))
                 }
                 PageAnswer::Withheld { .. } => None,
             };
-            if let Some((page_id, page, kept, part)) = page {
+            if let Some((page_id, page, kept, part, removed)) = page {
                 let scope = held.scope.clone();
                 let key = self.page_key(&page_id);
                 if printed {
@@ -4306,6 +4362,7 @@ impl RowsLane {
                     page,
                     kept,
                     part,
+                    removed,
                 });
             }
         }
@@ -4402,6 +4459,7 @@ impl RowsLane {
             page,
             kept,
             part,
+            removed,
             ..
         } in unit
         {
@@ -4420,7 +4478,7 @@ impl RowsLane {
             let read_at = page.read_at;
             pulls.paged.take(&page.changes)?;
             let carried = page.carried(!held.landed);
-            let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key)?;
+            let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key, removed)?;
             if let Some(took) = split.as_mut().and_then(|rows| rows.remove(&page_id)) {
                 write.holdings.extend(took);
             }

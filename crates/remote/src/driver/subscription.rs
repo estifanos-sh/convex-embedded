@@ -156,6 +156,7 @@ impl PullLane {
         session: &Session,
         page: pull::PullPage,
         subscription: &str,
+        removed: Option<(Vec<storage::RemoteMember>, Arc<[storage::RemotePrint]>)>,
     ) -> RemoteResult<(storage::RemotePageWrite, usize)> {
         let rows = |members: &[pull::PullMember]| {
             members
@@ -175,10 +176,15 @@ impl PullLane {
                 server_document_id: change.row.id.clone(),
             })
             .collect();
-        let hidden = withheld.iter().collect::<BTreeSet<_>>();
-        let mut whole: Vec<storage::RemoteMember> = rows(&page.members);
-        whole.retain(|member| !hidden.contains(member));
-        let members = storage::Membership::Whole(whole);
+        // docs/spec/sync/pages.yaml, Unchanged
+        let members = if let Some((removed, over)) = removed {
+            storage::Membership::Changed { removed, over }
+        } else {
+            let hidden = withheld.iter().collect::<BTreeSet<_>>();
+            let mut whole: Vec<storage::RemoteMember> = rows(&page.members);
+            whole.retain(|member| !hidden.contains(member));
+            storage::Membership::Whole(whole)
+        };
         let pulled_at = session.clock.now_ms();
         // docs/spec/sync/remote.yaml, Staged
         let authoritative_at = page.read_at;

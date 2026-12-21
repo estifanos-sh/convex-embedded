@@ -121,30 +121,33 @@ impl ResultEntry {
 
     #[inline(never)]
     fn digest(skeleton: &value::Value, rows: &[ResultRow]) -> Digest {
+        use value::{Tag, Value, Writer};
         let mut hash = value::Hasher::new(value::Domain::SKELETON);
         Self::frame(&mut hash, skeleton);
-        let addresses = value::Value::Array(
-            rows.iter()
-                .map(|row| {
-                    let mut address = value::Object::from([
-                        ("path", value::Value::String(row.path.clone())),
-                        ("rowId", value::Value::String(row.row_id.clone())),
-                        ("table", value::Value::String(row.table.clone())),
-                    ]);
-                    if !row.keys.is_empty() {
-                        address.insert(
-                            "keys",
-                            value::Value::Array(
-                                row.keys.iter().cloned().map(value::Value::String).collect(),
-                            ),
-                        );
-                    }
-                    value::Value::Object(address)
-                })
-                .collect(),
-        );
-        Self::frame(&mut hash, &addresses);
-        drop(addresses);
+        let addresses = &mut |out: &mut Writer<'_>| {
+            out.byte(Tag::ARRAY);
+            out.list(rows, &mut |out, row| {
+                out.byte(Tag::OBJECT);
+                out.count(3 + usize::from(!row.keys.is_empty()));
+                if !row.keys.is_empty() {
+                    out.str("keys");
+                    out.byte(Tag::ARRAY);
+                    out.list(&row.keys, &mut |out, key| Value::string(out, key));
+                }
+                for (name, text) in [
+                    ("path", &row.path),
+                    ("rowId", &row.row_id),
+                    ("table", &row.table),
+                ] {
+                    out.str(name);
+                    Value::string(out, text);
+                }
+            });
+        };
+        let mut size = Writer::measure();
+        addresses(&mut size);
+        let length = u32::try_from(size.size()).unwrap_or(u32::MAX);
+        hash.fixed(&length.to_be_bytes()).written(addresses);
         hash.finish()
     }
 

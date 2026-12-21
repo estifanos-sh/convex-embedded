@@ -103,14 +103,7 @@ impl Value {
                 });
             }
             Self::Boolean(value) => out.byte(if *value { Tag::TRUE } else { Tag::FALSE }),
-            Self::String(value) => {
-                if let Some(id) = Minted::decode(value) {
-                    id.write(out);
-                } else {
-                    out.byte(Tag::STRING);
-                    out.str(value);
-                }
-            }
+            Self::String(value) => Self::string(out, value),
             Self::Bytes(value) => {
                 out.byte(Tag::BYTES);
                 out.bytes(value);
@@ -121,6 +114,16 @@ impl Value {
             }
             Self::Object(fields) => Self::object(out, fields.len(), fields.iter()),
             Self::CommitTs => out.byte(Tag::COMMIT_TS),
+        }
+    }
+
+    /// docs/spec/runtime/value.yaml, Unbuilt
+    pub fn string(out: &mut Writer, value: &str) {
+        if let Some(id) = Minted::decode(value) {
+            id.write(out);
+        } else {
+            out.byte(Tag::STRING);
+            out.str(value);
         }
     }
 

@@ -250,7 +250,11 @@ Unchanged:
     store's first run costs the pages that changed while it was closed, never every page it holds.
     The store holds a page's fingerprints as a set, one key a row, and the result hash names their
     order, so an answer is matched in any order and a page's write puts and deletes only the
-    fingerprints it changes, never the page's.
+    fingerprints it changes, never the page's. The device stages of an answer only the rows whose
+    fingerprint its page does not hold, and those carrying what the run stamps beside the
+    fingerprint (a capability, fields/disclosure.yaml, Capability; room units landed at the read,
+    sync/peers.yaml, Ranked), and lets go of the held rows the answer no longer lists, so a watch
+    whose one row changed costs that row, whatever its page holds.
   from: [Watch, principles.Cost]
 
 Untaken:
