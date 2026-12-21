@@ -300,7 +300,8 @@ pub(super) enum Act {
     /// she signs in, as a sign-up that makes a note at once (docs/spec/sync/keys.yaml, Added).
     Launch,
     /// Device `at`'s file system refuses its host's next marker write, as a full or failing disk
-    /// does (docs/spec/storage/durability.md, Marker).
+    /// does, offered while the device is linked, so the write it refuses holds room frames
+    /// (docs/spec/storage/durability.md, Marker).
     Unmark {
         at: usize,
     },
@@ -2701,7 +2702,6 @@ impl Rooms {
             ));
             choices.push((Act::Relaunch { at }, 1));
             choices.push((Act::Crash { at }, 1));
-            choices.push((Act::Unmark { at }, 1));
             choices.push((Act::Empty { at }, 1));
             if !self.pages.is_empty() {
                 choices.push((Act::Visit { at }, 1));
@@ -2720,18 +2720,22 @@ impl Rooms {
                     choices.push((Act::Withhold { at }, 1));
                 }
             }
-            if self
-                .world
-                .peers
-                .get(at)
-                .is_some_and(|peer| !peer.inbox.is_empty())
-            {
-                choices.push((Act::Take { at }, 4));
-            }
             if let Some(peer) = self.world.peers.get(at) {
+                if !peer.inbox.is_empty() {
+                    choices.push((Act::Take { at }, 4));
+                }
                 for stream in 0..heads(&peer.inbox).count() {
                     choices.push((Act::Arrive { at, stream }, 2));
                 }
+            }
+            if self.world.links.keys().any(|(near, _)| *near == at)
+                && self
+                    .world
+                    .peers
+                    .get(at)
+                    .is_some_and(|peer| peer.unmarked == 0)
+            {
+                choices.push((Act::Unmark { at }, 6));
             }
             if self.world.links.keys().any(|(near, _)| *near == at) {
                 choices.push((Act::Cut { at }, 1));
