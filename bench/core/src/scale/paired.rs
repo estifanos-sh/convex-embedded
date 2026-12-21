@@ -19,10 +19,12 @@ use super::driver::base64;
 use super::heavy::Socket;
 
 pub(super) mod answers;
+pub(super) mod closed;
 pub(super) mod created;
 pub(super) mod followed;
 pub(super) mod left;
 pub(super) mod oracle;
+pub(super) mod reopened;
 pub(super) mod spaced;
 
 const URL: &str = "https://notes.example/join";

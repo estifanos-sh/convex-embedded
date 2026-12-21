@@ -511,6 +511,8 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core followed rows", core, ["scale", "followed", notes, socket, dir("followed")], "costs"],
     ["core plain answers", core, ["scale", "answers", pack, socket, dir("answers")], "costs"],
     ["core partition left", core, ["scale", "left", pack, socket, dir("left")], "costs"],
+    ["core close forwarded", core, ["scale", "closed", pack, socket, dir("closed")], "costs"],
+    ["core reopen forwarded", core, ["scale", "reopened", pack, socket, dir("reopened")], "costs"],
     ["core pushed keystroke", core, ["scale", "pushed", pack, socket, dir("pushed")], "costs"],
     ["core query set", core, ["scale", "queried", pack, socket, dir("queried")], "costs"],
     ["core answered pushes", core, ["scale", "answered", pack, socket, dir("answered")], "costs"],
