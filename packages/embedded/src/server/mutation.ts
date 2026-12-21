@@ -148,7 +148,6 @@ export class Mutation {
         });
       }
       const asking = await this.asking(run.capture, writes);
-      const { audiences } = run.capture;
       if (logged.length > 0 || bump.length > 0)
         Meter.held(
           await ctx.meta.getTransactionMetrics(),
@@ -157,6 +156,7 @@ export class Mutation {
             Meter.plus(Meter.fences(bump.length), Meter.times(Meter.UNFENCED, bump.length)),
           ),
         );
+      const audiences = run.capture.cross();
       // docs/spec/storage/component/tables.md, Crossed
       const answered =
         logged.length === 0 &&

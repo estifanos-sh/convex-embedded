@@ -313,8 +313,13 @@ Rooted:
     against the audience the write leaves the row in, the value being the one this transaction last
     wrote to the field, a collaborative field's before its write is logged; a hosted run reads a
     stored row's roots, named by its lineage, for those checks in its one component call as it
-    ends, before that call writes, and is refused whole there, or before its own error when it throws first, the roots
-    standing still through it since hosted code roots nothing. A row the deployment's own code inserts stays unrooted, keyed, until a member's device
+    ends, before that call writes, and is refused whole there, or before its own error when it
+    throws first, the roots standing still through it since hosted code roots nothing. A check
+    stands for the value the write left last: a later write of the field, or the row's replace or
+    delete, takes it back. A plain sealed argument is refused before its handler runs unless its
+    audience row states itself keyless, so no handler holds a keyed audience's plaintext; its roots
+    are read in that same one call. A row the deployment's own code inserts stays unrooted, keyed,
+    until a member's device
     roots it with the push inserting that member's membership (sync/keys.yaml, Borne), and code the
     deployment holds, a seed or a server function, writes plain values to it only in the
     transaction that inserts it: hosted code roots nothing, since a root is a member's signed

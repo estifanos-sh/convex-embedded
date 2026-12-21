@@ -62,7 +62,7 @@ export class SealedArgs {
       }
       const id = capture.normalizeId(validator.tableName, String(authored[audience]));
       if (invalid === undefined) {
-        await capture.audience(validator.tableName, id, true, refused);
+        await capture.argued(validator.tableName, id, refused);
         continue;
       }
       throw id !== null && (await capture.keyless(validator.tableName, id))

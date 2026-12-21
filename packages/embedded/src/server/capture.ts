@@ -158,7 +158,7 @@ export class Capture implements HostedWriter {
   /** {@link Rooted} */
   readonly #admitted = new Map<GenericId<string>, string>();
   /** {@link Rooted} */
-  #deferred: Deferred[] | undefined;
+  #deferred: Map<string, Deferred> | undefined;
   /** {@link Rooted} */
   readonly #roots = new Map<
     string,
@@ -326,7 +326,6 @@ export class Capture implements HostedWriter {
         if (held !== undefined && Veiled.decode(held) === undefined)
           assignField(value, field, await this.#named(table, field, held));
       }
-    await this.#plain(table, value, null);
     /** {@link Inline} */
     const lineage = this.lineages.minted(table, this.ledger.next(table));
     const filed = decodeValue(
@@ -335,6 +334,7 @@ export class Capture implements HostedWriter {
     const written = filed === undefined ? value : { ...value, [EMBEDDED]: filed };
     bounded(written, (shortest) => this.idLength(table, shortest));
     const id = await this.turn.after(() => this.writer().insert(table, written));
+    await this.#plain(table, value, null, id);
     if (lineage !== undefined) this.lineages.filed(table, id, lineage);
     this.#inserted.set(id, written);
     this.#cell(table, id, Object.keys(value));
@@ -348,16 +348,19 @@ export class Capture implements HostedWriter {
     table: string,
     value: Record<string, unknown>,
     current: GenericDocument | null,
-    rowId?: string,
+    rowId: string,
   ): Promise<void> {
     for (const sealed of this.installation.sealed.get(table) ?? []) {
       const named = Object.hasOwn(value, sealed.field);
       const moved = Object.hasOwn(value, sealed.audience);
       if (!named && !moved) continue;
-      const staged =
-        rowId === undefined ? undefined : this.ledger.staged(table, rowId, sealed.field);
+      const key = `${memberKey(table, rowId)}\u0000${sealed.field}`;
+      const staged = current === null ? undefined : this.ledger.staged(table, rowId, sealed.field);
       const held = named ? value[sealed.field] : (staged ?? current?.[sealed.field]);
-      if (held === undefined || held === null || held instanceof ArrayBuffer) continue;
+      if (held === undefined || held === null || held instanceof ArrayBuffer) {
+        this.#deferred?.delete(key);
+        continue;
+      }
       const row = moved ? value[sealed.audience] : current?.[sealed.audience];
       const id = typeof row === "string" ? this.real.normalizeId(sealed.table, row) : null;
       const enveloped =
@@ -368,7 +371,8 @@ export class Capture implements HostedWriter {
               })
             ).length > 0
           : false;
-      await this.audience(
+      await this.#audience(
+        key,
         sealed.table,
         id,
         !enveloped,
@@ -380,7 +384,8 @@ export class Capture implements HostedWriter {
   }
 
   /** {@link Rooted} */
-  async audience(
+  async #audience(
+    key: string,
     table: string,
     id: GenericId<string> | null,
     keyless: boolean,
@@ -393,7 +398,12 @@ export class Capture implements HostedWriter {
       !this.ledger.inserted(id) &&
       this.#deferred !== undefined
     ) {
-      this.#deferred.push({ table, row: await this.lineages.lineage(table, id), refuse, message });
+      this.#deferred.set(key, {
+        table,
+        row: await this.lineages.lineage(table, id),
+        refuse,
+        message,
+      });
       return;
     }
     if ((id !== null && (await this.keyless(table, id))) !== keyless)
@@ -401,18 +411,34 @@ export class Capture implements HostedWriter {
   }
 
   /** {@link Rooted} */
-  deferRoots(): void {
-    this.#deferred = [];
+  async argued(table: string, id: GenericId<string> | null, message: string): Promise<void> {
+    if (id === null || !(await this.stated(table, id)))
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+    await this.#audience(`${memberKey(table, id)}\u0000`, table, id, true, message);
   }
 
   /** {@link Rooted} */
-  get audiences(): readonly Deferred[] {
-    return this.#deferred ?? [];
+  deferRoots(): void {
+    this.#deferred = new Map();
+  }
+
+  /** {@link Rooted} */
+  cross(): Deferred[] {
+    const deferred = [...(this.#deferred?.values() ?? [])];
+    this.#deferred = undefined;
+    return deferred;
+  }
+
+  /** {@link Rooted} */
+  #forget(table: string, rowId: string): void {
+    const prefix = `${memberKey(table, rowId)}\u0000`;
+    for (const key of this.#deferred?.keys() ?? [])
+      if (key.startsWith(prefix)) this.#deferred?.delete(key);
   }
 
   /** {@link Rooted} */
   async audited(): Promise<void> {
-    for (const { table, row, refuse, message } of this.#deferred ?? [])
+    for (const { table, row, refuse, message } of this.#deferred?.values() ?? [])
       if (refuse.includes(await this.#rooting(table, row)))
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
   }
@@ -479,7 +505,12 @@ export class Capture implements HostedWriter {
       const message = `${table} row ${id} held plain values as keyless, and this transaction commits it keyed or deleted: only a keyless audience's sealed field is plain.`;
       if (!(await this.stated(table, id))) throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
       if (this.#deferred !== undefined)
-        this.#deferred.push({ table, row: lineage, refuse: ["keyed"], message });
+        this.#deferred.set(memberKey(table, id), {
+          table,
+          row: lineage,
+          refuse: ["keyed"],
+          message,
+        });
       else if ((await this.#rooting(table, lineage)) === "keyed")
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
     }
@@ -631,7 +662,8 @@ export class Capture implements HostedWriter {
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     if (this.#hosted.has(table)) return await this.writer().replace(table, id, value);
-    await this.#plain(table, value, null);
+    this.#forget(table, id);
+    await this.#plain(table, value, null, id);
     this.collaborative(table, id, value, true);
     this.ledger.track(table, id, true, false);
     this.#replaced.add(memberKey(table, id));
@@ -686,6 +718,7 @@ export class Capture implements HostedWriter {
     if (this.#hosted.has(table)) return await this.writer().delete(table, id);
     this.ledger.track(table, id, true);
     this.ledger.drop(table, id);
+    this.#forget(table, id);
     /** {@link Gone} */
     const audience = this.installation.audienced.has(table)
       ? await this.lineages.lineage(table, id)
