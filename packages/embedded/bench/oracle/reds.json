@@ -2004,5 +2004,26 @@
     "entropy": 191,
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "a device a reauth signed in to an account it never rooted is locked as a new device of it, its slot of that account empty, and returns to its own account's lock (docs/spec/sync/keys.yaml, Slot, Trusted)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # _embedded/keys:unlock: EMBEDDED_UNHELD this device holds no keys of its account yet",
+    "steps": [
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "approve",
+        "at": 2
+      },
+      {
+        "op": "stop",
+        "at": 1
+      }
+    ],
+    "entropy": 3,
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "a device whose keychain refused it since its last launch holds no device key, so it approves no device until it opens again (docs/spec/sync/keys.yaml, Unlocked; docs/spec/runtime/kernel.yaml, Slotted)"
   }
 ]

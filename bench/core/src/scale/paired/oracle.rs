@@ -1159,19 +1159,18 @@ impl Rooms {
         let plain = samples
             .first()
             .map_or(Value::Null, |(page, _)| page.space.clone());
-        let seated = (0..SECOND).map(|at| (at, space.clone())).collect();
         // Alice's second device, absent, is new.
         let locks = (0..SECOND)
             .filter_map(|at| Some(((at, world.peers.get(at)?.user), Lock::Open)))
             .collect();
         let mut rooms = Self {
             world,
+            seated: (0..SECOND).map(|at| (at, space.clone())).collect(),
             space,
             pages,
             blocks,
             samples,
             episodes: Default::default(),
-            seated,
             unordered: Vec::new(),
             seating: Vec::new(),
             withheld: Default::default(),
@@ -5509,6 +5508,9 @@ impl Rooms {
                 && self.user(*other) == self.user(at)
                 && self.lock(*other) == Lock::Open
                 && self.own(*other)
+                // A keychain that refused it holds no device key to approve with until its next
+                // launch (docs/spec/sync/keys.yaml, Unlocked).
+                && !self.unslotted(*other)
         })
     }
 
