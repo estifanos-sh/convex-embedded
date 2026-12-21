@@ -4928,7 +4928,15 @@ impl Rooms {
                 .iter()
                 .find(|row| row["key"].as_str() == Some(&made.key))
                 .and_then(|row| row["text"].as_str().map(str::to_owned));
-            if text.as_deref().is_some_and(|text| text.contains('z')) {
+            // A split another device made carries the keystroke into its new block where the
+            // app's own merge cuts before it (demos/notes/convex/blocks.ts, split).
+            let split = self.split_from(block);
+            if text.as_deref().is_some_and(|text| text.contains('z'))
+                || rows.iter().any(|row| {
+                    split.iter().any(|key| row["key"].as_str() == Some(key))
+                        && row["text"].as_str().is_some_and(|text| text.contains('z'))
+                })
+            {
                 continue;
             }
             let shown = self
@@ -5595,6 +5603,24 @@ impl Rooms {
             .peers
             .get(at)
             .is_some_and(|peer| self.world.socket.stalled.contains(&peer.session))
+    }
+
+    /// The keys of every block split from `block`, or from one split from it.
+    fn split_from(&self, block: usize) -> Vec<String> {
+        self.blocks
+            .iter()
+            .filter(|made| {
+                let mut from = made.from;
+                while let Some(at) = from {
+                    if at == block {
+                        return true;
+                    }
+                    from = self.blocks.get(at).and_then(|made| made.from);
+                }
+                false
+            })
+            .map(|made| made.key.clone())
+            .collect()
     }
 
     /// Whether page `page` was trashed, or may be.

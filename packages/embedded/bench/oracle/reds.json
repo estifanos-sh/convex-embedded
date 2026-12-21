@@ -2189,5 +2189,35 @@
     ],
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "a page device 1 made offline in the space it joined, pushed after its co-member expelled it, is refused by the app's own pages:create (ConvexError NOT_FOUND, Principle 6) and kept as a rejected revision (Principle 5); lost counted a kept refusal only when its code began EMBEDDED_, and read it back through the app's rev:newest, which the same access check now refuses, so it counted the page lost. A kept refusal now counts whatever its code, and a page in a space its device was expelled from counts as kept, its view excused from online. The expelled excuse is temporary: durable's call-keyed revision contract adds a device-side list of rejected revisions keyed by call, which no app read gates; once it lands, lost reads kept refusals through it and the excuse is deleted"
+  },
+  {
+    "side": "planted",
+    "class": "closed | device #'s keystroke in block # went with its app's close: the deployment holds Some(\"\") and its view's rev:newest shows Some(Null)",
+    "steps": [
+      {
+        "op": "split",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 220,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "the keystroke landed: another device's split of the block, settled after it, cut at the offset its editor showed, which the app's merge maps to before the typed text, so the text went to the split's new block; the closed arm reads that block too (demos/notes/convex/blocks.ts, split; demos/notes/lib/rich.ts, mapped)"
   }
 ]
