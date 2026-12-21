@@ -213,7 +213,7 @@ impl Sealer {
                     failure: Box::new(unheld(&format!(
                         "file {id} is a sealed argument whose bytes this device does not hold yet"
                     ))),
-                    loading: self.online,
+                    loading: self.stance.online(),
                 });
             }
             return Err(
@@ -240,7 +240,7 @@ impl Sealer {
                     failure: Box::new(unheld(&format!(
                         "file {id}'s audience keys are not answered yet"
                     ))),
-                    loading: self.online,
+                    loading: self.stance.online(),
                 }),
             };
         }
@@ -264,7 +264,7 @@ impl Sealer {
                 failure: Box::new(unheld(&format!(
                     "file {id}'s audience keys are not answered yet"
                 ))),
-                loading: self.online,
+                loading: self.stance.online(),
             }),
         }
     }
@@ -314,8 +314,8 @@ impl Sealer {
         audience: (&str, &str),
         place: (&str, &str),
     ) -> Result<Sealable, Unsealed> {
-        let asking = self.online;
-        let keying = self.keying;
+        let asking = self.stance.online();
+        let keying = self.stance.keying;
         let keys = self.held.keys_mut().ok_or_else(|| Unsealed {
             failure: Box::new(unheld(
                 "this device holds no key of the signed-in user's account",
@@ -572,9 +572,9 @@ impl Sealer {
         (at, handle): (u32, [u8; HANDLE]),
         audiences: &Audiences,
     ) -> Result<Option<Plain>, Unread> {
-        let online = self.online;
+        let online = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
-            return Err(if self.keying {
+            return Err(if self.stance.keying {
                 Unread::Unloaded
             } else {
                 Unread::Refused(unheld(

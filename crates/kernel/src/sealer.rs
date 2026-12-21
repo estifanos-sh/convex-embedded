@@ -115,6 +115,34 @@ pub(crate) enum Withheld {
     },
 }
 
+/// docs/spec/sync/sealer.yaml, Stood
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Deployment {
+    #[default]
+    Unreached,
+    Reached,
+    /// docs/spec/sync/keys.yaml, Unlocked
+    Identified,
+}
+
+/// docs/spec/sync/sealer.yaml, Stood
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Stance {
+    pub(crate) deployment: Deployment,
+    /// docs/spec/sync/keys.yaml, Slot
+    pub(crate) keying: bool,
+}
+
+impl Stance {
+    const fn online(self) -> bool {
+        !matches!(self.deployment, Deployment::Unreached)
+    }
+
+    const fn identified(self) -> bool {
+        matches!(self.deployment, Deployment::Identified)
+    }
+}
+
 /// docs/spec/sync/keys.yaml, Unlocked
 #[derive(Default)]
 enum Held {
@@ -193,11 +221,7 @@ pub(crate) struct Sealer {
     numbers: Option<BTreeMap<u32, String>>,
     held: Held,
     /// docs/spec/sync/sealer.yaml, Stood
-    pub(crate) online: bool,
-    /// docs/spec/sync/sealer.yaml, Stood
-    pub(crate) keying: bool,
-    /// docs/spec/sync/sealer.yaml, Stood
-    pub(crate) identified: bool,
+    stance: Stance,
     /// docs/spec/sync/sealer.yaml, Stood
     stood: Option<String>,
     /// docs/spec/sync/sealer.yaml, Turn
@@ -871,7 +895,7 @@ impl Sealer {
                     failure: Box::new(unheld(&format!(
                         "sealed argument {argument} names an audience row of {table} the deployment has not filed"
                     ))),
-                    loading: self.online,
+                    loading: self.stance.online(),
                 });
             };
             if let Some(id) = plain.as_str() {
@@ -1326,7 +1350,7 @@ impl Sealer {
             };
             let named = row.is_some();
             let (Some(keys), Some(row)) = (self.held.keys_mut(), row) else {
-                if self.keying && named {
+                if self.stance.keying && named {
                     walked.loading = true;
                     continue;
                 }
@@ -1338,7 +1362,7 @@ impl Sealer {
                 (&field.table, &row),
                 (table, &field.name),
                 envelope,
-                self.online,
+                self.stance.online(),
             ) {
                 Ok(plain) => plain,
                 Err(Unopened::Unloaded) => {
@@ -1479,10 +1503,10 @@ impl Sealer {
                     "{}.{} names an audience row of {audience} the deployment has not filed",
                     place.table, place.field
                 ))),
-                loading: self.online,
+                loading: self.stance.online(),
             });
         };
-        let asking = self.online;
+        let asking = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
             return Err(self.unkeyed(store));
         };
@@ -1548,7 +1572,7 @@ impl Sealer {
         store: &storage::Step<'_>,
         (audience, row): (&str, &str),
     ) -> Result<bool, Unsealed> {
-        let asking = self.online;
+        let asking = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
             return Err(self.unkeyed(store));
         };
@@ -1806,7 +1830,7 @@ impl Sealer {
             failure: Box::new(unheld(&format!(
                 "{table}.{field} names an audience row of {audience} the deployment has not filed"
             ))),
-            loading: self.online,
+            loading: self.stance.online(),
         })
     }
 
@@ -1821,7 +1845,7 @@ impl Sealer {
     ) -> Result<Option<Vec<u8>>, Unsealed> {
         let audience = audience.to_owned();
         let row = self.audience_row(store, entropy, (table, field), (&audience, row))?;
-        let asking = self.online;
+        let asking = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
             return Err(self.unkeyed(store));
         };
@@ -1915,7 +1939,7 @@ impl Sealer {
         if declared.is_empty() {
             return Ok(Vec::new());
         }
-        let asking = self.online;
+        let asking = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
             return Err(self.unkeyed(store));
         };
@@ -2374,7 +2398,7 @@ impl Sealer {
 
     /// docs/spec/sync/sealer.yaml, Stood
     fn answerable(&self) -> bool {
-        self.online || self.keying
+        self.stance.online() || self.stance.keying
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked
@@ -2402,9 +2426,9 @@ impl Sealer {
             .stood
             .as_deref()
             .is_some_and(|stood| !store.standing().named(stood));
-        if self.keying
+        if self.stance.keying
             || moved
-            || (self.online && !self.identified)
+            || self.stance.deployment == Deployment::Reached
             || matches!(self.held, Held::Unread)
         {
             return Ok(());
@@ -2414,14 +2438,13 @@ impl Sealer {
         ))
     }
 
-    /// docs/spec/sync/sealer.yaml, Stood
-    pub(crate) fn reached(&mut self, online: bool, keying: bool, identified: bool) {
-        if self.online != online || self.keying != keying || self.identified != identified {
-            self.restated = true;
-        }
-        self.online = online;
-        self.keying = keying;
-        self.identified = identified;
+    /// docs/spec/sync/sealer.yaml, Stood; docs/spec/runtime/kernel.yaml, Turn
+    pub(crate) fn reached(&mut self, stance: Stance) -> bool {
+        let was = std::mem::replace(&mut self.stance, stance);
+        self.restated |= was != stance;
+        (was.keying && !stance.keying)
+            || (was.online() && !stance.online())
+            || (!was.identified() && stance.identified())
     }
 
     /// docs/spec/sync/keys.yaml, Unlock
@@ -2431,7 +2454,7 @@ impl Sealer {
         store: &EmbeddedStore,
         text: &str,
     ) -> Moved {
-        let online = self.online;
+        let online = self.stance.online();
         self.moving(store, |keys| keys.unlock(entropy, text, online))
     }
 
@@ -2447,7 +2470,7 @@ impl Sealer {
             Ok(name) => name,
             Err(error) => return Moved::Refused(error.code(), error.message()),
         };
-        let online = self.online;
+        let online = self.stance.online();
         self.moving(store, |keys| keys.invite(entropy, name, url, online))
     }
 
@@ -2627,7 +2650,7 @@ impl Sealer {
         if std::mem::take(&mut self.left) {
             return Moved::Done;
         }
-        let online = self.online;
+        let online = self.stance.online();
         self.moving(store, |keys| keys.leave(entropy, device, online))
     }
 

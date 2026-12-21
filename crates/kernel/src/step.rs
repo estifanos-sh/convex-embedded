@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::broken::{self, Refusal, Took};
 use crate::client::Arrived;
 use crate::handlers::Handlers;
+use crate::sealer::{Deployment, Stance};
 use binding::{CoreEffect, CoreInput, Reply};
 use value::Time;
 
@@ -502,13 +503,12 @@ impl Core {
     fn reach_keys(&mut self) -> bool {
         let keying = self.slot.answering(&self.store);
         // docs/spec/sync/sealer.yaml, Needed, Stood
-        let online = self.reaches();
-        let identified = online && self.replication.attached();
-        let ended = (self.outbox.sealer.keying && !keying)
-            || (self.outbox.sealer.online && !online)
-            || (!self.outbox.sealer.identified && identified);
-        self.outbox.sealer.reached(online, keying, identified);
-        ended
+        let deployment = match (self.reaches(), self.replication.attached()) {
+            (false, _) => Deployment::Unreached,
+            (true, false) => Deployment::Reached,
+            (true, true) => Deployment::Identified,
+        };
+        self.outbox.sealer.reached(Stance { deployment, keying })
     }
 
     /// docs/spec/runtime/kernel.yaml, Owes; docs/spec/sync/keys.yaml, Recovery, Unlocked; docs/spec/storage/maintenance.md, Unit
