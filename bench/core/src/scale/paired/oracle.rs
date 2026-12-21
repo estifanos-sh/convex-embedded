@@ -1548,6 +1548,41 @@ impl Rooms {
         Ok(())
     }
 
+    /// The co-member row device `at` taps Remove on in its Share sheet of `space`, as the app
+    /// offers it only there: the sheet's `members:list` watched and the world settled, so the
+    /// device holds the row its run deletes (docs/spec/sync/pages.yaml, Unreturned;
+    /// docs/spec/sync/keys.yaml, Added). None while the sheet lists no such row, as a sheet still
+    /// loading offers no Remove.
+    fn sheeted(&mut self, at: usize, of: usize, space: &Value) -> Result<Option<Value>, String> {
+        let watch = self.watches;
+        self.watches += 1;
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider,
+            request: request(
+                CallKind::Query,
+                "members:list",
+                &super::paginated(&[("space", space.clone())]),
+            ),
+            hosted: true,
+        }])?;
+        self.world.settle()?;
+        let user = self.world.peers.get(of).ok_or("no such device")?.user;
+        let Some(CoreAnswer::Returned { value }) = self.answer(at, watch) else {
+            return Ok(None);
+        };
+        Ok(Value::decode(value).ok().and_then(|list| {
+            list.get("page")?
+                .as_array()?
+                .iter()
+                .find(|row| row.get("user").and_then(Value::as_str) == Some(user))?
+                .get("_id")
+                .cloned()
+        }))
+    }
+
     /// The deployment's `members` row of device `at` in `space`.
     /// A device names a space by the lineage it files the row under, the deployment's rows by its
     /// hosted id (docs/spec/storage/ids.md, First).
@@ -1987,7 +2022,7 @@ impl Rooms {
                 let Some(space) = self.inside.get(other).cloned().flatten() else {
                     return Ok(());
                 };
-                let Some(id) = self.membership(other, &space)? else {
+                let Some(id) = self.sheeted(at, other, &space)? else {
                     return Ok(());
                 };
                 self.call(
