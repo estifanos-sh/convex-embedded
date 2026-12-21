@@ -1,6 +1,6 @@
 //! docs/spec/sync/keys.yaml, Ordered, Borne
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use remote::{KeyringAnswer, KeyringAppend};
 use seal::layout::{Entry, Name, Op};
@@ -33,7 +33,7 @@ enum Carried {
 pub(crate) struct Unsent {
     partition: String,
     sending: BTreeMap<u64, (KeyringUnsent, Vec<u8>, Option<Carrier>)>,
-    again: Vec<(KeyringUnsent, Vec<u8>)>,
+    again: VecDeque<(KeyringUnsent, Vec<u8>)>,
     appends: Vec<KeyringAppend>,
     next: u64,
     /// docs/spec/sync/keys.yaml, Borne
@@ -67,7 +67,7 @@ impl Unsent {
         let mut unsent = Self {
             partition: partition.to_owned(),
             sending: BTreeMap::new(),
-            again: Vec::new(),
+            again: VecDeque::new(),
             appends: Vec::new(),
             next: 0,
             owed: roots.keys().copied().collect(),
@@ -79,7 +79,7 @@ impl Unsent {
         let mut gone = Vec::new();
         for record in held.unsent {
             match bytes.get(&(record.root, record.key, record.sender.clone())) {
-                Some(bytes) => unsent.again.push((record, bytes.clone())),
+                Some(bytes) => unsent.again.push_back((record, bytes.clone())),
                 None => gone.push(record),
             }
         }
@@ -212,8 +212,10 @@ impl Unsent {
         &mut self,
         store: &storage::Step<'_>,
     ) -> Result<Vec<KeyringAppend>, StorageError> {
-        for root in std::mem::take(&mut self.owed) {
-            let Carried::Rides(carrier) = self.carried(store, &root)? else {
+        while let Some(root) = self.owed.first().copied() {
+            let ridden = self.carried(store, &root)?;
+            self.owed.remove(&root);
+            let Carried::Rides(carrier) = ridden else {
                 continue;
             };
             let calls = self
@@ -225,8 +227,12 @@ impl Unsent {
                 self.flying.insert(id, root);
             }
         }
-        for (record, bytes) in std::mem::take(&mut self.again) {
-            match self.carried(store, &record.root)? {
+        while let Some((record, _)) = self.again.front() {
+            let ridden = self.carried(store, &record.root)?;
+            let Some((record, bytes)) = self.again.pop_front() else {
+                break;
+            };
+            match ridden {
                 Carried::Rides(carrier) => self.send(record, bytes, Some(carrier)),
                 Carried::Alone => self.send(record, bytes, None),
                 Carried::Refused => self.unkept.push(record),
@@ -260,7 +266,7 @@ impl Unsent {
                 if kept {
                     self.unkept.push(record);
                 } else {
-                    self.again.push((record, bytes));
+                    self.again.push_back((record, bytes));
                 }
             }
         }
