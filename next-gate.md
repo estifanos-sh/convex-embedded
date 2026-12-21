@@ -22,3 +22,7 @@
 - 23:36Z protocol-a dcf4fff2 + protocol-a-driver 9950bce3 -> Astra re-check, gate after b456
 - 23:46Z queue: dormant-read 0b3444dc (Astra reviewing)
 - 23:47Z dormant-read OUT (Astra FIX: probe before guards)
+- 23:49Z b459 queue: outcome-race b8eda7ff (on admitted, already on main)
+- 23:50Z b459 queue += keyring-batch-2 be321bde (3)
+- 23:52Z b459 queue += oracle-domains 1f482766 (on outcome-race)
+- 23:54Z b459 queue += table 1e1a449c (2), closed-saved 30488dc9. main red row: PartitionedLane react (durable)
