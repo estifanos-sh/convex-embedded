@@ -479,6 +479,13 @@ impl Bench {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub fn pay(&mut self) -> Result<bool, String> {
+        self.keys
+            .joined(&mut self.entropy)
+            .map_err(|error| error.to_string())
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn shown(&self) -> Option<[u8; seal::CODE]> {
@@ -826,6 +833,12 @@ impl Bench {
     #[must_use]
     pub fn vouches(&self) -> u64 {
         self.keys.vouches.get()
+    }
+
+    /// docs/spec/sync/sealer.yaml, Counted
+    #[must_use]
+    pub fn scanned(&self) -> u64 {
+        self.keys.scanned.get()
     }
 
     /// docs/spec/sync/sealer.yaml, Counted

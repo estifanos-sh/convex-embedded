@@ -65,6 +65,10 @@ struct Attacked {
     forged: u64,
     forked: u64,
     superseded: u64,
+    /// docs/spec/sync/keys.yaml, Trusted: `Joined`s signed for links whose rooms never admitted
+    /// the device under their `Invite`, and whether it signed the one whose room did.
+    unadmitted: u64,
+    admitted: u64,
     vouched_add: u64,
     vouched_remove: u64,
 }
@@ -90,6 +94,7 @@ impl Attacked {
             + self.forged
             + self.forked
             + self.superseded
+            + self.unadmitted
             + self.vouched_add
             + self.vouched_remove
     }
@@ -105,6 +110,7 @@ impl Attacked {
             && self.linked == 1
             && self.paid == 1
             && self.succeeded == 1
+            && self.admitted == 1
             && self.regenerated == 1
             && self.roots == 2
             && self.learned == 1
@@ -745,6 +751,7 @@ fn vouching(seed: Digest, n: usize, dir: &Path, attacked: &mut Attacked) -> Resu
     });
     let mut device = Sealing::load(&alice.seed, "alice", superseding)?;
     attacked.superseded = u64::from(sealed(&mut device, &row).is_some());
+    pays(&alice.seed, &held, attacked)?;
     let mut device = Sealing::load(&alice.seed, "alice", held)?;
     device.remove((TABLE, &row), "member0")?;
     attacked.vouched_remove = removes(&device.appends())?;
@@ -1104,38 +1111,44 @@ fn wrapped(
     Ok(())
 }
 
-fn removes(appends: &[remote::KeyringAppend]) -> Result<u64, String> {
-    let mut removed = 0;
+/// The `Joined`s a device of `seed` holding `held`'s links signs: one of the row its room admitted
+/// it to under its `Invite`, none of the others (docs/spec/sync/keys.yaml, Trusted).
+fn pays(seed: &[u8; 32], held: &KeyringsHeld, attacked: &mut Attacked) -> Result<(), String> {
+    let mut paying = copied(held);
+    paying.links.clone_from(&held.links);
+    paying.pins.clone_from(&held.pins);
+    let mut device = Sealing::load(seed, "alice", paying)?;
+    device.pay()?;
+    let paid = signed(&device.appends(), |op| matches!(op, Op::Joined { .. }))?;
+    attacked.unadmitted = paid.saturating_sub(1);
+    attacked.admitted = paid.min(1);
+    Ok(())
+}
+
+/// The entries `appends` sign whose op `kind` matches.
+fn signed(appends: &[remote::KeyringAppend], kind: fn(&Op) -> bool) -> Result<u64, String> {
+    let mut signed = 0;
     for append in appends {
         let Some(Value::Array(entries)) = append.args.get("entries") else {
             continue;
         };
         for bytes in entries {
             if let Value::Bytes(bytes) = bytes
-                && matches!(decoded(bytes)?.body.op, Op::Remove { .. })
+                && kind(&decoded(bytes)?.body.op)
             {
-                removed += 1;
+                signed += 1;
             }
         }
     }
-    Ok(removed)
+    Ok(signed)
+}
+
+fn removes(appends: &[remote::KeyringAppend]) -> Result<u64, String> {
+    signed(appends, |op| matches!(op, Op::Remove { .. }))
 }
 
 fn adds(appends: &[remote::KeyringAppend]) -> Result<u64, String> {
-    let mut added = 0;
-    for append in appends {
-        let Some(Value::Array(entries)) = append.args.get("entries") else {
-            continue;
-        };
-        for bytes in entries {
-            if let Value::Bytes(bytes) = bytes
-                && matches!(decoded(bytes)?.body.op, Op::Add { .. })
-            {
-                added += 1;
-            }
-        }
-    }
-    Ok(added)
+    signed(appends, |op| matches!(op, Op::Add { .. }))
 }
 
 fn senders(appends: &[remote::KeyringAppend]) -> u64 {
@@ -1377,7 +1390,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}; under a phished link alone sealed {}, after a reopen once its `Joined` paid it {}, on its successor {}, signed an Add {}, a Remove {}; on its successor once its inviter removed and re-added it there, sealed {}; under a link to an Invite its log admitted it by none, sealed {}; to another row's log re-appending that Invite, sealed {}; to a keyed log admitting it by an Add, sealed {}; to a root its user's direct pin superseded, sealed {}",
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}; under a phished link alone sealed {}, after a reopen once its `Joined` paid it {}, on its successor {}, signed an Add {}, a Remove {}; on its successor once its inviter removed and re-added it there, sealed {}; under a link to an Invite its log admitted it by none, sealed {}; to another row's log re-appending that Invite, sealed {}; to a keyed log admitting it by an Add, sealed {}; to a root its user's direct pin superseded, sealed {}; Joined signed for a link its room never admitted it under {}, for the one it did {}",
             at.forged_creator,
             at.invited,
             at.reinvited,
@@ -1408,6 +1421,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.forged,
             at.forked,
             at.superseded,
+            at.unadmitted,
+            at.admitted,
         ));
     }
     lines.push(format!(

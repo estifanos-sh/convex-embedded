@@ -936,7 +936,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     let attacked = attacks::run(&mut lines)?;
     let unrooted = unrootable::run(&mut lines)?;
-    if needed::run(&mut lines)? && attacked && unrooted {
+    let opened = rotations(&mut lines)?;
+    if needed::run(&mut lines)? && attacked && unrooted && opened {
         Ok(lines)
     } else {
         for line in &lines {
@@ -944,6 +945,68 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         }
         Err("sealer: a gate is not held".to_owned())
     }
+}
+
+/// An account log of `n` generations past its first, a `Joined` sealed under each, as its
+/// device's store holds it: the generations its load read to open them (docs/spec/sync/keys.yaml,
+/// Trusted).
+fn rotated(n: u32) -> Result<u64, String> {
+    let mut entropy = Entropy::new([94; 32]);
+    let mut alice = Account::new(&mut entropy, "alice").map_err(fail)?;
+    // its `Linked`, whose member each later `Key` would wrap to as well
+    alice.log.pop();
+    let root = alice.root().map_err(fail)?;
+    let members = seal::committed(&[Account::recipient(&alice.device)]).map_err(fail)?;
+    for _ in 0..n {
+        let key = Key::fresh(&mut entropy).map_err(fail)?;
+        let published = key.holder().map_err(fail)?.published().clone();
+        let link = seal::link(&mut entropy, &root, &key, &alice.key).map_err(fail)?;
+        let rotation = Op::Key {
+            id: *key.id(),
+            recipient: published.clone(),
+            members,
+            prev: Some(link),
+        };
+        let tip = alice.anchor().map_err(fail)?.tip;
+        let rotated = Entry::signed(&alice.device, tip, None, rotation).map_err(fail)?;
+        alice.log.push(rotated);
+        let pin = seal::Pin {
+            room: entropy.draw(),
+            invite: entropy.draw(),
+            inviter: entropy.draw(),
+        };
+        let op =
+            seal::joined(&mut entropy, &root, &key, &alice.device.key(), &pin).map_err(fail)?;
+        let tip = alice.anchor().map_err(fail)?.tip;
+        let joined = Entry::signed(&alice.device, tip, None, op).map_err(fail)?;
+        alice.log.push(joined);
+        alice.public = seal::named(&published);
+        alice.published = published;
+        alice.key = key;
+    }
+    let mut held = KeyringsHeld::default();
+    alice.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let mut device = Sealing::load(&alice.seed, "alice", held)?;
+    device.pay()?;
+    Ok(device.scanned())
+}
+
+/// The account's `Joined`s opened on a cold load at `n` and `10n` generations, one under each:
+/// the generations read a `Joined`, flat (docs/spec/sync/keys.yaml, Trusted; principles.Cost).
+fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
+    let (small, large) = (rotated(10)?, rotated(100)?);
+    let per = (small.div_ceil(10), large.div_ceil(100));
+    let pass = per.0 > 0 && per.1 <= per.0.saturating_mul(2);
+    lines.push(bench_trace::gate(
+        "sealer: a cold load opening one Joined under each of n generations",
+        "generations read",
+        "a Joined",
+        (10, 100),
+        per,
+        "at most twice from n to 10n generations, and some read",
+        pass,
+    ));
+    Ok(pass)
 }
 
 /// A store the deployment delivered the vault `vault` and each membership row of it `members`

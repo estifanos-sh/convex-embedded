@@ -171,7 +171,8 @@ struct Invite {
     at: u64,
     by: Digest,
     signer: [u8; 32],
-    live: bool,
+    /// docs/spec/sync/keys.yaml, Invited, Trusted
+    voided: Option<u64>,
     /// docs/spec/sync/keys.yaml, Trusted
     entry: Digest,
 }
@@ -872,7 +873,7 @@ impl Log {
                         at: self.length,
                         by,
                         signer,
-                        live: true,
+                        voided: None,
                         entry: *tip,
                     },
                 );
@@ -941,7 +942,7 @@ impl Log {
                 self.entered.remove(&member.key);
                 // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Invited
                 for invite in self.invites.values_mut() {
-                    invite.live = false;
+                    invite.voided.get_or_insert(self.length);
                 }
                 if let Some(by) = account {
                     self.removers.insert(member.key, (signer, by));
@@ -1106,7 +1107,7 @@ impl Log {
         let held_invite = self
             .invites
             .get(invite)
-            .filter(|held| held.live)
+            .filter(|held| held.voided.is_none())
             .ok_or_else(|| SealError::unadmitted("a join of no live invite"))?;
         if !proves(&held_invite.key, proof, invite, member) {
             return Err(SealError::forged("a join's proof"));
@@ -1133,7 +1134,7 @@ impl Log {
             key: *member,
         })?;
         if let Some(held) = self.invites.get_mut(invite) {
-            held.live = false;
+            held.voided.get_or_insert(self.length);
         }
         self.removers.remove(member);
         self.removing.remove(member);
@@ -1179,7 +1180,7 @@ impl Log {
         }
         for invite in self.invites.values_mut() {
             if invite.by == *by && gone(&invite.signer) {
-                invite.live = false;
+                invite.voided.get_or_insert(self.length);
             }
         }
     }
@@ -1596,14 +1597,27 @@ impl Log {
     pub fn invite(&self, key: &[u8; 32]) -> Option<(&Digest, &[u8; 32])> {
         self.invites
             .iter()
-            .find(|(_, held)| held.live && held.key == *key)
+            .find(|(_, held)| held.voided.is_none() && held.key == *key)
             .map(|(digest, held)| (digest, &held.recipient))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier
     #[must_use]
     pub fn invite_at(&self, invite: &Digest) -> Option<(u64, bool)> {
-        self.invites.get(invite).map(|held| (held.at, held.live))
+        self.invites
+            .get(invite)
+            .map(|held| (held.at, held.voided.is_none()))
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    #[must_use]
+    pub fn admitted_while(&self, account: &Digest, invite: &Digest) -> bool {
+        let (Some(admission), Some(held)) =
+            (self.admissions.get(account), self.invites.get(invite))
+        else {
+            return false;
+        };
+        held.at < admission.at && held.voided.is_none_or(|voided| admission.at <= voided)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
@@ -1619,7 +1633,7 @@ impl Log {
     ) -> impl Iterator<Item = (&'a Digest, &'a [u8; 32])> + 'a {
         self.invites
             .iter()
-            .filter(|(_, invite)| invite.live && !invite.dropped(held))
+            .filter(|(_, invite)| invite.voided.is_none() && !invite.dropped(held))
             .map(|(digest, invite)| (digest, &invite.recipient))
     }
 

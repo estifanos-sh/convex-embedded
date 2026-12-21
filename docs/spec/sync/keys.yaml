@@ -89,8 +89,9 @@ Trusted:
     for an account that inviter admitted there; a re-appended `Invite` (Reappended) counts
     nowhere, and a successor whose `Succeeds` the log this device holds and verified witnessed
     (Succeeded) carries that log's link pins of an account until a `Remove` of that account in it, so a log the deployment serves in its place for the
-    same row holds no `Invite` it counts in. From the join's filing (Invited) the unlocking device
-    makes the pin durable as its own account's `Joined{nonce, sealed}`: the audience's root, the
+    same row holds no `Invite` it counts in. Once the audience's verified log admits its account while that
+    `Invite` is live, by its own `Invited` of it or by an entry before the one that voided it
+    (Invited), the unlocking device makes the pin durable as its own account's `Joined{nonce, sealed}`: the audience's root, the
     `Invite` entry's digest and the inviter's root, sealed AES-256-GCM-SIV under the account's
     generation newest at its place, its 16-byte tag last, the additional data its label
     `convex-embedded/seal/joined\0`, the account's root, that generation's id and the signer,
@@ -99,10 +100,11 @@ Trusted:
     (Appended). A device of the account whose store was emptied, or another device of it, opens the
     same link pins from the log once its generations open, at its load and as the log grows, and
     nothing the deployment writes gives one: a `Joined` grants nothing alone, a link pin of its
-    `Invite` counted only as above, never a direct pin. The device owes its `Joined` from the
-    filing until its account log orders it, and `keys.unlock` answers the join once it is ordered
-    (Unlock); one the log refuses on a tip stays unsigned until the tip moves
-    (principles.Explicit); a join the deployment refuses or voids before its audience admits the
+    `Invite` counted only as above, never a direct pin. The device owes its `Joined` from that
+    admission until its account log orders it, a later void of the invite included, and owes none
+    for a join refused or voided before it; one the log refuses on a tip stays unsigned until the
+    tip moves, its typed refusal answering a `keys.unlock` that waits on it (Unlock;
+    principles.Explicit); a join the deployment refuses or voids before its audience admits the
     account drops its link pin, and one it admitted keeps it until its `Joined` is ordered. A
     device holds its link pins by audience root and invite, so a trust check reads one audience's
     pins at a logarithmic cost however many audiences the device joined (principles.Cost);
@@ -960,9 +962,9 @@ Unlock:
     the log orders and verifies the append, and keeps its wrap in its store, so a restart offline
     opens it. The call waits until the act ends: the deployment
     orders and this device verifies the append, the host answers the slot, or the act is refused;
-    an invite's join ends once the deployment filed it and the account log orders its `Joined`
-    (Trusted), never on the audience's admission, which the application's own row of the invite
-    may wait on.
+    an invite's join ends once the deployment filed it, never on the audience's admission, which
+    the application's own row of the invite may wait on, and a start-over's once its `Invited` and
+    then its `Joined` are ordered (Trusted).
     An invite's call answers `{ audience, token }`, the audience row's id the escrow read named and
     the invite's token, which its text's seed derives (Invited), so the application finds its own
     row of the invite by the token it kept at mint; every other act answers `null`.

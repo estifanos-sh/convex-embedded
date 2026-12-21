@@ -841,9 +841,13 @@ impl Keys {
         };
         let before = joins.pins.len();
         for joined in fresh {
+            #[cfg(feature = "counters")]
+            self.scanned.set(self.scanned.get() + 1);
             let pin = keys
-                .iter()
-                .find(|(at, _)| *at == joined.generation)
+                .first()
+                .and_then(|(newest, _)| newest.checked_sub(joined.generation))
+                .and_then(|back| keys.get(usize::try_from(back).ok()?))
+                .filter(|(at, _)| *at == joined.generation)
                 .and_then(|(_, key)| {
                     seal::unjoined(&own, key, &joined.signer, (&joined.nonce, &joined.sealed)).ok()
                 });
@@ -877,38 +881,39 @@ impl Keys {
         let Some(joins) = self.joins.as_ref().map(|joins| &joins.pins) else {
             return Ok(false);
         };
-        let rooms: Vec<Option<Digest>> = self
+        // docs/spec/sync/keys.yaml, Trusted
+        let rooms: Vec<Option<(Digest, bool)>> = self
             .links
             .keys()
-            .map(|(name, _)| {
-                self.audiences
-                    .get(name)
-                    .and_then(|audience| audience.ring.root())
+            .map(|(name, invite)| {
+                let ring = &self.audiences.get(name)?.ring;
+                let admitted = ring.log.as_ref().is_some_and(|log| match ring.name() {
+                    Some(seal::layout::Name::Row { keyed: false, .. }) => {
+                        log.admitted_while(&own, invite)
+                    }
+                    _ => log.admitted_invite(&own) == Some(invite),
+                });
+                Some((ring.root()?, admitted))
             })
             .collect();
         let mut paid = Vec::new();
         let mut owed = Vec::new();
         for (((name, invite), link), room) in self.links.iter_mut().zip(rooms) {
-            let Some(room) = room else {
+            let Some((room, admitted)) = room else {
                 continue;
             };
             if joins.get(&(room, *invite)) == Some(&link.root) {
                 paid.push((name.clone(), *invite));
                 continue;
             }
-            // docs/spec/sync/keys.yaml, Trusted
-            if self
-                .entering
-                .get(&link.token)
-                .is_some_and(|join| !join.filed())
-            {
+            if !admitted {
                 continue;
             }
-            link.owe = match link.owe {
-                Owe::Asked(at) | Owe::Refused(at) if at != tip => Owe::Owed,
-                Owe::Asked(at) => Owe::Refused(at),
-                owe => owe,
-            };
+            if let Owe::Asked { tip: at, .. } | Owe::Refused { tip: at, .. } = link.owe
+                && at != tip
+            {
+                link.owe = Owe::Owed;
+            }
             if link.owe == Owe::Owed {
                 owed.push((
                     name.clone(),
@@ -938,10 +943,10 @@ impl Keys {
             .iter()
             .map(|(_, pin)| seal::joined(entropy, &own, &key, &device, pin))
             .collect::<Result<Vec<Op>, seal::SealError>>()?;
-        self.propose(&own, ops, Vec::new())?;
+        let id = self.propose(&own, ops, Vec::new())?;
         for (name, pin) in owed {
             if let Some(link) = self.links.get_mut(&(name, pin.invite)) {
-                link.owe = Owe::Asked(tip);
+                link.owe = Owe::Asked { tip, id };
             }
         }
         Ok(true)

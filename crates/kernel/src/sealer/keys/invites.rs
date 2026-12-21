@@ -83,7 +83,7 @@ impl Join {
         }
     }
 
-    pub(super) const fn filed(&self) -> bool {
+    const fn filed(&self) -> bool {
         matches!(self.stage, Stage::Filed { .. })
     }
 
@@ -106,11 +106,18 @@ pub(super) struct LinkPin {
 }
 
 /// docs/spec/sync/keys.yaml, Trusted; docs/spec/principles.yaml, Explicit
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Owe {
     Owed,
-    Asked(Digest),
-    Refused(Digest),
+    Asked {
+        tip: Digest,
+        id: u64,
+    },
+    Refused {
+        tip: Digest,
+        code: String,
+        message: String,
+    },
 }
 
 /// docs/spec/sync/keys.yaml, Trusted
@@ -473,6 +480,18 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn invite_refused(&mut self, id: u64, refusal: &remote::KeyringRefusal) {
+        // docs/spec/sync/keys.yaml, Trusted, Unlock
+        for link in self.links.values_mut() {
+            if let Owe::Asked { tip, id: asked } = link.owe
+                && asked == id
+            {
+                link.owe = Owe::Refused {
+                    tip,
+                    code: refusal.code.clone(),
+                    message: refusal.message.clone(),
+                };
+            }
+        }
         let acting = match self.act.as_mut() {
             Some(Act::Invite {
                 minted: Some((held, _)),
@@ -626,14 +645,18 @@ impl Keys {
             }
             // docs/spec/sync/keys.yaml, Unlock, Trusted
             Stage::Filed { .. } => match (entering.named(), over) {
-                (Some((name, invite)), false)
-                    if !self.links.contains_key(&(name.clone(), invite)) =>
+                (Some((name, invite)), _)
+                    if let Some(LinkPin {
+                        owe: Owe::Refused { code, message, .. },
+                        ..
+                    }) = self.links.get(&(name.clone(), invite)) =>
                 {
-                    Moved::Entered(Box::new(Entered {
-                        audience: name.1.clone(),
-                        token: token.to_owned(),
-                    }))
+                    answered(code, message.clone())
                 }
+                (Some((name, _)), false) => Moved::Entered(Box::new(Entered {
+                    audience: name.1.clone(),
+                    token: token.to_owned(),
+                })),
                 _ => Moved::Waits,
             },
             Stage::Sent { .. } | Stage::Lapsed => Moved::Waits,
