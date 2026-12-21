@@ -581,6 +581,7 @@ impl Core {
                 |budgets| &mut budgets.peer_turn,
                 |core, step| {
                     core.peers.turn(
+                        now,
                         (&core.store, step),
                         &core.slot,
                         core.replication.runtime(),

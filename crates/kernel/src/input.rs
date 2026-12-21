@@ -99,7 +99,7 @@ impl Core {
         match input {
             CoreInput::Frame { socket, text } => self.frame(socket, text, frames),
             input @ (CoreInput::Found { .. } | CoreInput::Browsed | CoreInput::Endpoint { .. }) => {
-                self.found(&input);
+                self.found(now, &input);
             }
             CoreInput::Observe { peers, keys, spans } => {
                 self.reports.observe(peers, keys);
@@ -134,7 +134,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened, Broken; docs/spec/sync/peers.yaml, Book
-    pub(super) fn found(&mut self, input: &CoreInput<'_>) {
+    pub(super) fn found(&mut self, now: Time, input: &CoreInput<'_>) {
         let writes = match input {
             CoreInput::Found { key, addresses } => {
                 match (
@@ -166,8 +166,15 @@ impl Core {
                 relay,
                 failure,
             } => {
-                self.peers
-                    .endpoint(*open, relay.clone(), failure.as_ref(), &mut self.outbox);
+                let mut draw = [0; 8];
+                draw.copy_from_slice(&self.entropy.read()[..8]);
+                self.peers.endpoint(
+                    *open,
+                    relay.clone(),
+                    failure.as_ref(),
+                    (now, u64::from_le_bytes(draw)),
+                    &mut self.outbox,
+                );
                 false
             }
             _ => false,

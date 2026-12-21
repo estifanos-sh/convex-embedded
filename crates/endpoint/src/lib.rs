@@ -1,6 +1,5 @@
 //! docs/spec/sync/peers.yaml, Room, Connection; docs/spec/principles.yaml, Events
 
-mod backoff;
 mod owed;
 pub mod peer;
 mod relay;
@@ -21,12 +20,12 @@ use noq_proto::{
     StreamEvent, StreamId, TransportConfig, VarInt,
 };
 
-pub use backoff::Backoff;
 pub use owed::Owed;
 pub use relay::{MESSAGE, Outbound};
 pub use socket::{Dial, Held, PROTOCOL, Socket, Told};
 pub use tls::GROUPS;
 pub use unsent::Unsent;
+pub use value::Backoff;
 
 use peer::{Connected, Effect, Side, State};
 use relay::{Received, Relay};

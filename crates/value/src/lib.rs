@@ -4,6 +4,7 @@
 // docs/engineering/shape.yaml, Types
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod backoff;
 mod codes;
 mod digest;
 mod domain;
@@ -33,6 +34,7 @@ mod writer;
 
 use std::fmt;
 
+pub use backoff::Backoff;
 pub use codes::{Codes, Stated};
 pub use digest::{Digest, Domain, Hasher, Hex, Keyed, Spelled};
 pub use encoded::Encoded;

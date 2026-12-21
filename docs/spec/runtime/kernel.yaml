@@ -94,7 +94,8 @@ Woken:
   rule: >-
     `Idle` names the one monotonic instant the host's single timer wakes the core at, replacing any
     it armed before: the earliest of a scheduled job's run time, a finished job's expiry, an action's
-    own time, the replication client's clocks and the reconnect backoff a wanted start waits for. A
+    own time, the replication client's clocks, the reconnect backoff a wanted start waits for and
+    the relay socket's reconnect a failed listen waits for (Listened). A
     wall instant is read against the turn's monotonic one and re-armed at every idle turn, so a step
     of the wall clock is corrected at the next.
   from: [Owes, sync/remote.Clocked, sync/driver.Inputs, principles.Events]
@@ -610,12 +611,22 @@ Listened:
     input ends; rehomed, that `unlisten` with the `listen` at the moved relay behind it; or
     failed. A `listen` the host could not open is answered closed with its failure
     (runtime/calls.yaml, Endpoint), which the core traces (`peer.listen`), and is asked again
-    only on an event: the device's key arriving, the network returning, or the home relay
-    moving. The listing (the relay, the partition's key, the device's key and its proof) and the
+    on an event: the device's key arriving, the network returning, the home relay moving, or the
+    relay socket's reconnect coming due, the clock Principle 3 leaves the peer transport
+    (sync/peers.yaml, Relayed), which a failed listen holds as its own wait, doubling with each
+    failure in a row and cleared by an open, and the core's wake names (Woken). The listing (the relay, the partition's key, the device's key and its proof) and the
     keys browsed for are derived again only on an event: the endpoint opening or closing, the
     rooms' members moving, or the key or partition changing (sync/peers.yaml, Book); a seat that
     failed part way is seated again at the next turn (sync/peers.yaml, Room).
-  from: [sync/peers.Scope, sync/peers.Room, sync/peers.Book, sync/peers.Admitted, principles.Events]
+  from:
+    [
+      sync/peers.Scope,
+      sync/peers.Room,
+      sync/peers.Book,
+      sync/peers.Admitted,
+      sync/peers.Relayed,
+      principles.Events,
+    ]
 
 Reported:
   rule: >-

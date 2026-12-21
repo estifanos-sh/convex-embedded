@@ -122,6 +122,7 @@ impl Core {
         let scheduled = [
             self.schedule.wake(now, &self.store, &mut self.broken),
             self.handlers.as_ref().and_then(Handlers::wake),
+            self.peers.wake(),
         ]
         .into_iter()
         .flatten()

@@ -9,6 +9,7 @@ use binding::{CoreEffect, CoreInput, HostFailure, PeersMember, PeersReport};
 use remote::Card;
 use remote::link::room::Moved;
 use storage::{EmbeddedStore, Owed, StorageError};
+use value::{Backoff, Time};
 
 use crate::client::Client;
 use crate::outbox::Outbox;
@@ -35,8 +36,10 @@ enum Endpoint {
         relay: Option<String>,
         home: Option<String>,
     },
+    /// docs/spec/runtime/kernel.yaml, Listened
     Failed {
         home: Option<String>,
+        at: f64,
     },
 }
 
@@ -68,6 +71,8 @@ pub(crate) struct Peers {
     listing: Option<Card>,
     /// docs/spec/runtime/kernel.yaml, Listened
     opened: bool,
+    /// docs/spec/runtime/kernel.yaml, Listened
+    listens: Backoff,
     /// docs/spec/runtime/kernel.yaml, Listened
     stale: bool,
     heard: Relay,
@@ -130,9 +135,21 @@ impl Peers {
         open: bool,
         relay: Option<String>,
         failure: Option<&HostFailure>,
+        (now, draw): (Time, u64),
         outbox: &mut Outbox,
     ) {
         self.opened |= open;
+        if open {
+            self.listens.served();
+        }
+        let mut failed = |home| Endpoint::Failed {
+            home,
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a wait of at most Clocks::LONGEST_MS milliseconds"
+            )]
+            at: now.mono_ms() + self.listens.wait(draw).as_millis() as f64,
+        };
         if open {
             self.rooms.reach();
         } else {
@@ -142,7 +159,9 @@ impl Peers {
         self.heard = Relay::Unheard;
         self.endpoint = match (std::mem::take(&mut self.endpoint), open) {
             (
-                Endpoint::Asked { home } | Endpoint::Open { home, .. } | Endpoint::Failed { home },
+                Endpoint::Asked { home }
+                | Endpoint::Open { home, .. }
+                | Endpoint::Failed { home, .. },
                 true,
             ) => Endpoint::Open { home, relay },
             (Endpoint::Closed, true) => Endpoint::Open {
@@ -152,10 +171,8 @@ impl Peers {
             (Endpoint::Fenced { .. }, true) => Endpoint::Fenced { relay },
             (Endpoint::Rehomed { home, .. }, true) => Endpoint::Rehomed { relay, home },
             (Endpoint::Rehomed { home, .. }, false) => Endpoint::Asked { home },
-            (Endpoint::Asked { home } | Endpoint::Failed { home }, false) => {
-                Endpoint::Failed { home }
-            }
-            (Endpoint::Open { home, .. }, false) if failure.is_some() => Endpoint::Failed { home },
+            (Endpoint::Asked { home } | Endpoint::Failed { home, .. }, false) => failed(home),
+            (Endpoint::Open { home, .. }, false) if failure.is_some() => failed(home),
             (Endpoint::Closed | Endpoint::Open { .. } | Endpoint::Fenced { .. }, false) => {
                 Endpoint::Closed
             }
@@ -180,6 +197,14 @@ impl Peers {
     fn retry(&mut self) {
         if matches!(self.endpoint, Endpoint::Failed { .. }) {
             self.endpoint = Endpoint::Closed;
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Listened
+    pub(crate) fn wake(&self) -> Option<f64> {
+        match self.endpoint {
+            Endpoint::Failed { at, .. } => Some(at),
+            _ => None,
         }
     }
 
@@ -410,14 +435,18 @@ impl Peers {
     #[inline(never)]
     fn stand(
         &mut self,
+        now: Time,
         store: &storage::Step<'_>,
         slot: &Slot,
         runtime: Option<(&str, &str)>,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         let listen = slot.listed().is_some();
+        if matches!(self.endpoint, Endpoint::Failed { at, .. } if at <= now.mono_ms()) {
+            self.endpoint = Endpoint::Closed;
+        }
         let stands = match &self.endpoint {
-            Endpoint::Open { home, .. } | Endpoint::Failed { home } => {
+            Endpoint::Open { home, .. } | Endpoint::Failed { home, .. } => {
                 listen && *home == Self::home(store, slot)?
             }
             Endpoint::Closed
@@ -457,6 +486,7 @@ impl Peers {
     #[inline(never)]
     pub(crate) fn turn(
         &mut self,
+        now: Time,
         (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         slot: &Slot,
         runtime: Option<(&str, &str)>,
@@ -468,7 +498,7 @@ impl Peers {
             self.rooms.principal = self.listing.as_ref().map(|card| card.principal.clone());
             self.rooms.rehome(step)?;
         }
-        self.stand(step, slot, runtime, outbox)?;
+        self.stand(now, step, slot, runtime, outbox)?;
         let seated = self.seat((store, step), slot, (outbox, online))?;
         self.unrendered.join(seated);
         self.browse(step, outbox)?;

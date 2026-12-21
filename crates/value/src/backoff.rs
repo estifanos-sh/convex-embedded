@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use value::Clocks;
+use crate::Clocks;
 
 #[derive(Debug, Default)]
 pub struct Backoff {
