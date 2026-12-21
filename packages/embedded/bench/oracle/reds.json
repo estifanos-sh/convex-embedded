@@ -290,7 +290,7 @@
   },
   {
     "side": "oracle",
-    "class": "agreed | device # reaching the deployment shows an outline of page # listing other blocks than its blocks page",
+    "class": "landed | device # reaching the deployment shows an outline of page # listing other blocks than its blocks page",
     "steps": [
       {
         "op": "block",
@@ -305,8 +305,8 @@
         "op": "quiet"
       }
     ],
-    "owner": "held pages (T-01a291cc)",
-    "cause": "a co-member's block reaching a device whose socket the deployment sends no transitions, its room frame taken: the outline lists the block and the blocks page does not, one release at two versions; hypothesis, not traced: the outline runs over the frame while the paginated blocks page waits on a transition. The blocks:type EMBEDDED_UNHELD (blocks removed) row's steps reach this tear first, and its keystroke lands in a block only one of the two shows, so that row is folded into this one"
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a co-member's blocks:insert, which writes the block and its page's orders row in one commit, reaching a device that is not taking transitions (a stalled socket; seed 30, entropy 30, a relaunch still reconnecting: [relaunch 1, block 0 page 0, quiet]): one release of that device lists the new block in its blocks page beside an outline whose orders row still names the version before, one transition at two versions (docs/spec/queries/watches.yaml, Late, Landed). Red alike with the field behind hold removed (crates/kernel/src/watches.rs), so no hold covers this window; hypothesis, not traced: the orders row's held blocks field is not yet asked when the blocks page lands."
   },
   {
     "side": "planted",
@@ -1456,17 +1456,6 @@
     ],
     "owner": "unkeyed-lookup (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a sealed call naming a hosted id the store maps to no row waits on a lookup of that id, whose answer runs or refuses it (docs/spec/fields/sealed.yaml, Looked, Unkeyed): with nothing asked, a call naming a space its device is no member of waited for good, and every mutation after it with it"
-  },
-  {
-    "side": "oracle",
-    "class": "launched | carol created a space in the turn her fresh device signed in: never settled; the deployment holds her membership false",
-    "steps": [
-      {
-        "op": "launch"
-      }
-    ],
-    "owner": "livelock (T-01a29249-b36a)",
-    "cause": "a new account's first create, made in its sign-in turn while its keys load, reruns every round: each run mints a fresh spaces id and asks _embedded/keyrings:find for it, whose answer wakes the next run (10,000 runs, never settled); the same create after the boot turn settles returns"
   },
   {
     "side": "planted",

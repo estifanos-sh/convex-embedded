@@ -22,7 +22,7 @@
 //! - **written**: a write the demo makes to a page or block its device shows is never refused or
 //!   failed (Principle 5);
 //! - **agreed**: a page view, one release of one client, lists each block once, and the same
-//!   blocks in its outline and its blocks page;
+//!   blocks in its outline and its blocks page; **landed**, so at the end of every core turn;
 //! - **marked**: no host finds two writes of one slot's marker asked at once, each a write the
 //!   core asked before the last was answered, and no frame leaves a device while its host's last
 //!   marker write was refused (docs/spec/storage/durability.md, Marker);
@@ -1748,12 +1748,15 @@ impl Rooms {
 
     /// The last answer device `at`'s core published to subscriber `watch`.
     fn answer(&self, at: usize, watch: u32) -> Option<&CoreAnswer> {
-        self.world
-            .peers
-            .get(at)?
-            .driven
-            .published
-            .as_ref()?
+        self.released(at, watch, usize::MAX)
+    }
+
+    /// [`Self::answer`] as device `at`'s core had released it once its first `upto` publications
+    /// went out: what its clients showed at the end of that turn.
+    fn released(&self, at: usize, watch: u32, upto: usize) -> Option<&CoreAnswer> {
+        let published = self.world.peers.get(at)?.driven.published.as_ref()?;
+        published
+            .get(..upto.min(published.len()))?
             .iter()
             .rev()
             .find(|publication| publication.subscribers.contains(&watch))?
@@ -1772,14 +1775,14 @@ impl Rooms {
 
     /// The blocks device `at`'s view of `page` lists, every page it loaded in order: `None` until
     /// its first page answered.
-    fn paged(&self, at: usize, page: usize) -> Option<Vec<Value>> {
+    fn paged(&self, at: usize, page: usize, upto: usize) -> Option<Vec<Value>> {
         let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
         let mut rows = Vec::new();
         for (loaded, watch) in std::iter::once(view.blocks)
             .chain(view.more.iter().copied())
             .enumerate()
         {
-            let answered = match self.answer(at, watch) {
+            let answered = match self.released(at, watch, upto) {
                 Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
                 _ => None,
             };
@@ -1807,7 +1810,7 @@ impl Rooms {
     /// The block `key` as device `at`'s view of its page lists it.
     fn listed(&self, at: usize, block: usize) -> Option<Object> {
         let made = self.blocks.get(block)?;
-        let rows = self.paged(at, made.page)?;
+        let rows = self.paged(at, made.page, usize::MAX)?;
         rows.iter().find_map(|row| keyed(row, &made.key)).cloned()
     }
 
@@ -3576,7 +3579,7 @@ impl Rooms {
                         format!("device {at} shows page {page} with no meta"),
                     ));
                 }
-                if let Some(found) = self.agreed(at, page) {
+                if let Some(found) = self.agreed(at, page, usize::MAX) {
                     return Some(("agreed", found));
                 }
             }
@@ -3586,16 +3589,27 @@ impl Rooms {
 
     /// Whether device `at`'s view of `page`, one release of one client, lists each block once
     /// and the same blocks in its outline and its blocks page (docs/spec/queries/watches.yaml,
-    /// Landed; docs/spec/queries/pagination.yaml, Provisional): what it found where not.
-    fn agreed(&self, at: usize, page: usize) -> Option<String> {
-        let listed = self.pages.get(page)?.views.get(at)?.as_ref()?.blocks;
-        let Value::Array(orders) = (match self.answer(at, listed + 2)? {
+    /// Landed; docs/spec/queries/pagination.yaml, Provisional), as its core had released it after
+    /// its first `upto` publications: what it found where not.
+    fn agreed(&self, at: usize, page: usize, upto: usize) -> Option<String> {
+        let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
+        // A view still loading a page lists the prefix it loaded beside a whole outline
+        // (docs/spec/queries/pagination.yaml, Provisional).
+        if view
+            .more
+            .iter()
+            .any(|watch| self.released(at, *watch, upto).is_none())
+        {
+            return None;
+        }
+        let listed = view.blocks;
+        let Value::Array(orders) = (match self.released(at, listed + 2, upto)? {
             CoreAnswer::Returned { value } => Value::decode(value).ok()?,
             _ => return None,
         }) else {
             return None;
         };
-        let rows = self.paged(at, page)?;
+        let rows = self.paged(at, page, upto)?;
         let text = |value: &Value| match value {
             Value::String(text) => Some(text.clone()),
             _ => None,
@@ -3643,7 +3657,33 @@ impl Rooms {
     /// The step `act` taken and checked: the check that failed, if one did.
     pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
         self.act(act)?;
+        if let Some(found) = self.landed() {
+            return Ok(Some(("landed", found)));
+        }
         Ok(self.check())
+    }
+
+    /// Whether each view, at the end of every core turn the step took, agreed (**landed**): a
+    /// transition's pages land in one turn and a held field of a landed row a turn later, so a
+    /// release between them shows one transition at two versions (docs/spec/queries/watches.yaml,
+    /// Late, Landed). What it found where one did not.
+    fn landed(&mut self) -> Option<String> {
+        for at in 0..DEVICES {
+            let turns = self
+                .world
+                .peers
+                .get_mut(at)
+                .and_then(|peer| peer.driven.turns.as_mut())
+                .map_or_else(Vec::new, std::mem::take);
+            for upto in turns {
+                for page in 0..self.pages.len() {
+                    if let Some(found) = self.agreed(at, page, upto) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
     }
 }
 

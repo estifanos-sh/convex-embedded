@@ -106,10 +106,10 @@ pub(super) struct Driven {
     /// Each call settled and what the core had published for every watch as it settled, kept
     /// only for a gate that reads them.
     pub(super) settles: Option<Vec<Settlement>>,
-    /// What the core had published for every watch at the end of each reply that published any,
-    /// one entry a turn, kept only for a gate that reads them (docs/spec/queries/watches.yaml,
-    /// Landed, Transition).
-    pub(super) turns: Option<Vec<BTreeMap<u32, Vec<u8>>>>,
+    /// The length of `published` at the end of each release that published any, a `landed` effect
+    /// or the reply's end closing it, kept only for a gate that reads them
+    /// (docs/spec/queries/watches.yaml, Landed, Transition).
+    pub(super) turns: Option<Vec<usize>>,
     /// The store it opened, and the root its install placed, which [`Self::reopen`] opens again.
     db: String,
     root: Option<String>,
@@ -504,7 +504,13 @@ impl Driven {
                     CoreEffect::Log { provider, .. } => {
                         *logged.entry(provider).or_default() += 1;
                     }
-                    CoreEffect::Landed { at } => *landed = Some(at),
+                    CoreEffect::Landed { at } => {
+                        *landed = Some(at);
+                        if publishing && let Some(turns) = turns.as_mut() {
+                            turns.push(published.as_ref().map_or(0, Vec::len));
+                        }
+                        publishing = false;
+                    }
                     effect @ (CoreEffect::Connect { .. } | CoreEffect::Send { .. }) if plays => {
                         wire.push(effect);
                     }
@@ -591,7 +597,7 @@ impl Driven {
                 }
             }
             if publishing && let Some(turns) = turns.as_mut() {
-                turns.push(held.clone());
+                turns.push(published.as_ref().map_or(0, Vec::len));
             }
             Ok(busy)
         })

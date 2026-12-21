@@ -199,6 +199,7 @@ impl Peer {
         self.driven.peered.get_or_insert_with(Vec::new);
         self.driven.others.get_or_insert_with(Vec::new);
         self.driven.published.get_or_insert_with(Vec::new);
+        self.driven.turns.get_or_insert_with(Vec::new);
         self.socket = None;
         self.endpoint = false;
         let arrive = self.driven.next_call();
