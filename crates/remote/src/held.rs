@@ -787,12 +787,13 @@ impl Held {
                 }
                 true
             }
+            // docs/spec/fields/log.yaml, Unlanded
             Some((Some(_), _)) => {
                 holding.answered = None;
                 mark(&mut self.dirty, name);
-                false
+                held.seeded()
             }
-            None | Some((None, _)) => false,
+            None | Some((None, _)) => held.seeded(),
         };
         self.waiting |= !keyed;
         Ok(keyed)

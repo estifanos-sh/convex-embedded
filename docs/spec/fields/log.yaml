@@ -237,7 +237,8 @@ Reseeded:
     replaced, deleting that state's bodies and maps, and folds the rows logged since on it: a row
     keyed against a control version the re-seed replaced (one below `seeded`, or another
     derivation at its counter) folds to nothing, for the outside write committed after it and
-    overwrote what it wrote. A device never sends such a row: it is re-keyed (Unlanded). A member's
+    overwrote what it wrote. A device's row keyed on a seed the control no longer holds is answered
+    re-keyed, and its record runs at head (Unlanded). A member's
     pending row another writer placed (sync/peers.yaml, Placed) that names an incarnation the
     landing's control neither holds nor maps is keyed against a replaced version too: the landing
     that replaces the control forgets it, as the deployment folds it to nothing, and never re-keys
@@ -1409,20 +1410,16 @@ Unlanded:
     under, so what a later write costs is its own until a page hands another, and one a page handed
     since stands: that write is unlanded anew, and a bound the read already answered applies that answer again at once, for no other
     will come. A held field (fields/merge.yaml, Holds) lands no log: a write of one whose
-    chunks the device has not landed commits on its own seed of the row's value, each item and
-    char keyed by its position in that value under a writer slot no dictionary holds, an item the
-    value names by an `_id` keeping that id, so the application writes back the ids it read, and
-    its record goes at once, as Convex's client sends a mutation waiting on no query
-    (principles.Convex), carrying the digest of that value. At the record's place the fold re-keys
-    it at the head: where the head renders the value of that digest, each seed position names the
-    item or char at that position in the head, found through the counts its directory keeps, so a
-    record of k ops over a field of n items re-keys in k log n (principles.Cost), and the record
-    folds as one the device keyed on the head would (`lean/Embedded/Rekey.lean`, `rekey_seed`).
-    One rule for every kind, for a char has no `_id` and a position names it as it names an item.
-    Where the head renders another value, a landing or an outside write moved the field since the
-    device's seed, and a position would name another item (`rekey_moved`): the deployment keeps no
-    state the head moved past, so the record runs at head as plain Convex and is kept as a
-    revision (fields/merge.yaml, Head), its write replacing the field as Convex's `patch` does.
+    chunks the device has not landed commits on its own seed of the row's value, the first state
+    that value is born as (fields/merge.yaml, Born), so the application writes back the ids it read,
+    and its record goes at once keyed on that seed, as Convex's client sends a mutation waiting on
+    no query (principles.Convex). At the record's place, a record whose seed is the control's folds
+    as one keyed on the field's first state; one whose seed the control does not hold, a landing or
+    an outside write having moved the field since the value the device seeded from, runs at head as
+    plain Convex and is kept as a revision (fields/merge.yaml, Head), for the deployment keeps no
+    state its head moved past. Where the head still renders that value nothing landed since, and
+    the run at head compiles exactly the device's edits, an item it moved moving
+    (fields/kinds.yaml, Diff).
     A held field of a row in a room this end holds is prepared from its online disclosure, or the room's opening over a row already disclosed: its canonical chunks
     are asked for then, though no record of this device's waits on them. A field a co-member's
     room record places into before that preparation is seeded from the row's value so too,
@@ -1557,7 +1554,6 @@ Unlanded:
       principles.NoLoss,
       principles.Deterministic,
       principles.Events,
-      principles.Cost,
     ]
   source:
     - name: Myers diff

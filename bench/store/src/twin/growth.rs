@@ -702,9 +702,13 @@ impl Baseline {
         if let Some(seen) = self.seen.get_mut(at) {
             *seen = true;
         }
-        self.listed
-            .get(at)
-            .filter(|row| (growth * 10.0).round() / 10.0 <= row.growth)
+        // A red from 0 is listed at `f64::MAX`, the most a JSON number holds.
+        let growth = if growth.is_finite() {
+            (growth * 10.0).round() / 10.0
+        } else {
+            f64::MAX
+        };
+        self.listed.get(at).filter(|row| growth <= row.growth)
     }
 
     /// Prints each row of a (kind, axis) `swept` that found no red, but where `failed` names it,
