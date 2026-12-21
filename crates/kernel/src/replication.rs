@@ -446,6 +446,7 @@ impl Core {
             return;
         };
         let entropy = Entropy::new(self.entropy.read());
+        let mismatched = self.replication.mismatched();
         let ClientState::Idle(operations) = &mut self.client else {
             return;
         };
@@ -460,6 +461,7 @@ impl Core {
             entropy,
             now,
             operations,
+            mismatched,
         );
         #[cfg(feature = "counters")]
         let opened = opened.and_then(|client| {

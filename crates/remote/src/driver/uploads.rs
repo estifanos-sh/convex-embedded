@@ -298,7 +298,6 @@ impl Uploads {
         hold: bool,
     ) -> RemoteResult<Option<Settled>> {
         let own = matches!(self.step, Step::Posted { op: posting, .. } if posting == op);
-        let hold = hold && !session.ops.mismatched;
         let Some(posted) = session.ops.post(op)? else {
             return Ok(None);
         };

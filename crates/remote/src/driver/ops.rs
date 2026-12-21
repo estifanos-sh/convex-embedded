@@ -151,8 +151,6 @@ pub struct Operations {
     pub(crate) stale: usize,
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) reconnect: Reconnect,
-    /// docs/spec/sync/replication.yaml, Mismatch
-    pub(crate) mismatched: bool,
 }
 
 impl Operations {

@@ -138,8 +138,16 @@ pub fn open(
     let config = RemoteConfig::new(
         DeploymentUrl::parse("http://127.0.0.1:9").map_err(|error| error.to_string())?,
     );
-    RemoteDriver::open(config, store, entropy, value::Time::ZERO, operations, 0)
-        .map_err(|error| error.to_string())
+    RemoteDriver::open(
+        config,
+        store,
+        entropy,
+        value::Time::ZERO,
+        operations,
+        0,
+        false,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Connects the socket `driver` opened for: the socket, and the frame that answers its opening

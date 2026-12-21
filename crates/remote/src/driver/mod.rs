@@ -393,10 +393,14 @@ enum Identity {
     /// docs/spec/sync/remote.yaml, Identified
     Paused {
         held: Vec<Parked>,
+        /// docs/spec/sync/replication.yaml, Mismatch
+        mismatched: bool,
     },
     /// docs/spec/sync/remote.yaml, Identified
     Unaccepted {
         held: Vec<Parked>,
+        /// docs/spec/sync/replication.yaml, Mismatch
+        mismatched: bool,
     },
     Accepted,
 }
@@ -532,6 +536,7 @@ impl RemoteDriver {
         now: value::Time,
         operations: Operations,
         reader: u64,
+        mismatched: bool,
     ) -> RemoteResult<Self> {
         let provider = config.provider;
         let mut driver = Self {
@@ -552,7 +557,10 @@ impl RemoteDriver {
             attach: Retry::Clear,
             last_observed_pending: None,
             replay: Replay::Unchecked,
-            identity: Identity::Paused { held: Vec::new() },
+            identity: Identity::Paused {
+                held: Vec::new(),
+                mismatched,
+            },
             reader,
             reset: Reset::Clear,
             settled: Settled::Kept,
@@ -961,6 +969,20 @@ impl RemoteDriver {
         !matches!(self.identity, Identity::Accepted)
     }
 
+    /// docs/spec/sync/replication.yaml, Mismatch
+    const fn mismatched(&self) -> bool {
+        matches!(
+            self.identity,
+            Identity::Paused {
+                mismatched: true,
+                ..
+            } | Identity::Unaccepted {
+                mismatched: true,
+                ..
+            }
+        )
+    }
+
     /// docs/spec/sync/remote.yaml, Clocked
     #[must_use]
     pub fn wake(&self) -> Option<Wake> {
@@ -1083,7 +1105,8 @@ impl RemoteDriver {
         match *next {
             // docs/spec/sync/auth/switch.yaml, Paused
             Next::Upload(op, ref reply) => {
-                let hold = !matches!(self.identity, Identity::Unaccepted { .. });
+                let hold =
+                    !matches!(self.identity, Identity::Unaccepted { .. }) && !self.mismatched();
                 self.uploads
                     .uploaded(&mut self.session, op, reply, hold)
                     .map(|settled| Some(settled.map_or(Next::Turn, Next::Settled)))
@@ -1569,7 +1592,10 @@ impl RemoteDriver {
     /// docs/spec/sync/auth/switch.yaml, Paused
     fn pause(&mut self) {
         if let Identity::Accepted = self.identity {
-            self.identity = Identity::Paused { held: Vec::new() };
+            self.identity = Identity::Paused {
+                held: Vec::new(),
+                mismatched: false,
+            };
         }
         self.pushes.rebind();
         self.uploads.rebind();
@@ -1660,7 +1686,6 @@ impl RemoteDriver {
         self.keyrings.ended(sent);
         let mismatched =
             matches!(&ended, Err(exit) if matches!(exit.ending, crate::Halt::Mismatch(_)));
-        self.session.ops.mismatched |= mismatched;
         if ended.is_err() && !mismatched {
             // docs/spec/sync/remote.yaml, Ended
             let session = &mut self.session;
@@ -1838,10 +1863,14 @@ impl RemoteDriver {
             .get(&subscriber)
             .is_none_or(|result| Session::identity_answer(result).is_err());
         self.identity = match std::mem::replace(&mut self.identity, Identity::Accepted) {
-            Identity::Paused { held } | Identity::Unaccepted { held } if unaccepted => {
-                Identity::Unaccepted { held }
+            Identity::Paused { held, mismatched } | Identity::Unaccepted { held, mismatched }
+                if unaccepted =>
+            {
+                Identity::Unaccepted { held, mismatched }
             }
-            Identity::Paused { held } | Identity::Unaccepted { held } => Identity::Paused { held },
+            Identity::Paused { held, mismatched } | Identity::Unaccepted { held, mismatched } => {
+                Identity::Paused { held, mismatched }
+            }
             Identity::Accepted => Identity::Accepted,
         };
         if unaccepted {
@@ -1917,7 +1946,11 @@ impl RemoteDriver {
             if let Some(mismatch) = Session::mismatched(results.get(&subscriber)) {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
                 self.session.ops.park(subscriber, waiter, stamp);
-                self.session.ops.mismatched = true;
+                if let Identity::Paused { mismatched, .. }
+                | Identity::Unaccepted { mismatched, .. } = &mut self.identity
+                {
+                    *mismatched = true;
+                }
                 self.answer(call, Err(mismatch));
                 return Ok(Next::Transition);
             }
@@ -2063,8 +2096,8 @@ impl RemoteDriver {
         match (&mut self.identity, waiter) {
             // docs/spec/sync/remote.yaml, Identified
             (Identity::Unaccepted { .. }, Waiter::Push) => return Ok(()),
-            (Identity::Unaccepted { held }, Waiter::Seed { .. } | Waiter::Upload)
-            | (Identity::Paused { held }, Waiter::Seed { .. }) => {
+            (Identity::Unaccepted { held, .. }, Waiter::Seed { .. } | Waiter::Upload)
+            | (Identity::Paused { held, .. }, Waiter::Seed { .. }) => {
                 held.push((waiter, result, at));
                 return Ok(());
             }
@@ -2142,10 +2175,11 @@ impl RemoteDriver {
         {
             return Err(error.clone().into());
         }
-        self.session.ops.mismatched &= answer.is_err();
         // docs/spec/sync/auth/switch.yaml, Ends
         if leaving {
-            if let Identity::Paused { held } | Identity::Unaccepted { held } = &mut self.identity {
+            if let Identity::Paused { held, .. } | Identity::Unaccepted { held, .. } =
+                &mut self.identity
+            {
                 held.clear();
             }
             let ended = answer.as_ref().map(|_| ()).map_err(RemoteExit::from);
@@ -2170,7 +2204,7 @@ impl RemoteDriver {
             self.hosted.rebind(&mut self.session);
         }
         if accepted
-            && let Identity::Paused { held } | Identity::Unaccepted { held } =
+            && let Identity::Paused { held, .. } | Identity::Unaccepted { held, .. } =
                 std::mem::replace(&mut self.identity, Identity::Accepted)
         {
             if !self.session.refused() {
@@ -2251,14 +2285,14 @@ impl RemoteDriver {
     /// docs/spec/sync/remote.yaml, Turn
     fn turn(&mut self, tick: &mut RemoteTick) -> RemoteResult<Next> {
         self.require_attempts_resolved()?;
-        if self.session.ops.mismatched {
+        if self.mismatched() {
             return Ok(Next::Fields(false));
         }
         self.lanes(tick)
     }
 
     fn fields(&mut self, tick: &mut RemoteTick, dispatch: bool) -> RemoteResult<()> {
-        let mismatched = self.session.ops.mismatched;
+        let mismatched = self.mismatched();
         if dispatch {
             self.settle_and_dispatch(tick)?;
         }
@@ -2284,7 +2318,7 @@ impl RemoteDriver {
     }
 
     fn flush(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        let mismatched = self.session.ops.mismatched;
+        let mismatched = self.mismatched();
         self.keyrings.closed(self.session.socket());
         if !mismatched && !self.authenticating() {
             self.directory.turn(&mut self.session)?;
@@ -2586,7 +2620,7 @@ impl RemoteDriver {
         if !self.hosted.landing() {
             return;
         }
-        let through = if self.rows.scoped() && !self.session.ops.mismatched {
+        let through = if self.rows.scoped() && !self.mismatched() {
             self.through().filter(|_| !self.pushes.trailing())
         } else {
             self.session.results_ts

@@ -190,6 +190,7 @@ impl Client {
         entropy: Entropy,
         now: Time,
         operations: &mut Operations,
+        mismatched: bool,
     ) -> Result<Self, Failure> {
         let mut config = RemoteConfig::try_from(options)?;
         config.provider = provider.map(|(provider, _)| provider);
@@ -201,6 +202,7 @@ impl Client {
                 now,
                 std::mem::take(operations),
                 Caller::Identity.id(),
+                mismatched,
             )
             .map_err(Failure::from)?,
             arrived: 0,
