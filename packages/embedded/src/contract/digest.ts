@@ -196,9 +196,9 @@ export const DIGEST_DECLARATION = {
     about: "A room author's chain through its frames: the chain before a frame, then its digest.",
   },
   roomBody: {
-    path: "sync/room-body",
+    path: "sync/room-lineage-body",
     hash: "sha256",
-    about: "A room frame's body: the room and the frame's writes.",
+    about: "A room frame's body: the room and the frame's writes, each row named by its lineage.",
   },
   roomSource: {
     path: "sync/room-source",

@@ -8,9 +8,7 @@ use super::Txn;
 use crate::error::StorageError;
 use crate::keyspace::key::{Fields, Key};
 use crate::keyspace::names::{ABSENT, Kind};
-use crate::room::{
-    CellKey, Effect, Epoch, Keep, Render, Room, RowKey, RowState, Signed, UnitKey, Write,
-};
+use crate::room::{CellKey, Effect, Epoch, Keep, Render, Room, RowKey, RowState, UnitKey, Write};
 
 type Read = BTreeMap<(String, String, String), Option<Vec<u8>>>;
 
@@ -232,13 +230,6 @@ impl Facts<'_, '_> {
         }
     }
 
-    /// docs/spec/storage/ids.md, First, Settled
-    #[must_use]
-    pub fn wired<'r>(&self, table: &str, row: &'r str) -> Cow<'r, str> {
-        self.held(self.txn.id_wired(table, row))
-            .unwrap_or(Cow::Borrowed(row))
-    }
-
     #[must_use]
     pub fn cell(
         &self,
@@ -269,16 +260,7 @@ impl Facts<'_, '_> {
         effect: Effect,
     ) -> Option<Write> {
         let cell = self.cell((table, row, field), own, epoch, true)?;
-        let spelling = if cell.unit.row == row_key(row) {
-            Signed::Filed
-        } else {
-            Signed::Hosted
-        };
-        Some(Write {
-            cell,
-            effect,
-            spelling,
-        })
+        Some(Write { cell, effect })
     }
 
     #[must_use]
@@ -408,7 +390,6 @@ impl Stood {
         let Some(image) = txn.doc_image(table, id)? else {
             return Ok(());
         };
-        let wired = txn.id_wired(table, id)?.into_owned();
         let rows = if deleted {
             &mut self.deleted
         } else {
@@ -416,7 +397,7 @@ impl Stood {
         };
         rows.entry(table.to_owned())
             .or_default()
-            .insert(wired, image);
+            .insert(id.to_owned(), image);
         Ok(())
     }
 }
@@ -572,44 +553,12 @@ impl<'e, 't> Event<'e, 't> {
     pub fn push(
         &self,
         mutation_id: &str,
-        mut written: crate::types::Writes,
+        written: crate::types::Writes,
     ) -> Result<Option<(crate::push::Push, crate::types::Writes)>, StorageError> {
-        let Some(mut push) = self.txn.queued_push(mutation_id)? else {
-            return Ok(None);
-        };
-        let hosted = |table: &str, id: &mut String| -> Result<(), StorageError> {
-            let wired = self.txn.id_wired(table, id)?.into_owned();
-            *id = wired;
-            Ok(())
-        };
-        for image in push
-            .after_images
-            .iter_mut()
-            .chain(written.images.iter_mut())
-        {
-            match image {
-                crate::push::Image::Value {
-                    table,
-                    row_id,
-                    value,
-                    ..
-                } => {
-                    self.txn.hosted_bind(table, value)?;
-                    hosted(table, row_id)?;
-                }
-                crate::push::Image::Deleted { table, row_id } => hosted(table, row_id)?,
-            }
-        }
-        for insert in &mut push.inserts {
-            hosted(&insert.table, &mut insert.local_id)?;
-        }
-        for row in &mut push.fields {
-            hosted(&row.table, &mut row.row_id)?;
-        }
-        for row in &mut push.held {
-            hosted(&row.table, &mut row.row_id)?;
-        }
-        Ok(Some((push, written)))
+        Ok(self
+            .txn
+            .queued_push(mutation_id)?
+            .map(|push| (push, written)))
     }
 
     pub fn writer(&self, commit_seq: i64) -> Result<[u8; 16], StorageError> {

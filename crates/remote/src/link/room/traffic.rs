@@ -500,19 +500,19 @@ impl Stream {
 impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Projected; docs/spec/storage/ids.md, First
     pub(super) fn stated(order: &Order<'_, '_>, named: &[Named]) -> Vec<Named> {
-        let wired: Vec<Named> = named
+        let filed: Vec<Named> = named
             .iter()
             .map(|write| Named {
-                row: order.facts.wired(&write.table, &write.row).into_owned(),
+                row: order.facts.filed(&write.table, &write.row).into_owned(),
                 ..write.clone()
             })
             .collect();
-        let arrived: BTreeSet<(&str, &str)> = wired
+        let arrived: BTreeSet<(&str, &str)> = filed
             .iter()
             .filter(|write| matches!(write.motion, Motion::Arrive(_)))
             .map(|write| (write.table.as_str(), write.row.as_str()))
             .collect();
-        wired
+        filed
             .iter()
             .map(|write| {
                 let mut stated = write.clone();

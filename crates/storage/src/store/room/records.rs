@@ -6,7 +6,7 @@ use sequence::room::{Author, Header};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
 
 use crate::error::StorageError;
-use crate::room::{CellKey, Frame, Motion, Named, Order, Proof, Signed, Write};
+use crate::room::{CellKey, Frame, Motion, Named, Order, Proof, Write};
 
 /// docs/spec/storage/durability.md, Marker
 pub const DELETED: u8 = 0;
@@ -174,10 +174,6 @@ impl Order<'_, '_> {
         for (op, write) in writes.iter().enumerate() {
             let Some((table, row, unit)) = self.facts.spell(write.unit()) else {
                 continue;
-            };
-            let row = match write.spelling {
-                Signed::Filed => row,
-                Signed::Hosted => self.facts.wired(&table, &row).into_owned(),
             };
             let field = if let Some(field) = unit {
                 field

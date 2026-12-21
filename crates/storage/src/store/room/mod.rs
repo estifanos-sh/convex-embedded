@@ -21,7 +21,7 @@ pub use self::named::{Keyed, Named};
 pub use self::order::WORK;
 pub use self::order::{
     Audience, CellKey, Composed, Effect, Epoch, Frame, Hold, Projector, Pruned, ROW, Room, RowKey,
-    Sign, Signed, Snapshots, UnitKey, Write,
+    Sign, Snapshots, UnitKey, Write,
 };
 pub use self::own::{Claimed, Pushed};
 pub use self::own::{Ours, Record};
