@@ -1062,7 +1062,8 @@ impl Rooms {
     /// shows on its sheet (docs/spec/sync/keys.yaml, Texts, Invited), or a [`Then::Foreign`] call's
     /// refusal, `EMBEDDED_UNHELD` in reach or out (docs/spec/fields/sealed.yaml, Looked), or a
     /// space created on a device a reauth has since signed in as another account, whose keys can
-    /// not come (docs/spec/sync/keys.yaml, Added).
+    /// not come, or a leave from such a device, which holds no row of its own membership there and
+    /// so forwards its delete (docs/spec/sync/keys.yaml, Added).
     fn offline(&self, at: usize, then: &Then, answer: &CoreAnswer) -> bool {
         let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
             return false;
@@ -1070,6 +1071,17 @@ impl Rooms {
         // A removed member's write: the deployment's thrown error, or a typed refusal.
         if matches!(then, Then::Intruded) {
             return matches!(answer, CoreAnswer::Threw { .. }) || failure.code.is_some();
+        }
+        // docs/spec/runtime/calls.yaml, Failure; docs/spec/errors/names.yaml, Hosted
+        if matches!(then, Then::Left) && !self.own(at) {
+            let thrown = match &failure.data {
+                Some(Value::Object(data)) => match data.get("code") {
+                    Some(Value::String(code)) => Some(code.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            return failure.code.as_deref().or(thrown.as_deref()) == Some("EMBEDDED_UNHELD");
         }
         failure.code.as_deref() == Some("EMBEDDED_UNHELD")
             && (matches!(then, Then::Foreign)
