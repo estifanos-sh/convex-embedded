@@ -170,9 +170,7 @@ impl Txn<'_> {
         retained: &[crate::types::RetainedRevision],
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
-        let Ok(def) = self.store().def(REVISIONS) else {
-            return Ok(None);
-        };
+        let def = self.store().def(REVISIONS)?;
         let mut doc_writes = Vec::with_capacity(retained.len());
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
@@ -208,9 +206,7 @@ impl Txn<'_> {
         (path, args): (&str, value::Value),
         (code, failure): (&str, &value::Value),
     ) -> Result<Vec<RowKey>, StorageError> {
-        let Ok(def) = self.store().def(REVISIONS) else {
-            return Ok(Vec::new());
-        };
+        let def = self.store().def(REVISIONS)?;
         let (now_ms, created) = {
             let mut clock = self.store().clock.lock();
             (clock.reading.now_ms(), clock.next())
@@ -261,9 +257,6 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<value::Value>, StorageError> {
-        if self.store().def(REVISIONS).is_err() {
-            return Ok(None);
-        }
         let rev_id = super::snapshot::refused_rev_id(mutation_id, table, local_id);
         let id = self.rev_local_id(&rev_id)?;
         self.doc_before(REVISIONS, &id)?
