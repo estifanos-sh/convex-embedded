@@ -15,7 +15,7 @@ import {
 } from "./_embedded/pages";
 import { member } from "./lib/access";
 import { plainText } from "./lib/blocks";
-import { blockRow, metaRow, pageRow } from "./lib/rows";
+import { blockRow, editedRow, listedRow, metaRow, pageRow } from "./lib/rows";
 import { between } from "./lib/order";
 import { fits, room, steps } from "./lib/room";
 import { sealedText, sealedTitle } from "./schema";
@@ -69,54 +69,65 @@ export const get = replicated.query({
 });
 
 /**
- * When the page was last written and by whom: the later of its own row's write (title, seal,
- * icon) and its last-written block's, read through `by_page_and_editedAt`, so no block write
- * touches the page's row. `by` names another member as the space's `members` row does, and is
- * `null` for the caller's own write or a writer no longer a member; `null` whole, as `get`'s, once
- * the page is gone.
+ * When `page` was last written and by whom: the later of its own row's write (title, seal, icon)
+ * and its last-written block's, read through `by_page_and_editedAt`, so no block write touches the
+ * page's row. `by` names another member as the space's `members` row does, and is `null` for
+ * `reader`'s own write or a writer no longer a member.
  */
+async function lastEdit(ctx: QueryCtx, page: Page, reader: string) {
+  const block = await ctx.db
+    .query("blocks")
+    .withIndex("by_page_and_editedAt", (q) => q.eq("page", page._id))
+    .order("desc")
+    .first();
+  const last =
+    block?.editedAt !== undefined && block.editedAt > page.updatedAt
+      ? { at: block.editedAt, user: block.editedBy }
+      : { at: page.updatedAt, user: page.editedBy };
+  if (last.user === undefined || last.user === reader) return { at: last.at, by: null };
+  const author = last.user;
+  const other = await ctx.db
+    .query("members")
+    .withIndex("by_space_and_user", (q) => q.eq("space", page.space).eq("user", author))
+    .unique();
+  return { at: last.at, by: other?.name ?? null };
+}
+
+/** When the page was last written and by whom ({@link lastEdit}); `null`, as `get`'s, once it is gone. */
 export const edited = replicated.query({
   args: { id: v.id("pages") },
-  returns: v.union(v.object({ at: v.number(), by: v.union(v.string(), v.null()) }), v.null()),
+  returns: v.union(editedRow, v.null()),
   handler: async (ctx, { id }) => {
     const page = await ctx.db.get(id);
     if (page === null) return null;
     const reader = await member(ctx, page.space, "viewer");
-    const block = await ctx.db
-      .query("blocks")
-      .withIndex("by_page_and_editedAt", (q) => q.eq("page", id))
-      .order("desc")
-      .first();
-    const last =
-      block?.editedAt !== undefined && block.editedAt > page.updatedAt
-        ? { at: block.editedAt, user: block.editedBy }
-        : { at: page.updatedAt, user: page.editedBy };
-    if (last.user === undefined || last.user === reader.user) return { at: last.at, by: null };
-    const author = last.user;
-    const other = await ctx.db
-      .query("members")
-      .withIndex("by_space_and_user", (q) => q.eq("space", page.space).eq("user", author))
-      .unique();
-    return { at: last.at, by: other?.name ?? null };
+    return await lastEdit(ctx, page, reader.user);
   },
 });
 
 /** The pages of a space's tree under `parent` (the top level when null), in their order. */
 const SIBLINGS = "by_space_and_parent_and_trashedAt_and_order";
 
-/** A space's pages outside the trash, most recently edited first, a page at a time. */
+/**
+ * A space's pages outside the trash, most recently edited first, a page at a time, each with its
+ * last edit ({@link lastEdit}), so a list of n pages is one query and not n.
+ */
 export const list = replicated.query({
   args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(pageRow),
+  returns: paginationResultValidator(listedRow),
   handler: async (ctx, { space, paginationOpts }) => {
-    await member(ctx, space, "viewer");
-    return await ctx.db
+    const reader = await member(ctx, space, "viewer");
+    const listed = await ctx.db
       .query("pages")
       .withIndex("by_space_and_trashedAt_and_updatedAt", (q) =>
         q.eq("space", space).eq("trashedAt", undefined),
       )
       .order("desc")
       .paginate(paginationOpts);
+    const page = [];
+    for (const row of listed.page)
+      page.push({ ...row, edited: await lastEdit(ctx, row, reader.user) });
+    return { ...listed, page };
   },
 });
 

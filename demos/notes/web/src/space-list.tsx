@@ -1,17 +1,17 @@
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { FileText, Plus, ShieldCheck, Users } from "lucide-react";
+import { Plus, ShieldCheck, Users } from "lucide-react";
 import { memo, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
-import { said } from "../../lib/failure";
 import {
   PAGE,
   spaceDetail,
   spaceEditable,
   spaceTitle,
   pageTitle,
+  type Listed,
   type Page,
 } from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ import { useSignal } from "./lib/signal";
 import { useLock } from "./keys";
 import { Line } from "./line";
 import { useShell } from "./shell";
-import { Loading, More, Region } from "./ui";
+import { Loading, More } from "./ui";
 
 /** How many pages of a space's list a screen asks for at a time. */
 
@@ -121,37 +121,23 @@ export async function write(space: Id<"spaces">): Promise<void> {
 }
 
 /**
- * One page in the list: its name, who edited it last ("Edited by Kim"), and when, on the right. A
- * title keystroke answers the list anew with only its own row changed, so only that line renders.
- * The row stands whatever its edit's read answers: a refused read says why where the editor's
- * name would be.
+ * One page in the list: its name, who edited it last ("Edited by Kim"), and when, on the right,
+ * as its `pages:list` row answers them. A title keystroke answers the list anew with only its own
+ * row changed, so only that line renders.
  */
-export const PageLine = memo(function PageLine(props: { page: Page; open: boolean }): ReactElement {
-  return (
-    <Region
-      fallback={(failure) => <PageRow {...props} sub={said(failure)} at={props.page.updatedAt} />}
-    >
-      <EditedLine {...props} />
-    </Region>
-  );
-});
-
-function EditedLine(props: { page: Page; open: boolean }): ReactElement {
-  const last = useQuery(api.pages.edited, { id: props.page._id });
+export const PageLine = memo(function PageLine(props: {
+  page: Listed;
+  open: boolean;
+}): ReactElement {
+  const { edited } = props.page;
   return (
     <PageRow
       {...props}
-      sub={
-        last === undefined || last === null
-          ? "Edited"
-          : last.by === null
-            ? "Edited by you"
-            : `Edited by ${last.by}`
-      }
-      at={last?.at ?? props.page.updatedAt}
+      sub={edited.by === null ? "Edited by you" : `Edited by ${edited.by}`}
+      at={edited.at}
     />
   );
-}
+});
 
 function PageRow(props: { page: Page; open: boolean; sub: string; at: number }): ReactElement {
   const { page } = props;
@@ -160,13 +146,11 @@ function PageRow(props: { page: Page; open: boolean; sub: string; at: number }):
     <Line
       title={
         <>
-          <span className="mr-1.5 inline-flex w-4 justify-center align-[-2px]">
-            {page.icon === undefined ? (
-              <FileText className="size-4 text-muted-foreground" />
-            ) : (
-              page.icon
-            )}
-          </span>
+          {page.icon === undefined ? (
+            <span className="page-glyph" aria-hidden />
+          ) : (
+            <span className="mr-1.5 inline-flex w-4 justify-center align-[-2px]">{page.icon}</span>
+          )}
           {pageTitle(page)}
         </>
       }

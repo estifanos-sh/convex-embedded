@@ -1808,3 +1808,16 @@
 body:has(.backdrop, .scrim, .inspector, .scrub) [data-tsd-control] {
   visibility: hidden;
 }
+
+/* A list row's page glyph (`space-list.tsx`, `PageRow`): lucide's file-text drawn as one element's
+   mask, so a row of a long list holds one node for it, not an SVG and its five paths. */
+.page-glyph {
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.375rem;
+  vertical-align: -2px;
+  background-color: var(--muted-foreground);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z'/%3E%3Cpath d='M14 2v5a1 1 0 0 0 1 1h5'/%3E%3Cpath d='M10 9H8'/%3E%3Cpath d='M16 13H8'/%3E%3Cpath d='M16 17H8'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}

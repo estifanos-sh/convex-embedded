@@ -161,21 +161,25 @@ instead fails the build. A list grows a page at a time with Convex's own paginat
 <!-- sample: demos/notes/convex/pages.ts -->
 
 ```ts
-/** A space's pages outside the trash, most recently edited first, a page at a time. */
+/**
+ * A space's pages outside the trash, most recently edited first, a page at a time, each with its
+ * last edit ({@link lastEdit}), so a list of n pages is one query and not n.
+ */
 export const list = replicated.query({
   args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(pageRow),
+  returns: paginationResultValidator(listedRow),
   handler: async (ctx, { space, paginationOpts }) => {
-    await member(ctx, space, "viewer");
-    return await ctx.db
+    const reader = await member(ctx, space, "viewer");
+    const listed = await ctx.db
       .query("pages")
       .withIndex("by_space_and_trashedAt_and_updatedAt", (q) =>
         q.eq("space", space).eq("trashedAt", undefined),
       )
       .order("desc")
       .paginate(paginationOpts);
-  },
-});
+    const page = [];
+    for (const row of listed.page)
+      page.push({ ...row, edited: await lastEdit(ctx, row, reader.user) });
 ```
 
 A collaborative field is written as a plain value. In `convex/pages.ts`:

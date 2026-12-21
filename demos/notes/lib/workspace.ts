@@ -13,8 +13,11 @@ export type Space = Opened<FunctionReturnType<typeof api.spaces.list>>["page"][n
 /** A space as `spaces:get` answers it, with whether a `readers` row seats the caller in it. */
 export type Seated = Pick<Opened<FunctionReturnType<typeof api.spaces.get>>, "space" | "seated">;
 
+/** A page as `pages:list` answers it: its row, a private title opened, and its last edit. */
+export type Listed = Opened<FunctionReturnType<typeof api.pages.list>>["page"][number];
+
 /** A page row as `pages:list`, `pages:search` and `pages:get` answer it, a private title opened. */
-export type Page = Opened<FunctionReturnType<typeof api.pages.list>>["page"][number];
+export type Page = Omit<Listed, "edited">;
 
 /** A block row as `blocks:search` answers it. */
 export type Hit = Opened<FunctionReturnType<typeof api.blocks.search>>["page"][number];
