@@ -3201,8 +3201,8 @@ impl Rooms {
         self.copied()
     }
 
-    /// Each open view of a quiet world shows what the deployment answers another client of its
-    /// device's user asking the same query, as the canonical encoding writes both (**answered**,
+    /// Each open view of a quiet world shows what the deployment answers another client of the
+    /// account its device is signed in to asking the same query, as the canonical encoding writes both (**answered**,
     /// Principle 4: online, an answer is the deployment's copy): the page, its space and its
     /// outline, of the room's pages. The in-process deployment pages no other client, so
     /// `pages:blocks` is held by **online** instead, and a private space's sealed fields answer
@@ -3254,10 +3254,17 @@ impl Rooms {
         Ok(())
     }
 
-    /// What the deployment answers another client of device `at`'s user asking `name` of `args`:
-    /// `None` where it answers no value.
+    /// What the deployment answers another client of the account device `at` is signed in to,
+    /// which a reauth may have made the co-member's, asking `name` of `args`: `None` where it
+    /// answers no value.
     fn deployed(&mut self, at: usize, name: &str, args: &Value) -> Result<Option<Value>, String> {
-        let user = self.world.peers.get(at).ok_or("no such device")?.user;
+        let token = self
+            .world
+            .peers
+            .get(at)
+            .ok_or("no such device")?
+            .token
+            .clone();
         let args: serde_json::Value =
             serde_json::from_str(&storage::json::text(args)).map_err(|error| error.to_string())?;
         let frame = serde_json::json!({
@@ -3269,7 +3276,7 @@ impl Rooms {
         let frames = self
             .world
             .socket
-            .read_as(Some(&super::token(user)), &frame.to_string())?;
+            .read_as(Some(&token), &frame.to_string())?;
         let modification = frames
             .iter()
             .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
