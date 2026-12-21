@@ -828,9 +828,7 @@ struct Block {
     key: String,
     /// The text the demo's editor shows of the block on each device, as it last typed it.
     text: [String; DEVICES],
-    /// The device whose call removed it, that call, and what that device met around it, as
-    /// `made` records its making.
-    removed: Option<Made>,
+    removed: Removal,
     /// The block it was split from: a removal of that one, landing first, refuses the split.
     from: Option<usize>,
     /// The device whose call made it in this history, that call, and what that device met from
@@ -838,6 +836,29 @@ struct Block {
     made: Option<Made>,
     /// A line of a paste: held by every check, picked by no act on a block.
     pasted: bool,
+}
+
+/// Whether a block was removed (docs/spec/mutations/online.yaml, Offline).
+enum Removal {
+    Kept,
+    /// The device whose call removed it, that call, and what that device met around it, as
+    /// `made` records its making.
+    Removed(Made),
+    /// A remove its device made went with its app before it settled: durable once it ran, it may
+    /// land or not. The oracle cannot tell whether it ran: no bench host exposes the store's
+    /// outbox, and a view may answer with the deployment's copy (Principle 4), so a view that
+    /// lists the block shows nothing and one that dropped it still leaves the deployment free to
+    /// refuse the remove (docs/spec/storage/outbox.md, Kept).
+    Went,
+}
+
+impl Removal {
+    const fn made_mut(&mut self) -> Option<&mut Made> {
+        match self {
+            Self::Removed(made) => Some(made),
+            Self::Kept | Self::Went => None,
+        }
+    }
 }
 
 struct Made {
@@ -994,7 +1015,7 @@ impl Rooms {
                 page: 0,
                 key,
                 text: Default::default(),
-                removed: None,
+                removed: Removal::Kept,
                 from: None,
                 made: None,
                 pasted: false,
@@ -1153,7 +1174,7 @@ impl Rooms {
         for made in self
             .blocks
             .iter_mut()
-            .flat_map(|block| block.made.iter_mut().chain(block.removed.iter_mut()))
+            .flat_map(|block| block.made.iter_mut().chain(block.removed.made_mut()))
             .filter(|made| made.by == at)
         {
             if made.since == Since::Unsent {
@@ -1170,9 +1191,9 @@ impl Rooms {
     fn local(&mut self) {
         for (block, made) in self.blocks.iter().enumerate() {
             let (by, lists) = match (&made.made, &made.removed) {
-                (_, Some(removed)) => (removed, false),
-                (Some(making), None) => (making, true),
-                (None, None) => continue,
+                (_, Removal::Removed(removed)) => (removed, false),
+                (Some(making), Removal::Kept) => (making, true),
+                (_, Removal::Went) | (None, Removal::Kept) => continue,
             };
             let page = self.pages.get(made.page);
             if by.since != Since::Unsent
@@ -1707,7 +1728,7 @@ impl Rooms {
                     page,
                     key,
                     text,
-                    removed: None,
+                    removed: Removal::Kept,
                     made: Some(Made {
                         by: at,
                         call: if from.is_some() {
@@ -1746,7 +1767,7 @@ impl Rooms {
                     },
                 };
                 if let Some(made) = self.blocks.get_mut(block) {
-                    made.removed = Some(removed);
+                    made.removed = Removal::Removed(removed);
                 }
             }
             Then::Pinned { page } => {
@@ -2695,7 +2716,7 @@ impl Rooms {
                         page: made,
                         key,
                         text: std::array::from_fn(|_| text.clone()),
-                        removed: None,
+                        removed: Removal::Kept,
                         from: None,
                         made: None,
                         pasted: false,
@@ -3486,6 +3507,12 @@ impl Rooms {
                     {
                         self.closed.push((at, *block));
                     }
+                    if let (true, Then::Remove { block }) = (*device == at, then)
+                        && let Some(made) = self.blocks.get_mut(*block)
+                        && matches!(made.removed, Removal::Kept)
+                    {
+                        made.removed = Removal::Went;
+                    }
                 }
                 let (closed, typed) = std::mem::take(&mut self.typed)
                     .into_iter()
@@ -3593,7 +3620,7 @@ impl Rooms {
                 for made in self
                     .blocks
                     .iter_mut()
-                    .flat_map(|block| block.made.iter_mut().chain(block.removed.iter_mut()))
+                    .flat_map(|block| block.made.iter_mut().chain(block.removed.made_mut()))
                 {
                     made.since = Since::Quieted;
                 }
@@ -3864,7 +3891,7 @@ impl Rooms {
         for made in self
             .blocks
             .iter_mut()
-            .flat_map(|block| block.made.iter_mut().chain(block.removed.iter_mut()))
+            .flat_map(|block| block.made.iter_mut().chain(block.removed.made_mut()))
         {
             if made.by == at && made.since != Since::Quieted {
                 made.amid.insert(event);
@@ -4869,7 +4896,7 @@ impl Rooms {
             let waiting = self.pending.iter().any(
                 |(.., then)| matches!(*then, Then::Remove { block: removed } if Some(removed) == at),
             );
-            if made.removed.is_some() || waiting {
+            if !matches!(made.removed, Removal::Kept) || waiting {
                 return true;
             }
             at = made.from;
