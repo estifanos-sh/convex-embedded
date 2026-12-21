@@ -2175,14 +2175,15 @@ impl Rooms {
                 codes: UNSLOTTED,
                 rule: "docs/spec/runtime/kernel.yaml, Slotted",
             },
-            // A space the deployment's code inserted is rooted by the device's own seat, whose
-            // order it has not read before the deployment went out of reach: a sealed write into
-            // it waits on that log, refused once the device is unreachable.
+            // A keyed space the deployment's code inserted is rooted by the device's own seat,
+            // whose order it has not read before the deployment went out of reach: a sealed write
+            // into it waits on that log, refused once the device is unreachable. A keyless one is
+            // held from its signing, across a relaunch too (docs/spec/sync/keys.yaml, Ordered).
             _ if then.signs()
                 && !self.reached(at)
-                && written
-                    .as_ref()
-                    .is_some_and(|space| self.unordered.contains(&(at, space.clone()))) =>
+                && written.as_ref().is_some_and(|space| {
+                    !self.keyless(space) && self.unordered.contains(&(at, space.clone()))
+                }) =>
             {
                 Expect::Either(vec![(UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed")])
             }
