@@ -11,8 +11,12 @@ import { Capabilities } from "./capabilities";
 import { Receipts } from "./receipts";
 import { type Claimed, Replicas } from "./replicas";
 import { Secret } from "./secret";
-import type { Admission as AdmissionLaw } from "../../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Admission as AdmissionLaw,
+  Retired,
+} from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Held, Runs } from "../../../../../docs/spec/mutations/replay.yaml";
+import type { Convex } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hold, Snapshot as SnapshotLaw } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Held} */
@@ -101,6 +105,18 @@ export class Admissions implements Admitted<Logged> {
   capabilities(): Promise<Capabilities> {
     this.#capabilities ??= Secret.find(this.ctx.db).then((secret) => new Capabilities(secret));
     return this.#capabilities;
+  }
+
+  /** {@link Retired} {@link Convex} */
+  async retire(writer: string, retired: number, acked: number): Promise<number> {
+    const { through, owed } = await this.receipts(writer).retire(retired, acked);
+    if (owed)
+      await this.ctx.scheduler.runAfter(0, internal.steps.retire, {
+        writer,
+        after: retired,
+        acked,
+      });
+    return through;
   }
 
   /** {@link Held} */

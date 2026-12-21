@@ -500,9 +500,7 @@ export class Replicas {
     const retires = acked > after;
     const retired = this.row?.retiredThrough ?? -1;
     const through =
-      this.row === null
-        ? retired
-        : await this.owner.receipts(hex).retire(retired, Math.max(after, acked));
+      this.row === null ? retired : await this.owner.retire(hex, retired, Math.max(after, acked));
     const held = {
       readyThrough: counter,
       clock: clock + minted,

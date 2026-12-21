@@ -94,16 +94,7 @@ export class Receipts {
       this.#read = null;
       return null;
     }
-    const docs =
-      (doc.parts ?? 1) === 1
-        ? [doc]
-        : await this.db
-            .query("receipts")
-            .withIndex(INDEX, (q) =>
-              q.eq("writer", this.writer).eq("through", doc.through).eq("from", doc.from),
-            )
-            .take(doc.parts ?? 1)
-            .then((docs) => docs.map((doc) => Receipts.#batched(doc)));
+    const docs = await this.#page(doc);
     const parts = docs.flatMap(({ entries }) => entries);
     const filed: Stored = {
       kind: "stored",
@@ -138,6 +129,18 @@ export class Receipts {
   }
 
   /** {@link Twice} */
+  /** {@link Resend} */
+  async #page(doc: Batched): Promise<Batched[]> {
+    if ((doc.parts ?? 1) === 1) return [doc];
+    const docs = await this.db
+      .query("receipts")
+      .withIndex(INDEX, (q) =>
+        q.eq("writer", this.writer).eq("through", doc.through).eq("from", doc.from),
+      )
+      .take(doc.parts ?? 1);
+    return docs.map((part) => Receipts.#batched(part));
+  }
+
   static #batched(this: void, doc: Doc<"receipts">): Batched;
   static #batched(this: void, doc: Doc<"receipts"> | null): Batched | null;
   static #batched(this: void, doc: Doc<"receipts"> | null): Batched | null {
@@ -507,31 +510,23 @@ export class Receipts {
   }
 
   /** {@link Retired} {@link Reminted} */
-  async retire(retired: number, acked: number): Promise<number> {
+  async retire(retired: number, acked: number): Promise<{ through: number; owed: boolean }> {
     // {@link Twice}
-    const forwarded = await this.db
+    const [forwarded, owed] = await this.db
       .query("receipts")
       .withIndex(FORWARDS, (q) => q.eq("writer", this.writer).gte("ready", -1).lte("ready", acked))
-      .first();
-    if (forwarded !== null) await this.db.delete("receipts", forwarded._id);
+      .take(2);
+    if (forwarded !== undefined) await this.db.delete("receipts", forwarded._id);
     const first = Receipts.#batched(
       await this.db
         .query("receipts")
         .withIndex(INDEX, (q) => q.eq("writer", this.writer).gt("through", retired))
         .first(),
     );
-    if (first === null || first.through > acked) return retired;
-    const page =
-      (first.parts ?? 1) === 1
-        ? [first]
-        : await this.db
-            .query("receipts")
-            .withIndex(INDEX, (q) =>
-              q.eq("writer", this.writer).eq("through", first.through).eq("from", first.from),
-            )
-            .take(first.parts ?? 1);
-    for (const { _id } of page) await this.db.delete("receipts", _id);
-    return first.through;
+    if (first === null || first.through > acked)
+      return { through: retired, owed: owed !== undefined };
+    for (const { _id } of await this.#page(first)) await this.db.delete("receipts", _id);
+    return { through: first.through, owed: owed !== undefined };
   }
 
   /** {@link Retired} */
