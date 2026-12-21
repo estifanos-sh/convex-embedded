@@ -79,10 +79,15 @@ impl Asked {
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Unpushed
-    fn left(&self, partition: &str) -> bool {
-        self.forward
+    fn stays(&self, partition: &str, left: &mut Vec<CallId>) -> bool {
+        let leaves = self
+            .forward
             .as_ref()
-            .is_some_and(|forwarding| forwarding.partition != partition)
+            .is_some_and(|forwarding| forwarding.partition != partition);
+        if leaves {
+            left.push(self.call);
+        }
+        !leaves
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -603,26 +608,16 @@ impl Hosted {
     /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     fn leave(&mut self, partition: &str) -> Vec<CallId> {
         let mut left = Vec::new();
-        self.mutations.retain(|asked| {
-            let leaves = asked.left(partition);
-            if leaves {
-                left.push(asked.call);
-            }
-            !leaves
-        });
-        self.deferred.retain(|(asked, _)| {
-            let leaves = asked.left(partition);
-            if leaves {
-                left.push(asked.call);
-            }
-            !leaves
-        });
-        self.placing.retain(|call, asked| {
-            let leaves = asked.left(partition);
-            if leaves {
-                left.push(*call);
-            }
-            !leaves
+        self.mutations
+            .retain(|asked| asked.stays(partition, &mut left));
+        self.deferred
+            .retain(|(asked, _)| asked.stays(partition, &mut left));
+        self.placing
+            .retain(|_, asked| asked.stays(partition, &mut left));
+        self.awaiting.parked.retain(|_, row| {
+            row.mutations
+                .retain(|asked| asked.stays(partition, &mut left));
+            !row.is_empty()
         });
         left
     }
