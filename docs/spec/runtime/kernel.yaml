@@ -191,7 +191,9 @@ Gated:
     back (storage/outbox.md, Parked), never guessed from whoever signs in next, so a crash is no
     signout where the partition names an account; in the signed-out partition, which is no
     account's, the open ends it as a cleared source's. A `clear`, or a token naming no one, is that account's signout on its
-    provider, which ends the calls waiting there as it unless another live provider names it; a
+    provider, which ends the calls waiting there as it unless another live provider names it; an
+    admission of that provider signed out first ends every call laid naming none while its token
+    was unread, as a cleared source's, so none runs signed out; a
     token naming another account, or a retire, is no end, its calls waiting for a provider naming
     their account. An ended laid call is refused
     `EMBEDDED_REJECTED` with `data.reason` `signedOut`: its caller hears it, and with no caller left
