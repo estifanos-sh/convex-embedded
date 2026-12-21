@@ -5122,6 +5122,12 @@ impl Rooms {
                 .iter()
                 .find(|row| row["key"].as_str() == Some(&made.key))
             else {
+                // A block made in a partition its device has left waits for that partition's next
+                // session, and the room's frames show it meanwhile (docs/spec/sync/auth/partitions.yaml,
+                // Unpushed; docs/spec/sync/peers.yaml, Ranked).
+                if made.made.as_ref().is_some_and(|by| !self.own(by.by)) {
+                    continue;
+                }
                 for at in 0..DEVICES {
                     if self.listed(at, block).is_some() {
                         self.failed.push((
@@ -5556,6 +5562,15 @@ impl Rooms {
             },
             _ => None,
         };
+        // A block made in a partition its device has left shows through the room's frames
+        // until that partition's next session pushes it (**kept**).
+        let unpushed: BTreeSet<&str> = self
+            .blocks
+            .iter()
+            .filter(|block| block.made.as_ref().is_some_and(|by| !self.own(by.by)))
+            .map(|block| block.key.as_str())
+            .filter(|key| !rows.iter().any(|row| row["key"].as_str() == Some(key)))
+            .collect();
         let mut shown = Vec::new();
         body(&mut shown, (0, None), &|parent: Option<&str>| {
             levels
@@ -5570,6 +5585,9 @@ impl Rooms {
                         .rows
                         .iter()
                         .map(|row| (text(row, "key"), text(row, "text"), text(row, "_id")))
+                        .filter(|(key, ..)| {
+                            key.as_deref().is_none_or(|key| !unpushed.contains(key))
+                        })
                         .collect()
                 })
         });
