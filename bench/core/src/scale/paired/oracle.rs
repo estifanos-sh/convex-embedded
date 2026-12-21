@@ -1132,6 +1132,9 @@ pub(super) struct Rooms {
     /// The watch of `_embedded/keys:state` each device's app holds, which its locked screen
     /// shows (docs/spec/sync/keys.yaml, Unlocked).
     keyed: [u32; DEVICES],
+    /// The watch of `rev:unsaved` each device's app holds, its Not saved list
+    /// (docs/spec/mutations/revisions.yaml, Called).
+    unsaved: [u32; DEVICES],
     /// Each device's own space to share and whether it is sealed, the links minted and not opened, each `(the device it is
     /// for, its text)`, and the co-member's space each device is in.
     shared: [Option<(Value, bool)>; DEVICES],
@@ -1261,6 +1264,7 @@ impl Rooms {
             asked: Default::default(),
             comments: Default::default(),
             keyed: [0; DEVICES],
+            unsaved: [0; DEVICES],
             shared: Default::default(),
             links: Vec::new(),
             inside: Default::default(),
@@ -1854,21 +1858,31 @@ impl Rooms {
         Ok(())
     }
 
-    /// Device `at`'s app's watch of its keys' state opened ([`Self::keyed`]).
+    /// Device `at`'s app's standing watches opened: its keys' state ([`Self::keyed`]) and its
+    /// Not saved list ([`Self::unsaved`]).
     fn keyed(&mut self, at: usize) -> Result<(), String> {
+        let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+        let keyed = self.stand(at, "_embedded/keys:state", &object(&[]))?;
+        let unsaved = self.stand(at, "rev:unsaved", &object(&[("paginationOpts", opts)]))?;
+        if let (Some(held), Some(listed)) = (self.keyed.get_mut(at), self.unsaved.get_mut(at)) {
+            (*held, *listed) = (keyed, unsaved);
+        }
+        Ok(())
+    }
+
+    /// A watch of `name` on device `at` opened: its subscriber.
+    fn stand(&mut self, at: usize, name: &str, args: &Value) -> Result<u32, String> {
         let watch = self.watches;
         self.watches += 1;
-        if let Some(keyed) = self.keyed.get_mut(at) {
-            *keyed = watch;
-        }
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let provider = peer.provider;
         peer.driven.drive(vec![CoreInput::Watch {
             watch,
             provider,
-            request: request(CallKind::Query, "_embedded/keys:state", &object(&[])),
+            request: request(CallKind::Query, name, args),
             hosted: true,
-        }])
+        }])?;
+        Ok(watch)
     }
 
     /// The `field` device `at`'s locked screen shows, a request or a recovery code, once its keys'
@@ -4474,6 +4488,30 @@ impl Rooms {
         Ok(listed.zip(newest))
     }
 
+    /// Device `at`'s open Not saved list shows what its fresh read `listed` shows
+    /// (**called**).
+    fn unsaved(&mut self, at: usize, listed: &Value) {
+        // docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Watched
+        let shown = match self.answer(at, self.unsaved[at]) {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        };
+        if shown.as_ref().and_then(|shown| shown.get("page")) != listed.get("page") {
+            let calls = |listed: Option<&Value>| match listed.and_then(|at| at.get("page")) {
+                Some(Value::Array(revisions)) => revisions.len(),
+                _ => 0,
+            };
+            self.failed.push((
+                "called",
+                format!(
+                    "device {at}'s open Not saved list shows {} calls where a fresh read shows {}",
+                    calls(shown.as_ref()),
+                    calls(Some(listed))
+                ),
+            ));
+        }
+    }
+
     /// Each call revision a device holds names a forward of its own the deployment refused, by
     /// mutation id, with that refusal's path and code, each once; and each visit the deployment
     /// refused that no caller heard is one of them (**called**; docs/spec/mutations/revisions.yaml,
@@ -4506,6 +4544,7 @@ impl Rooms {
                     .push(("called", format!("device {at}'s call revisions load")));
                 continue;
             };
+            self.unsaved(at, &listed);
             let mut kept: BTreeSet<String> = BTreeSet::new();
             for revision in match listed.get("page") {
                 Some(Value::Array(revisions)) => revisions.as_slice(),

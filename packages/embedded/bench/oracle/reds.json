@@ -2392,6 +2392,53 @@
   },
   {
     "side": "planted",
+    "class": "called | device #'s open Not saved list shows # calls where a fresh read shows #",
+    "steps": [
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "trash",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "trashes",
+        "at": 1,
+        "open": true
+      },
+      {
+        "op": "purge",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a call revision a settle keeps once its device relaunched reruns the watches that read revisions, as every commit does (docs/spec/runtime/kernel.yaml, Watched; docs/spec/mutations/revisions.yaml, Called); without it an app's open Not saved list shows a refusal only after a restart"
+  },
+  {
+    "side": "planted",
     "class": "refused | device # blocks:split returned where docs/spec/sync/keys.yaml, Unlocked refuses it",
     "steps": [
       {
