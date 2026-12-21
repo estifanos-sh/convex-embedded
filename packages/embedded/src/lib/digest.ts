@@ -10,7 +10,6 @@ const BLOCK = 64;
 
 /** {@link Framed} {@link Hashed} */
 export class Hasher {
-  static readonly #TEXT = new TextEncoder();
   readonly #words = INITIAL.slice();
   readonly #schedule = new Int32Array(64);
   readonly #pending = new Uint8Array(BLOCK);
@@ -66,7 +65,28 @@ export class Hasher {
 
   /** {@link Framed} */
   text(part: string): this {
-    return this.bytes(Hasher.#TEXT.encode(part));
+    const out = new Uint8Array(part.length * 3);
+    let at = 0;
+    for (const char of part) {
+      const unit = char.codePointAt(0) ?? 0;
+      // docs/spec/runtime/value.yaml, Hashed
+      const point = unit >= 0xd800 && unit <= 0xdfff ? 0xfffd : unit;
+      if (point < 0x80) out[at++] = point;
+      else if (point < 0x800) {
+        out[at++] = 0xc0 | (point >> 6);
+        out[at++] = 0x80 | (point & 0x3f);
+      } else if (point < 0x10000) {
+        out[at++] = 0xe0 | (point >> 12);
+        out[at++] = 0x80 | ((point >> 6) & 0x3f);
+        out[at++] = 0x80 | (point & 0x3f);
+      } else {
+        out[at++] = 0xf0 | (point >> 18);
+        out[at++] = 0x80 | ((point >> 12) & 0x3f);
+        out[at++] = 0x80 | ((point >> 6) & 0x3f);
+        out[at++] = 0x80 | (point & 0x3f);
+      }
+    }
+    return this.bytes(out.subarray(0, at));
   }
 
   /** {@link Framed} */

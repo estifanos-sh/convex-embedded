@@ -430,10 +430,12 @@ export class Room {
     for (const cell of cells) named.set(cell, bytes);
     const kept: Uint8Array[] = [];
     const at = new Map<string, number>();
+    const spelled = new Map<Uint8Array, string>();
     const cellsOut = [...named]
       .flatMap(([cell, source]) => {
         if (source === undefined) return [];
-        const key = Hex.encode(source);
+        const key = spelled.get(source) ?? Hex.encode(source);
+        spelled.set(source, key);
         let index = at.get(key);
         if (index === undefined) {
           index = kept.length;

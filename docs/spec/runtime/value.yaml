@@ -71,8 +71,8 @@ Canonical:
 
 Hashed:
   rule: >-
-    SHA-256 and HMAC-SHA256 (RFC 2104) run in plain synchronous JavaScript, so every host hashes
-    alike; a hash's state between whole blocks is kept, a keyed hash's pads and domain absorbed
+    SHA-256, HMAC-SHA256 (RFC 2104) and the UTF-8 of hashed text (a lone surrogate as U+FFFD) run
+    in plain synchronous JavaScript, so every host hashes alike; a hash's state between whole blocks is kept, a keyed hash's pads and domain absorbed
     once serve every message under its key, and a hash started again keeps its buffers. Each
     64-bit word is held as an pair of int32 halves, which V8 keeps unboxed, and a part crossing a block is
     copied byte by byte, allocating no view. The one spelling of a digest is lowercase hex.
