@@ -415,7 +415,6 @@ pub(super) fn carrying(store: &EmbeddedStore, held: usize) -> Result<usize, Stor
             inserts,
             schema_hash: "1".repeat(64),
             module_graph_hash: "0".repeat(64),
-            moved: false,
         })?;
     }
     store.outbox().carried()?;
