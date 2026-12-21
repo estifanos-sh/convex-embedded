@@ -143,8 +143,10 @@ Needed:
     An audience is needed in a session of the keys, from their load to the next, once something in
     it names the audience: a held answer, by a document whose audience field names it (Walked); a
     row of it the deployment delivers (Noted); a value of it a run opens or seals, or a keyless
-    write to it; a debt this device owes it (Owes); or an invite or join of it (sync/keys.yaml,
-    Invited). It stays needed until the keys load again. Only a needed audience is read (Asked) and
+    write to it; a debt this device owes it (Owes); a queued push's write of its row or of a
+    document whose audience field names it, read from the queue at each load as Owes is, so its
+    room stays seated until that push's landing reaches it (sync/peers.yaml, Released); or an
+    invite or join of it (sync/keys.yaml, Invited). It stays needed until the keys load again. Only a needed audience is read (Asked) and
     seated as a room (sync/peers.yaml, Room); the logs, wraps and sender records the store keeps of
     every other stay kept, are verified at each load and open and seal offline as before
     (sync/keys.yaml, Held), and the load reads no audience's rows to find them, so an open costs the

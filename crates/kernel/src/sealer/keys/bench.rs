@@ -553,8 +553,9 @@ impl Bench {
             },
         )]);
         let keys = &mut self.keys;
-        let _queued =
-            crate::broken::stepped(store, |step| crate::sealer::queued(&readers, step, keys));
+        let _queued = crate::broken::stepped(store, |step| {
+            crate::sealer::queued((&readers, &BTreeMap::new()), step, keys)
+        });
     }
 
     /// docs/spec/sync/sealer.yaml, Counted

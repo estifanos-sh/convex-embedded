@@ -683,7 +683,7 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Owes; docs/spec/sync/keys.yaml, Added
     fn queued(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         if let Some(keys) = self.held.keys_mut() {
-            queued(&self.readers, store, keys)?;
+            queued((&self.readers, &self.audiences), store, keys)?;
         }
         Ok(())
     }
@@ -2757,7 +2757,10 @@ impl Sealer {
 
 /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
 fn queued(
-    readers: &BTreeMap<String, Readers>,
+    (readers, audiences): (
+        &BTreeMap<String, Readers>,
+        &BTreeMap<String, binding::AudienceDef>,
+    ),
     store: &storage::Step<'_>,
     keys: &mut Keys,
 ) -> Result<(), storage::StorageError> {
@@ -2810,6 +2813,7 @@ fn queued(
                 owing(keys, &insert.table, &insert.local_id, doc, (false, seq))?;
             }
         }
+        needed(audiences, store, keys, &push.after_images)?;
         for image in push.after_images {
             match image {
                 storage::push::Image::Deleted { table, row_id } => {
@@ -2850,6 +2854,41 @@ fn queued(
         previous = Some(push.commit_seq);
     }
     keys.sweep(&named);
+    Ok(())
+}
+
+/// docs/spec/sync/sealer.yaml, Needed
+fn needed(
+    audiences: &BTreeMap<String, binding::AudienceDef>,
+    store: &storage::Step<'_>,
+    keys: &mut Keys,
+    images: &[storage::push::Image],
+) -> Result<(), storage::StorageError> {
+    for image in images {
+        if let storage::push::Image::Value {
+            table,
+            row_id,
+            value,
+            ..
+        } = image
+        {
+            let named = match audiences.get(table) {
+                Some(audience) => value
+                    .get(&audience.field)
+                    .and_then(Value::as_str)
+                    .map(|row| (audience.table.as_str(), row)),
+                None => audiences
+                    .values()
+                    .any(|audience| audience.table == *table)
+                    .then_some((table.as_str(), row_id.as_str())),
+            };
+            if let Some((table, row)) = named
+                && let Some(held) = room(store, table, row)?
+            {
+                keys.met(table, &held);
+            }
+        }
+    }
     Ok(())
 }
 
