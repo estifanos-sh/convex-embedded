@@ -178,9 +178,6 @@ private class Results<T>(
             ({ depositEnd(CancellationException(message, e)) })
         }
 
-    override fun depositEmbeddedError(error: ClientException.EmbeddedException): (() -> Unit)? =
-        failed(Result.failure(ServerError.from(error)))
-
     override fun depositError(message: String, value: String?): (() -> Unit)? =
         failed(Result.failure(if (value == null) ServerError(message) else ConvexError(message, value)))
 

@@ -5,10 +5,10 @@ description: The Convex Swift client's API over the device's own store, for nati
 
 `ConvexEmbedded`, the Swift package (iOS 18.0 or later), is Convex's Swift client
 (`convex-swift`, module `ConvexMobile`) with its calls over the device's store, plus `flush()`, `clear()` and `close()`, the `store`
-parameter of the initializer, `EmbeddedStore`, and `ClientError.EmbeddedError` for a failure that
-carries an error code: code written against `convex-swift` compiles against it unchanged once it imports
-`ConvexEmbedded` instead of `ConvexMobile` (the module has its own name, so an app can link both),
-except an exhaustive `switch` over `ClientError`, which needs the `EmbeddedError` case. Replicated queries
+parameter of the initializer, `EmbeddedStore`, and `EmbeddedErrorCode(data:)` for the code a
+`ClientError.ConvexError`'s data names: code written against `convex-swift` compiles against it
+unchanged once it imports `ConvexEmbedded` instead of `ConvexMobile` (the module has its own name,
+so an app can link both). Replicated queries
 and mutations and device-only functions run on the device, online or offline, and every other
 function on the deployment. An empty `deploymentUrl` makes a device-only client, whose deployment
 calls fail `EMBEDDED_OFFLINE`. The package links the core as
@@ -85,7 +85,7 @@ Beside `convex-swift`'s API the client has:
   `clear()`, which drops the signed-in user's stored rows before a sign-out and keeps the writes
   not yet sent, which sync; and `close()`, which closes the store once every write is durable and
   ends replication;
-- `ClientError.EmbeddedError(msg:code:refusal:)`, a failure with one of the
+- `EmbeddedErrorCode(data:)`, the code of a `ClientError.ConvexError` whose data names one of the
   [error codes](../reference/errors.md).
 - `watchConnectionState()`, a publisher of Convex's `ConnectionState` (convex-js's
   `connectionState()` and `subscribeToConnectionState()`), the current state first: every write
@@ -97,7 +97,7 @@ Beside `convex-swift`'s API the client has:
   `.deploy` (the deployment) or `.rebuild` (two builds of one release), so the app can ask its user
   to [update](../guide/updates.md#asking-users-to-update).
 - `watchFailure()`, a publisher of `ClientError?`, the current value first: the
-  `.EmbeddedError` replication stopped by (`code` `.invariant` for a fault of the sync driver's
+  `.ConvexError` replication stopped by (its data's code `.invariant` for a fault of the sync driver's
   own, `.replication` for an answer of the deployment's the device cannot take), nil once the
   network comes back up or the client starts again, never on a timer. Queries keep answering from
   the store meanwhile ([connection state](../guide/client.md#connection-state)).

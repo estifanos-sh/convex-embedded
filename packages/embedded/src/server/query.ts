@@ -4,6 +4,8 @@ import {
   type EmbeddedErrorCode,
   hostedError,
   RedactedError,
+  unforged,
+  vouched,
 } from "../lib/error";
 import { record } from "../lib/record";
 import { inlineFields, unitValidator } from "../schema/embedded";
@@ -287,7 +289,9 @@ export class QueryRun {
                     ...(transport.keys === undefined ? {} : { keys: transport.keys }),
                   }),
                   options,
-                ),
+                ).catch((error: unknown) => {
+                  throw vouched(error);
+                }),
               );
               if (nested.embeddedResult === "ineligible") {
                 throw ineligibleQuery("nested query is not local-capable.");
@@ -314,7 +318,7 @@ export class QueryRun {
       return { kind: "returned", value, capture };
     } catch (thrown) {
       /** {@link RefusalCodes} */
-      return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
+      return { kind: "thrown", error: (await meter.refuse(thrown)) ?? unforged(thrown), capture };
     } finally {
       syscalls.close();
       clones.close();
@@ -504,7 +508,7 @@ function nestedRefusal(
 ): Error {
   return refused.data === undefined
     ? new RedactedError(refused.message)
-    : new ConvexError(Value.convex(Value.parse(refused.data)));
+    : vouched(new ConvexError(Value.convex(Value.parse(refused.data))));
 }
 
 function transported(value: unknown): QueryTransportResult {
@@ -606,7 +610,9 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
       return projectComponentQueryResult(
         tableNames,
         component,
-        await call(reference, bound, options),
+        await call(reference, bound, options).catch((error: unknown) => {
+          throw vouched(error);
+        }),
       );
     }
     if (referencePath(reference) === referencePath(GET_SESSION))

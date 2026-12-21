@@ -8,6 +8,7 @@ import sh.estifanos.convex.embedded.EmbeddedErrorCode
 import sh.estifanos.convex.embedded.InternalError
 import sh.estifanos.convex.embedded.ProtocolState
 import sh.estifanos.convex.embedded.ServerError
+import sh.estifanos.convex.embedded.decode
 import sh.estifanos.convex.embedded.toError
 import sh.estifanos.convex.embedded.wire.Paused
 import kotlinx.coroutines.CoroutineScope
@@ -84,9 +85,8 @@ fun describe(error: Throwable): String =
 
 fun codeOf(error: Throwable): EmbeddedErrorCode? =
     when (error) {
-        is ClientException.EmbeddedException -> error.code
-        is ServerError -> error.code
-        is InternalError -> error.code
+        is ClientException -> codeOf(error.toError())
+        is ConvexError -> EmbeddedErrorCode.decode(error.data)
         else -> null
     }
 
@@ -393,7 +393,7 @@ sealed interface SyncState {
     data class Outdated(override val unsent: Int, override val peers: Int) : SyncState
 
     data class Stopped(
-        val failure: ClientException.EmbeddedException,
+        val failure: ConvexError,
         override val unsent: Int,
         override val peers: Int,
     ) : SyncState

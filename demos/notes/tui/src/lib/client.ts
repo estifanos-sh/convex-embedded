@@ -1,4 +1,4 @@
-import { ConvexEmbeddedClient, EmbeddedError } from "@estifanos-sh/convex-embedded/bun";
+import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/bun";
 
 import { Callback } from "./callback.ts";
 import { Home } from "./home.ts";
@@ -29,7 +29,7 @@ export const callback = new Callback(site.href);
 
 export const standing = new Status(client);
 
-export const failures = new Failures(EmbeddedError);
+export const failures = new Failures();
 
 export const joins = new Joins(client, failures);
 

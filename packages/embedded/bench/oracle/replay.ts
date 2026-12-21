@@ -120,6 +120,7 @@ interface Sent {
     | "tag"
     | "label"
     | "relabel"
+    | "forge"
     | "restore"
     | "keep";
   readonly args: Record<string, Value>;
@@ -587,6 +588,26 @@ export class Replay {
     });
   }
 
+  /** docs/spec/errors/codes.yaml, Forged: a `forge` record, whose handler throws a `ConvexError`
+   * naming an Embedded code, answered `rejected` with no code of the application's. */
+  async forged(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          this.#counter += 1;
+          const key = this.#key();
+          await this.#push([
+            this.#sent("forge", {}, this.#counter, key, true, [], undefined, () => undefined),
+          ]);
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** The deployment's `notes` row of `key`. */
   #row(key: string): Doc {
     const doc = this.#store.docs(this.#store.scoped(App.TABLE)).find((each) => each.key === key);
@@ -1018,6 +1039,15 @@ export class Replay {
     );
     if (code.includes("INVARIANT"))
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
+    // docs/spec/errors/codes.yaml, Forged
+    const forged = valueText(
+      valueField(valueField(valueField(answer, "error") ?? null, "data") ?? null, "code"),
+    );
+    if (forged.startsWith("EMBEDDED_"))
+      this.#fail(
+        "refused",
+        `record #${record.counter} (${record.name}) answered ${code} carrying the application's ${forged}`,
+      );
     if (record.asked === true) return;
     this.#verdicts.set(
       record.counter,

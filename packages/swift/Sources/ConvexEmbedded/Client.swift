@@ -15,8 +15,18 @@ public enum ClientError {
   case ConvexError(data: String)
   /// docs/spec/runtime/swift.yaml, Thrown
   case ServerError(msg: String)
-  /// docs/spec/runtime/swift.yaml, Thrown
-  case EmbeddedError(msg: String, code: EmbeddedErrorCode, refusal: String?)
+}
+
+/// docs/spec/errors/codes.yaml, Typed; docs/spec/runtime/swift.yaml, Thrown
+extension EmbeddedErrorCode {
+  /// docs/spec/runtime/swift.yaml, Shape, Thrown
+  public init?(data: String) {
+    guard
+      let object = try? JSONSerialization.jsonObject(with: Data(data.utf8)) as? [String: Any],
+      let code = object["code"] as? String
+    else { return nil }
+    self.init(rawValue: code)
+  }
 }
 
 extension ClientError: Equatable, Hashable {}

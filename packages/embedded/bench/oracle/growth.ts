@@ -666,6 +666,21 @@ export class Growth {
     return { pairs: 2, failed: 0 };
   }
 
+  /** docs/spec/errors/codes.yaml, Forged: one `forge` record, whose handler throws a
+   * `ConvexError` naming an Embedded code, which reaches its device with no code of its data. */
+  static async forged(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const failure = await new Replay(SEED).forged();
+    if (failure === undefined) return { pairs: 0, failed: 0 };
+    print(
+      `growth: RED deployment forged: ${failure.check}: ${failure.message}; replay: sweep forged`,
+    );
+    return { pairs: 0, failed: 1 };
+  }
+
   /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
    * kind, over the plain list's and tree's histories at `s` and `10s` items. */
   static async fielded(
@@ -803,6 +818,8 @@ export class Growth {
       reds += judged.failed;
       const labels = await Growth.labels(report, print);
       reds += labels.failed;
+      const forged = await Growth.forged(report, print);
+      reds += forged.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

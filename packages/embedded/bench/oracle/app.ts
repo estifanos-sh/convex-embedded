@@ -46,7 +46,9 @@
  * `parents` row inserted and a row's held `body` patched by its id unread, an effect beyond one
  * row with a held field (the `whole` shape), and `label`: a row's plain `label` patched by its id
  * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
- * made by a nested call of `label` (the `relabeled` shape), and `save` and `restore`: a savepoint
+ * made by a nested call of `label` (the `relabeled` shape), and `forge`: a `ConvexError` whose data
+ * names an Embedded code, which only Embedded sets (docs/spec/errors/codes.yaml, Forged; the
+ * `forged` shape), and `save` and `restore`: a savepoint
  * of a row, and a restore of one (the `restore` shape), and `keep`: a row's rich text and
  * {@link REFS} read and cut to their last characters and first items (the `rewrite` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
@@ -238,6 +240,7 @@ const NAMES = [
   "tag",
   "label",
   "relabel",
+  "forge",
   "save",
   "restore",
   "keep",
@@ -552,6 +555,12 @@ const notes = {
     handler: async (ctx, args) => {
       await ctx.runMutation(labelled, args);
       return null;
+    },
+  }),
+  forge: replicated.mutation({
+    args: {},
+    handler: async () => {
+      throw new ConvexError({ code: "EMBEDDED_UNHELD" });
     },
   }),
   span: replicated.mutation({

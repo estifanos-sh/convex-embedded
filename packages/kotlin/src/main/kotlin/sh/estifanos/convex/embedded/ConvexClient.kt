@@ -86,7 +86,7 @@ open class ConvexClient(
         )
     )
     private val _protocolFlow = MutableStateFlow(ProtocolState.CURRENT)
-    private val _failureFlow = MutableStateFlow<ClientException.EmbeddedException?>(null)
+    private val _failureFlow = MutableStateFlow<ConvexError?>(null)
     private val _pausedFlow = MutableStateFlow<Paused?>(null)
     private val _localStateFlow = MutableStateFlow<LocalState>(LocalState.Idle)
     private val webSocketStateSubscriber = object : ConnectionStateSubscriber {
@@ -111,7 +111,7 @@ open class ConvexClient(
             _protocolFlow.value = state
         }
 
-        override fun onFailureChange(failure: ClientException.EmbeddedException?) {
+        override fun onFailureChange(failure: ConvexError?) {
             _failureFlow.value = failure
         }
 
@@ -162,7 +162,7 @@ open class ConvexClient(
     val protocolFlow: StateFlow<ProtocolState> = _protocolFlow.asStateFlow()
 
     /// docs/spec/sync/status.yaml, Hosts, Failed
-    val failureFlow: StateFlow<ClientException.EmbeddedException?> = _failureFlow.asStateFlow()
+    val failureFlow: StateFlow<ConvexError?> = _failureFlow.asStateFlow()
 
     /// docs/spec/sync/status.yaml, Paused
     val pausedFlow: StateFlow<Paused?> = _pausedFlow.asStateFlow()
@@ -200,11 +200,9 @@ open class ConvexClient(
             try {
                 return jsonApi.decodeFromJsonElement<T>(result)
             } catch (e: Throwable) {
-                throw InternalError(
-                    "Failed to decode JSON, ensure you're using types compatible with Convex in your return value",
-                    e,
-                    EmbeddedErrorCode.INVALID_ARGUMENT,
-                )
+                val message =
+                    "Failed to decode JSON, ensure you're using types compatible with Convex in your return value"
+                throw ConvexError(message, embeddedData("EMBEDDED_INVALID_ARGUMENT", message), e as? Exception)
             }
         } catch (e: ClientException) {
             throw e.toError()
@@ -232,11 +230,9 @@ open class ConvexClient(
             try {
                 return jsonApi.decodeFromJsonElement<T>(result)
             } catch (e: Throwable) {
-                throw InternalError(
-                    "Failed to decode JSON, ensure you're using types compatible with Convex in your return value",
-                    e,
-                    EmbeddedErrorCode.INVALID_ARGUMENT,
-                )
+                val message =
+                    "Failed to decode JSON, ensure you're using types compatible with Convex in your return value"
+                throw ConvexError(message, embeddedData("EMBEDDED_INVALID_ARGUMENT", message), e as? Exception)
             }
         } catch (e: ClientException) {
             throw e.toError()

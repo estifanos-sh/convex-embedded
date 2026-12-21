@@ -65,7 +65,8 @@ export class SealedArgs {
           holds: (table, id) => capture.normalizeId(table, id) !== null,
         });
       } catch (error) {
-        invalid = error instanceof EmbeddedError ? hostedError(error.code, error.message) : error;
+        invalid =
+          error instanceof EmbeddedError ? hostedError(error.data.code, error.message) : error;
       }
       if (validator === undefined) {
         if (invalid !== undefined) throw invalid;

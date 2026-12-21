@@ -63,7 +63,8 @@ Hosts:
     socket's facts follow any client's state callback; the writes in flight come from the store's own
     client alone. Beside it each publishes the deployment's wire contract (`watchProtocol`,
     `protocolFlow`) and the failure replication ended by (`watchFailure`, a `ClientError` of
-    `EmbeddedError` or nil; `failureFlow`, a `ClientException.EmbeddedException` or null), each the
+    `ConvexError` or nil; `failureFlow`, a `ConvexError` or null, its data the failure's code
+    (errors/codes.yaml, Typed)), each the
     current value first and then each change, as the core's `status` reports them. Every client
     publishes the local runtime's state (LocalState): the TypeScript client's connection state's
     `local`, which its adapters read (Convex), Swift's `watchLocalState` and Kotlin's

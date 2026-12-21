@@ -82,8 +82,6 @@ enum Failure: Equatable, Error {
       return
     }
     switch error as? ClientError {
-    case .EmbeddedError(_, let code, _)?:
-      self = Failure.refused(code.rawValue)
     case .ConvexError(let data)?:
       let decoded = try? JSONDecoder().decode(JSON.self, from: Data(data.utf8))
       if case .string(let code)? = decoded?["code"] {
@@ -141,10 +139,11 @@ func describe(_ error: Error) -> String {
   if let failure = error as? Failure { return failure.message }
   guard let failure = error as? ClientError else { return error.localizedDescription }
   switch failure {
-  case .EmbeddedError(let message, _, _):
-    return message
   case .ConvexError(let data):
     let decoded = try? JSONDecoder().decode(JSON.self, from: Data(data.utf8))
+    if EmbeddedErrorCode(data: data) != nil, case .string(let message)? = decoded?["message"] {
+      return message
+    }
     if case .string(let code)? = decoded?["code"] {
       return Revision.explain(code)
     }

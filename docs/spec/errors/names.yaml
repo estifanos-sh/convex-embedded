@@ -3,15 +3,16 @@
 Convex:
   rule: >-
     A typed error from input Convex refuses with a plain `Error` (a `ctx.db` value or page options,
-    a cursor, a limit, a value past Convex's bounds) keeps its class and `code` but is named
+    a cursor, a limit, a value past Convex's bounds) keeps its class and data but is named
     `Error`, so `error.name`, `String(error)` and the stack header read as on Convex.
   from: [principles.Convex, errors/codes.Typed]
 
 Embedded:
   rule: >-
     An error with no Convex counterpart (a closed client, a store's, a refused call of a handler
-    such as `EMBEDDED_UNHELD`) is named `ConvexEmbedded...`; a handler sees a refused call as
-    a `ConvexEmbeddedError` with its `code` and `refusal`, which a throw lets through unchanged.
+    such as `EMBEDDED_UNHELD`) is named `ConvexEmbedded...`; a handler sees a refused call as a
+    `ConvexError` whose data carries its `code` and `refusal` (errors/codes.yaml, Typed), which a
+    throw lets through unchanged.
   from: [Convex, errors/codes.Typed]
 
 Failure:
@@ -24,7 +25,8 @@ Failure:
 Hosted:
   rule: >-
     Deployment code throws a code as a `ConvexError` whose data carries it, its refusal and its
-    words, since Convex forwards a `ConvexError`'s data and redacts every other error; a refused
+    words, the one shape of every Embedded failure (errors/codes.yaml, Typed), since Convex
+    forwards a `ConvexError`'s data and redacts every other error; a refused
     write, capability, directory row, removed reader or replica id is one such `ConvexError`, as
     the device refuses it (errors/redaction.yaml, Data).
   from: [errors/redaction.Data, errors/codes.Typed]

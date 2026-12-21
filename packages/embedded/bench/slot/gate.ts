@@ -318,7 +318,7 @@ export class SlotGate {
       await store.close();
       refusal = "opened";
     } catch (error) {
-      const code: unknown = Reflect.get(Object(error), "code");
+      const code: unknown = Reflect.get(Object(Reflect.get(Object(error), "data")), "code");
       refusal = typeof code === "string" ? code : `untyped: ${String(error)}`;
     } finally {
       await restore();

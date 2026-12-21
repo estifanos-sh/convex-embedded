@@ -438,8 +438,9 @@ export class Swift {
       .map(([code, about]) => `  /// ${about}.\n  case ${name(code)} = ${JSON.stringify(code)}\n`)
       .join("");
     return (
-      `${header}/// A stable machine-readable code of a failure of the client (\`ClientError.EmbeddedError\`), as\n` +
-      "/// Convex Embedded's errors reference lists it. Switch on it, never on the message.\n" +
+      `${header}/// A stable machine-readable code of a failure of the client, as a \`ClientError.ConvexError\`'s\n` +
+      "/// data names it (`EmbeddedErrorCode(data:)`) and Convex Embedded's errors reference lists it.\n" +
+      "/// Switch on it, never on the message.\n" +
       `public enum EmbeddedErrorCode: String, Sendable, Hashable, CaseIterable {\n${cases}}\n`
     );
   }

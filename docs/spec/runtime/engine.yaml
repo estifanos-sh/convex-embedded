@@ -103,8 +103,9 @@ Port:
     operation's number the core and the shim agree on and its argument's value encoding. A read
     answers at once from the run's version, a write stages, `sync` answers the value itself as
     Convex's synchronous syscalls do, and an effect is a promise the core settles later through
-    `complete`, with its answer or an `Error` carrying the refusal's message, `name`, lexicon
-    `code`, `refusal` and a `ConvexError`'s `data`; `finish` takes each run's outcome. An answered
+    `complete`, with its answer or an `Error` carrying the refusal's message and `name`, its
+    `data` the lexicon `code`, the `refusal` and, as `data.data`, a `ConvexError`'s data
+    (errors/codes.yaml, Typed); `finish` takes each run's outcome. An answered
     row is set on its value as `row`, as the store read it, never encoded again. The port is
     reachable only while one of the engine's calls is on the stack and only by a run within its
     budget.
@@ -212,8 +213,10 @@ Returned:
     serialization of the result throws it; `undefined` alone is written as `null`, as Convex answers
     a handler that returns nothing; a value that is no Convex value fails with the shim's
     `__script.invalid` text, Convex's `convexToJson` wording, else the encoder's own. A thrown value
-    reaches the core as its `name`, `message` and `stack` strings, its `data` when it is a
-    `ConvexError`, and the `code` and `refusal` of a port refusal it let through; a thrown object
+    reaches the core as its `name`, `message` and `stack` strings, the `code` and `refusal` of a
+    port refusal it let through with that refusal's `data.data`, and otherwise its `data` when it is
+    a `ConvexError`, dropped where that data carries an `EMBEDDED_*` code (errors/codes.yaml,
+    Forged); a thrown object
     that is no `Error` prints as V8 prints it, `#<Name>` of its constructor.
   from: [Encoded, principles.Convex]
 

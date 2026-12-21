@@ -36,7 +36,7 @@ struct SettingsScreen: View {
         LabeledContent("Sync") {
           Text(connection.stance.phase.short)
         }
-        if case .stopped(_, .EmbeddedError(_, let code, _)) = connection.stance {
+        if case .stopped(_, .ConvexError(let data)) = connection.stance, let code = EmbeddedErrorCode(data: data) {
           LabeledContent("Stopped by") { Text(code.rawValue).textSelection(.enabled) }
         }
       } footer: {

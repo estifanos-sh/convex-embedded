@@ -1,8 +1,4 @@
-import {
-  ConvexEmbeddedClient,
-  EmbeddedError,
-  UploadFetch,
-} from "@estifanos-sh/convex-embedded/native";
+import { ConvexEmbeddedClient, UploadFetch } from "@estifanos-sh/convex-embedded/native";
 import { AppState, Platform } from "react-native";
 
 import { Clock } from "../../lib/clock";
@@ -56,7 +52,7 @@ class Composition {
     ...(this.telemetry === undefined ? {} : { otel: this.telemetry }),
   });
   readonly upload = new UploadFetch(this.client).fetch;
-  readonly failures = new Failures(EmbeddedError);
+  readonly failures = new Failures();
   readonly account = new Account();
   readonly standing = new Status(this.client);
   readonly navigator = new Navigator();

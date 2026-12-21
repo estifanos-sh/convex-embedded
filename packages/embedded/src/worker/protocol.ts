@@ -222,20 +222,20 @@ export function deserializeError(error: SerializedError): Error {
 }
 
 export function serializeError(error: unknown): SerializedError {
-  if (error instanceof ConvexError) {
+  if (error instanceof EmbeddedError) {
     return {
-      convex: true,
-      data: error.data,
+      embeddedCode: error.data.code,
+      ...(error.data.refusal === undefined ? {} : { refusal: error.data.refusal }),
+      ...(error.data.data === undefined ? {} : { data: error.data.data }),
       message: error.message,
       name: error.name,
       stack: error.stack,
     };
   }
-  if (error instanceof EmbeddedError) {
+  if (error instanceof ConvexError) {
     return {
-      embeddedCode: error.code,
-      ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
-      ...("data" in error ? { data: error.data } : {}),
+      convex: true,
+      data: error.data,
       message: error.message,
       name: error.name,
       stack: error.stack,

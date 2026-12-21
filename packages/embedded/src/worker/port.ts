@@ -590,7 +590,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
       pending.mutationId !== undefined &&
       !pending.posted &&
       error instanceof EmbeddedError &&
-      error.code === "EMBEDDED_CLOSED"
+      error.data.code === "EMBEDDED_CLOSED"
     )
       this.unstage(pending.mutationId);
     pending.reject(
@@ -877,7 +877,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
 
   private static decides(failure: Error | undefined): boolean {
     if (failure === undefined) return true;
-    const code = failure instanceof EmbeddedError ? failure.code : undefined;
+    const code = failure instanceof EmbeddedError ? failure.data.code : undefined;
     return (
       code === undefined ||
       !(

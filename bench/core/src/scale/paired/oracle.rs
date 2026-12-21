@@ -1103,9 +1103,9 @@ impl Rooms {
     /// stand locked: a space it creates, whose keys can not come, a leave, which holds no row of
     /// its own membership there and so forwards its delete (docs/spec/sync/keys.yaml, Added), and a
     /// page or block write in a keyless space, since that account's log admits no key of this
-    /// device (docs/spec/sync/keys.yaml, Unlocked; docs/spec/fields/sealed.yaml, Unkeyed). A
-    /// forwarded leave is refused by the deployment, whose thrown error carries its code in its
-    /// data (docs/spec/runtime/calls.yaml, Failure; docs/spec/errors/names.yaml, Hosted).
+    /// device (docs/spec/sync/keys.yaml, Unlocked; docs/spec/fields/sealed.yaml, Unkeyed). The
+    /// device's own refusal carries its code in the core's record, a forwarded leave's refusal in
+    /// the deployment's thrown error's data (docs/spec/errors/codes.yaml, Bridged, Typed).
     fn offline(&self, at: usize, then: &Then, answer: &CoreAnswer) -> bool {
         let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
             return false;

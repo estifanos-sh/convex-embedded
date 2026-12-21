@@ -1191,18 +1191,7 @@ impl Engine {
 
     fn threw(&mut self, run: RunId, thrown: JSValue) {
         let ctx = self.ctx();
-        let field = |field: &CStr| -> JSValue {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                let value = sys::JS_GetPropertyStr(ctx, thrown, field.as_ptr());
-                if value.is_exception() {
-                    sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
-                    JSValue::UNDEFINED
-                } else {
-                    value
-                }
-            }
-        };
+        let field = |name: &CStr| property(ctx, thrown, name);
         let text = |name: &CStr| -> Text {
             let value = field(name);
             let text = Text::of(ctx, value);
@@ -1220,26 +1209,12 @@ impl Engine {
         } else {
             (Text::empty(ctx), Text::of(ctx, thrown), Text::empty(ctx))
         };
-        let data = if thrown.is_object() {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                let data = sys::JS_GetPropertyStr(ctx, thrown, c"data".as_ptr());
-                let encoded =
-                    (!data.is_undefined() && !data.is_exception()).then(|| encode(ctx, data));
-                sys::JS_FreeValue(ctx, data);
-                encoded
-            }
-        } else {
-            None
-        };
-        let code = if thrown.is_object() {
-            field(c"code")
-        } else {
-            JSValue::UNDEFINED
-        };
-        let current = (!code.is_undefined()).then(|| Text::of(ctx, code));
+        let held = field(c"data");
+        // docs/spec/errors/codes.yaml, Typed
+        let code = property(ctx, held, c"code");
+        let current = code.is_string().then(|| Text::of(ctx, code));
         // docs/spec/errors/codes.yaml, Rethrown
-        let carrier = if error && code.is_undefined() {
+        let carrier = if error {
             field(c"message")
         } else {
             JSValue::UNDEFINED
@@ -1249,19 +1224,33 @@ impl Engine {
             .coded
             .iter()
             .position(|coded| {
+                let same = |current: &Text| current.str() == &*coded.code;
                 coded.run == run
-                    && (coded.carried_by(carrier)
-                        || current
-                            .as_ref()
-                            .is_some_and(|current| current.str() == &*coded.code)
+                    && (coded.carried_by(carrier) && current.as_ref().is_none_or(same)
+                        || current.as_ref().is_some_and(same)
                             // SAFETY: docs/spec/runtime/engine.yaml, Freed
                             && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) })
             })
             .map(|at| state(ctx).coded.swap_remove(at));
+        let forged = coded.is_none()
+            && current
+                .as_ref()
+                .is_some_and(|current| current.str().starts_with("EMBEDDED_"));
+        let kept = if coded.is_some() {
+            property(ctx, held, c"data")
+        } else if forged {
+            JSValue::UNDEFINED
+        } else {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_DupValue(ctx, held) }
+        };
+        let data = (!kept.is_undefined()).then(|| encode(ctx, kept));
         self.forget(run);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
+            sys::JS_FreeValue(ctx, kept);
             sys::JS_FreeValue(ctx, code);
+            sys::JS_FreeValue(ctx, held);
             sys::JS_FreeValue(ctx, carrier);
             sys::JS_FreeValue(ctx, thrown);
             if let Some(coded) = &coded {
@@ -1275,7 +1264,7 @@ impl Engine {
                 Outcome::Threw(Thrown {
                     code: coded.as_ref().map(|coded| &*coded.code),
                     refusal: coded.as_ref().and_then(|coded| coded.refusal.as_deref()),
-                    name: name.str(),
+                    name: if forged { "Error" } else { name.str() },
                     message: described.as_deref().unwrap_or_else(|| message.str()),
                     stack: stack.str(),
                     data: data.as_ref().map(|encoder| encoder.out.as_slice()),
@@ -1603,6 +1592,23 @@ fn encode(ctx: *mut JSContext, value: JSValue) -> (Encoder, Result<(), Unencodab
     (encoder, written)
 }
 
+/// docs/spec/runtime/engine.yaml, Returned
+fn property(ctx: *mut JSContext, object: JSValue, name: &CStr) -> JSValue {
+    if !object.is_object() {
+        return JSValue::UNDEFINED;
+    }
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    unsafe {
+        let value = sys::JS_GetPropertyStr(ctx, object, name.as_ptr());
+        if value.is_exception() {
+            sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
+            JSValue::UNDEFINED
+        } else {
+            value
+        }
+    }
+}
+
 /// docs/spec/runtime/engine.yaml, Port
 fn error(ctx: *mut JSContext, message: &str) -> JSValue {
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -1617,25 +1623,40 @@ fn error(ctx: *mut JSContext, message: &str) -> JSValue {
 /// docs/spec/runtime/engine.yaml, Port
 pub(crate) fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
     let value = error(ctx, rejected.message);
-    for (name, text) in [
-        (c"name", rejected.name),
-        (c"code", rejected.code),
-        (c"refusal", rejected.refusal),
-    ] {
-        if let Some(text) = text {
+    let string = |text: &str| {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len()) }
+    };
+    if let Some(name) = rejected.name {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { define(ctx, value, c"name", string(name)) };
+    }
+    let kept = rejected.data.and_then(|data| {
+        let state = state(ctx);
+        state.builder.build(ctx, data, state.placeholder).ok()
+    });
+    // docs/spec/errors/codes.yaml, Typed
+    let data = match rejected.code {
+        Some(code) => {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            let data = unsafe { sys::JS_NewObject(ctx) };
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe {
-                let text = sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len());
-                define(ctx, value, name, text);
+                enumerable(ctx, data, c"code", string(code));
+                if let Some(refusal) = rejected.refusal {
+                    enumerable(ctx, data, c"refusal", string(refusal));
+                }
+                if let Some(kept) = kept {
+                    enumerable(ctx, data, c"data", kept);
+                }
             }
+            Some(data)
         }
-    }
-    if let Some(data) = rejected.data {
-        let state = state(ctx);
-        if let Ok(data) = state.builder.build(ctx, data, state.placeholder) {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { define(ctx, value, c"data", data) };
-        }
+        None => kept,
+    };
+    if let Some(data) = data {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { define(ctx, value, c"data", data) };
     }
     if let Some(code) = rejected.code {
         // docs/spec/errors/codes.yaml, Rethrown

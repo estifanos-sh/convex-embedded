@@ -549,7 +549,7 @@ export class Settle {
   /** {@link Wedged} */
   static #written(this: void, error: unknown, rows: number, judged: boolean): unknown {
     const typed = error instanceof EmbeddedError || error instanceof ConvexError;
-    const code = error instanceof EmbeddedError ? error.code : Settle.#code(error);
+    const code = error instanceof EmbeddedError ? error.data.code : Settle.#code(error);
     const refused = typed
       ? code === LIMIT || code === "EMBEDDED_INVALID_ARGUMENT"
       : judged && error instanceof Error;

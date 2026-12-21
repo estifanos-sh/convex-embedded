@@ -70,7 +70,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.google.zxing.qrcode.encoder.Encoder
-import sh.estifanos.convex.embedded.ClientException
+import sh.estifanos.convex.embedded.ConvexError
 
 @get:DrawableRes
 val Icon.drawable: Int
@@ -190,7 +190,7 @@ fun standing(sync: SyncState): String? {
 }
 
 @Composable
-fun StoppedDialog(failure: ClientException.EmbeddedException, unsent: Int, close: () -> Unit) {
+fun StoppedDialog(failure: ConvexError, unsent: Int, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         title = { Text("Syncing paused") },
@@ -202,7 +202,7 @@ fun StoppedDialog(failure: ClientException.EmbeddedException, unsent: Int, close
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Details(failure.code.code)
+                Details(codeOf(failure)?.code)
             }
         },
         confirmButton = { TextButton(onClick = close) { Text("OK") } },

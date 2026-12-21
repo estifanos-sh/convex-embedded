@@ -3,39 +3,49 @@
 
 Typed:
   rule: >-
-    A device error is an `EmbeddedError` with its `EmbeddedErrorCode`, and where one code has
-    several causes a `refusal` that names why it was answered; a deployment error a `ConvexError`
-    whose data carries the code and the `refusal`, as `EmbeddedError.refusal` and `data.refusal`
-    name it alike, which Convex forwards where it redacts others.
-  from: [principles.Typed]
+    Every Embedded failure reaches an application in one shape, Convex's, whether the device raised
+    it or the deployment did: a `ConvexError` whose `data` carries its `code`, and where one code
+    has several causes a `refusal` that names why it was answered. A device's error is an
+    `EmbeddedError`, a `ConvexError` whose `data` is its code, its refusal and, for a rejected
+    write, the thrown error's data as `data.data`; a deployment's is the `ConvexError` Embedded
+    threw there (errors/names.yaml, Hosted), which Convex forwards where it redacts others. No
+    error carries a `code` or `refusal` of its own beside its data, and a client lifts nothing out
+    of a deployment's data: every `EMBEDDED_*` code in an error's data is Embedded's (Forged). A
+    native host's `ConvexError` carries the same data as JSON text (runtime/swift.yaml, Thrown;
+    runtime/kotlin.yaml, Thrown).
+  from: [principles.Typed, principles.Convex, principles.OnePath]
 
 Forged:
   rule: >-
-    Only Embedded sets an `EMBEDDED_*` code. A device run's failure carries one only where the
-    value it threw is the error the engine built for a port's refusal in that run, or that
-    refusal's rethrow (Rethrown), with the code and refusal the engine recorded as it built it
-    (runtime/engine.yaml, Returned), the shim's refusal of a part of Convex the device lacks among
-    them (errors/unsupported.yaml); an application's error with a `code` property, or a refusal
-    whose `code` it rewrote, fails as the application's error, its name, message and data as
-    Convex answers them, so no application steers the host's recovery (a reopen on
-    `EMBEDDED_COMMIT_INDETERMINATE`) with a code.
+    Only Embedded sets an `EMBEDDED_*` code in an error's data. A device run's failure carries one
+    only where the value it threw is the error the engine built for a port's refusal in that run,
+    or that refusal's rethrow (Rethrown), with the code and refusal the engine recorded as it built
+    it (runtime/engine.yaml, Returned), the shim's refusal of a part of Convex the device lacks among
+    them (errors/unsupported.yaml); a deployment's run through the replicated builders carries one
+    only where the error it threw is one Embedded built. An application's `ConvexError` whose data
+    carries an `EMBEDDED_*` code otherwise fails, on either side, as a plain `Error` of its
+    message, its name and data dropped, which the deployment redacts as any other
+    (errors/redaction.yaml, Redacted); an application's error of any other data fails as Convex
+    answers it. So no application steers the host's recovery (a reopen on
+    `EMBEDDED_COMMIT_INDETERMINATE`) or another reader's branch with a code.
   from: [Typed, principles.Convex]
 
 Rethrown:
   rule: >-
-    convex-js rethrows a failed syscall as `new Error(e.message)` (or `ConvexError`), which QuickJS
-    builds holding the very string it was given. So an `Error` with no `code` whose own message is
-    the very string the engine built for a port's refusal in that run is that refusal's rethrow,
-    and its failure carries the refusal's code; the application sees exactly Convex's error, and
-    no global changes. Only the engine holds that string's identity, so no application forges it;
-    a refusal with an empty message has none.
+    convex-js rethrows a failed syscall as `new Error(e.message)`, or, since the engine's refusal
+    carries its data, as a `ConvexError` of that message and data, which QuickJS builds holding the
+    very string it was given. So an error whose own message is the very string the engine built
+    for a port's refusal in that run is that refusal's rethrow, and its failure carries the
+    refusal's code; the application sees exactly Convex's error, and no global changes. Only the
+    engine holds that string's identity, so no application forges it; a refusal with an empty
+    message has none.
   from: [Forged, principles.Typed, principles.Convex]
 
 Bridged:
   rule: >-
     No internal failure reaches an application without a code. Every function of the component
-    answers a failure as a `ConvexError`: its own typed refusal as it is, an `EmbeddedError` with
-    its code, a Convex limit its run crossed as `EMBEDDED_INADMISSIBLE` `limitExceeded`
+    answers a failure as a `ConvexError`: its own typed refusal as it is, an `EmbeddedError` as it
+    is, a Convex limit its run crossed as `EMBEDDED_INADMISSIBLE` `limitExceeded`
     (runtime/limits/transactions.yaml, Worded), and anything else as the `EMBEDDED_INVARIANT` it
     is. A host bridge carries a failure as the binding's coded record: a platform file error at the
     store's boundary is `EMBEDDED_STORAGE` (Storage), a binding failure that names no code
@@ -156,7 +166,7 @@ Storage:
     Failed). A write the platform refuses because the disk or the quota is full (an OS error of
     kind `StorageFull` or `QuotaExceeded`, `ENOSPC` or `EDQUOT`, or a `QuotaExceededError`) is
     `EMBEDDED_STORAGE` with the `refusal` `full`, from the shared `STORAGE_CODES`, named in
-    `EmbeddedError.refusal` and carried as the binding's `refusal` alike, so an app can tell running
+    its error's `data.refusal` and carried as the binding's `refusal` alike, so an app can tell running
     out of space from any other storage failure; it is still a failure a retry may clear once space
     is freed. A commit whose write the disk refused answers it at its call once the outbox has cut
     what the write laid (storage/outbox.md, Withdrawn). A refusal no retry clears takes the code

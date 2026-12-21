@@ -3,14 +3,18 @@ title: Errors
 description: Every error code Convex Embedded throws, what it means, and how to branch on it.
 ---
 
-Every error the package throws is an `EmbeddedError` with a stable `code`; the deployment throws a
-`ConvexError` whose `data.code` is the same code. Branch on the code, never on the message. An
-application's own error is rethrown as its handler threw it, and a `ConvexError` its handler threw
-on the deployment keeps its `data`, as Convex keeps it. On iOS a coded failure of a call,
-`flush()` or `close()` is `ClientError.EmbeddedError(msg:code:refusal:)`, and a subscription
-fails with it too; on Android it is a `ServerError` carrying `code` and `refusal`, from a call,
-`flush()`, `close()` or a subscription alike. On both, `code` is a generated `EmbeddedErrorCode`
-(`.unheld`, `.storeEnded`; `UNHELD`, `STORE_ENDED` in Kotlin), one case per code below.
+Every error Convex Embedded raises has one shape, Convex's, whether the device raised it or the
+deployment did: a `ConvexError` whose `data.code` is a stable code and whose `data.refusal` names
+why where one code has several causes. On the device it is an `EmbeddedError`, a `ConvexError`
+whose `data` is `{ code, refusal }` (and, for `EMBEDDED_REJECTED`, the thrown error's data as
+`data.data`). Branch on `data.code`, never on the message. An application's own error is rethrown
+as its handler threw it, and a `ConvexError` its handler threw keeps its `data`, as Convex keeps
+it; only Embedded sets an `EMBEDDED_*` code, so a handler's `ConvexError` whose data names one
+fails as a plain error of its message. On iOS a coded failure of a call, `flush()`, `close()` or a
+subscription is `ClientError.ConvexError(data:)`, and on Android a `ConvexError`, its data the
+JSON of `code`, `refusal` and `message`. On both, `EmbeddedErrorCode(data:)`
+(`EmbeddedErrorCode.decode(data)` in Kotlin) reads the generated code (`.unheld`, `.storeEnded`;
+`UNHELD`, `STORE_ENDED` in Kotlin), one case per code below.
 
 The demo's error boundary branches on the code of a store that failed to open and offers to reset
 it:
@@ -31,7 +35,7 @@ function OlderStoreNotice(): ReactElement {
       await client.reset();
       location.reload();
     } catch (error) {
-      setStep({ kind: "failed", code: error instanceof EmbeddedError ? error.code : undefined });
+      setStep({ kind: "failed", code: failures.code(error) });
     }
   };
 ```

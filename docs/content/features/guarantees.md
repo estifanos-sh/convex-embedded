@@ -468,7 +468,7 @@ import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
 try {
   await client.mutation(api.documents.write, args);
 } catch (error) {
-  if (error instanceof EmbeddedError && error.code === "EMBEDDED_STORE_ENDED") {
+  if (error instanceof EmbeddedError && error.data.code === "EMBEDDED_STORE_ENDED") {
     // The store is reopening; this call did not run.
   }
 }
@@ -476,14 +476,14 @@ try {
 
 ## Errors are typed
 
-Every error a caller can see carries a code: an `EmbeddedError` with its `code` on the device, and
-a `ConvexError` whose `data.code` names it on the deployment. A caller branches on the code; the
+Every error a caller can see carries a code in one shape, on the device and the deployment alike:
+a `ConvexError` whose `data.code` names it. A caller branches on the code; the
 message is diagnostic text. The one exception is an application's own error, which is rethrown
 as the handler threw it. [Errors](../reference/errors.md) lists every code.
 
 A write past a bound, on the device or the deployment, is `EMBEDDED_INADMISSIBLE` with a `refusal`
-from the one vocabulary both sides share (`AdmissionCode`, `limitExceeded`): `error.refusal` on the
-device and `data.refusal` on the deployment name the same bound for the same write. A capability
+from the one vocabulary both sides share (`AdmissionCode`, `limitExceeded`): `data.refusal` names
+the same bound for the same write on either side. A capability
 refusal is `EMBEDDED_INVALID_ARGUMENT` with its `refusal` from `CapabilityCode`
 (`capabilityMissing`, `capabilityForeign`). The authoring limits and the refusal each one answers
 are listed under [Collaborative fields](./collaborative-fields.md#limits).

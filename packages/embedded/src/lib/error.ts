@@ -24,6 +24,7 @@ import type {
   Argument,
   Bridged,
   Definition,
+  Forged,
   Inadmissible,
   Invariant,
   PeerRefused,
@@ -100,14 +101,26 @@ export const EMBEDDED_CONNECTION_ERROR_CODES = [
   ...EMBEDDED_RESIDUAL_ERROR_CODES,
 ] as const;
 
-/** {@link Typed} {@link Embedded} */
-export class EmbeddedError extends Error {
+/** {@link Typed} */
+export type EmbeddedData = {
   readonly code: EmbeddedErrorCode;
   /** {@link Inadmissible} {@link Capability} {@link Storage} */
   readonly refusal?: AdmissionCode | CapabilityCode | StorageCode;
   /** {@link Rejected} */
   readonly data?: Value;
+};
 
+/** {@link Forged} */
+const BUILT = Symbol("ConvexEmbeddedBuilt");
+
+/** {@link Forged} */
+function built<E extends Error>(error: E): E {
+  Object.defineProperty(error, BUILT, { value: true });
+  return error;
+}
+
+/** {@link Typed} {@link Embedded} */
+export class EmbeddedError extends ConvexError<EmbeddedData> {
   /** {@link Typed} */
   constructor(
     code: EmbeddedErrorCode,
@@ -117,12 +130,31 @@ export class EmbeddedError extends Error {
       data?: Value;
     },
   ) {
-    super(message, options);
+    super({
+      code,
+      ...(options?.refusal === undefined ? {} : { refusal: options.refusal }),
+      ...(options?.data === undefined ? {} : { data: options.data }),
+    });
+    this.message = message;
     this.name = "ConvexEmbeddedError";
-    this.code = code;
-    if (options?.refusal !== undefined) this.refusal = options.refusal;
-    if (options !== undefined && "data" in options) this.data = options.data;
+    if (options?.cause !== undefined) this.cause = options.cause;
   }
+}
+
+/** {@link Forged} */
+export function vouched<E>(error: E): E {
+  if (error instanceof ConvexError && !Reflect.has(error, BUILT)) built(error);
+  return error;
+}
+
+/** {@link Forged} */
+export function unforged(error: unknown): unknown {
+  if (!(error instanceof ConvexError) || Reflect.has(error, BUILT)) return error;
+  const data: unknown = error.data;
+  const code: unknown =
+    typeof data === "object" && data !== null ? Reflect.get(data, "code") : undefined;
+  if (typeof code !== "string" || !code.startsWith("EMBEDDED_")) return error;
+  return new ApplicationError(error.message);
 }
 
 /** {@link Recorded} {@link Convex} */
@@ -181,6 +213,7 @@ export class EmbeddedStorageError extends EmbeddedError {
   constructor(message: string, options?: ErrorOptions) {
     const refusal = decodeStorageCode(options?.cause);
     super("EMBEDDED_STORAGE", message, refusal === undefined ? options : { ...options, refusal });
+    built(this);
   }
 }
 
@@ -241,6 +274,7 @@ export class IndeterminateMutationError extends EmbeddedError {
   ) {
     super("EMBEDDED_COMMIT_INDETERMINATE", message, options);
     this.name = "ConvexEmbeddedMutationIndeterminateError";
+    built(this);
   }
 }
 
@@ -249,6 +283,7 @@ export class StoreEndedError extends EmbeddedError {
   constructor(message: string = EMBEDDED_ERROR_CODES.EMBEDDED_STORE_ENDED, options?: ErrorOptions) {
     super("EMBEDDED_STORE_ENDED", message, options);
     this.name = "ConvexEmbeddedStoreEndedError";
+    built(this);
   }
 }
 
@@ -261,6 +296,7 @@ export class StorageUnavailableError extends EmbeddedError {
   ) {
     super("EMBEDDED_UNSUPPORTED", message, options);
     this.name = "ConvexEmbeddedStorageUnavailableError";
+    built(this);
   }
 }
 
@@ -275,11 +311,12 @@ export class StoreHeldError extends EmbeddedError {
       options,
     );
     this.name = STORE_HELD;
+    built(this);
   }
 
   static decode(this: void, error: unknown): EmbeddedError | undefined {
     return error instanceof EmbeddedError &&
-      error.code === "EMBEDDED_STORAGE" &&
+      error.data.code === "EMBEDDED_STORAGE" &&
       error.name === STORE_HELD
       ? error
       : undefined;
@@ -291,6 +328,7 @@ export class EmbeddedClosedError extends EmbeddedError {
   constructor(message = "ConvexEmbeddedClient has already been closed.") {
     super("EMBEDDED_CLOSED", message);
     this.name = "ConvexEmbeddedClosedError";
+    built(this);
   }
 }
 
@@ -299,6 +337,7 @@ export class EmbeddedOfflineError extends EmbeddedError {
   constructor(message = "This Convex function requires a configured hosted deployment.") {
     super("EMBEDDED_OFFLINE", message);
     this.name = "ConvexEmbeddedOfflineError";
+    built(this);
   }
 }
 
@@ -307,6 +346,7 @@ export class EmbeddedUnsupportedError extends EmbeddedError {
   constructor(message: string = EMBEDDED_ERROR_CODES.EMBEDDED_UNSUPPORTED) {
     super("EMBEDDED_UNSUPPORTED", message);
     this.name = "ConvexEmbeddedUnsupportedError";
+    built(this);
   }
 }
 
@@ -316,13 +356,12 @@ export class EmbeddedInvalidArgumentError extends EmbeddedError {
   constructor(message: string, convex = false) {
     super("EMBEDDED_INVALID_ARGUMENT", message);
     this.name = convex ? "Error" : "ConvexEmbeddedInvalidArgumentError";
+    built(this);
   }
 }
 
 /** {@link Inadmissible} */
 export class EmbeddedInadmissibleError extends EmbeddedError {
-  declare readonly refusal: AdmissionCode;
-
   /** {@link Inadmissible} {@link Convex} */
   constructor(
     refusal: AdmissionCode,
@@ -335,6 +374,7 @@ export class EmbeddedInadmissibleError extends EmbeddedError {
     } = options ?? {};
     super("EMBEDDED_INADMISSIBLE", message, { ...rest, refusal });
     this.name = convex ? "Error" : "ConvexEmbeddedInadmissibleError";
+    built(this);
   }
 }
 
@@ -343,6 +383,7 @@ export class EmbeddedInvariantError extends EmbeddedError {
   constructor(message: string, options?: ErrorOptions) {
     super("EMBEDDED_INVARIANT", message, options);
     this.name = "ConvexEmbeddedInvariantError";
+    built(this);
   }
 }
 
@@ -351,6 +392,7 @@ export class EmbeddedDefinitionError extends EmbeddedError {
   constructor(message: string, options?: ErrorOptions) {
     super("EMBEDDED_DEFINITION", message, options);
     this.name = "ConvexEmbeddedDefinitionError";
+    built(this);
   }
 }
 
@@ -362,7 +404,7 @@ export function hostedError(
   code: EmbeddedErrorCode | typeof EMBEDDED_SNAPSHOT_STALE,
   message: string,
 ): ConvexError<{ code: EmbeddedErrorCode | typeof EMBEDDED_SNAPSHOT_STALE; message: string }> {
-  return new ConvexError({ code, message });
+  return built(new ConvexError({ code, message }));
 }
 
 /** {@link Hosted} */
@@ -370,21 +412,21 @@ export function capabilityRefused(
   refusal: CapabilityCode,
   message: string,
 ): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string; refusal: CapabilityCode }> {
-  return new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, refusal });
+  return built(new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, refusal }));
 }
 
 /** {@link Hosted} {@link PeerRefused} */
 export function peerRefused(
   message: string,
 ): ConvexError<{ code: "EMBEDDED_PEER_REFUSED"; reason: "identity"; message: string }> {
-  return new ConvexError({ code: "EMBEDDED_PEER_REFUSED", reason: "identity", message });
+  return built(new ConvexError({ code: "EMBEDDED_PEER_REFUSED", reason: "identity", message }));
 }
 
 /** {@link Hosted} {@link Sealed} */
 export function unsuited(
   message: string,
 ): ConvexError<{ code: "EMBEDDED_SEALED"; reason: "unsuited"; message: string }> {
-  return new ConvexError({ code: "EMBEDDED_SEALED", reason: "unsuited", message });
+  return built(new ConvexError({ code: "EMBEDDED_SEALED", reason: "unsuited", message }));
 }
 
 /** {@link Hosted} {@link Appended} */
@@ -392,7 +434,7 @@ export function removedRefused<Removed extends Value>(
   message: string,
   removed: Removed,
 ): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string; removed: Removed }> {
-  return new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, removed });
+  return built(new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, removed }));
 }
 
 /** {@link Hosted} */
@@ -415,22 +457,25 @@ export function inadmissible(
   message: string,
 ): ConvexError<{ code: "EMBEDDED_INADMISSIBLE"; refusal: AdmissionCode; message: string }>;
 export function inadmissible(refusal: AdmissionCode, message?: string) {
-  return new ConvexError(
-    message === undefined
-      ? { code: "EMBEDDED_INADMISSIBLE", refusal }
-      : { code: "EMBEDDED_INADMISSIBLE", refusal, message },
+  return built(
+    new ConvexError(
+      message === undefined
+        ? { code: "EMBEDDED_INADMISSIBLE", refusal }
+        : { code: "EMBEDDED_INADMISSIBLE", refusal, message },
+    ),
   );
 }
 
 /** {@link Hosted} */
 export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, string>> {
-  const admission = ADMISSION_CODES.find((known) => known === error.refusal);
-  if (error.code === "EMBEDDED_INADMISSIBLE" && admission !== undefined)
+  const { code, refusal } = error.data;
+  const admission = ADMISSION_CODES.find((known) => known === refusal);
+  if (code === "EMBEDDED_INADMISSIBLE" && admission !== undefined)
     return inadmissible(admission, error.message);
-  const capability = CAPABILITY_CODES.find((known) => known === error.refusal);
-  if (error.code === "EMBEDDED_INVALID_ARGUMENT" && capability !== undefined)
+  const capability = CAPABILITY_CODES.find((known) => known === refusal);
+  if (code === "EMBEDDED_INVALID_ARGUMENT" && capability !== undefined)
     return capabilityRefused(capability, error.message);
-  return hostedError(error.code, error.message);
+  return hostedError(code, error.message);
 }
 
 /** {@link Recorded} {@link Bridged} */
@@ -459,8 +504,8 @@ export function redacted(
   console.error(error);
   const message =
     requestId === undefined ? "Server Error" : `[Request ID: ${requestId}] Server Error`;
-  if (error instanceof ConvexError) return { message, data: error.data };
   if (error instanceof EmbeddedError) return { message, data: hostedFailure(error).data };
+  if (error instanceof ConvexError) return { message, data: error.data };
   return { message };
 }
 
@@ -468,6 +513,7 @@ export function redacted(
 export function storeReopen(error: unknown): boolean {
   return (
     error instanceof EmbeddedError &&
-    (error.code === "EMBEDDED_COMMIT_INDETERMINATE" || error.code === "EMBEDDED_STORE_ENDED")
+    (error.data.code === "EMBEDDED_COMMIT_INDETERMINATE" ||
+      error.data.code === "EMBEDDED_STORE_ENDED")
   );
 }

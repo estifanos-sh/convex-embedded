@@ -299,7 +299,8 @@ export const text = replicated.query({
     const note = await ctx.db.get(id);
     // A device that has not connected yet cannot know its deployment, and says so offline.
     const deployment = await ctx.meta.getDeploymentMetadata().catch((error: unknown) => {
-      if (Reflect.get(Object(error), "code") === "EMBEDDED_OFFLINE") return undefined;
+      if (Reflect.get(Object(Reflect.get(Object(error), "data")), "code") === "EMBEDDED_OFFLINE")
+        return undefined;
       throw error;
     });
     const called = await ctx.meta.getFunctionMetadata();

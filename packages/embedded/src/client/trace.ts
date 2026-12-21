@@ -160,10 +160,10 @@ export class Trace {
   static failure(error: unknown): SpanFailure {
     if (error instanceof EmbeddedError)
       return {
-        code: error.code,
+        code: error.data.code,
         message: error.message,
-        ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
-        ...(error.data === undefined ? {} : { data: error.data }),
+        ...(error.data.refusal === undefined ? {} : { refusal: error.data.refusal }),
+        ...(error.data.data === undefined ? {} : { data: error.data.data }),
       };
     if (error instanceof ConvexError) return { message: error.message, data: error.data };
     if (error instanceof Error) return { message: error.message, name: error.name };

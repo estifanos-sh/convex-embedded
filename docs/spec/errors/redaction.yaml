@@ -20,8 +20,9 @@ Always:
 Data:
   rule: >-
     Only an error the deployment raised as a `ConvexError` keeps data through redaction: an
-    application's, or an `EmbeddedError` hosted as one, whose data is its code, refusal and
-    words; an error the device raises carries none beyond its `code` and `refusal`.
+    application's, or one Embedded raised, whose data is its code, refusal and words; an error the
+    device raises carries none in its data beyond its `code`, its `refusal` and a rejected write's
+    thrown data (errors/codes.yaml, Typed).
   from: [Redacted, errors/codes.Typed]
 
 Settlement:

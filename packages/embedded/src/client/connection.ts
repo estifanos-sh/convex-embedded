@@ -267,5 +267,5 @@ export function connectionError(
 
 function connectionErrorCode(error: unknown): EmbeddedConnectionErrorCode | undefined {
   if (!(error instanceof EmbeddedError)) return undefined;
-  return EMBEDDED_NARROWER_CONNECTION_ERROR_CODES.find((code) => code === error.code);
+  return EMBEDDED_NARROWER_CONNECTION_ERROR_CODES.find((code) => code === error.data.code);
 }

@@ -221,7 +221,8 @@ export class BrowserWorker {
           : new EmbeddedError("EMBEDDED_RUNTIME", errorMessage(thrown), { cause: thrown });
       opening.event("degraded", {
         kind:
-          error.code === "EMBEDDED_STORE_INCOMPATIBLE" || error.code === "EMBEDDED_STORE_ENDED"
+          error.data.code === "EMBEDDED_STORE_INCOMPATIBLE" ||
+          error.data.code === "EMBEDDED_STORE_ENDED"
             ? "corrupt"
             : "failed",
         error: errorMessage(error),

@@ -38,42 +38,32 @@ export function refused(code: string | undefined): Failure {
   return message === undefined ? { kind: "unsaid", code } : { kind: "said", code, message };
 }
 
-/** The client's own error class, whose `code` is a lexicon code (`EMBEDDED_*`). */
-export type Embedded = abstract new (...args: never[]) => { readonly code: string };
-
 /**
- * A thrown value read as the app shows it. Built once by each app's composition root over its
- * host's `EmbeddedError`, which only the host's entrypoint exports.
+ * A thrown value read as the app shows it. Every refusal, the device's or the deployment's, is a
+ * `ConvexError` whose data names its code (docs/spec/errors/codes.yaml, Typed).
  */
 export class Failures {
-  readonly #embedded: Embedded;
-
-  constructor(embedded: Embedded) {
-    this.#embedded = embedded;
-  }
-
   /**
    * A thrown value as its failure: the client's and the demo's own codes said in the app's copy,
    * a `ConvexError` thrown with a sentence said as written, and anything else unsaid with the
    * typed code it carries.
    */
   decode(error: unknown): Failure {
-    if (error instanceof this.#embedded) return refused(error.code);
-    if (error instanceof ConvexError) {
-      const data: unknown = error.data;
-      if (typeof data === "string") return saying(data);
-      return refused(
-        typeof data === "object" && data !== null && "code" in data && typeof data.code === "string"
-          ? data.code
-          : undefined,
-      );
-    }
-    return { kind: "unsaid", code: undefined };
+    if (!(error instanceof ConvexError)) return { kind: "unsaid", code: undefined };
+    const data: unknown = error.data;
+    return typeof data === "string" ? saying(data) : refused(this.code(error));
   }
 
-  /** The lexicon code of a client refusal, `undefined` for anything else thrown. */
+  /** The code a refusal's data names, `undefined` for anything else thrown. */
   code(error: unknown): string | undefined {
-    return error instanceof this.#embedded ? error.code : undefined;
+    if (!(error instanceof ConvexError)) return undefined;
+    const data: unknown = error.data;
+    return typeof data === "object" &&
+      data !== null &&
+      "code" in data &&
+      typeof data.code === "string"
+      ? data.code
+      : undefined;
   }
 
   /** A failure of `spaces.join`: a link already used or turned off (sync/keys.yaml, Invited). */

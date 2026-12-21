@@ -2,7 +2,7 @@
  * `sweep [kind] [axis]`: the deployment's growth sweep ({@link Growth.sweep}) over every kind and
  * axis, or over the one named, each failure printed with the line that replays it. `sweep
  * list:fields` and `sweep tree:fields` are the items axis of a list and a tree whose items declare
- * a collaborative kind; `sweep answered`, `sweep list judged` and `sweep labels` the calls of the
+ * a collaborative kind; `sweep answered`, `sweep list judged`, `sweep labels` and `sweep forged` the calls of the
  * whole push path ({@link Replay}); each covers what the sweep's one line a row would hide.
  */
 import { AXES, Growth, KINDS, type Red } from "./growth";
@@ -21,9 +21,15 @@ const found = (each: Red): void => {
 if (FIELDED.some(([name]) => kind === name)) {
   const { failed } = await Growth.fielded(found, say);
   process.exitCode = red + failed === 0 ? 0 : 1;
-} else if (kind === "answered" || axis === "judged" || kind === "labels") {
+} else if (kind === "answered" || axis === "judged" || kind === "labels" || kind === "forged") {
   const run =
-    kind === "labels" ? Growth.labels : axis === "judged" ? Growth.judged : Growth.answered;
+    kind === "labels"
+      ? Growth.labels
+      : kind === "forged"
+        ? Growth.forged
+        : axis === "judged"
+          ? Growth.judged
+          : Growth.answered;
   const { failed } = await run(found, say);
   process.exitCode = red + failed === 0 ? 0 : 1;
 } else {

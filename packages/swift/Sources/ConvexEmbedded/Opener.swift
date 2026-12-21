@@ -112,13 +112,22 @@ extension ConvexClient {
 
   /// docs/spec/runtime/swift.yaml, Thrown
   fileprivate static func thrown(_ failure: Wire.Failure) throws -> ClientError {
-    guard let data = failure.data else { return serverError(failure) }
-    let node = try Node.read(data.encoded)
-    return .ConvexError(data: node.json(capacity: data.encoded.count + data.encoded.count / 2))
+    let kept = try failure.data.map { data in
+      try Node.read(data.encoded).json(capacity: data.encoded.count + data.encoded.count / 2)
+    }
+    if let code = failure.code { return coded(code, failure.message, failure.refusal, kept: kept) }
+    guard let kept else { return .ServerError(msg: failure.message) }
+    return .ConvexError(data: kept)
   }
 
-  private static func coded(_ code: String, _ message: String, _ refusal: String? = nil) -> ClientError {
-    .EmbeddedError(msg: message, code: EmbeddedErrorCode(rawValue: code) ?? .invariant, refusal: refusal)
+  /// docs/spec/errors/codes.yaml, Typed; docs/spec/runtime/swift.yaml, Thrown
+  static func coded(_ code: String, _ message: String, _ refusal: String? = nil, kept: String? = nil) -> ClientError {
+    var fields = ["code": code, "message": message]
+    if let refusal { fields["refusal"] = refusal }
+    let text = (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]))
+      .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    guard let kept else { return .ConvexError(data: text) }
+    return .ConvexError(data: String(text.dropLast()) + ",\"data\":" + kept + "}")
   }
 
   /// docs/spec/runtime/swift.yaml, Thrown
@@ -177,8 +186,7 @@ actor Opener {
   func device() async throws -> Host {
     switch phase {
     case .fenced:
-      throw ClientError.EmbeddedError(
-        msg: "method called after shutdown began", code: .closed, refusal: nil)
+      throw ConvexClient.coded("EMBEDDED_CLOSED", "method called after shutdown began")
     case .open(let device):
       return device
     case .asked(let opening):

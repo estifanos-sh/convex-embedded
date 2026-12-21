@@ -12,7 +12,7 @@ Shape:
     `Client.swift` with the same names and shapes, so code written against convex-swift's public API
     compiles against this package unchanged. One `ConvexClient` runs every call over the device's
     core; there is no second client beneath it. It adds only what the device needs: a `store`
-    parameter (`EmbeddedStore`), `ClientError.EmbeddedError`, `flush`, `clear`, `close`,
+    parameter (`EmbeddedStore`), `EmbeddedErrorCode(data:)`, `flush`, `clear`, `close`,
     `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers`, `watchTransitions` and
     `mutation(_:with:optimisticUpdate:)` with its `OptimisticLocalStore` (Optimistic), each marked
     "Not in convex-swift" where it is public. Its `Convex-Client` header reports
@@ -47,11 +47,12 @@ Optimistic:
 
 Thrown:
   rule: >-
-    A call or subscription fails with `ClientError`: `ConvexError(data:)` for a handler's
-    `ConvexError`, its data as JSON text; `EmbeddedError(msg:code:refusal:)` for a failure carrying
-    one of the store's codes, and the refusal it names when it names one, which an application
-    switches on by `code`, never `msg`, and which every failure the core or the library raised is
-    (errors/codes.yaml, Bridged); `ServerError(msg:)` for any other error a handler threw; and
+    A call or subscription fails with `ClientError`, as convex-swift's: `ConvexError(data:)`, its
+    data as JSON text, for a handler's `ConvexError` and for every failure carrying one of the
+    store's codes, whose data is that `code`, the `refusal` it names when it names one and its
+    words as `message` (errors/codes.yaml, Typed), which an application switches on by
+    `EmbeddedErrorCode(data:)`, never the words, and which every failure the core or the library
+    raised is (errors/codes.yaml, Bridged); `ServerError(msg:)` for any other error a handler threw; and
     `InternalError(msg:)` only for the application's own arguments a subscription cannot encode or
     a subscription value that is not its type. A returning call whose result is not its type
     throws the `DecodingError`.

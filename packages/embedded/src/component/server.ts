@@ -103,8 +103,8 @@ class Component {
     try {
       return await handler(ctx, ...args);
     } catch (error) {
-      if (error instanceof ConvexError) throw error;
       if (error instanceof EmbeddedError) throw hostedFailure(error);
+      if (error instanceof ConvexError) throw error;
       throw (
         (await new Meter(ctx).refuse(error)) ??
         hostedError("EMBEDDED_INVARIANT", errorMessage(error))

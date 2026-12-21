@@ -1,4 +1,5 @@
-import { EmbeddedError, type EmbeddedConnectionError } from "@estifanos-sh/convex-embedded/browser";
+import { type EmbeddedConnectionError } from "@estifanos-sh/convex-embedded/browser";
+import { ConvexError } from "convex/values";
 import { Component, useState, type ReactElement } from "react";
 
 import { client, failures } from "./lib/client";
@@ -26,7 +27,8 @@ export class DemoErrorBoundary extends Component<
 }
 
 function fatalFailure(error: unknown): FatalFailure {
-  const data = error instanceof EmbeddedError ? error.data : undefined;
+  const data: unknown =
+    error instanceof ConvexError ? Reflect.get(Object(error.data), "data") : undefined;
   const reason =
     typeof data === "object" && data !== null && "reason" in data ? data.reason : undefined;
   return { code: failures.decode(error).code, stale: reason === "stale" };
@@ -67,7 +69,7 @@ function OlderStoreNotice(): ReactElement {
       await client.reset();
       location.reload();
     } catch (error) {
-      setStep({ kind: "failed", code: error instanceof EmbeddedError ? error.code : undefined });
+      setStep({ kind: "failed", code: failures.code(error) });
     }
   };
   const resetting = step.kind === "running";

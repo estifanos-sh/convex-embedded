@@ -2,8 +2,9 @@
 package sh.estifanos.convex.embedded
 
 /**
- * A stable machine-readable code of a failure of the client ([ServerError.code]), as Convex
- * Embedded's errors reference lists it. Branch on it, never on the message.
+ * A stable machine-readable code of a failure of the client, as a [ConvexError]'s data names it
+ * ([EmbeddedErrorCode.Companion.decode]) and Convex Embedded's errors reference lists it. Branch
+ * on it, never on the message.
  */
 enum class EmbeddedErrorCode(val code: String) {
     /** method called after shutdown began. */

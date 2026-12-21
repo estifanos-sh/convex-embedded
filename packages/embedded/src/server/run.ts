@@ -8,7 +8,7 @@ import type {
 import type { GenericId } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
-import { hostedError, inadmissible } from "../lib/error";
+import { hostedError, inadmissible, unforged, vouched } from "../lib/error";
 import { Clones } from "./clones";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
@@ -53,6 +53,7 @@ import type { Opened as OpenedLaw } from "../../../../docs/spec/fields/sealed.ya
 import type { Carried } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members, Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Guarded, Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
@@ -206,6 +207,8 @@ export class Run {
     try {
       if (this.#time === undefined || this.#stream === undefined) return await run();
       return await withEntropy(this.#time, this.#stream, run);
+    } catch (error) {
+      throw unforged(error);
     } finally {
       clones.close();
     }
@@ -337,6 +340,16 @@ export class Run {
     this.opened.count = counters.contexts;
   }
 
+  /** {@link Forged} */
+  #embedded<T>(reference: unknown, call: () => Promise<T>): Promise<T> {
+    return this.capture.turn.queue(async () => {
+      await this.#guard(reference);
+      return await call().catch((error: unknown) => {
+        throw vouched(error);
+      });
+    });
+  }
+
   /** {@link Provenance}, {@link Elsewhere}, {@link Deployment} */
   #context(): MutationCtx {
     const { ctx, installation } = this;
@@ -365,10 +378,7 @@ export class Run {
       },
       runQuery: queryCall((reference, args, options) => {
         if (installedPath(reference) !== undefined)
-          return turn.queue(async () => {
-            await this.#guard(reference);
-            return await ctx.runQuery(reference, args, options);
-          });
+          return this.#embedded(reference, () => ctx.runQuery(reference, args, options));
         const application = applicationName(reference) !== undefined;
         if (application) this.#stream?.word();
         const reads = application && options?.useStaleSnapshot !== true;
@@ -382,15 +392,9 @@ export class Run {
       runMutation: mutationCall((reference, args, options) => {
         const path = componentPath(reference);
         if (path !== undefined)
-          return turn.queue(async () => {
-            await this.#guard(reference);
-            return await this.revisions.call(path, reference, args);
-          });
+          return this.#embedded(reference, () => this.revisions.call(path, reference, args));
         if (installedPath(reference) !== undefined)
-          return turn.queue(async () => {
-            await this.#guard(reference);
-            return await ctx.runMutation(reference, args, options);
-          });
+          return this.#embedded(reference, () => ctx.runMutation(reference, args, options));
         return this.#nested(reference, args, options?.transactionLimits);
       }),
       scheduler: {
@@ -509,7 +513,7 @@ export class Run {
       );
     } catch (error) {
       this.capture.clearMaterialized();
-      throw error;
+      throw vouched(error);
     }
     const {
       embeddedJoined,

@@ -346,13 +346,11 @@ class MobileConvexClient(
                 when {
                     answer is CoreAnswer.Returned -> landed(publication.whole(answer.value), Memo(), publication)
                     answer is CoreAnswer.Threw -> deliver(failed(answer.failure))
-                    answer is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))
+                    answer is CoreAnswer.Failed -> deliver(failed(answer.failure))
                     else -> null
                 }
             } catch (error: Exception) {
-                val failure = failure(error)
-                val coded = failure as? ClientException.EmbeddedException
-                deliver(Held.Error(coded?.msg ?: failure.message ?: "", null, coded?.code?.code, coded?.refusal))
+                deliver(Held.Error(error.message ?: "", (failure(error) as? ClientException.ConvexException)?.data))
             }
         }
 
@@ -368,10 +366,7 @@ class MobileConvexClient(
             return when (held) {
                 is Held.Data -> ({ ({ subscriber.onUpdate(held.json) }) })
                 is Held.Error -> {
-                    if (held.data == null && held.code != null && typed != null) {
-                        val error = coded(held.code, held.message, held.refusal)
-                        ({ typed.depositEmbeddedError(error) })
-                    } else if (typed != null) {
+                    if (typed != null) {
                         ({ typed.depositError(held.message, held.data) })
                     } else {
                         ({ ({ subscriber.onError(held.message, held.data) }) })
@@ -384,7 +379,7 @@ class MobileConvexClient(
     private sealed interface Held {
         data class Data(val json: String) : Held
 
-        data class Error(val message: String, val data: String?, val code: String? = null, val refusal: String? = null) : Held
+        data class Error(val message: String, val data: String?) : Held
     }
 
     /// docs/spec/sync/status.yaml, Hosts
@@ -426,7 +421,11 @@ class MobileConvexClient(
                 }
                 if (status.ended != failure) {
                     failure = status.ended
-                    connection.onFailureChange(status.ended?.let { coded(it.code ?: "EMBEDDED_REPLICATION", it.message, it.refusal) })
+                    connection.onFailureChange(
+                        status.ended?.let {
+                            ConvexError(it.message, embeddedData(it.code ?: "EMBEDDED_REPLICATION", it.message, it.refusal))
+                        },
+                    )
                 }
                 if (status.paused != paused) {
                     paused = status.paused
@@ -461,17 +460,19 @@ class MobileConvexClient(
         fun json(value: Value): String = json(Writer().also { it.value(value) }.finish())
 
         /// docs/spec/runtime/kotlin.yaml, Thrown
-        fun coded(code: String, message: String, refusal: String? = null): ClientException.EmbeddedException =
-            ClientException.EmbeddedException(message, EmbeddedErrorCode.of(code), refusal)
+        fun coded(code: String, message: String, refusal: String? = null): ClientException.ConvexException =
+            ClientException.ConvexException(embeddedData(code, message, refusal))
 
         /// docs/spec/runtime/kotlin.yaml, Thrown
         fun text(failure: Failure): String = failure.message
 
         /// docs/spec/runtime/kotlin.yaml, Thrown
         fun failed(failure: Failure): Held {
-            val data = failure.data ?: return Held.Error(text(failure), null, failure.code, failure.refusal)
-            val json = json(data)
-            return Held.Error((data as? Value.Str)?.value ?: json, json)
+            val kept = failure.data?.let { json(it) }
+            val code = failure.code
+            if (code != null) return Held.Error(text(failure), embeddedData(code, failure.message, failure.refusal, kept))
+            val data = failure.data ?: return Held.Error(text(failure), null)
+            return Held.Error((data as? Value.Str)?.value ?: json(data), kept)
         }
 
         fun value(answer: CoreAnswer): JsonElement =
@@ -486,10 +487,10 @@ class MobileConvexClient(
         fun exception(held: Held): ClientException =
             when (held) {
                 is Held.Error ->
-                    when {
-                        held.data != null -> ClientException.ConvexException(held.data)
-                        held.code != null -> coded(held.code, held.message, held.refusal)
-                        else -> ClientException.ServerException(held.message)
+                    if (held.data != null) {
+                        ClientException.ConvexException(held.data)
+                    } else {
+                        ClientException.ServerException(held.message)
                     }
                 is Held.Data -> coded("EMBEDDED_INVARIANT", "a thrown call held data")
             }

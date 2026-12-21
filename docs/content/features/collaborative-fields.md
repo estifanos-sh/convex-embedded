@@ -94,9 +94,8 @@ rebase on the device (`demos/notes/lib/title.ts`) and call `editTitle`
 ## Limits
 
 Embedded states its limits and refuses a write past one with a typed error; it never splits,
-truncates or retries the write. The code is the same on the device and on the deployment: an
-`EmbeddedError` with `code` (and `refusal`) on the device, a `ConvexError` with `data.code` (and
-`data.refusal`) on the deployment. A refused mutation writes nothing, authors no change, and spends
+truncates or retries the write. The error is the same on the device and on the deployment: a
+`ConvexError` with `data.code` (and `data.refusal`). A refused mutation writes nothing, authors no change, and spends
 nothing of the field's history, so the application decides what to do instead: split a long paste
 into several mutations, or keep a large body in rows of its own.
 

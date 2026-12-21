@@ -1,5 +1,5 @@
 import { makeFunctionReference, signJwt } from "convex/server";
-import { v, type GenericId } from "convex/values";
+import { ConvexError, v, type GenericId } from "convex/values";
 
 import { local } from "../convex/_embedded/local";
 import type { Bundled, Jwt } from "../../../../../docs/spec/errors/unsupported.yaml";
@@ -134,7 +134,10 @@ export const caughtFiles = local.query({
       try {
         answered.push({ n, sha256: (await ctx.db.system.get(file))?.sha256 ?? null });
       } catch (error) {
-        const code = error instanceof Error && "code" in error ? String(error.code) : String(error);
+        const code =
+          error instanceof ConvexError
+            ? String(Reflect.get(Object(error.data), "code"))
+            : String(error);
         answered.push({ n, sha256: null, caught: code });
       }
     }
@@ -152,7 +155,10 @@ export const caughtText = local.query({
     try {
       return { text: (await ctx.db.get(id))?.plain ?? null };
     } catch (error) {
-      const code = error instanceof Error && "code" in error ? String(error.code) : String(error);
+      const code =
+        error instanceof ConvexError
+          ? String(Reflect.get(Object(error.data), "code"))
+          : String(error);
       return { text: null, caught: code };
     }
   },

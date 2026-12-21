@@ -105,7 +105,9 @@ Failure:
     `Failure`: A failure the core reports: the lexicon code it carries (an application's own error
     has none), the refusal it names, its words, an application error's `name`, the `ConvexError`
     data a handler threw or a rejected write kept (a `ConvexError` is data without a code), and the
-    `path` of the deployment's query whose refusal it is.
+    `path` of the deployment's query whose refusal it is. A client delivers it in the one shape
+    errors/codes.yaml Typed states: a coded failure as the `ConvexError` whose data is its code,
+    refusal and kept data, any other as the application's error.
   from: [Table]
 
 HostFailure:

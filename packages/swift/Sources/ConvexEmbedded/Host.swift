@@ -653,9 +653,9 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     do {
       return try Platform.key(name, group: group)
     } catch let refused as Slot.Refused where refused.status == errSecMissingEntitlement {
-      throw ClientError.EmbeddedError(msg: "\(refused)", code: .invalidArgument, refusal: nil)
+      throw ConvexClient.coded("EMBEDDED_INVALID_ARGUMENT", "\(refused)")
     } catch {
-      throw ClientError.EmbeddedError(msg: "\(error)", code: .storage, refusal: nil)
+      throw ConvexClient.coded("EMBEDDED_STORAGE", "\(error)")
     }
   }
 

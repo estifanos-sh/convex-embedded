@@ -14,6 +14,7 @@ import type {
   TransactionMetrics,
 } from "convex/server";
 
+import { EmbeddedError } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import type { Loads } from "./loads";
@@ -547,7 +548,11 @@ export class Meter {
   async refuse(
     error: unknown,
   ): Promise<ConvexError<{ code: string; refusal: string; message: string }> | undefined> {
-    if (error instanceof ConvexError || !(error instanceof Error)) return undefined;
+    if (
+      (error instanceof ConvexError && !(error instanceof EmbeddedError)) ||
+      !(error instanceof Error)
+    )
+      return undefined;
     const metrics = await this.ctx.meta.getTransactionMetrics();
     const crossed = Limit.METRICS.find((metric) => metrics[metric].remaining < 0);
     let message: string | undefined;

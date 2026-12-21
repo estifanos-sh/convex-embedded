@@ -51,7 +51,7 @@ internal interface ConnectionStateSubscriber : WebSocketStateSubscriber {
 
     fun onProtocolChange(state: ProtocolState)
 
-    fun onFailureChange(failure: ClientException.EmbeddedException?)
+    fun onFailureChange(failure: ConvexError?)
 
     fun onPausedChange(paused: Paused?)
 
@@ -76,8 +76,6 @@ interface QuerySubscriber {
 /// docs/spec/runtime/kotlin.yaml, Subscribed
 @PublishedApi
 internal interface TypedSubscriber {
-    fun depositEmbeddedError(error: ClientException.EmbeddedException): (() -> Unit)?
-
     fun depositError(message: String, value: String?): (() -> Unit)?
 
     /// docs/spec/runtime/kotlin.yaml, Subscribed, Applied
@@ -113,12 +111,6 @@ sealed class ClientException : Exception() {
 
     /// docs/spec/runtime/kotlin.yaml, Thrown
     class ServerException(val msg: String) : ClientException() {
-        override val message: String
-            get() = "msg=${msg}"
-    }
-
-    /// docs/spec/runtime/kotlin.yaml, Thrown
-    class EmbeddedException(val msg: String, val code: EmbeddedErrorCode, val refusal: String? = null) : ClientException() {
         override val message: String
             get() = "msg=${msg}"
     }

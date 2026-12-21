@@ -5,8 +5,8 @@ description: The Convex Android client's API over the device's own store, for na
 
 The Android library in `packages/kotlin` (package `sh.estifanos.convex.embedded`, minimum SDK 31) is Convex's
 Android client with its calls over the device's store, plus `flush()`, `clear()` and `close()`,
-`ServerError.code` and `ServerError.refusal` for a failure that carries an error code,
-`ClientException.EmbeddedException`, and `EmbeddedStore`, which `MobileConvexClient` takes as its
+`EmbeddedErrorCode.decode(data)` for the code a `ConvexError`'s data names, and `EmbeddedStore`,
+which `MobileConvexClient` takes as its
 `store` parameter. Replicated queries and mutations and device-only functions run on the device,
 online or offline, and every other function on the deployment. An empty deployment URL makes a
 device-only client, whose deployment calls fail `EMBEDDED_OFFLINE`.
@@ -102,8 +102,8 @@ an `Instant?`, the wall time the oldest of them was requested at. `protocolFlow`
 `ProtocolState`, is `CURRENT`, or while the deployment is of another wire contract the side that
 takes new code, `UPDATE` (this app), `DEPLOY` (the deployment) or `REBUILD` (two builds of one
 release), so the app can ask its user to [update](../guide/updates.md#asking-users-to-update).
-`failureFlow`, a `StateFlow` of `ClientException.EmbeddedException?`, holds the failure
-replication stopped by (`code` `INVARIANT` for a fault of the sync driver's own, `REPLICATION` for
+`failureFlow`, a `StateFlow` of `ConvexError?`, holds the failure replication stopped by (its
+data's code `INVARIANT` for a fault of the sync driver's own, `REPLICATION` for
 an answer of the deployment's the device cannot take) until the network comes back up or the
 client starts again, never on a timer, and null otherwise; queries keep answering from the store
 meanwhile ([connection state](../guide/client.md#connection-state)). `pausedFlow`, a `StateFlow` of
@@ -117,7 +117,7 @@ handed, after every subscription's collector resumed with its result: a collecto
 every subscription at the same change, so state derived from several queries is derived there,
 while one subscription's collector may run before another's result of the same change arrives.
 Collect it on the dispatcher the subscriptions are collected on. A failure with one of the
-[error codes](../reference/errors.md) is a `ServerError` carrying `code` and `refusal`.
+[error codes](../reference/errors.md) is a `ConvexError` whose data names its `code` and `refusal`.
 
 The core runs on its own thread; the socket and file transfers are OkHttp's.
 
