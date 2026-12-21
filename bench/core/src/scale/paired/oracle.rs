@@ -7195,7 +7195,7 @@ fn renamed(value: &Value) -> Vec<u8> {
 
 /// A revision's refusal code, where it is the `rejected` revision of a write the deployment
 /// refused (docs/spec/mutations/revisions.yaml, Archive, Origin).
-fn rejected(revision: &Value) -> Option<String> {
+pub(super) fn rejected(revision: &Value) -> Option<String> {
     (revision.get("origin").and_then(Value::as_str) == Some("rejected")).then(|| {
         revision
             .get("data")

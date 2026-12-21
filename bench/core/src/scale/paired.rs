@@ -24,6 +24,7 @@ pub(super) mod created;
 pub(super) mod followed;
 pub(super) mod left;
 pub(super) mod oracle;
+pub(super) mod parked;
 pub(super) mod reopened;
 pub(super) mod spaced;
 

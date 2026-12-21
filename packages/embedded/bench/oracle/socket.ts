@@ -141,6 +141,7 @@ import * as settledRead from "../linear/convex/_embedded/read/settled";
 import * as spreadsRead from "../linear/convex/_embedded/read/spreads";
 import * as structuredRead from "../linear/convex/_embedded/read/structured";
 import * as titlesRead from "../linear/convex/_embedded/read/titles";
+import * as vaultsRead from "../linear/convex/_embedded/read/vaults";
 import * as watchRead from "../linear/convex/_embedded/read/watch";
 import { embeddedManifest } from "../linear/convex/_embedded/contract";
 import { components } from "../linear/convex/mount";
@@ -279,6 +280,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["_embedded/read/spreads", spreadsRead],
       ["_embedded/read/structured", structuredRead],
       ["_embedded/read/titles", titlesRead],
+      ["_embedded/read/vaults", vaultsRead],
       ["_embedded/read/watch", watchRead],
     ],
   },

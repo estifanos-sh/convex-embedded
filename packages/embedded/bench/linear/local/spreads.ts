@@ -13,3 +13,14 @@ export const place = local.action({
     return null;
   },
 });
+
+const repaid = makeFunctionReference<"mutation">("vaults:repay");
+
+/** Sets `secret`'s pay from a device action, the nested write's pay a sealed argument. */
+export const repay = local.action({
+  args: { secret: v.string(), vault: v.string(), run: v.string(), salary: v.number() },
+  handler: async (ctx, { secret, vault, run, salary }): Promise<null> => {
+    await ctx.runMutation(repaid, { secret, vault, run, pay: { owner: "alice", salary } });
+    return null;
+  },
+});

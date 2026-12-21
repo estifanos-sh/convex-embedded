@@ -226,6 +226,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("oracle") => paired::oracle::run(&args[1..]),
         Some("answers") => paired::answers::run(&args[1..]),
         Some("left") => paired::left::run(&args[1..]),
+        Some("parked") => paired::parked::run(&args[1..]),
         Some("closed") => paired::closed::run(&args[1..]),
         Some("reopened") => paired::reopened::run(&args[1..]),
         Some("pushed") => pushed::run(&args[1..]),
