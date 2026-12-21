@@ -1472,11 +1472,11 @@ impl Reader {
 
     /// docs/spec/storage/outbox.md, Tail
     pub fn frame(&mut self) -> Result<Option<Laid<'_>>, StorageError> {
-        let Some(length) = self.head()? else {
+        let Some(total) = self.head()? else {
             return Ok(None);
         };
         let (head, tail) = (HEAD, TAG);
-        let total = head + length + tail;
+        let length = total - AROUND;
         if !self.fill(total)? {
             return Ok(None);
         }
@@ -1515,24 +1515,25 @@ impl Reader {
     }
 
     fn pass(&mut self) -> Result<bool, StorageError> {
-        let Some(length) = self.head()? else {
+        let Some(total) = self.head()? else {
             return Ok(false);
         };
-        let at = self.at() + (HEAD + length + TAG) as u64;
-        if at > self.limit {
-            return Ok(false);
-        }
-        self.seek(at, self.limit);
+        self.seek(self.at() + total as u64, self.limit);
         Ok(true)
     }
 
+    /// docs/spec/storage/outbox.md, Tail
     fn head(&mut self) -> Result<Option<usize>, StorageError> {
         if !self.fill(HEAD)? {
             return Ok(None);
         }
         let head = &self.buffer[self.start..self.start + 4];
-        let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
-        Ok((length > 0).then_some(length))
+        let length = u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]]));
+        let total = length + AROUND as u64;
+        if length == 0 || total > self.limit.saturating_sub(self.at()) {
+            return Ok(None);
+        }
+        Ok(usize::try_from(total).ok())
     }
 
     fn last_nonzero(&mut self) -> Result<Option<u64>, StorageError> {
