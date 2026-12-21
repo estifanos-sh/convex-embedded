@@ -46,7 +46,8 @@
 //! deployment refused shows it on its page view's `rev:newest`; **closed**, a keystroke in flight
 //! when its device's app closed is in the deployment's text, or refused on that view's
 //! `rev:newest`, unless a later rewrite of its block took it; **joined**, a link a device opened
-//! joined it and the deployment holds its membership, whatever it left before. At `gather`, every
+//! joined it and the deployment holds its membership, whatever it left before; **removed**, a
+//! device its co-member removed from a space holds no membership of it at the deployment. At `gather`, every
 //! device's network up and the deployment refusing each, the world settled between the devices
 //! alone: **local**, each shows every block another made out of the deployment's reach.
 
@@ -81,10 +82,10 @@ const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 44 kinds, `reauth` as either account and `rewind` late or not, but none
-/// of an account's own (`space`, `role`, `invite`, `join`, `leave`) on Alice's second; Alice's
-/// `sample` and her sample comment's `react`, `quiet`, `gather`, `elapse` and `launch`: 139
-/// actions.
+/// One step. Per device: 46 kinds, `reauth` as either account and `rewind` late or not, but none
+/// of an account's own (`space`, `role`, `invite`, `join`, `leave`, `expel`, `intrude`) on Alice's
+/// second; Alice's `sample` and her sample comment's `react`, `quiet`, `gather`, `elapse` and
+/// `launch`: 143 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -148,6 +149,17 @@ pub(super) enum Act {
     },
     /// Device `at` leaves the space it joined (`members:remove` of itself, the demo's Leave).
     Leave {
+        at: usize,
+    },
+    /// Device `at` removes its co-member from the space it shared with them (`members:remove`
+    /// from its Members sheet), keyless or sealed as it made it (docs/spec/sync/keys.yaml,
+    /// Added).
+    Expel {
+        at: usize,
+    },
+    /// Device `at`, removed from a space, makes a page in it (`pages:create`), whether or not it
+    /// has heard of its removal.
+    Intrude {
         at: usize,
     },
     /// `pages:trash` of `page` from the demo's sidebar, its view open or not.
@@ -356,7 +368,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 49;
+    pub(super) const KINDS: usize = 51;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -410,6 +422,8 @@ impl Act {
             Self::Approve { .. } => 46,
             Self::Launch => 47,
             Self::Unmark { .. } => 48,
+            Self::Expel { .. } => 49,
+            Self::Intrude { .. } => 50,
         }
     }
 }
@@ -502,6 +516,14 @@ enum Then {
     Joined,
     /// The device out of the space it joined.
     Left,
+    /// Device `at` removed from `space`, by its id as `at` names it.
+    Expelled {
+        at: usize,
+        space: Value,
+    },
+    /// A page a removed device made: refused with a code, or run on a device that has not heard
+    /// of its removal, whose record the deployment then refuses.
+    Intruded,
 }
 
 /// A page the history made, the id its call returned, and each device's view of it.
@@ -664,6 +686,8 @@ pub(super) struct Rooms {
     closed: Vec<(usize, usize)>,
     /// Each device's Trash screen, while it is open: its `pages:trashed` watch.
     trashes: [Option<u32>; DEVICES],
+    /// The space each device was removed from, until it joins one again.
+    removed: [Option<Value>; DEVICES],
     /// The demo's pack and the directory of the devices' stores, where a launched device opens.
     pack: String,
     dir: PathBuf,
@@ -745,6 +769,7 @@ impl Rooms {
             typed: Vec::new(),
             closed: Vec::new(),
             trashes: Default::default(),
+            removed: Default::default(),
             pack: pack.to_owned(),
             dir: dir.to_path_buf(),
         };
@@ -956,6 +981,10 @@ impl Rooms {
         let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
             return false;
         };
+        // A removed member's write: the deployment's thrown error, or a typed refusal.
+        if matches!(then, Then::Intruded) {
+            return matches!(answer, CoreAnswer::Threw { .. }) || failure.code.is_some();
+        }
         failure.code.as_deref() == Some("EMBEDDED_UNHELD")
             && (matches!(then, Then::Foreign)
                 || matches!(then, Then::Space) && !self.own(at)
@@ -1232,6 +1261,9 @@ impl Rooms {
                     },
                 ])?;
                 self.seating.push((at, watch, value.clone()));
+                if let Some(removed) = self.removed.get_mut(at) {
+                    *removed = None;
+                }
                 if let Some(inside) = self.inside.get_mut(at) {
                     *inside = Some(value);
                 }
@@ -1241,7 +1273,16 @@ impl Rooms {
                     *inside = None;
                 }
             }
-            Then::Seated
+            Then::Expelled { at: removed, space } => {
+                if let Some(inside) = self.inside.get_mut(removed) {
+                    *inside = None;
+                }
+                if let Some(expelled) = self.removed.get_mut(removed) {
+                    *expelled = Some(space);
+                }
+            }
+            Then::Intruded
+            | Then::Seated
             | Then::Pasted
             | Then::Commented
             | Then::Reacted { .. }
@@ -1351,7 +1392,9 @@ impl Rooms {
                         | Then::Unlocked
                         | Then::Joined
                         | Then::Left
+                        | Then::Expelled { .. }
                 )
+                || matches!(then, Then::Expelled { at: removed, .. } if *removed == at)
         }) || self.joining.iter().any(|(device, ..)| *device == at)
     }
 
@@ -1936,6 +1979,40 @@ impl Rooms {
                     &object(&[("id", id)]),
                     false,
                     Then::Left,
+                )?;
+            }
+            Act::Expel { at } => {
+                // The co-member is inside the space `at` shared, the only one it is sent links to.
+                let other = self.co(at);
+                let Some(space) = self.inside.get(other).cloned().flatten() else {
+                    return Ok(());
+                };
+                let Some(id) = self.membership(other, &space)? else {
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "members:remove",
+                    &object(&[("id", id)]),
+                    false,
+                    Then::Expelled { at: other, space },
+                )?;
+            }
+            Act::Intrude { at } => {
+                let Some(space) = self.removed.get(at).cloned().flatten() else {
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "pages:create",
+                    &object(&[
+                        ("space", space),
+                        ("parent", Value::Null),
+                        ("after", Value::Null),
+                        ("title", Value::String(String::new())),
+                    ]),
+                    false,
+                    Then::Intruded,
                 )?;
             }
             Act::Open { at, page } => self.view(at, page)?,
@@ -2559,10 +2636,19 @@ impl Rooms {
     /// of a space it joined; none while one of them is in flight.
     fn shares(&self, at: usize) -> Vec<(Act, u32)> {
         let mut offered = Vec::new();
+        if self.removed.get(at).is_some_and(Option::is_some) {
+            offered.push((Act::Intrude { at }, 2));
+        }
         if self.inviting(at) {
             return offered;
         }
         let other = self.co(at);
+        if self.shared.get(at).is_some_and(Option::is_some)
+            && self.inside.get(other).is_some_and(Option::is_some)
+            && !self.inviting(other)
+        {
+            offered.push((Act::Expel { at }, 2));
+        }
         if self.inside.get(other).is_some_and(Option::is_none)
             && !self.inviting(other)
             && !self.links.iter().any(|(to, _)| *to == other)
@@ -2966,6 +3052,14 @@ impl Rooms {
                 self.failed.push((
                     "joined",
                     format!("device {at} joined a space by link and the deployment holds no membership of it"),
+                ));
+            }
+            if let Some(space) = self.removed.get(at).cloned().flatten()
+                && self.membership(at, &space)?.is_some()
+            {
+                self.failed.push((
+                    "removed",
+                    format!("the deployment holds device {at}'s membership of a space its owner removed it from"),
                 ));
             }
         }

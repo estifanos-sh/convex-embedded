@@ -1588,5 +1588,43 @@
     "entropy": 239,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "pages:editTitle in a just-served sample page once the deployment is out of both devices' reach is refused for want of the audience's answer (storage lane's room world: seeds 7, 34, 45, 135 and more)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # members:remove:  {\"code\":\"EMBEDDED_UNHELD\",\"message\":\"a device's call that inserts, deletes or moves a membership runs on the device once it holds what it reads\"}",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": false
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": false
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "expel",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "an owner online, in reach, removes a member of a space it shared and is refused EMBEDDED_UNHELD: its device holds no members row of that space, and the membership delete is refused instead of waiting for the rows or going to the deployment (principles.Deterministic; fields/disclosure.yaml, Unheld). Keyless and sealed alike."
   }
 ]
