@@ -1,9 +1,39 @@
 //! The harness's one table: rows of one text field, as the scale gates store them.
 
-use storage::{MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement};
+use storage::{
+    ColumnDef, IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement,
+};
 
 pub const TABLE: &str = "notes";
 pub const FIELD: &str = "body";
+
+/// docs/spec/sync/retention.yaml, Revisions: the table a store keeps each revision in, which every
+/// store schema holds.
+pub const REVISIONS: &str = "__e_revisions";
+
+/// The [`REVISIONS`] table, as every store schema holds it.
+#[must_use]
+pub fn revisions() -> std::sync::Arc<TableDef> {
+    std::sync::Arc::new(TableDef {
+        name: REVISIONS.to_owned(),
+        placement: TablePlacement::Replicated,
+        columns: vec![ColumnDef {
+            name: "revId".to_owned(),
+            field: Some("revId".to_owned()),
+        }],
+        merge_fields: Vec::new(),
+        document: None,
+        indexes: vec![IndexDef {
+            name: "by_revid".to_owned(),
+            fields: vec!["revId".to_owned()],
+            columns: None,
+        }],
+        search_indexes: Vec::new(),
+        vector_indexes: Vec::new(),
+        staged_vectors: Vec::new(),
+        scope: None,
+    })
+}
 
 pub fn schema() -> StoreSchema {
     StoreSchema {

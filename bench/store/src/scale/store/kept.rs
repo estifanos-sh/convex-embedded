@@ -4,16 +4,16 @@ use crate::HEAP;
 use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
-    ColumnDef, EmbeddedStore, FileStoreInput, IndexDef, Rejection, RemoteRowTarget,
-    RemoteSettlementOutcome, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
-    StoreSchema, TableDef, TablePlacement, Value,
+    EmbeddedStore, FileStoreInput, Rejection, RemoteRowTarget, RemoteSettlementOutcome, RunEffects,
+    RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    Value,
 };
 use value::Object;
 
 use super::{NOTES, ROOM, io, mutate, note, notes, number, reopen, settle, stage, start};
 
 pub(super) const DRAFTS: &str = "drafts";
-pub(super) const REVISIONS: &str = "__e_revisions";
+pub(super) use crate::fixture::device::REVISIONS;
 
 pub(super) fn plain(name: &str, placement: TablePlacement) -> std::sync::Arc<TableDef> {
     std::sync::Arc::new(TableDef {
@@ -33,25 +33,7 @@ pub(super) fn plain(name: &str, placement: TablePlacement) -> std::sync::Arc<Tab
 pub(super) fn keeping() -> StoreSchema {
     let mut schema = notes();
     schema.tables.push(plain(DRAFTS, TablePlacement::Device));
-    schema.tables.push(std::sync::Arc::new(TableDef {
-        name: REVISIONS.to_owned(),
-        placement: TablePlacement::Replicated,
-        columns: vec![ColumnDef {
-            name: "revId".to_owned(),
-            field: Some("revId".to_owned()),
-        }],
-        merge_fields: Vec::new(),
-        document: None,
-        indexes: vec![IndexDef {
-            name: "by_revid".to_owned(),
-            fields: vec!["revId".to_owned()],
-            columns: None,
-        }],
-        search_indexes: Vec::new(),
-        vector_indexes: Vec::new(),
-        staged_vectors: Vec::new(),
-        scope: None,
-    }));
+    schema.tables.push(crate::fixture::device::revisions());
     schema
 }
 

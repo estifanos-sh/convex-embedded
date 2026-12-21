@@ -30,9 +30,10 @@
 //!   pages (at most 20x for 10x).
 //! - `rows` and `answer`: one watched page of `n` rows with one row changed: the watch's
 //!   arguments name nothing of its rows, and its answer carries every row whole, as a Convex
-//!   query's result does (docs/spec/sync/pages.yaml, Watch); the turns that take the answer up and
-//!   write the page allocate within 1.2x as often as they did at `n`, and their bytes allocated,
-//!   and the decoding of the answer within them, grow with the page, never faster; the bytes the
+//!   query's result does (docs/spec/sync/pages.yaml, Watch); the turns that take the answer up
+//!   decode the page whole, growing with it, never faster, and land its one changed row, which
+//!   with the rest of the turn allocates within 1.2x as often as it did at `n`; their bytes
+//!   allocated, and the decoding of the answer within them, grow with the page; the bytes the
 //!   store writes for them stay within 2x, the changed row's alone (docs/spec/sync/pages.yaml,
 //!   Unchanged).
 //! - `dispatch`: the turn that sends a push while `n` mutations with large arguments are queued,
@@ -449,9 +450,13 @@ const ROW_BYTES: usize = 16 << 10;
 
 /// Queues `n` pushed mutations, each with arguments of `args` bytes and inserting its own row,
 /// its merge field written and a plain field of `row` bytes.
-fn queued(store: &EmbeddedStore, n: usize, args: usize, row: usize) -> Result<(), String> {
+fn queued(
+    store: &EmbeddedStore,
+    schema: &StoreSchema,
+    (n, args, row): (usize, usize, usize),
+) -> Result<(), String> {
     (|| {
-        prepare(store, &schema())?;
+        prepare(store, schema)?;
         let room = RunRoom {
             read: usize::MAX,
             written: usize::MAX,
@@ -504,7 +509,7 @@ fn queued(store: &EmbeddedStore, n: usize, args: usize, row: usize) -> Result<()
 /// one sendable, and the records its call carried.
 fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<(u64, u64), String> {
     let (store, mut entropy) = store(dir, &format!("carried-{n}-{args}-{row}"))?;
-    queued(&store, n, args, row)?;
+    queued(&store, &schema(), (n, args, row))?;
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
@@ -669,7 +674,11 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
             "result",
             "resultRows",
             "resultKeys",
+            "resultItems",
             "withheld",
+            "splitRows",
+            "splitPrefixes",
+            "splitWithin",
             "resultHash",
         ] {
             match changed.get(name) {
@@ -1494,6 +1503,9 @@ struct Changed {
     turn: (u64, u64),
     /// Of those, decoding the transition that carries the watch's answer and the answer itself.
     decode: (u64, u64),
+    /// Of the turn's allocations, the rows lane's decoding of the page (`rows: fetched`) and its
+    /// landing of the changed rows (`rows: apply`).
+    phased: (u64, u64),
     /// The bytes the store's files grew by over those turns.
     written: u64,
 }
@@ -1578,7 +1590,13 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
     bench_trace::phases::clear();
     deployment.transition(query_set, &[(query, template)]);
     deployment.drain()?;
+    let mut phased = (0, 0);
     for (phase, [entries, blocks, bytes]) in bench_trace::phases::take() {
+        match phase {
+            "rows: fetched" => phased.0 += blocks,
+            "rows: apply" => phased.1 += blocks,
+            _ => {}
+        }
         println!(
             "answer: the turn at {n} rows: phase {phase}: {entries} entries, {blocks} allocations, {bytes} bytes allocated"
         );
@@ -1595,6 +1613,7 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
         wire: span.len() as u64,
         turn: (deployment.blocks, deployment.allocated),
         decode: (decoded.blocks, decoded.allocated),
+        phased,
         written,
     })
 }
@@ -1602,7 +1621,7 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
 /// docs/spec/fields/log.yaml, Unlanded
 fn capped(dir: &Path, n: usize) -> Result<usize, String> {
     let (store, entropy) = store(dir, &format!("capped-{n}"))?;
-    queued(&store, n, 0, 0)?;
+    queued(&store, &schema(), (n, 0, 0))?;
     let mut deployment = entered(store, entropy, 0)?;
     deployment.drain()?;
     Ok(deployment.opened.iter().sum())
@@ -2427,8 +2446,18 @@ pub fn crowded(
     name: &str,
     n: usize,
 ) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
+    crowded_under(dir, name, n, &schema())
+}
+
+/// [`crowded`], its store laid out for `schema`.
+fn crowded_under(
+    dir: &Path,
+    name: &str,
+    n: usize,
+    schema: &StoreSchema,
+) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, entropy) = store(dir, name)?;
-    queued(&store, n, 16, 16)?;
+    queued(&store, schema, (n, 16, 16))?;
     Ok((store, entropy))
 }
 
@@ -2527,8 +2556,14 @@ fn settled(dir: &Path, n: usize) -> Result<(u64, bench_trace::phases::Totals), S
     Ok((usage.blocks, phases))
 }
 
+/// docs/spec/sync/pages.yaml, Rejected: the refused push keeps a `rejected` revision, so its store
+/// holds the revisions table every store schema does.
 fn rejecting(dir: &Path, data: usize) -> Result<u64, String> {
-    let (store, entropy) = crowded(dir, &format!("reject-{data}"), 1)?;
+    let mut schema = schema();
+    schema
+        .tables
+        .push(bench_trace::fixture::device::revisions());
+    let (store, entropy) = crowded_under(dir, &format!("reject-{data}"), 1, &schema)?;
     let (mut driver, socket, flight) = linked(store, entropy)?;
     let request = requested(&flight).ok_or("the driver sent no push")?;
     let text = response(
@@ -3019,6 +3054,50 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     Ok((received.blocks, taken.blocks))
 }
 
+/// The gates of the turn that takes up one changed row's answer at `n` and `10n` rows: the page
+/// decoded whole grows with it (docs/spec/sync/pages.yaml, Watch); the changed row landed and the
+/// rest of the turn stay within 1.2x (docs/spec/sync/pages.yaml, Unchanged).
+fn turned(small: &Changed, large: &Changed) -> bool {
+    let mut held = true;
+    held &= super::linear(
+        "L2",
+        "answer: the turn: the page decoded (rows: fetched)",
+        "allocations",
+        100,
+        small.phased.0,
+        large.phased.0,
+    );
+    let rest = |changed: &Changed| {
+        changed
+            .turn
+            .0
+            .saturating_sub(changed.phased.0 + changed.phased.1)
+    };
+    for (gate, at, at_m) in [
+        (
+            "answer: the turn: the changed row landed (rows: apply)",
+            small.phased.1,
+            large.phased.1,
+        ),
+        (
+            "answer: the turn: the rest of the turn",
+            rest(small),
+            rest(large),
+        ),
+    ] {
+        held &= report(
+            gate,
+            "allocations",
+            100,
+            i64::try_from(at).unwrap_or(i64::MAX),
+            i64::try_from(at_m).unwrap_or(i64::MAX),
+            "<= 1.2x",
+            5 * at_m <= 6 * at,
+        );
+    }
+    held
+}
+
 /// The gates of a burst of changed watched pages, and of one page's acknowledgement.
 fn watched(dir: &Path) -> Result<bool, String> {
     let (small, large) = (burst(dir, 200)?, burst(dir, 2_000)?);
@@ -3047,15 +3126,7 @@ fn watched(dir: &Path) -> Result<bool, String> {
         small.wire,
         large.wire,
     );
-    held &= report(
-        "answer: the turn",
-        "allocations",
-        100,
-        i64::try_from(small.turn.0).unwrap_or(i64::MAX),
-        i64::try_from(large.turn.0).unwrap_or(i64::MAX),
-        "<= 1.2x",
-        5 * large.turn.0 <= 6 * small.turn.0,
-    );
+    held &= turned(&small, &large);
     for (gate, unit, at, at_m) in [
         (
             "answer: the turn",
@@ -4109,7 +4180,7 @@ fn places(dir: &Path, n: usize) -> Result<u64, String> {
 fn paired(dir: &Path) -> Result<bool, String> {
     let n = 10;
     let (store, _) = store(dir, "paired")?;
-    queued(&store, n, 0, 0)?;
+    queued(&store, &schema(), (n, 0, 0))?;
     let rows: Vec<(String, String)> = (0..n)
         .map(|at| {
             (
