@@ -173,6 +173,8 @@ final class Body {
     var ids: [String] = []
     var done = false
   }
+  /// How many held rows, across the levels, have the level beneath the block of each id read.
+  @ObservationIgnored private var wanting: [String: Int] = [:]
   /// Each level's answers the rows were last read at.
   @ObservationIgnored private var readAt: [String?: Int]?
   @ObservationIgnored private var transitions: AnyCancellable?
@@ -401,31 +403,83 @@ final class Body {
     read()
   }
 
-  /// Opens the level beneath each read block whose row is `nested`, and closes each level whose
-  /// block no longer is: a block still under its optimistic id has no level to read yet. The rows a
-  /// closed level held leave with it, unless another level holds them.
-  private func follow() -> [BlockRow] {
-    var wanted: Set<String?> = [nil]
-    for level in levels.values {
-      for row in level.pages.results where row.nested && !row._id.hasPrefix("optimistic:") { wanted.insert(row._id) }
+  /// What a read rewrote of one level: its rows from `start` to the last `end` it left in place,
+  /// which the level held and its pages now answer in their stead.
+  @MainActor private struct Span {
+    let start: Int
+    let end: Int
+
+    /// The span of `level` that `results` rewrote: only the rows its pages rewrote since the last
+    /// read are compared, by identity from each end.
+    init(_ level: Level, _ results: [BlockRow]) {
+      var start = min(level.pages.take(), level.held.count)
+      while start < results.count, start < level.held.count, results[start] === level.held[start] { start += 1 }
+      var end = 0
+      while end < results.count - start, end < level.held.count - start,
+        results[results.count - 1 - end] === level.held[level.held.count - 1 - end]
+      {
+        end += 1
+      }
+      self.start = start
+      self.end = end
+    }
+
+    func range(_ count: Int) -> Range<Int> { start..<(count - end) }
+  }
+
+  /// Whether a level is read beneath `row`: a block still under its optimistic id has none yet.
+  private static func nests(_ row: BlockRow) -> Bool {
+    row.nested && !row._id.hasPrefix("optimistic:")
+  }
+
+  private func want(_ id: String, _ by: Int) {
+    let count = wanting[id, default: 0] + by
+    wanting[id] = count == 0 ? nil : count
+  }
+
+  /// Opens the level beneath each block a read brought whose row is `nested`, and closes each level
+  /// whose block no longer is, the levels beneath it with it. Only the spans the read rewrote are
+  /// counted, so a page landing costs its own rows. The rows a closed level held leave with it,
+  /// unless another level holds them.
+  private func follow(_ spans: [String?: Span], _ answered: [String?: [BlockRow]]) -> [BlockRow] {
+    var touched: Set<String> = []
+    for (parent, span) in spans {
+      guard let level = levels[parent], let results = answered[parent] else { continue }
+      for row in level.held[span.range(level.held.count)] where Self.nests(row) {
+        want(row._id, -1)
+        touched.insert(row._id)
+      }
+      for row in results[span.range(results.count)] where Self.nests(row) {
+        want(row._id, 1)
+        touched.insert(row._id)
+      }
     }
     var left: [BlockRow] = []
-    for (parent, level) in levels where !wanted.contains(parent) {
+    var closing = touched.filter { wanting[$0] == nil }
+    while let id = closing.popFirst() {
+      guard let level = levels.removeValue(forKey: id) else { continue }
       level.pages.close()
       left += level.held
-      levels[parent] = nil
+      for row in answered[id] ?? level.held where Self.nests(row) {
+        want(row._id, -1)
+        if wanting[row._id] == nil { closing.insert(row._id) }
+      }
     }
-    for parent in wanted where levels[parent] == nil { levels[parent] = Level(pages: open(parent)) }
+    for id in touched where wanting[id] != nil && levels[id] == nil { levels[id] = Level(pages: open(id)) }
     return left
   }
 
   /// The rows as they now stand, once the top level's first page answered, each later page of any
-  /// level growing them as it lands.
+  /// level growing them as it lands. A read costs the rows its pages rewrote, never the rows held.
   private func read() {
     guard let top = levels[nil], top.pages.status != .loadingFirstPage, !levels.values.contains(where: \.pages.broken)
     else { return }
     let was = head
-    let left = follow()
+    for level in levels.values where level.pages.status == .canLoadMore { level.pages.loadMore() }
+    let answered = levels.mapValues(\.pages.results)
+    var spans: [String?: Span] = [:]
+    for (parent, level) in levels { spans[parent] = Span(level, answered[parent] ?? []) }
+    let left = follow(spans, answered)
     var relay = false
     var moved: Set<String> = []
     var arrived: Set<String> = []
@@ -434,21 +488,13 @@ final class Body {
     var grown: [String] = []
     var resumed = false
     for parent in Array(levels.keys) {
-      guard var level = levels[parent] else { continue }
-      let pages = level.pages
-      if pages.status == .canLoadMore { pages.loadMore() }
-      let results = pages.results
-      let held = level.held
-      var start = min(pages.take(), held.count)
-      while start < results.count, start < held.count, results[start] === held[start] { start += 1 }
-      var end = 0
-      while end < results.count - start, end < held.count - start,
-        results[results.count - 1 - end] === held[held.count - 1 - end]
-      {
-        end += 1
-      }
-      departed += held[start..<(held.count - end)]
-      for row in results[start..<(results.count - end)] {
+      guard var level = levels.removeValue(forKey: parent) else { continue }
+      let results = answered[parent] ?? level.pages.results
+      let span = spans[parent] ?? Span(level, results)
+      let held = span.range(level.held.count)
+      let read = span.range(results.count)
+      departed += level.held[held]
+      for row in results[read] {
         arrived.insert(row.id)
         keys[row._id] = row.key
         let was = rows.updateValue(row, forKey: row.id)
@@ -463,18 +509,20 @@ final class Body {
           added.append(row._id)
         }
       }
-      level.held.replaceSubrange(start..<(held.count - end), with: results[start..<(results.count - end)])
-      let ids = start < held.count - end || start < results.count - end ? results.map(\._id) : level.ids
-      let done = pages.status == .exhausted
-      if ids != level.ids || done != level.done {
-        if !level.done, ids.starts(with: level.ids) {
+      let fresh = results[read].map(\._id)
+      let shifted = !level.ids[held].elementsEqual(fresh)
+      let done = level.pages.status == .exhausted
+      if shifted || done != level.done {
+        let rest = level.ids[held.upperBound...]
+        if !level.done, (fresh + rest).starts(with: level.ids[held] + rest) {
           resumed = true
-          if let parent, ids != level.ids { grown.append(parent) }
+          if let parent, shifted { grown.append(parent) }
         } else if parent.map(seen.contains) ?? true {
           relay = true
         }
       }
-      level.ids = ids
+      level.held.replaceSubrange(held, with: results[read])
+      level.ids.replaceSubrange(held, with: fresh)
       level.done = done
       levels[parent] = level
     }

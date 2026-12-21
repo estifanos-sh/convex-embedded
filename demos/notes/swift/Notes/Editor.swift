@@ -20,9 +20,9 @@ struct BlockEditor: UIViewControllerRepresentable {
 /// The block editor: it shows the rows, keeps the caret, and turns each thing a person does into
 /// one intent of `blocks.ts`. Where a block's text or shape changes is decided there; a block here
 /// shows its row, except the one being typed into, which shows its keystrokes until they land.
-final class EditorController: UIViewController, UICollectionViewDelegate, UITextViewDelegate,
-  UICollectionViewDragDelegate, UICollectionViewDropDelegate, UIGestureRecognizerDelegate, UIImagePickerControllerDelegate,
-  UINavigationControllerDelegate
+final class EditorController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate,
+  UITextViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate, UIGestureRecognizerDelegate,
+  UIImagePickerControllerDelegate, UINavigationControllerDelegate
 {
   static let blocksType = "dev.convex.embedded.notes.blocks"
 
@@ -32,7 +32,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private let picking: Selection
   var selecting: Bool { picking.count != nil }
   private var collection: UICollectionView!
-  private var source: UICollectionViewDiffableDataSource<Int, String>!
+  /// The cell for a line, and the section's header, over the registrations the view made.
+  private var cell: ((IndexPath) -> UICollectionViewCell)!
+  private var heading: ((IndexPath) -> UICollectionReusableView)!
   private var lines: [Line] = []
   private var places: [String: Int] = [:]
   private var walks = 0
@@ -136,11 +138,12 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       guard let line = line(at: path), let row = row(line.id) else { return }
       cell.fill(row, line, file: content.file) { [weak self] in self?.collection.collectionViewLayout.invalidateLayout() }
     }
-    source = UICollectionViewDiffableDataSource(collectionView: collection) { [unowned self] view, path, id in
-      switch Self.shape(line(at: path).flatMap { row($0.id) }) {
-      case .text: view.dequeueConfiguredReusableCell(using: texts, for: path, item: id)
-      case .rule: view.dequeueConfiguredReusableCell(using: rules, for: path, item: id)
-      case .media: view.dequeueConfiguredReusableCell(using: media, for: path, item: id)
+    cell = { [unowned self] path in
+      let id = lines[path.item].id
+      return switch Self.shape(row(id)) {
+      case .text: collection.dequeueConfiguredReusableCell(using: texts, for: path, item: id)
+      case .rule: collection.dequeueConfiguredReusableCell(using: rules, for: path, item: id)
+      case .media: collection.dequeueConfiguredReusableCell(using: media, for: path, item: id)
       }
     }
     let heads = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
@@ -150,9 +153,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       cell.backgroundConfiguration = .clear()
       headerView = cell
     }
-    source.supplementaryViewProvider = { view, _, path in
-      view.dequeueConfiguredReusableSupplementary(using: heads, for: path)
-    }
+    heading = { [unowned self] path in collection.dequeueConfiguredReusableSupplementary(using: heads, for: path) }
+    collection.dataSource = self
     formatting.choose = { [weak self] kind in self?.choose(kind) }
     picking.act = { [weak self] act in self?.pick(act) }
     content.editor = self
@@ -204,10 +206,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let resumed = walks == content.walks && next.count >= lines.count && head == hidden
     hidden = head
     walks = content.walks
-    // Even an empty note needs a section: its header owns the title and first paragraph.
-    if collection.numberOfSections > 0,
-      resumed || (next.count == lines.count && zip(next, lines).allSatisfy { $0.id == $1.id })
-    {
+    if resumed || (next.count == lines.count && zip(next, lines).allSatisfy { $0.id == $1.id }) {
+      // The lines kept their order and at most grew at their end: a page landing inserts its own
+      // lines, and the list touches nothing else.
       let from = lines.count
       if resumed {
         for id in stale {
@@ -226,36 +227,53 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         let has: Shape? = cell is TextCell ? .text : cell is RuleCell ? .rule : cell is MediaCell ? .media : nil
         return has != nil && has != want
       }
-      if from < next.count || !reshaped.isEmpty {
-        var snapshot = source.snapshot()
-        if from < next.count {
-          let added = next.dropFirst(from)
-          for (offset, line) in added.enumerated() { places[line.id] = from + offset }
-          lines.append(contentsOf: added)
-          snapshot.appendItems(added.map(\.id))
+      if from < next.count {
+        let added = next.dropFirst(from)
+        UIView.performWithoutAnimation {
+          collection.performBatchUpdates {
+            for (offset, line) in added.enumerated() { places[line.id] = from + offset }
+            lines.append(contentsOf: added)
+            collection.insertItems(at: (from..<lines.count).map { IndexPath(item: $0, section: 0) })
+          }
         }
-        snapshot.reloadItems(Array(reshaped))
-        source.apply(snapshot, animatingDifferences: false)
       }
+      reload(reshaped)
       for id in stale where !reshaped.contains(id) { refill(id) }
     } else {
       let was = lines
       let wasPlaces = places
-      lines = Array(next)
-      places = Dictionary(uniqueKeysWithValues: lines.enumerated().map { ($1.id, $0) })
-      var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-      snapshot.appendSections([0])
-      snapshot.appendItems(lines.map(\.id))
+      let now = Array(next)
+      let placed = Dictionary(uniqueKeysWithValues: now.enumerated().map { ($1.id, $0) })
       var reshaped: Set<String> = []
       for path in collection.indexPathsForVisibleItems where was.indices.contains(path.item) {
         let id = was[path.item].id
-        guard places[id] != nil, let cell = collection.cellForItem(at: path) else { continue }
+        guard placed[id] != nil, let cell = collection.cellForItem(at: path) else { continue }
         let has: Shape = cell is TextCell ? .text : cell is RuleCell ? .rule : .media
         if has != Self.shape(row(id)) { reshaped.insert(id) }
       }
-      snapshot.reloadItems(Array(reshaped))
-      source.apply(snapshot, animatingDifferences: dropped)
+      let order = now.map(\.id).difference(from: was.map(\.id)).inferringMoves()
+      let update = { [self] in
+        collection.performBatchUpdates {
+          lines = now
+          places = placed
+          var gone: [IndexPath] = []
+          var came: [IndexPath] = []
+          for change in order {
+            switch change {
+            case .remove(let at, _, let to?):
+              collection.moveItem(at: IndexPath(item: at, section: 0), to: IndexPath(item: to, section: 0))
+            case .remove(let at, _, nil): gone.append(IndexPath(item: at, section: 0))
+            case .insert(let at, _, nil): came.append(IndexPath(item: at, section: 0))
+            case .insert: break
+            }
+          }
+          collection.deleteItems(at: gone)
+          collection.insertItems(at: came)
+        }
+      }
+      if dropped { update() } else { UIView.performWithoutAnimation(update) }
       dropped = false
+      reload(reshaped)
       var shown = Set(collection.indexPathsForVisibleItems)
       if let active, let at = places[active.id] { shown.insert(IndexPath(item: at, section: 0)) }
       for path in shown where lines.indices.contains(path.item) {
@@ -270,6 +288,26 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       focus(id, at: at)
     }
     if let active, active.isFirstResponder, stale.contains(active.id) { update(active) }
+  }
+
+  /// Shows again, as the cell their shape takes, the blocks whose cell on screen took another.
+  private func reload(_ ids: Set<String>) {
+    guard !ids.isEmpty else { return }
+    collection.reloadItems(at: ids.compactMap { places[$0].map { IndexPath(item: $0, section: 0) } })
+  }
+
+  func collectionView(_ view: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+    lines.count
+  }
+
+  func collectionView(_ view: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
+    cell(path)
+  }
+
+  func collectionView(
+    _ view: UICollectionView, viewForSupplementaryElementOfKind kind: String, at path: IndexPath
+  ) -> UICollectionReusableView {
+    heading(path)
   }
 
   /// Shows a block's row again in its cell, if it is on screen.

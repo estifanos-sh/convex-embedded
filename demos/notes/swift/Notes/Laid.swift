@@ -26,7 +26,7 @@ enum Laid {
     { store in
       let above = parent.flatMap { row(store, page, $0) }
       let before = after.flatMap { row(store, page, $0) }
-      guard row(store, page, key) == nil, (parent == nil || above != nil), (after == nil || before != nil)
+      guard !holds(store, page, key), (parent == nil || above != nil), (after == nil || before != nil)
       else { return }
       let under = above?["_id"]?.string
       let block = made(space: space, page: page, parent: under, key: key, type: type, props: props, text: text)
@@ -41,13 +41,13 @@ enum Laid {
     page: String, from: String, at: Int, key: String, type: String, props: [String: JSON], base: String
   ) -> Update {
     { store in
-      guard row(store, page, key) == nil, let source = row(store, page, from), let content = Rich(source["content"]),
+      guard !holds(store, page, key), let source = row(store, page, from), let content = Rich(source["content"]),
         let id = source["_id"]?.string, let space = source["space"]?.string
       else { return }
       let (head, tail) = cut(content, at: at, base: base)
       let parent = source["parent"]?.string
       let block = made(space: space, page: page, parent: parent, key: key, type: type, props: props, text: tail.text)
-      rows(store, page) { held in held.map { $0["_id"]?.string == id ? written($0, head) : $0 } }
+      rows(store, page, [id]) { held in held.map { $0["_id"]?.string == id ? written($0, head) : $0 } }
       placed(store, page, parent, .after(id), [block])
     }
   }
@@ -61,10 +61,9 @@ enum Laid {
         let id = block["_id"]?.string, let into = target["_id"]?.string
       else { return }
       let content = joined(kept, taken)
-      let left = store.getAllQueries("pages:blocks", yielding: JSON.self).filter {
-        $0.args.decode("id", as: String.self) == page && $0.args.decode("parent", as: String.self) == id
-      }.flatMap { query -> [JSON] in
-        guard case .array(let held)? = query.value?["page"] else { return [] }
+      let left = pages(store, page).filter { $0.args.decode("parent", as: String.self) == id }.flatMap {
+        query -> [JSON] in
+        guard case .array(let held)? = value(store, query)?["page"] else { return [] }
         return held
       }.sorted { ($0["order"]?.string ?? "") < ($1["order"]?.string ?? "") }
       let gone = Set(left.compactMap { $0["_id"]?.string })
@@ -72,7 +71,7 @@ enum Laid {
         let place = block["parent"]?.string == into ? Place.after(id) : .end
         placed(store, page, into, place, left.map { replaced($0, "parent", .string(into)) })
       }
-      rows(store, page) { held in
+      rows(store, page, gone.union([id, into])) { held in
         held.filter { row in
           row["_id"]?.string != id && !(row["parent"]?.string == id && gone.contains(row["_id"]?.string ?? ""))
         }.map { $0["_id"]?.string == into ? written($0, content) : $0 }
@@ -88,7 +87,7 @@ enum Laid {
       guard let block = row(store, page, key), let current = Rich(block["content"]), let id = block["_id"]?.string
       else { return }
       let content = stripped(current, strip) ?? current
-      rows(store, page) { held in
+      rows(store, page, [id]) { held in
         held.map { row in
           guard row["_id"]?.string == id else { return row }
           return replaced(replaced(written(row, content), "type", .string(type)), "props", .object(props))
@@ -102,21 +101,49 @@ enum Laid {
     "optimistic:" + key
   }
 
-  /// `page`'s block rows as each held `pages:blocks` page holds them, edited by `edit` and laid again.
-  private static func rows(_ store: OptimisticLocalStore, _ page: String, _ edit: ([JSON]) -> [JSON]) {
-    for query in store.getAllQueries("pages:blocks", yielding: JSON.self)
-    where query.args.decode("id", as: String.self) == page {
-      guard case .object(var value)? = query.value, case .array(let held)? = value["page"] else { continue }
+  /// A held `pages:blocks` page of the page's blocks, as its subscription decoded it: the store
+  /// keeps that decode, so finding a row in it decodes nothing again.
+  private typealias Held = OptimisticQuery<PageResult<BlockRow>>
+
+  /// `page`'s held block pages, of every level.
+  private static func pages(_ store: OptimisticLocalStore, _ page: String) -> [Held] {
+    store.getAllQueries("pages:blocks", yielding: PageResult<BlockRow>.self).filter {
+      $0.args.decode("id", as: String.self) == page
+    }
+  }
+
+  /// One held page as JSON, which a write that edits it lays again: only the pages a write edits are
+  /// decoded so, never every page the device holds.
+  private static func value(_ store: OptimisticLocalStore, _ query: Held) -> [String: JSON]? {
+    let args: [String: ConvexEncodable?] = [
+      "id": query.args.decode("id", as: JSON.self) ?? .null,
+      "parent": query.args.decode("parent", as: JSON.self) ?? .null,
+      "paginationOpts": query.args.decode("paginationOpts", as: JSON.self) ?? .null,
+    ]
+    guard case .object(let value)? = store.getQuery("pages:blocks", with: args, yielding: JSON.self) else { return nil }
+    return value
+  }
+
+  /// `page`'s held pages that hold a row of an id in `ids`, edited by `edit` and laid again.
+  private static func rows(
+    _ store: OptimisticLocalStore, _ page: String, _ ids: Set<String>, _ edit: ([JSON]) -> [JSON]
+  ) {
+    for query in pages(store, page) where query.value?.page.contains(where: { ids.contains($0._id) }) == true {
+      guard var value = value(store, query), case .array(let held)? = value["page"] else { continue }
       value["page"] = .array(edit(held))
       store.setQuery("pages:blocks", args: query.args, to: JSON.object(value))
     }
   }
 
+  /// Whether `page`'s held block rows hold the one keyed `key`.
+  private static func holds(_ store: OptimisticLocalStore, _ page: String, _ key: String) -> Bool {
+    pages(store, page).contains { $0.value?.page.contains { $0.key == key } == true }
+  }
+
   /// The row keyed `key` among `page`'s held block rows.
   private static func row(_ store: OptimisticLocalStore, _ page: String, _ key: String) -> JSON? {
-    for query in store.getAllQueries("pages:blocks", yielding: JSON.self)
-    where query.args.decode("id", as: String.self) == page {
-      guard case .array(let held)? = query.value?["page"] else { continue }
+    for query in pages(store, page) where query.value?.page.contains(where: { $0.key == key }) == true {
+      guard case .array(let held)? = value(store, query)?["page"] else { continue }
       if let found = held.first(where: { $0["key"]?.string == key }) { return found }
     }
     return nil
@@ -128,16 +155,16 @@ enum Laid {
   private static func placed(
     _ store: OptimisticLocalStore, _ page: String, _ parent: String?, _ place: Place, _ made: [JSON]
   ) {
-    for query in store.getAllQueries("pages:blocks", yielding: JSON.self)
-    where query.args.decode("id", as: String.self) == page && query.args.decode("parent", as: String.self) == parent {
-      guard case .object(var value)? = query.value, case .array(let held)? = value["page"] else { continue }
+    for query in pages(store, page) where query.args.decode("parent", as: String.self) == parent {
+      guard let typed = query.value else { continue }
       let at: Int? =
         switch place {
         case .first: query.args.decode("paginationOpts", as: JSON.self)?["cursor"] == .null ? 0 : nil
-        case .after(let id): held.firstIndex { $0["_id"]?.string == id }.map { $0 + 1 }
-        case .end: value["isDone"] == .bool(true) ? held.count : nil
+        case .after(let id): typed.page.firstIndex { $0._id == id }.map { $0 + 1 }
+        case .end: typed.isDone ? typed.page.count : nil
         }
-      guard let at else { continue }
+      guard let at, var value = value(store, query), case .array(let held)? = value["page"], at <= held.count
+      else { continue }
       let order = held[..<at].last?["order"] ?? held[at...].first?["order"] ?? .string("")
       var laid = held
       laid.insert(contentsOf: made.map { replaced($0, "order", order) }, at: at)
@@ -150,7 +177,7 @@ enum Laid {
   /// The block of `id` has a block beneath it, as the write that gives it one sets.
   private static func nest(_ store: OptimisticLocalStore, _ page: String, _ id: String?) {
     guard let id else { return }
-    rows(store, page) { held in
+    rows(store, page, [id]) { held in
       held.map { $0["_id"]?.string == id && $0["nested"] != .bool(true) ? replaced($0, "nested", .bool(true)) : $0 }
     }
   }
