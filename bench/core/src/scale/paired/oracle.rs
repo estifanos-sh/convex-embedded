@@ -709,6 +709,16 @@ enum Excuse {
     Either(&'static [Refused], &'static str),
 }
 
+/// Whether a device's store has accepted the identity its provider names
+/// (docs/spec/runtime/kernel.yaml, Admitted).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Admitted,
+    /// Since a sign-in moved it to another account, or its store was emptied, corrupted or signed
+    /// out, until a settle runs with the deployment in reach.
+    Unadmitted,
+}
+
 /// Whether a device's keys load (docs/spec/sync/keys.yaml, Slot, Recovery, Approved).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lock {
@@ -925,6 +935,8 @@ pub(super) struct Rooms {
     unsynced: std::collections::BTreeSet<(usize, u32)>,
     /// Whether each device's host keeps replication started.
     replication: [Replication; DEVICES],
+    /// Whether each device's store accepted its provider's identity.
+    admissions: [Admission; DEVICES],
     /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
     /// held before the first, and the reactions called since, each once as it is called, since a
     /// relaunch keeps a call the deployment decides (docs/spec/mutations/online.yaml, Offline) and
@@ -1043,6 +1055,7 @@ impl Rooms {
             locks: std::array::from_fn(|at| if at == SECOND { Lock::New } else { Lock::Open }),
             unsynced: std::collections::BTreeSet::new(),
             replication: [Replication::Started; DEVICES],
+            admissions: [Admission::Admitted; DEVICES],
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
             unrun: std::collections::BTreeMap::new(),
@@ -1105,7 +1118,7 @@ impl Rooms {
         if let Some(replication) = self.replication.get_mut(at) {
             *replication = Replication::Asked;
         }
-        self.world.settle()?;
+        self.settle()?;
         self.collect()?;
         if let Some(replication) = self.replication.get_mut(at) {
             *replication = Replication::Stopped;
@@ -1128,6 +1141,18 @@ impl Rooms {
         peer.driven.replicate(true)?;
         if let Some(replication) = self.replication.get_mut(at) {
             *replication = Replication::Started;
+        }
+        Ok(())
+    }
+
+    /// Every device's turn until none asks anything ([`World::settle`]): a store in reach of
+    /// the deployment accepts its provider's identity (docs/spec/runtime/kernel.yaml, Admitted).
+    fn settle(&mut self) -> Result<(), String> {
+        self.world.settle()?;
+        for at in 0..DEVICES {
+            if self.reached(at) {
+                self.admissions[at] = Admission::Admitted;
+            }
         }
         Ok(())
     }
@@ -1437,17 +1462,25 @@ impl Rooms {
                 codes: &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD")],
                 rule: "docs/spec/sync/keys.yaml, Sender",
             },
-            // A device signed in as another account holds no key that account's log admits; once
-            // its host stopped replication before that account was admitted, no deployment can
-            // admit it, and the call is refused as offline work.
-            Then::Space | Then::Left if !self.own(at) && self.stopping(at) => Expect::Refuses {
-                codes: STOPPED,
-                rule: "docs/spec/runtime/kernel.yaml, Admitted",
-            },
-            _ if written.is_some() && !self.own(at) && self.stopping(at) => Expect::Refuses {
-                codes: STOPPED,
-                rule: "docs/spec/runtime/kernel.yaml, Admitted",
-            },
+            // A store whose host stopped replication before it accepted its provider's identity
+            // has no deployment to accept it, and refuses every call as offline work.
+            _ if self.admissions[at] == Admission::Unadmitted
+                && self.replication[at] != Replication::Started =>
+            {
+                Expect::Refuses {
+                    codes: STOPPED,
+                    rule: "docs/spec/runtime/kernel.yaml, Admitted",
+                }
+            }
+            // A stopped device forwards no call naming a row it may not hold.
+            Then::Reacted { .. } | Then::Visited { .. }
+                if self.replication[at] == Replication::Stopped =>
+            {
+                Expect::Either {
+                    codes: UNHELD,
+                    rule: "docs/spec/fields/disclosure.yaml, Forwarded",
+                }
+            }
             Then::Space | Then::Left if !self.own(at) => Expect::Refuses {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Added",
@@ -2187,7 +2220,7 @@ impl Rooms {
             ),
             hosted: true,
         }])?;
-        self.world.settle()?;
+        self.settle()?;
         let user = self.world.peers.get(of).ok_or("no such device")?.user;
         let Some(CoreAnswer::Returned { value }) = self.answer(at, watch) else {
             return Ok(None);
@@ -3215,6 +3248,7 @@ impl Rooms {
                     .user;
                 let held = &self.world.peers.get(at).ok_or("no such device")?.token;
                 let moved = self.world.renewed(held) != super::token(user);
+                let own = self.own(at);
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 peer.token = super::token(user);
                 let call = peer.driven.next_call();
@@ -3229,6 +3263,19 @@ impl Rooms {
                 // rows and revisions are its own; one to the account already signed in moves none.
                 if moved {
                     self.forget(at);
+                    self.admissions[at] = Admission::Unadmitted;
+                    // A call made as the account the store left settles as the one it stands in,
+                    // which holds none of the first's keys.
+                    for (_, _, _, excuse, _) in self
+                        .pending
+                        .iter_mut()
+                        .filter(|pending| own && pending.0 == at)
+                    {
+                        if matches!(excuse, Excuse::None) {
+                            *excuse =
+                                Excuse::Either(UNHELD, "docs/spec/runtime/kernel.yaml, Admitted");
+                        }
+                    }
                 }
             }
             Act::Expire { at } => {
@@ -3252,6 +3299,7 @@ impl Rooms {
                 }])?;
             }
             Act::Signout { at } => {
+                self.admissions[at] = Admission::Unadmitted;
                 // docs/spec/runtime/kernel.yaml, Gated
                 let identified = self
                     .world
@@ -3298,7 +3346,7 @@ impl Rooms {
                     if source {
                         self.signing[at] = (peer.driven.identified == before).then_some(before);
                     } else {
-                        self.world.settle()?;
+                        self.settle()?;
                         self.collect()?;
                     }
                 }
@@ -3393,6 +3441,7 @@ impl Rooms {
                     peer.driven.unsynced();
                 } else {
                     peer.driven.corrupted();
+                    self.admissions[at] = Admission::Unadmitted;
                 }
                 peer.driven.drive(Vec::new())?;
                 // A store ended for good: its host reports the runtime failed and the app
@@ -3427,7 +3476,7 @@ impl Rooms {
                     self.met(at, "refused");
                     self.refuse(at, true)?;
                 }
-                self.world.settle()?;
+                self.settle()?;
                 self.collect()?;
                 self.local();
             }
@@ -3473,6 +3522,9 @@ impl Rooms {
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
                 let empty = matches!(act, Act::Empty { .. });
+                if empty {
+                    self.admissions[at] = Admission::Unadmitted;
+                }
                 let backed = matches!(act, Act::Backup { .. });
                 let rewound = matches!(act, Act::Rewind { .. });
                 // The fresh core starts replicating as a host's open starts it, whatever the
@@ -3628,7 +3680,7 @@ impl Rooms {
                     self.world.silence(at)?;
                 }
                 loop {
-                    self.world.settle()?;
+                    self.settle()?;
                     let issued = (self.watches, self.calls, self.seated.len());
                     self.collect()?;
                     if (self.watches, self.calls, self.seated.len()) == issued {
@@ -3821,7 +3873,7 @@ impl Rooms {
             self.view(at, page, false)?;
         }
         loop {
-            self.world.settle()?;
+            self.settle()?;
             let issued = (self.watches, self.calls, self.seated.len());
             self.collect()?;
             if (self.watches, self.calls, self.seated.len()) == issued {
