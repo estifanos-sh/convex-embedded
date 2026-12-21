@@ -7,7 +7,9 @@ import * as $app from "../../secrets.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "secrets").register(["default"]);
+const $transports = new Transports($app, "secrets").register(["default", "named"]);
+
+export const { named } = $transports;
 
 export default $transports.default;
 

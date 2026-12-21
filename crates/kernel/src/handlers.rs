@@ -305,6 +305,12 @@ impl Ran {
         matches!(self.unready, Some(Unready::Unheld | Unready::Unmapped(_)))
     }
 
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn exceeded(&mut self) {
+        self.done = Done::Threw(exceeded(UNREAD));
+        self.unready = None;
+    }
+
     fn threw(failure: Fault, members: bool) -> Self {
         Self {
             members,
@@ -376,6 +382,24 @@ pub(crate) enum Rerun {
     Parked(Parked),
     Answered(binding::CoreAnswer),
     Ended,
+}
+
+/// docs/spec/fields/sealed.yaml, Looked
+pub(crate) fn crossed(error: &remote::RemoteError) -> bool {
+    meter::Metric::named(&error.to_string()).is_some()
+}
+
+/// docs/spec/fields/sealed.yaml, Looked
+const UNREAD: &str = "a lookup of a hosted id this call names crossed a read limit";
+
+impl Parked {
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn exceeded(self) -> Self {
+        Self {
+            failure: exceeded(UNREAD),
+            ..self
+        }
+    }
 }
 
 /// docs/spec/runtime/kernel.yaml, Dispatched
@@ -731,6 +755,16 @@ fn record(failure: &Failure) -> String {
     out
 }
 
+/// docs/spec/fields/sealed.yaml, Looked
+fn parked(mut rows: Vec<(String, String)>, fault: Fault) -> Refused {
+    rows.sort_unstable();
+    rows.dedup();
+    Refused {
+        fault,
+        unready: Some(Unready::Unmapped(rows)),
+    }
+}
+
 fn exceeded(message: &str) -> Fault {
     authored(StorageError::Exceeded(message.to_owned()))
 }
@@ -1050,10 +1084,7 @@ impl Handlers {
                     "mutation argument references a hosted {tables} id that is not disclosed locally"
                 )));
                 if sealed {
-                    return Err(Refused {
-                        fault,
-                        unready: Some(Unready::Unmapped(rows)),
-                    });
+                    return Err(parked(rows, fault));
                 }
                 forwarded = Some(Refused {
                     fault,

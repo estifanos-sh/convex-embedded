@@ -2,6 +2,7 @@ import {
   internalMutationGeneric,
   internalQueryGeneric,
   makeFunctionReference,
+  mutationGeneric,
 } from "convex/server";
 import { v } from "convex/values";
 
@@ -97,4 +98,11 @@ export const narrow = internalMutationGeneric({
     );
     return null;
   },
+});
+
+/** An `owned` row of `run` written around the replicated builders by no device: the `looked`
+ * gate's rows its device never held. */
+export const owns = mutationGeneric({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => await ctx.db.insert("owned", { owner: "outside", run, n }),
 });

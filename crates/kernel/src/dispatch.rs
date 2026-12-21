@@ -9,7 +9,7 @@ use value::{Time, Value};
 
 use crate::Core;
 use crate::broken::Took;
-use crate::calls::{Arrival, CallId, Calls, Ready};
+use crate::calls::{Arrival, CallId, Calls, Parks, Ready};
 use crate::client::Client;
 use crate::fan::FIRST;
 use crate::handlers::{
@@ -184,13 +184,25 @@ impl Core {
             None,
         );
         if request.kind == CallKind::Mutation && self.phase == crate::Phase::Open {
+            let settled = advanced
+                .settled
+                .iter_mut()
+                .find(|settled| settled.runner == Runner::Call(call));
+            let verdict = settled
+                .as_ref()
+                .and_then(|settled| settled.ran.unready.as_ref())
+                .filter(|_| self.waits())
+                .map(|loading| self.calls.parks(loading));
+            if let Some(settled) = settled.filter(|_| verdict == Some(Parks::Exceeded)) {
+                settled.ran.exceeded();
+            }
             let ran = advanced
                 .settled
                 .iter()
                 .find(|settled| settled.runner == Runner::Call(call))
                 .map(|settled| &settled.ran);
             let loading = ran.and_then(|ran| ran.unready.as_ref());
-            let parks = loading.is_some_and(|loading| self.waits() && self.calls.parks(loading));
+            let parks = verdict == Some(Parks::Parked);
             let waited =
                 self.outbox.waited(call).is_some() && self.terminal().is_none() && !self.reaches();
             if parks || waited && ran.is_some_and(unheld) {
@@ -581,13 +593,26 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Awaited, Loaded; docs/spec/storage/outbox.md, Parked
     fn park(&mut self, now: Time, parked: Parked, ticket: Option<(CallId, CallRequest, Arrival)>) {
-        if !(self.is_open() && self.waits() && self.calls.parks(&parked.loading)) {
-            if let Some((call, ..)) = ticket {
-                self.outbox
-                    .settle((&self.store, &mut self.broken), call, parked.refused());
+        let verdict = if self.is_open() && self.waits() {
+            self.calls.parks(&parked.loading)
+        } else {
+            Parks::Refused
+        };
+        let parked = match verdict {
+            Parks::Parked => parked,
+            Parks::Refused | Parks::Exceeded => {
+                let parked = if matches!(verdict, Parks::Exceeded) {
+                    parked.exceeded()
+                } else {
+                    parked
+                };
+                if let Some((call, ..)) = ticket {
+                    self.outbox
+                        .settle((&self.store, &mut self.broken), call, parked.refused());
+                }
+                return self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
             }
-            return self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
-        }
+        };
         if matches!(parked.loading, crate::handlers::Unready::Unmapped(_)) {
             self.hosted.stir();
         }

@@ -200,8 +200,16 @@ pub enum Answered {
     /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     Unbound,
     /// docs/spec/fields/sealed.yaml, Looked
-    Looked(Vec<Option<String>>),
+    Looked(Vec<Named>),
     Done,
+}
+
+/// docs/spec/fields/sealed.yaml, Looked
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    Lineage(String),
+    Unnamed,
+    Refused(String),
 }
 
 /// docs/spec/sync/remote.yaml, Called
@@ -2055,8 +2063,12 @@ impl RemoteDriver {
         let named = looked
             .into_iter()
             .map(|named| match Value::decode(named) {
-                Ok(Value::String(lineage)) => Ok(Some(lineage)),
-                Ok(Value::Null) => Ok(None),
+                Ok(Value::String(lineage)) => Ok(Named::Lineage(lineage)),
+                Ok(Value::Null) => Ok(Named::Unnamed),
+                Ok(refused @ Value::Object(_)) => match refused.get("refused") {
+                    Some(Value::String(words)) => Ok(Named::Refused(words.clone())),
+                    _ => Err(RemoteError::protocol("a lookup answer names a non-id")),
+                },
                 _ => Err(RemoteError::protocol("a lookup answer names a non-id")),
             })
             .collect::<RemoteResult<Vec<_>>>()?;

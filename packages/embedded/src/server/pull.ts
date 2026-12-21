@@ -20,8 +20,8 @@ import { Lineage } from "../component/sequenced/lineage";
 import { homeValidator, listedValidator } from "../component/listed";
 import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 import { statusAnswerValidator } from "../component/status";
-import { hostedError } from "../lib/error";
-import type { Usage } from "../lib/limit";
+import { errorMessage, hostedError } from "../lib/error";
+import { Limit, type Usage } from "../lib/limit";
 import { Meter, readValidator as costValidator } from "../component/meter";
 import {
   followedValidator,
@@ -167,7 +167,9 @@ const pullReturnsValidator = () =>
     }),
     v.object({ contracts: v.record(v.string(), v.string()), release: v.string() }),
     /** {@link Looked} */
-    v.object({ looked: v.array(v.union(v.string(), v.null())) }),
+    v.object({
+      looked: v.array(v.union(v.string(), v.null(), v.object({ refused: v.string() }))),
+    }),
     /** {@link Members} */
     v.object({
       principal: v.union(v.string(), v.null()),
@@ -238,28 +240,32 @@ export class Pull {
   private async lookup(
     ctx: GenericQueryCtx<GenericDataModel>,
     rows: readonly { table: string; rowId: string }[],
-  ): Promise<{ looked: (string | null)[] }> {
+  ): Promise<{ looked: (string | null | { refused: string })[] }> {
     const principal = await Principal.open(ctx);
-    // docs/spec/fields/lineage.yaml, Inline
-    const lineages = await Promise.all(
-      rows.map(async ({ table, rowId }) => {
-        const id = ctx.db.normalizeId(table, rowId);
-        const row = id === null ? null : await ctx.db.get(id);
-        return row === null ? null : (Embedded.decode(row).lineage ?? rowId);
-      }),
-    );
     if (principal === undefined) return { looked: rows.map(() => null) };
     const { component } = this.installation;
+    const looked = async (table: string, rowId: string): Promise<string | null> => {
+      const id = ctx.db.normalizeId(table, rowId);
+      const row = id === null ? null : await ctx.db.get(id);
+      if (row === null) return null;
+      // docs/spec/fields/lineage.yaml, Inline
+      const lineage = Embedded.decode(row).lineage ?? rowId;
+      const seated = await ctx.runQuery(component.keyrings.find, {
+        principal: principal.name,
+        name: { table, row: lineage },
+      });
+      return seated.length === 0 ? null : lineage;
+    };
     return {
       looked: await Promise.all(
-        rows.map(async ({ table }, at) => {
-          const lineage = lineages[at] ?? null;
-          if (lineage === null) return null;
-          const seated = await ctx.runQuery(component.keyrings.find, {
-            principal: principal.name,
-            name: { table, row: lineage },
-          });
-          return seated.length === 0 ? null : lineage;
+        rows.map(async ({ table, rowId }) => {
+          try {
+            return await looked(table, rowId);
+          } catch (error) {
+            const words = errorMessage(error);
+            if (Limit.named(words) !== undefined) throw error;
+            return { refused: words };
+          }
         }),
       ),
     };

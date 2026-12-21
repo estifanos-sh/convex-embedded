@@ -93,6 +93,13 @@ impl Metric {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
+    pub(crate) fn named(message: &str) -> Option<Self> {
+        METRICS
+            .into_iter()
+            .find(|metric| message.contains(&metric.text(metric.limit())))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered
     fn text(self, limit: u64) -> String {
         match self {
             Self::DocumentsRead => {

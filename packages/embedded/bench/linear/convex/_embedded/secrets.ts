@@ -21,6 +21,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   contexts,
   manifest: {
-    secrets: { default: "mutation" },
+    secrets: { default: "mutation", named: "mutation" },
   },
 });

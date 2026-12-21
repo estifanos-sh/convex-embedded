@@ -705,8 +705,7 @@ impl Core {
         if let ClientState::Active(client) = &mut self.client
             && client.running()
         {
-            let rows = self.calls.unasked();
-            if !rows.is_empty() {
+            for rows in self.calls.unasked() {
                 client.lookup(rows);
             }
         }
@@ -722,23 +721,32 @@ impl Core {
                     self.hosted.stir();
                     continue;
                 }
-                _ => vec![None; rows.len()],
+                Err(error) if crate::handlers::crossed(&error) => {
+                    self.calls.exceeded(rows);
+                    continue;
+                }
+                _ => vec![remote::Named::Unnamed; rows.len()],
             };
             let maps: Vec<storage::RemoteIdMap> = rows
                 .iter()
                 .zip(&named)
-                .filter_map(|((table, row), lineage)| {
-                    Some(storage::RemoteIdMap {
+                .filter_map(|((table, row), named)| match named {
+                    remote::Named::Lineage(lineage) => Some(storage::RemoteIdMap {
                         table: table.clone(),
                         server_document_id: row.clone(),
-                        local_document_id: lineage.clone()?,
-                    })
+                        local_document_id: lineage.clone(),
+                    }),
+                    remote::Named::Unnamed | remote::Named::Refused(_) => None,
                 })
                 .collect();
             let filed = self.stored(&mut |step| step.id().name(&maps).map(drop));
-            let mapped: Vec<bool> = named
-                .iter()
-                .map(|lineage| lineage.is_some() && filed.is_ok())
+            let mapped = rows
+                .into_iter()
+                .zip(&named)
+                .map(|(row, named)| {
+                    let lineage = matches!(named, remote::Named::Lineage(_));
+                    (row, lineage && filed.is_ok())
+                })
                 .collect();
             if let Err(error) = filed {
                 self.outbox.effect(&binding::CoreEffect::Trace {
@@ -746,7 +754,7 @@ impl Core {
                     failure: Failure::from(error),
                 });
             }
-            self.calls.looked(rows, &mapped);
+            self.calls.looked(mapped);
         }
     }
 
