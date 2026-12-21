@@ -182,17 +182,18 @@ export class BrowserWorker {
       phase("worker:wasm:load:start");
       const placed = await program;
       const wasm = await WasmArtifact.open({ debug: phase, opfs, program: placed });
-      installing = loading.then((bundle) =>
-        opfs.install(options.storagePath, [...bundle.pack, placed.icu, placed.cold], wasm.instance),
-      );
-      installing.catch(() => undefined);
-      await installing;
+      // docs/spec/sync/driver.yaml, Early
       const dialed =
         remote === undefined || remote.offline === true
           ? undefined
           : wasm.dial(remote.url, remote.convexClientHeader);
       if (dialed !== undefined)
         performers.dialer.prime(dialed.url, { "Convex-Client": dialed.header });
+      installing = loading.then((bundle) =>
+        opfs.install(options.storagePath, [...bundle.pack, placed.icu, placed.cold], wasm.instance),
+      );
+      installing.catch(() => undefined);
+      await installing;
       phase("worker:store:open:start");
       const opened = await NativeStore.open(
         wasm.module.Store,
@@ -229,6 +230,7 @@ export class BrowserWorker {
       });
       trace.close(opening, Trace.failure(error));
       page()?.frame(failed(error));
+      performers.dialer.close();
       await store?.close().catch(() => undefined);
       await installing?.catch(() => undefined);
       opfs.close();
