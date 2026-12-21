@@ -3246,5 +3246,25 @@
     "entropy": 7,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a keystroke typed while the sign-in to the co-member's account is pending is laid; after the crash it runs in that account, where the device is locked, and is refused EMBEDDED_UNHELD with no caller, so its device keeps it as a revision of its call in its Not saved list; the oracle read only the page's rev:newest (docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Unkeyed)"
+  },
+  {
+    "side": "planted",
+    "class": "online | device # shows no page # once the world is quiet",
+    "steps": [
+      {
+        "op": "space",
+        "at": 1
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 154,
+    "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "the outbox's call frame kept no sealed after-images, so a call a corrupt end replayed (Reconcile) was queued with none: the deployment's replay of pages:create stored its own ctx.open mark in pages.title where the device's envelope belonged, and every device then refused the page EMBEDDED_SEALED unsuited (docs/spec/storage/outbox.md, Call; docs/spec/fields/sealed.yaml, Image)"
   }
 ]
