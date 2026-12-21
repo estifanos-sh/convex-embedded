@@ -3590,5 +3590,83 @@
     "entropy": 7,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
     "cause": "a row a room's writes stand over is a local edit to the readback, so the run over the room's delete stands and the removed block stays hidden after a relaunch (docs/spec/runtime/dispatch.yaml, Readback)"
+  },
+  {
+    "class": "local | device # does not show a block device # made by blocks:split amid offline, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 41,
+    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "side": "planted",
+    "cause": "a co-member relaunched after a device's offline split seats the space's room in the step its session comes to need the audience, so the split shows (docs/spec/sync/sealer.yaml, Needed)"
+  },
+  {
+    "class": "local | device # does not show a block device # made by blocks:split amid offline, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "crash",
+        "at": 0
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 41,
+    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "side": "planted",
+    "cause": "a co-member that crashed before a device's offline split seats the space's room in the step its session comes to need the audience, so the split shows (docs/spec/sync/sealer.yaml, Needed)"
+  },
+  {
+    "class": "local | device # does not show a block device # made by blocks:split amid offline, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "unmark",
+        "at": 1
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 41,
+    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "side": "oracle",
+    "cause": "the splitting device's host refused the marker write counting its frame, so the core holds the frame until its next send asks the write again, and the world sends nothing more: the oracle's local check judged the co-member as though the frame had left (docs/spec/storage/durability.md, Marker)"
   }
 ]
