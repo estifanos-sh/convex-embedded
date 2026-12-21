@@ -1772,5 +1772,25 @@
     "entropy": 282,
     "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "a lost call replayed under its claim keeps the ids it first minted, so the page its device made stays the deployment's under the one id the device lists (docs/spec/storage/outbox.md, Claim, Replay)"
+  },
+  {
+    "side": "oracle",
+    "class": "keyed | the deployment holds no keyring of private space \"#\"",
+    "steps": [
+      {
+        "op": "space",
+        "at": 1
+      },
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 8,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "a private space an emptied store took before the deployment held it replays unkeyed, where docs/spec/storage/outbox.md, Replay refuses it moved"
   }
 ]

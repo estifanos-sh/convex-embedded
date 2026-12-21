@@ -102,8 +102,8 @@ export class Domain {
   static readonly ROOM_FRAME = new Domain("convex-embedded/sync/room-frame");
   /** A room author's chain through its frames: the chain before a frame, then its digest. */
   static readonly ROOM_CHAIN = new Domain("convex-embedded/sync/room-chain");
-  /** A room frame's body: the room and the frame's writes. */
-  static readonly ROOM_BODY = new Domain("convex-embedded/sync/room-body");
+  /** A room frame's body: the room and the frame's writes, each row named by its lineage. */
+  static readonly ROOM_BODY = new Domain("convex-embedded/sync/room-lineage-body");
   /** A synthesized room source: the committing record's writer and counter. */
   static readonly ROOM_SOURCE = new Domain("convex-embedded/sync/room-source");
   /** The principal a room row's held writes rank under: the room. */

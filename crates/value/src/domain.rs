@@ -93,8 +93,8 @@ impl Domain {
     pub const ROOM_FRAME: Self = Self::new(b"convex-embedded/sync/room-frame\0");
     /// A room author's chain through its frames: the chain before a frame, then its digest.
     pub const ROOM_CHAIN: Self = Self::new(b"convex-embedded/sync/room-chain\0");
-    /// A room frame's body: the room and the frame's writes.
-    pub const ROOM_BODY: Self = Self::new(b"convex-embedded/sync/room-body\0");
+    /// A room frame's body: the room and the frame's writes, each row named by its lineage.
+    pub const ROOM_BODY: Self = Self::new(b"convex-embedded/sync/room-lineage-body\0");
     /// A synthesized room source: the committing record's writer and counter.
     pub const ROOM_SOURCE: Self = Self::new(b"convex-embedded/sync/room-source\0");
     /// The principal a room row's held writes rank under: the room.
