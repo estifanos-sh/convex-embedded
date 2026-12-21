@@ -799,8 +799,8 @@ export class Replay {
             const { query, args, dirty: _dirty, ...bounds } = valueObject(span) ?? {};
             const answer = Registry.value(
               await this.#registry.query(`${Transport.READS}/${valueText(query ?? null)}`, {
-                ...valueObject(args ?? null),
                 [Transport.READ]: { ...bounds, ...request },
+                [Transport.ARGS]: args ?? {},
               }),
             );
             if (valueField(answer, "refused") !== undefined)
@@ -809,9 +809,11 @@ export class Replay {
           };
           const opened = Registry.value(
             await this.#registry.query(`${Transport.READS}/notes:listed`, {
-              paginationOpts: { numItems: keys.length, cursor: null },
-              fail: false,
               [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: {
+                paginationOpts: { numItems: keys.length, cursor: null },
+                fail: false,
+              },
             }),
           );
           let spans = valueItems(valueField(opened, "spans"));

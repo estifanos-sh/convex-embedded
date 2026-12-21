@@ -12,3 +12,8 @@
 - 23:05Z queue: follow-upto-2 22c356be (+ spanned fix coming) after account-binding-3
 - 23:05Z admitted d937aa5e Astra LAND
 - 23:07Z follow-upto-2 now e568b22e
+- 23:18Z torn-answer-4 2920c9ab (Astra re-checking)
+- 23:22Z queue: queued-written-5 b419c847 (E1 LAND, whole chain), follow-upto-2 cost cut 02c6f29f on top of b455's e568b22e
+- 23:23Z rejected-data f1e83587 (engine; more commits coming)
+- 23:25Z queue: marker-ended c38266c7 (2 commits, oracle fix for 53ce2e62 classes)
+- 23:29Z b456 plan: account-binding-3 2dfac2cf, queued-written-5 b419c847, marker-ended c38266c7, follow-upto 02c6f29f cost cut

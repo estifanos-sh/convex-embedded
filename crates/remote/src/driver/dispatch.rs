@@ -1852,7 +1852,7 @@ impl PushLane {
                 (
                     Entry::Stub(Refusal::LimitExceeded),
                     envelope.failed(Json::Owned(failure(
-                        Refusal::LimitExceeded.code().as_str(),
+                        RejectionCode::Inadmissible(storage::Refusal::LimitExceeded).as_str(),
                         reason,
                     ))),
                 )

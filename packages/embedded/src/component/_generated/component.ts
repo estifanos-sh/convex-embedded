@@ -227,6 +227,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   kind: "refused";
                   refusal: "capabilityMissing" | "capabilityForeign";
                 }
+              | { kind: "renew" }
             >
           >;
         },
