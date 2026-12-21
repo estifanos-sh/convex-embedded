@@ -4,12 +4,13 @@
  * with reactions that add up across devices. It serves an application whose `pages` live in
  * `spaces` and hold `blocks`.
  *
- * It installs as Convex's "re-mounting an API" pattern with one addition, its table. The installer
- * names the table in its own schema (`comments: comments.table`), so no two packages collide, and
- * mounts the functions on its own `replicated` builders (`comments.mount(replicated, access)`), so
- * to Embedded they are the application's own: a write or rerun crosses into `components.embedded`
- * once and into no other component (docs/spec/runtime/bundler.yaml, Sandboxed). Who may read or
- * write is the application's to say.
+ * It installs as Convex's "re-mounting an API" pattern with one addition, its tables. The installer
+ * names each in its own schema (`comments: comments.table`, `commentDrafts: comments.drafts`), so
+ * no two packages collide, and mounts the functions on its own builders: the replicated half on
+ * `replicated` (`comments.mount(replicated, access)`), the device's unsent drafts on `local`
+ * (`comments.mountLocal(local)`). To Embedded they are the application's own: a write or rerun
+ * crosses into `components.embedded` once and into no other component, and a draft crosses nothing
+ * (docs/spec/runtime/bundler.yaml, Sandboxed). Who may read or write is the application's to say.
  */
 import {
   paginationOptsValidator,
@@ -19,9 +20,12 @@ import {
 import { ConvexError, v, type GenericId } from "convex/values";
 import {
   defineEmbeddedSchema,
+  localTable,
   replicatedTable,
+  type DeviceDataModel,
   type ReplicatedDataModel,
 } from "@estifanos-sh/convex-embedded/schema";
+import type { Local } from "@estifanos-sh/convex-embedded/local";
 import type { EmbeddedQueryCtx, Replicated } from "@estifanos-sh/convex-embedded/server";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
@@ -35,8 +39,9 @@ const plain = {
 };
 const fields = { space: e.audience(v.id("spaces")), ...plain, reactions: e.count() };
 const table = replicatedTable(fields).index("by_page", ["page"]);
-/** The table's shape, read from a schema of it under a name of the package's own. */
-const own = defineEmbeddedSchema({ comments: table });
+const drafts = localTable({ page: v.id("pages"), body: v.string() }).index("by_page", ["page"]);
+/** The tables' shapes, read from a schema of them under names of the package's own. */
+const own = defineEmbeddedSchema({ comments: table, drafts });
 
 /** Who may read and write comments, which the installing application says. */
 export interface Access<Ctx> {
@@ -48,18 +53,23 @@ export interface Access<Ctx> {
   caller(ctx: Ctx): Promise<{ user: string; name: string }>;
 }
 
-export class Comments<Name extends string> {
-  constructor(readonly name: Name) {}
+export class Comments<Name extends string, Drafts extends string> {
+  constructor(readonly names: { comments: Name; drafts: Drafts }) {}
 
-  /** The table the installer names {@link Comments.name} in its schema. */
+  /** The table the installer names `names.comments` in its schema. */
   get table(): typeof table {
     return table;
+  }
+
+  /** This device's unsent comment on each page, which the installer names `names.drafts`. */
+  get drafts(): typeof drafts {
+    return drafts;
   }
 
   /** A comment as the package's functions answer it. */
   get row() {
     return v.object({
-      _id: v.id(this.name),
+      _id: v.id(this.names.comments),
       _creationTime: v.number(),
       space: v.id("spaces"),
       ...plain,
@@ -76,7 +86,7 @@ export class Comments<Name extends string> {
 
   /** The package's functions, on the installing application's own builders. */
   mount(replicated: Replicated<Model<Name>, Model<Name>>, access: Access<Reader<Name>>) {
-    const { name } = this;
+    const name = this.names.comments;
     return {
       /** A page's comments, oldest first, a page at a time. */
       list: replicated.query({
@@ -173,6 +183,64 @@ export class Comments<Name extends string> {
       }),
     };
   }
+
+  /** The package's device functions, on the installing application's own `local` builders. */
+  mountLocal(local: Local<Drafted<Drafts>>) {
+    const table = this.names.drafts;
+    const held = async (db: DraftReader<Drafts>, page: GenericId<"pages">) =>
+      await db
+        .query(table)
+        .withIndex("by_page", (q) => q.eq("page", page))
+        .unique();
+    return {
+      /** The comment this device has typed on `page` and not sent, empty when none. */
+      draft: local.query({
+        args: { page: v.id("pages") },
+        returns: v.string(),
+        handler: async (ctx, { page }) => (await held(ctx.db, page))?.body ?? "",
+      }),
+
+      /** Keeps `body` as this device's unsent comment on `page`; an empty one keeps none. */
+      save: local.mutation({
+        args: { page: v.id("pages"), body: v.string() },
+        returns: v.null(),
+        handler: async (ctx, { page, body }) => {
+          const db: DraftWrites<Drafts> = ctx.db;
+          const kept = await held(ctx.db, page);
+          if (body === "") {
+            if (kept !== null) await db.delete(kept._id);
+          } else if (kept === null) await db.insert(table, { page, body });
+          else await db.patch(kept._id, { body });
+          return null;
+        },
+      }),
+    };
+  }
+}
+
+type DraftInfo = DeviceDataModel<typeof own>["drafts"];
+type DraftFields = Omit<DraftInfo["document"], "_id" | "_creationTime">;
+type DraftDoc<Drafts extends string> = DraftFields & {
+  _id: GenericId<Drafts>;
+  _creationTime: number;
+};
+type DraftTable<Drafts extends string> = Omit<DraftInfo, "document"> & {
+  document: DraftDoc<Drafts>;
+};
+
+/** The drafts table under the name its installer gives it. */
+type Drafted<Drafts extends string> = { [Table in Drafts]: DraftTable<Drafts> };
+
+type DraftReader<Drafts extends string> = Pick<
+  GenericDatabaseReader<Record<string, DraftTable<Drafts>>>,
+  "query"
+>;
+
+/** The writes the package makes of its drafts. */
+interface DraftWrites<Drafts extends string> {
+  insert(table: Drafts, value: DraftFields): Promise<GenericId<Drafts>>;
+  patch(id: GenericId<Drafts>, value: Partial<DraftFields>): Promise<void>;
+  delete(id: GenericId<Drafts>): Promise<void>;
 }
 
 type Info = ReplicatedDataModel<typeof own>["comments"];

@@ -1010,26 +1010,51 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = sheet.draft,
-                    onValueChange = page::updateCommentDraft,
-                    placeholder = { Text("Add a comment") },
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 4,
-                )
-                TextButton(
-                    onClick = { scope.launch { page.submitComment() } },
-                    enabled = sheet.draft.isNotBlank(),
-                ) {
-                    Text("Post")
-                }
+            val kept by sheet.draft.state.collectAsStateWithLifecycle()
+            when (val held = kept) {
+                is QueryState.Ready -> CommentComposer(page, held.value)
+                QueryState.Asked, is QueryState.Failed -> Unit
             }
+        }
+    }
+}
+
+/**
+ * The field a comment is typed in, opened with this device's unsent draft of the page and keeping
+ * each change as it (`local/comments`), so a relaunch shows what was typed, offline too.
+ */
+@Composable
+private fun CommentComposer(page: PageModel, kept: String) {
+    val scope = rememberCoroutineScope()
+    var draft by remember(page.id) { mutableStateOf(kept) }
+    val edit = { body: String ->
+        draft = body
+        scope.launch { page.keepDraft(body) }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { edit(it) },
+            placeholder = { Text("Add a comment") },
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.weight(1f),
+            maxLines = 4,
+        )
+        TextButton(
+            onClick = {
+                val text = draft.trim()
+                if (text.isNotEmpty()) {
+                    edit("")
+                    scope.launch { if (!page.comment(text)) edit(text) }
+                }
+            },
+            enabled = draft.isNotBlank(),
+        ) {
+            Text("Post")
         }
     }
 }

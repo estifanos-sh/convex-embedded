@@ -579,37 +579,54 @@ extension Revision {
   }
 }
 
+/// The field a comment is typed in, opened with this device's unsent draft of the page and keeping
+/// each change as it (`local/comments`), so a relaunch shows what was typed, offline too.
+private struct CommentComposer: View {
+  let page: PageModel
+  @State private var draft: String
+
+  init(page: PageModel, kept: String) {
+    self.page = page
+    _draft = State(initialValue: kept)
+  }
+
+  private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  var body: some View {
+    HStack(alignment: .bottom, spacing: Theme.spaceSm) {
+      TextField("Add a comment", text: $draft, axis: .vertical)
+        .padding(.horizontal, Theme.spaceLg)
+        .padding(.vertical, Theme.spaceMd)
+        .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
+        .onChange(of: draft) { _, body in Task { await page.keep(body) } }
+      Button("Send", systemImage: "arrow.up") {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        draft = ""
+        Task { if !(await page.comment(text)) { draft = text } }
+      }
+      .labelStyle(.iconOnly)
+      .font(.body.weight(.semibold))
+      .frame(width: 44, height: 44)
+      .background(empty ? Theme.backgroundTertiary : Theme.accentBase, in: Circle())
+      .foregroundStyle(empty ? Theme.contentTertiary : Theme.contentOnAccent)
+      .disabled(empty)
+    }
+    .padding(Theme.spaceMd)
+  }
+}
+
 /// A page's comments, oldest first, each with its reactions, and a field to add one. In a private
 /// space a comment is sealed like the page.
 private struct CommentsSheet: View {
   let workspace: Workspace
   let page: PageModel
-  @State private var draft = ""
-
-  private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
   var body: some View {
     NavigationStack {
       content
         .safeAreaInset(edge: .bottom) {
-          HStack(alignment: .bottom, spacing: Theme.spaceSm) {
-            TextField("Add a comment", text: $draft, axis: .vertical)
-              .padding(.horizontal, Theme.spaceLg)
-              .padding(.vertical, Theme.spaceMd)
-              .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
-            Button("Send", systemImage: "arrow.up") {
-              let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-              draft = ""
-              if !text.isEmpty { Task { await page.comment(text) } }
-            }
-            .labelStyle(.iconOnly)
-            .font(.body.weight(.semibold))
-            .frame(width: 44, height: 44)
-            .background(empty ? Theme.backgroundTertiary : Theme.accentBase, in: Circle())
-            .foregroundStyle(empty ? Theme.contentTertiary : Theme.contentOnAccent)
-            .disabled(empty)
-          }
-          .padding(Theme.spaceMd)
+          if case .ready(let kept)? = page.draft?.state { CommentComposer(page: page, kept: kept) }
         }
         .background(Theme.backgroundPrimary)
         .navigationTitle("Comments")

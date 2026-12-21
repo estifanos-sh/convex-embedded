@@ -149,15 +149,16 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "6d4e39378bf8b4574cd1c3118f1d695e644944b3911a447982ca7a2c75e6afca";
+export const moduleGraphHash = "8f82fb499f893ff194e8e415d86edf48cea61619f30a0198c17ef8316efdfea8";
 
-export const schemaHash = "57fd44bfc7731b6712ee42c943a68c3e559539916d7c247b4429d8a9b1e1ec0f";
+export const schemaHash = "fd661060bf19f3b74d05cf7c68903d2f7a236ac027141457fb3c83c54b6e052b";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.
 export const localModules = {
   "local/attachments": "../../local/attachments.js",
+  "local/comments": "../../local/comments.js",
   "local/pins": "../../local/pins.js",
   "local/recent": "../../local/recent.js",
 };

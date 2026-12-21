@@ -136,6 +136,40 @@ it, its own secrets, its network. As in Convex it is no transaction: each `runQu
 A device action does not run another action: `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`,
 and a `local.internalAction` is reached through the scheduler.
 
+## Packages
+
+A package built for Embedded is Convex's "re-mounting an API" pattern with one addition: its
+tables. It exports the tables, which the installer names in its own schema, and builders for its
+functions, which the installer mounts on its own builders. To Embedded they are the application's
+own, so a write or rerun still crosses into `components.embedded` once and into no other component.
+The demo's comments (`demos/notes/comments/index.ts`) are one:
+
+```ts
+// convex/schema.ts
+export const comments = new Comments({ comments: "comments", drafts: "commentDrafts" });
+export default defineEmbeddedSchema({
+  comments: comments.table,
+  commentDrafts: comments.drafts,
+  // the application's own tables
+});
+// convex/comments.ts
+export const { list, create, edit, react, remove } = comments.mount(replicated, access);
+// local/comments.ts
+export const { draft, save } = comments.mountLocal(local);
+```
+
+| What the package holds                 | Where it lives                                   | Offline                                     |
+| -------------------------------------- | ------------------------------------------------ | ------------------------------------------- |
+| `replicatedTable`s and their functions | The installer's schema and `replicated` builders | Optimistic, and the deployment replays them |
+| `localTable`s and their functions      | The installer's schema and `local` builders      | The device decides, and nothing is pushed   |
+| Deployment-only state                  | A plain Convex component the package ships       | Its calls wait, as any component call does  |
+| Hosted functions                       | The installer's plain `mutation` and `query`     | As any hosted function                      |
+
+The installer names every table, so two packages never collide. A component the application
+installs keeps only the deployment's tables: the build refuses `EMBEDDED_DEFINITION` one whose
+schema declares a `replicatedTable` or a `localTable`, since a row a device holds lives in the
+application's schema.
+
 ## Scheduler
 
 A local mutation's and a local action's `ctx.scheduler` schedule and cancel local functions only

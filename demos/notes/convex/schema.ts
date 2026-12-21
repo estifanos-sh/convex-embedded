@@ -40,9 +40,9 @@ export const sealedValue = e.sealed(
 export const sealedFile = e.sealed(v.id("_storage"), "space");
 export const savedRich = e.sealed(e.rich(), "space");
 export const savedProps = e.sealed(v.record(v.string(), v.any()), "space");
-// Comments, a package built for Embedded (`../comments`), its table named `comments` here and its
-// functions mounted in `comments.ts`.
-export const comments = new Comments("comments");
+// Comments, a package built for Embedded (`../comments`), its tables named here and its functions
+// mounted in `comments.ts` and `../local/comments.ts`.
+export const comments = new Comments({ comments: "comments", drafts: "commentDrafts" });
 const attached = { space: e.audience(v.id("spaces")), page: v.id("pages"), token: v.string() };
 
 const schema = defineEmbeddedSchema({
@@ -209,6 +209,7 @@ const schema = defineEmbeddedSchema({
   }).index("by_page_and_revId", ["page", "revId"]),
   // This device's favorites and the pages it opened last: never replicated.
   pins: localTable({ page: v.id("pages") }).index("by_page", ["page"]),
+  commentDrafts: comments.drafts,
   // The finished spans each demo's exporter posts to `/telemetry`: the deployment's alone, never
   // replicated (docs/spec/sync/status.yaml, Exported).
   telemetry: defineTable({

@@ -1,5 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
+import { draft as drafted, save } from "$local/comments";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -31,36 +32,27 @@ export function CommentsSheet({
   const styles = sheets[useScheme()];
   const held = useQuery(api.spaces.get, { id: space });
   const comments = usePaginatedQuery(api.comments.list, { page }, { initialNumItems: PAGE });
-  const create = useMutation(api.comments.create);
   const react = useMutation(api.comments.react);
   const remove = useMutation(api.comments.remove);
-  const insets = useSafeAreaInsets();
-  const [draft, setDraft] = useState("");
+  const kept = useQuery(drafted, { page });
   const [failure, setFailure] = useState<Failure | null>(null);
   const fail = (error: unknown) => setFailure(failures.decode(error));
   // A comment is plain or sealed by its space's kind, so it waits for the space: a guess would
   // write a private comment in plaintext.
   const kind = held?.space.kind;
-  const send = () => {
-    const body = draft.trim();
-    if (body === "" || kind === undefined) return;
-    setDraft("");
-    create({ space, page, body }).catch(fail);
-  };
   const now = useNow();
   const you = held?.member.user;
-  const footer = (
-    <View style={[styles.composer, { paddingBottom: insets.bottom }]}>
-      <Field
-        multiline
-        onChangeText={setDraft}
-        placeholder="Add a comment"
-        style={styles.field}
-        value={draft}
+  const footer =
+    kept === undefined ? null : (
+      <Composer
+        key={page}
+        kept={kept}
+        onFailure={fail}
+        page={page}
+        sealing={kind !== undefined}
+        space={space}
       />
-      <Button disabled={draft.trim() === ""} label="Send" onPress={send} />
-    </View>
-  );
+    );
   return (
     <Sheet done footer={footer} screen={screen} title="Comments">
       {failure === null ? null : (
@@ -123,6 +115,56 @@ export function CommentsSheet({
         <Footnote>Comments here are sealed: only members’ devices can read them.</Footnote>
       ) : null}
     </Sheet>
+  );
+}
+
+/**
+ * The box a comment is typed in, opened with this device's unsent draft of the page and keeping
+ * each change as it (`local/comments`), so a relaunch shows what was typed, offline too.
+ */
+function Composer({
+  space,
+  page,
+  kept,
+  sealing,
+  onFailure,
+}: {
+  space: Id<"spaces">;
+  page: Id<"pages">;
+  kept: string;
+  /** Whether the space's kind has loaded, which decides whether the comment is sealed. */
+  sealing: boolean;
+  onFailure: (error: unknown) => void;
+}) {
+  const styles = sheets[useScheme()];
+  const insets = useSafeAreaInsets();
+  const create = useMutation(api.comments.create);
+  const keep = useMutation(save);
+  const [draft, setDraft] = useState(kept);
+  const edit = (body: string) => {
+    setDraft(body);
+    keep({ page, body }).catch(onFailure);
+  };
+  const send = () => {
+    const body = draft.trim();
+    if (body === "" || !sealing) return;
+    edit("");
+    create({ space, page, body }).catch((error: unknown) => {
+      edit(body);
+      onFailure(error);
+    });
+  };
+  return (
+    <View style={[styles.composer, { paddingBottom: insets.bottom }]}>
+      <Field
+        multiline
+        onChangeText={edit}
+        placeholder="Add a comment"
+        style={styles.field}
+        value={draft}
+      />
+      <Button disabled={draft.trim() === ""} label="Send" onPress={send} />
+    </View>
   );
 }
 

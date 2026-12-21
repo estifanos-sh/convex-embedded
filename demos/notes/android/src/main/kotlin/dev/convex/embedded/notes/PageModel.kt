@@ -42,7 +42,8 @@ sealed interface PagePhase {
 sealed interface PageOverlay {
     data object None : PageOverlay
 
-    data class Comments(val list: Pages<CommentRow>, val draft: String = "") : PageOverlay
+    /** The page's comments, and this device's unsent one on it (`local/comments:draft`). */
+    data class Comments(val list: Pages<CommentRow>, val draft: Live<String>) : PageOverlay
 
     data object Share : PageOverlay
 
@@ -161,6 +162,7 @@ class PageModel(
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     private var commentsQuery: Pages<CommentRow>? = null
+    private var draftQuery: Live<String>? = null
     private val entryWatch = scope.launch { entry.state.collect { syncTitleFromEntry() } }
 
     @OptIn(ExperimentalFoundationApi::class)
@@ -226,7 +228,9 @@ class PageModel(
             mapOf("page" to id.raw),
             numItems = Lists.PAGE,
         ) { it.id.raw }.also { commentsQuery = it }
-        _overlay.value = PageOverlay.Comments(list)
+        val draft = draftQuery
+            ?: client.live<String>(scope, "local/comments:draft", mapOf("page" to id.raw)).also { draftQuery = it }
+        _overlay.value = PageOverlay.Comments(list, draft)
     }
 
     fun openOverlay(next: PageOverlay) {
@@ -237,23 +241,18 @@ class PageModel(
         _overlay.value = PageOverlay.None
     }
 
-    fun updateCommentDraft(draft: String) {
-        val current = _overlay.value
-        if (current is PageOverlay.Comments) _overlay.value = current.copy(draft = draft)
-    }
-
     fun updateTagDraft(draft: String) {
         val current = _overlay.value
         if (current is PageOverlay.Tags) _overlay.value = current.copy(draft = draft)
     }
 
-    suspend fun submitComment() {
-        val current = _overlay.value as? PageOverlay.Comments ?: return
-        val text = current.draft.trim()
-        if (text.isEmpty()) return
-        _overlay.value = current.copy(draft = "")
+    /** Adds `text` as a comment; answers whether it was written. */
+    suspend fun comment(text: String): Boolean =
         workspace.run("comments:create", mapOf("space" to space.raw, "page" to id.raw, "body" to text))
-    }
+
+    /** Keeps `body` as this device's unsent comment on the page; an empty one keeps none. */
+    suspend fun keepDraft(body: String) =
+        workspace.run("local/comments:save", mapOf("page" to id.raw, "body" to body))
 
     suspend fun submitTag() {
         val current = _overlay.value as? PageOverlay.Tags ?: return
@@ -304,6 +303,7 @@ class PageModel(
         revisions.reopen()
         newest.reopen()
         commentsQuery?.reopen()
+        draftQuery?.reopen()
         title.retry()
     }
 
@@ -315,5 +315,6 @@ class PageModel(
         revisions.close()
         newest.close()
         commentsQuery?.close()
+        draftQuery?.close()
     }
 }

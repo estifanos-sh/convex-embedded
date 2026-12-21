@@ -52,6 +52,8 @@ const MEMBERS: u32 = 15;
 const LISTED: u32 = 16;
 const SPACES: u32 = 18;
 const COMMENTS: u32 = 19;
+/// The drafts C1 keeps of one comment before relaunching, one a keystroke.
+const DRAFTS: usize = 19;
 /// The held fields each push folds: the block's `content`, `text` and `seen`.
 const HELD: u64 = 3;
 /// The most documents a warm push of `n` records over `f` held fields reads and writes of each
@@ -155,7 +157,7 @@ const CALLS: &str = "a push and a settle each make exactly one component call (m
 const CUT: &str = "F3: a member whose socket the deployment refuses while its network stays up shows a co-member's new page in its watched page list, from its store (sync/status.yaml, States; queries/watches.yaml, Connected)";
 const SEALED: &str = "a private space's name, a page's title and a block's text each reach the deployment sealed from the one mutation that writes it, and its creator's other device reads the title (fields/sealed.yaml, Call, Blind, Opened)";
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
-const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's (storage/component/tables.md, Crossed)";
+const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 /// One depth's pushes and settles, summed.
@@ -1100,11 +1102,86 @@ fn commented(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
             "commented {}",
             serde_json::json!({ "pushes": pushes.len(), "settles": settles.len(), "component calls each": each, "by name": crossed, "reactions": reactions })
         );
-        Ok(!pushes.is_empty() && each.iter().all(|calls| *calls == 1) && reactions == Some(2))
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        let drafted = drafted(&mut world, &space, &page);
+        println!("drafted {}", drafted.1);
+        Ok(!pushes.is_empty()
+            && each.iter().all(|calls| *calls == 1)
+            && reactions == Some(2)
+            && drafted.0)
     })();
     world.socket.close();
     std::fs::remove_dir_all(&dir).ok();
     ran
+}
+
+/// C1's draft (`local/comments`, the package's device half): Alice, offline, keeps [`DRAFTS`]
+/// growing drafts of a comment on `page`, her core relaunches offline and shows the last, and her
+/// return pushes nothing; sending it pushes once and leaves no draft (runtime/local.yaml, Device).
+/// The send's component calls are reported, gated with every push by [`CALLS`]. Whether it held,
+/// and what it measured.
+fn drafted(world: &mut World, space: &Value, page: &Value) -> (bool, serde_json::Value) {
+    let shown = |world: &mut World| -> Result<Value, String> {
+        world.call(
+            0,
+            CallKind::Query,
+            "local/comments:draft",
+            &object(&[("page", page.clone())]),
+        )
+    };
+    let keep = |world: &mut World, body: &str| -> Result<Value, String> {
+        world.call(
+            0,
+            CallKind::Mutation,
+            "local/comments:save",
+            &object(&[
+                ("page", page.clone()),
+                ("body", Value::String(body.to_owned())),
+            ]),
+        )
+    };
+    let ran = (|| -> Result<(bool, serde_json::Value), String> {
+        let typed = "d".repeat(DRAFTS);
+        world.network(0, false)?;
+        let before = world.socket.pushes()?.len();
+        for at in 1..=DRAFTS {
+            keep(world, &typed[..at])?;
+        }
+        world.restart_between(0, false, &|_| Ok(()))?;
+        let relaunched = shown(world)?;
+        world.network(0, true)?;
+        world.settle()?;
+        let returned = world.socket.pushes()?.len() - before;
+        let before = world.socket.pushes()?.len();
+        world.call(
+            0,
+            CallKind::Mutation,
+            "comments:create",
+            &object(&[
+                ("space", space.clone()),
+                ("page", page.clone()),
+                ("body", Value::String(typed.clone())),
+            ]),
+        )?;
+        keep(world, "")?;
+        world.settle()?;
+        let sent = world.socket.pushes()?.split_off(before);
+        let mut crossed = BTreeMap::new();
+        let each: Vec<u64> = sent
+            .iter()
+            .map(|push| components(&mut crossed, &push["crossed"]))
+            .collect();
+        let after = shown(world)?;
+        let held = relaunched == Value::String(typed)
+            && returned == 0
+            && sent.len() == 1
+            && after == Value::String(String::new());
+        Ok((
+            held,
+            serde_json::json!({ "saves": DRAFTS, "after relaunch": json(&relaunched), "pushes on return": returned, "send component calls each": each, "by name": crossed, "after send": json(&after) }),
+        ))
+    })();
+    ran.unwrap_or_else(|error| (false, serde_json::json!({ "failure": error })))
 }
 
 /// F3, in a fresh world: Alice's second device, approved by its request, watches the page list

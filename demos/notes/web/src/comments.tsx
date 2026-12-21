@@ -1,9 +1,10 @@
-import { useMutation, usePaginatedQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { ThumbsUp, X } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
+import { draft as drafted, save } from "~local/comments";
 
 import { Button } from "@/components/ui/button";
 
@@ -31,23 +32,11 @@ export function Comments(props: {
     { page: props.page },
     { initialNumItems: PAGE },
   );
-  const create = useMutation(api.comments.create);
   const react = useMutation(api.comments.react);
   const drop = useMutation(api.comments.remove);
-  const [draft, setDraft] = useState("");
+  const kept = useQuery(drafted, { page: props.page });
   const [failure, setFailure] = useState<Failure | null>(null);
   const report = (error: unknown): void => setFailure(failures.decode(error));
-  const send = (event: FormEvent): void => {
-    event.preventDefault();
-    const text = draft.trim();
-    if (text === "") return;
-    setFailure(null);
-    setDraft("");
-    create({ space: props.space, page: props.page, body: text }).catch((error: unknown) => {
-      setDraft(text);
-      report(error);
-    });
-  };
   const { onClose } = props;
   useEffect(() => {
     const close = (event: KeyboardEvent): void => {
@@ -116,23 +105,66 @@ export function Comments(props: {
           <More status={comments.status} onMore={() => comments.loadMore(PAGE)} />
         </div>
         {failure === null ? null : <Banner failure={failure} />}
-        <form className="composer" onSubmit={send}>
-          <textarea
-            className="input"
-            aria-label="Comment"
-            placeholder="Add a comment"
-            rows={2}
-            value={draft}
-            onChange={(event) => setDraft(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) send(event);
-            }}
+        {kept === undefined ? null : (
+          <Composer
+            key={props.page}
+            page={props.page}
+            space={props.space}
+            kept={kept}
+            onSending={() => setFailure(null)}
+            onFailure={report}
           />
-          <Button type="submit" size="sm" disabled={draft.trim() === ""}>
-            Comment
-          </Button>
-        </form>
+        )}
       </aside>
     </>
+  );
+}
+
+/**
+ * The box a comment is typed in, opened with this device's unsent draft of the page and keeping
+ * each change as it (`local/comments`), so a reload or relaunch shows what was typed, offline too.
+ */
+function Composer(props: {
+  page: Id<"pages">;
+  space: Id<"spaces">;
+  kept: string;
+  onSending: () => void;
+  onFailure: (error: unknown) => void;
+}): ReactElement {
+  const create = useMutation(api.comments.create);
+  const keep = useMutation(save);
+  const [draft, setDraft] = useState(props.kept);
+  const edit = (body: string): void => {
+    setDraft(body);
+    keep({ page: props.page, body }).catch(props.onFailure);
+  };
+  const send = (event: FormEvent): void => {
+    event.preventDefault();
+    const text = draft.trim();
+    if (text === "") return;
+    props.onSending();
+    edit("");
+    create({ space: props.space, page: props.page, body: text }).catch((error: unknown) => {
+      edit(text);
+      props.onFailure(error);
+    });
+  };
+  return (
+    <form className="composer" onSubmit={send}>
+      <textarea
+        className="input"
+        aria-label="Comment"
+        placeholder="Add a comment"
+        rows={2}
+        value={draft}
+        onChange={(event) => edit(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) send(event);
+        }}
+      />
+      <Button type="submit" size="sm" disabled={draft.trim() === ""}>
+        Comment
+      </Button>
+    </form>
   );
 }

@@ -54,7 +54,7 @@ final class PageModel {
   private enum Panel {
     case none
     case history(Live<PageResult<Revision>>)
-    case comments(Pages<CommentRow>)
+    case comments(Pages<CommentRow>, draft: Live<String>)
     case icon
     case tags
   }
@@ -70,7 +70,11 @@ final class PageModel {
     if case .history(let read) = panel { read } else { nil }
   }
   var comments: Pages<CommentRow>? {
-    if case .comments(let read) = panel { read } else { nil }
+    if case .comments(let read, _) = panel { read } else { nil }
+  }
+  /// This device's unsent comment on the page (`local/comments:draft`), while the comments show.
+  var draft: Live<String>? {
+    if case .comments(_, let draft) = panel { draft } else { nil }
   }
   var history: Bool {
     get { revisions != nil }
@@ -92,7 +96,10 @@ final class PageModel {
     set {
       guard newValue != sheet else { return }
       switch newValue {
-      case .comments?: panel = .comments(Pages(client, "comments:list", ["page": id], numItems: Lists.page))
+      case .comments?:
+        panel = .comments(
+          Pages(client, "comments:list", ["page": id], numItems: Lists.page),
+          draft: Live(client, "local/comments:draft", ["page": id]))
       case .icon?: panel = .icon
       case .tags?: panel = .tags
       case nil: panel = .none
@@ -197,9 +204,14 @@ final class PageModel {
     let _: Revision? = await call("rev:restore", ["id": id, "revId": revId])
   }
 
-  func comment(_ text: String) async {
-    let _: CommentRow.ID? = await call("comments:create", ["space": space.id, "page": id, "body": text])
+  /// Adds `text` as a comment; answers whether it was written.
+  func comment(_ text: String) async -> Bool {
+    let made: CommentRow.ID? = await call("comments:create", ["space": space.id, "page": id, "body": text])
+    return made != nil
   }
+
+  /// Keeps `body` as this device's unsent comment on the page; an empty one keeps none.
+  func keep(_ body: String) async { await run("local/comments:save", ["page": id, "body": body]) }
 
   func react(_ comment: CommentRow.ID) async { await run("comments:react", ["id": comment, "delta": 1.0]) }
 

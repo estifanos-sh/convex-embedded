@@ -104,7 +104,8 @@ Sandboxed:
     `EMBEDDED_DEFINITION` naming it and its schema, since a row a device holds lives in the
     application's schema, where each write and rerun crosses into `components.embedded` once and
     into no other component (storage/component/tables.md, Crossed). A package built for Embedded
-    hands its tables to the application's schema and its functions to the application's builders.
+    hands its tables to the application's schema and its functions, each written over the
+    package's own tables alone, to the application's `replicated` and `local` builders.
   from: [principles.Typed, principles.Cost, principles.OnePath]
 
 Counted:
