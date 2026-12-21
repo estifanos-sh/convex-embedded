@@ -24,6 +24,7 @@ mod needed;
 mod ops;
 mod queued;
 mod unrootable;
+mod withheld;
 
 const TABLE: &str = "vaults";
 const FIELD: (&str, &str) = ("secrets", "salary");
@@ -940,7 +941,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let opened = rotations(&mut lines)?;
     let read = kept(&mut lines)?;
     let owed = queued::run(&mut lines)?;
-    if needed::run(&mut lines)? && attacked && unrooted && opened && read && owed {
+    let floored = withheld::run(&mut lines)?;
+    if needed::run(&mut lines)? && attacked && unrooted && opened && read && owed && floored {
         Ok(lines)
     } else {
         for line in &lines {

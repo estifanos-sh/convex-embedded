@@ -3229,3 +3229,21 @@ fn principal(store: &storage::Step<'_>) -> Result<Option<String>, storage::Stora
         .and_then(Value::as_str)
         .map(str::to_owned))
 }
+
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/keys.yaml, Borne
+#[cfg(feature = "counters")]
+pub struct Withholder(Sealer);
+
+#[cfg(feature = "counters")]
+impl Withholder {
+    /// docs/spec/runtime/dispatch.yaml, Harness
+    #[must_use]
+    pub fn new(schema: &binding::Schema) -> Self {
+        Self(Sealer::new(Some(schema)))
+    }
+
+    /// docs/spec/sync/keys.yaml, Added, Borne
+    pub fn withheld(&mut self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
+        crate::broken::stepped(store, |step| self.0.withheld(step))
+    }
+}
