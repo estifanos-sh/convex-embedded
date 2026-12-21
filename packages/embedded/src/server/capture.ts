@@ -72,7 +72,7 @@ import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Grown, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Stands } from "./stands";
 import type { Miss } from "./missed";
@@ -192,6 +192,8 @@ export class Capture implements HostedWriter {
   paged = { documentsRead: 0, bytesRead: 0, databaseQueries: 0 };
   bounds: Bounds;
   minted: Minted[] = [];
+  /** {@link Grown} */
+  halve: () => Promise<string | undefined> = async () => undefined;
   #paged = false;
   readonly meter: Meter;
   readonly turn = new Turn(this);
@@ -252,7 +254,11 @@ export class Capture implements HostedWriter {
   query(table: string): ProjectedQuery | ReturnType<HostedReader["query"]> {
     if (this.#hosted.has(table)) return this.real.query(table);
     ensureReplicatedTable(this.installation.tableNames, table);
-    return new ProjectedQuery(this, table, { kind: "initial", inner: this.real.query(table) });
+    return new ProjectedQuery(this, table, {
+      kind: "initial",
+      inner: this.real.query(table),
+      make: () => this.real.query(table),
+    });
   }
 
   /** {@link Shortest} */
@@ -1140,6 +1146,13 @@ export class Capture implements HostedWriter {
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
     if (this.writes === undefined) this.page();
+    return await this.counted(read);
+  }
+
+  /** {@link Grown} */
+  async counted(
+    read: () => Promise<PaginationResult<GenericDocument>>,
+  ): Promise<PaginationResult<GenericDocument>> {
     const page = await read();
     this.paged.databaseQueries += 1;
     for (const row of page.page) {

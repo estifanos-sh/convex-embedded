@@ -7,6 +7,7 @@ import { DocumentSize } from "../lib/size";
 import { Seal } from "../lib/seal";
 import type { Answered } from "./answer";
 import type { Cost } from "../../../../docs/spec/sync/pages.yaml";
+import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 
 type Listed = ["changes", Answered["changes"][number]] | ["files", Answered["files"][number]];
 type Change = Answered["changes"][number];
@@ -34,9 +35,9 @@ export class Sized {
     return this.#bytes;
   }
 
-  async set<K extends keyof Answered>(key: K, value: NonNullable<Answered[K]>): Promise<void> {
+  set<K extends keyof Answered>(key: K, value: NonNullable<Answered[K]>): void {
     const held = this.#answered[key];
-    await this.#count(
+    this.#count(
       DocumentSize.value({ [key]: value }) -
         (held === undefined ? 2 : DocumentSize.value({ [key]: held })),
     );
@@ -63,8 +64,8 @@ export class Sized {
     };
   }
 
-  async add(...[key, item]: Listed): Promise<void> {
-    await this.#count(
+  add(...[key, item]: Listed): void {
+    this.#count(
       DocumentSize.value(
         key === "changes" ? Sized.wire(item, (_field, digest) => `${UNSEALED}${digest}`, 0n) : item,
       ),
@@ -73,10 +74,18 @@ export class Sized {
     else this.#answered.files.push(item);
   }
 
-  async #count(bytes: number): Promise<void> {
-    this.#bytes += bytes;
-    if (this.#bytes <= LIMITS.functionResultBytes) return;
+  /** {@link Grown} */
+  get over(): boolean {
+    return this.#bytes > LIMITS.functionResultBytes;
+  }
+
+  /** {@link Grown} */
+  async refuse(bytes = this.#bytes): Promise<never> {
     const { name } = await this.meta.getFunctionMetadata();
-    throw inadmissible("limitExceeded", Limit.result(name, this.#bytes));
+    throw inadmissible("limitExceeded", Limit.result(name, bytes));
+  }
+
+  #count(bytes: number): void {
+    this.#bytes += bytes;
   }
 }

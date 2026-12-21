@@ -231,6 +231,7 @@ const schema = defineEmbeddedSchema({
 const MODULE = "notes";
 const NAMES = [
   "listed",
+  "padded",
   "skimmed",
   "count",
   "echoed",
@@ -287,6 +288,7 @@ const NAMES = [
 ] as const;
 const QUERIES: ReadonlySet<string> = new Set([
   "listed",
+  "padded",
   "count",
   "echoed",
   "omitted",
@@ -426,6 +428,15 @@ const notes = {
     handler: async (ctx, { paginationOpts, fail }) => {
       if (fail) throw new ConvexError({ code: "EMBEDDED_COMMIT_INDETERMINATE" });
       return await ctx.db.query("notes").paginate(paginationOpts);
+    },
+  }),
+  /** docs/spec/queries/pagination.yaml, Grown: a page of `notes` beside `pad` characters, so its
+   * value can sit just within Convex's return limit while its answer's rows and capabilities do not. */
+  padded: replicated.query({
+    args: { paginationOpts: paginationOptsValidator, pad: v.number() },
+    handler: async (ctx, { paginationOpts, pad }) => {
+      const read = await ctx.db.query("notes").paginate(paginationOpts);
+      return { ...read, pad: "x".repeat(pad) };
     },
   }),
   /** docs/spec/runtime/limits/transactions.yaml, Query: the handler's own index ranges at

@@ -28,6 +28,7 @@ import { LIMITS } from "../../src/lib/limits";
 import { Minted } from "../../src/lib/minted";
 import { Partition } from "../../src/lib/partition";
 import { record } from "../../src/lib/record";
+import { DocumentSize } from "../../src/lib/size";
 import { Writer } from "../../src/sequence/writer";
 import { Writer as Bytes } from "../../src/lib/writer";
 import { type Anchor, type Op, writeBody, writeWrap } from "../../src/lib/sealed";
@@ -1505,6 +1506,65 @@ export class Replay {
             if (!outcomes.has("refused"))
               this.#fail("refused", `spend ${body ?? "drop"} refused at no room`);
           }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/queries/pagination.yaml, Grown: an open of `padded` whose value fits Convex's return
+   * limit while its answer does not answered `SplitRequired` with a cursor its first half opens
+   * with, that half answering its rows. */
+  async overflown(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const label = "x".repeat(40_000);
+          const keys = Array.from({ length: 200 }, () => this.#key());
+          for (const key of keys) await this.#registry.mutation("notes:insert", { key });
+          const paginationOpts = { numItems: keys.length, cursor: null };
+          const plain = async (pad: number) =>
+            Registry.value(await this.#registry.query("notes:padded", { paginationOpts, pad }));
+          for (const row of valueItems(valueField(await plain(0), "page")))
+            await this.#registry.mutation("notes:label", {
+              id: valueText(valueField(row, "_id")),
+              label,
+            });
+          const pad = LIMITS.functionResultBytes - DocumentSize.value(await plain(0)) - 2_000;
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const open = async (args: Record<string, Value>) =>
+            Registry.value(
+              await this.#registry.query(`${Transport.READS}/notes:padded`, {
+                [Transport.READ]: { kind: "open" },
+                [Transport.ARGS]: { pad, ...args },
+              }),
+            );
+          const whole = await open({ paginationOpts });
+          const result = valueField(whole, "result") ?? null;
+          const split = valueText(valueField(result, "splitCursor"));
+          if (valueText(valueField(result, "pageStatus")) !== "SplitRequired" || split === "")
+            this.#fail(
+              "refused",
+              `padded within the return limit, its answer past it, answered ${JSON.stringify(whole, int64s).slice(0, 300)}, not SplitRequired`,
+            );
+          const sealed: unknown = record(JSON.parse(split || "null"))?.e;
+          const half = await open({
+            paginationOpts: {
+              ...paginationOpts,
+              endCursor: typeof sealed === "string" ? sealed : "",
+            },
+          });
+          const rows = valueItems(valueField(valueField(half, "result") ?? null, "page")).length;
+          if (rows !== keys.length / 2)
+            this.#fail(
+              "refused",
+              `padded's first half answered ${rows} rows, not ${keys.length / 2}: ${JSON.stringify(half, int64s).slice(0, 300)}`,
+            );
         });
         return undefined;
       } catch (error) {

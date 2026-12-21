@@ -13,6 +13,9 @@ import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
 import { record } from "../lib/record";
+import { DocumentSize } from "../lib/size";
+import { LIMITS } from "../lib/limits";
+import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import { refusal } from "../runtime/context/values";
 import { Embedded, inlineFields } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
@@ -200,6 +203,7 @@ export class Answer {
     returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
+    halve: () => Promise<string | undefined>,
   ): Promise<{ answered: Answered; bytes: number }> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
@@ -209,10 +213,10 @@ export class Answer {
     const scoped = new Set((ask.scoped ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
     const part = resultPart(value, rows, returned, minted);
     const sized = new Sized(this.ctx.meta);
-    await sized.set("resultHash", part.resultHash);
-    await sized.set("part", Answer.#part(value, rows, part));
+    sized.set("resultHash", part.resultHash);
+    sized.set("part", Answer.#part(value, rows, part));
     const send = async (held: Sent) => {
-      await sized.add("changes", Answer.#change(held));
+      sized.add("changes", Answer.#change(held));
       sent.push(held);
     };
     for (const row of rows) {
@@ -226,7 +230,20 @@ export class Answer {
         });
     }
     await this.#files(sent, stored, sized);
-    return { answered: sized.answered, bytes: sized.bytes };
+    if (!sized.over) return { answered: sized.answered, bytes: sized.bytes };
+    /** {@link Grown} */
+    const own = DocumentSize.value(value);
+    const split = own > LIMITS.functionResultBytes ? undefined : await halve();
+    if (split === undefined) return await sized.refuse(Math.max(own, sized.bytes));
+    const { continueCursor } = record(value) ?? {};
+    return await this.read(
+      { page: [], isDone: false, continueCursor, splitCursor: split, pageStatus: "SplitRequired" },
+      [],
+      new Set(),
+      minted,
+      ask,
+      async () => undefined,
+    );
   }
 
   /** {@link Ranked}, {@link Scope} */
@@ -332,7 +349,7 @@ export class Answer {
     for (const id of ids) {
       const held = stored.get(id) ?? null;
       const url = held === null ? null : await this.ctx.storage.getUrl(held.storageId);
-      await sized.add("files", {
+      sized.add("files", {
         storageId: id,
         file:
           held === null || url === null
