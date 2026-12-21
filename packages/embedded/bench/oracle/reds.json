@@ -3340,7 +3340,7 @@
     "cause": "seed 11: a block made on a store emptied since it joined, after the deployment refused its device, is refused for the trust the emptied store lost; red on main ea26d022, holds here (docs/spec/sync/keys.yaml, Trusted)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "written | device # files:generateUploadUrl: EMBEDDED_INVALID_ARGUMENT Mutation produced missing, reordered, or unexpected upload URLs.",
     "steps": [
       {
@@ -5149,5 +5149,43 @@
     "entropy": 86,
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "seed 86: a signout whose turn answers the tab's token read first admits the tab's gated insert ready under its account, then the clear moves the store signed out in the same turn; the ready call kept the grant the clear ended; red until a move or a change of the stood identity re-judges the ready calls (docs/spec/runtime/kernel.yaml, Admitted, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds page # out of the trash a call put it in",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "trash",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a trash made offline schedules its page's cascade and expiry; a corrupt end empties the store and the frozen outbox replays the call with no scheduled functions, for its call frame carried none, so the deployment's run allocates two its record never named and Allocations refuses it EMBEDDED_INVALID_ARGUMENT (docs/spec/mutations/scheduler.yaml, Allocated; docs/spec/storage/outbox.md, Replay): the page stays out of the trash with no caller left"
   }
 ]

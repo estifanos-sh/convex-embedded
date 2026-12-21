@@ -6788,6 +6788,13 @@ impl Rooms {
                 Some(Value::Object(_)) => Bin::Out,
                 _ => Bin::Gone,
             };
+            // docs/spec/storage/outbox.md, Replay; docs/spec/mutations/scheduler.yaml, Allocated
+            if bin == Bin::Out && self.pages.get(page).is_some_and(|made| made.bin == Bin::In) {
+                self.failed.push((
+                    "lost",
+                    format!("the deployment holds page {page} out of the trash a call put it in"),
+                ));
+            }
             if let Some(made) = self.pages.get_mut(page) {
                 made.bin = bin;
             }
