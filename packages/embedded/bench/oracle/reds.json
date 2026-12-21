@@ -1106,62 +1106,6 @@
     "cause": "f910ace8 and de5e8d5f, which paired's restored, returns and unframed guarded: the marker counts every send the store fenced, a slot found behind its marker is emptied, and an empty slot takes the store a fresh writer (docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Copies). Undone, Bob's page made after his restore mints at a counter his earlier copy spent and is lost"
   },
   {
-    "side": "oracle",
-    "class": "written | device # pages:editTitle: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
-    "steps": [
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "backup",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "title",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "rewind",
-        "at": 0,
-        "late": true
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "moved",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "moved",
-        "at": 0
-      },
-      {
-        "op": "title",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "a device locked by its restore edits a page's title in a shared space, a keyless audience whose fields a device writes plain (docs/spec/fields/sealed.yaml, Audience), and is refused for want of its account key. Once it writes, this tape is the World's first to make a mutation before the device slot answers (runtime/kernel.yaml, Loaded)"
-  },
-  {
     "side": "planted",
     "class": "lost | the deployment counts # reactions to a comment of the # made",
     "steps": [
@@ -1211,36 +1155,6 @@
     "entropy": 23,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "Alice types offline into a block of a sample page whose space's audience her device was just served, and the keystroke is refused for want of a verified keyring (seed 23)"
-  },
-  {
-    "side": "oracle",
-    "class": "settled | device # blocks:type never settled once the world is quiet",
-    "steps": [
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "open",
-        "at": 2,
-        "page": 1
-      },
-      {
-        "op": "approve",
-        "at": 2
-      },
-      {
-        "op": "retype",
-        "at": 2,
-        "block": 2
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 148,
-    "owner": "held fields (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)",
-    "cause": "Alice's second device opens a sample page while locked, is approved, and a paste over a block's text never settles (seed 148)"
   },
   {
     "side": "planted",
@@ -1406,38 +1320,6 @@
     "entropy": 239,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "pages:editTitle in a just-served sample page once the deployment is out of both devices' reach is refused for want of the audience's answer (storage lane's room world: seeds 7, 34, 45, 135 and more)"
-  },
-  {
-    "side": "oracle",
-    "class": "local | device # does not show a block device # made by blocks:insert amid offline, refused out of the deployment's reach, an endpoint closed",
-    "steps": [
-      {
-        "op": "unbind",
-        "at": 1
-      },
-      {
-        "op": "relaunch",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "network",
-        "at": 0,
-        "online": false
-      },
-      {
-        "op": "block",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "gather"
-      }
-    ],
-    "owner": "peers (livelock T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
-    "cause": "a host listen that did not bind leaves its endpoint failed until the network returns, a handle of the session opens or the home relay moves (docs/spec/runtime/kernel.yaml, Listened): Bob's relaunched device whose listen failed meets none of them, so no co-member links to it for good and Alice's offline block never reaches it; no event ends that wait (Principle 3)"
   },
   {
     "side": "planted",
