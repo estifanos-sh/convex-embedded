@@ -215,7 +215,8 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
     val share = remember(space) { ShareModel(workspace, space) }
     DisposableEffect(share) { onDispose { share.close() } }
     val entry by share.entry.collectAsStateWithLifecycle()
-    val owner = entry?.member?.role?.isOwner == true
+    val keys by workspace.keys.state.collectAsStateWithLifecycle()
+    val owner = entry?.member?.role?.isOwner == true && entry?.editable(keys.valueOrNull) == true
     val isPrivate = entry?.space?.isPrivate == true
     val membersState by share.members.state.collectAsStateWithLifecycle()
     val refusedState by share.refused.state.collectAsStateWithLifecycle()

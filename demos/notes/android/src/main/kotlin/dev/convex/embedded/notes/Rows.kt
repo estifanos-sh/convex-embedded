@@ -195,7 +195,14 @@ data class NameRow(val name: Sealed<String>) {
 }
 
 @Serializable
-data class SpaceEntry(val member: MemberRow, val space: SpaceRow, val name: NameRow? = null, val seated: Boolean? = null)
+data class SpaceEntry(val member: MemberRow, val space: SpaceRow, val name: NameRow? = null, val seated: Boolean? = null) {
+    /**
+     * Whether this device writes here: an editor's, while its keys are not locked, for a locked
+     * device trusts no audience (docs/spec/sync/keys.yaml, Approved, Trusted;
+     * docs/spec/fields/sealed.yaml, Unkeyed).
+     */
+    fun editable(keys: KeysState?): Boolean = member.role.canEdit && keys?.locked != true
+}
 
 @Serializable
 data class MetaRow(val tags: List<String> = emptyList(), val locked: Boolean? = null)

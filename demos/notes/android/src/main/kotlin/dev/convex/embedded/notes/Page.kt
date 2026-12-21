@@ -168,8 +168,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
         spacesState.items.firstOrNull { it.space.id == page.space } ?: spaceHeld.valueOrNull
     }
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
-    // A locked device writes nowhere (docs/spec/sync/keys.yaml, Approved, Trusted; docs/spec/fields/sealed.yaml, Unkeyed).
-    val memberCanEdit = spaceEntry?.member?.role?.canEdit != false && keysState.valueOrNull?.locked != true
+    val memberCanEdit = spaceEntry?.editable(keysState.valueOrNull) != false
     val readyPhase = phase as? PagePhase.Ready
     val editable = memberCanEdit && readyPhase?.locked != true
 
@@ -744,10 +743,15 @@ fun HistoryScreen(workspace: Workspace, page: PageModel, previewId: RevisionId?)
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     val revisionsState by page.revisions.state.collectAsStateWithLifecycle()
+    val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
+    val spaceHeld by workspace.space(page.space).heldFlow().collectAsStateWithLifecycle()
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
+    val editable = (spacesState.items.firstOrNull { it.space.id == page.space } ?: spaceHeld.valueOrNull)
+        ?.editable(keysState.valueOrNull) == true
 
     Column(Modifier.fillMaxSize()) {
         AppTopBar(navigation = { Close(workspace::back) }, title = "History") {
-            Box {
+            if (editable) Box {
                 IconButton(onClick = { menu = true }) { Glyph(Icon.more, description = "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
@@ -775,7 +779,7 @@ fun HistoryScreen(workspace: Workspace, page: PageModel, previewId: RevisionId?)
                         "No versions yet",
                         "Savepoints and rejected edits appear here.",
                         Modifier.weight(1f),
-                        action = "Take a savepoint" to { scope.launch { page.savepoint() } },
+                        action = if (editable) "Take a savepoint" to { scope.launch { page.savepoint() } } else null,
                     )
                     return@Column
                 }
@@ -810,11 +814,15 @@ fun HistoryScreen(workspace: Workspace, page: PageModel, previewId: RevisionId?)
                     versions = versions,
                     shown = shown,
                     select = { workspace.updateHistoryPreview(page.id, page.space, it.revId) },
-                    restore = {
-                        scope.launch {
-                            page.restore(shown)
-                            workspace.back()
+                    restore = if (editable) {
+                        {
+                            scope.launch {
+                                page.restore(shown)
+                                workspace.back()
+                            }
                         }
+                    } else {
+                        null
                     },
                 )
             }
@@ -864,7 +872,7 @@ private fun Versions(
     versions: List<Revision>,
     shown: Revision,
     select: (Revision) -> Unit,
-    restore: () -> Unit,
+    restore: (() -> Unit)?,
 ) {
     val at = versions.indexOf(shown)
     val ink = MaterialTheme.colorScheme.onSurface
@@ -946,7 +954,7 @@ private fun Versions(
                 if (versions.size > 1) Text("Latest", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Primary("Restore this version", restore, Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 18.dp))
+        if (restore != null) Primary("Restore this version", restore, Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 18.dp))
     }
 }
 

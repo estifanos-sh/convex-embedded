@@ -524,8 +524,10 @@ final class SpaceModel: Identifiable {
   /// Approved, Trusted; docs/spec/fields/sealed.yaml, Unkeyed).
   var editable: Bool { role.rank >= Role.editor.rank && workspace?.lock != .locked }
 
-  /// Why this account can't move `page` to Trash, nil when it can: a viewer changes nothing.
+  /// Why this account can't move `page` to Trash, nil when it can: a locked device and a viewer
+  /// change nothing.
   func trashRefusal(_ page: PageID) -> String? {
+    if workspace?.lock == .locked { return "Add this device from one of your devices to change \(name) here." }
     if !editable { return "You can read \(name) but not change it. Ask its owner to make you an editor." }
     return nil
   }

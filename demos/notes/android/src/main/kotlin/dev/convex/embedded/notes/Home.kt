@@ -556,8 +556,7 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
     }
     val spaceTitle = entry?.name?.shown?.takeIf { it.isNotEmpty() }
         ?: if (entry?.space?.isPrivate == true) "Sealed space" else "Space"
-    // A locked device writes nowhere (docs/spec/sync/keys.yaml, Approved, Trusted; docs/spec/fields/sealed.yaml, Unkeyed).
-    val editor = entry?.member?.role?.canEdit != false && keysState.valueOrNull?.locked != true
+    val editor = entry?.editable(keysState.valueOrNull) != false
     val owner = entry?.member?.role?.isOwner == true
 
     Scaffold(

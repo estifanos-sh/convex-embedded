@@ -17,8 +17,16 @@ import {
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
-import { PAGE, spaceTitle, pageTitle, type Page, type Space } from "../../lib/workspace";
+import {
+  PAGE,
+  spaceEditable,
+  spaceTitle,
+  pageTitle,
+  type Page,
+  type Space,
+} from "../../lib/workspace";
 import { Group } from "./group";
+import { useLock } from "./keys";
 import { clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { useShell } from "./shell";
@@ -119,6 +127,7 @@ function SpaceTrash(props: {
     { initialNumItems: PAGE },
   );
   const restore = useMutation(api.pages.restore);
+  const editable = spaceEditable(props.space, useLock());
   if (trashed.status === "LoadingFirstPage") return <Loading />;
   const more = <More status={trashed.status} onMore={() => trashed.loadMore(PAGE)} />;
   if (trashed.results.length === 0)
@@ -152,18 +161,20 @@ function SpaceTrash(props: {
                 </ItemDescription>
               )}
             </ItemContent>
-            <ItemActions>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => restore({ id: page._id }).catch(shell.report)}
-              >
-                Restore
-              </Button>
-              <Button variant="destructive" size="sm" onClick={() => props.onPurge(page)}>
-                Delete
-              </Button>
-            </ItemActions>
+            {editable ? (
+              <ItemActions>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => restore({ id: page._id }).catch(shell.report)}
+                >
+                  Restore
+                </Button>
+                <Button variant="destructive" size="sm" onClick={() => props.onPurge(page)}>
+                  Delete
+                </Button>
+              </ItemActions>
+            ) : null}
           </Item>
         ))}
       />

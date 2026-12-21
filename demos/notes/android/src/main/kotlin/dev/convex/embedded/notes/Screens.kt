@@ -213,6 +213,7 @@ fun TrashScreen(workspace: Workspace, trash: TrashModel) {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val phase by trash.phase.collectAsStateWithLifecycle()
     val purging by trash.confirmPurge.collectAsStateWithLifecycle()
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -264,7 +265,7 @@ fun TrashScreen(workspace: Workspace, trash: TrashModel) {
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     },
-                                    trailingContent = {
+                                    trailingContent = if (!item.entry.editable(keysState.valueOrNull)) null else ({
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             TextButton(onClick = { scope.launch { workspace.restore(item.page.id) } }) {
                                                 Text("Restore")
@@ -287,7 +288,7 @@ fun TrashScreen(workspace: Workspace, trash: TrashModel) {
                                                 }
                                             }
                                         }
-                                    },
+                                    }),
                                     colors = cardItemColors(),
                                 )
                             }

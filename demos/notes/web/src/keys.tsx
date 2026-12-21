@@ -180,10 +180,10 @@ export function Viewfinder(props: { busy: boolean; onRead: (text: string) => voi
 export function AddNotice(props: { text: string }): ReactElement {
   const [open, setOpen] = useState(false);
   return (
-    <Alert>
+    <Alert className="has-data-[slot=alert-action]:pr-2.5">
       <ShieldCheck />
       <AlertDescription>{props.text}</AlertDescription>
-      <AlertAction>
+      <AlertAction className="static col-start-2 mt-1.5 justify-self-start">
         <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
           Add this browser
         </Button>

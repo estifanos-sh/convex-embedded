@@ -37,10 +37,10 @@ import {
   type Minted,
   type Role,
 } from "../../lib/invites";
-import { PAGE, spaceTitle } from "../../lib/workspace";
+import { PAGE, spaceEditable, spaceTitle } from "../../lib/workspace";
 
 import { Group } from "./group";
-import { Verify } from "./keys";
+import { useLock, Verify } from "./keys";
 import { Person } from "./mark";
 import { QrCode } from "./qr-code";
 import { type Failure } from "../../lib/failure";
@@ -86,9 +86,10 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const [verifying, setVerifying] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const report = (error: unknown): void => setFailure(failures.decode(error));
+  const lock = useLock();
   if (space === undefined) return <Loading />;
   const sealed = space.space.kind === "private";
-  const owner = space.member.role === "owner";
+  const owner = space.member.role === "owner" && spaceEditable(space, lock);
   const unverified = unverifiedOf(keys);
   if (verifying !== null)
     return (

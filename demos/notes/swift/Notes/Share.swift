@@ -73,7 +73,7 @@ struct ShareSheet: View {
         if let failure = workspace.failure {
           Section { FailureRow(failure: failure) { workspace.failure = nil } }
         }
-        if space.role == .owner {
+        if space.role == .owner, space.editable {
           Links(workspace: workspace, space: space, open: links)
         }
         Section {
@@ -100,7 +100,7 @@ struct ShareSheet: View {
       if refused == nil {
         refused = Live(workspace.client, "members:refused", ["space": space.id])
       }
-      if links == nil, space.role == .owner {
+      if links == nil, space.role == .owner, space.editable {
         links = Pages(workspace.client, "invites:list", ["space": space.id], numItems: Lists.page)
       }
     }
@@ -281,7 +281,7 @@ private struct MemberLine: View {
         }
       }
       Spacer(minLength: 0)
-      if space.role == .owner, !(me && alone) {
+      if space.role == .owner, space.editable, !(me && alone) {
         Menu {
           Picker("Role", selection: Binding(get: { member.role }, set: { set($0) })) {
             ForEach(Role.allCases) { Text($0.label).tag($0) }
