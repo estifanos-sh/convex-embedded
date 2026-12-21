@@ -679,6 +679,69 @@ impl Driven {
         Ok(bytes)
     }
 
+    /// The host's POST of `bytes` to `url`, an upload URL its core minted: staged under the URL's
+    /// token, appended a lent chunk at a time and written as a `_storage` file of the id the host
+    /// mints, which it answers (docs/spec/runtime/client.yaml, Uploaded; files/storage.yaml, Url).
+    pub(super) fn uploaded(
+        &mut self,
+        url: &str,
+        bytes: &[u8],
+        content_type: &str,
+    ) -> Result<String, String> {
+        const PATH: &str = "/__convex_embedded/upload/";
+        let token = url
+            .split_once(PATH)
+            .map(|(_, token)| token.to_owned())
+            .ok_or_else(|| format!("{url} is no upload URL of this core"))?;
+        let call = self.next_call();
+        self.drive(vec![CoreInput::Stage {
+            call,
+            url: Some(token),
+        }])?;
+        let Some(CoreAnswer::Transfer {
+            transfer: Some(binding::Transfer { op, chunk, .. }),
+        }) = self.settled(call)
+        else {
+            return Err("the core lent no stage for the upload".to_owned());
+        };
+        let piece = usize::try_from(chunk).unwrap_or(usize::MAX).max(1);
+        for part in bytes.chunks(piece) {
+            self.core
+                .append(now(self.step), op, part)
+                .map_err(|error| error.to_string())?;
+        }
+        let mut bits = [0; 16];
+        bits.copy_from_slice(
+            &<sha2::Sha256 as sha2::Digest>::digest(url.as_bytes()).as_slice()[..16],
+        );
+        let storage_id = value::Minted {
+            table: "_storage",
+            bits,
+        }
+        .text();
+        let time = now(self.step).now_ms();
+        let call = self.next_call();
+        self.drive(vec![CoreInput::Write {
+            call,
+            op,
+            input: binding::FileStoreInput {
+                storage_id: storage_id.clone(),
+                content_type: Some(content_type.to_owned()),
+                source: Some("generateUploadUrl".to_owned()),
+                sha256: None,
+                created_time: time,
+                updated_time: time,
+            },
+        }])?;
+        match self.settled(call) {
+            Some(CoreAnswer::Written { .. }) => Ok(storage_id),
+            Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
+                Err(format!("the upload failed: {}", failure.message))
+            }
+            _ => Err("the core wrote no file for the upload".to_owned()),
+        }
+    }
+
     /// A note inserted offline: its local id, which no settlement maps.
     pub(super) fn note(&mut self) -> Result<Value, String> {
         self.call(

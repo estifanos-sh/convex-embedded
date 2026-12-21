@@ -224,9 +224,10 @@ pub(super) enum Act {
     Dismiss {
         at: usize,
     },
-    /// A file attached to `page` in the room from its view (`local/attachments:image`): stored on
-    /// the device, then placed as a block naming it, its upload going before the block's replay
-    /// (docs/spec/files/upload.yaml, Order).
+    /// A file attached to `page` in the room or a sealed space from its view: posted to the URL
+    /// `files:generateUploadUrl` answers, then named by `blocks:image`, which seals it where its
+    /// space is sealed, its upload going before the block's replay (docs/spec/files/upload.yaml,
+    /// Order; docs/spec/fields/sealed.yaml, Attached).
     Attach {
         at: usize,
         page: usize,
@@ -777,14 +778,6 @@ impl Then {
                 | Self::Marked { .. }
                 | Self::Attached { .. }
         )
-    }
-
-    /// The kind of call it is: an attachment is the demo's local action, every other a mutation.
-    fn kind(&self) -> CallKind {
-        match self {
-            Self::Attached { .. } => CallKind::Action,
-            _ => CallKind::Mutation,
-        }
     }
 
     /// Whether the call needs the device's key: it seals a field, or it creates, seats in,
@@ -1656,7 +1649,7 @@ impl Rooms {
         self.world.foreground(at)?;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
-        let mut asked = request(then.kind(), name, args);
+        let mut asked = request(CallKind::Mutation, name, args);
         asked.landed = landed;
         // docs/spec/runtime/kernel.yaml, Gated
         asked.stand = Stand::Provider {
@@ -4239,18 +4232,44 @@ impl Rooms {
                 let key = self.key();
                 let token = format!("token-{key}");
                 let bytes = format!("the file {key} attaches").into_bytes();
+                let space = self.place(page);
+                // As the demo's apps attach: posted to an upload URL and named by `blocks:image`,
+                // which seals it in a sealed space, since a file a run stores is plain
+                // (docs/spec/fields/sealed.yaml, Attached).
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let posted = match peer.driven.call(
+                    CallKind::Mutation,
+                    "files:generateUploadUrl",
+                    &object(&[]),
+                ) {
+                    Ok(Some(Value::String(url))) => {
+                        peer.driven.uploaded(&url, &bytes, "text/plain")
+                    }
+                    Ok(other) => Err(format!("files:generateUploadUrl answered {other:?}")),
+                    Err(error) => Err(error),
+                };
+                let file = match posted {
+                    Ok(file) => file,
+                    Err(error) => {
+                        self.failed.push((
+                            "written",
+                            format!("device {at} could not upload attachment {token}: {error}"),
+                        ));
+                        return Ok(());
+                    }
+                };
                 self.call(
                     at,
-                    "local/attachments:image",
+                    "blocks:image",
                     &object(&[
-                        ("bytes", Value::Bytes(bytes.clone())),
-                        ("contentType", Value::String("text/plain".to_owned())),
-                        ("space", self.place(page)),
+                        ("space", space),
                         ("page", id),
-                        ("token", Value::String(token)),
                         ("parent", Value::Null),
                         ("after", Value::Null),
                         ("key", Value::String(key.clone())),
+                        ("token", Value::String(token)),
+                        ("file", Value::String(file)),
+                        ("type", Value::String("file".to_owned())),
                         ("props", object(&[])),
                     ]),
                     self.trashed(page),
@@ -5353,7 +5372,7 @@ impl Rooms {
             if !made.pasted {
                 offered.push((Act::Paste { at, page }, 1));
             }
-            if made.space == self.space {
+            if made.space == self.space || !self.keyless(&made.space) {
                 offered.push((Act::Attach { at, page }, 1));
             }
             if self.drawn() < BLOCKS {
@@ -6133,10 +6152,12 @@ impl Rooms {
         }
     }
 
-    /// Each file a device attached to a room page that stands, the deployment holds as the device
+    /// Each file a device attached to a page that stands, the deployment holds as the device
     /// stored it (**filed**, Principle 5): its `files` row under the attachment's token names a
     /// `_storage` file of the bytes' size whose sha256, which the oracle computes, Convex spells in
-    /// base64 (docs/spec/files/upload.yaml, Order, Bind; files/storage.yaml, Digest), or the
+    /// base64 (docs/spec/files/upload.yaml, Order, Bind; files/storage.yaml, Digest); in a sealed
+    /// space the file's envelope, never its bytes: a sha256 other than theirs and a size holding the
+    /// header and each 64 KiB chunk sealed (docs/spec/fields/sealed.yaml, File, Attached); or the
     /// attaching device keeps the refused write as the page's newest revision, `rejected`, of the
     /// block it made: a store emptied unread lost the file its upload awaited, and the replay naming
     /// it settles refused (docs/spec/storage/outbox.md, Kept; files/upload.yaml, Named).
@@ -6180,7 +6201,17 @@ impl Rooms {
                 Some(super::base64(&sha2::Sha256::digest(bytes))),
                 u64::try_from(bytes.len()).ok(),
             );
-            if held.as_ref() != Some(&made) {
+            let sealed = !self.keyless(&self.place(page));
+            let enveloped = |size: u64| {
+                let chunks = u64::try_from(bytes.len().div_ceil(65_536).max(1)).unwrap_or(u64::MAX);
+                size >= chunks.saturating_mul(65_552).saturating_add(22)
+            };
+            let stands = match (&held, sealed) {
+                (Some(held), false) => *held == made,
+                (Some((sha256, Some(size))), true) => *sha256 != made.0 && enveloped(*size),
+                _ => false,
+            };
+            if !stands {
                 self.failed.push((
                     "filed",
                     format!(
