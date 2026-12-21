@@ -137,19 +137,12 @@ pub(super) struct Authored {
     pub(super) rendered: Vec<(FieldPlace, Value)>,
 }
 
-impl Authored {
-    /// docs/spec/storage/outbox.md, Claim, Reconcile
-    pub(super) const fn claimed(counter: u64) -> Self {
-        Self {
-            counter,
-            clock: 1,
-            minted: 0,
-            fields: Vec::new(),
-            named: Vec::new(),
-            shown: Vec::new(),
-            rendered: Vec::new(),
-        }
-    }
+/// docs/spec/storage/outbox.md, Claim
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unclaimed() -> StorageError {
+    StorageError::Invariant("a call's claim lays a clock below zero".to_owned())
 }
 
 #[cold]
@@ -647,14 +640,21 @@ impl Txn<'_> {
         absent: &[bool],
         held: &[Option<Value>],
         edits: Vec<FieldWrite>,
-        client: Option<(Option<u64>, &Value)>,
+        (client, claim): (Option<(Option<u64>, &Value)>, Option<&crate::outbox::Claim>),
     ) -> Result<Authored, StorageError> {
         let identity = self.fields_identity();
-        let (mut replica, writer) = self.fields_writer()?;
-        let counter = replica.next;
+        let (mut replica, own) = self.fields_writer()?;
+        // docs/spec/storage/outbox.md, Claim, Reconcile
+        let (writer, counter, first) = match claim {
+            Some(claim) => (
+                Writer::replica(&Hex::encode(&claim.writer)),
+                claim.counter,
+                u64::try_from(claim.clock).map_err(|_| unclaimed())?,
+            ),
+            None => (own, replica.next, replica.clock),
+        };
         let dot = counter + 1;
-        let mut clock = replica.clock;
-        let first = clock;
+        let mut clock = first;
         let mut commands = 0;
         let fresh: FxHashSet<&RowKey> = fresh.iter().collect();
         let mut fields = Vec::with_capacity(edits.len());
@@ -766,13 +766,21 @@ impl Txn<'_> {
                 expected: None,
             });
         }
-        (replica.next, replica.clock) = minted(dot, first, clock)?;
+        let (next, after) = minted(dot, first, clock)?;
+        if writer == own {
+            replica.next = replica.next.max(next);
+            replica.clock = replica.clock.max(after);
+        }
         self.fields_replica_write(&replica)?;
         self.fields_wrote();
+        let (clock, minted) = match claim {
+            Some(claim) => (claim.clock, claim.minted),
+            None => (wire(first), wire(clock - first)),
+        };
         Ok(Authored {
             counter,
-            clock: wire(first),
-            minted: wire(clock - first),
+            clock,
+            minted,
             fields,
             named,
             shown: unshown,

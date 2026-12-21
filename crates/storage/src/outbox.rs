@@ -29,7 +29,7 @@ use crate::json;
 use crate::push::Image;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 16;
+const VERSION: u8 = 17;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -5643,6 +5643,9 @@ pub struct Claim {
     pub root: [u8; 16],
     pub writer: [u8; 16],
     pub counter: u64,
+    /// docs/spec/mutations/admission.yaml, Clock
+    pub clock: i64,
+    pub minted: i64,
 }
 
 impl Claim {
@@ -5650,6 +5653,8 @@ impl Claim {
         out.raw(&self.root);
         out.raw(&self.writer);
         out.u64(self.counter);
+        out.i64(self.clock);
+        out.i64(self.minted);
     }
 
     fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
@@ -5657,6 +5662,8 @@ impl Claim {
             root: input.array()?,
             writer: input.array()?,
             counter: input.u64()?,
+            clock: input.i64()?,
+            minted: input.i64()?,
         })
     }
 }

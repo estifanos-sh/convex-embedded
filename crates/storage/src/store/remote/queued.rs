@@ -180,6 +180,8 @@ impl Txn<'_> {
             root: replica.root,
             writer: replica.writer_of(push.commit_seq),
             counter: push.counter,
+            clock: push.clock,
+            minted: push.minted,
         };
         let outcome = match mutation {
             crate::types::CommitMutation::Terminal {

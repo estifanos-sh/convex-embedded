@@ -360,8 +360,11 @@ impl Outbox<'_> {
                     Outcome::Forwarded(_) | Outcome::Parked(_) | Outcome::Gated(_) => None,
                 };
                 let under = match claim {
-                    Some(claim) if txn.replica_claims(&claim)? => Under::Claimed(claim),
-                    _ => Under::Current,
+                    Some(claim) => {
+                        txn.replica_claims(&claim)?;
+                        Under::Claimed(claim)
+                    }
+                    None => Under::Current,
                 };
                 let (mut inserts, mut minted) = (Vec::new(), Vec::new());
                 for ((table, recorded), fresh) in call.inserts.into_iter().zip(replayed.inserts) {
@@ -462,22 +465,8 @@ impl Outbox<'_> {
                     mutation_result_commit_ts: false,
                 };
                 let committed = txn.commit_batch(&mut batch, options)?;
-                match (under, claim) {
-                    (Under::Claimed(claim), _) => {
-                        txn.replica_replayed(&claim, committed.commit_seq)?;
-                    }
-                    (Under::Current, Some(_)) => {
-                        let replica = txn.replica_record()?;
-                        if let Some(push) = txn.queued_push_held(&replayed.id)? {
-                            let claim = crate::outbox::Claim {
-                                root: replica.root,
-                                writer: replica.writer_of(committed.commit_seq),
-                                counter: push.counter,
-                            };
-                            txn.outbox_reclaimed(&replayed.id, claim)?;
-                        }
-                    }
-                    (Under::Current, None) => {}
+                if let Under::Claimed(claim) = under {
+                    txn.replica_replayed(&claim, committed.commit_seq)?;
                 }
                 Ok(Some(recorded))
             })?;

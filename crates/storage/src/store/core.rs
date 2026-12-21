@@ -545,6 +545,8 @@ impl EmbeddedStore {
                     root: txn.replica_root()?,
                     writer: txn.replica_id()?,
                     counter: 0,
+                    clock: 1,
+                    minted: 0,
                 }),
             ))?;
             txn.origin_record_put(

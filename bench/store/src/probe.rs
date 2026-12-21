@@ -14,4 +14,6 @@ pub(crate) const CLAIM: storage::Claim = storage::Claim {
     root: [1; 16],
     writer: [1; 16],
     counter: 0,
+    clock: 1,
+    minted: 0,
 };

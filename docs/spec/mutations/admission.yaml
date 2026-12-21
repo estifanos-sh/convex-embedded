@@ -113,9 +113,11 @@ Counter:
 
 Clock:
   rule: >-
-    A record minting below its replica's clock is answered `clock` with it, writing nothing; every
-    settled record, whatever its outcome, moves the clock past every id it minted and never back, so
-    a record that mints nothing, a replay among them (Resend), is never behind it.
+    A record whose clock, the first id it mints, is below its replica's clock is answered `clock`
+    with it, writing nothing; every settled record, whatever its outcome, moves the clock past every
+    id it minted and never back. A replay sends the clock and minted count its call's claim laid
+    (storage/outbox.md, Claim), so an unfiled replay is held to the clock its commit minted at and
+    a filed one is answered from its receipt (Resend).
   from: [Verdict]
 
 Claim:

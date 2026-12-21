@@ -741,6 +741,9 @@ struct Page {
     bin: Bin,
     /// Whether a paste went into it: one a page, each crossing a page of its list.
     pasted: bool,
+    /// The title keystrokes its devices' calls settled, each one character appended to its
+    /// base; `None` once one settled while the page was trashed, which its run may refuse.
+    titled: Option<usize>,
 }
 
 /// What a pending call's world did to it since it was made, beside what [`Rooms::expect`] finds
@@ -1109,6 +1112,7 @@ impl Rooms {
             seen: std::array::from_fn(|at| at != SECOND),
             bin: Bin::Out,
             pasted: false,
+            titled: Some(0),
         }];
         let mut blocks = Vec::new();
         for key in held {
@@ -1907,6 +1911,7 @@ impl Rooms {
                     seen,
                     bin: Bin::Out,
                     pasted: false,
+                    titled: Some(0),
                 });
                 if view {
                     self.view(at, self.pages.len() - 1, false)?;
@@ -1933,8 +1938,12 @@ impl Rooms {
                 }
             }
             Then::Title { page, typed } => {
-                if let Some(title) = self.pages.get_mut(page).and_then(|p| p.title.get_mut(at)) {
-                    *title = typed;
+                let trashed = self.trashed(page);
+                if let Some(made) = self.pages.get_mut(page) {
+                    made.titled = made.titled.filter(|_| !trashed).map(|titled| titled + 1);
+                    if let Some(title) = made.title.get_mut(at) {
+                        *title = typed;
+                    }
                 }
             }
             Then::Trash { page } => {
@@ -3997,6 +4006,7 @@ impl Rooms {
                 }
                 self.quiet()?;
                 self.kept()?;
+                self.titles()?;
                 self.episodes = Default::default();
                 self.asked = Default::default();
                 for made in self
@@ -4060,6 +4070,48 @@ impl Rooms {
     /// between (**kept**, docs/spec/storage/outbox.md, Kept; Principle 5); then what it holds now
     /// is read for the next. A page it held such a revision of is viewed until the device holds
     /// it again, since an unheld page answers with the deployment's copy (Principle 4).
+    /// Once quiet, each page's title, a collaborative text each keystroke appends one character to,
+    /// holds every keystroke its devices' calls settled, a lost call's replay among them, unless a
+    /// device keeps a `rejected` revision of the page (docs/spec/storage/outbox.md, Claim, Replay).
+    fn titles(&mut self) -> Result<(), String> {
+        for page in 0..self.pages.len() {
+            let Some((id, at, titled)) = self
+                .pages
+                .get(page)
+                .filter(|made| made.bin == Bin::Out)
+                .filter(|_| {
+                    !self
+                        .kept
+                        .iter()
+                        .any(|kept| kept.get(&page).is_some_and(|kept| !kept.rows.is_empty()))
+                })
+                .and_then(|made| Some((made.id.clone(), made.alone.unwrap_or(0), made.titled?)))
+                .filter(|(.., titled)| *titled > 0)
+            else {
+                continue;
+            };
+            let held = self.deployed(at, "pages:get", &object(&[("id", id)]))?;
+            let Some(title) = held
+                .as_ref()
+                .and_then(|held| held.get("page"))
+                .and_then(|row| row.get("title"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            let count = title.chars().count();
+            if count != titled {
+                self.failed.push((
+                    "landed",
+                    format!(
+                        "page {page}'s title holds {count} of the {titled} keystrokes its devices typed once the world is quiet\n  {title:?}"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn kept(&mut self) -> Result<(), String> {
         let opened = self.revisit()?;
         for at in 0..DEVICES {
@@ -5790,6 +5842,7 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
                 seen: std::array::from_fn(|at| at == 0),
                 bin: Bin::Out,
                 pasted: false,
+                titled: Some(title.chars().count()),
             },
             blocks,
         ));

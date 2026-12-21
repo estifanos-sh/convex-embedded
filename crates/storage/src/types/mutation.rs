@@ -128,6 +128,15 @@ pub(crate) enum Under {
     Claimed(crate::outbox::Claim),
 }
 
+impl Under {
+    pub(crate) const fn claim(&self) -> Option<&crate::outbox::Claim> {
+        match self {
+            Self::Current => None,
+            Self::Claimed(claim) => Some(claim),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CommitMutation {
     None,

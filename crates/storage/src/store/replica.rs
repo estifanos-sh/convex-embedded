@@ -260,6 +260,8 @@ impl Txn<'_> {
                         root: replica.root,
                         writer: id,
                         counter: push.counter,
+                        clock: push.clock,
+                        minted: push.minted,
                     };
                     self.outbox_reclaimed(&queued, claim)?;
                 }
@@ -280,27 +282,22 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/sync/reclaim.yaml, Fresh
-    pub(super) fn replica_claims(
-        &self,
-        claim: &crate::outbox::Claim,
-    ) -> Result<bool, StorageError> {
+    pub(super) fn replica_claims(&self, claim: &crate::outbox::Claim) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         let mut replica = self.ensure_replica_for_identity(&identity, false)?;
-        if claim.writer == replica.id {
-            return Ok(false);
-        }
         if replica.root == claim.root {
-            return Ok(true);
+            return Ok(());
         }
         if !replica.retired.is_empty()
             || replica.root != replica.id
             || self.fields_replica()?.next > 0
         {
-            return Ok(false);
+            return Err(StorageError::Invariant(
+                "a replayed call claims a root other than the one its store's replica already writes under".to_owned(),
+            ));
         }
         replica.root = claim.root;
-        self.write_replica_for_identity(&identity, &replica)?;
-        Ok(true)
+        self.write_replica_for_identity(&identity, &replica)
     }
 
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/sync/reclaim.yaml, Fresh
@@ -311,6 +308,9 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         let mut replica = self.ensure_replica_for_identity(&identity, false)?;
+        if claim.writer == replica.id {
+            return Ok(());
+        }
         match replica.retired.last_mut() {
             Some(last) if last.id == claim.writer => last.through = commit_seq,
             _ => {

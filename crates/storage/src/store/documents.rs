@@ -670,15 +670,16 @@ impl Txn<'_> {
         let absent = self.fields_absent_before(&writes)?;
         let before = self.fields_held_before(&writes)?;
         let authored = match &options.push {
-            // docs/spec/storage/outbox.md, Claim, Reconcile
-            Some(crate::types::CommitPush {
-                under: crate::types::Under::Claimed(claim),
-                ..
-            }) => Some(super::fields::Authored::claimed(claim.counter)),
             Some(push) => {
                 let base = Some((push.handed, &push.record.args));
-                let authored =
-                    self.fields_commit(&push.mutation_id, &fresh, &absent, &before, writes, base)?;
+                let authored = self.fields_commit(
+                    &push.mutation_id,
+                    &fresh,
+                    &absent,
+                    &before,
+                    writes,
+                    (base, push.under.claim()),
+                )?;
                 Self::fields_rendered(batch, &authored.rendered)?;
                 Some(authored)
             }

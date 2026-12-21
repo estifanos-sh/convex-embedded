@@ -63,7 +63,8 @@ its claim (Claim). A call the deployment decides is one of no inserts and no ima
 ## Claim
 
 A call its device ran keeps the record its commit minted for it as the deployment files it: the
-replica's root, the writer and the counter, its seed being its mutation id (sync/push.yaml, Sent).
+replica's root, the writer, the counter, and the clock and count of the ids it minted, its seed
+being its mutation id (sync/push.yaml, Sent).
 Its commit lays them in the call, for the record's writer and counter are fixed when it is minted
 (sync/reclaim.yaml, Fresh), and a rotation that moves the record to a fresh writer (sync/reclaim.yaml,
 Rotate) settles the call and lays it again whole, its images as their values and its claim the
@@ -109,7 +110,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 16 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 17 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -138,7 +139,7 @@ its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x10` and i
 of calls is of another format when a copy of its header is valid and its byte 8 is not `0x10`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 16's whole layout. The kept file a header names,
+This section, Frame, Records and Items are format 17's whole layout. The kept file a header names,
 a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
 since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
 no version writes them, and each is laid out here, as a new format, once the code writing it lands.
@@ -196,7 +197,8 @@ its row, its creation time, the row's key (the id the store holds the row by, as
 the fields its write set as a value, and the count and names of the fields its write removed: what
 its write changed against the newest base of its partition, table and key laid before it (Base);
 then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
-each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes and the counter, and
+each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, the counter, and
+the clock and the minted count, each a zigzag varint, and
 `1` then by the receipt's client, its mutation id and its result as a value (Call), for a call the deployment decides `2` with the 16
 bytes of its replica, or `3` with them and its receipt's mutation id and client (Forwarded), and
 for a call that waits to run on its device `4`, or `5` with its receipt's mutation id and client,
@@ -768,13 +770,16 @@ live call of the partition whose push a migration cut is settled (storage/migrat
 each other live call of the partition the store lacks is queued again in written order: a forwarded
 one at the barrier of the pushes queued before it (Forwarded), any other as a push of no device run, under its mutation id, its receipt written in the same commit with the result read
 through the ids minted now, whichever way the store came to stand in the partition, the deployment's identity answer included.
-A call whose claim names the root the store's replica holds, or a store that holds no replica yet
-and takes that root for it, is queued under its claim's writer and counter, that writer retired
-unsealed through the call's commit (sync/reclaim.yaml, Fresh), and is sent as every record of a
-retired writer is, a replay the deployment answers from its receipt where it filed one of the
-call's seed, and runs at that counter where it filed none (mutations/admission.yaml, Resend); a
-call of another root goes under the store's current writer, and lays its claim again, as a
-rotation does (Claim). A replay of its client's then reads that receipt as it
+A call replays under its claim, always: an identity is minted once, so what replays a call replays
+its ids, its record and its seed. The store holds the claim's root, or, holding no replica yet,
+takes that root for it; a store already writing under another root holds no claimed call, for a
+call laid after an emptying waits for its partition's admission, which the carry precedes, and is
+refused `EMBEDDED_INVARIANT`. The call is queued under its claim's writer, counter, clock and
+minted count, its field-log rows authored again under that writer from that clock, that writer
+retired unsealed through the call's commit unless it is the store's own (sync/reclaim.yaml,
+Fresh), and is sent as every record of a retired writer is, a replay the deployment answers from
+its receipt where it filed one of the call's seed, and runs at that counter where it filed none
+(mutations/admission.yaml, Resend, Clock). A replay of its client's then reads that receipt as it
 would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered
 before the store was emptied is not live, and its receipt went with the store.
 

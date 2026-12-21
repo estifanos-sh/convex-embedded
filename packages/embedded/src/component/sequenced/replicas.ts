@@ -382,7 +382,7 @@ export class Replicas {
   answer(): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
     const readyThrough = this.row?.readyThrough ?? -1;
-    const { envelope, clock, minted, rows, replayed } = this.claimed;
+    const { envelope, clock, rows, replayed } = this.claimed;
     const held = this.row?.clock ?? 0;
     const admit = Replicas.#admit(
       envelope.mutationId,
@@ -395,7 +395,7 @@ export class Replicas {
             ? "receipted"
             : "other",
       {
-        behind: minted > 0 && clock < held,
+        behind: clock < held,
         sealed: this.row?.sealed === true,
       },
     );
