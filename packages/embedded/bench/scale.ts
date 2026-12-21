@@ -58,6 +58,7 @@ import { Functions, type Window } from "./runner/functions.ts";
 import { PAGE } from "../../../demos/notes/lib/workspace.ts";
 import { MUTATIONS, PAGED, SCROLL, Web } from "./scale/web.ts";
 import { record, text } from "../src/lib/record.ts";
+import { Split } from "./scale/split.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const CONVEX = join(ROOT, "node_modules/.bin/convex");
@@ -88,6 +89,8 @@ const sizes = (list: string): number[] => list.split(",").map(Number);
 const axes = new Set(values.axes.split(","));
 if (values.axes === "pages,blocks,history,spaces,devices") axes.add("web");
 const SAMPLES = Number(values.samples);
+/** `SPLIT=1`: the pages axis holds pages:list as `usePaginatedQuery` does, split when it grows. */
+const SPLITTING = process.env.SPLIT === "1";
 
 // ---- gates -----------------------------------------------------------------------------------
 
@@ -552,6 +555,16 @@ class Device {
       tag,
       name,
       args,
+      parallel: true,
+    });
+  }
+
+  split(tag: string, name: string, args: Record<string, Value>, numItems: number) {
+    return this.ask<{ ms: number; bytes: number; rows: number }>("split", {
+      tag,
+      name,
+      args,
+      numItems,
       parallel: true,
     });
   }
@@ -1047,10 +1060,12 @@ const pagesAxis = async (size: number): Promise<void> => {
       cold.hold("me", "people:me"),
       cold.hold("spaces", "spaces:list", { paginationOpts: { numItems: PAGE, cursor: null } }),
       cold.hold("space", "spaces:get", { id }),
-      cold.hold("pages", "pages:list", {
-        space: id,
-        paginationOpts: { numItems: PAGE, cursor: null },
-      }),
+      SPLITTING
+        ? cold.split("pages", "pages:list", { space: id }, PAGE)
+        : cold.hold("pages", "pages:list", {
+            space: id,
+            paginationOpts: { numItems: PAGE, cursor: null },
+          }),
     ]);
     return { start, shown };
   });
@@ -1074,6 +1089,30 @@ const pagesAxis = async (size: number): Promise<void> => {
     )?.continueCursor,
   );
   if (endCursor === undefined) throw new Error("pages:list answered no continueCursor");
+  // The control's own client, signed in apart: Convex Auth spends a refresh token once.
+  const plain = new ConvexClient(backend.url);
+  let plainTokens = await passkey.signIn(backend.url, USER);
+  plain.setAuth(async ({ forceRefreshToken }) => {
+    if (forceRefreshToken)
+      plainTokens = (await Passkey.refreshed(backend.url, plainTokens.refresh)) ?? plainTokens;
+    return plainTokens.access;
+  });
+  let listed = "";
+  const listing: Array<() => void> = [];
+  const shownPlain = (page: unknown): void => {
+    listed = JSON.stringify(page);
+    for (const each of listing.splice(0)) each();
+  };
+  // Split, the control holds the list as the device does from the cold join on.
+  const plainSplit = SPLITTING
+    ? new Split(
+        (args, answered) =>
+          plain.onUpdate(makeFunctionReference<"query">("pages:list"), args, answered),
+        { space: id },
+        PAGE,
+        () => shownPlain(plainSplit?.page ?? []),
+      )
+    : undefined;
   const scrolled = await timed(`pages ${size} scroll`, () =>
     cold.ask<{ pages: number[]; bytes: number[]; rows: number }>("scroll", {
       tag: "scroll",
@@ -1094,6 +1133,10 @@ const pagesAxis = async (size: number): Promise<void> => {
     `pages ${size} scroll`,
     Math.max(1, scrolled.pages.length),
   );
+  // The scroll's pages close as a screen scrolled away does, so the device holds what the control
+  // holds: the list.
+  for (let at = 0; at < scrolled.pages.length; at++)
+    await cold.ask("drop", { tag: `scroll#${at}` });
   const level = await timed(`pages ${size} level`, () =>
     cold.hold("level", "pages:children", {
       space: id,
@@ -1200,24 +1243,16 @@ const pagesAxis = async (size: number): Promise<void> => {
   await cold.ask("answers");
 
   // The control: the device's held first page of pages:list, watched by Convex's own client to the
-  // end it had at the cold join, so both rerun the rows every create since added to that page.
-  const plain = new ConvexClient(backend.url);
-  let plainTokens = await passkey.signIn(backend.url, USER);
-  plain.setAuth(async ({ forceRefreshToken }) => {
-    if (forceRefreshToken)
-      plainTokens = (await Passkey.refreshed(backend.url, plainTokens.refresh)) ?? plainTokens;
-    return plainTokens.access;
-  });
-  let listed = "";
-  const listing: Array<() => void> = [];
-  const unlist = plain.onUpdate(
-    makeFunctionReference<"query">("pages:list"),
-    { space: id, paginationOpts: { numItems: PAGE, cursor: null, endCursor } },
-    (page) => {
-      listed = JSON.stringify(page);
-      for (const each of listing.splice(0)) each();
-    },
-  );
+  // end it had at the cold join, so both rerun the rows every create since added to that page; or,
+  // split, the halves it has held since then.
+  const unlist =
+    plainSplit === undefined
+      ? plain.onUpdate(
+          makeFunctionReference<"query">("pages:list"),
+          { space: id, paginationOpts: { numItems: PAGE, cursor: null, endCursor } },
+          shownPlain,
+        )
+      : () => plainSplit.stop();
   const plainUntil = async (needle: string): Promise<number> => {
     while (!listed.includes(needle)) await new Promise<void>((done) => listing.push(done));
     return performance.now();
@@ -1226,6 +1261,7 @@ const pagesAxis = async (size: number): Promise<void> => {
   const plainChanges: number[] = [];
   const answered: number[] = [];
   const edits: number[] = [];
+  await cold.ask("counters");
   await timed(`pages ${size} remote`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
       const page = seeded.ids[(at * 7919) % seeded.ids.length] ?? "";
@@ -1241,6 +1277,14 @@ const pagesAxis = async (size: number): Promise<void> => {
       answered.push(seen.answers);
     }
   });
+  writeFileSync(
+    join(OUT, `pages-${size}-remote-spans.json`),
+    JSON.stringify(await cold.ask("counters"), null, 2),
+  );
+  if (plainSplit !== undefined)
+    console.log(
+      `pages ${size} split held: device ${JSON.stringify(record(await cold.ask("read", { tag: "pages" }))?.held)} pages, plain ${plainSplit.held} pages, ${plainSplit.splits} splits`,
+    );
   unlist();
   await plain.close();
   report({

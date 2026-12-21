@@ -14,6 +14,7 @@ import type { Value } from "convex/values";
 
 import { record, text } from "../../src/lib/record.ts";
 import { Passkey, type Tokens } from "./passkey.ts";
+import { Split } from "./split.ts";
 
 type Args = Record<string, Value>;
 
@@ -117,6 +118,39 @@ class Device {
           (error: Error) => reject(error),
         ),
       };
+      this.held.get(tag)?.stop();
+      this.held.set(tag, entry);
+    });
+  }
+
+  /**
+   * Holds `name(args)`'s first page under `tag` as `usePaginatedQuery` does, split in two whenever
+   * it outgrows twice `numItems` (`bench/scale/split.ts`); answers on the first page's first answer.
+   */
+  split(tag: string, name: string, args: Args, numItems: number) {
+    const began = now();
+    return new Promise<Record<string, number>>((resolve, reject) => {
+      let done = false;
+      const split: Split = new Split(
+        (pageArgs, answered) =>
+          this.open.onUpdate(makeFunctionReference<"query">(name), pageArgs, answered, (error) =>
+            reject(error),
+          ),
+        args,
+        numItems,
+        () => {
+          entry.answers = split.answers;
+          entry.last = { page: split.page, held: split.held, splits: split.splits };
+          entry.at = now();
+          const waiting = this.waiting.get(tag);
+          this.waiting.delete(tag);
+          waiting?.();
+          if (done) return;
+          done = true;
+          resolve({ ms: now() - began, rows: split.page.length });
+        },
+      );
+      const entry: Held = { at: 0, answers: 0, last: undefined, stop: () => split.stop() };
       this.held.get(tag)?.stop();
       this.held.set(tag, entry);
     });
@@ -356,6 +390,13 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return device.start(String(request.path), request.online !== false);
     case "hold":
       return device.hold(String(request.tag), String(request.name), args);
+    case "split":
+      return device.split(
+        String(request.tag),
+        String(request.name),
+        args,
+        Number(request.numItems),
+      );
     case "until":
       return device.until(String(request.tag), String(request.needle));
     case "agrees":
