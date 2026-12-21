@@ -1206,6 +1206,17 @@ impl Rooms {
             _ => return Ok(None),
         };
         let (failure, threw) = failure;
+        // A refused reaction or visit counts nothing at the deployment.
+        if let Then::Reacted { comment: ref id } = then
+            && let Some((_, made)) = self.reacted.get_mut(id)
+        {
+            *made = made.saturating_sub(1);
+        }
+        if let Then::Visited { page: ref id } = then
+            && let Some(made) = self.visited.get_mut(id)
+        {
+            *made = made.saturating_sub(1);
+        }
         let thrown = match &failure.data {
             Some(Value::Object(data)) => match data.get("code") {
                 Some(Value::String(code)) => Some(code.as_str()),
@@ -1285,6 +1296,12 @@ impl Rooms {
             _ if written.is_some() && !self.own(at) => Expect::Refuses {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Unlocked",
+            },
+            // A call made after an in-place sign-in runs as the account it admits, whose access
+            // is the application's to decide.
+            _ if !self.own(at) => Expect::Either {
+                codes: THROWN,
+                rule: "docs/spec/runtime/kernel.yaml, Admitted; Principle 6",
             },
             // A device whose host refused its slot holds no key to write with until it opens
             // again; the refusal names the keys or the slot's own failure.
