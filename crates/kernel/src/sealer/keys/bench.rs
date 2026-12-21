@@ -479,6 +479,14 @@ impl Bench {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Unlocked
+    pub fn held_out_of_reach(&mut self) -> (bool, bool) {
+        (
+            matches!(self.keys.status(false), Read::Held(_)),
+            matches!(self.keys.devices(false), Read::Held(_)),
+        )
+    }
+
     /// docs/spec/sync/keys.yaml, Trusted
     pub fn pay(&mut self) -> Result<bool, String> {
         self.keys

@@ -203,12 +203,17 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Unlocked
     pub(crate) fn status(&self, answerable: bool) -> Read<Status> {
-        Read::of(self.stated(answerable), answerable, self.refusal())
+        match self.read_root(answerable) {
+            Ok(root) => Read::of(self.stated(root), answerable, None),
+            Err(halted) => Read::of(None, answerable, halted),
+        }
     }
 
-    /// docs/spec/sync/keys.yaml, Unlocked
-    fn refusal(&self) -> Option<&Failure> {
-        self.own_root().is_none().then(|| self.halted()).flatten()
+    /// docs/spec/sync/keys.yaml, Unlocked, Held
+    fn read_root(&self, answerable: bool) -> Result<Digest, Option<&Failure>> {
+        self.own_root()
+            .or_else(|| (!answerable).then(|| self.kept_root()).flatten())
+            .ok_or_else(|| self.halted())
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked, Held
@@ -225,10 +230,7 @@ impl Keys {
         kept.next().is_none().then_some(root).flatten()
     }
 
-    fn stated(&self, answerable: bool) -> Option<Status> {
-        let root = self
-            .own_root()
-            .or_else(|| (!answerable).then(|| self.kept_root()).flatten())?;
+    fn stated(&self, root: Digest) -> Option<Status> {
         if self.unlocked() {
             return Some(Status {
                 unlocked: true,
@@ -304,12 +306,14 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Labeled
     pub(crate) fn devices(&mut self, answerable: bool) -> Read<Vec<Listed>> {
-        let listed = self.listed();
-        Read::of(listed, answerable, self.refusal())
+        let root = match self.read_root(answerable) {
+            Ok(root) => root,
+            Err(halted) => return Read::of(None, answerable, halted),
+        };
+        Read::of(self.listed(root), answerable, None)
     }
 
-    fn listed(&mut self) -> Option<Vec<Listed>> {
-        let root = self.own_root()?;
+    fn listed(&mut self, root: Digest) -> Option<Vec<Listed>> {
         let log = self.holdings.accounts.get(&root)?;
         let device = self.device.key();
         let members: Vec<[u8; 32]> = log

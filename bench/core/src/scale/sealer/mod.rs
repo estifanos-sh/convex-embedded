@@ -937,7 +937,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let attacked = attacks::run(&mut lines)?;
     let unrooted = unrootable::run(&mut lines)?;
     let opened = rotations(&mut lines)?;
-    if needed::run(&mut lines)? && attacked && unrooted && opened {
+    let read = kept(&mut lines)?;
+    if needed::run(&mut lines)? && attacked && unrooted && opened && read {
         Ok(lines)
     } else {
         for line in &lines {
@@ -1004,6 +1005,29 @@ fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
         (10, 100),
         per,
         "at most twice from n to 10n generations, and some read",
+        pass,
+    ));
+    Ok(pass)
+}
+
+/// A locked device out of the deployment's reach before `find` answered, its store holding its
+/// user's one verified account log: `keys.state` and `keys.devices` read the same root, so both
+/// are held (docs/spec/sync/keys.yaml, Unlocked, Held).
+fn kept(lines: &mut Vec<String>) -> Result<bool, String> {
+    let mut entropy = Entropy::new([92; 32]);
+    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    alice.held(&mut entropy, false, &mut held).map_err(fail)?;
+    let mut device = Sealing::load(&[93; 32], "alice", held)?;
+    let (state, devices) = device.held_out_of_reach();
+    let pass = state && devices;
+    lines.push(bench_trace::gate(
+        "sealer: a locked device out of reach before find, one kept account log",
+        "state and devices",
+        "reads held",
+        (1, 1),
+        (u64::from(state), u64::from(devices)),
+        "state 1 and devices 1",
         pass,
     ));
     Ok(pass)
