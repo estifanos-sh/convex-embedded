@@ -291,9 +291,10 @@ Stateless:
     The deployment keeps no page of any replica: an open and its rerun are each a query, answering
     what its run returns under the caller and writing nothing, and reading no component state but
     the fields it renders and the keys its capabilities are sealed under (Sealed), so a page is
-    the device's alone; an answer sending a collaborative field makes one component call for its
-    capabilities, sealed over the row's hosted id (fields/lineage.yaml, FieldRef) and reading
-    nothing per row, and a plain open makes none, its index ranges Convex's own run of its query's.
+    the device's alone; every open makes the one component call that reads its keys and refuses a
+    state of another contract (Sealed), an answer sending a collaborative field seals its
+    capabilities with those keys over the row's hosted id (fields/lineage.yaml, FieldRef), reading
+    nothing per row, and its index ranges beside that call are Convex's own run of its query's.
     What pins a page's span is Convex's journal, which the device holds (Pinned); the device names
     its pages and subscribes each again with its journal; a drop, a crash or a cleared store leaves nothing on the deployment
     to close or collect, and a deployment restored from a backup is caught up by every watch its
