@@ -38,7 +38,7 @@ import { Room } from "../component/room";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { type Kind, emptyValue } from "../sequence/schema";
-import { equalValues } from "../sequence/values";
+import { equalValues, valueObject } from "../sequence/values";
 import { HeldKind } from "./held";
 import { Veiled } from "./veiled";
 import { Turn } from "./turn";
@@ -1491,7 +1491,14 @@ export class Capture implements HostedWriter {
   /** {@link Ranked} */
   #placed(table: string, id: string, row: GenericDocument): ConvexValue | undefined {
     const unit = this.#unit(table, id, row);
-    return unit === undefined ? undefined : decodeValue(Embedded.decode(row).placing([unit]).value);
+    if (unit === undefined) return undefined;
+    const embedded = Embedded.decode(row);
+    const versions = valueObject(valueObject(row[EMBEDDED])?.["versions"]);
+    return {
+      ...(versions === undefined || Object.keys(versions).length === 0 ? {} : { versions }),
+      units: [...embedded.placing([unit]).units],
+      ...Embedded.inline(embedded),
+    };
   }
 
   /** {@link Ranked} */
