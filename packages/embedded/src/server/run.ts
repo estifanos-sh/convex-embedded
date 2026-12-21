@@ -5,7 +5,7 @@ import type {
   TransactionLimits,
   TransactionMetrics,
 } from "convex/server";
-import type { GenericId } from "convex/values";
+import { ConvexError, type GenericId } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError, inadmissible, vouched } from "../lib/error";
@@ -14,6 +14,8 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
+import { Hex } from "../lib/digest";
+import { record } from "../lib/record";
 import type { Usage } from "../lib/limit";
 import { Allocations } from "./allocation";
 import { Meter, type Opened, type Read } from "../component/meter";
@@ -339,6 +341,19 @@ export class Run {
   }
 
   /** {@link Forged} */
+  static readonly #draw = crypto.getRandomValues.bind(crypto);
+  /** {@link Forged} */
+  static readonly TOKEN = "embeddedToken";
+
+  /** {@link Forged} */
+  static #answered(this: void, error: unknown, token: string): unknown {
+    const data = error instanceof ConvexError ? record(error.data) : undefined;
+    if (data?.[Run.TOKEN] !== token) return error;
+    const { [Run.TOKEN]: _token, ...refusal } = data;
+    return vouched(new ConvexError(Value.check(refusal)));
+  }
+
+  /** {@link Forged} */
   #embedded<T>(reference: unknown, call: () => Promise<T>): Promise<T> {
     return this.capture.turn.queue(async () => {
       await this.#guard(reference);
@@ -484,10 +499,12 @@ export class Run {
     const metrics = await this.#guard(transport, handed);
     const standing = Meter.more(this.#standing, Run.#read(this.#owing()));
     const replay = this.#snapshot(key);
+    const token = Hex.encode(Run.#draw(new Uint8Array(16)));
     const carried = {
       ...args,
       [Transport.FIELD]: Crossed.encode(mutationTransportValidator(), {
         join: {
+          token,
           counters: { ...this.counters, contexts: this.opened.count + 1 },
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
@@ -511,7 +528,7 @@ export class Run {
       );
     } catch (error) {
       this.capture.clearMaterialized();
-      throw vouched(error);
+      throw Run.#answered(error, token);
     }
     const {
       embeddedJoined,

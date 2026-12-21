@@ -47,8 +47,9 @@
  * row with a held field (the `whole` shape), and `label`: a row's plain `label` patched by its id
  * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
  * made by a nested call of `label` (the `relabeled` shape), and `forge`: a `ConvexError` whose data
- * names Embedded's limit refusal, {@link FORGED}, which the deployment keeps as the application's
- * (docs/spec/errors/codes.yaml, Forged; the `forged` shape), and `save` and `restore`: a savepoint
+ * names Embedded's limit refusal, {@link FORGED}, which the deployment keeps as the application's,
+ * and `forgeNested`: the same thrown by a nested call of `forge` (docs/spec/errors/codes.yaml,
+ * Forged; the `forged` shape), and `save` and `restore`: a savepoint
  * of a row, and a restore of one (the `restore` shape), and `keep`: a row's rich text and
  * {@link REFS} read and cut to their last characters and first items (the `rewrite` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
@@ -244,6 +245,7 @@ const NAMES = [
   "label",
   "relabel",
   "forge",
+  "forgeNested",
   "save",
   "restore",
   "keep",
@@ -253,6 +255,7 @@ const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:st
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
   "notes:write",
 );
+const forged = makeFunctionReference<"mutation", Record<string, never>, null>("notes:forge");
 const labelled = makeFunctionReference<"mutation", { id: string; label: string }, null>(
   "notes:label",
 );
@@ -564,6 +567,13 @@ const notes = {
     args: {},
     handler: async () => {
       throw new ConvexError(FORGED);
+    },
+  }),
+  forgeNested: replicated.mutation({
+    args: {},
+    handler: async (ctx) => {
+      await ctx.runMutation(forged, {});
+      return null;
     },
   }),
   span: replicated.mutation({

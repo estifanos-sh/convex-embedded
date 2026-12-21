@@ -1,12 +1,14 @@
 import { Tagged } from "./tagged";
 import { Unpushed } from "../component/chunked/unpushed";
-import type { Infer, Value, ValidatorJSON } from "convex/values";
+import { ConvexError, type Infer, type Value, type ValidatorJSON } from "convex/values";
 import { internalMutationGeneric } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx, RegisteredMutation } from "convex/server";
 
 import { Keyrings } from "../component/keyring";
 import { Meter, type Opened } from "../component/meter";
 import { Hex } from "../lib/digest";
+import { Value as Check } from "../client/value";
+import { record } from "../lib/record";
 import { Reader } from "../lib/reader";
 import { readEntry } from "../lib/sealed";
 import type { Beyond } from "../component/pushed";
@@ -15,7 +17,7 @@ import { type Cut } from "../component/sequenced/cut";
 import { Tail, type Tailed } from "../component/sequenced/tail";
 import { wireContractId } from "../contract/wire";
 import { Domain } from "../lib/domain";
-import { hostedError, inadmissible } from "../lib/error";
+import { builtData, hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
@@ -272,6 +274,21 @@ export class Replays {
   }
 
   async joined(
+    ctx: Ctx,
+    authored: Record<string, unknown>,
+    join: Join,
+    opened: Opened,
+  ): Promise<Joined> {
+    try {
+      return await this.#joined(ctx, authored, join, opened);
+    } catch (error) {
+      const refusal = record(builtData(error));
+      if (refusal === undefined) throw error;
+      throw new ConvexError(Check.check({ ...refusal, [Run.TOKEN]: join.token }));
+    }
+  }
+
+  async #joined(
     ctx: Ctx,
     authored: Record<string, unknown>,
     join: Join,

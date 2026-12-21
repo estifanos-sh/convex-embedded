@@ -168,6 +168,8 @@ export const transportResultValidator = () =>
       embeddedResult: v.literal("refused"),
       message: v.string(),
       data: v.optional(v.string()),
+      /** docs/spec/errors/codes.yaml, Forged */
+      embedded: v.optional(v.literal(true)),
       reads: v.array(readValidator()),
       /** docs/spec/queries/pagination.yaml, Single */
       journaled: v.optional(v.literal(true)),
@@ -288,9 +290,7 @@ export class QueryRun {
                     ...(transport.keys === undefined ? {} : { keys: transport.keys }),
                   }),
                   options,
-                ).catch((error: unknown) => {
-                  throw vouched(error);
-                }),
+                ),
               );
               if (nested.embeddedResult === "ineligible") {
                 throw ineligibleQuery("nested query is not local-capable.");
@@ -424,7 +424,7 @@ export async function invokeQueryCapture(
       continueCursor: null,
       isDone: true,
       reads: result.reads,
-      refused: decodeRefused(result.message, result.data),
+      refused: decodeRefused(result.message, result.data, result.embedded === true),
       ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
     };
   }
@@ -449,11 +449,11 @@ function argumentRefused(thrown: unknown): Refused | undefined {
   return { message: thrown.message, code: "EMBEDDED_INVALID_ARGUMENT" };
 }
 
-function decodeRefused(message: string, data: string | undefined): Refused {
+function decodeRefused(message: string, data: string | undefined, embedded: boolean): Refused {
   if (data === undefined) return { message };
   const fields = record(Value.parse(data));
   const code = fields?.code;
-  if (typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code))
+  if (!embedded || typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code))
     return { message, data };
   return {
     message: typeof fields?.message === "string" ? fields.message : message,
@@ -505,9 +505,9 @@ function ineligibleQuery(message: string) {
 function nestedRefusal(
   refused: Extract<QueryTransportResult, { embeddedResult: "refused" }>,
 ): Error {
-  return refused.data === undefined
-    ? new RedactedError(refused.message)
-    : vouched(new ConvexError(Value.convex(Value.parse(refused.data))));
+  if (refused.data === undefined) return new RedactedError(refused.message);
+  const data = new ConvexError(Value.convex(Value.parse(refused.data)));
+  return refused.embedded === true ? vouched(data) : data;
 }
 
 function transported(value: unknown): QueryTransportResult {

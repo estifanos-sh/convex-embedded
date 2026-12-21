@@ -843,6 +843,8 @@ export const joinValidator = () =>
     numbers: leftValidator().numbers,
     /** {@link CarriedLaw}: the joined run's record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
+    /** docs/spec/errors/codes.yaml, Forged */
+    token: v.string(),
   });
 export type Join = Infer<ReturnType<typeof joinValidator>>;
 

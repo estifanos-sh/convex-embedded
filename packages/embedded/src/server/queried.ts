@@ -8,7 +8,7 @@ import { v, type Infer } from "convex/values";
 
 import { Meter } from "../component/meter";
 import { Value } from "../client/value";
-import { redacted } from "../lib/error";
+import { builtData, redacted } from "../lib/error";
 import { record } from "../lib/record";
 import { LIMITS } from "../lib/limits";
 import { Limit } from "../lib/limit";
@@ -102,12 +102,15 @@ export class Queried {
       }
     }
     if (ran.kind === "thrown") {
-      if (transport.page !== true) throw ran.error;
+      const embedded = builtData(ran.error) !== undefined;
+      if (transport.page !== true && !embedded) throw ran.error;
       const disclosed = redacted(ran.error);
+      const kept = "data" in disclosed ? carried(name, disclosed.data) : {};
       return {
         embeddedResult: "refused",
         message: disclosed.message,
-        ...("data" in disclosed ? carried(name, disclosed.data) : {}),
+        ...kept,
+        ...(embedded || kept.embedded === true ? { embedded: true as const } : {}),
         reads: ran.capture?.reads?.list() ?? [],
         ...(ran.capture?.journaled === true ? { journaled: true as const } : {}),
       };
@@ -150,13 +153,16 @@ function errorData(data: unknown): { data?: string } {
 }
 
 /** {@link Results} */
-function carried(name: string, data: unknown): { data?: string } {
+function carried(name: string, data: unknown): { data?: string; embedded?: true } {
   const kept = errorData(data);
   if (kept.data === undefined) return kept;
   const bytes = DocumentSize.value(kept.data);
   if (bytes <= LIMITS.functionResultBytes) return kept;
   const message = Limit.result(name, bytes);
-  return errorData({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
+  return {
+    ...errorData({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message }),
+    embedded: true,
+  };
 }
 
 function ineligible(

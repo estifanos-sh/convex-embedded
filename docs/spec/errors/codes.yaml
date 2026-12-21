@@ -29,8 +29,12 @@ Forged:
     carrying it as `data.data` (Rejected). Embedded reads a code there only from an error Embedded
     built in that run or a nested run of its own answered: a page's withheld answer (sync/pages.yaml,
     Withheld) and a record's limit refusal (mutations/replay.yaml, Runs) take none from an
-    application's data. So no application steers the host's recovery (a reopen on
-    `EMBEDDED_COMMIT_INDETERMINATE`), which reads only a device's codes, with a code.
+    application's data. Across a nested replicated call, Embedded's refusal reaches the caller
+    only as its own: a nested mutation's thrown, so its writes roll back, carrying a token only
+    the calling run drew and holds, and a nested query's answered as a refusal marked Embedded's;
+    anything else that comes back is the application's, rethrown as it is. So no application
+    steers the host's recovery (a reopen on `EMBEDDED_COMMIT_INDETERMINATE`), which reads only a
+    device's codes, with a code.
   from: [Typed, principles.Convex]
 
 Rethrown:

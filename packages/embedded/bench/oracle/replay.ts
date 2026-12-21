@@ -122,6 +122,7 @@ interface Sent {
     | "label"
     | "relabel"
     | "forge"
+    | "forgeNested"
     | "restore"
     | "keep";
   readonly args: Record<string, Value>;
@@ -592,25 +593,28 @@ export class Replay {
   }
 
   /** docs/spec/errors/codes.yaml, Forged: a `forge` record, whose handler throws a `ConvexError`
-   * whose data names Embedded's limit refusal, answered `rejected` `EMBEDDED_REJECTED` with that
-   * data whole, as Convex keeps an application's error's data. */
+   * whose data names Embedded's limit refusal, and a `forgeNested` record, which throws it from a
+   * nested call of `forge`, each answered `rejected` `EMBEDDED_REJECTED` with that data whole, as
+   * Convex keeps an application's error's data. */
   async forged(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          this.#counter += 1;
-          const key = this.#key();
-          await this.#push([
-            this.#sent("forge", {}, this.#counter, key, true, [], undefined, () => undefined),
-          ]);
-          const code = valueText(valueField(this.#forge ?? null, "code"));
-          const refusal = valueText(valueField(this.#forge ?? null, "refusal"));
-          const data = valueField(this.#forge ?? null, "data");
-          if (code !== "EMBEDDED_REJECTED" || refusal !== "" || !equalValues(data, FORGED))
-            this.#fail(
-              "refused",
-              `forge answered ${code} ${refusal} carrying ${JSON.stringify(data ?? null)}, the application's ${JSON.stringify(FORGED)} rejected`,
-            );
+          for (const name of ["forge", "forgeNested"] as const) {
+            this.#counter += 1;
+            const key = this.#key();
+            await this.#push([
+              this.#sent(name, {}, this.#counter, key, true, [], undefined, () => undefined),
+            ]);
+            const code = valueText(valueField(this.#forge ?? null, "code"));
+            const refusal = valueText(valueField(this.#forge ?? null, "refusal"));
+            const data = valueField(this.#forge ?? null, "data");
+            if (code !== "EMBEDDED_REJECTED" || refusal !== "" || !equalValues(data, FORGED))
+              this.#fail(
+                "refused",
+                `${name} answered ${code} ${refusal} carrying ${JSON.stringify(data ?? null)}, the application's ${JSON.stringify(FORGED)} rejected`,
+              );
+          }
         });
         return undefined;
       } catch (error) {
@@ -1051,7 +1055,8 @@ export class Replay {
     );
     if (code.includes("INVARIANT"))
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
-    if (record.name === "forge") this.#forge = valueField(answer, "error");
+    if (record.name === "forge" || record.name === "forgeNested")
+      this.#forge = valueField(answer, "error");
     if (record.asked === true) return;
     this.#verdicts.set(
       record.counter,
