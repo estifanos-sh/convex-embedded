@@ -3,16 +3,116 @@
 use super::super::Watches;
 use super::super::retained::{Edits, Readback};
 use super::super::scope::Watch;
-use crate::handlers::Reads;
+use crate::handlers::cursor::Cursor;
+use crate::handlers::{Ends, Reads};
 use crate::outbox::Outbox;
 use storage::StorageError;
 use value::Value;
 
 use super::{
-    Cover, Kept, Landed, Last, Lens, Run, Served, Shown, kept, refused, retained, unheld, untouched,
+    Cover, Kept, Landed, Last, Lens, Run, SPAN, Served, Shown, kept, refused, retained, unheld,
+    untouched,
 };
 
+/// docs/spec/queries/pagination.yaml, Halves
+fn ordered(before: &Cursor, after: &Cursor, descending: bool) -> bool {
+    let (Some(left), Some(right)) = (before.key(), after.key()) else {
+        return false;
+    };
+    if before.scope.is_none() || before.scope != after.scope || left.len() != right.len() {
+        return false;
+    }
+    let order = left
+        .iter()
+        .zip(&right)
+        .map(|(left, right)| left.compare(right))
+        .find(|order| order.is_ne())
+        .unwrap_or(std::cmp::Ordering::Equal);
+    if descending {
+        order.is_ge()
+    } else {
+        order.is_le()
+    }
+}
+
 impl Watches {
+    /// docs/spec/queries/pagination.yaml, Halves
+    pub(super) fn split_from(&self, watch: Watch, key: Option<&str>, reads: &Reads) -> bool {
+        if !self.online()
+            || reads.foreign
+            || reads.unreached
+            || reads.unreturned
+            || !reads.misses.is_empty()
+        {
+            return false;
+        }
+        let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
+            return false;
+        };
+        let (Some(end), Ok(start), [read]) = (&view.end, &view.cursor, reads.pages.as_slice())
+        else {
+            return false;
+        };
+        let (Some(key), Some((_, descending))) = (key, read.window) else {
+            return false;
+        };
+        if self.hosts.scope.landed(key) {
+            return false;
+        }
+        let start = start.as_deref().map(|(_, cursor)| cursor);
+        let ending = view
+            .half
+            .as_ref()
+            .and_then(|(seam, _)| self.hosts.seams.get(seam))
+            .into_iter()
+            .flat_map(|seam| seam.before.keys().copied());
+        self.hosts
+            .scope
+            .spanning(key, SPAN)
+            .filter(|(held, _)| *held != key)
+            .map(|(_, parent)| parent)
+            .chain(ending)
+            .any(|parent| parent != watch && self.covers(parent, (start, &end.1), descending))
+    }
+
+    /// docs/spec/queries/pagination.yaml, Halves
+    fn covers(
+        &self,
+        parent: Watch,
+        (start, end): (Option<&Cursor>, &Cursor),
+        descending: bool,
+    ) -> bool {
+        let Some(view) = self.watched.get(&parent).map(|entry| &entry.view) else {
+            return false;
+        };
+        let Ok(from) = &view.cursor else {
+            return false;
+        };
+        if !view
+            .held_key()
+            .is_some_and(|held| self.hosts.scope.landed(held))
+        {
+            return false;
+        }
+        let to = match (&view.end, &view.ends) {
+            (Some(end), _) => Some(end.1.clone()),
+            (None, Ends::Copied(text)) => Cursor::decode(text),
+            (None, Ends::Named(ends)) if ends.len() == 1 => {
+                ends.values().next().and_then(|text| Cursor::decode(text))
+            }
+            _ => None,
+        };
+        let Some(to) = to else {
+            return false;
+        };
+        let starts = match (from.as_deref().map(|(_, cursor)| cursor), start) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(from), Some(start)) => ordered(from, start, descending),
+        };
+        starts && (to.is_end() || ordered(end, &to, descending))
+    }
+
     pub(super) fn prune(&mut self, watch: Watch) {
         if let Some(entry) = self.watched.get_mut(&watch) {
             entry.view.edits.forget();

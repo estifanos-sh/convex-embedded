@@ -123,8 +123,16 @@ Halves:
   rule: >-
     A page the hook splits is two watches, each the query at `{ numItems, cursor, endCursor }`, and a
     half's hosted subscription carries its `endCursor` as the pinned end, so the deployment's copy
-    runs to it as the device's run does, never only its first `numItems` rows.
-  from: [Sent, principles.Convex]
+    runs to it as the device's run does, never only its first `numItems` rows. Online, until its
+    own copy lands, a half answers by its run of the store while a page of its query it lies
+    within answers the session's latest transition: one starting at or before its start whose end
+    lies at or past its end, in the read's order. That page's copy landed whole, so the store holds
+    every row of the half's range at that version and the run is the deployment's answer at it,
+    never a stand-in; its own copy landing is a newer version. A half no such page covers, a run
+    reading a row the store lacks or withholds, or a half past every held page's end, loads as
+    any page does (queries/watches.yaml, Online), so the hook swaps a split in as soon as Convex's
+    hook would and never waits on the halves' own copies to see rows it already shows.
+  from: [Sent, queries/watches.Online, principles.Convex, principles.Deterministic]
 
 Position:
   rule: >-

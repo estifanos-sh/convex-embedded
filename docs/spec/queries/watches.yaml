@@ -3,7 +3,9 @@
 Online:
   rule: >-
     While connected, a hosted watch answers only once the deployment's copy of what it reads has
-    landed, `undefined` until then, unless it reads this device's own write (OwnWrites); offline it
+    landed, `undefined` until then, unless it reads this device's own write (OwnWrites) or is a
+    half the hook split whose range a page answering the latest transition covers
+    (queries/pagination.yaml, Halves); offline it
     answers from the store, then the device's whole truth, and a local-only query always does.
   from: [principles.Deterministic]
 

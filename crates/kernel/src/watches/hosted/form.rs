@@ -386,7 +386,8 @@ impl Watches {
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
                 withheld = self.unreturned(step, watch, (key, lens), (own, archived))?;
             }
-            local = (own || archived) && !withheld && !reads.unpinned();
+            let split = self.split_from(watch, key.as_deref(), reads);
+            local = (own || archived || split) && !withheld && !reads.unpinned();
         }
         // docs/spec/queries/watches.yaml, Named
         if reads.unreturned && !withheld && !self.online() {
