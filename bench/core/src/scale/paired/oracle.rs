@@ -3215,9 +3215,16 @@ impl Rooms {
                     .driven
                     .identified;
                 let superseded = self.signing[at] == Some(identified);
-                for (_, _, _, excuse, then) in
-                    self.pending.iter_mut().filter(|pending| pending.0 == at)
+                let written: Vec<bool> = self
+                    .pending
+                    .iter()
+                    .map(|pending| self.written(&pending.4).is_some())
+                    .collect();
+                for ((device, _, _, excuse, then), written) in self.pending.iter_mut().zip(written)
                 {
+                    if *device != at {
+                        continue;
+                    }
                     *excuse = match (*excuse, then) {
                         (Excuse::Unadmitted, _) if superseded => {
                             Excuse::Either(THROWN, "docs/spec/runtime/kernel.yaml, Gated")
@@ -3229,6 +3236,9 @@ impl Rooms {
                             | Then::Approved { .. }
                             | Then::Recovered,
                         ) => Excuse::Either(UNHELD, "docs/spec/sync/keys.yaml, Unlocked"),
+                        (Excuse::None, _) if written => {
+                            Excuse::Either(UNHELD, "docs/spec/sync/keys.yaml, Unlocked")
+                        }
                         (excuse, _) => excuse,
                     };
                 }
