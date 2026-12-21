@@ -1404,15 +1404,27 @@ impl Rooms {
     }
 
     /// The deployment's `members` row of device `at` in `space`.
+    /// A device names a space by the lineage it files the row under, the deployment's rows by its
+    /// hosted id (docs/spec/storage/ids.md, First).
     fn membership(&mut self, at: usize, space: &Value) -> Result<Option<Value>, String> {
         let user = self.world.peers.get(at).ok_or("no such device")?.user;
-        let space = super::spaced::json(space);
+        let named = super::spaced::json(space);
+        let space = self
+            .world
+            .socket
+            .rows("spaces")?
+            .into_iter()
+            .find(|row| {
+                Some(&row["_id"]) == named.as_ref()
+                    || Some(&row["embedded"]["lineage"]) == named.as_ref()
+            })
+            .map(|row| row["_id"].clone());
         Ok(self
             .world
             .socket
             .rows("members")?
             .into_iter()
-            .find(|row| Some(row["space"].clone()) == space && row["user"].as_str() == Some(user))
+            .find(|row| Some(&row["space"]) == space.as_ref() && row["user"].as_str() == Some(user))
             .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned()))))
     }
 
