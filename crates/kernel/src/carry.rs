@@ -546,7 +546,7 @@ impl Core {
             Phase::Open | Phase::Halted(_) => self.decide(
                 |owing| &mut owing.unit,
                 |core, stepped| {
-                    if core.install.migrates() {
+                    if core.install.setup().is_some() {
                         core.migrate(stepped, now)
                     } else {
                         let step = Self::maintain(stepped)?;

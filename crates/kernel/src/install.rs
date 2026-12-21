@@ -17,12 +17,12 @@ pub(super) enum Install {
     #[default]
     Idle,
     #[cfg(unix)]
-    Placing {
+    Served {
         served: Box<served::Served>,
-        replacing: Option<Setup>,
+        answered: Option<Setup>,
     },
-    Setting(Setup),
-    Replacing(Setup),
+    Unanswered(Setup),
+    Answered(Setup),
 }
 
 impl Install {
@@ -30,40 +30,31 @@ impl Install {
     fn owed(&self) -> Option<Asker> {
         match self {
             #[cfg(unix)]
-            Self::Placing { served, .. } => Some(served.call()),
-            Self::Setting(setup) => Some(setup.call),
-            Self::Idle | Self::Replacing(_) => None,
+            Self::Served { served, .. } => Some(served.call()),
+            Self::Unanswered(setup) => Some(setup.call),
+            Self::Idle | Self::Answered(_) => None,
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(super) const fn installing(&self) -> bool {
-        matches!(self, Self::Setting(_))
+        matches!(self, Self::Unanswered(_))
     }
 
     /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(super) const fn placing(&self) -> bool {
         cfg_select! {
-            unix => matches!(self, Self::Placing { .. }),
+            unix => matches!(self, Self::Served { .. }),
             _ => false,
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Owes
-    pub(super) const fn migrates(&self) -> bool {
+    pub(super) const fn setup(&mut self) -> Option<&mut Setup> {
         match self {
             #[cfg(unix)]
-            Self::Placing { replacing, .. } => replacing.is_some(),
-            Self::Setting(_) | Self::Replacing(_) => true,
-            Self::Idle => false,
-        }
-    }
-
-    const fn setup(&mut self) -> Option<&mut Setup> {
-        match self {
-            #[cfg(unix)]
-            Self::Placing { replacing, .. } => replacing.as_mut(),
-            Self::Setting(setup) | Self::Replacing(setup) => Some(setup),
+            Self::Served { answered, .. } => answered.as_mut(),
+            Self::Unanswered(setup) | Self::Answered(setup) => Some(setup),
             Self::Idle => None,
         }
     }
@@ -72,66 +63,58 @@ impl Install {
     pub(super) fn take_setup(&mut self) -> Option<Setup> {
         match std::mem::take(self) {
             #[cfg(unix)]
-            Self::Placing { served, replacing } => {
-                *self = Self::Placing {
+            Self::Served { served, answered } => {
+                *self = Self::Served {
                     served,
-                    replacing: None,
+                    answered: None,
                 };
-                replacing
+                answered
             }
-            Self::Setting(setup) | Self::Replacing(setup) => Some(setup),
+            Self::Unanswered(setup) | Self::Answered(setup) => Some(setup),
             Self::Idle => None,
         }
     }
 
     /// docs/spec/storage/migration.md, Replaced
     fn ready(&mut self, replaced: bool) {
-        if let Self::Setting(_) = self
-            && let Self::Setting(setup) = std::mem::take(self)
+        if let Self::Unanswered(_) = self
+            && let Self::Unanswered(setup) = std::mem::take(self)
             && replaced
         {
-            *self = Self::Replacing(setup);
-        }
-    }
-
-    #[cfg(unix)]
-    pub(super) const fn served(&self) -> Option<&served::Served> {
-        match self {
-            Self::Placing { served, .. } => Some(served),
-            Self::Idle | Self::Setting(_) | Self::Replacing(_) => None,
+            *self = Self::Answered(setup);
         }
     }
 
     #[cfg(unix)]
     pub(super) const fn served_mut(&mut self) -> Option<&mut served::Served> {
         match self {
-            Self::Placing { served, .. } => Some(served),
-            Self::Idle | Self::Setting(_) | Self::Replacing(_) => None,
+            Self::Served { served, .. } => Some(served),
+            Self::Idle | Self::Unanswered(_) | Self::Answered(_) => None,
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
     #[cfg(unix)]
     pub(super) fn place(&mut self, served: Box<served::Served>) {
-        let replacing = match std::mem::take(self) {
-            Self::Setting(setup) | Self::Replacing(setup) => Some(setup),
-            Self::Placing { replacing, .. } => replacing,
+        let answered = match std::mem::take(self) {
+            Self::Unanswered(setup) | Self::Answered(setup) => Some(setup),
+            Self::Served { answered, .. } => answered,
             Self::Idle => None,
         };
-        *self = Self::Placing { served, replacing };
+        *self = Self::Served { served, answered };
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
     #[cfg(unix)]
     pub(super) fn unplace(&mut self) -> Option<Box<served::Served>> {
-        let Self::Placing { .. } = self else {
+        let Self::Served { .. } = self else {
             return None;
         };
-        let Self::Placing { served, replacing } = std::mem::take(self) else {
+        let Self::Served { served, answered } = std::mem::take(self) else {
             return None;
         };
-        if let Some(setup) = replacing {
-            *self = Self::Replacing(setup);
+        if let Some(setup) = answered {
+            *self = Self::Answered(setup);
         }
         Some(served)
     }
@@ -246,7 +229,7 @@ impl Core {
                     return self.install_refused(now, call, &error.into());
                 }
                 match Setup::new(call, root, schema, Checked::new(sealer, opened, recorded)) {
-                    Ok(setup) => self.install = Install::Setting(setup),
+                    Ok(setup) => self.install = Install::Unanswered(setup),
                     Err(error) => self.install_refused(now, call, &error.into()),
                 }
             }

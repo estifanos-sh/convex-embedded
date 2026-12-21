@@ -8,8 +8,6 @@ use crate::scope::{Attachment, Claim};
 use binding::{CoreAnswer, CoreInput, Failure};
 use value::Time;
 
-#[cfg(unix)]
-use super::served;
 use super::{Core, Phase, Phased, Stored, done, failed, provider_of, scope, signed, stage};
 
 impl Core {
@@ -339,7 +337,7 @@ impl Core {
                 op,
                 status,
                 failure,
-            } if self.install.served().and_then(served::Served::op) == Some(op) => {
+            } if self.install.served_mut().and_then(|served| served.op()) == Some(op) => {
                 self.pack_fetched(now, op, status, failure.as_ref());
             }
             input @ CoreInput::Jobs { .. } => {
