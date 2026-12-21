@@ -3467,16 +3467,17 @@ fn watched(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
-/// The reads answered, the reads refused and the failing read's refusals when `n` keyring reads are
-/// handed with one more whose run fails (docs/spec/sync/remote.yaml, Keyrings): only that one is
+/// The reads answered, the reads refused and the failing read's refusals when `n` reads of one
+/// keyring are handed with one more whose run fails (docs/spec/sync/remote.yaml, Keyrings): only that one is
 /// refused, as its own query would be.
 fn refused_alone(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
     let mut deployment = watching(dir, &format!("refused-{n}"), 1, Some("unauthenticated"))?;
     let read = |row: String| {
-        let mut args = Object::with_capacity(1);
-        args.insert("row", value::Value::String(row));
+        let mut args = Object::with_capacity(2);
+        args.insert("root", value::Value::String("r".to_owned()));
+        args.insert("member", value::Value::String(row));
         remote::KeyringRead {
-            path: "_embedded/keyrings:find".to_owned(),
+            path: "_embedded/keyrings:wrap".to_owned(),
             args,
         }
     };
@@ -3508,12 +3509,74 @@ fn refused_alone(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> 
     Ok((answered, refused, failed))
 }
 
-/// The keyring gates: a read whose run fails is refused alone (docs/spec/sync/remote.yaml, Keyrings).
+/// The most reads one `_embedded/keyrings:reads` subscription asks when `n` keyrings' entries and
+/// wrap reads are handed in one turn, which is what a write to one of those keyrings reruns
+/// (docs/spec/sync/remote.yaml, Keyrings).
+fn rerun_by_ring(dir: &Path, n: usize) -> Result<usize, String> {
+    let mut deployment = watching(dir, &format!("rings-{n}"), 1, Some("unauthenticated"))?;
+    let read = |path: &str, root: &str| {
+        let mut args = Object::with_capacity(1);
+        args.insert("root", value::Value::String(root.to_owned()));
+        remote::KeyringRead {
+            path: path.to_owned(),
+            args,
+        }
+    };
+    let reads = (0..n)
+        .flat_map(|at| {
+            let root = format!("r{at}");
+            [
+                (
+                    format!("entries:{root}"),
+                    read("_embedded/keyrings:entries", &root),
+                ),
+                (
+                    format!("wrap:{root}"),
+                    read("_embedded/keyrings:wrap", &root),
+                ),
+            ]
+        })
+        .collect();
+    deployment
+        .driver
+        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+    let mut most = 0;
+    loop {
+        let frames = deployment.sent();
+        if frames.is_empty() {
+            break;
+        }
+        for frame in &frames {
+            let frame: serde_json::Value =
+                serde_json::from_str(frame).map_err(|error| error.to_string())?;
+            for add in frame["modifications"].as_array().into_iter().flatten() {
+                if add["type"] == "Add" && add["udfPath"] == "_embedded/keyrings:reads" {
+                    most = most.max(add["args"][0]["reads"].as_array().map_or(0, Vec::len));
+                }
+            }
+        }
+        deployment.reply(&frames)?;
+    }
+    Ok(most)
+}
+
+/// The keyring gates: a read whose run fails is refused alone, and a write to one keyring reruns
+/// only that keyring's reads (docs/spec/sync/remote.yaml, Keyrings).
 fn keyrings(dir: &Path) -> Result<bool, String> {
     let n = 100;
+    let (rerun, rerun_m) = (rerun_by_ring(dir, n)?, rerun_by_ring(dir, 10 * n)?);
+    let mut held = report(
+        "keyrings: a write to one keyring reruns its reads alone",
+        "reads rerun a write",
+        n,
+        as_i64(rerun),
+        as_i64(rerun_m),
+        "its keyring's 2, whatever the keyrings held",
+        rerun == 2 && rerun_m == 2,
+    );
     let (answered, refused, failed) = refused_alone(dir, n)?;
     let (answered_m, refused_m, failed_m) = refused_alone(dir, 10 * n)?;
-    Ok(report(
+    held &= report(
         "keyrings: a read whose run fails refuses it alone",
         "reads refused beside it",
         n,
@@ -3525,7 +3588,8 @@ fn keyrings(dir: &Path) -> Result<bool, String> {
             && answered_m == 10 * n
             && failed == 1
             && failed_m == 1,
-    ))
+    );
+    Ok(held)
 }
 
 /// The keyring subscriptions sent, the restarts kept and the reads answered again when a session

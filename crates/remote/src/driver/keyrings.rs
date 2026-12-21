@@ -153,8 +153,8 @@ enum Place {
     In(u64),
 }
 
-/// docs/spec/sync/remote.yaml, Keyrings: the reads one turn asked, asked together while they
-/// stand, re-asked without each that moves.
+/// docs/spec/sync/remote.yaml, Keyrings: the reads of one keyring one turn asked, asked together
+/// while they stand, re-asked without each that moves.
 #[derive(Default)]
 struct Batch {
     asked: Option<Asked>,
@@ -192,6 +192,9 @@ fn result(result: &FunctionResult) -> Result<Value, KeyringRefusal> {
 
 /// docs/spec/sync/remote.yaml, Keyrings: the one query a batch of keyring reads asks.
 const READS: &str = ":reads";
+
+/// docs/spec/sync/remote.yaml, Keyrings: the argument naming the keyring a read reads.
+const RING: &str = "root";
 
 /// docs/spec/sync/remote.yaml, Keyrings
 #[cold]
@@ -319,21 +322,23 @@ impl Keyrings {
             }
         }
         let mut owned: BTreeMap<u64, Vec<String>> = BTreeMap::new();
-        let mut unasked = Vec::new();
+        let mut rings: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut alone = Vec::new();
         for (key, held) in &self.reads {
             match held.batch {
                 Place::In(at) if self.batches.contains_key(&at) => {
                     owned.entry(at).or_default().push(key.clone());
                 }
+                Place::In(_) | Place::Unasked => match held.read.args.get(RING) {
+                    Some(Value::String(ring)) => {
+                        rings.entry(ring.clone()).or_default().push(key.clone());
+                    }
+                    _ => alone.push(vec![key.clone()]),
+                },
                 Place::Alone => alone.push(vec![key.clone()]),
-                Place::In(_) | Place::Unasked => unasked.push(key.clone()),
             }
         }
-        for keys in alone
-            .into_iter()
-            .chain((!unasked.is_empty()).then_some(unasked))
-        {
+        for keys in alone.into_iter().chain(rings.into_values()) {
             let at = self.next;
             self.next += 1;
             self.batches.insert(at, Batch::default());

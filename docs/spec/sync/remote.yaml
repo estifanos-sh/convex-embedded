@@ -391,10 +391,12 @@ Downloaded:
 
 Keyrings:
   rule: >-
-    The keyring reads the core wants held are asked at the next turn, the reads not yet asked in
-    one subscription of the keyrings module's `reads` query, which answers them in order, each
-    answered or refused as its own query would be, until the next would not fit the transaction's
-    limits; a read it leaves unanswered is asked in the next turn's subscription. A subscription
+    The keyring reads the core wants held are asked at the next turn, the reads not yet asked of
+    each keyring, the `root` they name, in one subscription of the keyrings module's `reads` query
+    and each read naming no keyring in one of its own, so a write reruns only the reads of what it
+    touched (principles.Cost). A subscription answers its reads in order, each answered or refused
+    as its own query would be, until the next would not fit the transaction's limits; a read it
+    leaves unanswered is asked again at the next turn. A subscription
     keeps the reads it asked together: one the core no longer names, or whose arguments moved,
     leaves it, and it is asked again without that read, never merged with another; a
     subscription of several reads whose run fails whole leaves each of its reads to a subscription
