@@ -329,14 +329,10 @@ impl Core {
             } if self.served.as_ref().and_then(served::Served::op) == Some(op) => {
                 self.pack_fetched(now, op, status, failure.as_ref());
             }
-            input @ CoreInput::Jobs { local } => {
-                let reached = self.reaches();
-                self.watches.replicates(local, &mut self.outbox);
-                if reached != self.reaches() {
-                    self.calls.landed();
-                    self.hosted.settled();
-                }
+            input @ CoreInput::Jobs { .. } => {
                 self.schedule.take(&input);
+                let (_, _, link) = self.ladder();
+                self.relink(link);
             }
             CoreInput::Fetched { op, reply, failure } => self.fetched(now, op, reply, failure),
             input @ (CoreInput::Stage { .. }

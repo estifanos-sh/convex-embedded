@@ -45,8 +45,6 @@ pub(crate) struct Replication {
     wire: Lane,
     connections: u32,
     status: Option<Status>,
-    /// docs/spec/mutations/online.yaml, Offline
-    missed: bool,
     #[cfg(feature = "counters")]
     sessions: u64,
 }
@@ -805,8 +803,82 @@ impl Core {
     }
 
     /// docs/spec/mutations/online.yaml, Deployment
-    pub(crate) fn reaches(&self) -> bool {
-        self.watches.reachable() && !self.replication.missed
+    pub(crate) const fn reaches(&self) -> bool {
+        self.watches.reaches()
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Reach; docs/spec/mutations/online.yaml, Offline
+    fn reach(&self, link: Reach) -> Reach {
+        if !self.schedule.replicates() {
+            return Reach::Unreplicated;
+        }
+        if let Some(refused) = self.replication.refused() {
+            return Reach::Refused(refused.clone());
+        }
+        match (link, self.missed()) {
+            (Reach::Reachable, true) => Reach::Redialed,
+            (Reach::Lost, true) => Reach::Missed,
+            (link, _) => link,
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Reach; docs/spec/mutations/online.yaml, Deployment
+    pub(crate) fn relink(&mut self, link: Reach) {
+        let reached = self.reaches();
+        let reach = self.reach(link);
+        self.watches.link(reach, &mut self.outbox);
+        if reached != self.reaches() {
+            self.calls.landed();
+            self.hosted.settled();
+        }
+    }
+
+    /// docs/spec/sync/status.yaml, States
+    fn shut(&self) -> (bool, bool) {
+        let options = self.replication.options.is_some();
+        let reopen = options && !self.is_open() && self.reopening();
+        (reopen, (!options || !self.is_open()) && !reopen)
+    }
+
+    /// docs/spec/sync/status.yaml, States; docs/spec/queries/watches.yaml, Connected
+    pub(crate) fn ladder(&self) -> (ReplicationPhase, Option<Failure>, Reach) {
+        let replication = &self.replication;
+        let (connected, renewing) = match &self.client {
+            ClientState::Active(client) if !client.ended() => {
+                (client.connected(), client.renewing())
+            }
+            ClientState::Active(_) | ClientState::Idle(_) => (false, false),
+        };
+        let (reopen, closed) = self.shut();
+        let attached = replication.attached();
+        if replication.options.is_none() && replication.status.is_none() {
+            // docs/spec/runtime/dispatch.yaml, Reach
+            (ReplicationPhase::Unopened, None, Reach::Reachable)
+        } else if reopen {
+            (ReplicationPhase::Offline, None, Reach::Offline)
+        } else if closed {
+            (ReplicationPhase::Closed, None, Reach::Failed)
+        } else if let Some(ended) = &replication.terminal {
+            (ReplicationPhase::Error, Some(ended.clone()), Reach::Failed)
+        } else if replication.mismatched() {
+            // docs/spec/sync/upgrade.yaml, Shown
+            (ReplicationPhase::Offline, None, Reach::Failed)
+        } else if !self.operations().online() {
+            (ReplicationPhase::Offline, None, Reach::Offline)
+        } else if let Some(held) = replication.held() {
+            (ReplicationPhase::Error, Some(held.clone()), Reach::Failed)
+        } else if attached && (connected || renewing) {
+            // docs/spec/sync/driver.yaml, Dial
+            (ReplicationPhase::Online, None, Reach::Reachable)
+        } else if attached {
+            (ReplicationPhase::Offline, None, Reach::Lost)
+        } else if let Some(fault) = replication.fault().filter(|_| replication.repeated()) {
+            (ReplicationPhase::Error, Some(fault.clone()), Reach::Failed)
+        } else if let Some(unreached) = self.unreached(attached) {
+            (ReplicationPhase::Error, Some(unreached), Reach::Lost)
+        } else {
+            (ReplicationPhase::Unopened, None, Reach::Reachable)
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised, Counted; docs/spec/storage/end.md, Failed
@@ -825,14 +897,11 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     fn status(&mut self, queued: Queued, reach: bool) {
         let replication = &self.replication;
-        let (connected, renewing, (session, actions, oldest), live) = match &self.client {
-            ClientState::Active(client) if !client.ended() => (
-                client.connected(),
-                client.renewing(),
-                client.inflight(),
-                true,
-            ),
-            ClientState::Active(_) | ClientState::Idle(_) => (false, false, (0, 0, None), false),
+        let (connected, (session, actions, oldest), live) = match &self.client {
+            ClientState::Active(client) if !client.ended() => {
+                (client.connected(), client.inflight(), true)
+            }
+            ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None), false),
         };
         // docs/spec/runtime/kernel.yaml, Counted
         let inflight = queued
@@ -850,40 +919,12 @@ impl Core {
         };
         let online = self.operations().online();
         let retries = self.operations().retries();
-        let attached = replication.attached();
-        let reopen = replication.options.is_some() && !self.is_open() && self.reopening();
-        let closed = (replication.options.is_none() || !self.is_open()) && !reopen;
-        let unreached = self.unreached(attached);
-        // docs/spec/sync/status.yaml, States; docs/spec/queries/watches.yaml, Connected
-        let (phase, failure, link) = if reopen {
-            (ReplicationPhase::Offline, None, Reach::Offline)
-        } else if closed {
-            (ReplicationPhase::Closed, None, Reach::Failed)
-        } else if let Some(ended) = &replication.terminal {
-            (ReplicationPhase::Error, Some(ended), Reach::Failed)
-        } else if replication.mismatched() {
-            // docs/spec/sync/upgrade.yaml, Shown
-            (ReplicationPhase::Offline, None, Reach::Failed)
-        } else if !online {
-            (ReplicationPhase::Offline, None, Reach::Offline)
-        } else if let Some(held) = replication.held() {
-            (ReplicationPhase::Error, Some(held), Reach::Failed)
-        } else if attached && (connected || renewing) {
-            // docs/spec/sync/driver.yaml, Dial
-            (ReplicationPhase::Online, None, Reach::Reachable)
-        } else if attached {
-            (ReplicationPhase::Offline, None, Reach::Lost)
-        } else if let Some(fault) = replication.fault().filter(|_| replication.repeated()) {
-            (ReplicationPhase::Error, Some(fault), Reach::Failed)
-        } else if let Some(unreached) = &unreached {
-            (ReplicationPhase::Error, Some(unreached), Reach::Lost)
-        } else {
-            (ReplicationPhase::Unopened, None, Reach::Reachable)
-        };
+        let (reopen, closed) = self.shut();
+        let (phase, failure, link) = self.ladder();
         let status = Status {
             phase,
             queued: replication.queued(),
-            failure: failure.cloned(),
+            failure,
             is_web_socket_connected: connected,
             has_inflight_requests: inflight + actions > 0,
             time_of_oldest_inflight_request: oldest,
@@ -908,14 +949,7 @@ impl Core {
             hold.reported();
         }
         if reach {
-            let reached = self.reaches();
-            self.watches.refuse(self.replication.refused());
-            self.watches.link(link);
-            self.replication.missed = self.missed();
-            if reached != self.reaches() {
-                self.calls.landed();
-                self.hosted.settled();
-            }
+            self.relink(link);
         }
     }
 

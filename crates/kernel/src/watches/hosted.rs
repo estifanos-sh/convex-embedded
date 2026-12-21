@@ -38,15 +38,44 @@ pub(crate) struct Lens<'a> {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Reach
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub(crate) enum Reach {
     #[default]
+    Unreplicated,
     Reachable,
-    /// docs/spec/runtime/dispatch.yaml, Reach; docs/spec/mutations/online.yaml, Offline
+    /// docs/spec/mutations/online.yaml, Offline
+    Redialed,
+    /// docs/spec/mutations/online.yaml, Offline
     Lost,
+    /// docs/spec/mutations/online.yaml, Offline
+    Missed,
     Offline,
-    /// docs/spec/runtime/dispatch.yaml, Reach
     Failed,
+    /// docs/spec/sync/replication.yaml, Terminal
+    Refused(binding::Failure),
+}
+
+impl Reach {
+    /// docs/spec/runtime/dispatch.yaml, Reach
+    const fn online(&self) -> bool {
+        matches!(self, Self::Reachable | Self::Redialed)
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    const fn reaches(&self) -> bool {
+        matches!(self, Self::Reachable | Self::Lost)
+    }
+
+    const fn replicates(&self) -> bool {
+        !matches!(self, Self::Unreplicated)
+    }
+
+    const fn refused(&self) -> Option<&binding::Failure> {
+        match self {
+            Self::Refused(failure) => Some(failure),
+            _ => None,
+        }
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Publish
@@ -290,11 +319,7 @@ impl View {
 /// docs/spec/runtime/dispatch.yaml, Scoped
 #[derive(Default)]
 pub(super) struct Hosts {
-    /// docs/spec/runtime/dispatch.yaml, Reach
-    replicates: bool,
     reach: Reach,
-    /// docs/spec/runtime/dispatch.yaml, Reach
-    terminal: Option<binding::Failure>,
     scope: Scope,
     scoped: BTreeSet<Watch>,
     /// docs/spec/runtime/dispatch.yaml, Formed
@@ -445,44 +470,29 @@ enum Landed {
 
 impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Reach
-    pub(crate) fn online(&self) -> bool {
-        self.hosts.replicates && self.hosts.reach == Reach::Reachable
+    pub(crate) const fn online(&self) -> bool {
+        self.hosts.reach.online()
     }
 
     /// docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn reachable(&self) -> bool {
-        self.hosts.replicates && matches!(self.hosts.reach, Reach::Reachable | Reach::Lost)
+    pub(crate) const fn reaches(&self) -> bool {
+        self.hosts.reach.reaches()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach
-    pub(crate) fn replicates(&mut self, replicates: bool, outbox: &mut Outbox) {
-        if self.hosts.replicates == replicates {
+    pub(crate) fn link(&mut self, reach: Reach, outbox: &mut Outbox) {
+        if self.hosts.reach == reach {
             return;
         }
-        let online = self.online();
-        self.hosts.replicates = replicates;
-        self.forget(outbox);
-        if online != self.online() {
+        let before = std::mem::replace(&mut self.hosts.reach, reach);
+        if before.replicates() != self.hosts.reach.replicates() {
+            self.forget(outbox);
+        }
+        if before.online() != self.hosts.reach.online()
+            || before.refused() != self.hosts.reach.refused()
+        {
             self.again_all();
         }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Reach
-    pub(crate) fn link(&mut self, reach: Reach) {
-        let online = self.online();
-        self.hosts.reach = reach;
-        if online != self.online() {
-            self.again_all();
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Reach
-    pub(crate) fn refuse(&mut self, terminal: Option<&binding::Failure>) {
-        if self.hosts.terminal.as_ref() == terminal {
-            return;
-        }
-        self.hosts.terminal = terminal.cloned();
-        self.again_all();
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped

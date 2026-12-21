@@ -90,6 +90,11 @@ impl Schedule {
         }
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Reach
+    pub(crate) fn replicates(&self) -> bool {
+        self.local == Some(true)
+    }
+
     /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn stale(&mut self) {
         self.next = Owed::Fresh(Next::Stale);

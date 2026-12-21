@@ -60,12 +60,12 @@ impl Watches {
 
     /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
     pub(crate) const fn replicating(&self) -> bool {
-        self.hosts.replicates
+        self.hosts.reach.replicates()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
     pub(in super::super) fn rescope(&mut self, watch: Watch, outbox: &mut Outbox) -> bool {
-        let scoped = self.hosts.replicates
+        let scoped = self.hosts.reach.replicates()
             && self
                 .watched
                 .get(&watch)

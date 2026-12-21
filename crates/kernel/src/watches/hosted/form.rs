@@ -289,7 +289,7 @@ impl Watches {
         };
         let scoped = self.rescope(watch, outbox);
         // docs/spec/runtime/dispatch.yaml, Served
-        if let Some(failure) = self.hosts.terminal.as_ref().filter(|_| scoped) {
+        if let Some(failure) = self.hosts.reach.refused().filter(|_| scoped) {
             let shown = Shown::Error(binding::CoreAnswer::Failed {
                 failure: failure.clone(),
             });
